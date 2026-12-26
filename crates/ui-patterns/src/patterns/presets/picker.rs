@@ -1164,6 +1164,10 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
         Some(self.value.reborrow())
     }
 
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_none()
+    }
+
     /// A click on the face, Enter and Space toggle the popover; Alt+Down opens it. A card's clear or reset part
     /// reports its activation and leaves the popover and the value as they are. With `edit_face`, activating the
     /// focusable thumbnail button asks the host for its editor without toggling the popover.

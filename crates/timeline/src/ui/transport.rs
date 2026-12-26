@@ -669,6 +669,14 @@ impl Component for TransportItems {
         cx.roving(Roving::new(NavShape::Flat));
     }
 
+    /// Play, the pattern/song switch and the toggles. Another button, such as Step Forward, acts again while its key is
+    /// held.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.filter(|part| part.key == TRANSPORT_ITEM)
+            .and_then(|part| self.entries.get(part.index? as usize))
+            .is_some_and(|entry| entry.toggle.is_some() || matches!(entry.button, TransportButton::PlayStop | TransportButton::Mode))
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         // Activations belong to this pass; an input-free rerun has none to apply again.
         cx.join_roving();

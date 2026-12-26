@@ -11,9 +11,7 @@ use craft_ui::display::Badge;
 use craft_ui::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, SubmitKey, TextRun, Wrap};
 use craft_ui::runtime::env::{EnvView, Label};
 use craft_ui::runtime::focus::{self, FocusTarget};
-use craft_ui::style::{
-    ComponentStyle, DataColor, Flags, Ink, State, StateMix, StateSet, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TypeRole, UiTokens,
-};
+use craft_ui::style::{ComponentStyle, DataColor, Flags, Ink, State, StateMix, StateSet, Stateful, StyleColor, StyleCx, TypeRole, UiTokens};
 use craft_ui::text::TextField;
 use egui::{Color32, CornerRadius, Pos2, Rect, Vec2, vec2};
 
@@ -33,8 +31,17 @@ pub(crate) struct CommentRowStyle {
     muted: StyleColor,
     highlight: StyleColor,
     bar: StyleColor,
-    /// The surface of a balloon card: the raised surface with square corners.
-    card: SurfaceStyle,
+    /// The surface of a balloon card, and its soft accent fill while selected.
+    card: Stateful<StyleColor>,
+    /// The cast shadow under a balloon card and its vertical offset.
+    shadow: StyleColor,
+    shadow_offset: f32,
+    /// The corner radius of a balloon card.
+    card_corners: CornerRadius,
+    /// The width of a balloon card's leading author-colour stripe.
+    stripe_width: f32,
+    /// The ink of a resolved label on a balloon card.
+    resolved: StyleColor,
     avatar: StyleColor,
     avatar_ink: StyleColor,
     /// The author's face on an inline card, and its initials.
@@ -77,6 +84,7 @@ struct Note {
 enum Tone {
     Normal,
     Muted,
+    Resolved,
 }
 
 /// How a text is set.
@@ -150,6 +158,8 @@ trait Sink {
     fn face(&mut self, rect: Rect, name: &str);
     /// The line that joins the avatars above and below it, from `from` down to `to`.
     fn connector(&mut self, from: Pos2, to: Pos2);
+    /// A horizontal divider between a balloon's comment and its replies.
+    fn divider(&mut self, from: Pos2, to: Pos2);
     /// A square icon button; it reports its press.
     fn button(&mut self, slot: Slot, rect: Rect, id: &'static str, name: &Label, on: bool);
     /// A multi-line field at `at`'s top left and width; returns its height.
@@ -198,6 +208,9 @@ pub(crate) struct CommentRow<'r> {
     heading: Option<Heading>,
     /// A revision card's text, which takes the row's own colours.
     note: Option<Note>,
+    /// Optional author colour for a revision balloon's stripe and border.
+    #[prop(vis = "pub(crate)")]
+    note_color: Option<[u8; 3]>,
     selected: bool,
     /// Whether the card is the selection's lead, which shows the reply box and the editing buttons.
     #[prop(vis = "pub(crate)")]
@@ -248,6 +261,7 @@ impl<'r> CommentRow<'r> {
             thread,
             heading,
             note: None,
+            note_color: None,
             selected: false,
             lead: false,
             editable: false,
@@ -381,18 +395,23 @@ impl CommentRow<'_> {
             return h + 2.0 * pad;
         }
         if let Some(note) = &self.note {
+            let x = if self.actions == CardActions::Buttons { pad + st.stripe_width } else { pad };
+            let note_room = (width - x - pad).max(h);
             let mut y = pad;
             let title = Spec::new(TypeRole::BodyStrong, Tone::Normal, Wrap::Wrap);
-            y += sink.text(strip(Pos2::new(pad, y), room), title, &note.heading).y;
+            y += sink.text(strip(Pos2::new(x, y), note_room), title, &note.heading).y;
             for detail in &note.details {
                 y += gap;
-                y += sink.text(strip(Pos2::new(pad, y), room), Spec::new(TypeRole::Body, Tone::Muted, Wrap::Wrap), detail).y;
+                y += sink.text(strip(Pos2::new(x, y), note_room), Spec::new(TypeRole::Body, Tone::Muted, Wrap::Wrap), detail).y;
             }
             return y + pad;
         }
         let Some(thread) = self.thread else { return h };
         if self.actions == CardActions::Inline {
             return self.lay_inline(thread, st, width, age, &words, sink);
+        }
+        if self.actions == CardActions::Buttons {
+            return self.lay_balloon(thread, st, width, age, &words, sink);
         }
         let y = pad;
         let first = thread.messages.first();
@@ -483,19 +502,81 @@ impl CommentRow<'_> {
                 sink.push(Slot::ReplyPost, post, &words.post, !self.reply.trim().is_empty());
                 y += button.y + gap;
             }
-            if !menu {
-                let resolve = if thread.resolved { &words.reopen } else { &words.resolve };
-                let mut x = pad;
-                let mut tallest = 0.0_f32;
-                let buttons = [(Slot::Reply, &words.reply_button), (Slot::Resolve, resolve), (Slot::Delete, &words.delete)];
-                for (slot, label) in buttons.into_iter().filter(|&(slot, _)| replying || slot != Slot::Reply) {
-                    let size = sink.push_size(slot, label);
-                    sink.push(slot, Rect::from_min_size(Pos2::new(x, y), size), label, true);
-                    x += size.x + gap;
-                    tallest = tallest.max(size.y);
-                }
-                y += tallest + gap;
+        }
+        y - gap + pad
+    }
+
+    /// A compact margin balloon: author (with "Resolved" when resolved), optional timestamp, body text, replies
+    /// under hairline dividers, and the editing controls when selected. No icon disc or checkmark slot.
+    fn lay_balloon(
+        &self,
+        thread: &CommentThread,
+        st: &CommentRowStyle,
+        width: f32,
+        age: &dyn Fn(i64) -> String,
+        words: &CommentsWords,
+        sink: &mut dyn Sink,
+    ) -> f32 {
+        let (h, gap, pad, x) = (st.height, st.gap, st.pad, st.pad + st.stripe_width);
+        let (room, mut y, mut end) = ((width - x - pad).max(h), pad, width - pad);
+        if thread.locked {
+            end -= h;
+            sink.icon(square(Pos2::new(end, y), h), "lock", Tone::Muted);
+        }
+        let author_spec = Spec::new(TypeRole::BodyStrong, Tone::Normal, Wrap::Elide);
+        let caption_spec = Spec::new(TypeRole::Caption, Tone::Muted, Wrap::Elide);
+        let first = thread.messages.first();
+        let author = first.map_or(words.unknown_author.as_str(), |m| m.author.as_str());
+        if thread.resolved {
+            let r_spec = Spec::new(TypeRole::Caption, Tone::Resolved, Wrap::Elide).end();
+            let r_sz = sink.size(r_spec, words.resolved.as_str());
+            let a_sz = sink.text(strip(Pos2::new(x, y), (end - x - r_sz.x - gap).max(0.0)), author_spec, author);
+            let line = a_sz.y.max(r_sz.y);
+            sink.text(strip(Pos2::new(end - r_sz.x, y + (line - r_sz.y) / 2.0), r_sz.x), r_spec, words.resolved.as_str());
+            y += line;
+        } else {
+            y += sink.text(strip(Pos2::new(x, y), (end - x).max(0.0)), author_spec, author).y;
+        }
+        if let Some(when) = first.map(|m| age(m.modified.unwrap_or(m.created))).filter(|w| !w.is_empty()) {
+            y += sink.text(strip(Pos2::new(x, y), room), caption_spec, &when).y;
+        }
+        y = self.message(0, thread, st, Line { at: Pos2::new(x, y + gap), room }, words, sink) + gap;
+        y = self.statuses(thread, st, Line { at: Pos2::new(x, y), room }, words, sink);
+        for (index, message) in thread.messages.iter().enumerate().skip(1) {
+            sink.divider(Pos2::new(x, y), Pos2::new(width - pad, y));
+            y += gap;
+            let top = y;
+            y += sink.text(strip(Pos2::new(x, y), room), author_spec, &message.author).y;
+            let when = age(message.modified.unwrap_or(message.created));
+            if !when.is_empty() {
+                y += sink.text(strip(Pos2::new(x, y), room), caption_spec, &when).y;
             }
+            let bottom = self.message(index, thread, st, Line { at: Pos2::new(x, y + gap), room }, words, sink);
+            sink.reply(index, Rect::from_min_max(Pos2::new(x, top), Pos2::new(width - pad, bottom)));
+            y = bottom + gap;
+        }
+        if self.lead && self.editable {
+            let replying = self.can_reply && !self.editing.is_some_and(|(index, _)| index < thread.messages.len());
+            if replying {
+                y += sink.field(Slot::ReplyField, strip(Pos2::new(x, y), room), &words.reply, self.reply, REPLY_LINES) + gap;
+                let btn = sink.push_size(Slot::ReplyPost, &words.post);
+                sink.push(Slot::ReplyPost, Rect::from_min_size(Pos2::new(width - pad - btn.x, y), btn), &words.post, !self.reply.trim().is_empty());
+                y += btn.y + gap;
+            }
+            let resolve = if thread.resolved { &words.reopen } else { &words.resolve };
+            let (mut bx, mut tallest) = (x, 0.0_f32);
+            let deletable = first.is_some_and(|message| message.deletable);
+            let buttons = [(Slot::Reply, &words.reply_button, true), (Slot::Resolve, resolve, true), (Slot::Delete, &words.delete, deletable)];
+            for (slot, label, enabled) in buttons {
+                if !replying && slot == Slot::Reply {
+                    continue;
+                }
+                let size = sink.push_size(slot, label);
+                sink.push(slot, Rect::from_min_size(Pos2::new(bx, y), size), label, enabled);
+                bx += size.x + gap;
+                tallest = tallest.max(size.y);
+            }
+            y += tallest + gap;
         }
         y - gap + pad
     }
@@ -593,7 +674,8 @@ impl CommentRow<'_> {
                 y + post_size.y.max(cancel_size.y)
             }
             _ => {
-                let body = Spec::new(TypeRole::Body, Tone::Normal, Wrap::Wrap);
+                let tone = if self.actions == CardActions::Buttons && thread.resolved { Tone::Muted } else { Tone::Normal };
+                let body = Spec::new(TypeRole::Body, tone, Wrap::Wrap);
                 at.y + sink.text(strip(at, room), body.max_rows(self.body_rows), &message.text).y
             }
         }
@@ -633,6 +715,8 @@ impl Sink for Measure<'_, '_, '_> {
     fn face(&mut self, _: Rect, _: &str) {}
 
     fn connector(&mut self, _: Pos2, _: Pos2) {}
+
+    fn divider(&mut self, _: Pos2, _: Pos2) {}
 
     fn button(&mut self, slot: Slot, rect: Rect, _: &'static str, _: &Label, _: bool) {
         if let Slot::More(index) = slot {
@@ -714,6 +798,7 @@ impl Paint<'_, '_> {
         match tone {
             Tone::Normal => self.st.normal,
             Tone::Muted => self.st.muted,
+            Tone::Resolved => self.st.resolved,
         }
     }
 }
@@ -781,6 +866,11 @@ impl Sink for Paint<'_, '_> {
     fn connector(&mut self, from: Pos2, to: Pos2) {
         let rect = self.place(Rect::from_two_pos(from, to));
         self.ui.draw().stroke(&PaintShape::Path(vec![rect.center_top(), rect.center_bottom()]), StrokeWidth::Thin, self.st.thread_line);
+    }
+
+    fn divider(&mut self, from: Pos2, to: Pos2) {
+        let rect = self.place(Rect::from_two_pos(from, to));
+        self.ui.draw().stroke(&PaintShape::Path(vec![rect.left_center(), rect.right_center()]), StrokeWidth::Thin, self.st.thread_line);
     }
 
     fn button(&mut self, slot: Slot, rect: Rect, id: &'static str, name: &Label, on: bool) {
@@ -909,8 +999,8 @@ impl Component for CommentRow<'_> {
             access.name(named(cx.resolved.label.to_owned(), first));
             return;
         };
-        if self.actions == CardActions::Inline {
-            // The card is named by all it shows under the author, the resolved state included.
+        if matches!(self.actions, CardActions::Inline | CardActions::Buttons) {
+            // The card is named by all it shows beside the author, the resolved state included.
             let caption = inline_caption(words, thread, self.when(&cx.env, first.modified.unwrap_or(first.created)));
             let name = cx.resolved.label.to_owned();
             access.name(craft_ui::contract::Name::Joined(if caption.is_empty() { vec![name] } else { vec![name, caption] }));
@@ -927,6 +1017,10 @@ impl Component for CommentRow<'_> {
         }
     }
 
+    fn paint_outset(tokens: &UiTokens) -> f32 {
+        tokens.stroke.thin
+    }
+
     fn style(cx: &StyleCx<'_>, _: CommentRowStyleKey) -> CommentRowStyle {
         let color = &cx.tokens.color;
         CommentRowStyle {
@@ -935,7 +1029,12 @@ impl Component for CommentRow<'_> {
             muted: cx.color(color.text.muted),
             highlight: cx.color(color.surface.raised),
             bar: cx.color(color.accent.indicator),
-            card: SurfaceStyle { radius: CornerRadius::ZERO, ..cx.surface(SurfaceKind::Raised) },
+            card: Stateful::new(cx.color(color.surface.raised)).when(Flags::SELECTED, cx.color(color.accent.soft)),
+            shadow: cx.color(color.surface.shadow),
+            shadow_offset: cx.tokens.stroke.thin,
+            card_corners: UiTokens::corner(cx.tokens.shape.radius.control),
+            stripe_width: cx.tokens.stroke.heavy,
+            resolved: cx.color(color.status.good.on_neutral),
             avatar: cx.color(color.line.border),
             avatar_ink: cx.color(color.text.normal),
             face: cx.color(color.accent.fill),
@@ -998,13 +1097,35 @@ impl Component for CommentRow<'_> {
         let st = cx.style;
         let rect = cx.rect;
         let rtl = cx.env.direction().is_rtl();
-        // A balloon card sits over the page, so it carries its own surface and border.
+        let leading_bar = |r: Rect, w: f32| {
+            if rtl { Rect::from_min_max(Pos2::new(r.max.x - w, r.min.y), r.max) } else { Rect::from_min_max(r.min, Pos2::new(r.min.x + w, r.max.y)) }
+        };
+        // A balloon card sits beside or over the page with rounded corners, a cast shadow, an author-coloured
+        // leading stripe and border, and a soft accent tint while selected.
         if self.actions == CardActions::Buttons {
-            ui.draw().surface_styled(rect, &st.card);
-        }
-        // An inline card is a chrome-filled tile above the gap to the next card; the selected one takes the selection
-        // fill, outlined in the accent.
-        if self.actions == CardActions::Inline && self.thread.is_some() {
+            let r = st.card_corners;
+            let shape = PaintShape::Rect(rect, r);
+            let draw = ui.draw();
+            draw.fill(&PaintShape::Rect(rect.translate(vec2(0.0, st.shadow_offset)), r), st.shadow);
+            let mut flags = Flags::empty();
+            flags.set(Flags::SELECTED, self.selected);
+            draw.fill(&shape, StateSet::new(State::Rest, flags, StateMix::default()).resolve(&st.card));
+            let stripe_corners =
+                if rtl { CornerRadius { nw: 0, sw: 0, ne: r.ne, se: r.se } } else { CornerRadius { nw: r.nw, sw: r.sw, ne: 0, se: 0 } };
+            let stripe_shape = PaintShape::Rect(leading_bar(rect, st.stripe_width), stripe_corners);
+            let border = if self.selected { StrokeWidth::Medium } else { StrokeWidth::Thin };
+            match self.thread.and_then(|thread| thread.color).or(self.note_color) {
+                Some([r, g, b]) => {
+                    let color = DataColor::new(Color32::from_rgb(r, g, b));
+                    draw.data_fill(&stripe_shape, color);
+                    draw.stroke(&shape, border, color);
+                }
+                None => {
+                    draw.fill(&stripe_shape, st.bar);
+                    draw.stroke(&shape, border, st.bar);
+                }
+            }
+        } else if self.actions == CardActions::Inline && self.thread.is_some() {
             let surface = PaintShape::Rect(Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.max.y - st.gap)), st.corners);
             let mut flags = Flags::empty();
             flags.set(Flags::SELECTED, self.selected);
@@ -1014,12 +1135,7 @@ impl Component for CommentRow<'_> {
             }
         } else if self.selected {
             ui.draw().fill(&PaintShape::Rect(rect, CornerRadius::ZERO), st.highlight);
-            let bar = if rtl {
-                Rect::from_min_max(Pos2::new(rect.max.x - st.bar_width, rect.min.y), rect.max)
-            } else {
-                Rect::from_min_max(rect.min, Pos2::new(rect.min.x + st.bar_width, rect.max.y))
-            };
-            ui.draw().fill(&PaintShape::Rect(bar, CornerRadius::ZERO), st.bar);
+            ui.draw().fill(&PaintShape::Rect(leading_bar(rect, st.bar_width), CornerRadius::ZERO), st.bar);
         }
         let mut events = std::mem::take(&mut self.events);
         let age = |then: i64| self.when(&cx.env, then);

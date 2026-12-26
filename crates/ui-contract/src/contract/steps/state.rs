@@ -2,7 +2,7 @@
 
 use super::paint::surface_ink;
 use crate::contract::run::ErasedPass;
-use crate::contract::{Component, Cx, Hover, Validity};
+use crate::contract::{Component, Cx, Hover, Validity, ValueOf};
 use crate::runtime::access::scope;
 use crate::runtime::motion::{Drives as _, spec};
 use crate::style::{Flags, Ink, StateSet, StyleView};
@@ -43,6 +43,11 @@ fn ease(p: &mut dyn ErasedPass<'_>, targets: [bool; 3]) -> StateMix {
 /// The component's shown value when it is a `bool`: a two-state value, on or off.
 pub(crate) fn shown_bool<C: Component>(cx: &Cx<'_, C>) -> Option<bool> {
     cx.shown.as_deref().and_then(|value| (value as &dyn std::any::Any).downcast_ref::<bool>()).copied()
+}
+
+/// Whether the component shows a `bool`, or several that differ.
+pub(crate) fn shows_two_states<C: Component>(cx: &Cx<'_, C>) -> bool {
+    (cx.shown.is_some() || cx.mixed) && std::any::TypeId::of::<ValueOf<C>>() == std::any::TypeId::of::<bool>()
 }
 
 /// The flags of step 12 that the component's own inputs give, for a run, a face and a collection member alike: its

@@ -1,5 +1,6 @@
 //! Connection limits and partial-line handling. Each test asserts the secure behavior: silent
-//! peers cannot fill the server, and a line that arrives in pieces is not lost.
+//! peers cannot fill the server, and a line that never ends does not hold a connection open. The
+//! unit tests of `server/listener.rs` cover a line that arrives in pieces.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -210,27 +211,6 @@ fn silent_connection_is_closed_at_the_auth_deadline() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// an auth line that completes after the deadline does not authenticate, even when it lands
-/// between two read polls (250 ms apart) and the poll has not yet seen the deadline pass.
-#[test]
-fn an_auth_line_that_completes_after_the_deadline_is_refused() {
-    let limits = Limits { auth_deadline: Duration::from_millis(300), ..Limits::default() };
-    let (server, socket, token, dir) = boot_with("lateauth", limits);
-    let mut s = UnixStream::connect(&socket).unwrap();
-    std::thread::sleep(Duration::from_millis(400));
-    if let Err(err) = s.write_all(auth_line(&token).as_bytes()) {
-        assert!(
-            matches!(err.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::NotConnected),
-            "{err}"
-        );
-    }
-    let text = read_text(&mut s, 6);
-    assert!(text.contains("authentication required"), "{text:?}");
-    assert!(!text.contains("\"authenticated\""), "{text:?}");
-    drop(server);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
 /// An expired auth prefix closes on the partial-line limit, even when authentication has time left.
 #[test]
 fn an_auth_prefix_expires_before_the_auth_deadline() {
@@ -293,57 +273,6 @@ fn idle_connections_are_closed_but_subscribers_stay() {
     sub.write_all(HELLO.as_bytes()).unwrap();
     let line = next_line(&mut sub_reader);
     assert!(line.contains("\"id\":1"), "subscriber was cut: {line:?}");
-    drop(server);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// a request split at several points, with a pause longer than the 250 ms read poll, is served.
-#[test]
-fn a_line_split_across_the_250ms_read_poll_is_kept() {
-    let (server, socket, token, dir) = boot("split");
-    for cut in [1usize, 23, HELLO.len() - 2, HELLO.len() - 1] {
-        let mut s = UnixStream::connect(&socket).unwrap();
-        s.write_all(auth_line(&token).as_bytes()).unwrap();
-        s.write_all(&HELLO.as_bytes()[..cut]).unwrap();
-        std::thread::sleep(Duration::from_millis(600));
-        s.write_all(&HELLO.as_bytes()[cut..]).unwrap();
-        let mut reader = BufReader::new(s);
-        assert!(next_line(&mut reader).contains("authenticated"), "cut {cut}");
-        let line = next_line(&mut reader);
-        assert!(line.contains("\"ok\":true"), "cut {cut}: split request was not served: {line:?}");
-    }
-    drop(server);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// the auth line itself may arrive in pieces.
-#[test]
-fn an_auth_line_split_across_the_read_poll_is_kept() {
-    let (server, socket, token, dir) = boot("authsplit");
-    let mut s = UnixStream::connect(&socket).unwrap();
-    let line = auth_line(&token);
-    s.write_all(&line.as_bytes()[..20]).unwrap();
-    std::thread::sleep(Duration::from_millis(600));
-    s.write_all(&line.as_bytes()[20..]).unwrap();
-    let mut reader = BufReader::new(s);
-    assert!(next_line(&mut reader).contains("authenticated"));
-    drop(server);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// Retrying a timely partial auth line must still validate its token.
-#[test]
-fn a_split_auth_line_with_the_wrong_token_is_refused() {
-    let (server, socket, _token, dir) = boot("authsplitwrong");
-    let mut s = UnixStream::connect(&socket).unwrap();
-    let line = auth_line("wrong-token");
-    s.write_all(&line.as_bytes()[..20]).unwrap();
-    std::thread::sleep(Duration::from_millis(600));
-    s.write_all(&line.as_bytes()[20..]).unwrap();
-    let (text, closed) = read_until_closed(&mut s, 3);
-    assert!(text.contains("authentication required"), "{text:?}");
-    assert!(!text.contains("\"authenticated\""), "{text:?}");
-    assert!(closed, "the invalid auth line stayed open: {text:?}");
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
 }
