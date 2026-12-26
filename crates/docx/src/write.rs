@@ -248,6 +248,9 @@ pub(crate) struct Writer<'d> {
     toc_end_here: bool,
     /// Byte offsets of the content control markers the next paragraph writes inline.
     inline_controls: Vec<usize>,
+    /// The formatting the table style gives the cell being written (its conditional parts
+    /// merged), which the resolver puts under the paragraph's styles; `None` outside table cells.
+    table_text: Option<TableText>,
     /// Media keys actually referenced by a written drawing.
     used_media: std::collections::BTreeSet<String>,
     /// Bounds writing text boxes inside text boxes (as layout shows them).
@@ -267,6 +270,14 @@ pub(crate) struct Writer<'d> {
     /// goes with the group, so `write_group_members` arms `box_del` from it before each member
     /// shape. Set by `write_group` for the duration of its member writing.
     group_del: Option<u32>,
+}
+
+/// What a table style gives the text of one cell, its conditional parts merged.
+pub(crate) struct TableText {
+    /// Paragraph formatting, under the paragraph's styles (`StyleSheet::resolve_para_in`).
+    pub(crate) para: craft_wordmodel::props::ParaProps,
+    /// Run formatting, under the paragraph's styles (`StyleSheet::para_style_props_in`).
+    pub(crate) chr: craft_wordmodel::props::CharProps,
 }
 
 const CT_WML: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
