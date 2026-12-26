@@ -405,8 +405,11 @@ fn corrupted_files_never_panic() {
         let bytes = img.write();
         assert!(read_all(&bytes).is_ok());
         let mut state = 0x9e37_79b9_u32;
-        // The gate runs a divisor's fraction of the rounds; nightly runs all.
-        for _ in 0..2000 / craft_testkit::hostile::divisor() {
+        let rounds = 2_000;
+        // The native gate can sample the sweep. The divisor reads a process environment variable.
+        #[cfg(not(target_arch = "wasm32"))]
+        let rounds = rounds / craft_testkit::hostile::divisor();
+        for _ in 0..rounds {
             let mut b = bytes.clone();
             for _ in 0..3 {
                 state ^= state << 13;
@@ -1002,6 +1005,119 @@ fn the_pixel_budget_is_charged_before_decoding_and_decoding_can_be_cancelled() {
     assert!(xcf.layer_pixels(0, &mut budget, GO).is_ok());
     assert_eq!(budget, 5);
     assert_eq!(xcf.layer_pixels(0, &mut MAX_PIXEL_BYTES.clone(), &|| false), Err(Error::Cancelled));
+}
+
+#[test]
+fn tile_tables_are_terminated_and_cannot_point_into_themselves() {
+    let mut img = TestImage::rgb8(1, 1);
+    img.compression = Compression::None;
+    img.layers.push(TestLayer::rgba("L", 1, 1, vec![22, 44, 66, 255]));
+    let mut file = W { out: img.write(), wide: true };
+    let xcf = open(&file.out).unwrap();
+    let hierarchy = xcf.image.layers[0].hierarchy;
+    let level = xcf.c.at(hierarchy + 12).ptr().unwrap();
+    let tile_slot = level + 8;
+    let terminator = tile_slot + 8;
+    assert_eq!(pixels(&xcf, 0).data[3], 1.0);
+
+    let valid = file.out.clone();
+    file.patch(terminator, 1);
+    assert!(read_all(&file.out).is_err(), "a nonzero tile-list terminator must be rejected");
+
+    file.out = valid;
+    file.patch(tile_slot, terminator);
+    assert!(read_all(&file.out).is_err(), "a tile cannot use the pointer table as pixel data");
+}
+
+#[test]
+fn nonincreasing_tile_offsets_are_rejected() {
+    let mut img = TestImage::rgb8(TILE + 1, 1);
+    img.compression = Compression::None;
+    img.layers.push(TestLayer::rgba("L", TILE + 1, 1, rgba(TILE + 1, 1, |_, _| [22, 44, 66, 255])));
+    let mut file = W { out: img.write(), wide: true };
+    let xcf = open(&file.out).unwrap();
+    let hierarchy = xcf.image.layers[0].hierarchy;
+    let level = xcf.c.at(hierarchy + 12).ptr().unwrap();
+    let first_tile = xcf.c.at(level + 8).ptr().unwrap();
+    assert!(read_all(&file.out).is_ok());
+    file.patch(level + 16, first_tile);
+    assert!(read_all(&file.out).is_err());
+}
+
+#[test]
+fn raw_tile_before_level_table_is_bounded_by_the_table() {
+    const WIDTH: u32 = 3;
+    const HEIGHT: u32 = 2;
+    const SAMPLES: [u8; 6] = [0, 29, 113, 177, 219, 255];
+
+    fn append_words(bytes: &mut Vec<u8>, values: &[u32]) {
+        for value in values {
+            bytes.extend_from_slice(&value.to_be_bytes());
+        }
+    }
+
+    fn patch_pointer(bytes: &mut [u8], slot: usize, target: usize) {
+        bytes[slot..slot + 4].copy_from_slice(&u32::try_from(target).unwrap().to_be_bytes());
+    }
+
+    fn fixture(raw_samples: &[u8]) -> (Vec<u8>, usize) {
+        let mut bytes = b"gimp xcf file\0".to_vec();
+        append_words(&mut bytes, &[WIDTH, HEIGHT, 1]); // Grayscale canvas.
+        append_words(&mut bytes, &[17, 1]); // Compression property, one-byte payload.
+        bytes.push(0); // Raw tile data.
+        append_words(&mut bytes, &[0, 0]); // End of image properties.
+        let layer_pointer = bytes.len();
+        append_words(&mut bytes, &[0, 0, 0]); // Layer slot and both list terminators.
+
+        let layer_start = bytes.len();
+        patch_pointer(&mut bytes, layer_pointer, layer_start);
+        append_words(&mut bytes, &[WIDTH, HEIGHT, 2, 2]); // Gray layer and name length.
+        bytes.extend_from_slice(b"G\0");
+        append_words(&mut bytes, &[0, 0]); // End of layer properties.
+        let hierarchy_pointer = bytes.len();
+        append_words(&mut bytes, &[0, 0]); // Hierarchy slot and null mask.
+
+        let hierarchy = bytes.len();
+        patch_pointer(&mut bytes, hierarchy_pointer, hierarchy);
+        append_words(&mut bytes, &[WIDTH, HEIGHT, 1]); // One byte per pixel.
+        let level_pointer = bytes.len();
+        append_words(&mut bytes, &[0, 0]); // Active level slot and list terminator.
+
+        let tile = u32::try_from(bytes.len()).unwrap();
+        bytes.extend_from_slice(raw_samples);
+        let level = bytes.len();
+        patch_pointer(&mut bytes, level_pointer, level);
+        append_words(&mut bytes, &[WIDTH, HEIGHT, tile, 0]);
+
+        (bytes, hierarchy)
+    }
+
+    let (bytes, hierarchy) = fixture(&SAMPLES);
+    let xcf = Xcf::parse(&bytes).unwrap();
+    let mut byte_budget = 1024;
+    let pixels = xcf.hierarchy(hierarchy, 1, false, &mut byte_budget, &|| true).unwrap();
+    assert_eq!(pixels.data.len(), SAMPLES.len());
+    for (actual, expected) in pixels.data.iter().zip(SAMPLES) {
+        assert!((actual - f32::from(expected) / 255.0).abs() <= f32::EPSILON);
+    }
+
+    // Rebuild the metadata offsets with the shorter payload. The level table
+    // still parses, but its first byte cannot supply the missing sample.
+    let (bytes, hierarchy) = fixture(&SAMPLES[..SAMPLES.len() - 1]);
+    let xcf = Xcf::parse(&bytes).unwrap();
+    let mut byte_budget = 1024;
+    assert!(xcf.hierarchy(hierarchy, 1, false, &mut byte_budget, &|| true).is_err());
+}
+
+#[test]
+fn cancellation_precedes_drawable_traversal_and_budget_charge() {
+    let mut img = TestImage::rgb8(1, 1);
+    img.layers.push(TestLayer::rgba("L", 1, 1, vec![22, 44, 66, 255]));
+    let bytes = img.write();
+    let xcf = open(&bytes).unwrap();
+    let mut budget = 16;
+    assert_eq!(xcf.layer_pixels(0, &mut budget, &|| false), Err(Error::Cancelled));
+    assert_eq!(budget, 16);
 }
 
 #[test]

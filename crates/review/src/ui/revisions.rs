@@ -4,12 +4,12 @@ use craft_behavior::{Metrics, Sense};
 use craft_theme::variant::Variant;
 use craft_ui::buttons::{Button, Link};
 use craft_ui::contract::{
-    Common, Component, Container, ContainerProps, Cx, MeasureCx, NoValue, Outcome, Pad, PaintUi, Pattern, Props, Role, RowAlign, Show as _,
-    ShowContainer as _, Sizing, clicked,
+    Common, Component, Container, ContainerProps, Cx, MeasureCx, NoValue, Outcome, Pad, PaintUi, Pattern, Props, Role, Show as _, ShowContainer as _,
+    Sizing, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::primitives::PaintShape;
+use craft_ui::primitives::{PaintShape, Wrap};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use egui::{CornerRadius, Response, Ui, Vec2};
@@ -97,21 +97,18 @@ impl<'a> RevisionsPanel<'a> {
                     RevisionKind::Changed => &words.changed,
                 };
                 RevisionCard::new().show(ui, |ui, _| {
-                    Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
-                        Row::new().show(ui, |ui, _| {
-                            ChangeBar::new(kind.clone(), revision.kind).show(ui);
-                            if clicked(&Link::new(revision.heading.clone()).show(ui)) {
-                                actions.push(RevisionAction::Go(index));
-                            }
-                        });
-                        Row::new().show(ui, |ui, _| {
-                            if clicked(&Button::new(words.accept.clone()).variant(Variant::PRIMARY).show(ui)) {
-                                actions.push(RevisionAction::Accept(index));
-                            }
-                            if clicked(&Button::new(words.reject.clone()).show(ui)) {
-                                actions.push(RevisionAction::Reject(index));
-                            }
-                        });
+                    // The heading takes the room the buttons leave and elides in it, so Accept and Reject stay whole.
+                    Row::new().fill_width().show(ui, |ui, _| {
+                        ChangeBar::new(kind.clone(), revision.kind).show(ui);
+                        if clicked(&Link::new(revision.heading.clone()).wrap(Wrap::Elide).sizing(Sizing::FillWidth).show(ui)) {
+                            actions.push(RevisionAction::Go(index));
+                        }
+                        if clicked(&Button::new(words.accept.clone()).variant(Variant::PRIMARY).show(ui)) {
+                            actions.push(RevisionAction::Accept(index));
+                        }
+                        if clicked(&Button::new(words.reject.clone()).show(ui)) {
+                            actions.push(RevisionAction::Reject(index));
+                        }
                     });
                     for detail in revision.details.iter().take(DETAIL_LINES) {
                         Text::new(words.detail_line.fill(&[("detail", detail.as_str())])).role(TypeRole::Caption).shade(Shade::Muted).show(ui);

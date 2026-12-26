@@ -27,7 +27,16 @@ pub fn egui_focused(ctx: &Context) -> Option<Id> {
 /// Registers a shape of `owner` at `rect` on the layer of `ui` that senses a press as `sense` says, as a
 /// component's sensing core does; the next pass's presses resolve over it.
 pub fn press_shape(ui: &Ui, rect: Rect, sense: Sense, owner: Id) {
-    let shape = Shape::new(rect.into(), sense, owner, None, HitPriority::new(HitLevel::Background, 0), 0);
+    record_press_shape(ui, rect, sense, owner, None);
+}
+
+/// [`press_shape`] of the part `part` of `owner`.
+pub(super) fn press_part(ui: &Ui, rect: Rect, sense: Sense, owner: Id, part: PartRef) {
+    record_press_shape(ui, rect, sense, owner, Some(part));
+}
+
+fn record_press_shape(ui: &Ui, rect: Rect, sense: Sense, owner: Id, part: Option<PartRef>) {
+    let shape = Shape::new(rect.into(), sense, owner, part, HitPriority::new(HitLevel::Background, 0), 0);
     let layer = fixture::layer_of(ui);
     pointer::record_shapes(ui.ctx(), layer, owner, ui.clip_rect(), [shape]);
     pointer::record_widgets(ui.ctx(), layer, owner, &[owner], sense.contains(Sense::CLICK));
@@ -48,6 +57,11 @@ pub use crate::runtime::egui::fixture::AccessActionKind;
 /// An AccessKit action request for the node numbered by `target`.
 pub fn access_request(kind: AccessActionKind, target: Id) -> Event {
     fixture::access_request(kind, target)
+}
+
+/// An AccessKit action request for the node of `target`, a part's node included, to send among other events of a pass.
+pub fn access_request_on(kind: AccessActionKind, target: &crate::testing::Target) -> Event {
+    fixture::access_request_node(kind, target.node)
 }
 
 /// An AccessKit `SetValue` request of `value` for the node of `target`.
@@ -158,7 +172,7 @@ pub fn activated_member(ctx: &Context, root: Id) -> Option<Id> {
 
 /// Registers an AccessKit node so a request that targets it reaches `owner`.
 pub fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<PartRef>, focusable: bool) {
-    keys::register_node(ctx, node, owner, part, focusable);
+    keys::register_node(ctx, node, owner, part, focusable, false);
 }
 
 /// The rect `id`'s context request of this pass opens at, when it made one.

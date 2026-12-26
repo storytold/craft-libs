@@ -32,7 +32,8 @@ mpegts = []
 vmd = []
 # Ogg demuxer (Ogg Opus and Vorbis mapping, `craft_media::ogg`).
 ogg = []
-# Serialize and Deserialize for `Container`, `CodecId`, `CodecParams` and `PcmFormat`.
+# Serialize and Deserialize for `Container`, `CodecId`, `CodecParams`, `PcmFormat` and
+# `dolby_vision::DolbyVisionSummary`.
 serde = ["dep:serde"]
 
 [dependencies]

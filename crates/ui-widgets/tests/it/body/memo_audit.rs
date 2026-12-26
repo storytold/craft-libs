@@ -8,6 +8,7 @@ use craft_ui::contract::{
     Bind, ContainerProps, Entry, Lazy, MemoProps, MemoView, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _,
 };
 use craft_ui::form::Field;
+use craft_ui::layout_components::Stack;
 use craft_ui::list::{List, ListRow};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::lock_keys;
@@ -384,6 +385,38 @@ fn a_card_holding_a_scrolling_body_replays_moved_with_its_rows_places() {
     frames.idle(SETTLE, &mut show);
 }
 
+/// A view holding a list of a few rows.
+#[derive(MemoProps)]
+struct ListCard {}
+
+fn list_card(_: &mut ListCard, ui: &mut Ui) {
+    let keys: Vec<usize> = (0..3).collect();
+    let source = craft_behavior::keyed(&keys, |key: &usize| *key);
+    List::new("Rows").show_items(ui, &source, &mut |key, _| ListRow::new(format!("Row {key}")));
+}
+
+/// A view whose list rows a move takes out past the top of the clip around it replays as a run there reports: a row
+/// reports the share of it its list's view shows, which moves with the view, not the share the clip around the view
+/// leaves, which a replay cannot know.
+#[trial]
+fn a_view_whose_list_rows_move_out_of_the_clip_around_it_replays_with_the_rows_bounds_of_a_run() {
+    let mut frames = Frames::new();
+    audit_replays(&frames.ctx, true);
+    let top = Cell::new(40.0);
+    let mut show = |ui: &mut Ui| {
+        ui.set_clip_rect(Rect::from_min_max(Pos2::new(0.0, 30.0), Pos2::new(400.0, 400.0)));
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, top.get()), Vec2::new(200.0, 120.0)), |ui| {
+            MemoView::new("list card", ListCard {}, list_card).show(ui);
+        });
+    };
+    frames.idle(SETTLE, &mut show);
+    top.set(20.0);
+    frames.frame(vec![], &mut show);
+    let runs = last_frame_memo_runs(&frames.ctx);
+    assert!(runs.iter().any(|(name, _, run)| name.contains("ListCard") && *run == MemoRun::Replayed), "the moved view replayed: {runs:?}");
+    frames.idle(SETTLE, &mut show);
+}
+
 /// A card on half points moved by whole pixels replays while it keeps its side of zero, and runs when the move takes it
 /// across: paint rounds a half pixel away from zero, so across zero the card snaps one pixel off the move. The audit
 /// finds every replay equal to a run.
@@ -512,6 +545,39 @@ fn a_view_back_after_frames_away_replays_under_the_audit() {
     let ran = last_frame_memo_runs(fixture.ctx());
     assert!(!ran.iter().any(|(_, _, run)| *run == MemoRun::Ran), "the views replay: {ran:?}");
     assert!((middle_of(&fixture, "Mode", region(0)) - label).abs() <= 0.5, "the label shows where it was before the view went away");
+}
+
+/// A view in a scroll area keeps its id when a component shown before it gives the container around it another `Auto`
+/// ordinal. Its kept run names the container of its run as its parent, so the view runs once there, and then replays.
+#[trial]
+fn a_view_whose_container_takes_another_id_runs_once_there() {
+    let above = Rc::new(Cell::new(false));
+    let shown = Rc::clone(&above);
+    let mut fixture = Fixture::new(move |ui| {
+        in_region(ui, region(0), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("area").show(ui, |ui, _| {
+                if shown.get() {
+                    Stack::new().show(ui, |ui, _| ui.allocate_space(Vec2::new(1.0, 10.0)));
+                } else {
+                    ui.allocate_space(Vec2::new(1.0, 10.0));
+                }
+                Stack::new().show(ui, |ui, _| {
+                    MemoView::new("members", Members { radios: false }, members).show(ui);
+                });
+            });
+        });
+    });
+    fixture.room(Vec2::new(400.0, 200.0)).settle();
+    audit_replays(fixture.ctx(), true);
+    for on in [true, false] {
+        above.set(on);
+        fixture.frame(vec![]);
+        let shown: Vec<_> = last_pass_memo_runs(fixture.ctx()).into_iter().map(|(_, _, run)| run).collect();
+        assert_eq!(shown, [MemoRun::Ran], "the view runs in its container's new id");
+        fixture.frame(vec![]);
+        let shown: Vec<_> = last_pass_memo_runs(fixture.ctx()).into_iter().map(|(_, _, run)| run).collect();
+        assert_eq!(shown, [MemoRun::Replayed], "the view replays in the next frame");
+    }
 }
 
 /// An options bar's members: a caption, or a radio group in its place.

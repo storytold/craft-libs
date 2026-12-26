@@ -1,0 +1,3 @@
+# The vendored sources use rustfmt's default configuration. This file keeps
+# `cargo fmt --all`, which also formats path dependencies, from applying the
+# workspace's rustfmt.toml to them.

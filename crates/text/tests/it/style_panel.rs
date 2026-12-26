@@ -6,8 +6,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::Selection;
-use craft_text::ui::style_panel::{TextStyleAction, TextStyleKind, TextStyleRow, TextStylesPanel};
-use craft_ui::contract::{Bind, Role};
+use craft_text::ui::style_panel::{RedefineUnchanged, TextStyleAction, TextStyleCommand, TextStyleKind, TextStyleRow, TextStylesPanel};
+use craft_ui::contract::{Bind, Role, Validity};
+use craft_ui::runtime::commands::{self, FireSource};
+use craft_ui::runtime::env::Message;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers};
 
@@ -139,6 +142,43 @@ fn a_rows_menu_redefines_and_clears_the_overrides_of_that_rows_style() {
     assert_eq!(menu_ran(&mut fixture, &state, "None", "Redefine Style"), vec![], "None is never redefined");
 }
 
+/// `redefine_unchanged` greys Redefine on the footer button and in the panel menu while the text has no overrides; with
+/// overrides both have it, and a row's own menu always has it.
+#[trial]
+fn redefine_unchanged_sets_where_text_without_overrides_offers_redefine() {
+    for (redefine_unchanged, button, menu) in
+        [(RedefineUnchanged::Everywhere, true, true), (RedefineUnchanged::PanelMenu, false, true), (RedefineUnchanged::Nowhere, false, false)]
+    {
+        for overridden in [false, true] {
+            let case = format!("{redefine_unchanged:?}, overridden {overridden}");
+            let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
+            let shared = state.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")];
+                let mut guard = shared.borrow_mut();
+                let (selection, actions) = &mut *guard;
+                let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection))
+                    .current(Some(1), overridden)
+                    .redefine_unchanged(redefine_unchanged)
+                    .target(true)
+                    .show(ui);
+                actions.extend(out.action);
+            });
+            fixture.idle(10);
+            let redefined = |offered: bool| if offered { vec![TextStyleAction::Redefine(1)] } else { vec![] };
+            let footer = fixture.by_label("Redefine style by current selection").expect("the footer's Redefine");
+            assert_eq!(fixture.tree().is_disabled_key(footer.node), !(button || overridden), "the footer button is greyed: {case}");
+            fixture.click(&footer).idle(4);
+            assert_eq!(std::mem::take(&mut state.borrow_mut().1), redefined(button || overridden), "the footer button: {case}");
+            let queued = commands::fire(fixture.ctx(), TextStyleCommand::Redefine, FireSource::Menu);
+            fixture.idle(4);
+            assert_eq!(queued, menu || overridden, "the panel menu's row is enabled: {case}");
+            assert_eq!(std::mem::take(&mut state.borrow_mut().1), redefined(menu || overridden), "the panel menu: {case}");
+            assert_eq!(menu_ran(&mut fixture, &state, "Strong", "Redefine Style"), vec![TextStyleAction::Redefine(2)], "a row's menu: {case}");
+        }
+    }
+}
+
 /// The selection the panel shows and the actions it reported.
 type Actions = Rc<RefCell<(Selection<u64>, Vec<TextStyleAction>)>>;
 
@@ -219,4 +259,551 @@ fn a_base_character_style_takes_options_duplicate_and_redefine_but_not_delete() 
     assert_eq!(menu_ran(&mut fixture, &state, "Normal", "Duplicate Style"), vec![TextStyleAction::Duplicate(0)], "the menu duplicates it");
     assert_eq!(menu_ran(&mut fixture, &state, "Normal", "Redefine Style"), vec![TextStyleAction::Redefine(0)], "the menu redefines it");
     assert_eq!(menu_ran(&mut fixture, &state, "Normal", "Delete Style"), vec![], "the menu does not delete it");
+}
+
+/// With `duplicate_none`, the footer, the row's menu and a drag onto New duplicate character style 0, which still takes
+/// no Style Options, Delete or Redefine and keeps its description.
+#[trial]
+fn duplicate_none_enables_only_duplicate_for_character_style_none() {
+    let state: Actions = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::new())));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis")];
+        let mut guard = shared.borrow_mut();
+        let (selection, actions) = &mut *guard;
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection))
+            .current(Some(0), true)
+            .target(true)
+            .duplicate_none(true)
+            .highlighting(true)
+            .show(ui);
+        actions.extend(out.action);
+    });
+    fixture.idle(10);
+    assert_eq!(description(&fixture, "None, overridden").as_deref(), Some("No character style"));
+
+    let mut press = |label: &str| {
+        let button = fixture.by_label(label).expect("the footer button");
+        fixture.click(&button).idle(4);
+        std::mem::take(&mut state.borrow_mut().1)
+    };
+    assert_eq!(press("Duplicate style"), vec![TextStyleAction::Duplicate(0)]);
+    for label in ["Style Options…", "Delete style", "Redefine style by current selection"] {
+        assert_eq!(press(label), vec![], "{label}");
+    }
+    assert_eq!(menu_ran(&mut fixture, &state, "None, overridden", "Duplicate Style"), vec![TextStyleAction::Duplicate(0)]);
+    for item in ["Style Options…", "Delete Style", "Redefine Style"] {
+        assert_eq!(menu_ran(&mut fixture, &state, "None, overridden", item), vec![], "{item}");
+    }
+
+    // A disabled item leaves its menu open, over the row the drag starts on.
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let none = fixture.by_label("None, overridden").expect("the None row is shown");
+    let new = fixture.by_label("Create new style (from the selected type)").expect("the New footer button");
+    fixture.advance(1.0).drag(&none, new.center() - none.center()).idle(4);
+    let taken = std::mem::take(&mut state.borrow_mut().1);
+    assert!(taken.contains(&TextStyleAction::Duplicate(0)), "a drag onto New duplicates it: {taken:?}");
+}
+
+/// A Character Styles panel with [`TextStylesPanel::layer_clicks`] and without the Alt-click tip: None, Emphasis (in use,
+/// overridden) and Strong.
+fn layer_panel() -> (Fixture, Actions) {
+    let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")];
+        let mut guard = shared.borrow_mut();
+        let (selection, actions) = &mut *guard;
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection))
+            .current(Some(1), true)
+            .target(true)
+            .layer_clicks(true)
+            .alt_click_tip(false)
+            .show(ui);
+        actions.extend(out.action);
+    });
+    fixture.idle(10);
+    (fixture, state)
+}
+
+/// With `layer_clicks`, Shift-click applies as a click does and Alt-click neither applies nor selects, whether the row
+/// is selected already or not, and also when the click goes down and up in one frame. Other clicks and the keys act as
+/// without it.
+#[trial]
+fn layer_clicks_apply_with_shift_and_ignore_alt() {
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+    let (mut fixture, state) = layer_panel();
+    let mut click = |row: &str, held: u64, mods: Modifiers, one_frame: bool| {
+        state.borrow_mut().0 = Selection::single(held);
+        let target = fixture.by_label(row).expect("the row is shown");
+        fixture.advance(1.0).hold(mods);
+        if one_frame {
+            let at = target.center();
+            fixture.frame(vec![pointer::moved(at)]);
+            fixture.frame(vec![button(at, true, mods), button(at, false, mods)]);
+        } else {
+            fixture.click(&target);
+        }
+        fixture.idle(4).hold(Modifiers::NONE);
+        fixture.idle(2);
+        let mut state = state.borrow_mut();
+        (state.0.items.clone(), std::mem::take(&mut state.1))
+    };
+    for one_frame in [false, true] {
+        assert_eq!(
+            click("Strong", 1, Modifiers::SHIFT, one_frame),
+            (vec![2], vec![TextStyleAction::apply(2, false)]),
+            "Shift, one frame {one_frame}"
+        );
+        assert_eq!(click("Strong", 1, Modifiers::ALT, one_frame), (vec![1], vec![]), "Alt, one frame {one_frame}");
+        assert_eq!(click("Emphasis, overridden", 1, Modifiers::ALT, one_frame), (vec![1], vec![]), "Alt on the selected row, one frame {one_frame}");
+        assert_eq!(click("None", 1, Modifiers::ALT, one_frame), (vec![1], vec![]), "Alt on None, one frame {one_frame}");
+    }
+    assert_eq!(click("Strong", 1, Modifiers::NONE, false), (vec![2], vec![TextStyleAction::apply(2, false)]), "a click applies");
+    assert_eq!(click("Strong", 1, Modifiers::SHIFT | Modifiers::ALT, false).1, vec![], "Shift and Alt together apply nothing, as before");
+
+    // Alt goes down after the button came up, in the same frame: still a Shift-click.
+    let strong = fixture.by_label("Strong").expect("the row is shown");
+    let at = strong.center();
+    fixture.advance(1.0).frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![button(at, true, Modifiers::SHIFT)]);
+    fixture.hold(Modifiers::SHIFT | Modifiers::ALT).frame(vec![button(at, false, Modifiers::SHIFT)]);
+    fixture.idle(4).hold(Modifiers::NONE);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(2, false)], "the overrides stay");
+
+    // A window that just took the focus hears of the held key only after the click, whose events name none. The key goes
+    // in as its own event, since the fixture would add a key it holds to the click.
+    for (held, ran) in [(Modifiers::ALT, vec![]), (Modifiers::SHIFT, vec![TextStyleAction::apply(2, false)])] {
+        state.borrow_mut().0 = Selection::single(1);
+        fixture.advance(1.0).frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![button(at, true, Modifiers::NONE)]);
+        fixture.frame(vec![button(at, false, Modifiers::NONE), egui::Event::ModifiersChanged(held)]);
+        fixture.idle(4).frame(vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
+        let selected = if ran.is_empty() { 1 } else { 2 };
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), ran, "{held:?} held");
+        assert_eq!(state.borrow().0.items, [selected], "{held:?} held");
+    }
+
+    // The Alt double click selects the row whose options it opens.
+    state.borrow_mut().0 = Selection::single(1);
+    fixture.advance(1.0).hold(Modifiers::ALT);
+    fixture.click(&strong).click(&strong).idle(4);
+    fixture.hold(Modifiers::NONE).idle(2);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::Options(2)]);
+    assert_eq!(state.borrow().0.items, [2]);
+
+    fixture.advance(1.0).click(&strong).idle(4);
+    std::mem::take(&mut state.borrow_mut().1);
+    fixture.hold(Modifiers::ALT).key(Key::Enter, Modifiers::ALT).idle(4);
+    fixture.hold(Modifiers::NONE).idle(2);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(2, true)], "Alt+Enter acts as without the switch");
+
+    // AccessKit's click is no pointer click: with Alt held it selects and applies, as without the switch.
+    state.borrow_mut().0 = Selection::single(1);
+    fixture.advance(1.0).hold(Modifiers::ALT);
+    fixture.access(AccessActionKind::Click, &strong).idle(4);
+    fixture.hold(Modifiers::NONE).idle(2);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(2, true)], "AccessKit's Alt click");
+    assert_eq!(state.borrow().0.items, [2]);
+}
+
+/// Without `alt_click_tip` a row's description leaves Alt-click out; the default keeps it ([`ROW_TIP`]).
+#[trial]
+fn a_row_does_not_describe_an_alt_click_the_app_turned_off() {
+    let (fixture, _state) = layer_panel();
+    let tip = description(&fixture, "Strong").expect("the row has a description");
+    assert!(!tip.contains("Alt") && tip.contains("Style Options"), "{tip}");
+    let (fixture, _state) = character_panel("None", false);
+    assert_eq!(description(&fixture, "Emphasis, overridden").as_deref(), Some(ROW_TIP));
+}
+
+/// A right-click that moves before its release asks for no row's menu; it must not bring back the menu of the row
+/// right-clicked before, whose items would act on that style (photocraft#23505).
+#[trial]
+fn a_moved_right_click_never_opens_the_previous_rows_menu() {
+    let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")];
+        let mut guard = shared.borrow_mut();
+        let (selection, actions) = &mut *guard;
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection)).target(true).show(ui);
+        actions.extend(out.action);
+    });
+    fixture.idle(10);
+    let options = |fixture: &Fixture| {
+        let rows = fixture.by_role(Role::MENU_ITEM);
+        rows.into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Style Options…"))
+    };
+    let emphasis = fixture.by_label("Emphasis").expect("the Emphasis row is shown").center();
+    fixture.frame(vec![pointer::moved(emphasis)]);
+    fixture.frame(vec![pointer::secondary(emphasis, true)]);
+    fixture.frame(vec![pointer::secondary(emphasis, false)]);
+    fixture.idle(2);
+    assert!(options(&fixture).is_some(), "the menu of Emphasis opened");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(options(&fixture).is_none(), "Escape closed it");
+    state.borrow_mut().1.clear();
+
+    let strong = fixture.by_label("Strong").expect("the Strong row is shown").center();
+    let moved = strong + egui::Vec2::new(12.0, 0.0);
+    fixture.frame(vec![pointer::moved(strong)]);
+    fixture.frame(vec![pointer::secondary(strong, true)]);
+    fixture.frame(vec![pointer::moved(moved)]);
+    fixture.frame(vec![pointer::secondary(moved, false)]);
+    fixture.idle(3);
+    // Whatever menu the release opened, its Style Options… must not reach the style right-clicked before.
+    if let Some(item) = options(&fixture) {
+        fixture.click(&item).idle(4);
+    }
+    assert!(!state.borrow().1.contains(&TextStyleAction::Options(1)), "the style right-clicked before gets no action");
+}
+
+/// A Character Styles panel with [`TextStylesPanel::pick_several`]: None, Emphasis (in use, overridden), Strong and Code.
+fn picking_panel() -> (Fixture, Actions) {
+    let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Code")];
+        let mut guard = shared.borrow_mut();
+        let (selection, actions) = &mut *guard;
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection))
+            .current(Some(1), true)
+            .target(true)
+            .pick_several(true)
+            .show(ui);
+        actions.extend(out.action);
+    });
+    fixture.idle(10);
+    (fixture, state)
+}
+
+/// Clicks the row named `row` with `mods` held, apart from earlier clicks, and returns the actions it reported.
+fn click_row(fixture: &mut Fixture, state: &Actions, row: &str, mods: Modifiers) -> Vec<TextStyleAction> {
+    let at = fixture.by_label(row).expect("the row is shown");
+    fixture.advance(1.0).hold(mods);
+    fixture.click(&at).idle(4);
+    fixture.hold(Modifiers::NONE);
+    std::mem::take(&mut state.borrow_mut().1)
+}
+
+/// The selected styles, in ascending order.
+fn picked(state: &Actions) -> Vec<u64> {
+    let mut ids = state.borrow().0.items.clone();
+    ids.sort_unstable();
+    ids
+}
+
+/// With `pick_several`, a Cmd-click adds and removes rows and applies nothing, Shift selects no range, and a plain
+/// click goes back to one row and applies it.
+#[trial]
+fn picking_several_toggles_rows_without_applying_and_selects_no_range() {
+    let (mut fixture, state) = picking_panel();
+    assert_eq!(click_row(&mut fixture, &state, "Code", Modifiers::COMMAND), vec![], "a Cmd-click applies nothing");
+    assert_eq!(picked(&state), [1, 3], "with nothing picked, the style in use counts as picked");
+    click_row(&mut fixture, &state, "Strong", Modifiers::COMMAND);
+    assert_eq!(picked(&state), [1, 2, 3]);
+    click_row(&mut fixture, &state, "Code", Modifiers::COMMAND);
+    assert_eq!(picked(&state), [1, 2], "a Cmd-click on a selected row takes it out");
+    fixture.advance(1.0).key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![], "Enter applies no style while several are selected");
+
+    assert_eq!(click_row(&mut fixture, &state, "Strong", Modifiers::NONE), vec![TextStyleAction::apply(2, false)]);
+    assert_eq!(picked(&state), [2], "a plain click on one of several leaves that one");
+    click_row(&mut fixture, &state, "Strong", Modifiers::COMMAND);
+    assert_eq!(picked(&state), [2], "a Cmd-click on the only selected row keeps it");
+
+    for mods in [Modifiers::SHIFT, Modifiers::COMMAND | Modifiers::SHIFT] {
+        click_row(&mut fixture, &state, "Strong", Modifiers::NONE);
+        state.borrow_mut().0 = Selection::single(1);
+        click_row(&mut fixture, &state, "Code", mods);
+        assert_eq!(picked(&state), [3], "no range from one row: {mods:?}");
+        state.borrow_mut().0 = Selection::new(vec![1, 2], Some(1), Some(1));
+        click_row(&mut fixture, &state, "Code", mods);
+        assert_eq!(picked(&state), [3], "no range from several rows: {mods:?}");
+    }
+}
+
+/// A Cmd-click toggles its row and applies nothing however its keys and its button fall into frames: all in one frame, as
+/// a quick click on a slow machine does, and with the key let go before the button.
+#[trial]
+fn a_quick_cmd_click_toggles_and_applies_nothing() {
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+    for one_frame in [true, false] {
+        let (mut fixture, state) = picking_panel();
+        click_row(&mut fixture, &state, "Strong", Modifiers::NONE);
+        let mut quick = |row: &str| {
+            let at = fixture.by_label(row).expect("the row is shown").center();
+            fixture.advance(1.0).frame(vec![pointer::moved(at)]);
+            if one_frame {
+                fixture.frame(vec![button(at, true, Modifiers::COMMAND), button(at, false, Modifiers::COMMAND)]);
+            } else {
+                fixture.hold(Modifiers::COMMAND);
+                fixture.frame(vec![button(at, true, Modifiers::COMMAND)]);
+                fixture.hold(Modifiers::NONE);
+                fixture.idle(1);
+                fixture.frame(vec![button(at, false, Modifiers::NONE)]);
+            }
+            fixture.idle(4);
+            (picked(&state), std::mem::take(&mut state.borrow_mut().1))
+        };
+        assert_eq!(quick("Code"), (vec![2, 3], vec![]), "one frame {one_frame}");
+        assert_eq!(quick("Strong"), (vec![3], vec![]), "one frame {one_frame}");
+        assert_eq!(quick("Code"), (vec![3], vec![]), "the only row stays, one frame {one_frame}");
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(3, false)], "Enter still applies the row");
+    }
+}
+
+/// The list shows nothing of a kept selection, so Cmd-click there selects no second row that Delete would take along.
+#[trial]
+fn a_kept_selection_picks_one_row() {
+    let actions = Rc::new(RefCell::new(Vec::<TextStyleAction>::new()));
+    let shared = actions.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")];
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::kept())
+            .current(Some(1), false)
+            .target(true)
+            .pick_several(true)
+            .show(ui);
+        shared.borrow_mut().extend(out.action);
+    });
+    fixture.idle(10);
+    let row = fixture.by_label("Strong").expect("the row is shown");
+    fixture.advance(1.0).hold(Modifiers::COMMAND);
+    fixture.click(&row).idle(4);
+    fixture.hold(Modifiers::NONE).idle(2);
+    let delete = fixture.by_label("Delete style").expect("the footer button is shown");
+    fixture.advance(1.0).click(&delete).idle(4);
+    let ran = std::mem::take(&mut *actions.borrow_mut());
+    assert!(matches!(ran[..], [TextStyleAction::Delete(_)]), "{ran:?}");
+}
+
+/// The keyboard picks several rows too: Cmd+arrow moves without picking, Ctrl+Space adds the row. On macOS those are two
+/// keys, so Command is up before Control+Space. The list takes the toggle only while Control or Command is held, so Control
+/// goes down a frame before Space, as on a keyboard.
+#[trial]
+fn picking_several_works_from_the_keyboard() {
+    use craft_host::target::Os;
+    for os in [Os::Mac, Os::Windows, Os::Linux] {
+        let (mut fixture, state) = picking_panel();
+        fixture.os(os).idle(2);
+        click_row(&mut fixture, &state, "Strong", Modifiers::NONE);
+        assert_eq!(picked(&state), [2], "{os:?}");
+        fixture.key(Key::ArrowDown, Modifiers::COMMAND).idle(2);
+        assert_eq!(picked(&state), [2], "the arrow picked nothing, {os:?}");
+        let (space, control) = craft_behavior::keys::COLLECTION_TOGGLE_CHORD.to_egui_input(craft_keymap::egui::platform(fixture.ctx()));
+        fixture.hold(control).idle(1).key(space, control).hold(Modifiers::NONE).idle(2);
+        assert_eq!(picked(&state), [2, 3], "{os:?}");
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![], "and applied nothing, {os:?}");
+        fixture.key(Key::Delete, Modifiers::NONE).idle(4);
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::DeleteHighlighted], "{os:?}");
+    }
+}
+
+/// While several rows are selected, Delete is the only footer button and row menu entry on a style that is enabled.
+#[trial]
+fn several_picked_rows_leave_only_delete() {
+    const FOOTER: [&str; 5] =
+        ["Clear Override", "Redefine style by current selection", "Create new style (from the selected type)", "Duplicate style", "Style Options…"];
+    let (mut fixture, state) = picking_panel();
+    let ran = |fixture: &mut Fixture, state: &Actions, name: &str| {
+        let button = fixture.by_label(name).expect("the footer button is shown");
+        fixture.advance(1.0).click(&button).idle(4);
+        std::mem::take(&mut state.borrow_mut().1)
+    };
+    for several in [false, true] {
+        let rows = if several { vec![1, 2] } else { vec![1] };
+        state.borrow_mut().0 = Selection::new(rows, Some(1), Some(1));
+        fixture.idle(4);
+        for name in FOOTER {
+            assert_eq!(ran(&mut fixture, &state, name).is_empty(), several, "{name}, several {several}");
+        }
+    }
+    assert_eq!(ran(&mut fixture, &state, "Delete style"), vec![TextStyleAction::DeleteHighlighted]);
+    for item in ["Style Options…", "Duplicate Style", "Redefine Style", "Clear Override"] {
+        assert_eq!(menu_ran(&mut fixture, &state, "Strong", item), vec![], "{item}");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        state.borrow_mut().0 = Selection::new(vec![1, 2], Some(1), Some(1));
+        fixture.idle(4);
+    }
+    assert_eq!(menu_ran(&mut fixture, &state, "Strong", "Delete Style"), vec![TextStyleAction::DeleteHighlighted]);
+}
+
+/// Delete and Enter act on the styles still selected after a Cmd-click took one out, not on the row the click left the
+/// list's keyboard lead on.
+#[trial]
+fn delete_and_enter_act_on_what_a_cmd_click_left_selected() {
+    let (mut fixture, state) = picking_panel();
+    click_row(&mut fixture, &state, "Emphasis, overridden", Modifiers::NONE);
+    click_row(&mut fixture, &state, "Strong", Modifiers::COMMAND);
+    click_row(&mut fixture, &state, "Code", Modifiers::COMMAND);
+    assert_eq!(picked(&state), [1, 2, 3]);
+    click_row(&mut fixture, &state, "Code", Modifiers::COMMAND);
+    assert_eq!(picked(&state), [1, 2], "the click took Code out");
+    fixture.advance(1.0).key(Key::Delete, Modifiers::NONE).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::DeleteHighlighted], "Delete takes the selected styles");
+
+    click_row(&mut fixture, &state, "Strong", Modifiers::COMMAND);
+    assert_eq!(picked(&state), [1], "the click took Strong out");
+    fixture.advance(1.0).key(Key::Delete, Modifiers::NONE).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::Delete(1)], "Delete takes the style still selected");
+    fixture.advance(1.0).key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(1, false)], "Enter applies the style still selected");
+}
+
+/// With several styles selected, a Shift-click on one of them whose press, release and key-up share one frame leaves that
+/// style selected, and a Shift+right-click on one of them keeps the selection for its menu.
+#[trial]
+fn shift_gestures_on_one_of_several_selected_styles_keep_the_selection_they_act_on() {
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+    let (mut fixture, state) = picking_panel();
+    state.borrow_mut().0 = Selection::new(vec![1, 2, 3], Some(1), Some(1));
+    fixture.idle(4);
+    let at = fixture.by_label("Strong").expect("the row is shown").center();
+    fixture.advance(1.0).frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![button(at, true, Modifiers::SHIFT), button(at, false, Modifiers::SHIFT)]);
+    fixture.idle(4);
+    assert_eq!(picked(&state), [2], "a quick Shift-click leaves the row selected");
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![], "and applies nothing");
+
+    state.borrow_mut().0 = Selection::new(vec![1, 2, 3], Some(1), Some(1));
+    fixture.idle(4);
+    fixture.advance(1.0).hold(Modifiers::SHIFT);
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.hold(Modifiers::NONE);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), [1, 2, 3], "a Shift+right-click on a selected row keeps the selection");
+    let rows = fixture.by_role(Role::MENU_ITEM);
+    let delete =
+        rows.iter().find(|target| fixture.tree().name_of(target.node) == Some("Delete Style")).copied().expect("the row menu has Delete Style");
+    fixture.click(&delete).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::DeleteHighlighted], "the row menu deletes all of them");
+}
+
+/// A right-click that holds Cmd on a style that is not selected picks that style for its menu, as a right-click does in a
+/// single selection: the menu's Delete takes that style alone, not that style and the ones selected before.
+#[trial]
+fn a_cmd_right_click_on_an_unselected_style_picks_it_alone_for_its_menu() {
+    let (mut fixture, state) = picking_panel();
+    click_row(&mut fixture, &state, "Strong", Modifiers::NONE);
+    assert_eq!(picked(&state), [2]);
+    let at = fixture.by_label("Code").expect("the row is shown").center();
+    fixture.advance(1.0).hold(Modifiers::COMMAND);
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.hold(Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(picked(&state), [3], "the right-click picked the row alone");
+    let rows = fixture.by_role(Role::MENU_ITEM);
+    let delete =
+        rows.iter().find(|target| fixture.tree().name_of(target.node) == Some("Delete Style")).copied().expect("the row menu has Delete Style");
+    fixture.click(&delete).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::Delete(3)], "the row menu deletes that style alone");
+}
+
+/// A check on the bound selection that refuses a pick leaves the selection as it was: the list wrote the pick without the
+/// check, so the panel puts the held rows back and Delete still acts on them.
+#[trial]
+fn a_check_that_refuses_a_picked_batch_keeps_the_selection() {
+    let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Code")];
+        let mut guard = shared.borrow_mut();
+        let (selection, actions) = &mut *guard;
+        let check = |held: &Selection<u64>| {
+            if held.items.contains(&2) && held.items.contains(&3) {
+                Validity::Refuse(Message::new("Strong and Code cannot be deleted together".to_owned()))
+            } else {
+                Validity::Ok
+            }
+        };
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection).check(check))
+            .current(Some(1), true)
+            .target(true)
+            .pick_several(true)
+            .show(ui);
+        actions.extend(out.action);
+    });
+    fixture.idle(10);
+    click_row(&mut fixture, &state, "Strong", Modifiers::NONE);
+    click_row(&mut fixture, &state, "Code", Modifiers::COMMAND);
+    assert_eq!(picked(&state), [2], "the refused batch is not selected");
+    fixture.advance(1.0).key(Key::Delete, Modifiers::NONE).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::Delete(2)], "Delete acts on the style still selected");
+}
+
+/// A panel of `kind` with the four-button footer over style 0, "Emphasis" (current and overridden) and "Strong", whose
+/// rows can be dragged.
+fn four_button_panel(kind: TextStyleKind) -> (Fixture, Actions) {
+    let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")];
+        let mut guard = shared.borrow_mut();
+        let (selection, actions) = &mut *guard;
+        let out = TextStylesPanel::new("Styles", kind, &rows, Bind::bound(selection))
+            .current(Some(1), true)
+            .target(true)
+            .highlighting(true)
+            .four_button_footer(true)
+            .show(ui);
+        actions.extend(out.action);
+    });
+    fixture.idle(10);
+    (fixture, state)
+}
+
+/// The names of the panel's buttons from left to right.
+fn button_names(fixture: &Fixture) -> Vec<String> {
+    let mut buttons = fixture.by_role(Role::BUTTON);
+    buttons.sort_by(|a, b| a.center().x.total_cmp(&b.center().x));
+    buttons.iter().map(|button| fixture.tree().name_of(button.node).unwrap_or_default().to_owned()).collect()
+}
+
+const FOUR_CHARACTER_BUTTONS: [&str; 4] =
+    ["Clear Override", "Update the character style with the text's overrides", "Create a character style", "Delete the character style"];
+
+/// Each button of the four-button footer reports what it reports in the footer of six, and the row menu keeps the two
+/// commands the footer lost.
+#[trial]
+fn the_four_button_footer_names_the_character_style_and_reports_the_same_actions() {
+    let (mut fixture, state) = four_button_panel(TextStyleKind::Character);
+    assert_eq!(button_names(&fixture), FOUR_CHARACTER_BUTTONS);
+    let expected =
+        [TextStyleAction::ClearOverride, TextStyleAction::Redefine(1), TextStyleAction::new_style(true, false), TextStyleAction::Delete(1)];
+    for (name, action) in FOUR_CHARACTER_BUTTONS.into_iter().zip(expected) {
+        let button = fixture.by_label(name).expect("the footer button");
+        fixture.advance(1.0).click(&button).idle(4);
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![action], "{name}");
+    }
+    assert_eq!(menu_ran(&mut fixture, &state, "Strong", "Style Options…"), vec![TextStyleAction::Options(2)]);
+    assert_eq!(menu_ran(&mut fixture, &state, "Strong", "Duplicate Style"), vec![TextStyleAction::Duplicate(2)]);
+}
+
+/// A row dropped on New is duplicated and one dropped on Delete is deleted, whichever place the footer gives the button.
+#[trial]
+fn a_row_dropped_on_new_or_delete_of_the_four_button_footer_is_duplicated_or_deleted() {
+    let (mut fixture, state) = four_button_panel(TextStyleKind::Character);
+    for (name, action) in [(FOUR_CHARACTER_BUTTONS[2], TextStyleAction::Duplicate(2)), (FOUR_CHARACTER_BUTTONS[3], TextStyleAction::Delete(2))] {
+        let from = fixture.by_label("Strong").expect("the Strong row is shown").center();
+        let to = fixture.by_label(name).expect("the footer button").center();
+        state.borrow_mut().1.clear();
+        fixture.advance(1.0).drag_at(from, to - from).idle(4);
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![action], "{name}");
+    }
+}
+
+/// The words about a character style are not shown in a Paragraph Styles panel.
+#[trial]
+fn the_four_button_footer_of_a_paragraph_panel_does_not_name_a_character_style() {
+    let (fixture, _) = four_button_panel(TextStyleKind::Paragraph);
+    let names = button_names(&fixture);
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert!(!names.iter().any(|name| name.contains("character")), "{names:?}");
 }

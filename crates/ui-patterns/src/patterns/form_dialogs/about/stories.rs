@@ -1,12 +1,14 @@
-//! Stories of `AboutDialog`: the About tab (centred and listed), the Contributors tab with a PR-only contributor, the
-//! Licenses tab, and an app tab.
+//! Stories of `AboutDialog`: the About tab (centred, listed and column), the Contributors tab with a PR-only
+//! contributor, the Licenses tab, and an app tab.
 
 use super::{
-    AboutAppTab, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, Contributor, Credits, HostedAbout, ModelCredit,
+    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutPages, AboutTab, Contributor, Credits,
+    HostedAbout, ModelCredit,
 };
 use crate::contract::Show as _;
 use crate::dialog::stories::hosted;
 use crate::display::Text;
+use crate::sections::{DialogRole, FooterButton};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use egui::{Color32, ColorImage, Ui};
 use std::sync::{Arc, LazyLock};
@@ -65,6 +67,40 @@ fn about_dialog_listed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     hosted(ui, data, community, || HostedAbout::new(info(community, false), CREDITS.clone()).layout(AboutLayout::Listed))
 }
 
+/// The About tab in the column layout: the mark, name and version, the blurb's lines, the links one to a line and the
+/// built-with line, all centred, and Close.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never)]
+fn about_dialog_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let community = *data.value("community_link", true);
+    hosted(ui, data, community, || {
+        let mut column = info(community, false).mark(AboutImage::svg("PhotoCraft", MARK));
+        column.blurb = "An open-source, native image editor.\nWritten in Rust.".into();
+        HostedAbout::new(column, CREDITS.clone()).layout(AboutLayout::Column)
+    })
+}
+
+/// The About tab in the column layout from the start edge ([`AboutColumn::Start`]): the mark, name, version and blurb,
+/// the community button across the body, the links one to a line with their icons, and Close.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never)]
+fn about_dialog_column_start(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let community = *data.value("community_button", true);
+    let mark = *data.value("mark", true);
+    hosted(ui, data, (community, mark), || {
+        HostedAbout::new(info(community, mark), CREDITS.clone()).layout(AboutLayout::Column).column(AboutColumn::Start)
+    })
+}
+
+/// The About page alone ([`AboutPages::Single`]) in the centred column: no tab strip and no OK, the title row's close x
+/// closes it, and the app's button is the footer's only one.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never, title = "About on a single page")]
+fn about_dialog_single(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let action = *data.value("app_button", true);
+    hosted(ui, data, action, || {
+        let about = HostedAbout::new(info(false, false), CREDITS.clone()).layout(AboutLayout::Column).pages(AboutPages::Single);
+        if action { about.action(FooterButton::new("Copy diagnostics", DialogRole::Other)) } else { about }
+    })
+}
+
 /// The dialog with one app tab after Models, open on it.
 #[story(AboutDialog<'static>, covers = [], drive = Drive::Never)]
 fn about_dialog_app_tab(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -77,6 +113,22 @@ fn about_dialog_app_tab(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         });
         HostedAbout::new(info(community, false), CREDITS.clone()).app_tab(languages).tab(AboutTab::App(0))
     })
+}
+
+/// The dialog with the app's own footer button beside OK: a press reports it and leaves the dialog open.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never, title = "About with an app button")]
+fn about_with_action(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let community = *data.value("community_button", true);
+    hosted(ui, data, community, || {
+        HostedAbout::new(info(community, false), CREDITS.clone()).action(FooterButton::new("Copy diagnostics", DialogRole::Other))
+    })
+}
+
+/// The dialog as a tool window ([`HostedAbout::modeless`]): no backdrop, and the app behind it stays usable.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never, title = "About as a tool window")]
+fn about_dialog_modeless(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let community = *data.value("community_button", true);
+    hosted(ui, data, community, || HostedAbout::new(info(community, false), CREDITS.clone()).modeless())
 }
 
 /// The story's app mark: a rounded square with a page corner folded down.

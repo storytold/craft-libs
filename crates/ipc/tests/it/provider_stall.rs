@@ -21,6 +21,8 @@ use craft_ipc::server::{Activate, Activation, Assets, ControlSink, Extensions, F
 use craft_ipc::{Endpoint, LinkError, RuntimeDir};
 
 const DEADLINE: Duration = Duration::from_millis(400);
+/// Longest a test waits for shutdown. It only keeps a broken build from hanging the test run.
+const HANG_GUARD: Duration = Duration::from_secs(60);
 /// `link.refresh` with this link id blocks until the test releases it. `app.activate` with this
 /// token blocks the same way.
 const STUCK: &str = "stuck";
@@ -142,22 +144,22 @@ impl Rig {
         read(&mut self.reader)
     }
 
-    /// Shut down on a thread and return how long it took. A hang fails the test after `limit`.
-    fn shutdown_within(self, limit: Duration) -> Duration {
+    /// Shut down on a thread while the stuck provider calls are still held. The gate opens only
+    /// after shutdown has finished, so a shutdown that waits for a stuck call never finishes.
+    /// [`HANG_GUARD`] only keeps that failure from hanging the test run.
+    fn shut_down_while_stuck(self) {
         let Self { server, gate, reader, dir } = self;
         let (done, finished) = mpsc::channel();
-        let started = Instant::now();
         std::thread::spawn(move || {
             let result = server.shutdown();
             let _ = done.send(result.is_ok());
         });
-        let waited = finished.recv_timeout(limit);
+        let waited = finished.recv_timeout(HANG_GUARD);
         // Let the detached helpers end, so the test process leaves no spinning threads.
         gate.release.store(true, Ordering::SeqCst);
         drop(reader);
         let _ = std::fs::remove_dir_all(dir);
         assert!(waited.expect("shutdown did not finish: a stuck provider held it up"), "shutdown failed");
-        started.elapsed()
     }
 }
 
@@ -185,7 +187,7 @@ fn a_stuck_asset_call_times_out_and_the_connection_keeps_working() {
     let waited = started.elapsed();
     assert!(timed_out(&reply), "{reply}");
     assert_eq!(reply["id"], json!(1));
-    assert!(waited >= DEADLINE && waited < DEADLINE * 5, "{waited:?}");
+    assert!(waited >= DEADLINE && waited < DEADLINE * 5, "{waited:?}"); // time-bound: allow(the configured provider deadline is the subject)
     // Other calls on the same connection still work, asset calls included.
     let fine = rig.call(2, "link.refresh", json!({"link_id": "ok"}));
     assert_eq!(fine["ok"], json!(true), "{fine}");
@@ -193,20 +195,19 @@ fn a_stuck_asset_call_times_out_and_the_connection_keeps_working() {
     let hello = rig.call(3, "link.hello", json!({"protocol": {"min": 1, "max": 1}}));
     assert_eq!(hello["ok"], json!(true), "{hello}");
     assert_eq!(rig.gate.entered.load(Ordering::SeqCst), 1);
-    let took = rig.shutdown_within(Duration::from_secs(3));
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    rig.shut_down_while_stuck();
 }
 
 #[test]
 fn shutdown_does_not_wait_for_a_stuck_asset_call() {
-    // The deadline is long, so shutdown meets the call still in flight.
-    let mut rig = Rig::boot("assets-stop", Duration::from_secs(60));
+    // The deadline is far longer than the hang guard, so shutdown meets the call still in flight
+    // and a shutdown that waits for the call's deadline fails too.
+    let mut rig = Rig::boot("assets-stop", Duration::from_secs(60 * 60));
     send(&mut rig.reader, &json!({"id": 1, "method": "link.refresh", "params": {"link_id": STUCK}}));
     while rig.gate.entered.load(Ordering::SeqCst) == 0 {
         std::thread::sleep(Duration::from_millis(10));
     }
-    let took = rig.shutdown_within(Duration::from_secs(3));
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    rig.shut_down_while_stuck();
 }
 
 #[test]
@@ -221,8 +222,7 @@ fn a_stuck_activate_call_times_out_and_shutdown_does_not_wait_for_it() {
     while rig.gate.entered.load(Ordering::SeqCst) < 2 {
         std::thread::sleep(Duration::from_millis(10));
     }
-    let took = rig.shutdown_within(Duration::from_secs(3));
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    rig.shut_down_while_stuck();
 }
 
 #[test]
@@ -243,6 +243,5 @@ fn stuck_helpers_are_capped_and_the_server_says_busy() {
     // A call that needs no helper still works while the cap is full.
     let hello = rig.call(100, "link.hello", json!({"protocol": {"min": 1, "max": 1}}));
     assert_eq!(hello["ok"], json!(true), "{hello}");
-    let took = rig.shutdown_within(Duration::from_secs(3));
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    rig.shut_down_while_stuck();
 }

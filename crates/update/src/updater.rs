@@ -22,7 +22,7 @@ use craft_ui::runtime::frame::request_repaint_after;
 use crate::pins::{Choice, Pins};
 use crate::release::Release;
 use crate::self_update::{Outcome, Restart};
-use crate::stack_dialogs::{UpdateChoice, UpdatePromptDialog};
+use crate::stack_dialogs::{UpdateCheckDialog, UpdateChoice, UpdatePromptDialog};
 use crate::translate::{Note, Translate, english};
 use crate::{App, CheckError, Http, Paths, Platform, Stop, check_for_update, self_update};
 
@@ -56,6 +56,43 @@ impl CheckContext {
     pub fn check_github(&self) -> Result<Option<Release>, CheckError> {
         check_for_update(self.app, &self.http()?, &self.version)
     }
+}
+
+/// A deterministic check for an app's screen test. See [`Updater::scripted_for_tests`].
+#[cfg(any(test, feature = "screen-testing"))]
+#[non_exhaustive]
+pub enum ScreenCheck {
+    /// Hold the check open.
+    Pending,
+    /// No newer release.
+    Current,
+    /// A new release and the installability the check worker would report.
+    #[non_exhaustive]
+    Available {
+        /// The release to show.
+        release: Release,
+        /// Whether the copy can update itself.
+        installs_itself: bool,
+    },
+    /// A check that could not finish.
+    Failed(CheckError),
+}
+
+#[cfg(any(test, feature = "screen-testing"))]
+impl ScreenCheck {
+    /// Offer a release and specify whether this copy can install it.
+    #[must_use]
+    pub fn available(release: Release, installs_itself: bool) -> Self {
+        Self::Available { release, installs_itself }
+    }
+}
+
+/// Keep the senders for unfinished work alive until the test drops its updater.
+#[cfg(any(test, feature = "screen-testing"))]
+struct ScreenWorkers {
+    answer: ScreenCheck,
+    check: Option<Sender<Found>>,
+    install: Option<Sender<Result<Restart, Failure>>>,
 }
 
 /// What a requested check came to, for a window that answers Help ▸ Check for Updates, and what
@@ -246,6 +283,8 @@ impl From<&str> for Failure {
 /// One app's update flow: the check, the startup prompt and the self-update worker. See the
 /// module docs.
 pub struct Updater {
+    #[cfg(any(test, feature = "screen-testing"))]
+    screen: Option<ScreenWorkers>,
     app: &'static App,
     version: String,
     source: Option<ContextSource>,
@@ -322,6 +361,8 @@ impl Updater {
         Self {
             app,
             version,
+            #[cfg(any(test, feature = "screen-testing"))]
+            screen: None,
             source: None,
             status: Status::Idle,
             requested: false,
@@ -517,7 +558,7 @@ impl Updater {
 
     /// The check at start, once. Later calls do nothing. It first reads what the last update came
     /// to, once: [`Self::status`] is then [`Status::Updated`] or [`Status::InstallFailed`], and
-    /// the app shows its [`UpdateCheckDialog`](crate::stack_dialogs::UpdateCheckDialog) while the
+    /// the app shows its [`UpdateCheckDialog`] while the
     /// status is not [`Status::Idle`]. The check itself stays quiet unless it finds a release.
     pub fn check_at_start(&mut self) {
         if !std::mem::replace(&mut self.started, true) {
@@ -673,6 +714,22 @@ impl Updater {
             return;
         }
         let (tx, rx) = channel();
+        #[cfg(any(test, feature = "screen-testing"))]
+        if let Some(screen) = &mut self.screen {
+            let answer = match &screen.answer {
+                ScreenCheck::Pending => {
+                    screen.check = Some(tx);
+                    self.check = Some(rx);
+                    return;
+                }
+                ScreenCheck::Current => Ok(None),
+                ScreenCheck::Available { release, installs_itself } => Ok(Some((release.clone(), *installs_itself))),
+                ScreenCheck::Failed(error) => Err(error.clone()),
+            };
+            let _ = tx.send(answer);
+            self.check = Some(rx);
+            return;
+        }
         self.check_state = Arc::new(AtomicU8::new(CHECK_WAITING));
         let state = self.check_state.clone();
         let (source, probe, before_ask, app, version) =
@@ -925,7 +982,9 @@ impl Updater {
     /// Puts the startup prompt on `dialogs` at [`StartupStage::Update`] when one is due, feeds the open one the
     /// install's progress, and starts what the user chose. An installation only starts, and a ready update only
     /// asks the app to close, when `can_start` is true: an app passes `false` while it holds unsaved work. The app
-    /// calls this before `DialogHost::run`.
+    /// calls this before `DialogHost::run` each pass. A due prompt cancels an open [`UpdateCheckDialog`] before its
+    /// body unless the app feeds it an explicit release with [`UpdateCheckDialog::set_available`]. Completed
+    /// answers are taken once, so another pass in the same frame cannot apply them again.
     pub fn run(&mut self, dialogs: &mut DialogHost, can_start: bool) -> Action {
         self.run_with_save(dialogs, can_start, false)
     }
@@ -987,6 +1046,10 @@ impl Updater {
                 }
             }
         }
+        if let Some(check) = dialogs.get_mut::<UpdateCheckDialog>() {
+            check.set_app(self.app);
+            check.set_known_install(self.known.as_ref().map(|(release, installs)| (release.tag.as_str(), *installs)));
+        }
         self.sync(dialogs);
         action
     }
@@ -1000,7 +1063,13 @@ impl Updater {
                 offer.feed(dialog, installing, message);
             }
         } else if !self.stale {
+            // The startup queue waits while a modal dialog is open. The release prompt owns this answer
+            // unless the check dialog explicitly presents its own available release.
+            if let Some(check) = dialogs.get_mut::<UpdateCheckDialog>() {
+                check.withdraw_for_offer();
+            }
             let mut dialog = UpdatePromptDialog::new(offer.release.clone(), self.version.clone(), offer.installs_itself);
+            dialog.set_app(self.app);
             offer.feed(&mut dialog, installing, message);
             dialogs.enqueue(StartupStage::Update, dialog);
             if let Some(offer) = &mut self.prompt {
@@ -1132,6 +1201,16 @@ impl Updater {
             }
             return;
         }
+        #[cfg(any(test, feature = "screen-testing"))]
+        if let Some(screen) = &mut self.screen {
+            if offer.installs_itself && self.install.is_none() {
+                let (tx, rx) = channel();
+                screen.install = Some(tx);
+                offer.message = None;
+                self.install = Some((rx, offer.release.clone()));
+            }
+            return;
+        }
         let Some(installed) = self_update::current(self.app) else {
             offer.message = Some(Message::Note(Note::new("Cannot auto-update this installation type. Please download manually.", &[])));
             return;
@@ -1212,6 +1291,15 @@ fn prompt_id() -> craft_ui::dialog::DialogId {
 
 #[cfg(any(test, feature = "screen-testing"))]
 impl Updater {
+    /// Uses `answer` in place of every network check and holds any approved installation
+    /// in progress without running an installer. The normal launcher and save guards apply.
+    /// Advance with [`Self::tick`], including for [`ScreenCheck::Pending`].
+    pub fn scripted_for_tests(app: &'static App, version: impl Into<String>, answer: ScreenCheck) -> Self {
+        let mut updater = Self::new(app, version);
+        updater.screen = Some(ScreenWorkers { answer, check: None, install: None });
+        updater
+    }
+
     /// An updater for `app`, running `version`, whose update to `release` has installed and waits for the app to close,
     /// as a finished installation leaves it, for a screen test of the app's Restart to Update path: a requested check
     /// reports [`Status::Ready`], [`Self::restart_to_update`] asks the app to close, and the exit runs `restart` in place
@@ -1235,6 +1323,12 @@ impl Updater {
     /// and closes the channel), then hands it to `tick` as a pass would; then does the same for
     /// each offer still being inspected, until none is left (tests).
     pub fn settle_for_tests(&mut self, ctx: &egui::Context) {
+        // A scripted pending check never sends an answer.
+        if self.screen.as_ref().is_some_and(|screen| screen.check.is_some()) {
+            self.tick(ctx);
+            self.settle_offers(ctx);
+            return;
+        }
         if let Some(rx) = self.check.take() {
             let (tx, answer) = channel();
             if let Ok(checked) = rx.recv() {

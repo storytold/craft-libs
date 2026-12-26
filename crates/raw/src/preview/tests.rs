@@ -9,20 +9,32 @@ fn fake_jpeg(n: usize) -> Vec<u8> {
 }
 
 /// Preview extraction only serves single-chunk JPEG-compressed IFDs and asks the `single_chunk` first:
-/// a TIFF whose strip array declares 100 000 one-row strips and no StripByteCounts must not build their
-/// descriptor vector, and of course finds no preview in it.
+/// a TIFF whose strip array declares 100 000 one-row strips and no StripByteCounts is refused from its
+/// strip count, without building their descriptor vector. Every strip starts at a JPEG after the
+/// directory, so a read of the strip descriptors would find that JPEG as the first strip.
 #[test]
-fn a_multi_strip_jpeg_ifd_costs_no_descriptor_vector() {
-    let mut ifd = IfdBuilder::new();
-    ifd.set(t::COMPRESSION, Value::Short(vec![7]));
-    ifd.set(t::IMAGE_WIDTH, Value::Long(vec![16]));
-    ifd.set(t::IMAGE_LENGTH, Value::Long(vec![100_000]));
-    ifd.set(t::ROWS_PER_STRIP, Value::Short(vec![1]));
-    ifd.set(t::STRIP_OFFSETS, Value::Byte((0..100_000).map(|i| (i % 255 + 1) as u8).collect()));
-    let file = TiffWriter::default().write(&[ifd]).unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tx.send(embedded_preview(&file)));
-    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(2)), Ok(None));
+fn a_multi_strip_jpeg_ifd_is_refused_from_its_strip_count() {
+    let jpeg = fake_jpeg(64);
+    // `strips` one-row strips, all starting at the end of the TIFF, where the JPEG is appended
+    let with_strips = |strips: u32| {
+        let tiff = |at: u32| {
+            let mut ifd = IfdBuilder::new();
+            ifd.set(t::COMPRESSION, Value::Short(vec![7]));
+            ifd.set(t::IMAGE_WIDTH, Value::Long(vec![16]));
+            ifd.set(t::IMAGE_LENGTH, Value::Long(vec![strips]));
+            ifd.set(t::ROWS_PER_STRIP, Value::Short(vec![1]));
+            ifd.set(t::STRIP_OFFSETS, Value::Long(vec![at; strips as usize]));
+            TiffWriter::default().write(&[ifd]).unwrap()
+        };
+        let at = u32::try_from(tiff(0).len()).unwrap();
+        let mut file = tiff(at);
+        assert_eq!(file.len(), at as usize);
+        file.extend_from_slice(&jpeg);
+        file
+    };
+    // one strip: the JPEG is served
+    assert_eq!(embedded_preview(&with_strips(1)), Some(jpeg.clone()));
+    assert_eq!(embedded_preview(&with_strips(100_000)), None);
 }
 
 /// A JPEG like [`fake_jpeg`] whose frame header says `w` x `h` with `nc` components.
@@ -530,9 +542,13 @@ fn cr3_preview_boxes_stop_walking_when_the_budget_is_spent() {
         }
     }
     assert_eq!(f.len(), total);
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tx.send(cr3_preview_boxes(&f).map(|s| s.len())));
-    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(2)), Ok(None), "no PRVW candidate is a JPEG");
+    // the candidates hold about 10 GB between them; the JPEG checks get no more than the budget of them
+    CR3_WALKED.with(|walked| walked.set(0));
+    CR3_WALK_LIMIT.with(|limit| limit.set(CR3_MAX_WALK));
+    let found = cr3_preview_boxes(&f).map(<[u8]>::len);
+    CR3_WALK_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(found, None, "no PRVW candidate is a JPEG");
+    assert!(CR3_WALKED.with(std::cell::Cell::get) > 0, "the candidates that fit the budget are checked");
 }
 
 #[cfg(feature = "raf")]

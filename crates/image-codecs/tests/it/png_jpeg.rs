@@ -229,6 +229,7 @@ fn png_output_matches_oracle_all_layouts() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_output_matches_oracle() {
     for l in [ChannelLayout::Gray, ChannelLayout::Rgb, ChannelLayout::Rgba] {
         for s in [SampleType::U8, SampleType::U16] {
@@ -241,6 +242,7 @@ fn tiff_output_matches_oracle() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_f32_output_matches_oracle() {
     let img = test_image(ChannelLayout::Rgba, SampleType::F32);
     let b = encode(&img, Format::Tiff, &EncodeOptions { tiff_compression: TiffCompression::None, ..Default::default() }).unwrap();

@@ -1,6 +1,7 @@
 //! The crate's integration tests, linked into one test binary.
 
 mod bmp_resolution;
+#[cfg(feature = "tiff")]
 mod camera_raw;
 mod common;
 #[cfg(feature = "dds")]
@@ -20,12 +21,15 @@ mod exr_cryptomatte;
 #[cfg(feature = "exr")]
 mod exr_multipart;
 #[cfg(feature = "exr")]
+mod exr_probe;
+#[cfg(feature = "exr")]
 mod exr_stream;
 mod fidelity;
 mod gif_frames;
 mod heif;
 mod jp2_feature;
 mod jpeg_inks;
+mod jpeg_photoshop;
 #[cfg(feature = "jpegls")]
 mod jpegls_oracle;
 mod limits;
@@ -43,17 +47,29 @@ mod roundtrip;
 mod source_settings;
 #[cfg(feature = "tga")]
 mod tga;
+#[cfg(feature = "tiff")]
 mod tiff_bands;
+#[cfg(feature = "tiff")]
 mod tiff_bench;
+#[cfg(feature = "tiff")]
 mod tiff_exif;
+mod tiff_feature;
+#[cfg(feature = "tiff")]
 mod tiff_lab;
+#[cfg(feature = "tiff")]
 mod tiff_pages;
+#[cfg(feature = "tiff")]
 mod tiff_photoshop;
+#[cfg(feature = "tiff")]
 mod tiff_pyramid;
+#[cfg(feature = "tiff")]
 mod tiff_regressions;
+#[cfg(feature = "tiff")]
 mod tiff_ycbcr;
 #[cfg(feature = "webp")]
 mod webp_frames;
+#[cfg(feature = "webp")]
+mod webp_lossless;
 #[cfg(feature = "webp")]
 mod webp_lossy;
 #[cfg(feature = "xpm")]

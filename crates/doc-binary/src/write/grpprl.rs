@@ -222,7 +222,9 @@ pub(crate) fn chpx(p: &CharProps, ctx: &mut dyn CharCtx) -> Grpprl {
         g.u16(C_CHAR_SCALE, sc.round().clamp(1.0, 600.0) as u16);
     }
     if let Some(k) = p.kern {
-        g.u16(C_HPS_KERN, half_points(k.max(0.0)));
+        // 0 is no kerning; otherwise the threshold MUST be 1–3276 half-points.
+        let hps = if k > 0.0 { (k * 2.0).round().clamp(1.0, 3276.0) as u16 } else { 0 };
+        g.u16(C_HPS_KERN, hps);
     }
     if let Some(f) = p.font.as_deref() {
         let i = ctx.font(f);
@@ -276,7 +278,7 @@ pub(crate) fn colorref(c: Rgb) -> u32 {
 /// The automatic colour (`fAuto` in the high byte).
 pub(crate) const CV_AUTO: u32 = 0xFF00_0000;
 
-/// A 10-byte `Shd` ([MS-DOC] §2.9.248): automatic foreground, `fill` as background, clear
+/// A 10-byte `Shd` ([MS-DOC] §2.9.247): automatic foreground, `fill` as background, clear
 /// pattern; no fill is an all-automatic one.
 pub(crate) fn shd(fill: Option<Rgb>) -> [u8; 10] {
     let mut b = [0u8; 10];
@@ -350,6 +352,7 @@ fn kul(u: Underline) -> u8 {
         Underline::Dotted => 0x04,
         Underline::Thick => 0x06,
         Underline::Dash => 0x07,
+        Underline::DashHeavy => 0x17,
         Underline::DotDash => 0x09,
         Underline::DotDotDash => 0x0A,
         Underline::Wave => 0x0B,
@@ -400,6 +403,7 @@ pub(crate) fn lcid(tag: &str) -> Option<u16> {
         "fa-ir" | "fa" => 0x0429,
         "vi-vn" | "vi" => 0x042A,
         "hi-in" | "hi" => 0x0439,
+        "gu-in" | "gu" => 0x0447,
         "ne-np" | "ne" => 0x0461,
         "zh-cn" | "zh" => 0x0804,
         "de-ch" => 0x0807,
@@ -524,6 +528,8 @@ pub(crate) fn papx(p: &ParaProps, ctx: &dyn ParaCtx) -> Grpprl {
     }
     if let Some(c) = p.shading {
         g.var(P_SHD, &shd(Some(c)));
+    } else if p.shading_auto {
+        g.var(P_SHD, &shd(None));
     }
     if let Some(b) = &p.borders {
         para_borders(&mut g, b);
@@ -663,7 +669,8 @@ const S_HDR_TOP: u16 = 0xB017;
 const S_HDR_BOTTOM: u16 = 0xB018;
 const S_VJC: u16 = 0x301A;
 const S_LNN_MIN: u16 = 0x501B;
-const S_PGN_START: u16 = 0x501C;
+const S_PGN_START97: u16 = 0x501C;
+const S_PGN_START: u16 = 0x7044;
 const S_ORIENTATION: u16 = 0x301D;
 const S_XA_PAGE: u16 = 0xB01F;
 const S_YA_PAGE: u16 = 0xB020;
@@ -700,7 +707,10 @@ pub(crate) fn sepx(s: &SectionProps) -> Grpprl {
     }
     if let Some(start) = s.page_num_start {
         g.u8(S_PGN_RESTART, 1);
-        g.u16(S_PGN_START, start.min(0x7FFF) as u16);
+        // [MS-DOC] 2.6.4 recommends a legacy start <= 32766 and requires the
+        // full-width start <= 0x7FFFFFFE. Emit the older version first (2.2.5).
+        g.u16(S_PGN_START97, start.min(32_766) as u16);
+        g.u32(S_PGN_START, start.min(0x7FFF_FFFE));
     }
     if s.page_num_format != NumFormat::Decimal {
         g.u8(S_NFC_PGN, nfc(s.page_num_format));

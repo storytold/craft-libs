@@ -244,6 +244,7 @@ fn animated_webp_warns_and_keeps_the_first_frame() {
 }
 
 /// A TIFF with one IFD per entry: `(NewSubfileType, sample type)`.
+#[cfg(feature = "tiff")]
 fn tiff(ifds: &[(u32, SampleType)]) -> Vec<u8> {
     use tiff::encoder::{TiffEncoder, colortype};
     use tiff::tags::Tag;
@@ -272,6 +273,7 @@ fn tiff(ifds: &[(u32, SampleType)]) -> Vec<u8> {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn multi_page_tiff_warns_and_keeps_the_first_page() {
     for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
         let one = decode(&tiff(&[(0, sample)])).unwrap();
@@ -286,6 +288,7 @@ fn multi_page_tiff_warns_and_keeps_the_first_page() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_thumbnails_and_masks_are_not_pages() {
     let u8 = SampleType::U8;
     // A reduced-resolution copy (bit 0) or a transparency mask (bit 2) is part of the page.
@@ -354,12 +357,19 @@ fn additional_images_probe_uses_container_structure_without_decoding_pixels() {
         (animated_webp(&frames[..1]), false),
         #[cfg(feature = "webp")]
         (animated_webp(&frames), true),
+        #[cfg(feature = "tiff")]
         (tiff(&[(0, SampleType::U8)]), false),
+        #[cfg(feature = "tiff")]
         (tiff(&[(0, SampleType::U8), (2, SampleType::U8)]), true),
+        #[cfg(feature = "tiff")]
         (tiff(&[(0, SampleType::U8), (1, SampleType::U8)]), false),
+        #[cfg(feature = "tiff")]
         (tiff(&[(4, SampleType::U8)]), false),
+        #[cfg(feature = "tiff")]
         (tiff(&[(0, SampleType::U8), (4, SampleType::U8)]), true),
+        #[cfg(feature = "tiff")]
         (tiff(&[(4, SampleType::U8), (0, SampleType::U8)]), true),
+        #[cfg(feature = "tiff")]
         (tiff(&[(0, SampleType::U8), (1, SampleType::U8), (4, SampleType::U8)]), true),
     ] {
         assert_eq!(has_unretained_source_data(&bytes).unwrap(), multiple);

@@ -9,7 +9,16 @@
 //! held OK ([`Reply::AfterHeldOk`]), or when a screenshot completes ([`Reply::Screenshot`], through
 //! [`crate::screenshot::Captures`]).
 //!
-//! Deadlines: a request still queued when its [`REPLY_DEADLINE`] passes is dropped before dispatch
+//! Before the frame, the app can also take the synthetic input requests at the front of the queue
+//! with [`ControlChannel::next_request_if`] and [`crate::synthetic::is_input_method`]; their input
+//! then starts in the frame about to run. That frame replies to a request whose input is one step
+//! (a wheel turn where the pointer already is, with the same modifiers); input of several steps (a
+//! wheel turn that moves the pointer first, a key press and its release, a click, a drag) takes one
+//! frame per step, and a move with `rest` replies once its wait ends.
+//!
+//! Deadlines: the server withdraws a request no frame picked up within [`PICKUP_DEADLINE`] and replies
+//! [`undrawn_error`] at once (the window is not being drawn; the request never runs). A request still queued when its
+//! [`REPLY_DEADLINE`] passes is dropped before dispatch
 //! and the transport replies [`expired_error`] (safe to re-send); one that was dispatched and gave
 //! no reply in time gets [`timeout_error`] (it may still apply). [`Dispatch`] settles which of the
 //! two happened, once, between the UI thread and the transport.
@@ -31,7 +40,7 @@ pub type ControlResponse = Value;
 /// A background job's id in `jobs.list`, `jobs.cancel` and [`Reply::AfterJob`].
 pub type JobId = u64;
 
-pub use crate::protocol::REPLY_DEADLINE;
+pub use crate::protocol::{PICKUP_DEADLINE, REPLY_DEADLINE};
 
 /// The error for a dispatched request with no reply in [`REPLY_DEADLINE`]: the command may still
 /// run and apply, so re-sending it blindly could apply an edit twice.
@@ -48,6 +57,15 @@ pub fn expired_error() -> String {
     format!(
         "timeout: not run — the request was still queued when its {}s deadline passed, so it was dropped before dispatch and is safe to re-send; the app was not drawing frames (display asleep, window fully occluded, or a long operation blocked the frame loop)",
         REPLY_DEADLINE.as_secs()
+    )
+}
+
+/// The error for a request no frame picked up within [`PICKUP_DEADLINE`]: withdrawn, never run, safe to re-send once
+/// the window is drawn. Same `timeout` prefix as [`expired_error`].
+pub fn undrawn_error() -> String {
+    format!(
+        "timeout: not run — no frame picked the request up within {}s: the window isn't being drawn (it is minimised or hidden, or the screen is off or locked), so the app can't answer until it is visible; the request was withdrawn and is safe to re-send",
+        PICKUP_DEADLINE.as_secs()
     )
 }
 
@@ -101,6 +119,17 @@ impl Dispatch {
         self.settle(DISPATCHED) == DISPATCHED
     }
 
+    /// The transport withdraws a request no frame has picked up: true when it was still queued and now never runs,
+    /// false when the UI thread already claimed it (its reply is still to come).
+    pub fn withdraw(&self) -> bool {
+        self.settle(ABANDONED) == ABANDONED
+    }
+
+    /// Whether the transport gave up on the request, read without claiming it.
+    fn abandoned(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == ABANDONED
+    }
+
     /// The transport stops waiting: [`expired_error`] when the command can no longer run,
     /// [`timeout_error`] when it was dispatched and may still apply.
     pub fn give_up(&self) -> String {
@@ -124,11 +153,15 @@ pub enum Reply {
         path: Option<String>,
         /// The part of the window to capture, in points; `None` captures the whole window.
         region: Option<egui::Rect>,
+        /// How the reply carries the image.
+        form: crate::screenshot::ScreenshotForm,
         /// The viewport to capture.
         viewport: egui::ViewportId,
     },
     /// Synthetic input was queued: reply once the app has processed all of it.
     AfterInput,
+    /// Like [`Self::AfterInput`], with a result to deliver only if the queued input succeeds.
+    AfterInputWith(Value),
     /// A command started a background job and the caller waits: reply with its result when it
     /// has been applied, or with its error or `cancelled`.
     AfterJob(JobId),
@@ -157,9 +190,10 @@ impl Reply {
     }
 
     /// A `ui.screenshot` reply for `token` of `viewport` with what [`ScreenshotParams::from_params`] read: the PNG
-    /// goes to `params.path` or is inlined when `None`, and shows `params.region` or the whole window.
+    /// goes to `params.path` or is inlined when `None`, shows `params.region` or the whole window, and is carried as
+    /// `params.form` says.
     pub fn screenshot(token: u64, params: ScreenshotParams, viewport: egui::ViewportId) -> Self {
-        Self::Screenshot { token, path: params.path, region: params.region, viewport }
+        Self::Screenshot { token, path: params.path, region: params.region, form: params.form, viewport }
     }
 
     /// `Done` with the [`result_reply`] of a method's result.
@@ -186,7 +220,9 @@ pub fn result_reply(r: Result<Value, String>) -> ControlResponse {
 #[non_exhaustive]
 pub struct ControlChannel {
     rx: Receiver<ControlRequest>,
-    input_waiters: Vec<Sender<ControlResponse>>,
+    /// The request [`poll_input`](Self::poll_input) took from `rx` to see that one waits; it runs first.
+    held: Option<ControlRequest>,
+    input_waiters: Vec<(Sender<ControlResponse>, Value)>,
     job_waiters: Vec<(JobId, Sender<ControlResponse>)>,
     tree_waiters: Vec<Sender<ControlResponse>>,
     held_waiters: Vec<(DialogId, u64, Sender<ControlResponse>)>,
@@ -199,6 +235,7 @@ impl ControlChannel {
     pub fn new(rx: Receiver<ControlRequest>) -> Self {
         Self {
             rx,
+            held: None,
             input_waiters: Vec::new(),
             job_waiters: Vec::new(),
             tree_waiters: Vec::new(),
@@ -211,8 +248,38 @@ impl ControlChannel {
     /// requests are replied with [`expired_error`] here and skipped. `None` when the queue is
     /// empty this frame.
     pub fn next_request(&mut self) -> Option<ControlRequest> {
-        while let Ok(req) = self.rx.try_recv() {
+        while let Some(req) = self.held.take().or_else(|| self.rx.try_recv().ok()) {
             if req.deadline.is_some_and(|deadline| motion::now() >= deadline) || !req.dispatch.start() {
+                let _ = req.reply.send(json!({"ok": false, "error": expired_error()}));
+                continue;
+            }
+            return Some(req);
+        }
+        None
+    }
+
+    /// The request at the front of the queue when `wanted` takes it, claimed as [`Self::next_request`] claims it.
+    /// `None` when the queue is empty or the front request is not wanted: that request stays first, and
+    /// [`Self::next_request`] returns it next. An expired or abandoned request at the front is replied with
+    /// [`expired_error`] and skipped.
+    ///
+    /// Call it before the frame (eframe's `App::raw_input_hook`) with [`crate::synthetic::is_input_method`]: input a
+    /// request queues there starts in the frame about to run. When that input is one step (a wheel turn where the
+    /// pointer already is, with the same modifiers), its [`Reply::AfterInput`] goes out at the end of that frame; input
+    /// of several steps (a wheel turn that moves the pointer first, a key press and its release, a click, a drag) takes
+    /// one frame per step, and a move with `rest` replies once its wait ends. Input queued from the logic phase starts in the next
+    /// frame, and a client that waits for each reply then gets one single-step request through every two frames.
+    pub fn next_request_if(&mut self, wanted: impl Fn(&ControlRequest) -> bool) -> Option<ControlRequest> {
+        while let Some(req) = self.held.take().or_else(|| self.rx.try_recv().ok()) {
+            if req.deadline.is_some_and(|deadline| motion::now() >= deadline) || req.dispatch.abandoned() {
+                let _ = req.reply.send(json!({"ok": false, "error": expired_error()}));
+                continue;
+            }
+            if !wanted(&req) {
+                self.held = Some(req);
+                return None;
+            }
+            if !req.dispatch.start() {
                 let _ = req.reply.send(json!({"ok": false, "error": expired_error()}));
                 continue;
             }
@@ -238,7 +305,8 @@ impl ControlChannel {
             Reply::Done(v) => {
                 let _ = reply.send(v);
             }
-            Reply::AfterInput => self.input_waiters.push(reply),
+            Reply::AfterInput => self.input_waiters.push((reply, Value::Null)),
+            Reply::AfterInputWith(value) => self.input_waiters.push((reply, value)),
             Reply::AfterJob(job) => self.job_waiters.push((job, reply)),
             Reply::AccessTree => self.tree_waiters.push(reply),
             Reply::AfterHeldOk { dialog, open, refused } => {
@@ -253,8 +321,8 @@ impl ControlChannel {
                 }
                 self.held_waiters.push((dialog, open, reply));
             }
-            Reply::Screenshot { token, path, region, viewport } => {
-                let request = ScreenshotRequest { token, path, region, viewport, reply, document, settle_ms };
+            Reply::Screenshot { token, path, region, form, viewport } => {
+                let request = ScreenshotRequest { token, path, region, form, viewport, reply, document, settle_ms };
                 if let Err((reply, e)) = self.captures.admit(request, now) {
                     let _ = reply.send(json!({"ok": false, "error": e}));
                 }
@@ -262,35 +330,44 @@ impl ControlChannel {
         }
     }
 
-    /// The pass that consumed the injected input ended: reply
-    /// `{"ok": true, "result": null}` to every [`Reply::AfterInput`] waiter. Call it only after a
+    /// The pass that consumed the injected input ended. Each input waiter receives its own result
+    /// ([`Value::Null`] for [`Reply::AfterInput`]). Call it only after a
     /// pass that reached the end of the UI with the injected queue empty; an early-returning pass
     /// keeps the waiters.
     pub fn input_processed(&mut self) {
-        for waiter in self.input_waiters.drain(..) {
-            let _ = waiter.send(json!({"ok": true, "result": null}));
+        for (waiter, value) in self.input_waiters.drain(..) {
+            let _ = waiter.send(result_reply(Ok(value)));
         }
     }
 
     /// The injected input was dropped (the window lost it, a modal took over): reply
-    /// `{"ok": false, "error": "input cancelled: {reason}"}` to every [`Reply::AfterInput`]
-    /// waiter.
+    /// `{"ok": false, "error": "input cancelled: {reason}"}` to every input waiter.
     pub fn input_cancelled(&mut self, reason: &str) {
-        for waiter in self.input_waiters.drain(..) {
+        for (waiter, _) in self.input_waiters.drain(..) {
             let _ = waiter.send(json!({"ok": false, "error": format!("input cancelled: {reason}")}));
         }
     }
 
     /// Answers the [`Reply::AfterInput`] waiters from the window host's input state: with
-    /// `input cancelled` when the host withdrew queued input ([`TARGET_CHANGED`]), with success
+    /// `input cancelled` when the host withdrew queued input ([`TARGET_CHANGED`], or the node a node action
+    /// addressed that is gone, [`gone`](crate::synthetic::gone)), with success
     /// once nothing is queued or in flight. Call it once per pass, at the end of the pass (after its
     /// UI ran): the step that pass consumed counts as run, so the reply goes out with that pass
     /// ([`WindowHost::injected_idle_at_pass_end`]). Called between passes, it waits for the pass. It also has the host
-    /// keep its access trees, which `control` targets and `ui.find` read.
+    /// keep its access trees, which `control` targets and `ui.find` read, and asks for the main window's next frame
+    /// while a request waits: the transport's wake from its own thread names the pass it was sent in, and eframe drops
+    /// a wake more than one pass old, so a request sent before a frame that runs twice would wait for other input.
     pub fn poll_input(&mut self, host: &WindowHost) {
         host.keep_access_trees();
+        if self.held.is_none() {
+            self.held = self.rx.try_recv().ok();
+        }
+        if self.held.is_some() {
+            host.repaint_in(egui::ViewportId::ROOT, -1.0);
+        }
+        let gone = host.take_injected_gone();
         if host.take_injected_withdrawn() {
-            self.input_cancelled(TARGET_CHANGED);
+            self.input_cancelled(&gone.map_or_else(|| TARGET_CHANGED.to_owned(), |node| crate::synthetic::gone(&node)));
         } else if host.injected_idle_at_pass_end() {
             self.input_processed();
         }
@@ -385,7 +462,7 @@ impl ControlChannel {
     pub fn finish_captures(&mut self, finished: Vec<Finished>, write: &mut crate::screenshot::PngWriter<'_>) {
         for f in finished {
             let reply = match f.result {
-                Ok(image) => screenshot_reply(f.token, image, f.region, f.geometry, f.path.as_deref(), write),
+                Ok(image) => screenshot_reply(f.token, image, f.region, f.geometry, f.path.as_deref(), f.form, write),
                 Err(e) => json!({"ok": false, "error": e}),
             };
             if let Some(tx) = f.reply {

@@ -1,6 +1,7 @@
 //! [`ColorStrip`]: one component of a colour along a vertical strip, the others fixed.
 
-use super::channels::{QUANTIZE_CELLS, channel_range, channel_step, quantized, settled, snapped};
+use super::channels::{QUANTIZE_CELLS, channel_range, channel_step, quantized, settled, snapped, unset_values};
+use super::picker::value::hue_wrapped;
 use crate::AreaMode;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_until_changed, step_value};
 use craft_behavior::{Axis, Insets, Metrics, NavMove, PartKey, Sense, ValueDrag};
@@ -71,7 +72,8 @@ pub struct ColorStrip<'a> {
 }
 
 impl<'a> ColorStrip<'a> {
-    /// A strip named `label` ("Hue") showing `values`, values of `mode`'s model.
+    /// A strip named `label` ("Hue") showing `values`, values of `mode`'s model. While they are mixed, it shows and sets
+    /// its component of pure red (of black in the RGB modes).
     pub fn new(label: impl Into<Label>, mode: AreaMode, values: Bind<'a, ModelValues>) -> Self {
         ColorStrip { common: Common::new(), mode, values, quantize: None }.label(label).ltr_axis()
     }
@@ -163,9 +165,16 @@ impl Component for ColorStrip<'_> {
         Some(self.values.reborrow())
     }
 
+    /// A picker shows a hue of 360° as 0°, the same colour: a drag above the strip's top end that the host wrote back
+    /// as 0° is still the gesture's own value, not a change of the host's.
+    fn same_value(&self, proposed: &ModelValues, host: &ModelValues) -> bool {
+        let model = self.mode.model();
+        proposed == host || hue_wrapped(proposed, model) == hue_wrapped(host, model)
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let (rect, mode) = (cx.rect, self.mode);
-        let start_values = ModelValues::new(mode.model().id(), &[]);
+        let start_values = unset_values(mode.model());
         let current = |cx: &Cx<'_, Self>| cx.value().copied().unwrap_or(start_values);
         let base = current(&*cx);
         cx.follow_press(STRIP, |pos| picked(rect, mode, pos).map(|value| self.with(&base, value)));
@@ -199,7 +208,7 @@ impl Component for ColorStrip<'_> {
         let range = channel_range(model, channel);
         let (min, max) = (*range.start() as f32, *range.end() as f32);
         let rect = cx.rect.shrink2(Vec2::new(cx.style.pointer_size.x, 0.0));
-        let shown = cx.value().copied().unwrap_or_else(|| ModelValues::new(model.id(), &[]));
+        let shown = cx.value().copied().unwrap_or_else(|| unset_values(model));
         let base = self.mode.strip_base(&shown);
         let painter = ui.content_painter(cx);
         match self.levels() {

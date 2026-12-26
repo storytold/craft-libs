@@ -93,7 +93,12 @@ impl Script {
             // The others have no proofing language of their own: their tags (`mr`, `mr-IN`,
             // `mar`…) are pack languages, spelled from their pack or Hunspell dictionary.
             ProofLang::Pack(l) => match l.primary() {
-                "mr" | "mar" => Some(Script::Devanagari),
+                "mr" | "mar" if crate::lang::effective_script(l.as_str()).is_none_or(|s| s == "deva") => Some(Script::Devanagari),
+                "ne" | "npi" | "sa" | "san" | "mai" | "bho" | "kok" | "gom" | "ks" | "kas"
+                    if crate::lang::effective_script(l.as_str()).is_none_or(|s| s == "deva") =>
+                {
+                    Some(Script::Devanagari)
+                }
                 "bn" | "ben" | "as" | "asm" => Some(Script::Bengali),
                 // Punjabi in Gurmukhi, its default script; Shahmukhi (`pa-Arab`) is not Brahmic.
                 "pa" | "pan" if crate::lang::effective_script(l.as_str()).is_none_or(|s| s == "guru") => Some(Script::Gurmukhi),
@@ -202,10 +207,24 @@ pub fn points(script: Script, word: &[char]) -> Vec<usize> {
     let Some(mut kinds) = word.iter().map(|&c| script.kind(c)).collect::<Option<Vec<Kind>>>() else {
         return Vec::new();
     };
-    // A Malayalam chillu with a virama after it leads a conjunct (`ൻ്റ`), as its consonant would.
+    // Malayalam's NNNA written side by side as chillu N and RRA, with a vowel sign that goes
+    // before them between the two (`ൻ` U+0D47 `റ`, as in `ആൻേറാ`): RRA is at `i`.
+    let nnna_rra = |i: usize| {
+        script == Script::Malayalam
+            && i >= 2
+            && word.get(i) == Some(&'\u{0D31}')
+            && matches!(word[i - 1], '\u{0D46}'..='\u{0D48}')
+            && word[i - 2] == '\u{0D7B}'
+    };
+    // A Malayalam chillu with a virama after it (a joiner may come between) leads a conjunct
+    // (`ൻ്റ`), as its consonant would, and chillu N leads that side-by-side NNNA.
     if script == Script::Malayalam {
-        for k in 0..word.len().saturating_sub(1) {
-            if matches!(word[k], '\u{0D54}'..='\u{0D56}' | '\u{0D7A}'..='\u{0D7F}') && kinds[k + 1] == Kind::Virama {
+        for k in 0..word.len() {
+            if !matches!(word[k], '\u{0D54}'..='\u{0D56}' | '\u{0D7A}'..='\u{0D7F}') {
+                continue;
+            }
+            let next = (k + 1..word.len()).find(|&n| kinds[n] != Kind::Joiner);
+            if next.is_some_and(|n| kinds[n] == Kind::Virama) || nnna_rra(k + 2) {
                 kinds[k] = Kind::Consonant;
             }
         }
@@ -251,7 +270,7 @@ pub fn points(script: Script, word: &[char]) -> Vec<usize> {
     };
     let starts = |i: usize| match script {
         Script::Tamil => at(i - 1) != Some(Kind::Joiner) && tamil_starts(word, &kinds, i),
-        _ if legacy(i) => false,
+        _ if legacy(i) || nnna_rra(i) => false,
         _ => {
             ((i >= 3 && legacy(i - 3))
                 || vowel_virama(i - 1)
@@ -446,6 +465,9 @@ mod tests {
         assert_eq!(ml("അക\u{0D3B}മാ"), "അക\u{0D3B}-മാ", "the vertical-bar virama only kills the vowel");
         assert_eq!(ml("അക\u{0D3C}മാ"), "അക\u{0D3C}-മാ", "so does the circular virama");
         assert_eq!(ml("അവ\u{0D7B}\u{0D4D}\u{0D31}\u{0D46}"), "അ-വ-\u{0D7B}\u{0D4D}\u{0D31}\u{0D46}", "a chillu leading a conjunct");
+        assert_eq!(ml("അവ\u{0D7B}\u{200D}\u{0D4D}\u{0D31}\u{0D46}"), "അ-വ-\u{0D7B}\u{200D}\u{0D4D}\u{0D31}\u{0D46}", "a joiner before the virama");
+        assert_eq!(ml("ആ\u{0D7B}\u{0D47}\u{0D31}\u{0D3E}"), "ആ-\u{0D7B}\u{0D47}\u{0D31}\u{0D3E}", "NNNA written side by side");
+        assert_eq!(ml("അവൻമേൽ"), "അ-വൻ-മേൽ", "a final chillu still ends its syllable");
     }
 
     /// Tamil: the break goes after a pulli, never before a consonant that carries one; KSSA is
@@ -470,6 +492,7 @@ mod tests {
         assert_eq!(Script::of(ProofLang::Hi), Some(Script::Devanagari));
         let packs = [
             (Script::Devanagari, &["mr", "mr-IN", "mar"][..]),
+            (Script::Devanagari, &["ne", "ne-NP", "npi", "sa", "san", "mai", "bho", "kok", "gom", "ks-Deva", "kas-Deva"][..]),
             (Script::Bengali, &["bn", "bn-BD", "ben", "as", "as-IN", "asm"]),
             (Script::Gurmukhi, &["pa", "pa-IN", "pa-Guru", "pan"]),
             (Script::Odia, &["or", "or-IN", "ori", "ory"]),
@@ -484,7 +507,9 @@ mod tests {
             }
         }
         assert_eq!(Script::of(ProofLang::from_tag(Some("pa-Arab"))), None, "Shahmukhi");
-        assert_eq!(Script::of(ProofLang::from_tag(Some("ne"))), None);
+        assert_eq!(Script::of(ProofLang::from_tag(Some("ks-Arab"))), None, "Kashmiri in Arabic");
+        assert_eq!(Script::of(ProofLang::from_tag(Some("ks"))), None, "Kashmiri defaults to Arabic");
+        assert_eq!(Script::of(ProofLang::from_tag(Some("kok-Latn"))), None, "Konkani in Latin");
         assert_eq!(Script::of(ProofLang::En), None);
         assert_eq!(Script::of(ProofLang::Bg), None);
     }

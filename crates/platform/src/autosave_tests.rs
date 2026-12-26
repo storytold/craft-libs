@@ -33,6 +33,34 @@ fn meta(name: &str, revision: u64) -> RecoveryMeta {
     RecoveryMeta { name: name.into(), original: None, extension: "pcraft".into(), revision, protected: false }
 }
 
+#[test]
+fn a_document_the_timer_never_tracked_is_never_discarded() {
+    let start = Instant::now();
+    let interval = Duration::from_secs(1);
+    let mut timer = Autosave::new(Some(interval));
+    for step in 0..3 {
+        assert!(timer.due(start + interval * step, [doc(1, 0, false)]).discard.is_empty());
+    }
+}
+
+#[test]
+fn a_failed_discard_comes_back_at_the_next_interval() {
+    let start = Instant::now();
+    let interval = Duration::from_secs(2);
+    let mut timer = Autosave::new(Some(interval));
+    timer.mark_autosaved(1, 1);
+    assert_eq!(timer.due(start, [doc(1, 1, false)]).discard, vec![1]);
+    timer.discarded(1, Err("failed".into()));
+    assert!(timer.deadline().is_some());
+    assert!(timer.due(start + interval / 2, [doc(1, 1, false)]).discard.is_empty());
+    assert_eq!(timer.due(start + interval, [doc(1, 1, false)]).discard, vec![1]);
+    timer.discarded(1, Err("failed".into()));
+    let dirty = timer.due(start + interval * 2, [doc(1, 2, true)]);
+    assert!(dirty.discard.is_empty());
+    assert_eq!(dirty.save, vec![1]);
+    assert!(timer.deadline().is_none());
+}
+
 // Nothing is due before the interval; then only dirty documents with a new revision and no
 // autosave in flight; a failure returns "Autosave failed: …".
 #[test]
@@ -144,6 +172,75 @@ fn leftovers_skip_live_instances() {
     assert!(second.leftovers().is_empty(), "adopted copies now belong to the live run");
     second.remove(&found[0]).unwrap();
     assert!(!found[0].path.exists());
+}
+
+// A live run can hold a lock file that can be written but not read. Its copies are not offered.
+#[cfg(unix)]
+#[test]
+fn leftovers_skip_a_live_instance_whose_lock_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 3), b"first").unwrap();
+    let entries = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path());
+    let locks: Vec<PathBuf> = entries.filter(|path| path.extension().is_some_and(|e| e == "lock")).collect();
+    assert_eq!(locks.len(), 1);
+    std::fs::set_permissions(&locks[0], std::fs::Permissions::from_mode(0o222)).unwrap();
+    if std::fs::File::open(&locks[0]).is_ok() {
+        // This process bypasses file modes (root), so the unreadable lock cannot be made here.
+        return;
+    }
+
+    let second = RecoveryStore::open(&dir).unwrap();
+    assert!(second.leftovers().is_empty(), "the first run is still alive");
+    drop(first);
+    assert_eq!(second.leftovers().len(), 1);
+}
+
+// An earlier version locks the file that a link in place of the migration lock names, and can still
+// move the old folder. Nothing is moved, and no copy is written to the old folder.
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_the_migration_lock_keeps_the_old_folder_unused() {
+    let scratch = Scratch::new();
+    let (legacy, dir) = (scratch.0.join("old"), scratch.0.join("new").join("Recovery"));
+    let (linked, lock) = (scratch.0.join("linked"), scratch.0.join("new").join("recovery-migration.lock"));
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::create_dir_all(scratch.0.join("new")).unwrap();
+    std::fs::write(legacy.join("a.pcraft"), b"work").unwrap();
+    std::os::unix::fs::symlink(&linked, &lock).unwrap();
+    assert_eq!(adopt_legacy_recovery(&legacy, &dir), dir);
+    assert_eq!(std::fs::read(legacy.join("a.pcraft")).unwrap(), b"work");
+    assert!(!dir.exists() && !linked.exists());
+
+    // Without the link, the next launch moves the folder.
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(adopt_legacy_recovery(&legacy, &dir), dir);
+    assert_eq!(std::fs::read(dir.join("a.pcraft")).unwrap(), b"work");
+}
+
+// A discard that fails leaves the adopted copy with the document, so the next discard removes it.
+#[test]
+fn a_failed_discard_keeps_the_adopted_copy() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 3), b"first").unwrap();
+    drop(first);
+    let store = RecoveryStore::open(&dir).unwrap();
+    let found = store.leftovers();
+    store.adopt(7, &found[0]);
+    // A folder under the copy's key cannot be removed as a file.
+    let blocked = dir.join(format!("{}.blocked", found[0].key));
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(store.discard(7).is_err());
+    assert_eq!(store.key(7), found[0].key, "the document still has the copy it adopted");
+    std::fs::remove_dir(&blocked).unwrap();
+    std::fs::write(&found[0].path, b"first").unwrap();
+    store.discard(7).unwrap();
+    assert!(!found[0].path.exists(), "the second discard removes the adopted copy");
+    assert_ne!(store.key(7), found[0].key, "the next write gets a key of this run");
 }
 
 /// The sidecar of an earlier run, as `RecoveryStore::write` lays it out, written by hand.

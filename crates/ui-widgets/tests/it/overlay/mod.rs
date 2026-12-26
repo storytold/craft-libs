@@ -5,3 +5,4 @@ pub(crate) mod kit;
 pub(crate) mod modal;
 pub(crate) mod pages;
 pub(crate) mod sampler;
+pub(crate) mod status;

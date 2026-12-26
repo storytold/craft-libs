@@ -3,7 +3,7 @@
 //!
 //! Photoshop's Help menu: Photoshop Help…, Hands-on Tutorials…, What's New…, Updates…, System
 //! Info…, About Photoshop (Windows). An app's own links come after Keyboard Shortcuts…, then
-//! Report an Issue…, Check for Updates…, a separator, System Info… and About.
+//! What's New…, a reporting row, Check for Updates…, a separator, System Info… and About.
 //! [`HelpMenu`] builds that menu as model rows; the app runs the commands it reports, opening the
 //! link URLs with [`HelpMenu::url`].
 
@@ -21,11 +21,17 @@ pub enum HelpCommand {
     /// "Keyboard Shortcuts…": the app's shortcut summary or the Keyboard Shortcuts dialog
     /// (`help.keyboardShortcuts`).
     KeyboardShortcuts,
+    /// "What's New…" (`help.whatsNew`): the list of this version's new features, which
+    /// [`craft_ui::patterns::whats_new::WhatsNewDialog`] shows. Its id is the one of
+    /// [`craft_ui::patterns::whats_new::WhatsNewCommand::Open`].
+    WhatsNew,
     /// "Check for Updates…" (`help.checkForUpdates`), run through craft-update. Left out on the
     /// web.
     CheckForUpdates,
     /// "Report an Issue…" (`help.reportIssue`), opened in the browser.
     ReportIssue,
+    /// "Report a Bug…" (`help.reportBug`), opening the app's in-app bug report dialog.
+    ReportBug,
     /// "System Info…" (`help.systemInfo`): the app's system information dialog.
     SystemInfo,
     /// "About {app}" (`help.about`), tagged [`crate::ItemRole::About`] so the Mac layout moves it
@@ -34,14 +40,16 @@ pub enum HelpCommand {
 }
 
 impl HelpCommand {
-    /// The command id: `help.helpCenter`, `help.keyboardShortcuts`, `help.checkForUpdates`,
-    /// `help.reportIssue`, `help.systemInfo`, `help.about`.
+    /// The command id: `help.helpCenter`, `help.keyboardShortcuts`, `help.whatsNew`,
+    /// `help.checkForUpdates`, `help.reportIssue`, `help.reportBug`, `help.systemInfo`, `help.about`.
     pub fn command_id(self) -> &'static str {
         match self {
             HelpCommand::HelpCenter => "help.helpCenter",
             HelpCommand::KeyboardShortcuts => "help.keyboardShortcuts",
+            HelpCommand::WhatsNew => "help.whatsNew",
             HelpCommand::CheckForUpdates => "help.checkForUpdates",
             HelpCommand::ReportIssue => "help.reportIssue",
+            HelpCommand::ReportBug => "help.reportBug",
             HelpCommand::SystemInfo => "help.systemInfo",
             HelpCommand::About => "help.about",
         }
@@ -49,11 +57,13 @@ impl HelpCommand {
 
     /// The row for a command, `None` for any other command (an app link included).
     pub fn from_command(command: &CommandRef) -> Option<HelpCommand> {
-        const ALL: [HelpCommand; 6] = [
+        const ALL: [HelpCommand; 8] = [
             HelpCommand::HelpCenter,
             HelpCommand::KeyboardShortcuts,
+            HelpCommand::WhatsNew,
             HelpCommand::CheckForUpdates,
             HelpCommand::ReportIssue,
+            HelpCommand::ReportBug,
             HelpCommand::SystemInfo,
             HelpCommand::About,
         ];
@@ -65,7 +75,8 @@ impl HelpCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct HelpLink {
-    /// The command id the row runs (`help.discord`).
+    /// The command id the row runs (`help.discord`). It is none of the ids of [`HelpCommand::command_id`], whose rows
+    /// an app could not tell the link from.
     pub id: String,
     /// The row's label, translated by the app ("Join the ArtCraft Discord…").
     pub label: String,
@@ -88,16 +99,16 @@ impl HelpLink {
 /// let help = HelpMenu::new("PhotoCraft")
 ///     .help_center("https://getartcraft.com/apps/photocraft/help")
 ///     .link(HelpLink::new("help.discord", "Join the ArtCraft Discord…", "https://discord.gg/artcraft"))
-///     .report_issue("https://github.com/storytold/photocraft/issues")
+///     .report_issue_repo("storytold/photocraft")
 ///     .check_for_updates(true);
 /// bar.menus.push(help.menu(&HelpLabels::default()));
 /// // When a click reports a command:
 /// # let command: craft_menu::CommandRef = "help.discord".into();
-/// if let Some(url) = help.url(&command) { /* ctx.open_url(egui::OpenUrl::new_tab(url)) */ }
+/// if let Some(url) = help.url(&command) { /* request_open(ctx, OpenRequest::url(url, true)) */ }
 /// ```
 ///
-/// Order: Help Center, Keyboard Shortcuts…, the app's links in the order given, Report an Issue…,
-/// Check for Updates…, a separator, System Info…, About. Rows the app didn't ask for are left out.
+/// Order: Help Center, Keyboard Shortcuts…, the app's links in the order given, What's New…, the
+/// reporting row, Check for Updates…, a separator, System Info…, About. Rows the app didn't ask for are left out.
 /// The Mac layout moves About to the app menu and adds the system's search field.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HelpMenu {
@@ -105,6 +116,8 @@ pub struct HelpMenu {
     help_center: Option<String>,
     keyboard_shortcuts: bool,
     links: Vec<HelpLink>,
+    whats_new: bool,
+    report_bug: bool,
     report_issue: Option<String>,
     check_for_updates: bool,
     system_info: bool,
@@ -134,9 +147,34 @@ impl HelpMenu {
         self
     }
 
-    /// Adds "Report an Issue…", opening `url`.
+    /// Adds "What's New…". Pass whether the app has entries to show
+    /// (`!whats_new.is_empty()`, [`craft_ui::patterns::whats_new::WhatsNew::is_empty`]).
+    pub fn whats_new(mut self, on: bool) -> Self {
+        self.whats_new = on;
+        self
+    }
+
+    /// Adds "Report an Issue…", opening `url`, when the app hasn't enabled in-app reporting.
     pub fn report_issue(mut self, url: impl Into<String>) -> Self {
         self.report_issue = Some(url.into());
+        self
+    }
+
+    /// Sets the GitHub Issues destination for this app's `owner/repo`, for example `"storytold/photocraft"`.
+    /// Uses the browser reporting row until the app enables in-app reporting with [`Self::report_bug`].
+    pub fn report_issue_repo(self, repo: &str) -> Self {
+        self.report_issue(format!("https://github.com/{repo}/issues"))
+    }
+
+    /// The configured issue tracker URL, including when the in-app reporting row is shown.
+    pub fn issue_report_url(&self) -> Option<&str> {
+        self.report_issue.as_deref()
+    }
+
+    /// Uses "Report a Bug…" as the reporting row. Enable this when the app handles [`HelpCommand::ReportBug`]
+    /// by opening [`craft_ui::patterns::form_dialogs::BugReportDialog`] and can deliver reports.
+    pub fn report_bug(mut self, on: bool) -> Self {
+        self.report_bug = on;
         self
     }
 
@@ -164,7 +202,12 @@ impl HelpMenu {
             nodes.push(row(HelpCommand::KeyboardShortcuts, labels.keyboard_shortcuts.as_str()));
         }
         nodes.extend(self.links.iter().map(|l| Node::Item(Item::new(l.id.as_str(), l.label.as_str()))));
-        if self.report_issue.is_some() {
+        if self.whats_new {
+            nodes.push(row(HelpCommand::WhatsNew, labels.whats_new.as_str()));
+        }
+        if self.report_bug {
+            nodes.push(row(HelpCommand::ReportBug, labels.report_bug.as_str()));
+        } else if self.report_issue.is_some() {
             nodes.push(row(HelpCommand::ReportIssue, labels.report_issue.as_str()));
         }
         if self.check_for_updates {
@@ -186,15 +229,15 @@ impl HelpMenu {
     }
 
     /// The URL a Help row opens: Help Center, Report an Issue… or an app link. `None` for the
-    /// rows the app runs itself (Keyboard Shortcuts…, Check for Updates…, System Info…, About)
-    /// and for other commands.
+    /// rows the app runs itself (Keyboard Shortcuts…, What's New…, Report a Bug…, Check for Updates…, System Info…,
+    /// About) and for other commands.
     pub fn url(&self, command: &CommandRef) -> Option<&str> {
         if let Some(link) = self.links.iter().find(|l| l.id == command.id) {
             return Some(link.url.as_str());
         }
         match HelpCommand::from_command(command)? {
             HelpCommand::HelpCenter => self.help_center.as_deref(),
-            HelpCommand::ReportIssue => self.report_issue.as_deref(),
+            HelpCommand::ReportIssue => self.issue_report_url(),
             _ => None,
         }
     }
@@ -207,6 +250,8 @@ craft_ui::words! {
         help: "help.menu" = "Help";
         help_center: template "help.helpCenter" = "{app} Help";
         keyboard_shortcuts: "help.keyboardShortcuts" = "Keyboard Shortcuts…";
+        whats_new: "help.whatsNew" = "What's New…";
+        report_bug: "help.reportBug" = "Report a Bug…";
         report_issue: "help.reportIssue" = "Report an Issue…";
         check_for_updates: "help.checkForUpdates" = "Check for Updates…";
         system_info: "help.systemInfo" = "System Info…";
