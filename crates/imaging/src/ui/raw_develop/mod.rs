@@ -38,7 +38,7 @@ use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize, Sel
 use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerCache, SamplerEvent};
 use craft_host::target::WindowChrome;
 use craft_theme::{ControlSize, TypeRole};
-use craft_ui::buttons::ToggleButton;
+use craft_ui::buttons::{Button, ToggleButton};
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ToolHost, ViewCommands, ZoomTool};
 use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
 use craft_ui::dialog::{
@@ -1457,12 +1457,15 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             });
                         }
                         body.show(ui, |ui, _| {
-                            Row::new().fill_width().show(ui, |ui, _| {
+                            // The buttons go on a line of their own where the preview is too narrow for them beside
+                            // the zoom bar, as it is next to the filmstrip in a small window.
+                            Row::new().fill_width().wrap(true).show(ui, |ui, _| {
                                 let mut bar = FullWindowZoomBar::new(Bind::bound(&mut view)).progress(progress);
                                 if let Some(note) = note.clone() {
                                     bar = bar.note(note);
                                 }
                                 bar.show(ui);
+                                Button::command(ViewCommands::ActualPixels).size(ControlSize::Sm).show(ui);
                                 ToggleButton::command(RawDevelopCommands::ShowBefore).size(ControlSize::Sm).show(ui);
                             });
                             if show_strip && browse.borrow().filter_bar {
