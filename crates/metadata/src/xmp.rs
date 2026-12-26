@@ -1095,6 +1095,7 @@ fn project(props: &BTreeMap<String, Vec<String>>, values: &BTreeMap<String, XmpV
         width: dimension_candidate(first, "tiff:ImageWidth").or_else(|| dimension_candidate(first, "exif:PixelXDimension")),
         height: dimension_candidate(first, "tiff:ImageLength").or_else(|| dimension_candidate(first, "exif:PixelYDimension")),
         title: first("dc:title"),
+        headline: first("photoshop:Headline"),
         caption: first("dc:description"),
         alt_text: first("Iptc4xmpCore:AltTextAccessibility"),
         extended_description: first("Iptc4xmpCore:ExtDescrAccessibility"),
@@ -1266,6 +1267,7 @@ pub fn write_xmp_with(meta: &Metadata, with: &XmpWrite) -> String {
     push("photoshop:City", meta.city.clone());
     push("photoshop:State", meta.state.clone());
     push("photoshop:Country", meta.country.clone());
+    push("photoshop:Headline", meta.headline.clone());
     push("xmpRights:Marked", meta.copyright_marked.map(|m| if m { "True" } else { "False" }.to_string()));
     push("xmpRights:WebStatement", meta.copyright_url.clone());
     push("photoshop:Credit", meta.credit.clone());

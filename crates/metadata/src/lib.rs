@@ -145,6 +145,8 @@ pub struct Metadata {
     /// Credit line (`photoshop:Credit`, IPTC-IIM 2:110): who is credited when the photo is published, as a provider or agency.
     pub credit: Option<String>,
     pub title: Option<String>,
+    /// Short editorial summary (XMP `photoshop:Headline` read/write; IPTC-IIM 2:105 read-only).
+    pub headline: Option<String>,
     pub caption: Option<String>,
     /// Accessibility text (`Iptc4xmpCore:AltTextAccessibility`).
     pub alt_text: Option<String>,
@@ -248,6 +250,7 @@ impl Metadata {
             copyright_url,
             credit,
             title,
+            headline,
             caption,
             alt_text,
             extended_description,
@@ -275,10 +278,10 @@ impl Metadata {
         }
     }
 
-    /// Replace the user-editable fields (rating, label, title, caption, artist, the rights fields, keywords, GPS) with
+    /// Replace the user-editable fields (rating, label, title, headline, caption, artist, the rights fields, keywords, GPS) with
     /// `other`'s where `other` has them — the XMP-over-EXIF precedence rule.
     pub fn overlay_user_fields(&mut self, other: &Metadata) {
-        overlay!(self, other, rating, label, title, caption, artist, copyright, copyright_marked, usage_terms, copyright_url, credit, gps);
+        overlay!(self, other, rating, label, title, headline, caption, artist, copyright, copyright_marked, usage_terms, copyright_url, credit, gps);
         if !other.keywords.is_empty() {
             self.keywords = other.keywords.clone();
         }
@@ -508,12 +511,12 @@ mod tests {
             ..Default::default()
         });
         let mut iptc = Vec::new();
-        for (dataset, value) in [(5u8, "IPTC title"), (120u8, "IPTC caption")] {
+        for (dataset, value) in [(5u8, "IPTC title"), (105u8, "IPTC headline"), (120u8, "IPTC caption")] {
             iptc.extend_from_slice(&[0x1c, 2, dataset]);
             iptc.extend_from_slice(&u16::try_from(value.len()).unwrap().to_be_bytes());
             iptc.extend_from_slice(value.as_bytes());
         }
-        let blocks = Embedded { exif: Some(write_exif(&exif)), iptc: Some(iptc), xmp: Some(packet.clone()), ..Default::default() };
+        let blocks = Embedded { exif: Some(write_exif(&exif)), iptc: Some(iptc.clone()), xmp: Some(packet.clone()), ..Default::default() };
         let parsed = from_embedded(&blocks);
         assert_eq!(parsed.make, exif.make);
         assert_eq!(parsed.model, exif.model);
@@ -521,11 +524,16 @@ mod tests {
         assert_eq!(parsed.orientation, exif.orientation);
         assert_eq!(parsed.exposure_time, exif.exposure_time);
         assert_eq!(parsed.title.as_deref(), Some("IPTC title"));
+        assert_eq!(parsed.headline.as_deref(), Some("IPTC headline"));
         assert_eq!(parsed.caption.as_deref(), Some("XMP caption"));
         assert_eq!(parsed.artist.as_deref(), Some("XMP artist"));
         assert_eq!(parsed.rating, Some(4));
         assert_eq!(parsed.keywords, vec!["xmp-keyword"]);
         assert_eq!(blocks.xmp.as_deref(), Some(packet.as_str()));
+
+        let xmp_with_headline = write_xmp(&Metadata { headline: Some("XMP headline".into()), ..Default::default() });
+        let overridden = from_embedded(&Embedded { iptc: Some(iptc), xmp: Some(xmp_with_headline), ..Default::default() });
+        assert_eq!(overridden.headline.as_deref(), Some("XMP headline"));
     }
 
     #[test]
