@@ -1010,7 +1010,11 @@ where
                                 events.push(BinEvent::Search(local.search.clone()));
                             }
                             for (icon, command) in &search_actions {
-                                IconButton::command(icon.clone(), command.clone()).show(ui);
+                                let action = IconButton::command(icon.clone(), command.clone());
+                                match key(prefix.as_deref(), &format!("searchAction.{}", command.id)) {
+                                    Some(key) => action.automation_key(key).show(ui),
+                                    None => action.show(ui),
+                                };
                             }
                         });
                         // The count keeps one line: the search field narrows first.

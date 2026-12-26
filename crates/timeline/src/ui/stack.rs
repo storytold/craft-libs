@@ -1692,6 +1692,10 @@ impl Component for TrackRow<'_> {
         if self.cell(&NAME).is_some() {
             let node = access.node(HEADER, Role::BUTTON);
             node.name = Name::Text(self.track.name.to_owned());
+            // Under `HeaderLayout::NameAbove` the name part below takes this key instead: a key names one node.
+            if self.name_above.is_none() {
+                node.automation_key("name");
+            }
             node.description = Some(words.track_expand.fill(&[("track", self.track.name)]));
             if let Some(detail) = self.track.detail.filter(|_| self.two_lines) {
                 node.value(detail);

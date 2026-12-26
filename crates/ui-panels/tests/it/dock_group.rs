@@ -1744,3 +1744,24 @@ fn a_floating_group_opened_from_a_keyed_button_takes_the_focus_and_gives_it_back
     fixture.settle();
     assert_eq!(fixture.focused(), None, "a window shown from the start with nothing focused takes no focus");
 }
+
+/// A docked group's tab strip is keyed `<anchor's tab key>.strip`, so its overflow button has a key too.
+#[trial]
+fn a_docked_tab_strip_and_its_overflow_button_are_keyed_under_the_anchors_tab() {
+    use craft_ui::docking::SourceKind;
+    let names = ["Character", "Paragraph", "Glyphs", "Swatches", "Brushes", "History"];
+    let members: Vec<usize> = (1..=names.len()).collect();
+    let panels = tabs_of(&members, &names);
+    let mut fixture = Fixture::new(move |ui| {
+        let key = |source: &SourceKind<usize>| match source {
+            SourceKind::Tab(panel) => Some(format!("panel.tab.{panel}").into()),
+            _ => None,
+        };
+        let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), PanelKey::of(&1usize)).members(&members).source_key(&key);
+        let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(160.0, 200.0)), |_, _| ());
+    });
+    fixture.settle();
+    let more = fixture.by_label("More tabs").expect("the tabs overflow");
+    assert_eq!(fixture.tree().find_key("panel.tab.1.strip.more"), [more.node]);
+    assert_eq!(fixture.tree().find_key("panel.tab.1.strip").len(), 1, "and the strip itself");
+}

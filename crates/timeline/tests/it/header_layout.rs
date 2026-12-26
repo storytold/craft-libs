@@ -567,3 +567,18 @@ fn a_live_move_uses_the_horizontal_motion_at_drag_start_and_release() {
             .any(|step| matches!(step, EditEvent::Commit { after: ClipEdit::Move { delta, .. }, .. } if *delta > first))
     );
 }
+
+/// A track's name is one node keyed `<track key>.name`, above the switches and in a column of its own.
+#[trial]
+fn a_tracks_name_is_keyed_under_its_track() {
+    let mut rig = rows(AltWheel::Pane);
+    for layout in [HeaderLayout::NameAbove, HeaderLayout::Columns, HeaderLayout::LabelTarget] {
+        rig.fixture.root_value(layout).settle();
+        let tree = rig.fixture.tree();
+        for track in ["Bass", "Drums", "Keys"] {
+            let nodes = tree.find_key(&format!("track.{track}.name"));
+            assert_eq!(nodes.len(), 1, "{layout:?}, {track}: one node");
+            assert_eq!(tree.name_of(nodes[0]), Some(track), "{layout:?}");
+        }
+    }
+}
