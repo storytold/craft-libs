@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use craft_behavior::{ColumnKey, EditEvent, IconId, SelectionChange};
 use craft_timeline::ui::{
-    ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool, TrackSwitch,
+    ClipEdges, ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool, TrackSwitch,
 };
 use craft_timeline::ui::{HeaderLayout, SwitchFaces, stack};
 use craft_timeline::{
@@ -373,6 +373,62 @@ fn named(tracks: &[(TrackId, TrackKind, &str)]) -> Vec<(TrackId, TrackKind, Stri
 /// V2 and V1 over A1.
 fn panel() -> Panel {
     panel_with(named(&[(V2, TrackKind::Video, "V2"), (V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1")]), None)
+}
+
+/// [`ClipEdges::Lit`] strokes a rect round every clip's body; the default strokes none.
+#[trial]
+fn lit_clip_edges_run_round_every_clip() {
+    let rects = |edges: ClipEdges| {
+        let mut panel = panel();
+        panel.fixture.root_value(edges);
+        panel.fixture.settle();
+        let shapes = panel.fixture.frame_shapes();
+        shapes.iter().filter(|shape| matches!(shape, egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.fill.a() == 0)).count()
+    };
+    let clips = panel().sequence.borrow().clips.len();
+    assert_eq!(rects(ClipEdges::Lit), rects(ClipEdges::Flush) + clips);
+}
+
+/// The strokes painted in `band`, as (upright, level): a stroked rect's two sides and its top and bottom, and each
+/// upright or level step of a line.
+fn strokes_in(shapes: &[egui::Shape], band: Rect) -> (usize, usize) {
+    let inside = |a: Pos2, b: Pos2| band.y_range().contains((a.y + b.y) / 2.0);
+    let upright = |a: Pos2, b: Pos2| (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() > 0.01 && inside(a, b);
+    let level = |a: Pos2, b: Pos2| (a.y - b.y).abs() < 0.01 && (a.x - b.x).abs() > 0.01 && inside(a, b);
+    let steps = |points: &[Pos2]| {
+        let count = |on: &dyn Fn(Pos2, Pos2) -> bool| points.windows(2).filter(|step| on(step[0], step[1])).count();
+        (count(&upright), count(&level))
+    };
+    shapes
+        .iter()
+        .map(|shape| match shape {
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 && band.y_range().intersects(r.rect.y_range()) => (2, 2),
+            egui::Shape::Path(path) if path.stroke.width > 0.0 => steps(&path.points[..]),
+            egui::Shape::LineSegment { points, stroke } if stroke.width > 0.0 => steps(&points[..]),
+            _ => (0, 0),
+        })
+        .fold((0, 0), |(u, l), (du, dl)| (u + du, l + dl))
+}
+
+/// A clip that runs on past both ends of the lane gets its [`ClipEdges::Lit`] edge along its top and bottom only: no side
+/// stands at the lane's ends, where the clip goes on.
+#[trial]
+fn a_lit_edge_has_no_side_where_a_clip_runs_past_the_lane() {
+    let strokes = |edges: ClipEdges| {
+        let mut panel = panel();
+        panel.fixture.root_value(edges);
+        panel.set(|sequence| {
+            sequence.clips = vec![(ClipId(1), V1, span(0.0, 1000.0))];
+            sequence.view = TimeView::new(secs(CLIP_START_SECONDS), PANEL_POINTS_PER_SECOND);
+        });
+        panel.fixture.idle(ZOOM_EASE_FRAMES);
+        let row = panel.shown_row(V1);
+        assert!(panel.at(V1, 0.0).x < row.lane_left, "the clip starts before the lane");
+        strokes_in(&panel.fixture.frame_shapes(), row.rect)
+    };
+    let ((lit_sides, lit_levels), (flush_sides, flush_levels)) = (strokes(ClipEdges::Lit), strokes(ClipEdges::Flush));
+    assert_eq!(lit_sides, flush_sides, "the lit edge adds no side");
+    assert!(lit_levels >= flush_levels + 2, "the lit edge runs along the top and the bottom: {lit_levels} level strokes, {flush_levels} without it");
 }
 
 /// The key that names one node on screen, as its target.

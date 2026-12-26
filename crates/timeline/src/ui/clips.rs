@@ -521,6 +521,42 @@ impl<'a> ClipContent<'a> {
     }
 }
 
+/// How a clip's body stands off its lane, app-wide. An app sets it at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ClipEdges {
+    /// The body's fill alone, with the line at its start.
+    #[default]
+    Flush,
+    /// A thin light edge all around each clip, so a deep label colour lifts off a dark lane.
+    Lit,
+}
+
+/// The [`ClipEdges::Lit`] hairline round `body`, nothing without an `edge` ink. `starts_in` and `ends_in` say whether the clip starts and ends inside
+/// the lane: a clip that runs on past an end of the lane has no side there, as it has no line at its start.
+fn paint_lit_edge(draw: &Draw<'_>, body: Rect, edge: Option<StyleColor>, (starts_in, ends_in): (bool, bool), hairline: f32) {
+    let Some(edge) = edge else { return };
+    draw.faded(Opacity::SPAN, |draw| {
+        if starts_in && ends_in {
+            draw.stroke(&PaintShape::Rect(body, CornerRadius::ZERO), StrokeWidth::Hairline, edge);
+            return;
+        }
+        // The sides a rect's stroke would draw, inside the body.
+        let inner = body.shrink(hairline / 2.0);
+        let (top, bottom) = (inner.top(), inner.bottom());
+        let path = match (starts_in, ends_in) {
+            (true, _) => vec![pos2(body.right(), top), inner.left_top(), inner.left_bottom(), pos2(body.right(), bottom)],
+            (_, true) => vec![pos2(body.left(), top), inner.right_top(), inner.right_bottom(), pos2(body.left(), bottom)],
+            _ => {
+                draw.stroke(&PaintShape::Path(vec![pos2(body.left(), bottom), pos2(body.right(), bottom)]), StrokeWidth::Hairline, edge);
+                vec![pos2(body.left(), top), pos2(body.right(), top)]
+            }
+        };
+        draw.stroke(&PaintShape::Path(path), StrokeWidth::Hairline, edge);
+    });
+}
+
 /// The fills, strokes and sizes of a clip lane, built in the style hook of the row that hosts the lane.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -529,6 +565,8 @@ pub struct ClipLook {
     pub(super) outline: StyleColor,
     /// The line at a clip's start.
     separator: StyleColor,
+    /// The light edge around a clip ([`ClipEdges::Lit`]).
+    edge: Option<StyleColor>,
     /// The surface and label opacity under a music clip's notes, waveform or automation curve.
     preview: (StyleColor, f32),
     /// The stripes of a locked track.
@@ -667,6 +705,7 @@ impl ClipLook {
             }),
             separator: cx.color(if music { tokens.color.line.border } else { tokens.color.surface.canvas }),
             preview: (cx.color(base), tint),
+            edge: (cx.env::<ClipEdges>() == ClipEdges::Lit).then(|| cx.color(tokens.color.text.on_picture)),
             hatch: cx.color(tokens.color.text.faint),
             locked_shade: cx.color(tokens.color.surface.scrim),
             name: {
@@ -2464,6 +2503,11 @@ impl<'a> ClipLane<'a> {
                 } else if geometry.axis.x_of(clip.range.start, lane.left()) >= lane.left() {
                     draw.stroke(&PaintShape::Path(vec![body.left_top(), body.left_bottom()]), StrokeWidth::Hairline, look.separator);
                 }
+                let ends = (
+                    geometry.axis.x_of(clip.range.start, lane.left()) >= lane.left(),
+                    geometry.axis.x_of(clip.range.end(), lane.left()) <= lane.right(),
+                );
+                paint_lit_edge(&draw, *body, look.edge, ends, hairline);
                 if let Some(line) = face_lines[i] {
                     on_top.add(clip.range, (line, clip.enabled.then_some(face.fill)));
                 }

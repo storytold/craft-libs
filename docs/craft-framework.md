@@ -481,7 +481,7 @@ Use the first step that works.
 
 ### 4.7 Themes
 
-Seventeen built-in themes with 28 mode variants; the suite default is ArtCraft. A two-mode theme is one theme with a variant per mode, and a mode can carry a partial `seeds` override so each mode derives its own colours. Picking a two-variant theme sets both modes. A theme can name an icon pack that replaces the base icons it covers and an app-icon set that replaces the apps' own icons. The themes are listed in [Appendix A](#built-in-themes).
+Eighteen built-in themes with 29 mode variants; the suite default is ArtCraft. A two-mode theme is one theme with a variant per mode, and a mode can carry a partial `seeds` override so each mode derives its own colours. Picking a two-variant theme sets both modes. A theme can name an icon pack that replaces the base icons it covers and an app-icon set that replaces the apps' own icons. The themes are listed in [Appendix A](#built-in-themes).
 
 The theme file is also the document of the theme editor, ThemeCraft, a window of its own in storytold/themecraft. Five crates carry it:
 
@@ -911,7 +911,7 @@ The library replaces upstream's `craft-ui` crate, and changes public items in `c
 
 | Area | State |
 | --- | --- |
-| Token model, seventeen built-in themes, store, bridge | built |
+| Token model, eighteen built-in themes, store, bridge | built |
 | Primitives, controls, composites, patterns | built |
 | Canvas shell, docking with iconic column and flyouts, title bar | built |
 | Dialog frame, prompts, full-window dialogs, preferences window, typed dialog stack | built |
@@ -971,7 +971,7 @@ UI scaling omits sizes that would shrink the window below the app's minimum on t
 
 ### Built-in themes
 
-Seventeen themes, 28 mode variants. The suite default is ArtCraft.
+Eighteen themes, 29 mode variants. The suite default is ArtCraft.
 
 | Theme | Modes | Look |
 | --- | --- | --- |
@@ -992,6 +992,7 @@ Seventeen themes, 28 mode variants. The suite default is ArtCraft.
 | Nord | dark | Cool arctic blue-greys, from a published palette |
 | One Dark | dark | Blue-grey with soft syntax colours, from a published palette |
 | Gruvbox | light, dark | Warm browns and creams, from a published palette |
+| Charcoal | dark | One flat dark grey with near-black panel gaps and a blue accent |
 
 ### Generic or family placement
 
@@ -1740,7 +1741,7 @@ The theme model: colour, scale and token primitives, semantic tokens, contrast r
 | Module | Holds | State |
 | --- | --- | --- |
 | `app_sizes` | An app's size overrides (`sizes.json`) | exists |
-| `builtins` | The seventeen built-in themes | exists |
+| `builtins` | The eighteen built-in themes | exists |
 | `color`, `color_model` | sRGB, OKLab and OKLCH with gamut mapping; colour models a picker edits in; hex helpers | exists |
 | `contrast` | WCAG contrast and repair | exists |
 | `derive`, `ramp` | Seeds to ramps to tokens; 12-step ramps | exists |
