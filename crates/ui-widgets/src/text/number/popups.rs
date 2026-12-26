@@ -1,7 +1,7 @@
 //! The presets list and the popup slider of a number field.
 
 use super::value::{NumberPick, NumberValue};
-use super::{NumberField, PopupSliderEscape, PopupSliderPlace, RestoreSliderFocus, SLIDER, round_to, whole_bounds, whole_step};
+use super::{NumberField, OffsetPrecision, PopupSliderEscape, PopupSliderPlace, RestoreSliderFocus, SLIDER, round_to, whole_bounds, whole_step};
 use crate::contract::overlay::{Anchor, Dismiss, Place, PopupHandle};
 use crate::contract::{
     Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Pad, Props as _, Remember as _, Show as _, ShowCollection as _,
@@ -211,6 +211,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 && !self.round_trip_f32;
             if let Some(decimals) = self.display_max_decimals.or(self.typing_decimals).filter(|_| shows_decimals) {
                 slider = slider.text_decimals(decimals.min(12));
+            }
+            // The typed decimals count the shown unit, not the slider's.
+            if let Some(decimals) = self.typed_places().filter(|_| self.lengths.is_none() && self.scale == 1.0) {
+                slider = slider.typed_decimals(decimals);
+            }
+            if let OffsetPrecision::Stored(Some(decimals)) = self.offset_precision {
+                slider = slider.stored_decimals(decimals);
             }
             let slider = match grid {
                 Some(grid) => slider.pointer_model_step(grid),

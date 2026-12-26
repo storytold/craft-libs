@@ -404,7 +404,10 @@ impl<'a> SliderField<'a> {
     }
 
     /// Apply wheel offsets and scrubs at the given stored decimal precision, or keep the full stored
-    /// precision when `decimals` is `None`. Clamped offsets keep exact range endpoints.
+    /// precision when `decimals` is `None`. Clamped offsets keep exact range endpoints. Alt with the wheel moves by the
+    /// whole step over the number field when a tenth of it is less than the last of those decimals, and a key or the
+    /// wheel on the slider goes past a stop that those decimals round back to the value: set only the decimals the host
+    /// keeps of every value.
     #[must_use]
     pub fn stored_offsets(mut self, decimals: Option<usize>) -> Self {
         self.offset_precision = OffsetPrecision::Stored(decimals);
@@ -593,6 +596,15 @@ impl Look {
         let slider = match self.field_decimals {
             FieldDecimals::AtMost(decimals) if at_most => slider.text_decimals(decimals.min(12)),
             _ => slider,
+        };
+        // A length field's typed decimals count the shown unit, not the slider's.
+        let slider = match self.typing_decimals.or(self.typed_decimals).filter(|_| self.lengths.is_none()) {
+            Some(decimals) => slider.typed_decimals(decimals),
+            None => slider,
+        };
+        let slider = match self.offset_precision {
+            OffsetPrecision::Stored(Some(decimals)) => slider.stored_decimals(decimals),
+            OffsetPrecision::Stored(None) | OffsetPrecision::Shown => slider,
         };
         let slider = match self.key_policy.filter(|policy| policy.is_valid()) {
             Some(policy) => slider.delegated_scalar(policy),
