@@ -194,6 +194,8 @@ fn curvature_arrows_nudge_the_pressed_anchor_without_solving_the_curve_again() {
     };
     nudge(&mut want.knots[1], by);
     assert_eq!(p.draft(), want);
+    p.click_doc(120.0, 71.0);
+    assert_eq!(p.draft(), want, "a click on an anchor solves nothing either");
 
     p.fixture.fixture().key(egui::Key::Backspace, Modifiers::NONE);
     p.sync();
