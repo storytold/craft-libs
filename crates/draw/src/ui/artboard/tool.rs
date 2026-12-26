@@ -238,17 +238,18 @@ impl CanvasTool for ArtboardTool {
                 }
             }
             _ => {
-                // A pointer that left the press and came back inside the slop is no board: close the run it may have
-                // begun on the way (a run that never began closes with nothing).
-                if let (true, Some(run)) = (drag.left, drag.run) {
-                    self.events.extend(run.cancel(CancelReason::Dismissed).map(ArtboardEvent::Draw));
-                }
-                // A click with no drag: place a board while placing, else the product's rule.
-                if let (Some(size), true) = (self.placing, on_board_press) {
+                if drag.left {
+                    // A pointer that left the press and came back inside the slop is no click and no board: close the
+                    // run it may have begun on the way (a run that never began closes with nothing).
+                    if let Some(run) = drag.run {
+                        self.events.extend(run.cancel(CancelReason::Dismissed).map(ArtboardEvent::Draw));
+                    }
+                } else if let (Some(size), true) = (self.placing, on_board_press) {
+                    // A click with no drag: place a board while placing, else the product's rule.
                     self.events.push(ArtboardEvent::Place { rect: Rect::from_origin_size(drag.start.round(), size) });
                 } else if self.rules.fit_object {
                     self.events.push(ArtboardEvent::FitObject { at: drag.start });
-                } else if self.rules.move_by_label && self.placing.is_none() && !drag.left {
+                } else if self.rules.move_by_label && self.placing.is_none() {
                     let (at, mods) = drag.click;
                     self.events.push(ArtboardEvent::HandOffClick { at, mods });
                 }

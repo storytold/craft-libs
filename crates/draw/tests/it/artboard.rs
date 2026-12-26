@@ -84,8 +84,8 @@ fn shown(placing: Option<Size>) -> Shown {
 }
 
 /// While placing, a click on the pasteboard reports a board of the placing size at the click in whole pixels, and a drag
-/// still draws; with no placing size a click hands over to the app's move tool (photocraft#33116), and a drag that comes
-/// back to its start does not.
+/// still draws; with no placing size a click hands over to the app's move tool (photocraft#33116). A drag that comes
+/// back to its start is no click: it places nothing and hands nothing over.
 #[trial]
 fn placing_puts_a_board_at_a_click_and_a_drag_still_draws() {
     let size = Size::new(180.0, 240.0);
@@ -139,6 +139,15 @@ fn placing_puts_a_board_at_a_click_and_a_drag_still_draws() {
     assert!(matches!(events.first(), Some(ArtboardEvent::Draw(EditEvent::Begin { .. }))), "the excursion began a board: {events:?}");
     assert!(matches!(events.last(), Some(ArtboardEvent::Draw(EditEvent::Cancel { .. }))), "the board is cancelled at the release: {events:?}");
     assert!(!events.iter().any(|event| matches!(event, ArtboardEvent::HandOffClick { .. })), "no click: {events:?}");
+
+    // While placing, a drag back to its start places nothing either.
+    placing.set(Some(size));
+    fixture.press_at(at);
+    fixture.fixture().frame(vec![pointer::moved(at + Vec2::new(60.0, 40.0)), pointer::moved(at)]);
+    fixture.release_at(at);
+    let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
+    assert!(matches!(events.last(), Some(ArtboardEvent::Draw(EditEvent::Cancel { .. }))), "the board is cancelled: {events:?}");
+    assert!(!events.iter().any(|event| matches!(event, ArtboardEvent::Place { .. })), "a drag back to its start places no board: {events:?}");
 }
 
 /// The host takes every move of a pasteboard press, so a press in the band at the canvas edge that only jitters inside
