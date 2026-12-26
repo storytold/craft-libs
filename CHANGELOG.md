@@ -2760,6 +2760,16 @@ even when the embedding binary disables defaults.
   kept under the `"avid"` key of the item's `ext`. A master only a subclip uses goes in a "Referenced Sources" sub-bin.
   Sequences, effect templates, group clips and motion effects are reported, not imported. See the crate README.
 
+### craft-aaf: a turnover can return clip gain, dissolves and markers
+
+- `turnover::read_with` and `read_from_with` with `Options::with_mix()` return each cut's gain, static or a line, and
+  the dissolves over its start and end (`Cut::mix`), and the composition's markers (`Turnover::markers`). The cuts stay
+  where they are. The warnings then name only what is still left out, such as pan and plug-ins, and a gain line that is
+  only close to the stored one.
+- `read` and `read_from` return the same edits and warnings as before. `Cut` and `Turnover` are now
+  `#[non_exhaustive]`, so other crates can't build one themselves. SoundCraft, the only app that uses them, doesn't.
+- A time far outside a day in a damaged file no longer overflows while it is converted.
+
 ### craft-audio: waveform overviews saved to disk
 
 - `peak_file` (feature `peaks`): a versioned file of a source's waveform overview at several zoom levels (min, max

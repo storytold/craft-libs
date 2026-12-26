@@ -67,7 +67,7 @@ fn indirect_f64(d: &[u8]) -> Option<f64> {
 
 /// Scaling every control point preserves both step and linear interpolation. The
 /// product of two varying envelopes is not in general representable by one curve.
-fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
+pub(super) fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
     let (gain, scale) = match (inner, outer) {
         (gain, Gain::Constant(scale)) | (Gain::Constant(scale), gain) => (gain, scale),
         _ => return None,
@@ -83,6 +83,56 @@ fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
             Some(Gain::Varying { linear: *linear, points })
         }
     }
+}
+
+/// The gain an audio gain operation `len` long applies, when it can be read.
+pub(super) fn amplitude(og: &Obj, len: Tick) -> Option<Gain> {
+    let p = og.objs(pid::PARAMETERS).iter().find(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE))?;
+    if p.class == cls::CONSTANT_VALUE {
+        return p.data(pid::CONSTANT_VALUE).and_then(indirect_f64).map(Gain::Constant);
+    }
+    if p.class == cls::VARYING_VALUE {
+        let linear = p.weak_key(pid::INTERPOLATION).and_then(|k| <Auid>::try_from(k).ok()) != Some(def::INTERP_CONSTANT);
+        let points: Vec<(Tick, f64)> = p
+            .objs(pid::POINT_LIST)
+            .iter()
+            .filter_map(|cp| {
+                let ((n, d), v) = control_point(cp)?;
+                Some((Tick((len.0 as i128 * n as i128 / d as i128).clamp(-(1i128 << 56), 1i128 << 56) as i64), v))
+            })
+            .collect();
+        return (!points.is_empty()).then_some(Gain::Varying { linear, points });
+    }
+    None
+}
+
+/// Whether [`amplitude`] follows the gain as stored: each point can be read, and the shape between
+/// them is one that [`Gain`] has.
+pub(super) fn follows_gain(og: &Obj) -> bool {
+    let lines = og.objs(pid::PARAMETERS).iter().filter(|p| p.class == cls::VARYING_VALUE);
+    lines.filter(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE)).all(|p| {
+        let shape = p.weak_key(pid::INTERPOLATION).and_then(|k| <Auid>::try_from(k).ok());
+        matches!(shape, Some(def::INTERP_LINEAR | def::INTERP_CONSTANT)) && p.objs(pid::POINT_LIST).iter().all(|cp| control_point(cp).is_some())
+    })
+}
+
+/// A control point's time, as a fraction of its line, and value.
+fn control_point(cp: &Obj) -> Option<((i64, i64), f64)> {
+    let time = cp.rational(pid::CP_TIME).filter(|r| r.1 != 0)?;
+    Some((time, cp.data(pid::CP_VALUE).and_then(indirect_f64)?))
+}
+
+/// The effect name a Craft app stored on a transition's operation.
+pub(super) fn stored_effect(og: &Obj) -> Option<String> {
+    tagged_values(og, pid::COMPONENT_USER_COMMENTS).into_iter().find(|(k, _)| k == "FilmCraft Effect").map(|(_, v)| v)
+}
+
+/// Whether an operation applies gain. Older Craft writers used the MonoAudioPan ID for it, with a
+/// single Amplitude parameter. Real pan automation must never change clip gain.
+pub(super) fn is_gain(og: &Obj) -> bool {
+    let op = og.weak_key(pid::OPERATION).and_then(|k| <Auid>::try_from(k).ok());
+    let legacy = matches!(og.objs(pid::PARAMETERS), [p] if p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE));
+    op == Some(def::MONO_AUDIO_GAIN) || (op == Some(def::MONO_AUDIO_PAN) && legacy)
 }
 
 struct R<'a> {
@@ -401,33 +451,25 @@ impl R<'_> {
             x if x == cls::TRANSITION => {
                 let cut = units_to_ticks(c.i64(pid::CUT_POINT).unwrap_or(0), rate.0, rate.1);
                 let og = c.strong(pid::OPERATION_GROUP);
-                let effect = og
-                    .and_then(|o| tagged_values(o, pid::COMPONENT_USER_COMMENTS).into_iter().find(|(k, _)| k == "FilmCraft Effect").map(|(_, v)| v))
-                    .unwrap_or_else(|| {
-                        let op = og.and_then(|o| o.weak_key(pid::OPERATION)).and_then(|k| <Auid>::try_from(k).ok());
-                        match (kind, op) {
-                            (CKind::Sound, _) => "constant_power".into(),
-                            (_, Some(o)) if o == def::VIDEO_FADE_TO_BLACK => "dip_to_black".into(),
-                            (_, Some(o)) if o == def::SMPTE_VIDEO_WIPE => "wipe".into(),
-                            _ => "cross_dissolve".into(),
-                        }
-                    });
+                let effect = og.and_then(stored_effect).unwrap_or_else(|| {
+                    let op = og.and_then(|o| o.weak_key(pid::OPERATION)).and_then(|k| <Auid>::try_from(k).ok());
+                    match (kind, op) {
+                        (CKind::Sound, _) => "constant_power".into(),
+                        (_, Some(o)) if o == def::VIDEO_FADE_TO_BLACK => "dip_to_black".into(),
+                        (_, Some(o)) if o == def::SMPTE_VIDEO_WIPE => "wipe".into(),
+                        _ => "cross_dissolve".into(),
+                    }
+                });
                 vec![CItem::Transition(CTransition { len, cut: cut.clamp(Tick::ZERO, len), effect })]
             }
             x if x == cls::OPERATION_GROUP => {
-                let op = c.weak_key(pid::OPERATION).and_then(|k| <Auid>::try_from(k).ok());
                 let inputs = c.objs(pid::INPUT_SEGMENTS);
                 let Some(input) = inputs.first() else {
                     self.report.info("an effect without input was imported as a gap");
                     return vec![CItem::Filler(len)];
                 };
-                // Older Craft writers used the MonoAudioPan ID for gain, with a single
-                // Amplitude parameter. Real pan automation must never change clip gain.
-                let parameters = c.objs(pid::PARAMETERS);
-                let legacy_gain =
-                    op == Some(def::MONO_AUDIO_PAN) && matches!(parameters, [p] if p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE));
-                let gain = if op == Some(def::MONO_AUDIO_GAIN) || legacy_gain {
-                    let gain = self.gain(c, len, rate);
+                let gain = if is_gain(c) {
+                    let gain = amplitude(c, len);
                     if gain.is_none() {
                         self.report.warn("audio gain with an unreadable or missing amplitude was bypassed");
                     }
@@ -486,27 +528,6 @@ impl R<'_> {
                 vec![CItem::Filler(len)]
             }
         }
-    }
-
-    fn gain(&mut self, og: &Obj, len: Tick, _rate: (i64, i64)) -> Option<Gain> {
-        let p = og.objs(pid::PARAMETERS).iter().find(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE))?;
-        if p.class == cls::CONSTANT_VALUE {
-            return p.data(pid::CONSTANT_VALUE).and_then(indirect_f64).map(Gain::Constant);
-        }
-        if p.class == cls::VARYING_VALUE {
-            let linear = p.weak_key(pid::INTERPOLATION).and_then(|k| <Auid>::try_from(k).ok()) != Some(def::INTERP_CONSTANT);
-            let points: Vec<(Tick, f64)> = p
-                .objs(pid::POINT_LIST)
-                .iter()
-                .filter_map(|cp| {
-                    let (n, d) = cp.rational(pid::CP_TIME).filter(|r| r.1 != 0)?;
-                    let v = cp.data(pid::CP_VALUE).and_then(indirect_f64)?;
-                    Some((Tick((len.0 as i128 * n as i128 / d as i128).clamp(-(1i128 << 56), 1i128 << 56) as i64), v))
-                })
-                .collect();
-            return (!points.is_empty()).then_some(Gain::Varying { linear, points });
-        }
-        None
     }
 
     fn clip(&mut self, c: &Obj, rate: (i64, i64), kind: CKind, master_key: Option<String>) -> CItem {
@@ -955,7 +976,7 @@ fn media_rate(comp: &Composition, sources: &[Source], picture_rated: &HashSet<us
 /// The lowest rate read as an audio sample rate rather than a picture edit rate.
 const MIN_AUDIO_RATE: u32 = 8000;
 
-fn markers_of(seg: &Obj, rate: (i64, i64)) -> Vec<CMarker> {
+pub(super) fn markers_of(seg: &Obj, rate: (i64, i64)) -> Vec<CMarker> {
     let events: Vec<&Obj> = if seg.class == cls::SEQUENCE { seg.objs(pid::COMPONENTS).iter().collect() } else { vec![seg] };
     events
         .into_iter()
