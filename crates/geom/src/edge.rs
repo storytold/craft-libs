@@ -28,7 +28,9 @@ pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
         // a subnormal length and turns a zero component into `0 * inf` = NaN.
         let u = Vec2::new(v.x / s, v.y / s);
         let t = (d.dot(u) / s / u.hypot2()).clamp(0.0, 1.0);
-        let r = a + v * t - p;
+        // `v * t - d` rather than `a + v * t - p`: adding the origin and subtracting it again
+        // loses a small offset when the coordinates are large.
+        let r = v * t - d;
         // `f64::hypot` rather than `Vec2::hypot`, which squares: a far sample's distance stays finite.
         return f64::hypot(r.x, r.y);
     }
@@ -51,7 +53,7 @@ pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
     }
     let u = Vec2::new(v.x / s, v.y / s);
     let t = ((p - a).dot(u) / s / u.hypot2()).clamp(0.0, 1.0);
-    let r = a + v * t - p;
+    let r = v * t - (p - a);
     f64::hypot(r.x, r.y) * m
 }
 
@@ -740,6 +742,12 @@ mod tests {
         // arithmetic, and the distance must stay finite rather than become NaN.
         let diagonal = EdgeLine::new(Point::new(-1e150, -1e150), Point::new(1e150, 1e150)).expect("a long diagonal edge");
         assert!(diagonal.segment_distance(Point::new(1e200, -1e200)).is_finite(), "the far distance stays finite");
+        // A diagonal edge at a large scale: a sample on it is at distance zero, not off by the
+        // cancellation of the projection.
+        let huge = EdgeLine::new(Point::new(-1e200, -1e200), Point::new(1e200, 1e200)).expect("a huge diagonal edge");
+        assert_eq!(huge.segment_distance(Point::new(5.0, 5.0)), 0.0, "a point on the segment is at distance zero");
+        let measured = EdgeDistances::measure(&[(5.0, 5.0, 0.5)], &[huge, huge]);
+        assert_eq!(measured.nearest(), Some((0, 0.0)), "the stroke maximum is zero");
         // A sample 5 pt off a long horizontal edge keeps its distance instead of losing it to NaN.
         let e = EdgeLine::new(Point::new(-1e150, 0.0), Point::new(1e150, 0.0)).expect("a long edge");
         let measured = EdgeDistances::measure(&[(0.0, 5.0, 0.5)], &[e, e]);
