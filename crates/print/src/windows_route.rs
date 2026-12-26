@@ -32,7 +32,9 @@ pub(crate) fn page_after(processed: u32, total: u32) -> Option<u32> {
 pub(crate) fn unnumbered_page(printing: Option<u32>, pages: usize, repeat: Option<Repeat>) -> String {
     let Some(index) = printing else { return String::new() };
     let (number, place) = document_page(index, pages, repeat);
-    format!("{place}Page {number}: ")
+    // The place of a blank back already has the number of its page.
+    let blank_back = repeat.is_some_and(|r| r.source(pages, index as usize).0 >= pages);
+    if blank_back { place } else { format!("{place}Page {number}: ") }
 }
 
 /// The path a Windows job takes to the driver, settled before anything is sent.
@@ -159,7 +161,7 @@ pub(crate) mod tests {
 
         let repeat = Some(Repeat { copies: 2, two_sided: true, collate: true });
         assert_eq!(unnumbered_page(Some(1), 3, None), "Page 2: ");
-        assert_eq!(unnumbered_page(Some(3), 3, repeat), "Copy 1 of 2, the blank back of page 3: Page 3: ");
+        assert_eq!(unnumbered_page(Some(3), 3, repeat), "Copy 1 of 2, the blank back of page 3: ");
         assert_eq!(unnumbered_page(Some(4), 3, repeat), "Copy 2 of 2: Page 1: ");
         assert_eq!(unnumbered_page(None, 3, repeat), "");
     }
