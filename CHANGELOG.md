@@ -18,6 +18,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   try again.
 - A file added with `add_file` and saved again since keeps its faces while the system fails to read a part of it. It lost
   the faces of that part, and no later scan read them.
+- A family that `Catalog::load_family` loaded without a face whose file couldn't be read loads again after the next
+  rescan. It stayed without that face until a rescan found a change.
 
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 

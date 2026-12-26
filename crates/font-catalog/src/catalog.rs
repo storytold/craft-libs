@@ -528,8 +528,8 @@ struct Cached {
     len: u64,
     modified: Option<SystemTime>,
     faces: Vec<Face>,
-    /// The file couldn't be opened or the system failed to read a part of it, so it can have more faces than these and the
-    /// next scan tries again.
+    /// The file couldn't be opened, the system failed to read a part of it or it changed while it was read, so it can have
+    /// other faces than these and the next scan tries again.
     unread: bool,
     /// The file whose faces this scan took from the saved font list, which its path may not lead to any more.
     recalled: Option<saved::Identity>,
@@ -698,7 +698,14 @@ enum Blob {
 }
 
 /// A family's faces, loaded once ([`Catalog::load_family`]).
-type FamilyLoad = Arc<OnceLock<Arc<[LoadedFace]>>>;
+type FamilyLoad = Arc<OnceLock<LoadedFamily>>;
+
+/// What [`Catalog::load_family`] loaded of a family.
+struct LoadedFamily {
+    faces: Arc<[LoadedFace]>,
+    /// When a face was left out because its data couldn't be read: the count of scans done as the load began.
+    incomplete_at: Option<u64>,
+}
 
 /// The installed fonts: the platform's font folders, the files its font service knows, the font
 /// store and the app's own folders, plus faces added from files or bytes.
@@ -1332,7 +1339,8 @@ impl Catalog {
     }
 
     /// Scan again, for fonts installed or removed since; only new and changed files are read.
-    /// Families loaded before load again on their next [`Catalog::load_family`]. Returns the
+    /// When it finds a change, families loaded before load again on their next
+    /// [`Catalog::load_family`], as one loaded without all its faces always does. Returns the
     /// number of faces cataloged: the faces [`Catalog::faces`] lists, added faces included, each
     /// face once however many files have it ([`Catalog::versions`]).
     pub fn rescan(&self) -> usize {
@@ -1775,15 +1783,34 @@ impl Catalog {
     /// Every face of the family `family` names ([`Catalog::family`]) with its data. The first
     /// call reads the family's files; calls for the same family on other threads wait for it and
     /// share the result, while other families load at the same time. Faces whose files can't be
-    /// read are left out. After a rescan, the next call reads the files again.
+    /// read are left out. The next call reads the files again after a rescan that found a change, and
+    /// after any rescan when a face was left out.
     pub fn load_family(&self, family: &str) -> Arc<[LoadedFace]> {
         let Some(name) = self.family(family) else { return Arc::from([]) };
-        let cell = Arc::clone(lock(&self.loaded).entry(name.to_ascii_lowercase()).or_default());
-        Arc::clone(cell.get_or_init(|| {
-            let faces = self.styles(&name);
-            let data = self.load_faces_within(&faces, u64::MAX);
-            faces.into_iter().zip(data).filter_map(|(info, data)| Some(LoadedFace { data: data.ok()?, info })).collect()
-        }))
+        let key = name.to_ascii_lowercase();
+        let scans = || self.scans.load(Ordering::Acquire);
+        let load = || {
+            let began = scans();
+            let infos = self.styles(&name);
+            let all = infos.len();
+            let data = self.load_faces_within(&infos, u64::MAX);
+            let faces: Arc<[LoadedFace]> =
+                infos.into_iter().zip(data).filter_map(|(info, data)| Some(LoadedFace { data: data.ok()?, info })).collect();
+            LoadedFamily { incomplete_at: (faces.len() < all).then_some(began), faces }
+        };
+        let asked = scans();
+        loop {
+            let cell = Arc::clone(lock(&self.loaded).entry(key.clone()).or_default());
+            let family = cell.get_or_init(load);
+            if family.incomplete_at.is_none_or(|began| began >= asked) {
+                return Arc::clone(&family.faces);
+            }
+            // A load that began before the last rescan left a face out, so the family loads once more.
+            let mut loaded = lock(&self.loaded);
+            if loaded.get(&key).is_some_and(|held| Arc::ptr_eq(held, &cell)) {
+                loaded.remove(&key);
+            }
+        }
     }
 
     /// Add the faces of a font file's `bytes` (a font or a collection) for this session, as
@@ -2088,7 +2115,8 @@ impl Catalog {
             let (len, mtime) = (stamp.len, stamp.modified);
             // Also a file with no faces: one read while it was being written is read again once it changes.
             stamped.push((source == Source::System && !first, path.clone(), stamp));
-            files.insert(path, Cached { len, modified: mtime, faces, unread, recalled: None });
+            // What was read of a file that changed meanwhile says nothing of the one with `stamp`, which can come back.
+            files.insert(path, Cached { len, modified: mtime, faces, unread: unread || !verified, recalled: None });
         }
         stamped.sort_by_key(|(later, ..)| *later);
         let stamped_files: Vec<(PathBuf, FileStamp)> = stamped.into_iter().take(MAX_STAMPED_FILES).map(|(_, p, s)| (p, s)).collect();
@@ -2112,7 +2140,7 @@ impl Catalog {
             let scanned = self.scanned();
             self.publish(Index::build(&added.faces, &scanned));
         } else if mended {
-            // A family loaded while the file couldn't be read can be without its faces.
+            // A family loaded while the file couldn't be read whole can have the bytes of another file that was there.
             lock(&self.loaded).clear();
         }
         self.pending.store(false, Ordering::Release);

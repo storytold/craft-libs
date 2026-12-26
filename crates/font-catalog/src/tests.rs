@@ -674,33 +674,38 @@ fn a_font_whose_read_failed_is_read_again_until_it_is_whole() {
     assert_eq!(rescan(0..0), ("One Two".into(), false, 0), "read whole, it is not read again");
 }
 
-/// A family that was loaded while its file couldn't be opened loads again once a scan has read the file whole, also when
-/// that leaves the catalog's generation as it is.
+/// A family that was loaded while its file couldn't be opened loads again after a scan that leaves the catalog's
+/// generation as it is, whether that scan reads the file whole or fails at the same part as before.
 #[test]
-fn a_family_loaded_without_its_file_loads_again_after_a_whole_read() {
+fn a_family_loaded_without_its_file_loads_again_after_a_rescan() {
     let root = temp("read-failed-load");
     let _remove = RemoveOnDrop(root.clone());
     let file = root.join("home/.local/share/fonts/Both.ttc");
     let (one, two) = (font(&spec("One", "Regular", 400)), font(&spec("Two", "Regular", 400)));
     let second = (20 + one.len()) as u64;
     write(&file, collection(&[one, two]));
-    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
-    // Each scan reads another of the two fonts.
-    for places in [second..u64::MAX, 20..second] {
-        fail_reads(&file, places);
-        cat.rescan();
-    }
-    assert_eq!(&*cat.families(), ["One", "Two"]);
-    let generation = cat.generation();
+    for later in [0..0, 20..second] {
+        let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+        // Each scan reads another of the two fonts.
+        for places in [second..u64::MAX, 20..second] {
+            fail_reads(&file, places);
+            cat.rescan();
+        }
+        assert_eq!(&*cat.families(), ["One", "Two"]);
+        let generation = cat.generation();
 
-    let away = root.join("away.ttc");
-    std::fs::rename(&file, &away).unwrap();
-    assert!(cat.load_family("Two").is_empty());
-    std::fs::rename(&away, &file).unwrap();
-    fail_reads(&file, 0..0);
-    cat.rescan();
-    assert_eq!(cat.generation(), generation);
-    assert_eq!(cat.load_family("Two").len(), 1);
+        let away = root.join("away.ttc");
+        std::fs::rename(&file, &away).unwrap();
+        assert!(cat.load_family("Two").is_empty());
+        std::fs::rename(&away, &file).unwrap();
+        fail_reads(&file, later.clone());
+        cat.rescan();
+        assert_eq!(cat.generation(), generation);
+        let two = cat.load_family("Two");
+        assert_eq!(two.len(), 1, "{later:?}");
+        cat.rescan();
+        assert!(Arc::ptr_eq(&two, &cat.load_family("Two")), "a family loaded whole stays: {later:?}");
+    }
 }
 
 /// A font read without one of its tables takes what that table says from a later read, also from one that fails at
@@ -804,6 +809,31 @@ fn a_read_without_faces_of_a_changed_file_does_not_keep_the_old_ones() {
     fail_reads(&file, 0..0);
     cat.rescan();
     assert_eq!(&*cat.families(), ["Six", "Ten"]);
+}
+
+/// A scan that reads another file than the one it looked at, without a face, doesn't take the first one for a file
+/// without fonts when that one is back.
+#[test]
+fn a_font_that_comes_back_after_a_read_without_faces_is_read_again() {
+    let root = temp("read-another-file");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("home/.local/share/fonts/One.ttf");
+    let away = root.join("away.ttf");
+    write(&file, font(&spec("One", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let (from, to) = (file.clone(), away.clone());
+    crate::saved::AFTER_LOOK.set(Some(Box::new(move || {
+        std::fs::rename(&from, to).unwrap();
+        write(&from, [0; 64]);
+    })));
+    cat.rescan();
+    assert!(crate::saved::AFTER_LOOK.take().is_none(), "the scan ran the change");
+    assert!(cat.scanned_faces().is_empty());
+
+    std::fs::remove_file(&file).unwrap();
+    std::fs::rename(&away, &file).unwrap();
+    cat.rescan();
+    assert_eq!(&*cat.families(), ["One"]);
 }
 
 /// A file with no data whose resource fork can't be looked at isn't taken for a file without fonts.
