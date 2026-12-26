@@ -128,18 +128,24 @@ impl<'a> Zip<'a> {
         Ok(None)
     }
 
-    /// Every entry by name, the first of each name as [`Zip::find`] gives it, built in one walk of
-    /// the central directory.
+    /// Where each entry is, for [`Zip::entry`], by name: the first of each name, as [`Zip::find`]
+    /// gives it, built in one walk of the central directory.
     #[cfg(feature = "pcraft-pixels")]
-    pub(crate) fn index(&self, control: Option<&crate::cancel::Control<'_>>) -> Result<HashMap<&'a [u8], &Entry>, Error> {
+    pub(crate) fn index(&self, control: Option<&crate::cancel::Control<'_>>) -> Result<HashMap<&'a [u8], usize>, Error> {
         let mut index = HashMap::with_capacity(self.entries.len());
-        for e in &self.entries {
+        for (i, e) in self.entries.iter().enumerate() {
             crate::cancel::check(control)?;
             if let Some(name) = self.bytes.get(e.name.clone()) {
-                index.entry(name).or_insert(e);
+                index.entry(name).or_insert(i);
             }
         }
         Ok(index)
+    }
+
+    /// The entry at a place that [`Zip::index`] gave.
+    #[cfg(feature = "pcraft-pixels")]
+    pub(crate) fn entry(&self, place: usize) -> Option<&Entry> {
+        self.entries.get(place)
     }
 
     /// The entry's bytes, decompressed and CRC-checked; their size is checked against `max` and
