@@ -124,3 +124,9 @@ pub fn press_captured(ctx: &egui::Context) -> bool {
 pub fn resolutions(ctx: &egui::Context) -> u32 {
     crate::runtime::pointer::resolutions(ctx)
 }
+
+/// How many root records the running viewport's latest pass added to its shape record: a root shown in the pass
+/// before reuses its record. For count trials.
+pub fn records_created(ctx: &egui::Context) -> u32 {
+    crate::runtime::pointer::records_created(ctx)
+}

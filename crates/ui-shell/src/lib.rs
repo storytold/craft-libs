@@ -29,6 +29,8 @@ pub mod shell;
 /// The fixture, the suite runner and the story helpers.
 #[cfg(feature = "testing")]
 pub mod testing {
+    #[cfg(feature = "app")]
+    pub use crate::shell::app::fixture as app_fixture;
     pub use craft_ui_panels::testing::*;
 
     #[cfg(feature = "suite")]

@@ -68,6 +68,54 @@ fn find_fields_set_by_automation_reach_the_next_request() {
     assert_eq!(fields["backwards"], json!(true));
 }
 
+/// A refused list that showed another tab leaves the keyboard in the input that has it: the way back is no change of tab
+/// that gives it to the first input.
+#[trial]
+fn a_refused_list_leaves_the_keyboard_in_its_input() {
+    let dialog = Rc::new(RefCell::new(FindReplaceDialog::new("craft", FindTab::Replace).word(true).focus_inputs(true)));
+    let shown = Rc::clone(&dialog);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.settle();
+    let ctx = fixture.ctx().clone();
+    let replace_box = fixture
+        .by_role(Role::TEXT_INPUT)
+        .into_iter()
+        .find(|input| fixture.tree().name_of(input.node) == Some("Replace with:"))
+        .expect("Replace with input");
+    fixture.click(&replace_box).settle();
+    let focused = |fixture: &Fixture| fixture.tree().name_of(focused_key(fixture.tree())).map(str::to_owned);
+    assert_eq!(focused(&fixture).as_deref(), Some("Replace with:"));
+    let before = dialog.borrow().json_fields();
+    let list = [("tab", json!("find")), ("find", json!("teh")), ("matchCase", json!(true)), ("noSuchField", json!(1))]
+        .map(|(field, value)| (field.to_owned(), value));
+    let refused = dialog.borrow_mut().set_json_fields(&ctx, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(dialog.borrow().json_fields(), before);
+    fixture.settle();
+    assert_eq!(focused(&fixture).as_deref(), Some("Replace with:"));
+}
+
+/// PowerPoint's simpler dialog (`word(false)`) names its word check box "Find whole words only", where Word's Search
+/// Options say "Whole words".
+#[trial]
+fn the_simple_dialogs_whole_word_check_reads_find_whole_words_only() {
+    use craft_text::ui::find::FindLabels;
+    use craft_ui::runtime::env::Env;
+    let dialog = Rc::new(RefCell::new(FindReplaceDialog::new("", FindTab::Find).word(false)));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.settle();
+    let words = Env::of_root(fixture.ctx()).words::<FindLabels>();
+    let checks: Vec<String> =
+        fixture.by_role(Role::CHECK_BOX).into_iter().filter_map(|check| fixture.tree().name_of(check.node).map(str::to_owned)).collect();
+    assert!(checks.iter().any(|name| name == words.find_whole_words_only.as_str()), "the check boxes are {checks:?}");
+    assert!(!checks.iter().any(|name| name == words.whole_words.as_str()), "Word's wording is not used: {checks:?}");
+}
+
 // Escape in Find what closes the dialog and puts the focus back on the control that opened it, also where Escape
 // otherwise takes a field's focus (`escape_leaves_fields`). Typing in the field is reverted by the first Escape, which
 // keeps the focus in the field, and the next Escape closes the dialog.

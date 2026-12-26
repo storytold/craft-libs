@@ -24,6 +24,8 @@ pub struct Source {
     pub url: String,
     /// More bibliography fields (Create Source › Show All Bibliography Fields).
     pub editor: String,
+    /// A translated work's translators, "Last, First; Last, First" like `author` (`b:Translator`).
+    pub translator: String,
     pub edition: String,
     pub issue: String,
     pub month: String,
@@ -99,6 +101,10 @@ pub struct Settings {
     /// Theme fonts (major = headings, minor = body).
     pub major_font: String,
     pub minor_font: String,
+    /// East Asian script (`Hans`, `Hant`, `Jpan`, `Hang`) from `w:themeFontLang/@w:eastAsia`,
+    /// used to pick a theme's per-script East Asian font when its main `a:ea` face is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_ea_script: Option<String>,
     /// Theme colours: dk1 lt1 dk2 lt2 accent1..6 hlink folHlink.
     pub theme_colors: Vec<Rgb>,
     pub theme_name: String,
@@ -139,6 +145,10 @@ pub struct Settings {
     /// natural spacing; by default Word stretches it to the margin like a wrapped line.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub do_not_expand_shift_return: bool,
+    /// `w:adjustLineHeightInTable`: the section's document grid sets the line pitch of text in
+    /// table cells too; without it, Word lays out cell text off the grid.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adjust_line_height_in_table: bool,
     /// Keep contextual paragraph spacing inside legacy table cells (`allowSpaceOfSameStyleInTable`).
     /// Word ignores the layout override in compatibility mode 15, but the flag still round-trips.
     pub allow_space_of_same_style_in_table: bool,
@@ -318,6 +328,7 @@ impl Default for Settings {
             watermark: None,
             major_font: styles::HEADING_FONT.into(),
             minor_font: styles::BODY_FONT.into(),
+            theme_ea_script: None,
             theme_colors: THEME_COLORS.to_vec(),
             theme_name: "Craft".into(),
             footnote_format: section::NumFormat::Decimal,
@@ -331,6 +342,7 @@ impl Default for Settings {
             roman_fonts: Vec::new(),
             sum_paragraph_spacing: false,
             do_not_expand_shift_return: false,
+            adjust_line_height_in_table: false,
             allow_space_of_same_style_in_table: false,
             grid_h: DEFAULT_GRID,
             grid_v: DEFAULT_GRID,

@@ -18,7 +18,7 @@ pub enum Packing {
     Lsb,
     /// Each sample stored in 16 bits in file byte order, regardless of `bits`.
     Word16,
-    /// MSB-first bit stream inside 32-bit words stored in file byte order ([`unpack_words32_msb`](crate::unpack::unpack_words32_msb));
+    /// MSB-first bit stream inside 32-bit words stored in file byte order ([`unpack_words32_msb_with`](crate::unpack::unpack_words32_msb_with));
     /// rows start on a word boundary.
     Words32Msb,
 }

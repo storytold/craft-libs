@@ -475,6 +475,11 @@ thread_local! {
 
 // Keep only the requested pixels, but consume the trailer to verify Adler-32.
 // A bounded surplus tolerates padding without unbounded decompression work.
+/// The extra output buffer held during ZIP decoding, apart from the resulting channel bytes.
+pub(crate) fn inflate_buffer_len(expected: u64) -> u64 {
+    expected.saturating_add(1).clamp(8192, 1 << 20)
+}
+
 fn inflate_checked(data: &[u8], expected: u64, keep: bool) -> Result<Vec<u8>> {
     const OOM: PsdError = PsdError::OutOfMemory("not enough memory for the decoded channel data");
     #[cfg(test)]
@@ -484,7 +489,7 @@ fn inflate_checked(data: &[u8], expected: u64, keep: bool) -> Result<Vec<u8>> {
     if keep {
         out.try_reserve_exact(expected.min(data.len().saturating_mul(1032) as u64) as usize).map_err(|_| OOM)?;
     }
-    let mut buf = vec![0; expected.saturating_add(1).clamp(8192, 1 << 20) as usize];
+    let mut buf = vec![0; inflate_buffer_len(expected) as usize];
     loop {
         let before = (decoder.total_in(), decoder.total_out());
         let input = data.get(before.0 as usize..).ok_or_else(|| PsdError::Decompress("zlib input overflow".into()))?;

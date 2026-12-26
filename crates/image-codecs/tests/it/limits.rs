@@ -462,6 +462,7 @@ fn jpeg_bomb_header_rejected() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_bomb_header_rejected() {
     // Minimal little-endian TIFF claiming 1_000_000 x 1_000_000 8-bit gray.
     let mut b = b"II*\0\x08\0\0\0".to_vec();
@@ -701,7 +702,6 @@ fn highly_compressible_jpeg_and_gif_still_decode() {
         Format::OpenExr,
     ] {
         let b = encode(&img, f, &EncodeOptions::default()).unwrap();
-        eprintln!("DIAG ratio {f:?}: {} bytes file, {} declared, {}:1", b.len(), side * side * 4, side * side * 4 / b.len());
         assert_eq!(decode(&b).unwrap().width() as usize, side, "{f:?}");
     }
 }

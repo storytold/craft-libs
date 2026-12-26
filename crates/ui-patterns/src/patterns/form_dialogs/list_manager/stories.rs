@@ -1,6 +1,6 @@
 //! Stories of `ListManager`.
 
-use super::{ActionEnabled, HostedListManager, ListManager, ListManagerAction, ListManagerEntry, ListManagerWords};
+use super::{ActionEnabled, HostedListManager, ListManager, ListManagerAction, ListManagerEntry, ListManagerLayout, ListManagerWords};
 use crate::buttons::Button;
 use crate::choice::{Checkbox, Radio, RadioGroup};
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
@@ -22,12 +22,32 @@ fn entries() -> Vec<ListManagerEntry> {
 #[story(ListManager<'static>, covers = [], drive = Drive::Never)]
 fn list_manager(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let words = Env::of(ui).words::<ListManagerWords>();
-    let actions =
-        vec![ListManagerAction::run(&words), ListManagerAction::edit(&words), ListManagerAction::create(&words), ListManagerAction::delete(&words)];
+    let actions = vec![
+        ListManagerAction::run(&words),
+        ListManagerAction::edit(&words),
+        ListManagerAction::rename(&words),
+        ListManagerAction::create(&words),
+        ListManagerAction::delete(&words),
+    ];
     ListManager::new("Macros", "Macro name:", entries(), actions)
         .name("Batch Export")
         .searchable(true)
         .note("This document also has a script project.".into())
+        .opened(data.bind("open", true))
+        .show(ui)
+        .into()
+}
+
+/// The stacked layout: the list across the dialog, the name box with Rename under it, Delete and Close in the foot.
+#[story(ListManager<'static>, covers = [], drive = Drive::Never)]
+fn list_manager_stacked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let words = Env::of(ui).words::<ListManagerWords>();
+    let actions = vec![ListManagerAction::rename(&words), ListManagerAction::delete(&words)];
+    let entries: Vec<ListManagerEntry> = entries().into_iter().map(|entry| entry.kind(1)).collect();
+    ListManager::new("Edit Workspaces", "Name:", entries, actions)
+        .name("Batch Export")
+        .cancel_label("Close")
+        .layout(ListManagerLayout::Stacked)
         .opened(data.bind("open", true))
         .show(ui)
         .into()
@@ -135,6 +155,26 @@ fn list_manager_empty(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// A preset list whose selection is its own: rows listed "1. Warm" put "Warm" in the box, and typing a new name leaves
+/// the selected preset selected, so Save writes the typed name over it.
+#[story(ListManager<'static>, covers = [], drive = Drive::Never)]
+fn list_manager_independent_selection(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = vec![
+        ListManagerEntry::new("warm", "1. Warm").edit_name("Warm"),
+        ListManagerEntry::new("cool", "2. Cool").edit_name("Cool"),
+        ListManagerEntry::new("slot3", "(empty)").edit_name(""),
+    ];
+    let actions = vec![ListManagerAction::new("save", "Save", ActionEnabled::OnEntry { kind: None }).keeps_open()];
+    let ((selected, selected_at), (open, open_at)) = data.pair_at(("selected", Some("warm".to_owned())), ("open", true));
+    ListManager::new("Presets", "Preset name:", entries, actions)
+        .name("Warm")
+        .independent_selection(true)
+        .selected_entry(selected_at.bind(selected))
+        .opened(open_at.bind(open))
+        .show(ui)
+        .into()
+}
+
 /// The list manager on the dialog host: Run closes it with its choice, Delete keeps it open for the host.
 #[story(ListManager<'static>, covers = [], drive = Drive::Never)]
 fn hosted_list_manager(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -142,5 +182,21 @@ fn hosted_list_manager(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     hosted(ui, data, (), || {
         HostedListManager::new("macros", "Macros", "Macro name:", vec![ListManagerAction::run(&words), ListManagerAction::delete(&words)])
             .entries(entries())
+    })
+}
+
+/// A button opens a hosted list manager with a second labelled field.
+#[story(ListManager<'static>, covers = [], drive = Drive::Never)]
+fn hosted_list_manager_field(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let open = data.value("open", false);
+    if clicked(&Button::new("Manage lists…").show(ui)) {
+        *open = true;
+    }
+    hosted(ui, data, (), || {
+        HostedListManager::new("lists", "Lists", "Name:", vec![ListManagerAction::new("create", "Create", ActionEnabled::OnValidName)])
+            .name("Custom list 1")
+            .field("Items:", "1,3,5")
+            .empty("There are no saved lists.")
+            .note("Enter the item numbers separated by commas.")
     })
 }

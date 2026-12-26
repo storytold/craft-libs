@@ -11,5 +11,7 @@ craft_ui::words! {
         anchor: template "pen.anchor" = "Anchor {i} of {n}";
         /// What the draft is for assistive technology: the keys that move its anchors afterwards.
         description: "pen.description" = "Open path. Enter or Escape ends it; Direct Selection moves its anchors with the arrow keys.";
+        /// The draft has a newly drawn anchor that the arrow keys can move.
+        nudge_description: "pen.nudgeDescription" = "Open path. Arrow keys move the newest anchor. Enter or Escape ends the path.";
     }
 }

@@ -69,3 +69,14 @@ fn ui_pick_answers_the_next_picker_and_refuses_bad_params() {
     assert!(!unsupported.contains("files, folder, save, cancel"), "an unsupported service is not a field-list refusal: {unsupported}");
     assert!(pick_method(&files, "ui.click", &json!({})).is_none());
 }
+
+/// A `save` answer is a save's answer: the pending save's bytes are written to the path.
+#[trial]
+fn ui_pick_save_writes_the_pending_save() {
+    let files = ScriptedFiles::held();
+    let id = files.save(PickRequest::save("export"), b"bytes".to_vec());
+    assert_eq!(call(&files, json!({"save": "/w/out.pdf"})), Ok(json!({"answered": "next"})));
+    assert_eq!(files.take_answer(id), Some(Picked::Saved { path: path("/w/out.pdf"), file_type: None }));
+    assert_eq!(files.file(&path("/w/out.pdf")), Some(b"bytes".to_vec()), "the save wrote its bytes");
+    assert_eq!(files.written(), [path("/w/out.pdf")]);
+}

@@ -29,8 +29,6 @@ use crate::ui::curve::ToneRamp;
 const SAMPLES: usize = 37;
 /// The distance between two samples of a spectrum bar, in degrees.
 const SAMPLE_STEP: f64 = 10.0;
-/// The distance between two stops of the Hue slider's track, in degrees.
-const TRACK_STEP: f64 = 30.0;
 /// The stops of the Hue slider's track: red through the spectrum and back to red.
 const TRACK_STOPS: usize = 13;
 /// Colorize keeps Saturation at or above this (Photoshop's 25 %).
@@ -231,8 +229,8 @@ fn hue_color(degrees: f64) -> DataColor {
 }
 
 /// The hue spectrum for a colour track: red, yellow, green, cyan, blue, magenta, red.
-fn hue_stops() -> Vec<DataColor> {
-    (0..TRACK_STOPS).map(|i| hue_color(i as f64 * TRACK_STEP)).collect()
+pub(crate) fn hue_stops(count: usize) -> Vec<DataColor> {
+    (0..count).map(|i| hue_color(i as f64 * TURN / count.saturating_sub(1).max(1) as f64)).collect()
 }
 
 /// What a Hue/Saturation editor keeps between passes: the range shown (0 Master, 1 Reds … 6 Magentas) and the value
@@ -395,7 +393,7 @@ impl<'a> HueSaturationEditor<'a> {
                 });
             }
             let mut run = Run::start(&mut value, context, now, memory.began);
-            let hue_track = AdjustTrack::Colors(hue_stops());
+            let hue_track = AdjustTrack::Colors(hue_stops(TRACK_STOPS));
             let degrees =
                 |range: std::ops::RangeInclusive<f64>| AdjustField::new("hue", words.hue.clone(), range, 0.0).unit_kind(UnitKind::Degrees).step(1.0);
             let percent = |key, name: &Label, range: std::ops::RangeInclusive<f64>, default| {

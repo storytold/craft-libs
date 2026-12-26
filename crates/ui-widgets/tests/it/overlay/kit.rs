@@ -34,11 +34,17 @@ pub struct Leaf<'a> {
     common: Common,
     size: Vec2,
     seen: &'a RefCell<Seen>,
+    open_popup: bool,
 }
 
 impl<'a> Leaf<'a> {
     pub fn new(seen: &'a RefCell<Seen>, size: Vec2) -> Self {
-        Leaf { common: Common::new(), size, seen }
+        Leaf { common: Common::new(), size, seen, open_popup: false }
+    }
+
+    pub fn open_popup(mut self, on: bool) -> Self {
+        self.open_popup = on;
+        self
     }
 }
 
@@ -60,6 +66,9 @@ impl Component for Leaf<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.open_popup {
+            craft_ui::contract::Popup::open(cx.id, cx);
+        }
         let mut seen = self.seen.borrow_mut();
         seen.id = Some(cx.id);
         seen.presses += u32::from(cx.press().phase.is_press());

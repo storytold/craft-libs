@@ -10,7 +10,7 @@
 //! thread, which must run a message loop (the UI thread of a winit or eframe app does). On macOS it
 //! must be the main thread. On X11 any thread works.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
@@ -71,8 +71,8 @@ pub enum GlobalError {
     /// (Ctrl+8 for Ctrl+[). A symbol the layout types with Shift is refused with Shift in the chord
     /// (Ctrl+Shift+. on French AZERTY), since the keymap writes that press without Shift (Ctrl+.).
     /// A key is also refused when another layout group types a different key a chord can name.
-    /// This check covers the first two layout groups, which the core keyboard mapping lists
-    /// first. Groups 3 and 4 are not checked.
+    /// This X11 check covers the first two layout groups. For Windows punctuation the installed
+    /// layouts must agree on one virtual key and modifier mask, without AltGr.
     Unbindable(Chord),
     /// A chord without Cmd, Ctrl or Alt whose key is not F1 to F35: it would take the key from
     /// typing in every application.
@@ -132,8 +132,43 @@ type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// Events from the operating system, waiting for [`GlobalHotkeys::poll`].
 struct Shared {
-    queue: Mutex<Queue>,
+    inbox: Mutex<Inbox>,
     waker: Mutex<Option<Waker>>,
+}
+
+#[derive(Default)]
+struct Inbox {
+    queue: Queue,
+    /// IDs of Windows registrations in progress or live. Late events for retired IDs
+    /// must stay out of the bounded queue, where they could evict live events.
+    windows_ids: BTreeSet<u32>,
+    /// Process-wide because the backend's detached release polls can outlive the manager.
+    next_windows_id: u32,
+}
+
+impl Inbox {
+    fn register_windows(&mut self, mut hotkey: HotKey) -> Result<HotKey, GlobalError> {
+        if self.next_windows_id >= WINDOWS_ID_LIMIT {
+            return Err(GlobalError::Os("Windows hotkey registration IDs are exhausted for this process".into()));
+        }
+        hotkey.id = self.next_windows_id;
+        self.next_windows_id += 1;
+        self.windows_ids.insert(hotkey.id());
+        Ok(hotkey)
+    }
+
+    fn push(&mut self, event: GlobalHotKeyEvent, platform: Platform) -> bool {
+        if platform == Platform::Windows && !self.windows_ids.contains(&event.id) {
+            return false;
+        }
+        push_bounded(&mut self.queue, event);
+        true
+    }
+
+    fn retire_windows(&mut self, id: u32) {
+        self.windows_ids.remove(&id);
+        self.queue.events.retain(|event| event.id != id);
+    }
 }
 
 #[derive(Default)]
@@ -144,23 +179,41 @@ struct Queue {
 }
 
 impl Queue {
+    /// A failed X11 batch can have grabbed some keys before rollback. Events from those
+    /// registrations belong to the abandoned grab, even if the same id is registered on retry.
+    fn discard_rolled_back(&mut self, hotkeys: &[HotKey], entries: &[Entry]) {
+        let abandoned: Vec<_> =
+            hotkeys.iter().map(HotKey::id).filter(|&id| !entries.iter().any(|entry| !entry.retired && entry.hotkey.id() == id)).collect();
+        self.events.retain(|event| !abandoned.contains(&event.id));
+    }
+
     fn discard_rejected(&mut self, id: u32, entries: &[Entry]) {
         if !entries.iter().any(|entry| !entry.retired && entry.hotkey.id() == id) {
             self.events.retain(|event| event.id != id || event.state != HotKeyState::Pressed);
         }
     }
+
+    /// Clear queued presses for IDs a backend with chord-derived IDs can reuse.
+    fn discard_before_registration(&mut self, hotkeys: &[HotKey]) {
+        self.events.retain(|event| event.state != HotKeyState::Pressed || !hotkeys.iter().any(|hotkey| hotkey.id() == event.id));
+    }
 }
 
 fn shared() -> &'static Shared {
     static SHARED: OnceLock<Shared> = OnceLock::new();
-    SHARED.get_or_init(|| Shared { queue: Mutex::new(Queue::default()), waker: Mutex::new(None) })
+    SHARED.get_or_init(|| Shared { inbox: Mutex::new(Inbox::default()), waker: Mutex::new(None) })
+}
+
+fn inbox() -> std::sync::MutexGuard<'static, Inbox> {
+    shared().inbox.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn push(event: GlobalHotKeyEvent) {
-    let shared = shared();
-    push_bounded(&mut shared.queue.lock().unwrap_or_else(PoisonError::into_inner), event);
-    // Called outside the queue lock, so a waker that polls at once does not wait on it.
-    let waker = shared.waker.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if !inbox().push(event, Platform::current()) {
+        return;
+    }
+    // Called outside the inbox lock, so a waker that polls at once does not wait on it.
+    let waker = shared().waker.lock().unwrap_or_else(PoisonError::into_inner).clone();
     if let Some(wake) = waker {
         wake();
     }
@@ -175,7 +228,7 @@ fn push_bounded(queue: &mut Queue, event: GlobalHotKeyEvent) {
 }
 
 fn take_queue() -> Queue {
-    std::mem::take(&mut *shared().queue.lock().unwrap_or_else(PoisonError::into_inner))
+    std::mem::take(&mut inbox().queue)
 }
 
 static OPEN: AtomicBool = AtomicBool::new(false);
@@ -186,7 +239,9 @@ struct Entry {
     chord: Chord,
     command: CommandRef,
     down: bool,
-    /// The key the system grabs for it ([`KeyMap::slot`]). No two entries share one.
+    /// Release callbacks still expected from presses of this Windows registration.
+    release_polls: usize,
+    /// The key and modifiers the system grabs ([`KeyMap::grab`]). No two entries share a slot.
     slot: u64,
     /// The entry is leaving the set, and an entry that stays may now hold its hotkey id
     /// ([`GlobalHotkeys::regrab`]): no event goes to it.
@@ -194,6 +249,9 @@ struct Entry {
 }
 
 /// System-wide hotkeys, one set per process.
+///
+/// On Windows, each registration attempt uses a fresh native ID. After 49,152 attempts,
+/// new registrations return an error until the process restarts.
 ///
 /// ```no_run
 /// use craft_keymap::global::{GlobalHotkeys, KeyState};
@@ -217,12 +275,9 @@ pub struct GlobalHotkeys {
     entries: Vec<Entry>,
     pending: Vec<GlobalEvent>,
     session: Session,
-    /// Grabs (hotkey and slot) of entries that left the set while no key of the current layout
-    /// led global-hotkey to their key code ([`KeyMap::release`]). Each later change tries again.
+    /// Grabs (hotkey and slot) that may still be registered after a release. Each later change
+    /// tries again.
     stuck: Vec<(HotKey, u64)>,
-    /// Hotkey ids of entries that left the set while held, whose release the system still sends
-    /// ([`STALE_RELEASES`]). The first release of each id after that is dropped.
-    stale: Vec<u32>,
 }
 
 impl GlobalHotkeys {
@@ -244,15 +299,9 @@ impl GlobalHotkeys {
         HANDLER.call_once(|| GlobalHotKeyEvent::set_event_handler(Some(push)));
         take_queue();
         match GlobalHotKeyManager::new().map_err(|e| GlobalError::Os(e.to_string())).and_then(|manager| check_worker(&manager).map(|()| manager)) {
-            Ok(manager) => Ok(GlobalHotkeys {
-                manager,
-                platform: Platform::current(),
-                entries: Vec::new(),
-                pending: Vec::new(),
-                session,
-                stuck: Vec::new(),
-                stale: Vec::new(),
-            }),
+            Ok(manager) => {
+                Ok(GlobalHotkeys { manager, platform: Platform::current(), entries: Vec::new(), pending: Vec::new(), session, stuck: Vec::new() })
+            }
             Err(e) => {
                 OPEN.store(false, Ordering::Release);
                 Err(e)
@@ -277,49 +326,47 @@ impl GlobalHotkeys {
             return Err(GlobalError::TooMany);
         }
         let hotkey = hotkey(chord, self.platform)?;
-        let keys = KeyMap::read(&self.session)?;
-        let (hotkey, slot) = keys.grab(hotkey, chord)?;
-        let _ = self.release(Some(&keys), []);
-        // global-hotkey reports each event with the id of the hotkey registered: an entry on another
-        // key with the same id (after a layout change) would take this chord's events.
-        if self.entries.iter().any(|e| e.slot == slot || e.hotkey.id() == hotkey.id()) {
-            return Err(GlobalError::Duplicate(chord));
+        let keys = registration_mapping(self.platform, [chord], || KeyMap::read(&self.session));
+        let (hotkey, slot) = registration_grab(self.platform, mapping_ref(&keys), hotkey, chord)?;
+        let _ = self.release(keys.as_ref().ok().and_then(Option::as_ref), [], ReleaseMode::Batch);
+        // With chord-derived event IDs, a layout change can put the same ID on different slots.
+        // With Windows registration IDs, a layout change can move a chord to a different slot.
+        registration_available(&self.entries, &self.stuck, (hotkey, slot), chord, self.platform)?;
+        if self.platform != Platform::Windows {
+            inbox().queue.discard_before_registration(&[hotkey]);
         }
-        if self.stuck.iter().any(|(stuck, _)| stuck.id() == hotkey.id()) {
-            return Err(GlobalError::Taken(chord));
-        }
-        if let Err(error) = self.manager.register(hotkey) {
-            shared().queue.lock().unwrap_or_else(PoisonError::into_inner).discard_rejected(hotkey.id(), &self.entries);
-            return Err(os_error(error, chord));
-        }
-        let keys = KeyMap::read(&self.session);
-        if let Err(error) = confirm_registration(keys.as_ref().map_err(Clone::clone), (hotkey, slot), chord) {
-            let held: Vec<u64> = self.entries.iter().filter(|entry| !entry.retired).map(|entry| entry.slot).collect();
-            for grab in registration_releases(keys.as_ref().ok(), (hotkey, slot), &held) {
-                let _ = self.release(keys.as_ref().ok(), [grab]);
+        let hotkey = self.register_one(hotkey, chord).inspect_err(|_| {
+            if self.platform != Platform::Windows {
+                self.discard_rejected(hotkey.id());
             }
-            shared().queue.lock().unwrap_or_else(PoisonError::into_inner).discard_rejected(hotkey.id(), &self.entries);
+        })?;
+        let keys = registration_mapping(self.platform, [chord], || KeyMap::read(&self.session));
+        if let Err(error) = confirm_registration(self.platform, mapping_ref(&keys), (hotkey, slot), chord) {
+            self.rollback_registration(keys.as_ref().ok().and_then(Option::as_ref), (hotkey, slot));
+            if self.platform != Platform::Windows {
+                self.discard_rejected(hotkey.id());
+            }
             return Err(error);
         }
-        self.entries.push(Entry { hotkey, chord, command: command.into(), down: false, slot, retired: false });
+        self.entries.push(Entry { hotkey, chord, command: command.into(), down: false, release_polls: 0, slot, retired: false });
         Ok(())
     }
 
     /// Unregisters `chord` and returns the command it ran. A chord that is held down gets its
     /// release from the next [`poll`](GlobalHotkeys::poll). The chord leaves the set also when
-    /// the system reports an error. On X11, when the keyboard mapping cannot be read, its grab
-    /// stays until a later change can release it, and the error is returned. An error is also
-    /// returned when the current mapping has no supported key that can release its grab.
+    /// the system reports an error. Cleanup retries for earlier removals have their own outcome.
+    /// On X11, an unreadable mapping or one with no key that can release the grab returns an error
+    /// and leaves the grab for a later change to release.
     pub fn unregister(&mut self, chord: &Chord) -> Result<CommandRef, GlobalError> {
         // Compared by the chord's own hotkey: the one registered may add Shift ([`KeyMap::grab`]).
         let id = |chord: Chord| hotkey(chord, self.platform).ok().map(|h| h.id());
         let Some(index) = id(*chord).and_then(|wanted| self.entries.iter().position(|e| id(e.chord) == Some(wanted))) else {
             return Err(GlobalError::NotRegistered(*chord));
         };
-        let keys = KeyMap::read(&self.session);
+        let keys = self.read_release_mapping();
         let grab = (self.entries[index].hotkey, self.entries[index].slot);
         let result = self
-            .release(keys.as_ref().ok(), [grab])
+            .release(keys.as_ref().ok().and_then(Option::as_ref), [grab], ReleaseMode::ReportRequested)
             .map_err(|e| os_error(e, *chord))
             .and(keys.map(|_| ()))
             .and_then(|()| release_result(grab, &self.stuck, *chord));
@@ -331,24 +378,28 @@ impl GlobalHotkeys {
             return Err(GlobalError::NotRegistered(*chord));
         };
         let entry = self.entries.remove(index);
-        self.release_if_down(&entry);
+        self.entry_removed(&entry);
         result.map(|()| entry.command)
     }
 
     /// Replaces the registered chords with `bindings`, and returns those that were refused. A
     /// binding that was already registered for the same command stays registered, so a chord held
-    /// down through the change is not released. When the keyboard mapping cannot be read, every
-    /// binding is refused and the set stays as it is, except that an empty `bindings` still clears
-    /// it; the grabs then stay until a later change can release them.
+    /// down through the change is not released. If the initial keyboard mapping read fails,
+    /// affected bindings are refused. If there are independent Windows bindings to apply, the
+    /// old grabs matching the effective Windows chords refused by the read failure stay registered
+    /// with their old commands, and omitted chords are released. Otherwise the set stays as it is.
+    /// An empty list always clears the set. On X11 an unreadable mapping defers native releases
+    /// until a later change.
     pub fn replace(&mut self, bindings: impl IntoIterator<Item = (CommandRef, Chord)>) -> Vec<Refused> {
-        let keys = KeyMap::read(&self.session);
-        let (wanted, mut refused) = match resolve(bindings.into_iter().collect(), &keys, self.platform) {
+        let bindings: Vec<_> = bindings.into_iter().collect();
+        let keys = registration_mapping(self.platform, bindings.iter().map(|&(_, chord)| chord), || KeyMap::read(&self.session));
+        let (wanted, mut refused) = match resolve(bindings, &keys, self.platform, &self.entries) {
             Ok(resolved) => resolved,
             Err(refused) => return refused,
         };
         let keep = kept(&self.entries, &wanted);
         let gone: Vec<(HotKey, u64)> = self.entries.iter().zip(&keep).filter(|(_, kept)| kept.is_none()).map(|(e, _)| (e.hotkey, e.slot)).collect();
-        let _ = self.release(keys.as_ref().ok(), gone);
+        let _ = self.release(keys.as_ref().ok().and_then(Option::as_ref), gone, ReleaseMode::Batch);
         // Matched again: an entry may have left the set ([`GlobalHotkeys::regrab`]).
         let keep = kept(&self.entries, &wanted);
         // Events the system sent for these chords until they were unregistered go to the
@@ -358,17 +409,17 @@ impl GlobalHotkeys {
         for (entry, kept) in std::mem::take(&mut self.entries).into_iter().zip(keep) {
             match kept {
                 Some(slot) => slots[slot] = Some(entry),
-                None => self.release_if_down(&entry),
+                None => self.entry_removed(&entry),
             }
         }
         // The new bindings, checked against the kept ones and each other, so the batch below never
         // holds a key that a kept entry or another new one grabs.
         let kept_ids: Vec<u64> = slots.iter().flatten().map(|e| e.slot).collect();
-        let (mut new, new_ids) = new_entries(&slots, &wanted);
+        let (mut new, new_ids) = new_entries(&slots, &wanted, self.platform);
         self.entries.extend(slots.iter().flatten().cloned());
         for result in &mut new {
             if let Ok(entry) = result
-                && self.stuck.iter().any(|(stuck, _)| stuck.id() == entry.hotkey.id())
+                && has_stuck_grab(&self.stuck, (entry.hotkey, entry.slot), self.platform)
             {
                 *result = Err(GlobalError::Taken(entry.chord));
             }
@@ -419,48 +470,79 @@ impl GlobalHotkeys {
 
     /// Unregisters every chord.
     pub fn clear(&mut self) {
-        let keys = KeyMap::read(&self.session).ok();
+        let keys = self.read_release_mapping().ok().flatten();
         let grabs: Vec<(HotKey, u64)> = self.entries.iter().map(|e| (e.hotkey, e.slot)).collect();
-        let _ = self.release(keys.as_ref(), grabs);
+        let _ = self.release(keys.as_ref(), grabs, ReleaseMode::Batch);
         // Every event the system sent for these chords goes to the commands they ran.
         self.flush();
         for entry in std::mem::take(&mut self.entries) {
-            self.release_if_down(&entry);
+            self.entry_removed(&entry);
         }
     }
 
-    /// Registers the entries of `new` at the positions `at` with the system, and replaces each one
-    /// the system refuses with its error. On X11 they go to the key-grab thread in one request; it
-    /// handles one request every 50 ms. When that request fails, the batch is unregistered and
-    /// registered again one by one. No entry of the batch grabs a key that another entry grabs
-    /// ([`new_entries`]), so unregistering the batch leaves the other entries' grabs in place.
+    /// Releases a partial X11 batch by physical slot under the current layout. A new layout
+    /// can map the same keysym onto a slot the batch never owned.
+    fn rollback_batch(
+        &mut self,
+        new: &[Result<Entry, GlobalError>],
+        at: &[usize],
+        hotkeys: &[HotKey],
+        held: &mut Vec<u64>,
+    ) -> Result<KeyMap, GlobalError> {
+        let keys = KeyMap::read(&self.session);
+        let grabs = at.iter().filter_map(|&i| new[i].as_ref().ok()).map(|entry| (entry.hotkey, entry.slot));
+        let releases = batch_releases(keys.as_ref().ok(), grabs, held);
+        let _ = self.release(keys.as_ref().ok(), releases, ReleaseMode::Batch);
+        held.retain(|slot| self.entries.iter().any(|entry| !entry.retired && entry.slot == *slot));
+        inbox().queue.discard_rolled_back(hotkeys, &self.entries);
+        keys.and_then(|_| KeyMap::read(&self.session))
+    }
+
+    /// Registers the entries of `new` at the positions `at` and reports the system's refusals.
+    /// On X11 a failed request can leave some grabs. Roll those back before retrying the entries
+    /// one by one under the current mapping.
     fn register_many(&mut self, new: &mut [Result<Entry, GlobalError>], at: &[usize], held: &mut Vec<u64>) {
+        for &i in at {
+            if let Ok(entry) = &new[i]
+                && let Err(error) = registration_available(&self.entries, &self.stuck, (entry.hotkey, entry.slot), entry.chord, self.platform)
+            {
+                new[i] = Err(error);
+            }
+        }
         let hotkeys: Vec<HotKey> = at.iter().filter_map(|&i| new[i].as_ref().ok().map(|e| e.hotkey)).collect();
         if hotkeys.is_empty() {
             return;
         }
+        if self.platform != Platform::Windows {
+            inbox().queue.discard_before_registration(&hotkeys);
+        }
         if !(BATCH && self.manager.register_all(&hotkeys).is_ok()) {
-            if BATCH {
-                // Which chord failed is not reported, so the batch is undone and registered one by one.
-                let _ = self.manager.unregister_all(&hotkeys);
-            }
+            let retry_keys = BATCH.then(|| self.rollback_batch(new, at, &hotkeys, held));
             for &i in at {
                 let result = &mut new[i];
-                let (hotkey, chord) = match result {
-                    Ok(entry) => (entry.hotkey, entry.chord),
-                    Err(_) => continue,
-                };
-                if let Err(error) = self.manager.register(hotkey) {
-                    *result = Err(os_error(error, chord));
+                let Ok(entry) = result else { continue };
+                let (hotkey, chord) = (entry.hotkey, entry.chord);
+                if let Some(keys) = &retry_keys
+                    && let Err(error) =
+                        confirm_registration(self.platform, keys.as_ref().map(Some).map_err(Clone::clone), (hotkey, entry.slot), chord)
+                            .and_then(|()| registration_available(&self.entries, &self.stuck, (hotkey, entry.slot), chord, self.platform))
+                {
+                    *result = Err(error);
+                    continue;
+                }
+                match self.register_one(hotkey, chord) {
+                    Ok(registered) => entry.hotkey = registered,
+                    Err(error) => *result = Err(error),
                 }
             }
         }
         held.extend(at.iter().filter_map(|&i| new[i].as_ref().ok().map(|entry| entry.slot)));
-        let keys = KeyMap::read(&self.session);
+        let registered_chords = at.iter().filter_map(|&i| new[i].as_ref().ok().map(|entry| entry.chord));
+        let keys = registration_mapping(self.platform, registered_chords, || KeyMap::read(&self.session));
         let mut rejected = Vec::new();
         for &i in at {
             if let Ok(entry) = &new[i] {
-                if let Err(error) = confirm_registration(keys.as_ref().map_err(Clone::clone), (entry.hotkey, entry.slot), entry.chord) {
+                if let Err(error) = confirm_registration(self.platform, mapping_ref(&keys), (entry.hotkey, entry.slot), entry.chord) {
                     rejected.push((entry.hotkey, entry.slot));
                     held.retain(|&slot| slot != entry.slot);
                     new[i] = Err(error);
@@ -470,13 +552,12 @@ impl GlobalHotkeys {
             }
         }
         for grab in rejected {
-            let held: Vec<u64> = self.entries.iter().filter(|entry| !entry.retired).map(|entry| entry.slot).collect();
-            for grab in registration_releases(keys.as_ref().ok(), grab, &held) {
-                let _ = self.release(keys.as_ref().ok(), [grab]);
-            }
+            self.rollback_registration(keys.as_ref().ok().and_then(Option::as_ref), grab);
         }
-        for hotkey in hotkeys {
-            shared().queue.lock().unwrap_or_else(PoisonError::into_inner).discard_rejected(hotkey.id(), &self.entries);
+        if self.platform != Platform::Windows {
+            for hotkey in hotkeys {
+                self.discard_rejected(hotkey.id());
+            }
         }
         for result in new.iter_mut() {
             if let Ok(entry) = result
@@ -493,24 +574,61 @@ impl GlobalHotkeys {
         }
     }
 
-    /// Releases `grabs` (registered hotkeys and their slots) and tries again the grabs in `stuck`.
-    /// With the current mapping `keys`, each grab goes through [`KeyMap::release`], and one it finds
-    /// no hotkey for stays in `stuck`. global-hotkey looks each key code up again, so when the
-    /// mapping has changed by the time it is read again, every grab sent stays in `stuck` too. A
-    /// stuck grab whose slot an entry holds is dropped: the system let that entry grab the key, so
-    /// the old grab is gone. Without a mapping (only on X11) nothing is sent and `grabs` go to
-    /// `stuck`: global-hotkey would look their key codes up in a mapping that may have changed.
-    /// When the mapping changed while the grabs were released, the stuck grabs are tried once more
-    /// in the new mapping, and then an entry whose grab a release may have removed is grabbed
-    /// again ([`GlobalHotkeys::regrab`]).
-    fn release(&mut self, keys: Option<&KeyMap>, grabs: impl IntoIterator<Item = (HotKey, u64)>) -> Result<(), global_hotkey::Error> {
+    fn rollback_registration(&mut self, keys: Option<&KeyMap>, grab: Grab) {
+        if self.platform == Platform::Windows {
+            self.discard_rejected(grab.0.id());
+        }
+        let held: Vec<u64> = self.entries.iter().filter(|entry| !entry.retired).map(|entry| entry.slot).collect();
+        for grab in registration_releases(keys, grab, &held) {
+            let _ = self.release(keys, [grab], ReleaseMode::Batch);
+        }
+    }
+
+    fn register_one(&self, mut hotkey: HotKey, chord: Chord) -> Result<HotKey, GlobalError> {
+        if self.platform == Platform::Windows {
+            hotkey = inbox().register_windows(hotkey)?;
+        }
+        if let Err(error) = self.manager.register(hotkey) {
+            if self.platform == Platform::Windows {
+                self.discard_rejected(hotkey.id());
+            }
+            return Err(os_error(error, chord));
+        }
+        Ok(hotkey)
+    }
+
+    fn discard_rejected(&self, id: u32) {
+        if self.platform == Platform::Windows {
+            inbox().retire_windows(id);
+        } else {
+            inbox().queue.discard_rejected(id, &self.entries);
+        }
+    }
+
+    fn read_release_mapping(&self) -> Result<Option<KeyMap>, GlobalError> {
+        (self.platform != Platform::Windows).then(|| KeyMap::read(&self.session)).transpose()
+    }
+
+    /// Releases `grabs` and retries any stuck grabs. Windows releases by the registered ID.
+    /// X11 needs the mapping to find a hotkey for each physical slot. An unreadable mapping or
+    /// missing key leaves the grab in `stuck`. If the mapping changes during release, retry the
+    /// affected grabs and restore entries a release may have removed ([`GlobalHotkeys::regrab`]).
+    fn release(&mut self, keys: Option<&KeyMap>, grabs: impl IntoIterator<Item = Grab>, mode: ReleaseMode) -> Result<(), global_hotkey::Error> {
+        if self.platform == Platform::Windows {
+            return release_windows(&mut self.stuck, grabs, |hotkey| self.manager.unregister(hotkey));
+        }
+        let held: Vec<u64> = self.entries.iter().filter(|e| !e.retired).map(|e| e.slot).collect();
         let grabs: Vec<(HotKey, u64)> = grabs.into_iter().collect();
         let leaving: Vec<u64> = grabs.iter().map(|&(_, slot)| slot).collect();
-        let held: Vec<u64> = self.entries.iter().filter(|e| !e.retired).map(|e| e.slot).collect();
-        let (mut hotkeys, sent, stuck) = to_release(keys, std::mem::take(&mut self.stuck), grabs, &held);
+        let (mut hotkeys, mut sent, mut stuck) = to_release(keys, std::mem::take(&mut self.stuck), [], &held);
+        let (requested, sent_requested, stuck_requested) = to_release(keys, Vec::new(), grabs, &held);
+        stuck.extend(stuck_requested);
         self.stuck = stuck;
         let Some(keys) = keys else { return Ok(()) };
-        let result = self.unregister_many(&hotkeys);
+        let retry_count = hotkeys.len();
+        hotkeys.extend(requested);
+        let result = unregister_mapped(&hotkeys, retry_count, mode, |batch| self.unregister_many(batch));
+        sent.extend(sent_requested);
         if sent.is_empty() {
             return result;
         }
@@ -578,7 +696,7 @@ impl GlobalHotkeys {
                 _ => {
                     let entry = self.entries.remove(i);
                     self.stuck.push((entry.hotkey, entry.slot));
-                    self.release_if_down(&entry);
+                    self.entry_removed(&entry);
                 }
             }
         }
@@ -608,8 +726,8 @@ impl GlobalHotkeys {
     }
 
     /// The presses and releases since the last call, in order. A chord held down is pressed once;
-    /// a release without its press is left out. When more than [`MAX_QUEUED`] events arrived
-    /// since the last call, every chord that was down is released first. When more than
+    /// a release without its press is left out. When the system event queue overflows,
+    /// every chord that was down is released first. When more than
     /// [`MAX_QUEUED`] events wait here, the oldest press whose release also waits is dropped with
     /// that release. Past [`MAX_PENDING`] events the oldest press is dropped; releases never are.
     pub fn poll(&mut self) -> Vec<GlobalEvent> {
@@ -620,19 +738,16 @@ impl GlobalHotkeys {
     /// Moves the system's events into `pending`, matched to the current entries.
     fn flush(&mut self) {
         let queue = take_queue();
-        drain(&mut self.entries, &mut self.stale, queue, &mut self.pending);
+        drain(&mut self.entries, queue, &mut self.pending, self.platform);
     }
 
     /// Gives `entry`, which has left the set, its release when it is held.
-    fn release_if_down(&mut self, entry: &Entry) {
+    fn entry_removed(&mut self, entry: &Entry) {
+        if self.platform == Platform::Windows {
+            inbox().retire_windows(entry.hotkey.id());
+        }
         if entry.down {
             push_pending(&mut self.pending, GlobalEvent { command: entry.command.clone(), chord: entry.chord, state: KeyState::Released });
-            if STALE_RELEASES {
-                if self.stale.len() >= MAX_GLOBAL {
-                    self.stale.remove(0);
-                }
-                self.stale.push(entry.hotkey.id());
-            }
         }
     }
 }
@@ -695,8 +810,9 @@ impl KeyMap {
     /// press with Shift, which the keymap writes without Shift (Ctrl+. for Ctrl+Shift+; on French
     /// AZERTY): the hotkey adds Shift, and the chord is refused when it holds Shift itself. Other
     /// keys must be at level 1. Other groups must not type a different key a chord names at the
-    /// level the grab selects. The comparison uses level 2 for symbols that add Shift and level 1
-    /// for other keys. Letters are compared without case. Digits match either level in the other group.
+    /// level selected by the registered modifiers. Letters are compared without case. Digits match
+    /// either level in the other group. A missing shifted keysym repeats the group's first keysym,
+    /// uppercased for ASCII Latin letters, before the groups are compared.
     fn grab(&self, hotkey: HotKey, chord: Chord) -> Result<(HotKey, u64), GlobalError> {
         let keysym = x11_keysym(hotkey.key).ok_or(GlobalError::Unbindable(chord))?;
         let (keycode, keysyms) = self.first_key(keysym).ok_or(GlobalError::Unbindable(chord))?;
@@ -720,17 +836,23 @@ impl KeyMap {
         } else {
             return Err(GlobalError::Unbindable(chord));
         };
-        let selected = if level == 2 && chord.key.is_symbol() { 1 } else { 0 };
-        if keysyms.iter().take(4).enumerate().any(|(i, &k)| {
-            i / 2 != group
-                && i % 2 == selected
+        let selected = usize::from(grabbed.mods.contains(Modifiers::SHIFT));
+        let at_level = |group: usize| {
+            let k = keysyms.get(group * 2 + selected).copied().unwrap_or(0);
+            // Core mappings use NoSymbol (0) for an implicit shifted symbol. Resolve it in
+            // both groups so a symbol is compared with what the registered grab selects.
+            if selected == 1 && k == 0 { latin_uppercase(keysyms.get(group * 2).copied().unwrap_or(0)) } else { k }
+        };
+        if keysyms.chunks(2).take(2).enumerate().any(|(other, pair)| {
+            let k = at_level(other);
+            other != group
                 && names_a_key(k)
                 && if chord.key.is_letter() {
                     latin_uppercase(k) != latin_uppercase(keysym)
                 } else if chord.key.is_digit() {
-                    !keysyms.iter().skip(i / 2 * 2).take(2).any(|&k| k == keysym)
+                    !pair.contains(&keysym)
                 } else {
-                    keysyms.get(group * 2 + selected) != Some(&k)
+                    at_level(group) != k
                 }
         }) {
             return Err(GlobalError::Unbindable(chord));
@@ -769,18 +891,27 @@ impl KeyMap {
     }
 }
 
-/// Elsewhere the system grabs one key for each hotkey id.
+/// On Windows, the resolved key and modifiers identify the slot, and the native registration
+/// gets a separate ID. On other non-X11 platforms the hotkey ID identifies the slot.
 #[cfg(not(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
 #[derive(PartialEq)]
-struct KeyMap;
+struct KeyMap(#[cfg(windows)] craft_win32::keyboard::Layouts);
 
 #[cfg(not(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
 impl KeyMap {
     fn read(_session: &Session) -> Result<KeyMap, GlobalError> {
-        Ok(KeyMap)
+        Ok(KeyMap(
+            #[cfg(windows)]
+            craft_win32::keyboard::Layouts::read().map_err(|error| GlobalError::Os(error.to_string()))?,
+        ))
     }
 
     fn grab(&self, hotkey: HotKey, _chord: Chord) -> Result<(HotKey, u64), GlobalError> {
+        #[cfg(windows)]
+        let hotkey = match punctuation_symbol(_chord.key) {
+            Some(symbol) => windows_punctuation(_chord, hotkey, self.0.character(symbol))?,
+            _ => hotkey,
+        };
         Ok((hotkey, u64::from(hotkey.id())))
     }
 
@@ -789,8 +920,50 @@ impl KeyMap {
     }
 
     fn lands(&self, hotkey: HotKey) -> Option<u64> {
-        Some(u64::from(hotkey.id()))
+        Some(u64::from(HotKey::new(Some(hotkey.mods), hotkey.key).id()))
     }
+}
+
+/// The character of a punctuation key. IntlBackslash is named by its physical position.
+fn punctuation_symbol(key: Key) -> Option<u16> {
+    match key.name().as_bytes() {
+        [symbol] if symbol.is_ascii_punctuation() => Some(u16::from(*symbol)),
+        _ => None,
+    }
+}
+
+/// A system-wide virtual key cannot follow each foreground app's layout. Register a symbol
+/// only if all the layouts use the same key and modifiers for it.
+#[cfg(any(test, windows))]
+fn windows_punctuation(chord: Chord, hotkey: HotKey, mut mappings: impl Iterator<Item = Option<(u8, u8)>>) -> Result<HotKey, GlobalError> {
+    let Some((virtual_key, shift)) = mappings.next().flatten() else { return Err(GlobalError::Unbindable(chord)) };
+    if shift > 1 || (shift == 1 && hotkey.mods.contains(Modifiers::SHIFT)) || mappings.any(|mapping| mapping != Some((virtual_key, shift))) {
+        return Err(GlobalError::Unbindable(chord));
+    }
+    let key = windows_hotkey_code(virtual_key).ok_or(GlobalError::Unbindable(chord))?;
+    let mods = if shift == 1 { hotkey.mods | Modifiers::SHIFT } else { hotkey.mods };
+    Ok(HotKey::new(Some(mods), key))
+}
+
+/// The virtual-key codes global-hotkey registers for its letter, digit and OEM codes on Windows.
+#[cfg(any(test, windows))]
+fn windows_hotkey_code(key: u8) -> Option<Code> {
+    Some(match key {
+        b'0'..=b'9' | b'A'..=b'Z' => code(Key::from_char(char::from(key))?)?,
+        0xba => Code::Semicolon,
+        0xbb => Code::Equal,
+        0xbc => Code::Comma,
+        0xbd => Code::Minus,
+        0xbe => Code::Period,
+        0xbf => Code::Slash,
+        0xc0 => Code::Backquote,
+        0xdb => Code::BracketLeft,
+        0xdc => Code::Backslash,
+        0xdd => Code::BracketRight,
+        0xde => Code::Quote,
+        0xe2 => Code::IntlBackslash,
+        _ => return None,
+    })
 }
 
 /// The keysym global-hotkey 0.9.0 looks up for each code [`code`] and [`backend_code`] return
@@ -919,9 +1092,8 @@ const BATCH: bool = true;
 #[cfg(not(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
 const BATCH: bool = false;
 
-/// Whether the system still sends the release of a hotkey unregistered while held: global-hotkey's
-/// Windows backend starts a thread at each press that sends the release once the key comes up.
-const STALE_RELEASES: bool = cfg!(target_os = "windows");
+// RegisterHotKey reserves 0xC000 and above for shared DLLs.
+const WINDOWS_ID_LIMIT: u32 = 0xC000;
 
 /// A binding [`GlobalHotkeys::replace`] can register: its command and chord, the hotkey to
 /// register and its slot ([`KeyMap::grab`]).
@@ -930,14 +1102,65 @@ type Wanted = (CommandRef, Chord, HotKey, u64);
 /// A registered hotkey and its slot ([`KeyMap::grab`]).
 type Grab = (HotKey, u64);
 
-fn confirm_registration(keys: Result<&KeyMap, GlobalError>, grab: Grab, chord: Chord) -> Result<(), GlobalError> {
-    keys.and_then(|keys| {
-        if hotkey(chord, Platform::current()).and_then(|hotkey| keys.grab(hotkey, chord)) == Ok(grab) {
-            Ok(())
-        } else {
-            Err(GlobalError::Os(format!("the keyboard mapping changed while registering {chord}")))
-        }
-    })
+/// Checks again after releases, which can rename a surviving entry or leave a stuck grab.
+fn registration_available(entries: &[Entry], stuck: &[Grab], grab: Grab, chord: Chord, platform: Platform) -> Result<(), GlobalError> {
+    if entries.iter().any(|entry| {
+        !entry.retired
+            && (entry.slot == grab.1
+                || (platform != Platform::Windows && entry.hotkey.id() == grab.0.id())
+                || (platform == Platform::Windows && entry.chord.effective(platform) == chord.effective(platform)))
+    }) {
+        return Err(GlobalError::Duplicate(chord));
+    }
+    if has_stuck_grab(stuck, grab, platform) {
+        return Err(GlobalError::Taken(chord));
+    }
+    Ok(())
+}
+
+fn has_stuck_grab(stuck: &[Grab], grab: Grab, platform: Platform) -> bool {
+    if platform == Platform::Windows {
+        stuck.iter().any(|(_, slot)| *slot == grab.1)
+    } else {
+        stuck.iter().any(|(hotkey, _)| hotkey.id() == grab.0.id())
+    }
+}
+
+fn needs_registration_mapping(platform: Platform, chord: Chord) -> bool {
+    platform != Platform::Windows || punctuation_symbol(chord.key).is_some()
+}
+
+fn registration_mapping(
+    platform: Platform,
+    chords: impl IntoIterator<Item = Chord>,
+    read: impl FnOnce() -> Result<KeyMap, GlobalError>,
+) -> Result<Option<KeyMap>, GlobalError> {
+    (platform != Platform::Windows || chords.into_iter().any(|chord| needs_registration_mapping(platform, chord) && hotkey(chord, platform).is_ok()))
+        .then(read)
+        .transpose()
+}
+
+fn mapping_ref(keys: &Result<Option<KeyMap>, GlobalError>) -> Result<Option<&KeyMap>, GlobalError> {
+    keys.as_ref().map(Option::as_ref).map_err(Clone::clone)
+}
+
+fn registration_grab(platform: Platform, keys: Result<Option<&KeyMap>, GlobalError>, hotkey: HotKey, chord: Chord) -> Result<Grab, GlobalError> {
+    if !needs_registration_mapping(platform, chord) {
+        return Ok((hotkey, u64::from(hotkey.id())));
+    }
+    keys?.ok_or(GlobalError::Unbindable(chord))?.grab(hotkey, chord)
+}
+
+fn confirm_registration(platform: Platform, keys: Result<Option<&KeyMap>, GlobalError>, grab: Grab, chord: Chord) -> Result<(), GlobalError> {
+    if !needs_registration_mapping(platform, chord) {
+        return Ok(());
+    }
+    let mapped = keys?.and_then(|keys| hotkey(chord, platform).and_then(|hotkey| keys.grab(hotkey, chord)).ok());
+    if mapped.is_some_and(|(hotkey, slot)| slot == grab.1 && hotkey.key == grab.0.key && hotkey.mods == grab.0.mods) {
+        Ok(())
+    } else {
+        Err(GlobalError::Os(format!("the keyboard mapping changed while registering {chord}")))
+    }
 }
 
 fn registration_grabs(keys: Option<&KeyMap>, grab: Grab) -> Vec<Grab> {
@@ -954,19 +1177,67 @@ fn registration_releases(keys: Option<&KeyMap>, grab: Grab, held: &[u64]) -> Vec
     registration_grabs(keys, grab).into_iter().filter(|(_, slot)| !held.contains(slot)).collect()
 }
 
+fn batch_releases(keys: Option<&KeyMap>, grabs: impl IntoIterator<Item = Grab>, held: &[u64]) -> Vec<Grab> {
+    let mut releases: Vec<Grab> = grabs.into_iter().flat_map(|grab| registration_releases(keys, grab, held)).collect();
+    releases.sort_by_key(|&(_, slot)| slot);
+    releases.dedup_by_key(|&mut (_, slot)| slot);
+    releases
+}
+
 fn release_result(grab: Grab, stuck: &[Grab], chord: Chord) -> Result<(), GlobalError> {
     if stuck.contains(&grab) { Err(GlobalError::Os(format!("the keyboard mapping cannot release the grab for {chord}"))) } else { Ok(()) }
 }
 
-/// Splits `bindings` into those `keys` can grab and the refused ones. When the keyboard mapping
-/// could not be read, `Err` holds every binding as refused, and the set is to stay as it is; an
-/// empty `bindings` still clears it.
+enum ReleaseMode {
+    /// Send retries and current removals together when the caller discards the result.
+    Batch,
+    /// Send retries separately so the backend can report the requested release's result.
+    ReportRequested,
+}
+
+fn unregister_mapped(
+    hotkeys: &[HotKey],
+    retry_count: usize,
+    mode: ReleaseMode,
+    mut unregister: impl FnMut(&[HotKey]) -> Result<(), global_hotkey::Error>,
+) -> Result<(), global_hotkey::Error> {
+    match mode {
+        ReleaseMode::Batch => unregister(hotkeys),
+        ReleaseMode::ReportRequested => {
+            let (retries, requested) = hotkeys.split_at(retry_count);
+            let _ = unregister(retries);
+            unregister(requested)
+        }
+    }
+}
+
+/// Release registered Windows IDs, retaining failures and returning errors for the requested IDs.
+fn release_windows(
+    stuck: &mut Vec<Grab>,
+    grabs: impl IntoIterator<Item = Grab>,
+    mut unregister: impl FnMut(HotKey) -> Result<(), global_hotkey::Error>,
+) -> Result<(), global_hotkey::Error> {
+    stuck.retain(|(hotkey, _)| unregister(*hotkey).is_err());
+    let mut result = Ok(());
+    for grab in grabs {
+        if let Err(error) = unregister(grab.0) {
+            stuck.push(grab);
+            result = Err(error);
+        }
+    }
+    result
+}
+
+/// Returns the bindings to apply and any refusals. When applying independent Windows bindings
+/// after a failed mapping read, keep existing entries for the effective chords that failed that read.
 fn resolve(
     bindings: Vec<(CommandRef, Chord)>,
-    keys: &Result<KeyMap, GlobalError>,
+    keys: &Result<Option<KeyMap>, GlobalError>,
     platform: Platform,
+    entries: &[Entry],
 ) -> Result<(Vec<Wanted>, Vec<Refused>), Vec<Refused>> {
     if let Err(error) = keys
+        && platform != Platform::Windows
         && !bindings.is_empty()
     {
         return Err(bindings.into_iter().map(|(command, chord)| Refused { command, chord, error: error.clone() }).collect());
@@ -974,10 +1245,27 @@ fn resolve(
     let mut wanted = Vec::new();
     let mut refused = Vec::new();
     for (command, chord) in bindings {
-        match hotkey(chord, platform).and_then(|hotkey| keys.as_ref().map_err(Clone::clone)?.grab(hotkey, chord)) {
+        match hotkey(chord, platform).and_then(|hotkey| registration_grab(platform, mapping_ref(keys), hotkey, chord)) {
             Ok((hotkey, slot)) => wanted.push((command, chord, hotkey, slot)),
             Err(error) => refused.push(Refused { command, chord, error }),
         }
+    }
+    if let Err(error) = keys
+        && platform == Platform::Windows
+        && !refused.is_empty()
+    {
+        if wanted.is_empty() {
+            return Err(refused);
+        }
+        wanted.extend(
+            entries
+                .iter()
+                .filter(|entry| {
+                    let chord = entry.chord.effective(platform);
+                    refused.iter().any(|item| &item.error == error && item.chord.effective(platform) == chord)
+                })
+                .map(|entry| (entry.command.clone(), entry.chord, entry.hotkey, entry.slot)),
+        );
     }
     Ok((wanted, refused))
 }
@@ -1027,7 +1315,7 @@ fn hit(entries: &[Entry], released: &[HotKey], leaving: &[u64], now: &KeyMap) ->
     (0..entries.len()).filter(|&i| slots.contains(&entries[i].slot) && !leaving.contains(&entries[i].slot)).collect()
 }
 
-/// Marks the entries whose slot is in `leaving` as retired, so [`translate`] gives no event to
+/// Marks the entries whose slot is in `leaving` as retired, so [`event_entry`] gives no event to
 /// them.
 fn retire(entries: &mut [Entry], leaving: &[u64]) {
     for entry in entries.iter_mut().filter(|e| leaving.contains(&e.slot)) {
@@ -1037,8 +1325,8 @@ fn retire(entries: &mut [Entry], leaving: &[u64]) {
 
 /// For each binding in `wanted` that has no kept entry in `slots`, a new entry, or
 /// [`GlobalError::Duplicate`] when a kept entry or an earlier binding grabs the same key or
-/// registers the same hotkey id. Also returns the slot of each.
-fn new_entries(slots: &[Option<Entry>], wanted: &[Wanted]) -> (Vec<Result<Entry, GlobalError>>, Vec<u64>) {
+/// registers the same hotkey ID on backends with chord-derived event IDs. Also returns each slot.
+fn new_entries(slots: &[Option<Entry>], wanted: &[Wanted], platform: Platform) -> (Vec<Result<Entry, GlobalError>>, Vec<u64>) {
     let mut taken: Vec<u64> = slots.iter().flatten().map(|e| e.slot).collect();
     let mut hotkey_ids: Vec<u32> = slots.iter().flatten().map(|e| e.hotkey.id()).collect();
     let mut new = Vec::new();
@@ -1047,12 +1335,12 @@ fn new_entries(slots: &[Option<Entry>], wanted: &[Wanted]) -> (Vec<Result<Entry,
         if kept.is_some() {
             continue;
         }
-        let result = if taken.contains(slot) || hotkey_ids.contains(&hotkey.id()) {
+        let result = if taken.contains(slot) || (platform != Platform::Windows && hotkey_ids.contains(&hotkey.id())) {
             Err(GlobalError::Duplicate(*chord))
         } else {
             taken.push(*slot);
             hotkey_ids.push(hotkey.id());
-            Ok(Entry { hotkey: *hotkey, chord: *chord, command: command.clone(), down: false, slot: *slot, retired: false })
+            Ok(Entry { hotkey: *hotkey, chord: *chord, command: command.clone(), down: false, release_polls: 0, slot: *slot, retired: false })
         };
         new.push(result);
         new_ids.push(*slot);
@@ -1130,20 +1418,41 @@ fn os_error(error: global_hotkey::Error, chord: Chord) -> GlobalError {
     }
 }
 
-/// Matches a drained queue to `entries` and appends the result to `out`. After an overflow, every
-/// chord that was down is released first, since its release may be among the dropped events, and
-/// `stale` is emptied for the same reason.
-fn drain(entries: &mut [Entry], stale: &mut Vec<u32>, queue: Queue, out: &mut Vec<GlobalEvent>) {
+/// Matches a drained queue to live registrations. After an overflow, releases any held
+/// chords and resets the callback counts because some of the pairs may have been dropped.
+fn drain(entries: &mut [Entry], queue: Queue, out: &mut Vec<GlobalEvent>, platform: Platform) {
     if queue.overflowed {
-        stale.clear();
-        for entry in entries.iter_mut().filter(|e| e.down) {
-            entry.down = false;
-            push_pending(out, GlobalEvent { command: entry.command.clone(), chord: entry.chord, state: KeyState::Released });
+        for entry in entries.iter_mut() {
+            entry.release_polls = 0;
+            if let Some(event) = transition(entry, HotKeyState::Released) {
+                push_pending(out, event);
+            }
         }
     }
     for event in queue.events {
-        if let Some(event) = translate(entries, stale, event) {
-            push_pending(out, event);
+        let Some(entry) = event_entry(entries, event.id) else { continue };
+        if platform == Platform::Windows {
+            match event.state {
+                HotKeyState::Pressed => {
+                    entry.release_polls = entry.release_polls.saturating_add(1);
+                    // MOD_NOREPEAT means a second press proves there was a key-up, even
+                    // when the backend polls all observe the next key-up together.
+                    if let Some(release) = transition(entry, HotKeyState::Released) {
+                        push_pending(out, release);
+                    }
+                }
+                HotKeyState::Released => {
+                    // Callbacks within one registration are indistinguishable. End the
+                    // hold when all outstanding polls have reported, in any order.
+                    entry.release_polls = entry.release_polls.saturating_sub(1);
+                    if entry.release_polls > 0 {
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(translated) = transition(entry, event.state) {
+            push_pending(out, translated);
         }
     }
 }
@@ -1176,19 +1485,13 @@ fn oldest_pair(pending: &[GlobalEvent]) -> Option<(usize, usize)> {
     })
 }
 
-/// Matches one event from the system to the entry it belongs to, and drops repeated presses and
-/// releases without a press. A release whose id is in `stale` belongs to an entry that left the
-/// set while held: it is dropped, so it cannot end a hold of a newer entry with the same id. A
-/// retired entry gets no event ([`retire`]).
-fn translate(entries: &mut [Entry], stale: &mut Vec<u32>, event: GlobalHotKeyEvent) -> Option<GlobalEvent> {
-    if event.state == HotKeyState::Released
-        && let Some(i) = stale.iter().position(|&id| id == event.id)
-    {
-        stale.remove(i);
-        return None;
-    }
-    let entry = entries.iter_mut().find(|e| !e.retired && e.hotkey.id() == event.id)?;
-    let state = match event.state {
+fn event_entry(entries: &mut [Entry], id: u32) -> Option<&mut Entry> {
+    entries.iter_mut().find(|entry| !entry.retired && entry.hotkey.id() == id)
+}
+
+/// Updates the held state, dropping repeated presses and releases without a press.
+fn transition(entry: &mut Entry, state: HotKeyState) -> Option<GlobalEvent> {
+    let state = match state {
         HotKeyState::Pressed if !entry.down => KeyState::Pressed,
         HotKeyState::Released if entry.down => KeyState::Released,
         HotKeyState::Pressed | HotKeyState::Released => return None,
@@ -1526,11 +1829,29 @@ mod tests {
 
     fn entry(text: &str, command: &str) -> Entry {
         let hotkey = hk(text, Platform::Windows);
-        Entry { hotkey, chord: chord(text), command: command.into(), down: false, slot: u64::from(hotkey.id()), retired: false }
+        Entry { hotkey, chord: chord(text), command: command.into(), down: false, release_polls: 0, slot: u64::from(hotkey.id()), retired: false }
     }
 
     fn event(entry: &Entry, state: HotKeyState) -> GlobalHotKeyEvent {
         GlobalHotKeyEvent { id: entry.hotkey.id(), state }
+    }
+
+    #[test]
+    fn aborted_batch_events_do_not_reach_a_successful_retry() {
+        let retried = entry("Ctrl+F9", "record.toggle");
+        let kept = entry("Ctrl+Shift+M", "mic.mute");
+        let mut queue = Queue::default();
+        push_bounded(&mut queue, event(&retried, HotKeyState::Pressed));
+        push_bounded(&mut queue, event(&retried, HotKeyState::Released));
+        push_bounded(&mut queue, event(&kept, HotKeyState::Pressed));
+
+        queue.discard_rolled_back(&[retried.hotkey, kept.hotkey], std::slice::from_ref(&kept));
+        push_bounded(&mut queue, event(&retried, HotKeyState::Pressed));
+        let mut entries = [retried, kept];
+        let mut delivered = Vec::new();
+        drain(&mut entries, queue, &mut delivered, Platform::Linux);
+        let commands = delivered.iter().map(|e| (e.command.key(), e.state)).collect::<Vec<_>>();
+        assert_eq!(commands, [("mic.mute".to_owned(), KeyState::Pressed), ("record.toggle".to_owned(), KeyState::Pressed)]);
     }
 
     #[test]
@@ -1546,7 +1867,7 @@ mod tests {
         assert_eq!(queue.events[0].id, kept.hotkey.id());
         let mut entries = [rejected, kept];
         let mut pending = Vec::new();
-        drain(&mut entries, &mut Vec::new(), queue, &mut pending);
+        drain(&mut entries, queue, &mut pending, Platform::Linux);
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].command.key(), "mic.mute");
         assert!(!entries[0].down);
@@ -1570,27 +1891,6 @@ mod tests {
     }
 
     #[test]
-    fn rejected_registration_keeps_a_release_that_clears_a_stale_id() {
-        let rejected = entry("Ctrl+F9", "record.toggle");
-        let mut stale = vec![rejected.hotkey.id()];
-        let mut queue = Queue::default();
-        push_bounded(&mut queue, event(&rejected, HotKeyState::Pressed));
-        push_bounded(&mut queue, event(&rejected, HotKeyState::Released));
-        queue.discard_rejected(rejected.hotkey.id(), &[]);
-        assert_eq!(queue.events.len(), 1);
-        assert_eq!(queue.events[0].state, HotKeyState::Released);
-        let mut pending = Vec::new();
-        drain(&mut [], &mut stale, queue, &mut pending);
-        assert!(stale.is_empty());
-        assert!(pending.is_empty());
-        let mut entries = [rejected];
-        let press = event(&entries[0], HotKeyState::Pressed);
-        let release = event(&entries[0], HotKeyState::Released);
-        assert!(translate(&mut entries, &mut stale, press).is_some());
-        assert!(translate(&mut entries, &mut stale, release).is_some());
-    }
-
-    #[test]
     fn a_hold_gives_one_press_and_one_release() {
         let mut entries = vec![entry("Ctrl+F9", "record.toggle"), entry("Ctrl+Shift+M", "mic.mute")];
         let record = event(&entries[0], HotKeyState::Pressed);
@@ -1598,7 +1898,7 @@ mod tests {
         let mute = event(&entries[1], HotKeyState::Pressed);
         let states: Vec<_> = [record_up, record, record, mute, record_up, record_up]
             .into_iter()
-            .filter_map(|e| translate(&mut entries, &mut Vec::new(), e))
+            .filter_map(|e| event_entry(&mut entries, e.id).and_then(|entry| transition(entry, e.state)))
             .map(|e| (e.command.key(), e.state))
             .collect();
         assert_eq!(
@@ -1676,7 +1976,7 @@ mod tests {
         let want = |command: &str, text: &str, slot| (CommandRef::from(command), chord(text), hk(text, Platform::Windows), slot);
         let wanted =
             vec![want("zoom.fit", "Ctrl+6", 7), want("zoom.out", "Ctrl+-", 7), want("zoom.in", "Ctrl+F7", 8), want("view.reset", "Ctrl+F8", 8)];
-        let (new, ids) = new_entries(&slots, &wanted);
+        let (new, ids) = new_entries(&slots, &wanted, Platform::Linux);
         assert_eq!(ids, [7, 8, 8]);
         assert!(matches!(&new[0], Err(GlobalError::Duplicate(c)) if *c == chord("Ctrl+-")), "{:?}", new[0].as_ref().err());
         assert!(matches!(&new[1], Ok(e) if e.chord == chord("Ctrl+F7") && e.slot == 8));
@@ -1700,7 +2000,7 @@ mod tests {
             want("zoom.out", "Ctrl+F8", 62),
             want("view.reset", "Ctrl+F8", 63),
         ];
-        let (new, ids) = new_entries(&slots, &wanted);
+        let (new, ids) = new_entries(&slots, &wanted, Platform::Linux);
         assert_eq!(ids, [60, 61, 62, 63]);
         assert!(matches!(&new[0], Err(GlobalError::Duplicate(c)) if *c == chord("Ctrl+Shift+.")), "{:?}", new[0].as_ref().err());
         assert!(matches!(&new[1], Ok(e) if e.slot == 61));
@@ -1720,36 +2020,431 @@ mod tests {
     }
 
     #[test]
-    fn events_for_other_ids_are_ignored() {
-        let mut entries = vec![entry("Ctrl+F9", "record.toggle")];
-        let other = hk("Ctrl+F10", Platform::Windows);
-        assert_eq!(translate(&mut entries, &mut Vec::new(), GlobalHotKeyEvent { id: other.id(), state: HotKeyState::Pressed }), None);
-        assert_eq!(translate(&mut [], &mut Vec::new(), GlobalHotKeyEvent { id: other.id(), state: HotKeyState::Released }), None);
+    fn windows_registration_reads_layouts_only_for_supported_punctuation() {
+        let error = GlobalError::Os("could not read the keyboard layouts".to_string());
+        let independent = [chord("Ctrl+F9"), chord("Ctrl+A"), chord("Ctrl+IntlBackslash"), chord("Ctrl+Alt+;")];
+        assert!(matches!(registration_mapping(Platform::Windows, [], || panic!("empty replacement")), Ok(None)));
+        assert!(matches!(registration_mapping(Platform::Windows, independent, || panic!("no punctuation mapping needed")), Ok(None)));
+        let punctuation = chord("Ctrl+;");
+        assert!(matches!(
+            registration_mapping(Platform::Windows, [independent[0], punctuation], || Err(error.clone())),
+            Err(actual) if actual == error
+        ));
+        assert!(matches!(
+            registration_mapping(Platform::Linux, [independent[0]], || Err(error.clone())),
+            Err(actual) if actual == error
+        ));
     }
 
     #[test]
-    fn a_release_of_an_entry_that_left_while_held_does_not_end_a_newer_hold() {
-        // `Ctrl+F9` was held when it moved to another command; the old press's release comes late.
-        let mut entries = vec![entry("Ctrl+F9", "mic.talk")];
-        let mut stale = vec![entries[0].hotkey.id()];
+    fn windows_initial_grab_checks_layout_errors_only_for_punctuation() {
+        let error = GlobalError::Os("could not read the keyboard layouts".to_string());
+        let function = chord("Ctrl+F9");
+        let hotkey = hk("Ctrl+F9", Platform::Windows);
+        let grab = (hotkey, u64::from(hotkey.id()));
+        for keys in [Ok(None), Err(error.clone())] {
+            assert_eq!(registration_grab(Platform::Windows, keys, hotkey, function), Ok(grab));
+        }
+
+        let punctuation = chord("Ctrl+;");
+        let hotkey = hk("Ctrl+;", Platform::Windows);
+        assert_eq!(registration_grab(Platform::Windows, Err(error.clone()), hotkey, punctuation), Err(error));
+        assert_eq!(registration_grab(Platform::Windows, Ok(None), hotkey, punctuation), Err(GlobalError::Unbindable(punctuation)));
+    }
+
+    #[test]
+    fn windows_confirmation_checks_layout_errors_only_for_punctuation() {
+        let error = GlobalError::Os("could not read the keyboard layouts".to_string());
+        let mut inbox = Inbox::default();
+        let f9 = windows_entry(&mut inbox, "Ctrl+F9", "record.toggle");
+        let punctuation = windows_entry(&mut inbox, "Ctrl+;", "mic.mute");
+        for keys in [Ok(None), Err(error.clone())] {
+            assert_eq!(confirm_registration(Platform::Windows, keys, (f9.hotkey, f9.slot), f9.chord), Ok(()));
+        }
+        let grab = (punctuation.hotkey, punctuation.slot);
+        let punctuation = punctuation.chord;
+        assert_eq!(confirm_registration(Platform::Windows, Err(error.clone()), grab, punctuation), Err(error));
+        assert!(confirm_registration(Platform::Windows, Ok(None), grab, punctuation).is_err());
+    }
+
+    #[test]
+    fn windows_replace_applies_independent_bindings_when_a_punctuation_read_fails() {
+        let mut inbox = Inbox::default();
+        let existing = [
+            windows_entry(&mut inbox, "Ctrl+/", "old"),
+            windows_entry(&mut inbox, "Ctrl+;", "omit.punctuation"),
+            windows_entry(&mut inbox, "Ctrl+F10", "omit.function"),
+        ];
+        let punctuation = (CommandRef::from("new"), chord("Ctrl+/"));
+        let independent = ("record.toggle".into(), chord("Ctrl+F9"));
+        let error = GlobalError::Os("could not read the keyboard layouts".to_string());
+        let failed = Err(error.clone());
+        let Ok((wanted, refused)) = resolve(vec![punctuation.clone(), independent], &failed, Platform::Windows, &existing) else {
+            panic!("the function key should still be applied");
+        };
+        assert_eq!(wanted[0].1, chord("Ctrl+F9"));
+        assert_eq!(kept(&existing, &wanted), [Some(1), None, None]);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].command, punctuation.0);
+        assert_eq!(refused[0].chord, punctuation.1);
+        assert_eq!(refused[0].error, error);
+
+        assert!(matches!(resolve(vec![punctuation], &failed, Platform::Windows, &existing), Err(refused) if refused.len() == 1));
+        assert!(
+            matches!(resolve(Vec::new(), &Ok(None), Platform::Windows, &existing), Ok((wanted, refused)) if wanted.is_empty() && refused.is_empty())
+        );
+    }
+
+    #[test]
+    fn windows_replace_preserves_a_punctuation_alias_when_the_layout_read_fails() {
+        let mut inbox = Inbox::default();
+        let existing = [windows_entry(&mut inbox, "Cmd+/", "old"), windows_entry(&mut inbox, "Cmd+Shift+/", "omit")];
+        let requested = chord("Ctrl+/");
+        let independent = chord("Ctrl+F9");
+        let error = GlobalError::Os("could not read the keyboard layouts".to_string());
+        let Ok((wanted, refused)) =
+            resolve(vec![("new".into(), requested), ("record.toggle".into(), independent)], &Err(error.clone()), Platform::Windows, &existing)
+        else {
+            panic!("the function key should still be applied");
+        };
+
+        assert_eq!(wanted[0].1, independent);
+        assert_eq!(kept(&existing, &wanted), [Some(1), None]);
+        let old = &existing[0];
+        assert_eq!(wanted[1], (old.command.clone(), old.chord, old.hotkey, old.slot));
+        assert_eq!(refused, [Refused { command: "new".into(), chord: requested, error }]);
+    }
+
+    #[test]
+    fn windows_rollback_releases_recorded_ids_after_confirmation_read_fails() {
+        let error = GlobalError::Os("could not read the keyboard layouts".to_string());
+        let keys = Err(error.clone());
+        let requested = chord("Ctrl+;");
+        let mapped = hk("Ctrl+Shift+,", Platform::Windows);
+        let mut inbox = Inbox::default();
+        let grabs = std::array::from_fn::<_, 2, _>(|_| (inbox.register_windows(mapped).unwrap(), u64::from(mapped.id())));
+        let mut stuck = Vec::new();
+        let mut released = Vec::new();
+        for grab in grabs {
+            assert_eq!(confirm_registration(Platform::Windows, mapping_ref(&keys), grab, requested), Err(error.clone()));
+            let releases = registration_releases(None, grab, &[]);
+            release_windows(&mut stuck, releases, |hotkey| {
+                released.push(hotkey);
+                Ok(())
+            })
+            .expect("release by registered ID");
+        }
+        assert_eq!(released, grabs.map(|grab| grab.0));
+        assert!(stuck.is_empty());
+    }
+
+    #[test]
+    fn mapped_release_reports_the_requested_batch_when_a_retry_fails() {
+        let earlier = hk("Ctrl+F9", Platform::Linux);
+        let requested = hk("Ctrl+F10", Platform::Linux);
+        let mut attempted = Vec::new();
+        let result = unregister_mapped(&[earlier, requested], 1, ReleaseMode::ReportRequested, |batch| {
+            attempted.extend_from_slice(batch);
+            if batch.contains(&earlier) { Err(global_hotkey::Error::FailedToUnRegister(earlier)) } else { Ok(()) }
+        });
+        assert_eq!(attempted, [earlier, requested]);
+        result.expect("the requested hotkey was released");
+
+        let result = unregister_mapped(&[earlier, requested], 1, ReleaseMode::ReportRequested, |batch| {
+            let failed = if batch.contains(&earlier) { earlier } else { requested };
+            Err(global_hotkey::Error::FailedToUnRegister(failed))
+        });
+        assert!(matches!(result, Err(global_hotkey::Error::FailedToUnRegister(hotkey)) if hotkey == requested));
+    }
+
+    #[test]
+    fn mapped_bulk_release_sends_retries_and_requested_hotkeys_in_one_batch() {
+        let earlier = hk("Ctrl+F9", Platform::Linux);
+        let requested = hk("Ctrl+F10", Platform::Linux);
+        let mut batches = Vec::new();
+        let result = unregister_mapped(&[earlier, requested], 1, ReleaseMode::Batch, |batch| {
+            batches.push(batch.to_vec());
+            if batch.contains(&earlier) { Err(global_hotkey::Error::FailedToUnRegister(earlier)) } else { Ok(()) }
+        });
+
+        assert_eq!(batches, [vec![earlier, requested]]);
+        assert!(matches!(result, Err(global_hotkey::Error::FailedToUnRegister(hotkey)) if hotkey == earlier));
+    }
+
+    #[test]
+    fn windows_release_reports_the_requested_result_when_a_retry_fails() {
+        let earlier = hk("Ctrl+F9", Platform::Windows);
+        let requested = hk("Ctrl+F10", Platform::Windows);
+        let earlier_grab = (earlier, u64::from(earlier.id()));
+        let requested_grab = (requested, u64::from(requested.id()));
+        let mut stuck = vec![earlier_grab];
+        let mut attempted = Vec::new();
+
+        let result = release_windows(&mut stuck, [requested_grab], |hotkey| {
+            attempted.push(hotkey);
+            if hotkey == earlier { Err(global_hotkey::Error::FailedToUnRegister(hotkey)) } else { Ok(()) }
+        });
+
+        assert_eq!(attempted, [earlier, requested]);
+        assert_eq!(stuck, [earlier_grab]);
+        result.expect("the requested hotkey was released");
+    }
+
+    #[test]
+    fn windows_release_retries_a_failed_id_and_keeps_only_failed_grabs() {
+        let f9 = hk("Ctrl+F9", Platform::Windows);
+        let f10 = hk("Ctrl+F10", Platform::Windows);
+        let f11 = hk("Ctrl+F11", Platform::Windows);
+        let f9_grab = (f9, u64::from(f9.id()));
+        let f10_grab = (f10, u64::from(f10.id()));
+        let f11_grab = (f11, u64::from(f11.id()));
+        let mut stuck = vec![f9_grab];
+        let mut released = Vec::new();
+        let result = release_windows(&mut stuck, [f10_grab, f11_grab], |hotkey| {
+            released.push(hotkey);
+            if hotkey == f10 { Err(global_hotkey::Error::FailedToUnRegister(hotkey)) } else { Ok(()) }
+        });
+        assert!(matches!(result, Err(global_hotkey::Error::FailedToUnRegister(hotkey)) if hotkey == f10));
+        assert_eq!(released, [f9, f10, f11]);
+        assert_eq!(stuck, [f10_grab]);
+
+        release_windows(&mut stuck, [], |hotkey| {
+            released.push(hotkey);
+            Ok(())
+        })
+        .expect("retry the failed ID");
+        assert_eq!(released, [f9, f10, f11, f10]);
+        assert!(stuck.is_empty());
+    }
+
+    fn windows_entry(inbox: &mut Inbox, text: &str, command: &str) -> Entry {
+        let mut entry = entry(text, command);
+        entry.hotkey = inbox.register_windows(entry.hotkey).expect("allocate native ID");
+        entry
+    }
+
+    #[test]
+    fn windows_press_posted_before_cleanup_cannot_reach_the_replacement() {
+        let mut inbox = Inbox::default();
+        let removed = windows_entry(&mut inbox, "Ctrl+F9", "record.toggle");
+        let grab = (removed.hotkey, removed.slot);
+        let mut stuck = Vec::new();
+        assert!(release_windows(&mut stuck, [grab], |hotkey| Err(global_hotkey::Error::FailedToUnRegister(hotkey))).is_err());
+        inbox.retire_windows(removed.hotkey.id());
+        assert_eq!(
+            registration_available(&[], &stuck, (hk("Ctrl+F9", Platform::Windows), removed.slot), removed.chord, Platform::Windows),
+            Err(GlobalError::Taken(removed.chord))
+        );
+        release_windows(&mut stuck, [], |hotkey| {
+            assert_eq!(hotkey, removed.hotkey);
+            Ok(())
+        })
+        .expect("retry by native ID");
+        assert!(stuck.is_empty());
+
+        let replacement = windows_entry(&mut inbox, "Ctrl+F9", "scene.next");
+        // Model WM_HOTKEY being dispatched only after the new grab is registered.
+        inbox.push(event(&removed, HotKeyState::Pressed), Platform::Windows);
+        let mut entries = [replacement];
+        let mut out = Vec::new();
+        drain(&mut entries, std::mem::take(&mut inbox.queue), &mut out, Platform::Windows);
+        assert!(out.is_empty(), "the queued native message must not run the replacement command");
+
+        assert!(inbox.push(event(&entries[0], HotKeyState::Pressed), Platform::Windows));
+        drain(&mut entries, inbox.queue, &mut out, Platform::Windows);
+        assert_eq!(out.iter().map(|event| event.command.key()).collect::<Vec<_>>(), ["scene.next"]);
+        assert!(entries[0].down);
+    }
+
+    #[test]
+    fn windows_release_order_cannot_end_or_extend_the_replacement_hold() {
+        for replacement_first in [true, false] {
+            let mut inbox = Inbox::default();
+            let abandoned = windows_entry(&mut inbox, "Ctrl+F9", "record.toggle");
+            assert!(inbox.push(event(&abandoned, HotKeyState::Pressed), Platform::Windows));
+            inbox.retire_windows(abandoned.hotkey.id());
+
+            // Closing and reopening a manager drains the queue and keeps the allocator.
+            std::mem::take(&mut inbox.queue);
+            let mut entries = [windows_entry(&mut inbox, "Ctrl+F9", "scene.next")];
+            let replacement_up = event(&entries[0], HotKeyState::Released);
+            let abandoned_up = event(&abandoned, HotKeyState::Released);
+            assert!(inbox.push(event(&entries[0], HotKeyState::Pressed), Platform::Windows));
+            let mut out = Vec::new();
+            drain(&mut entries, std::mem::take(&mut inbox.queue), &mut out, Platform::Windows);
+            assert_eq!(out.iter().map(|event| event.state).collect::<Vec<_>>(), [KeyState::Pressed]);
+
+            let releases = if replacement_first { [replacement_up, abandoned_up] } else { [abandoned_up, replacement_up] };
+            for (i, release) in releases.into_iter().enumerate() {
+                // Test ID matching even if the callback was already queued for delivery.
+                push_bounded(&mut inbox.queue, release);
+                drain(&mut entries, std::mem::take(&mut inbox.queue), &mut out, Platform::Windows);
+                let held = i == 0 && !replacement_first;
+                assert_eq!(entries[0].down, held);
+                assert_eq!(out.len(), if held { 1 } else { 2 });
+            }
+            assert_eq!(out[1].state, KeyState::Released);
+            assert_eq!(out[1].command.key(), "scene.next");
+        }
+    }
+
+    #[test]
+    fn windows_rejected_press_leaves_room_for_a_live_event() {
+        let mut inbox = Inbox::default();
+        let mut held = windows_entry(&mut inbox, "Ctrl+F8", "mic.talk");
+        held.down = true;
+        let first = windows_entry(&mut inbox, "Ctrl+F9", "mic.mute");
+        let rejected = windows_entry(&mut inbox, "Ctrl+F10", "scene.previous");
+        let filler = windows_entry(&mut inbox, "Ctrl+F11", "record.toggle");
+        assert!(inbox.push(event(&first, HotKeyState::Pressed), Platform::Windows));
+        assert!(inbox.push(event(&rejected, HotKeyState::Pressed), Platform::Windows));
+        for _ in 2..MAX_QUEUED {
+            assert!(inbox.push(event(&filler, HotKeyState::Released), Platform::Windows));
+        }
+        inbox.retire_windows(rejected.hotkey.id());
+        assert_eq!(inbox.queue.events.len(), MAX_QUEUED - 1);
+        for state in [HotKeyState::Pressed, HotKeyState::Released] {
+            assert!(!inbox.push(event(&rejected, state), Platform::Windows));
+        }
+        let replacement = windows_entry(&mut inbox, "Ctrl+F10", "scene.next");
+        assert!(inbox.push(event(&replacement, HotKeyState::Pressed), Platform::Windows));
+        assert!(!inbox.queue.overflowed);
+
+        let mut entries = [held, first, replacement];
+        let mut out = Vec::new();
+        drain(&mut entries, inbox.queue, &mut out, Platform::Windows);
+        let commands: Vec<_> = out.iter().map(|e| (e.command.key(), e.state)).collect();
+        assert_eq!(commands, [("mic.mute".to_owned(), KeyState::Pressed), ("scene.next".to_owned(), KeyState::Pressed)]);
+        assert!(entries.iter().all(|entry| entry.down));
+    }
+
+    #[test]
+    fn windows_batch_compares_slots_without_confusing_them_with_native_ids() {
+        let candidate = entry("F9", "scene.next");
+        let mut inbox = Inbox { next_windows_id: candidate.hotkey.id(), ..Inbox::default() };
+        let kept = windows_entry(&mut inbox, "Ctrl+F10", "mic.mute");
+        let wanted = [
+            (kept.command.clone(), kept.chord, hk("Ctrl+F10", Platform::Windows), kept.slot),
+            (candidate.command.clone(), candidate.chord, candidate.hotkey, candidate.slot),
+        ];
+        assert!(
+            registration_available(std::slice::from_ref(&kept), &[], (candidate.hotkey, candidate.slot), candidate.chord, Platform::Windows).is_ok()
+        );
+        let (new, _) = new_entries(&[Some(kept), None], &wanted, Platform::Windows);
+        assert!(matches!(&new[..], [Ok(entry)] if entry.chord == candidate.chord));
+    }
+
+    #[test]
+    fn windows_registration_refuses_to_recycle_exhausted_ids() {
+        let mut inbox = Inbox { next_windows_id: WINDOWS_ID_LIMIT - 1, ..Inbox::default() };
+        let last = windows_entry(&mut inbox, "Ctrl+F9", "record.toggle");
+        assert!(last.hotkey.id() < WINDOWS_ID_LIMIT);
+        inbox.retire_windows(last.hotkey.id());
+        for _ in 0..2 {
+            assert!(matches!(inbox.register_windows(last.hotkey), Err(GlobalError::Os(_))));
+        }
+        assert!(inbox.windows_ids.is_empty());
+    }
+
+    #[test]
+    fn a_batch_discards_old_presses_only_for_ids_it_will_register() {
+        let first = entry("Ctrl+F9", "scene.next");
+        let second = entry("Ctrl+F10", "scene.previous");
+        let kept = entry("Ctrl+F11", "mic.mute");
+        let mut queue = Queue::default();
+        for entry in [&first, &kept, &second] {
+            push_bounded(&mut queue, event(entry, HotKeyState::Pressed));
+        }
+
+        queue.discard_before_registration(&[first.hotkey, second.hotkey]);
+        push_bounded(&mut queue, event(&second, HotKeyState::Pressed));
+        let mut delivered = Vec::new();
+        drain(&mut [first, second, kept], queue, &mut delivered, Platform::Linux);
+        let commands: Vec<_> = delivered.iter().map(|e| e.command.key()).collect();
+        assert_eq!(commands, ["mic.mute", "scene.previous"]);
+    }
+
+    #[test]
+    fn windows_punctuation_uses_the_layouts_virtual_key_and_implicit_shift() {
+        let requested = chord("Ctrl+;");
+        let original = hk("Ctrl+;", Platform::Windows);
+        // The US layout types semicolon directly, and the German layout types it with Shift+Comma.
+        let us = Some((0xba, 0));
+        let german = Some((0xbc, 1));
+        assert_eq!(windows_punctuation(requested, original, [us].into_iter()), Ok(original));
+        assert_eq!(windows_punctuation(requested, original, [us, us].into_iter()), Ok(original));
+        assert_eq!(
+            windows_punctuation(requested, original, [german].into_iter()),
+            Ok(HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Comma))
+        );
+        for (virtual_key, key) in [(b'8', Code::Digit8), (b'M', Code::KeyM)] {
+            assert_eq!(
+                windows_punctuation(requested, original, [Some((virtual_key, 1))].into_iter()),
+                Ok(HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), key))
+            );
+        }
+        assert_eq!(windows_punctuation(requested, original, [us, german].into_iter()), Err(GlobalError::Unbindable(requested)));
+        assert_eq!(windows_punctuation(requested, original, [german, Some((0xbc, 0))].into_iter()), Err(GlobalError::Unbindable(requested)));
+        assert_eq!(windows_punctuation(requested, original, [None].into_iter()), Err(GlobalError::Unbindable(requested)));
+        assert_eq!(windows_punctuation(requested, original, [].into_iter()), Err(GlobalError::Unbindable(requested)));
+        assert_eq!(windows_punctuation(requested, original, [us, None].into_iter()), Err(GlobalError::Unbindable(requested)));
+        assert_eq!(windows_punctuation(requested, original, [Some((0xff, 0))].into_iter()), Err(GlobalError::Unbindable(requested)));
+
+        let alt_gr = chord("Ctrl+[");
+        assert_eq!(windows_punctuation(alt_gr, hk("Ctrl+[", Platform::Windows), [Some((b'8', 6))].into_iter()), Err(GlobalError::Unbindable(alt_gr)));
+        let extra_shift = chord("Ctrl+Shift+;");
+        let shifted = hk("Ctrl+Shift+;", Platform::Windows);
+        assert_eq!(windows_punctuation(extra_shift, shifted, [us].into_iter()), Ok(shifted));
+        assert_eq!(
+            windows_punctuation(extra_shift, hk("Ctrl+Shift+;", Platform::Windows), [german].into_iter()),
+            Err(GlobalError::Unbindable(extra_shift))
+        );
+    }
+
+    #[test]
+    fn windows_rapid_repress_delivers_two_holds_when_release_polling_misses_the_gap() {
+        let mut entries = vec![entry("Ctrl+Shift+F9", "mic.talk")];
         let press = event(&entries[0], HotKeyState::Pressed);
         let release = event(&entries[0], HotKeyState::Released);
-        let states: Vec<_> = [press, release, release]
-            .into_iter()
-            .filter_map(|e| translate(&mut entries, &mut stale, e))
-            .map(|e| (e.command.key(), e.state))
-            .collect();
-        assert_eq!(states, [("mic.talk".to_string(), KeyState::Pressed), ("mic.talk".to_string(), KeyState::Released)]);
-        assert!(stale.is_empty());
-        // A stale release that comes before the next press is dropped as well, and the press counts.
-        let mut stale = vec![entries[0].hotkey.id()];
-        let states: Vec<_> = [release, press].into_iter().filter_map(|e| translate(&mut entries, &mut stale, e)).map(|e| e.state).collect();
-        assert_eq!(states, [KeyState::Pressed]);
-        assert!(stale.is_empty());
-        // After an overflow nothing is known of the late releases.
-        let mut stale = vec![entries[0].hotkey.id()];
-        drain(&mut entries, &mut stale, Queue { events: VecDeque::new(), overflowed: true }, &mut Vec::new());
-        assert!(stale.is_empty());
+        let mut out = Vec::new();
+        let drain_windows = |entries: &mut [Entry], out: &mut Vec<GlobalEvent>, events| {
+            drain(entries, Queue { events, ..Queue::default() }, out, Platform::Windows);
+        };
+        drain_windows(&mut entries, &mut out, VecDeque::from([press, press]));
+        assert_eq!(out.iter().map(|e| e.state).collect::<Vec<_>>(), [KeyState::Pressed, KeyState::Released, KeyState::Pressed]);
+        drain_windows(&mut entries, &mut out, VecDeque::from([release]));
+        assert!(entries[0].down, "a delayed release must not end the new hold");
+        drain_windows(&mut entries, &mut out, VecDeque::from([release]));
+        assert_eq!(out.iter().map(|e| e.state).collect::<Vec<_>>(), [KeyState::Pressed, KeyState::Released, KeyState::Pressed, KeyState::Released]);
+        assert!(!entries[0].down);
+        assert_eq!(entries[0].release_polls, 0);
+    }
+
+    #[test]
+    fn windows_rapid_repress_tracks_more_delayed_releases_than_registered_chords() {
+        let mut entries = vec![entry("Ctrl+F9", "mic.talk")];
+        let press = event(&entries[0], HotKeyState::Pressed);
+        let release = event(&entries[0], HotKeyState::Released);
+        let mut out = Vec::new();
+        let events = std::iter::repeat_n(press, MAX_GLOBAL + 2).collect();
+        drain(&mut entries, Queue { events, ..Queue::default() }, &mut out, Platform::Windows);
+        out.clear();
+
+        let events = std::iter::repeat_n(release, MAX_GLOBAL + 1).collect();
+        drain(&mut entries, Queue { events, ..Queue::default() }, &mut out, Platform::Windows);
+        assert!(out.is_empty(), "all releases from the earlier holds are accounted for");
+        assert!(entries[0].down);
+        let events = VecDeque::from([release]);
+        drain(&mut entries, Queue { events, ..Queue::default() }, &mut out, Platform::Windows);
+        assert_eq!(out.iter().map(|e| e.state).collect::<Vec<_>>(), [KeyState::Released]);
+    }
+
+    #[test]
+    fn events_for_other_ids_are_ignored() {
+        let mut entries = vec![entry("Ctrl+F9", "record.toggle")];
+        let other = hk("Ctrl+F10", Platform::Windows);
+        assert!(event_entry(&mut entries, other.id()).is_none());
+        assert!(event_entry(&mut [], other.id()).is_none());
     }
 
     #[test]
@@ -1767,7 +2462,7 @@ mod tests {
         let press = event(&entries[1], HotKeyState::Pressed);
         let release = event(&entries[1], HotKeyState::Released);
         let mut out = Vec::new();
-        drain(&mut entries, &mut Vec::new(), Queue { events: VecDeque::from([press, release]), overflowed: false }, &mut out);
+        drain(&mut entries, Queue { events: VecDeque::from([press, release]), ..Queue::default() }, &mut out, Platform::Linux);
         let states: Vec<_> = out.iter().map(|e| (e.command.key(), e.state)).collect();
         assert_eq!(states, [("select.all".to_string(), KeyState::Pressed), ("select.all".to_string(), KeyState::Released)]);
         assert!(!entries[0].down);
@@ -1775,9 +2470,9 @@ mod tests {
 
     #[test]
     fn replace_leaves_the_set_alone_when_the_keyboard_mapping_cannot_be_read() {
-        let failed: Result<KeyMap, GlobalError> = Err(GlobalError::Os("cannot read the keyboard mapping".to_string()));
+        let failed: Result<Option<KeyMap>, GlobalError> = Err(GlobalError::Os("cannot read the keyboard mapping".to_string()));
         let bindings = vec![(CommandRef::from("record.toggle"), chord("Ctrl+F9")), (CommandRef::from("mic.mute"), chord("Ctrl+F10"))];
-        match resolve(bindings, &failed, Platform::Linux) {
+        match resolve(bindings, &failed, Platform::Linux, &[]) {
             Err(refused) => {
                 let chords: Vec<_> = refused.iter().map(|r| (r.chord, r.error.clone())).collect();
                 let error = GlobalError::Os("cannot read the keyboard mapping".to_string());
@@ -1786,7 +2481,7 @@ mod tests {
             Ok(_) => panic!("bindings were resolved without a keyboard mapping"),
         }
         // An empty replacement clears the set without the mapping.
-        assert!(matches!(resolve(Vec::new(), &failed, Platform::Linux), Ok((wanted, refused)) if wanted.is_empty() && refused.is_empty()));
+        assert!(matches!(resolve(Vec::new(), &failed, Platform::Linux, &[]), Ok((wanted, refused)) if wanted.is_empty() && refused.is_empty()));
     }
 
     #[test]
@@ -1810,11 +2505,11 @@ mod tests {
         let mut entries = vec![entry("Ctrl+F9", "record.toggle"), entry("Ctrl+F10", "mic.mute")];
         let mut out = Vec::new();
         let press = event(&entries[0], HotKeyState::Pressed);
-        drain(&mut entries, &mut Vec::new(), Queue { events: VecDeque::from([press]), overflowed: false }, &mut out);
+        drain(&mut entries, Queue { events: VecDeque::from([press]), ..Queue::default() }, &mut out, Platform::Linux);
         assert_eq!(out.len(), 1);
         // The release was among the dropped events; the next press of the chord still counts.
         let mute = event(&entries[1], HotKeyState::Pressed);
-        drain(&mut entries, &mut Vec::new(), Queue { events: VecDeque::from([mute, press]), overflowed: true }, &mut out);
+        drain(&mut entries, Queue { events: VecDeque::from([mute, press]), overflowed: true }, &mut out, Platform::Linux);
         let states: Vec<_> = out.iter().map(|e| (e.command.key(), e.state)).collect();
         assert_eq!(
             states,
@@ -1988,6 +2683,58 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
     #[test]
+    fn x11_chords_holding_shift_compare_the_grabbed_level_in_other_groups() {
+        let map = key_map(&[(59, [0x3b, 0x2e, 0x3b, 0x2c, 0, 0])]);
+        assert!(slot(&map, "Ctrl+;").is_ok(), "both groups give semicolon without Shift");
+        assert_eq!(slot(&map, "Ctrl+Shift+;"), Err(GlobalError::Unbindable(chord("Ctrl+Shift+;"))));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn x11_resolves_missing_shifted_letters_before_comparing_groups() {
+        for other in [0x61, 0x41] {
+            let map = key_map(&[(24, [0x71, 0x51, other, 0, 0, 0])]);
+            assert_eq!(slot(&map, "Ctrl+Shift+Q"), Err(GlobalError::Unbindable(chord("Ctrl+Shift+Q"))));
+        }
+        let explicit = key_map(&[(24, [0x71, 0x51, 0x61, 0x51, 0, 0])]);
+        assert!(slot(&explicit, "Ctrl+Shift+Q").is_ok());
+        assert_eq!(slot(&explicit, "Ctrl+Q"), Err(GlobalError::Unbindable(chord("Ctrl+Q"))));
+        let same = key_map(&[(24, [0x71, 0x51, 0x71, 0, 0, 0])]);
+        assert!(slot(&same, "Ctrl+Shift+Q").is_ok());
+        let empty = key_map(&[(24, [0x71, 0x51, 0, 0, 0, 0])]);
+        assert!(slot(&empty, "Ctrl+Shift+Q").is_ok());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn x11_resolves_missing_shifted_symbols_in_both_groups() {
+        let same = key_map(&[(59, [0x3b, 0, 0x3b, 0x3b, 0, 0])]);
+        assert!(slot(&same, "Ctrl+Shift+;").is_ok());
+        let same = key_map(&[(59, [0x3b, 0x3b, 0x3b, 0, 0, 0])]);
+        assert!(slot(&same, "Ctrl+Shift+;").is_ok());
+        let different = key_map(&[(59, [0x3b, 0x2e, 0x2c, 0, 0, 0])]);
+        for text in ["Ctrl+Shift+;", "Ctrl+."] {
+            assert_eq!(slot(&different, text), Err(GlobalError::Unbindable(chord(text))));
+        }
+        let same = key_map(&[(59, [0x3b, 0x2e, 0x2e, 0, 0, 0])]);
+        assert!(slot(&same, "Ctrl+.").is_ok());
+        let empty = key_map(&[(59, [0x3b, 0, 0, 0, 0, 0])]);
+        assert!(slot(&empty, "Ctrl+Shift+;").is_ok());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn x11_resolves_missing_shifted_digits_before_comparing_groups() {
+        let same = key_map(&[(15, [0x2d, 0x36, 0x36, 0, 0, 0])]);
+        assert!(slot(&same, "Ctrl+Shift+6").is_ok());
+        let different = key_map(&[(15, [0x2d, 0x36, 0x37, 0, 0, 0])]);
+        assert_eq!(slot(&different, "Ctrl+Shift+6"), Err(GlobalError::Unbindable(chord("Ctrl+Shift+6"))));
+        let empty = key_map(&[(15, [0x2d, 0x36, 0, 0, 0, 0])]);
+        assert!(slot(&empty, "Ctrl+Shift+6").is_ok());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
     fn x11_grabs_a_digit_at_either_level_in_another_group() {
         for other in [[0x36, 0x5e], [0x5e, 0x36]] {
             let map = key_map(&[(15, [0x2d, 0x36, other[0], other[1], 0, 0])]);
@@ -2073,10 +2820,12 @@ mod tests {
         let us = key_map(&[(24, [0x71, 0x51, 0x71, 0x51, 0, 0]), (38, [0x61, 0x41, 0x61, 0x41, 0, 0])]);
         let fr = key_map(&[(24, [0x61, 0x41, 0x61, 0x41, 0, 0]), (38, [0x71, 0x51, 0x71, 0x51, 0, 0])]);
         let wanted =
-            resolve(vec![("record.toggle".into(), chord("Ctrl+Q")), ("select.all".into(), chord("Ctrl+A"))], &Ok(us), Platform::Linux).unwrap().0;
-        let (new, _) = new_entries(&[None, None], &wanted);
+            resolve(vec![("record.toggle".into(), chord("Ctrl+Q")), ("select.all".into(), chord("Ctrl+A"))], &Ok(Some(us)), Platform::Linux, &[])
+                .unwrap()
+                .0;
+        let (new, _) = new_entries(&[None, None], &wanted, Platform::Linux);
         for entry in new.iter().map(|e| e.as_ref().unwrap()) {
-            assert!(matches!(confirm_registration(Ok(&fr), (entry.hotkey, entry.slot), entry.chord), Err(GlobalError::Os(_))));
+            assert!(matches!(confirm_registration(Platform::Linux, Ok(Some(&fr)), (entry.hotkey, entry.slot), entry.chord), Err(GlobalError::Os(_))));
             let grabs = registration_grabs(Some(&fr), (entry.hotkey, entry.slot));
             let (released, sent, stuck) = to_release(Some(&fr), Vec::new(), grabs.clone(), &[]);
             assert_eq!(sent, grabs);
@@ -2087,20 +2836,99 @@ mod tests {
             assert_ne!(fr.lands(entry.hotkey), Some(entry.slot));
         }
         let q = grab(&fr, "Ctrl+Q").unwrap();
-        assert_eq!(confirm_registration(Ok(&fr), q, chord("Ctrl+Q")), Ok(()));
+        assert_eq!(confirm_registration(Platform::Linux, Ok(Some(&fr)), q, chord("Ctrl+Q")), Ok(()));
+        let native = Inbox::default().register_windows(q.0).unwrap();
+        assert_eq!(confirm_registration(Platform::Linux, Ok(Some(&fr)), (native, q.1), chord("Ctrl+Q")), Ok(()));
         assert_eq!(registration_grabs(Some(&fr), q), [q]);
         let empty = key_map(&[]);
-        assert!(confirm_registration(Ok(&empty), q, chord("Ctrl+Q")).is_err());
+        assert!(confirm_registration(Platform::Linux, Ok(Some(&empty)), q, chord("Ctrl+Q")).is_err());
         let (released, sent, stuck) = to_release(Some(&empty), Vec::new(), registration_grabs(Some(&empty), q), &[]);
         assert!(released.is_empty());
         assert!(sent.is_empty());
         assert_eq!(stuck, [q]);
         let error = GlobalError::Os("cannot read the keyboard mapping".into());
-        assert_eq!(confirm_registration(Err(error.clone()), q, chord("Ctrl+Q")), Err(error));
+        assert_eq!(confirm_registration(Platform::Linux, Err(error.clone()), q, chord("Ctrl+Q")), Err(error));
         assert_eq!(to_release(None, Vec::new(), registration_grabs(None, q), &[]).2, [q]);
         let symbols = key_map(&[(59, [0x3b, 0x2e, 0x3b, 0x2e, 0, 0])]);
         let period = grab(&symbols, "Ctrl+.").unwrap();
-        assert_eq!(confirm_registration(Ok(&symbols), period, chord("Ctrl+.")), Ok(()));
+        assert_eq!(confirm_registration(Platform::Linux, Ok(Some(&symbols)), period, chord("Ctrl+.")), Ok(()));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn x11_retry_rejects_a_survivors_renamed_event_id() {
+        let us = key_map(&[(24, [0x71, 0x51, 0x71, 0x51, 0, 0]), (38, [0x61, 0x41, 0x61, 0x41, 0, 0])]);
+        let fr = key_map(&[(24, [0x61, 0x41, 0x61, 0x41, 0, 0]), (38, [0x71, 0x51, 0x71, 0x51, 0, 0])]);
+        let q = grab(&us, "Ctrl+Q").unwrap();
+        let mut kept = entry("Ctrl+A", "select.all");
+        (kept.hotkey, kept.slot) = grab(&us, "Ctrl+A").unwrap();
+        kept.hotkey = fr.release(kept.hotkey, kept.slot).unwrap();
+        assert_ne!(kept.slot, q.1);
+        assert_eq!(confirm_registration(Platform::Linux, Ok(Some(&us)), q, chord("Ctrl+Q")), Ok(()));
+        assert_eq!(
+            registration_available(std::slice::from_ref(&kept), &[], q, chord("Ctrl+Q"), Platform::Linux),
+            Err(GlobalError::Duplicate(chord("Ctrl+Q")))
+        );
+        let mut entries = [kept];
+        let delivered = transition(event_entry(&mut entries, q.0.id()).unwrap(), HotKeyState::Pressed).unwrap();
+        assert_eq!(delivered.command.key(), "select.all");
+        entries[0].retired = true;
+        assert_eq!(registration_available(&entries, &[], q, chord("Ctrl+Q"), Platform::Linux), Ok(()));
+    }
+
+    #[test]
+    fn registration_checks_live_slots() {
+        let candidate = entry("Ctrl+F9", "record.toggle");
+        let grab = (candidate.hotkey, candidate.slot);
+        assert_eq!(registration_available(&[], &[], grab, candidate.chord, Platform::Linux), Ok(()));
+        let mut other = entry("Ctrl+F10", "mic.mute");
+        assert_eq!(registration_available(std::slice::from_ref(&other), &[], grab, candidate.chord, Platform::Linux), Ok(()));
+        other.slot = candidate.slot;
+        assert_eq!(registration_available(&[other], &[], grab, candidate.chord, Platform::Linux), Err(GlobalError::Duplicate(candidate.chord)));
+    }
+
+    #[test]
+    fn windows_registration_refuses_an_existing_chord_after_it_moves_to_a_new_id() {
+        let mut existing = entry("Ctrl+;", "record.toggle");
+        let new = hk("Ctrl+Shift+,", Platform::Windows);
+        let grab = (new, u64::from(new.id()));
+        let requested = chord("Cmd+;");
+        assert_ne!(existing.hotkey, new);
+        assert_eq!(
+            registration_available(std::slice::from_ref(&existing), &[], grab, requested, Platform::Windows),
+            Err(GlobalError::Duplicate(requested))
+        );
+        assert_eq!(registration_available(std::slice::from_ref(&existing), &[], grab, chord("Alt+;"), Platform::Windows), Ok(()));
+        existing.retired = true;
+        assert_eq!(registration_available(&[existing], &[], grab, requested, Platform::Windows), Ok(()));
+    }
+
+    #[test]
+    fn registration_rejects_unreleased_event_ids() {
+        let candidate = entry("Ctrl+F9", "record.toggle");
+        let grab = (candidate.hotkey, candidate.slot);
+        assert_eq!(
+            registration_available(&[], &[(candidate.hotkey, candidate.slot + 1)], grab, candidate.chord, Platform::Linux),
+            Err(GlobalError::Taken(candidate.chord))
+        );
+        let unrelated = entry("Ctrl+F10", "mic.mute");
+        assert_eq!(registration_available(&[], &[(unrelated.hotkey, unrelated.slot)], grab, candidate.chord, Platform::Linux), Ok(()));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn x11_partial_batch_rollback_leaves_a_surviving_physical_key_grabbed() {
+        let original = key_map(&[(24, [0x71, 0x51, 0x71, 0x51, 0, 0]), (38, [0x61, 0x41, 0x61, 0x41, 0, 0]), (40, [0x64, 0x44, 0x64, 0x44, 0, 0])]);
+        let remapped = key_map(&[(24, [0x61, 0x41, 0x61, 0x41, 0, 0]), (38, [0x71, 0x51, 0x71, 0x51, 0, 0]), (40, [0x64, 0x44, 0x64, 0x44, 0, 0])]);
+        let q = grab(&original, "Ctrl+Q").unwrap();
+        let d = grab(&original, "Ctrl+D").unwrap();
+        let surviving = grab(&original, "Ctrl+A").unwrap();
+        assert_eq!(remapped.lands(q.0), Some(surviving.1), "unregistering the original keysym would release the surviving grab");
+        let releases = batch_releases(Some(&remapped), [q, d], &[surviving.1]);
+        let (keys, _, stuck) = to_release(Some(&remapped), Vec::new(), releases, &[surviving.1]);
+        let released_slots = keys.into_iter().filter_map(|key| remapped.lands(key)).collect::<Vec<_>>();
+        assert_eq!(released_slots, [q.1, d.1], "only the failed batch's physical keys are released");
+        assert!(stuck.is_empty());
     }
 
     #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
@@ -2113,7 +2941,7 @@ mod tests {
         let a = grab(&us, "Ctrl+A").unwrap();
         assert_eq!(actual.1, a.1);
         for (held, expected) in [(a.1, q), (q.1, actual)] {
-            assert!(matches!(confirm_registration(Ok(&fr), q, chord("Ctrl+Q")), Err(GlobalError::Os(_))));
+            assert!(matches!(confirm_registration(Platform::Linux, Ok(Some(&fr)), q, chord("Ctrl+Q")), Err(GlobalError::Os(_))));
             let grabs = registration_releases(Some(&fr), q, &[held]);
             assert_eq!(grabs, [expected]);
             let (released, sent, stuck) = to_release(Some(&fr), Vec::new(), grabs, &[held]);
@@ -2137,7 +2965,7 @@ mod tests {
         let mut select = entry("Ctrl+A", "select.all");
         (select.hotkey, select.slot) = a;
         let entries = [select];
-        assert!(matches!(confirm_registration(Ok(&fr), q, chord("Ctrl+Q")), Err(GlobalError::Os(_))));
+        assert!(matches!(confirm_registration(Platform::Linux, Ok(Some(&fr)), q, chord("Ctrl+Q")), Err(GlobalError::Os(_))));
         let grabs = registration_releases(Some(&fr), q, &[a.1]);
         assert_eq!(grabs, [q]);
         let (released, sent, stuck) = to_release(Some(&fr), Vec::new(), grabs, &[a.1]);
@@ -2155,7 +2983,7 @@ mod tests {
         let us_fr = key_map(&[(24, [0x71, 0x51, 0x61, 0x41, 0, 0])]);
         let q = grab(&us, "Ctrl+Q").unwrap();
         assert_eq!(us_fr.lands(q.0), Some(q.1));
-        assert!(matches!(confirm_registration(Ok(&us_fr), q, chord("Ctrl+Q")), Err(GlobalError::Os(_))));
+        assert!(matches!(confirm_registration(Platform::Linux, Ok(Some(&us_fr)), q, chord("Ctrl+Q")), Err(GlobalError::Os(_))));
         let (released, sent, stuck) = to_release(Some(&us_fr), Vec::new(), registration_grabs(Some(&us_fr), q), &[]);
         assert_eq!(released, [q.0]);
         assert_eq!(sent, [q]);

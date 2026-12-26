@@ -1,6 +1,6 @@
 [package]
 name = "craft-raw"
-description = "Camera raw files, the file-format layer: container parsing, decompression and the sensor data out as a neutral raw image with its levels, crop, orientation, colour tags and embedded previews. DNG (read and write), Hasselblad 3FR/FFF, MRW, ERF, MEF, Kodak DCS, Pentax PEF, Samsung SRW, Canon CR2, Nikon NEF/NRW, Panasonic RW2, Fujifilm RAF, Olympus ORF (uncompressed), Sony ARW, Canon CR3 and Canon CRW so far."
+description = "Camera raw files, the file-format layer: container parsing, decompression and the sensor data out as a neutral raw image with its levels, crop, orientation, colour tags and embedded previews. DNG (read and write), Hasselblad 3FR/FFF, MRW, ERF, MEF, Kodak DCS, Pentax PEF, Samsung SRW, Canon CR2, Nikon NEF/NRW, Panasonic RW2, Fujifilm RAF, Olympus ORF (uncompressed and measured lossless compression), Sony ARW, Canon CR3 and Canon CRW so far."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -42,14 +42,14 @@ nef = []
 rw2 = []
 ## Fujifilm RAF: uncompressed Bayer and X-Trans, lossless and lossy compressed, in-file lens corrections.
 raf = []
-## Olympus / OM System ORF: the uncompressed layouts. Compressed ORF is refused (its embedded preview still reads).
+## Olympus / OM System ORF: uncompressed layouts and measured lossless compressed 12-bit streams.
 orf = []
 ## Sony ARW, SR2 and SRF: uncompressed, ARW2 (cRAW), lossless JPEG tiles, ARW6 (Compressed RAW 2, RDD 34 LLVC), the encrypted SR2SubIFD, in-file lens corrections.
 arw = []
 ## Canon CR3: CRX lossless Bayer and C-RAW, through craft-metadata's CR3 container parser.
 cr3 = ["dep:craft-metadata"]
 ## Canon CRW (CIFF) through craft-crw, the one CRW decoder.
-crw = ["dep:craft-crw", "dep:chrono"]
+crw = ["dep:craft-crw", "dep:jiff"]
 
 [dependencies]
 craft-tiff = { workspace = true }
@@ -59,8 +59,8 @@ craft-metadata = { workspace = true, optional = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 rayon = { workspace = true }
-# The plausibility check of a CRW's capture time (AGENTS.md: time goes through chrono).
-chrono = { workspace = true, optional = true }
+# The plausibility check of a CRW's capture time.
+jiff = { workspace = true, optional = true }
 # Deflate DNG tiles (Adobe compression 8).
 miniz_oxide = { version = "0.9", optional = true }
 # Lossy DNG tiles (compression 34892): 8-bit baseline JPEG. craft-jpeg covers the JPEG processes baseline

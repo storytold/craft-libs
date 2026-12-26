@@ -260,3 +260,125 @@ fn story_shared_by_many_shapes_is_written_once() {
     // Once in the first shape and once in its VML fallback; the other shapes don't repeat it.
     assert_eq!(xml.matches(text.as_str()).count(), 2);
 }
+
+#[test]
+fn left_to_right_vertical_text_is_kept_apart_from_right_to_left() {
+    // ECMA-376 Part 1 `ST_TextDirection` `tbLrV` (strict `lrV`) and §21.1.10.83 `mongolianVert`: vertical
+    // lines stacking from left to right, the mirror of `tbRl` and `vert`.
+    let cell = |dir: &str| {
+        format!(
+            r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/><w:textDirection w:val="{dir}"/></w:tcPr><w:p><w:r><w:t>{dir}</w:t></w:r></w:p></w:tc>"#
+        )
+    };
+    let body = [
+        format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{}{}{}</w:tr></w:tbl>"#,
+            cell("tbLrV"),
+            cell("lrV"),
+            cell("tbRl")
+        ),
+        wsp(r#"<wps:txbx><w:txbxContent><w:p><w:r><w:t>Left</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr vert="mongolianVert"/>"#),
+        wsp(r#"<wps:txbx><w:txbxContent><w:p><w:r><w:t>Right</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr vert="vert"/>"#),
+    ]
+    .concat();
+    let doc = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body>{body}</w:body></w:document>"#
+    );
+    let rels = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let read = |d: &Document| {
+        let t = d.body.iter().find_map(|b| b.as_table()).expect("a table");
+        let cells: Vec<_> = t.rows[0].cells.iter().map(|c| c.props.text_direction).collect();
+        let verts: Vec<TextVert> = boxes(d).iter().map(|id| d.parts[id].body.vert).collect();
+        (cells, verts)
+    };
+    let d = craft_docx::read(&zip(&[("_rels/.rels", rels), ("word/document.xml", doc.as_bytes())])).unwrap();
+    let (cells, verts) = read(&d);
+    assert_eq!(cells[0], cells[1], "the transitional and strict names are one direction");
+    assert_ne!(cells[0], cells[2], "left-to-right vertical cells are not read as right-to-left ones");
+    assert_ne!(verts[0], verts[1], "a mongolianVert box is not read as a vert one");
+    assert_eq!(verts[0].turn(), cells[0], "a box and a cell stacking left to right turn alike");
+
+    let out = craft_docx::write(&d).unwrap();
+    let xml = document_xml(&out);
+    assert_eq!(xml.matches(r#"<w:textDirection w:val="tbLrV"/>"#).count(), 2, "{xml}");
+    assert!(xml.contains(r#"vert="mongolianVert""#), "{xml}");
+    assert_eq!(read(&craft_docx::read(&out).unwrap()), (cells, verts), "saved and read again, they stay");
+}
+
+/// A paragraph whose text box is anchored in a run deleted by revision 0, a move source when
+/// `move_name` is set, saved.
+fn box_anchored_in_a_deletion(text: &str, move_name: Option<&str>) -> Vec<u8> {
+    use craft_wordmodel::{CharProps, Revision, RevisionKind};
+    let mut d = Document::from_text("x");
+    d.revisions.push(Revision {
+        kind: RevisionKind::Delete,
+        author: "Bob".into(),
+        date: "2026-05-02T10:00:00Z".into(),
+        move_name: move_name.map(Into::into),
+        date_utc: None,
+    });
+    d.settings.track_changes = true;
+    let o = text_box(&mut d, text, TextBody::default());
+    let del = CharProps { del: Some(0), ..Default::default() };
+    d.insert_object(&craft_wordmodel::Pos::body(0, 0), o, &del).unwrap();
+    craft_docx::write(&d).unwrap()
+}
+
+#[test]
+fn a_deleted_text_box_writes_its_text_deleted() {
+    // The box goes with its deleted anchor, so its text is deleted text too: `w:delText`, where
+    // readers look for it, not `w:t`.
+    let bytes = box_anchored_in_a_deletion("Gone with it", None);
+    let xml = document_xml(&bytes);
+    assert!(xml.contains(">Gone with it</w:delText>"), "{xml}");
+    assert!(!xml.contains(">Gone with it</w:t>"), "{xml}");
+    let r = craft_docx::read(&bytes).unwrap();
+    let id = boxes(&r)[0];
+    let para = r.parts.get(&id).unwrap().blocks[0].as_para().unwrap();
+    assert!(para.props_at(0).del.is_some(), "{para:?}");
+}
+
+#[test]
+fn a_deleted_text_box_writes_its_empty_paragraph_mark_deleted() {
+    // An empty paragraph in a deleted box has no runs to delete: its paragraph mark is
+    // the deletion, written as `w:del` in the mark's run properties inside the box's
+    // content, and it reads back as a deleted mark.
+    let bytes = box_anchored_in_a_deletion("", None);
+    let xml = document_xml(&bytes);
+    let content = xml.split("txbxContent").nth(1).and_then(|t| t.split("</w:txbxContent>").next()).unwrap_or("");
+    assert!(content.contains("<w:del "), "{xml}");
+    let r = craft_docx::read(&bytes).unwrap();
+    let id = boxes(&r)[0];
+    let para = r.parts.get(&id).unwrap().blocks[0].as_para().unwrap();
+    assert_eq!(para.mark.del, Some(0), "{para:?}");
+}
+
+#[test]
+fn a_deleted_opaque_object_writes_its_fallback_text_deleted() {
+    // The Opaque fallback is ordinary run text: in a deleted run it goes in `w:delText`,
+    // where readers look for deleted text, not `w:t` inside `w:del`.
+    use craft_wordmodel::{CharProps, Revision, RevisionKind};
+    let mut d = Document::from_text("x");
+    d.revisions.push(Revision {
+        kind: RevisionKind::Delete,
+        author: "Bob".into(),
+        date: "2026-05-02T10:00:00Z".into(),
+        move_name: None,
+        date_utc: None,
+    });
+    d.settings.track_changes = true;
+    let opaque = InlineObject::Opaque { format: "docx".into(), xml: "<broken".into(), text: "Fallback gone".into() };
+    let del = CharProps { del: Some(0), ..Default::default() };
+    d.insert_object(&craft_wordmodel::Pos::body(0, 0), opaque, &del).unwrap();
+    let xml = document_xml(&craft_docx::write(&d).unwrap());
+    assert!(xml.contains(">Fallback gone</w:delText>"), "{xml}");
+    assert!(!xml.contains(">Fallback gone</w:t>"), "{xml}");
+}
+
+#[test]
+fn a_text_box_moved_away_keeps_plain_text() {
+    // Text that moved away stays in `w:t` (§17.13.5.22), and so does its box's text.
+    let xml = document_xml(&box_anchored_in_a_deletion("Moved with it", Some("move1")));
+    assert!(xml.contains(">Moved with it</w:t>"), "{xml}");
+    assert!(!xml.contains(">Moved with it</w:delText>"), "{xml}");
+}

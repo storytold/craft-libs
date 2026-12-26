@@ -1,7 +1,7 @@
 //! Chord claims and captures, and the held Escape of an edit run.
 
 use super::current;
-use craft_keymap::Chord;
+use craft_keymap::{Chord, Key};
 
 crate::stays!(Chord);
 use egui::{Context, Id};
@@ -13,7 +13,7 @@ pub fn take_claimed(ctx: &Context, id: Id, chord: Chord) -> bool {
     if crate::runtime::measure::active(ctx) {
         return false;
     }
-    current(ctx, |stage| match stage.claimed.iter().position(|(owner, claimed)| *owner == id && *claimed == chord) {
+    current(ctx, |stage| match stage.claimed.iter().position(|(owner, claimed, _)| *owner == id && *claimed == chord) {
         Some(at) => {
             stage.claimed.remove(at);
             true
@@ -22,15 +22,56 @@ pub fn take_claimed(ctx: &Context, id: Id, chord: Chord) -> bool {
     })
 }
 
-/// Reads the earliest claimed chord of `id` that is one of `chords`, consuming it: the claimed chords of a frame come
-/// back in the order they were pressed.
-pub(crate) fn take_first_claimed(ctx: &Context, id: Id, chords: &[Chord]) -> Option<Chord> {
+/// Like [`take_claimed`], for a chord that toggles something: consumes the first press and every auto-repeat of the held
+/// chord, and is true only for a press.
+#[doc(hidden)]
+pub fn take_claimed_press(ctx: &Context, id: Id, chord: Chord) -> bool {
+    if crate::runtime::measure::active(ctx) {
+        return false;
+    }
+    let of = |owner: Id, claimed: Chord| owner == id && claimed == chord;
+    let places: Vec<_> =
+        current(ctx, |stage| stage.claimed.iter().filter(|(owner, claimed, _)| of(*owner, *claimed)).map(|(_, _, place)| *place).collect());
+    let repeats: Vec<_> = places.into_iter().filter(|place| super::is_repeat(ctx, *place)).collect();
+    if !repeats.is_empty() {
+        current(ctx, |stage| stage.claimed.retain(|(owner, claimed, place)| !(of(*owner, *claimed) && repeats.contains(place))));
+    }
+    take_claimed(ctx, id, chord)
+}
+
+/// Like [`take_claimed`], and tells whether the chord it consumed came from an auto-repeat of a held key; `None` when the
+/// chord did not arrive this pass. A press goes ahead of a repeat.
+#[doc(hidden)]
+pub fn take_claimed_repeat(ctx: &Context, id: Id, chord: Chord) -> Option<bool> {
     if crate::runtime::measure::active(ctx) {
         return None;
     }
     current(ctx, |stage| {
-        let at = stage.claimed.iter().position(|(owner, claimed)| *owner == id && chords.contains(claimed))?;
-        Some(stage.claimed.remove(at).1)
+        let mine = stage.claimed.iter().enumerate().filter(|(_, (owner, claimed, _))| *owner == id && *claimed == chord);
+        let (at, repeat) =
+            mine.map(|(at, (_, _, place))| (at, place.is_some_and(|place| stage.repeats.contains(&place)))).min_by_key(|(_, repeat)| *repeat)?;
+        stage.claimed.remove(at);
+        Some(repeat)
+    })
+}
+
+/// Reads the earliest claimed chord of `id` that is one of `chords`, consuming it: the claimed chords of a frame come
+/// back in the order they were pressed.
+#[doc(hidden)]
+pub fn take_first_claimed(ctx: &Context, id: Id, chords: &[Chord]) -> Option<Chord> {
+    take_first_claimed_placed(ctx, id, chords).map(|(chord, _)| chord)
+}
+
+/// Like `take_first_claimed`, and also returns the chord's place among the frame's events, which intents carry too
+/// (`Intents::take_where_placed`); a fired command's claim has none.
+pub fn take_first_claimed_placed(ctx: &Context, id: Id, chords: &[Chord]) -> Option<(Chord, Option<usize>)> {
+    if crate::runtime::measure::active(ctx) {
+        return None;
+    }
+    current(ctx, |stage| {
+        let at = stage.claimed.iter().position(|(owner, claimed, _)| *owner == id && chords.contains(claimed))?;
+        let (_, chord, place) = stage.claimed.remove(at);
+        Some((chord, place))
     })
 }
 
@@ -47,6 +88,17 @@ pub(crate) fn hold_escape(ctx: &Context, owner: Id) {
 pub fn claim(ctx: &Context, owner: Id, chord: Chord) {
     crate::runtime::replay::journal(ctx, || (owner, chord), |ctx, &(owner, chord)| claim(ctx, owner, chord));
     current(ctx, |stage| stage.claims.push((owner, chord)));
+}
+
+/// Claims bare Escape for a focused component's ongoing primary pointer edit. A later Escape in the same input
+/// batch as that press's release waits until the release has ended the edit, just like an unclaimed Escape.
+#[doc(hidden)]
+pub fn claim_primary_drag_escape(ctx: &Context, owner: Id) {
+    crate::runtime::replay::journal(ctx, || owner, |ctx, &owner| claim_primary_drag_escape(ctx, owner));
+    current(ctx, |stage| {
+        stage.primary_drag_escape = Some(owner);
+        stage.claims.push((owner, Chord::plain(Key::Escape)));
+    });
 }
 
 /// The tool host claims the next pass's lone Alt tap for `owner` at the end of a pass, as it claims chords.

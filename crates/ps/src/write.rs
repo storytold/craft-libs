@@ -620,7 +620,6 @@ mod tests {
             }
         }
         // The comparison covers the integer path, not only the fallback.
-        eprintln!("DIAG numbers_match_base_formatter: visited {visited}, integer path {integer_path}");
         assert!(integer_path * 20 > visited, "{integer_path} of {visited} values took the integer path");
     }
 

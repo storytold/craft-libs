@@ -4,7 +4,7 @@
 //! Storage, file names and size caps stay with the application. A file that does not parse or
 //! validate, or comes from a newer version, should be kept on disk and not overwritten.
 
-use std::{collections::HashSet, hash::Hash};
+use std::{collections::HashSet, hash::Hash, sync::Arc};
 
 use craft_tracked::{Revision, Tracked};
 
@@ -121,6 +121,32 @@ impl<P> Workspace<P> {
         self.generation
     }
 
+    /// Installs an edited workspace, acknowledging native placement reports before a snapshot can restore it.
+    /// The installed snapshot supplies the window ID floor. Stage the dock's edit events to preserve its floor.
+    /// This acknowledges the reports of every dock area. When several dock areas show copies of one workspace, install
+    /// through `DockAreaOutput::install`, which acknowledges only the reports of the area that produced the output.
+    pub fn install(current: &mut Arc<Self>, next: Arc<Self>) {
+        let previous = std::mem::replace(current, next);
+        previous.acknowledge_native_changes(current, None);
+    }
+
+    /// Acknowledges native reports superseded by a successful write through a live binding: the reports from the dock
+    /// area `dock`, or from every dock area for `None`.
+    #[doc(hidden)]
+    pub fn acknowledge_native_changes(&self, next: &Self, dock: Option<u64>) {
+        for window in &self.layout.floating {
+            let source = window.native_source();
+            let retained = next
+                .layout
+                .floating
+                .iter()
+                .any(|after| after.id == window.id && after.native == window.native && after.native_source().same_as(&source));
+            if !retained {
+                source.supersede(dock);
+            }
+        }
+    }
+
     /// The workspace with its arrangement replaced by `layout`, for a stored set whose saved arrangement is kept apart.
     pub(super) fn with_layout(mut self, layout: Layout<P>) -> Self {
         self.layout = layout;
@@ -194,6 +220,22 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         (self.layout, self.hidden, self.floated) = (layout, hidden, floated);
         self.touch();
         Ok(())
+    }
+
+    /// Sets the sizes that the resize actions in `resized` changed back to those `from` holds, and keeps every other
+    /// edit: a group's height, its flyout's height, width and top, a docked column's width, a column's steps and collapsed
+    /// width, and an accordion section's height, but not the size of a split or the width of a floating window. Unlike an
+    /// action, it also brings back a size the user never set. It skips other actions, and a panel that either workspace
+    /// holds in no such place. The group or column that holds the action's panel gets the size, also where that panel
+    /// moved since `from`. An edit: it keeps the generation.
+    pub fn restore_sizes(&mut self, from: &Self, resized: &[Action<P>]) {
+        let mut restored = false;
+        for action in resized {
+            restored |= self.layout.restore_size(&from.layout, action).is_some();
+        }
+        if restored {
+            self.touch();
+        }
     }
 
     /// Whether `panel` is in the layout or is the key of a hidden or floated record.
@@ -311,7 +353,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
 
     /// Show or hide one panel. Showing restores its recorded location, following the chain of
     /// hidden anchors when its own anchor is hidden too, and brings back the hidden panels of its
-    /// group that closed with it in one batch (Close Tab Group, a preset) as tabs of its group;
+    /// group that closed with it in one batch (Close Panel Group, a preset) as tabs of its group;
     /// otherwise it opens as [`Action::Open`] with `fallback` as the anchor, following
     /// `permissions`. The other hidden panels on that chain reopen beside it later, so a group or
     /// window closed one panel at a time comes back as one.

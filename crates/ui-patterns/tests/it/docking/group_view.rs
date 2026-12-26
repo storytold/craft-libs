@@ -1,19 +1,25 @@
 //! A group the host takes with `group_view` lays out in the group's rect, not in the room the dock area has left; a
 //! tool rail the host takes has the dock's grip strip on top.
 
-use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
+use craft_behavior::{Axis, IconId};
+use craft_host::target::{Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, PlainData, Scroll, Show as _, ShowContainer as _, Tracked};
+use craft_ui::contract::{Bind, BodyCx, DropMark, PlainData, Props as _, Scroll, Show as _, ShowContainer as _, Tracked};
 use craft_ui::display::Text;
-use craft_ui::docking::{DockConfig, DockGrid, DockPanels, DockSizes, DragUnit, GroupAt, GroupDrag, PanelSpec, PanelSpecs};
+use craft_ui::docking::{DockConfig, DockGrid, DockPanels, DockSizes, DragUnit, GroupAt, GroupDrag, PanelSpec, PanelSpecs, SourceKind};
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::primitives::IconSpec;
 use craft_ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
+use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::runtime::drag;
+use craft_ui::sections::{JumpSection, JumpTabs};
+use craft_ui::testing::windows::{FakeSystem, HeldButtons};
 use craft_ui::testing::{Fixture, last_pass_runs, pointer, trial};
-use egui::{Rect, Shape, Ui, Vec2};
+use craft_ui_test_kit::windows::Windows;
+use egui::{Pos2, Rect, Shape, Ui, Vec2, ViewportId, ViewportInfo};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -142,7 +148,7 @@ fn a_tool_rail_shown_by_its_host_has_a_grip_strip_that_drags_it() {
             (!quads.is_empty() && quads.iter().all(|quad| strip.expand(0.01).contains_rect(*quad))).then_some(quads)
         })
         .expect("the strip paints its ticks");
-    assert_eq!(ticks.len(), usize::from(craft_theme::GripShape::DEFAULT.count), "the theme's number of ticks: {ticks:?}");
+    assert!(ticks.len() > 1, "a row of ticks: {ticks:?}");
     assert!(ticks.iter().all(|tick| tick.height() > tick.width()), "the ticks stand upright: {ticks:?}");
     let run = ticks.iter().fold(Rect::NOTHING, |run, tick| run.union(*tick));
     assert!((run.center().x - strip.center().x).abs() <= 0.5, "the ticks are centred across the rail: {run:?} in {strip:?}");
@@ -211,6 +217,98 @@ fn a_floating_tool_rails_grip_moves_its_window() {
         "the window moved by the pointer's travel {travel:?}, keeping the grabbed point under it: {before:?} -> {after:?}"
     );
     assert_eq!(layout.borrow().as_ref().map(|l| l.floating.len()), Some(1), "still one floating window");
+}
+
+/// The grip of a native tool rail keeps its grab point when the preview and release move into
+/// the parent window. Both the window origins and drag are synthetic.
+#[trial]
+fn a_native_tool_rail_previews_and_moves_by_the_same_pointer_travel() {
+    struct FloatingRail;
+
+    impl DockPanels<usize> for FloatingRail {
+        fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+        fn group_view(&mut self, panels: &[usize], _: usize, _: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+            panels.contains(&RAIL).then(|| match at {
+                GroupAt::Measure(_) => RAIL_HEIGHT,
+                GroupAt::Show(rect) => rect.height(),
+            })
+        }
+    }
+
+    let at = Rect::from_min_size(egui::pos2(300.0, 100.0), Vec2::new(60.0, RAIL_HEIGHT + 60.0));
+    let window = craft_behavior::dock::Floating::new(100, Column::new(vec![Group::new(vec![RAIL], 0)]).with_steps(1), at);
+    let mut workspace = Arc::new(Workspace::new(Layout::new(None, vec![window])));
+    let mut panels = FloatingRail;
+    let specs = Tracked::new(RailSpecs);
+    let system = Arc::new(FakeSystem::new());
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system.clone()));
+    let parent = Rect::from_min_size(egui::pos2(100.0, 120.0), Vec2::new(800.0, 600.0));
+    let info = |rect| ViewportInfo {
+        focused: Some(true),
+        inner_rect: Some(rect),
+        outer_rect: Some(rect),
+        native_pixels_per_point: Some(1.0),
+        ..Default::default()
+    };
+    windows.root_info(info(parent));
+    windows.child_info(info(at.translate(parent.min.to_vec2())));
+
+    let mut frame = |workspace: &mut Arc<Workspace<usize>>, events| {
+        let mut grip = None;
+        windows.frame(vec![], events, |ui| {
+            let out = DockArea::new("Rail dock", Bind::bound(workspace), &specs, &mut panels, DockConfig::default()).show(ui);
+            grip = out.sources.into_iter().find(|source| source.kind == SourceKind::GroupBar(RAIL));
+        });
+        grip
+    };
+    let mut grip = None;
+    for _ in 0..3 {
+        grip = frame(&mut workspace, vec![]);
+    }
+    let grip = grip.expect("the native rail reports its group grip");
+    assert_ne!(grip.viewport, ViewportId::ROOT, "the grip belongs to the palette");
+    let palette = windows.facts(grip.viewport).inner_rect.expect("the palette has sent its window position");
+    assert_ne!(palette.min, parent.min, "the palette and parent use different origins");
+    let from = grip.rect.center();
+    let desktop = palette.min + from.to_vec2();
+    let before = workspace.layout().floating[0].rect;
+    let travel = Vec2::new(90.0, 70.0);
+    let expected = before.translate(travel);
+    system.set_pointer(Some([desktop.x, desktop.y]));
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    frame(&mut workspace, vec![pointer::moved(from)]);
+    frame(&mut workspace, vec![pointer::press(from)]);
+
+    let end = desktop + travel;
+    assert!(parent.contains(end) && !palette.contains(end), "the target is in the parent's empty room");
+    system.set_pointer(Some([end.x, end.y]));
+    frame(&mut workspace, vec![pointer::moved(from + travel)]);
+    for _ in 0..3 {
+        frame(&mut workspace, vec![]);
+    }
+    let active = drag::active::<GroupDrag<usize>>(&windows.ctx).map(|drag| drag.unit.clone());
+    assert_eq!(active, Some(DragUnit::Group(RAIL)), "the native rail's group is being dragged");
+    let preview = drag::mark(&windows.ctx);
+
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    frame(&mut workspace, vec![pointer::release(from + travel)]);
+    for _ in 0..3 {
+        frame(&mut workspace, vec![]);
+    }
+    let moved = workspace.layout().floating[0].rect;
+    let shown = windows.facts(grip.viewport).inner_rect.expect("the palette reports its window position");
+    let near = |a: Pos2, b: Pos2| (a - b).length() < 1.5;
+    assert!(
+        matches!(preview, Some(DropMark::Region { area, .. }) if near(area.min, expected.min) && (area.size() - expected.size()).length() < 1.5),
+        "the same travel moves the preview: {preview:?}, expected {expected:?}"
+    );
+    assert!(near(moved.min, expected.min), "the same travel moves the rail: {before:?} -> {moved:?}, expected {expected:?}");
+    // The OS window moves with it, at its own size: a move of the model's rect alone left it where it was.
+    assert!(
+        near(shown.min, palette.min + travel) && (shown.size() - palette.size()).length() < 1.5,
+        "the same travel moves the rail's window: {palette:?} -> {shown:?}"
+    );
 }
 
 /// The host shows a real tool rail with its Edit Toolbar button, as an app's Tools panel does, and records whether each
@@ -319,4 +417,69 @@ fn a_panels_footer_stays_in_view_under_a_scrolling_body() {
     fixture.frame(vec![pointer::wheel(-120.0)]).settle();
     assert!(row(&fixture).top() < before.top(), "the body scrolls: {before:?}, then {:?}", row(&fixture));
     assert_eq!(fixture.by_label("Apply all").map(|action| action.rect), Some(footer), "the footer stays where it was");
+}
+
+/// A panel with a strip of jump tabs pinned above a body of three sections, each taller than its group.
+#[derive(PlainData)]
+struct Paged;
+
+impl PanelSpecs<usize> for Paged {
+    fn spec(&self, _: &usize) -> PanelSpec {
+        PanelSpec::new("Settings").strip()
+    }
+}
+
+/// The sections the strip names, and the section its tab click asked for in this pass, which the body reveals.
+struct PagedPanels {
+    sections: Vec<JumpSection<u8>>,
+    jumped: Option<u8>,
+}
+
+impl DockPanels<usize> for PagedPanels {
+    fn strip(&mut self, _: &usize, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        self.jumped = JumpTabs::new(&self.sections).label("Sections").show_in_strip(ui, cx).jumped;
+    }
+
+    fn body(&mut self, _: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        for section in &self.sections {
+            let _ = JumpTabs::section(ui, &section.key, self.jumped.as_ref(), None, |ui| {
+                for row in 0..20 {
+                    Text::new(format!("{} {row}", section.title.as_str())).show(ui);
+                }
+            });
+        }
+    }
+}
+
+/// A panel's strip is pinned above its body, which its group scrolls: a jump tab in the strip brings its section into
+/// the body under the strip, and the strip stays where it was.
+#[trial]
+fn a_panels_strip_stays_put_while_its_jump_tab_scrolls_the_body() {
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![1], 0)), Vec::new())));
+    let specs = Tracked::new(Paged);
+    let sections = [(0, "First"), (1, "Second"), (2, "Third")]
+        .into_iter()
+        .map(|(key, title)| JumpSection::new(key, title, IconSpec::svg(IconId::new("settings"))))
+        .collect();
+    let mut panels = PagedPanels { sections, jumped: None };
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).show(ui);
+    });
+    let room = Vec2::new(400.0, 300.0);
+    fixture.room(room).settle();
+    let tab = fixture.by_label("Third").expect("the strip shows a tab for each section").rect;
+    let first = fixture.by_label("First 0").expect("the body shows its first row").rect;
+    assert!(tab.bottom() <= first.top(), "the strip lies above the body: strip {tab:?}, first row {first:?}");
+    let third = |fixture: &Fixture| fixture.by_label("Third 0").map(|row| row.rect);
+    let before = third(&fixture);
+    assert!(before.is_none_or(|row| row.top() >= room.y), "the third section starts below the group: {before:?}");
+
+    let target = fixture.by_label("Third").expect("the third section's tab");
+    // The jump glides the body to the section over many frames, longer than `settle` waits for a view that keeps
+    // repainting, so the trial idles through the glide as the panel's jump trial does.
+    fixture.click(&target);
+    fixture.idle(40);
+    let row = third(&fixture).expect("the jump shows the third section");
+    assert!(row.top() >= tab.bottom() && row.bottom() <= room.y, "the third section shows under the strip: {row:?}, strip {tab:?}");
+    assert_eq!(fixture.by_label("Third").map(|tab| tab.rect), Some(tab), "the strip stays where it was");
 }

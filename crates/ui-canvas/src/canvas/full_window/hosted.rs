@@ -5,7 +5,7 @@ use std::sync::Arc;
 use egui::{Context, Response, Ui};
 
 use crate::contract::Bind;
-use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
+use crate::dialog::{DialogId, DialogResult, DialogStack, DrawnColors, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use crate::runtime::env::Label;
 
 /// A full-window workspace (Liquify, Filter Gallery, Select and Mask) that a [`HostedWorkspace`] shows on the app's
@@ -39,6 +39,13 @@ pub trait FullWindowWorkspace: Send + 'static {
     /// it binds to `open` ([`opened`](crate::dialog::FullWindowDialog::opened)).
     fn show(&mut self, ui: &mut Ui, cx: WorkspaceCx<'_, Self::Source>) -> WorkspacePass<Self::Event, Self::Result>;
 
+    /// The color each color row draws in place of its own, for a host that previews how a color prints.
+    /// `None` draws each row's own color. The mapping affects only drawing. Values, color requests, and accessible
+    /// values keep the rows' own colors. Does nothing by default.
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        let _ = drawn;
+    }
+
     /// The workspace's fields as JSON for the automation surface; `None` when it has none. `source` is what the app
     /// shows the workspace, for the fields that read it (the readout under the pointer).
     fn json_fields(&self, source: &Self::Source) -> Option<serde_json::Value> {
@@ -50,6 +57,26 @@ pub trait FullWindowWorkspace: Send + 'static {
     fn set_json_field(&mut self, ctx: &Context, source: &Self::Source, field: &str, value: serde_json::Value) -> Result<(), String> {
         let _ = (ctx, source, value);
         Err(FieldRefusal::NoFields.message(field))
+    }
+
+    /// Sets every field of `fields`, or none of them as far as the fields report. The default sets each in turn and, on
+    /// the first refusal, replays the fields [`json_fields`](FullWindowWorkspace::json_fields) reported before through
+    /// their setters, as `StackDialog::set_json_fields` does, ignoring what a replayed setter refuses. That is best
+    /// effort: a setter's side effects stay (an event it reported, a step it recorded, another field it changed). A
+    /// workspace that needs the batch atomic, or whose setters cannot safely replay a snapshot, overrides it.
+    fn set_json_fields(&mut self, ctx: &Context, source: &Self::Source, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let snapshot = self.json_fields(source);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                if let Some(serde_json::Value::Object(before)) = &snapshot {
+                    for (name, old) in before {
+                        let _ = self.set_json_field(ctx, source, name, old.clone());
+                    }
+                }
+                return Err(refusal);
+            }
+        }
+        Ok(())
     }
 
     /// Answers OK for the automation surface; `None` when the workspace has no answer to give.
@@ -313,6 +340,10 @@ impl<W: FullWindowWorkspace> StackDialog for HostedWorkspace<W> {
         self.canvas
     }
 
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        self.workspace.drawn_colors(drawn);
+    }
+
     /// OK as the Accept button: a held workspace files the result and answers none, and answers the held result once
     /// the app accepted it.
     fn confirm(&mut self, ctx: &Context) -> Option<W::Result> {
@@ -338,6 +369,10 @@ impl<W: FullWindowWorkspace> StackDialog for HostedWorkspace<W> {
         self.workspace.closed(ctx);
     }
 
+    fn confirms_accepted(&self) -> bool {
+        true
+    }
+
     fn held_state(&self) -> Option<HeldOk> {
         self.held.state()
     }
@@ -348,6 +383,10 @@ impl<W: FullWindowWorkspace> StackDialog for HostedWorkspace<W> {
 
     fn set_json_field(&mut self, ctx: &Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         self.workspace.set_json_field(ctx, &*self.source, field, value)
+    }
+
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        self.workspace.set_json_fields(ctx, &*self.source, fields)
     }
 
     #[cfg(feature = "testing")]

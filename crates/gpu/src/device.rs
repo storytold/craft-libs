@@ -17,8 +17,7 @@ pub(crate) mod windows;
 pub fn configure(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
     #[cfg(windows)]
     windows::configure(setup);
-    #[cfg(target_os = "macos")]
-    macos::configure(setup);
+    configure_indirect_validation(setup);
     // egui-wgpu draws on the discrete GPU by default; draw on the GPU that drives the screen instead.
     #[cfg(target_os = "linux")]
     {
@@ -26,5 +25,21 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
     }
     // Other platforms keep egui-wgpu's own choices.
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let _ = setup;
+}
+
+/// Sets the DirectX 12 shader compiler the default mode uses on Windows; other platforms have no DirectX 12.
+pub(crate) fn configure_dx12_compiler(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
+    #[cfg(any(windows, test))]
+    windows::configure_compiler(setup);
+    #[cfg(not(any(windows, test)))]
+    let _ = setup;
+}
+
+/// Applies the platform's indirect-call validation policy.
+pub(crate) fn configure_indirect_validation(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
+    #[cfg(target_os = "macos")]
+    macos::configure(setup);
+    #[cfg(not(target_os = "macos"))]
     let _ = setup;
 }

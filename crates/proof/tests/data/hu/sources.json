@@ -1,0 +1,50 @@
+{
+  "origin": "Word/value pairs exercised against the synthetic pack in crates/proof/tests/hungarian.rs; see README.md for overlap with the earlier recorded corpus",
+  "fixtures": {
+    "extended.tsv": {
+      "kind": "spelling verdicts: case and Unicode normalization",
+      "rows": 8
+    },
+    "focused.tsv": {
+      "kind": "spelling verdicts: compounds, suffixes and bans",
+      "rows": 17
+    },
+    "hyphen-native.tsv": {
+      "kind": "hyphenation with nonstandard replacement rules",
+      "rows": 13
+    },
+    "main.tsv": {
+      "kind": "spelling verdicts: stems and suffixes",
+      "rows": 26
+    },
+    "suggestions.tsv": {
+      "kind": "expected suggestions",
+      "rows": 5
+    }
+  },
+  "external_corpus_validation": {
+    "status": "pending policy approval; not fetched or run by the TSV tests",
+    "hunspell": {
+      "version": "1.7.5",
+      "source_archive_sha256": "833ee0cb129f7b933def265ea907f9ba4d0cfc5b52d838678eafceeec1adaa53"
+    },
+    "hyphen": {
+      "repository": "https://github.com/hunspell/hyphen",
+      "commit": "c299444629416f90625a2e56fdfc4efdca131ecc"
+    },
+    "dictionary_commit": "67032ee957631908098a72edf48dc81cac27e369",
+    "selected_licenses": [
+      "MPL-2.0 (Magyar Ispell words)",
+      "MPL-1.1 (Huhyphn breaks)"
+    ]
+  },
+  "comparison_to_earlier_corpus": {
+    "earlier_revision": "88aab31cb43e1bdc487c39bb178d846fc24c45dd",
+    "replacement_revision": "07011ab66cac4563eddc04dab390a85ee21548e5",
+    "checked_in_rows": 69,
+    "matching_spelling_rows": 5,
+    "matching_hyphenation_rows": 3,
+    "matching_suggestion_rows": 0,
+    "scope": "Exact word/value match across the five TSVs, not an authorship or licence determination"
+  }
+}
