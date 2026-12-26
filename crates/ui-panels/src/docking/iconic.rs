@@ -2,8 +2,8 @@
 
 use super::divider::{self, Divider};
 use super::dock_column::{
-    BarRecord, CHEVRON, ColumnArrow, ColumnBar, ColumnRowsFn, bar_band, bar_slots, card_bar_style, card_rect, card_style, column_grip, column_rows,
-    describe_chevron, paint_card, paint_chevron, register_edges, show_bar,
+    BarRecord, CHEVRON, ColumnArrow, ColumnBar, ColumnRowsFn, ColumnStatesFn, HostRows, MenuAsk, bar_band, bar_slots, card_bar_style, card_rect,
+    card_style, column_grip, describe_chevron, paint_card, paint_chevron, register_edges, show_bar,
 };
 use super::group::GripMarks;
 use super::{
@@ -11,7 +11,7 @@ use super::{
     start_icon_drag,
 };
 use crate::buttons::{ActiveLook, IconButton};
-use crate::contract::overlay::{Anchor, PlacementKind, popup_ended};
+use crate::contract::overlay::{Anchor, PlacementKind, Popup, popup_ended};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, HeaderEdge, HeaderParts, HeaderRegion,
     MeasureCx, Name, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, Sizing, Validity,
@@ -44,29 +44,30 @@ const NAME: PartKey = PartKey::new("name");
 const GRIP: PartKey = PartKey::new("grip");
 const EDGE: PartKey = PartKey::new("edge");
 
-/// What a context request in the column was made at, whose menu it opens.
-#[derive(Clone, Copy)]
-enum MenuOf {
-    /// The icon of this panel, or its name.
-    Icon(PanelKey),
-    /// The grip of a group: the menu of the column's bar.
-    Column,
-}
-
 /// The name of the flyouts' popups, one per cell.
 const FLYOUT: &str = "flyout";
-/// Whose menu is open and the point the menu hangs from.
+/// The panel whose icon menu is open and the point the menu hangs from.
 const ICON_MENU_AT: &str = "icon_menu_at";
-/// The place and point of a context request on an icon or a grip in the last pass, which opens its menu.
+/// The panel and point of a context request on an icon in the last pass, which opens its icon menu.
 const ICON_MENU_ASKED: &str = "icon_menu_asked";
 /// Whether the column has shown since the host closed a flyout of it; gone once the column was hidden for half a second.
 const ENDED_SHOWN: &str = "ended_shown";
 
+/// The column menu as a right click on a grip opens it, a shown slot of the column.
+const BAR_MENU: &str = "bar_menu";
+
+/// The opener of the column menu, from the bar's last run, and the last request on a grip, where the menu hangs then.
 #[derive(Clone, Copy, Default)]
-struct IconMenuAt(Option<(MenuOf, Pos2)>);
+struct BarMenu {
+    opener: Option<Id>,
+    asked: Option<MenuAsk>,
+}
 
 #[derive(Clone, Copy, Default)]
-struct IconMenuAsked(Option<(MenuOf, Pos2)>);
+struct IconMenuAt(Option<(PanelKey, Pos2)>);
+
+#[derive(Clone, Copy, Default)]
+struct IconMenuAsked(Option<(PanelKey, Pos2)>);
 
 #[derive(Clone, Copy, Default)]
 struct EndedShown(bool);
@@ -324,8 +325,15 @@ pub struct IconicColumnOutput<P> {
     /// In [`IconicMode::Rail`], the panel whose icon the user chose to bring to the front of its group; the host
     /// makes it its group's active panel.
     pub front: Option<P>,
-    /// The dock row the user picked in the column menu, opened from the bar or from a group's grip.
+    /// The dock row the user picked in the column menu, opened from the bar or from a group's grip, from the bar's own
+    /// rows.
     pub picked: Option<GroupItem>,
+    /// The dock row the user picked in the column menu from the host's rows
+    /// ([`column_menu_after`](IconicColumn::column_menu_after)).
+    pub after_picked: Option<GroupItem>,
+    /// The dock commands the user ran from the host's rows of the column menu; the host runs them on the column's
+    /// first panel.
+    pub after_commands: Vec<super::DockCommands>,
     /// The row the user picked in an icon's menu, with that icon's panel: one of the host's rows
     /// ([`icon_menu`](IconicColumn::icon_menu)), Expand Panels (Collapse to Icons beside a rail's expanded column) or
     /// Auto-Collapse Iconic Panels.
@@ -407,9 +415,7 @@ pub struct IconicColumnStyle {
 /// it: the host's rows for the icon's panel ([`icon_menu`](IconicColumn::icon_menu)), then Expand Panels (Collapse to
 /// Icons beside a rail's expanded column) and Auto-Collapse Iconic Panels, and the host's rows after them
 /// ([`icon_menu_after`](IconicColumn::icon_menu_after)). The picked row comes back with the panel in
-/// [`IconicColumnOutput::icon_picked`]. A right click on the grip of a group opens the menu of the column's bar, whose
-/// picked row comes back in [`IconicColumnOutput::picked`]; a column in a floating window has no bar of its own, so its
-/// grips open none.
+/// [`IconicColumnOutput::icon_picked`].
 ///
 /// The open flyout is the bound `Option<P>` of [`new`](IconicColumn::new), owned by the host like the layout: a click
 /// on an icon, Escape and auto-collapse write it, and the host opens a panel (the Window menu) by writing it. The
@@ -511,18 +517,25 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     #[prop]
     icon_menu_after: Option<IconRowsFn<'a, P>>,
     /// The rows the host puts at the end of the menu of the column's own bar, whose first row then has the name it has
-    /// in the tab menu (Collapse to Icons, Expand Panels). Command rows run by themselves; the rows are built only while
-    /// the menu is open.
+    /// in the tab menu (Collapse to Icons, Expand Panels). A dock row comes back in
+    /// [`IconicColumnOutput::after_picked`] and a dock command ([`DockCommands`](super::DockCommands)) in
+    /// [`IconicColumnOutput::after_commands`], both for the column's first panel; other command rows run by themselves.
+    /// The rows are built only while the menu is open.
     #[prop]
     column_menu_after: Option<ColumnRowsFn<'a>>,
+    /// The states of the dock commands among the [`column_menu_after`](IconicColumn::column_menu_after) rows, as they
+    /// apply to the column's first panel ([`dock_states`](super::dock_states)): they enable, check and title those
+    /// rows. A command with no state shows enabled. Read only while the menu is open.
+    #[prop]
+    column_menu_command_states: Option<ColumnStatesFn<'a>>,
     /// Whether the host lets a dock command run on the icon's panel: `false` greys the column's own row for it in the
     /// icon's menu (`CollapseToIcons`, `AutoCollapse`). Every command runs without one.
     #[prop]
     icon_command_enabled: Option<IconRunsFn<'a, P>>,
     /// The row picked in an icon's menu this pass, with the icon's panel.
     icon_picked: Option<(P, GroupItem)>,
-    /// The row picked this pass in the column menu a grip opened.
-    grip_picked: Option<GroupItem>,
+    /// Where a right click on a grip opened the column menu last.
+    menu_asked: Option<MenuAsk>,
 }
 
 /// Where the flyout of one cell shows: the group with the cell's panel active, its top left, its size, whether the
@@ -603,9 +616,10 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             icon_menu: None,
             icon_menu_after: None,
             column_menu_after: None,
+            column_menu_command_states: None,
             icon_command_enabled: None,
             icon_picked: None,
-            grip_picked: None,
+            menu_asked: None,
         }
         .label(label)
     }
@@ -955,8 +969,9 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let Some(plan) = self.laid.take() else { return };
         let flat = self.flat();
         let popup = cx.popup(FLYOUT);
-        // A context request on an icon or a grip in the last pass opens its menu at the request's point.
+        // A context request on an icon in the last pass opens its menu at the request's point.
         let asked = std::mem::take(&mut cx.core.memory.shown::<IconMenuAsked>(sub(cx.core.id, ICON_MENU_ASKED)).0);
+        self.menu_asked = cx.core.memory.shown::<BarMenu>(sub(cx.core.id, BAR_MENU)).asked;
         let icon_menu = cx.popup("icon_menu");
         if let Some(asked) = asked {
             cx.core.memory.shown::<IconMenuAt>(sub(cx.core.id, ICON_MENU_AT)).0 = Some(asked);
@@ -1260,9 +1275,9 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         self.flyout = resized;
     }
 
-    /// A context request on an icon, its name or a grip is kept for the next pass's `update` to open its menu there:
-    /// the request is recorded after `update`.
-    fn finish(self, cx: Cx<'_, Self>) -> IconicColumnOutput<P> {
+    /// A context request on an icon or its name is kept for the next pass's `update` to open the icon's menu under it:
+    /// the request is recorded after `update`. One on a grip opens the menu of the column's bar.
+    fn finish(self, mut cx: Cx<'_, Self>) -> IconicColumnOutput<P> {
         // The value took the clear and the run came to its end: a value that names the panel from now on is a new one. A
         // clear that the binding's check refused left the value naming the panel, so the record stays.
         let named = cx.value().and_then(Option::as_ref).map(PanelKey::of);
@@ -1272,15 +1287,32 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         }
         // The chevron expands a collapsed column, and collapses the expanded one a rail stands beside.
         let iconic = self.record.iconic.or(self.expand.then_some(self.expanded())).or(self.rail_iconic);
-        if let Some(asked) = self.icon_menu_request(&cx) {
-            cx.core.memory.shown::<IconMenuAsked>(sub(cx.core.id, ICON_MENU_ASKED)).0 = Some(asked);
+        let bar_id = sub(cx.core.id, BAR_MENU);
+        // The bar's view replays at rest and reports its menu's opener only where it ran.
+        if self.record.menu.is_some() {
+            cx.core.memory.shown::<BarMenu>(bar_id).opener = self.record.menu;
+        }
+        match self.menu_request(&cx) {
+            Some((Some(icon), at)) => cx.core.memory.shown::<IconMenuAsked>(sub(cx.core.id, ICON_MENU_ASKED)).0 = Some((icon, at)),
+            // A grip's: the bar's own menu opens, hanging from the grip.
+            Some((None, at)) => {
+                let frame = cx.core.ctx.cumulative_frame_nr();
+                let menu = cx.core.memory.shown::<BarMenu>(bar_id);
+                menu.asked = Some((at, frame));
+                if let Some(opener) = menu.opener {
+                    Popup::open(opener, &mut cx);
+                }
+            }
+            None => {}
         }
         IconicColumnOutput {
             edit: cx.edit_response(),
             placed: cx.rect,
             iconic,
             front: self.front,
-            picked: self.record.picked.or(self.grip_picked),
+            picked: self.record.picked,
+            after_picked: self.record.after_picked,
+            after_commands: self.record.after_commands,
             icon_picked: self.icon_picked,
             width: self.width,
             flyout: self.flyout,
@@ -1289,25 +1321,23 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
 }
 
 impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
-    /// What this pass's context request was made at, an icon (or its name) or a grip, and the point its menu hangs from:
-    /// the bottom of the request's rect at the reading start.
-    fn icon_menu_request(&self, cx: &Cx<'_, Self>) -> Option<(MenuOf, Pos2)> {
-        let part = cx.context_part()?;
-        let of = if part.key == GRIP {
-            MenuOf::Column
-        } else if part.key == CELL || part.key == NAME {
-            let (group, panel) = *self.flat().get(usize::try_from(part.index?).ok()?)?;
-            MenuOf::Icon(PanelKey::of(self.panel(group, panel)?))
+    /// What this pass's context request was made at, the panel of an icon (on the icon or its name) or `None` for a
+    /// grip, and the point its menu hangs from: the bottom of the request's rect at the reading start.
+    fn menu_request(&self, cx: &Cx<'_, Self>) -> Option<(Option<PanelKey>, Pos2)> {
+        let part = cx.context_part().filter(|part| part.key == CELL || part.key == NAME || part.key == GRIP)?;
+        let icon = if part.key == GRIP {
+            None
         } else {
-            return None;
+            let (group, panel) = *self.flat().get(usize::try_from(part.index?).ok()?)?;
+            Some(PanelKey::of(self.panel(group, panel)?))
         };
         let (_, rect) = cx.context_requests().into_iter().find(|(id, _)| *id == cx.core.id)?;
         let at = if cx.flow.is_rtl() { rect.right_bottom() } else { rect.left_bottom() };
-        Some((of, at))
+        Some((icon, at))
     }
 
-    /// The menu a context request on an icon or a grip opened, hanging from the request's point. Its rows are built only
-    /// while it is open; an icon's closes when its panel has left the column.
+    /// The menu of the icon a context request opened, hanging from the request's point. Its rows are built only while it
+    /// is open; it closes when its panel has left the column.
     fn show_icon_menu(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let popup = cx.popup("icon_menu");
         let at_id = sub(cx.core.id, ICON_MENU_AT);
@@ -1315,33 +1345,20 @@ impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
             cx.core.memory.shown::<IconMenuAt>(at_id).0 = None;
             return;
         }
-        // The panel whose icon the menu belongs to; none for the column's.
-        let found = match cx.core.memory.shown::<IconMenuAt>(at_id).0 {
-            Some((MenuOf::Column, at)) => Some((None, at)),
-            Some((MenuOf::Icon(key), at)) => self.column.panels().find(|panel| PanelKey::of(*panel) == key).map(|panel| (Some(panel.clone()), at)),
-            None => None,
-        };
+        let shown = cx.core.memory.shown::<IconMenuAt>(at_id).0;
+        let found = shown.and_then(|(key, at)| Some((self.column.panels().find(|panel| PanelKey::of(*panel) == key)?.clone(), at)));
         let Some((panel, at)) = found else {
             popup.close(cx);
             return;
         };
-        let menu_words = cx.words::<MenuWords>();
-        let (rows, name) = if let Some(panel) = &panel {
-            (self.icon_menu_rows(panel, &menu_words), (self.spec)(panel).label)
-        } else {
-            let words = cx.words::<DockWords>();
-            let rows = column_rows((&words, &menu_words), self.expanded(), self.auto_collapse, ColumnArrow::Collapse, self.column_menu_after);
-            (rows, Label::from(words.panels.as_str().to_owned()))
-        };
+        let rows = self.icon_menu_rows(&panel, &cx.words::<MenuWords>());
+        let name = (self.spec)(&panel).label;
         let layer = crate::menu::layer(false).anchor(Anchor::Point(at));
         let picked = ui.show(popup, layer, |ui, _| {
             Menu::inline(name.clone()).show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show(ui).picked).inner.flatten()
         });
         if let Some(item) = picked.flatten() {
-            match panel {
-                Some(panel) => self.icon_picked = Some((panel, item)),
-                None => self.grip_picked = Some(item),
-            }
+            self.icon_picked = Some((panel, item));
         }
     }
 
@@ -1427,7 +1444,9 @@ impl<P: Value + Hash + Debug + 'static> Container for IconicColumn<'_, P> {
         }
         let (column, spec, auto_collapse) = (self.column, self.spec, self.auto_collapse);
         let band = bar_band(ui, self.bar_rect, self.edge);
-        let after = self.column_menu_after;
-        self.record = show_bar(ui, band, self.expanded(), auto_collapse, ColumnArrow::Collapse, true, after, column_grip(column, spec, cx));
+        let states = self.column_menu_command_states;
+        let after = self.column_menu_after.map(|rows| HostRows { rows, states });
+        let grip = column_grip(column, spec, cx);
+        self.record = show_bar(ui, band, self.expanded(), auto_collapse, ColumnArrow::Collapse, true, after, self.menu_asked, grip);
     }
 }

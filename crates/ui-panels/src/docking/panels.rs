@@ -186,7 +186,8 @@ pub trait DockPanels<P> {
     /// right click opens on `panel`'s tab in a docked group, with
     /// [`DockConfig::tab_context_menu`](super::DockConfig::tab_context_menu) on, and the rows a docked column's icon
     /// menu ends with. The menu of a collapsible docked column's bar ends with those of the column's first panel. Command
-    /// rows run by themselves.
+    /// rows run by themselves, except a dock command ([`DockCommands`](super::DockCommands)) in the bar's menu, which
+    /// reads the first panel's state and runs on it, whichever group has the focus.
     fn tab_rows(&mut self, _panel: &P) -> Vec<PanelRow> {
         Vec::new()
     }
@@ -210,11 +211,11 @@ pub trait DockPanels<P> {
     /// It stops the command, whatever asks for it: a menu row, a shortcut, a double click on a titled header that
     /// floats or docks the panel, a double click on a group's grip or empty tab strip that minimizes it, or a flyout's
     /// Float button, which does not show while `FloatPanel` is held. It does not stop what runs no command of this
-    /// panel: close buttons, drags, the menu, arrow and double click of a column's own bar (a floating window's title
-    /// row is that bar, so while `DockPanel` is held a double click there collapses or expands the column instead), and
-    /// the commands of the group's other panels, whose Close Tab Group closes this one too. A host that holds a whole
-    /// group answers `false` for each of its panels, and what the panel may do in the workspace stays its
-    /// permissions'.
+    /// panel: close buttons, drags, the arrow and double click of a column's own bar and the own rows of its menu (the
+    /// host's rows there are the first panel's, and obey its hold), and the commands of the group's other panels, whose
+    /// Close Tab Group closes this one too. A floating window's title row is that bar, so while `DockPanel` is held a
+    /// double click there collapses or expands the column instead. A host that holds a whole group answers `false` for
+    /// each of its panels, and what the panel may do in the workspace stays its permissions'.
     fn dock_command_enabled(&self, _panel: &P, _command: super::DockCommands) -> bool {
         true
     }

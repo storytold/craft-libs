@@ -5,14 +5,15 @@
 use craft_behavior::Axis;
 use craft_behavior::Mixed;
 use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, StackEntry, Workspace};
-use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Tracked};
-use craft_ui::docking::{DockConfig, DockEvent, DockPanels, PanelSpec, PanelSpecs};
-use craft_ui::menu::PanelRow;
+use craft_ui::contract::{Bind, BodyCx, Entry, PlainData, Role, Tracked};
+use craft_ui::docking::{DockCommands, DockConfig, DockEvent, DockPanels, PanelSpec, PanelSpecs};
+use craft_ui::menu::{GroupItem, PanelRow};
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::runtime::commands::CommandRef;
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -449,6 +450,7 @@ fn a_group_s_grip_opens_the_menu_of_its_icon_column() {
         .collect();
     grips.sort_by(|a, b| a.y.total_cmp(&b.y));
     assert_eq!(grips.len(), 2, "every group has a grip");
+    let upper = grips[0];
     right_click(&mut fixture, bar);
     let expected = rows(&fixture);
     assert!(expected.iter().any(|row| row == HOST_ROW), "the bar's menu is open: {expected:?}");
@@ -458,9 +460,176 @@ fn a_group_s_grip_opens_the_menu_of_its_icon_column() {
         right_click(&mut fixture, grip);
         assert_eq!(rows(&fixture), expected);
     }
+    // The menu hangs from the grip it was opened at, and a right click on another grip moves the open menu there.
+    let top = |fixture: &Fixture| fixture.by_label("Expand Panels").expect("the menu's first row").rect.top();
+    let lower = top(&fixture);
+    right_click(&mut fixture, upper);
+    assert_eq!(rows(&fixture), expected);
+    assert!(top(&fixture) < lower, "the menu moved to the upper grip");
     let expand = fixture.by_label("Expand Panels").expect("the menu's first row");
     fixture.click(&expand).idle(3);
     let workspace = workspace.borrow();
     let Some(Node::Split { first, .. }) = &workspace.layout().root else { panic!("the split is still there") };
     assert!(matches!(&**first, Node::Dock { columns, .. } if !columns[0].iconic && columns[0].groups.len() == 2), "the whole column expanded");
+}
+
+/// A host whose tab rows are a Close of its own and a row the user hid, and which holds its closing commands while
+/// `held` is on.
+struct ClosesAndHides {
+    held: Rc<Cell<bool>>,
+}
+
+impl DockPanels<usize> for ClosesAndHides {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn tab_rows(&mut self, _: &usize) -> Vec<PanelRow> {
+        let hidden = PanelRow::Submenu(Label::from(HOST_ROW), Vec::new());
+        vec![
+            PanelRow::Separator,
+            PanelRow::Item(Entry::new(GroupItem::ClosePanel, Label::from("Host Close"))),
+            PanelRow::Item(Entry::new(GroupItem::AutoCollapse, Label::from("Host Auto"))),
+            PanelRow::Hidden(Box::new(hidden)),
+        ]
+    }
+
+    fn dock_command_enabled(&self, _: &usize, command: DockCommands) -> bool {
+        !(self.held.get() && matches!(command, DockCommands::ClosePanel | DockCommands::AutoCollapse))
+    }
+}
+
+/// In the menu of a column's bar, Show All Menu Items shows the host's hidden rows until the menu closes, and a dock row
+/// of the host's obeys the host's hold on the first panel, as in the tab menu.
+#[trial]
+fn a_column_bar_s_host_rows_can_be_revealed_and_obey_the_host_s_hold() {
+    const SHOW_ALL: &str = "Show All Menu Items";
+    for held in [false, true] {
+        let column = Column::new(vec![Group::new(vec![0, 1], 0)]);
+        let dock = Node::dock(DockEdge::Start, vec![column]);
+        let root = Node::split(Axis::X, SplitSize::FixedFirst(EXPANDED_COLUMN), dock, Node::tabs(vec![2], 0));
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (shared, specs, taken) = (Rc::clone(&workspace), Tracked::new(Specs::default()), Rc::clone(&events));
+        let hold = Rc::new(Cell::new(false));
+        let asked = Rc::clone(&hold);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut shown = shared.borrow().clone();
+            let out = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut ClosesAndHides { held: Rc::clone(&asked) }, option_on()).show(ui);
+            taken.borrow_mut().extend(out.events);
+            *shared.borrow_mut() = shown;
+        });
+        fixture.room(Vec2::new(1200.0, 600.0)).settle();
+        let bar = fixture.by_label("Move panel column").expect("the column's bar").center();
+
+        right_click(&mut fixture, bar);
+        assert!(fixture.by_label(HOST_ROW).is_none(), "the hidden row is left out");
+        let show_all = fixture.by_label(SHOW_ALL).expect("the menu offers the hidden row");
+        fixture.click(&show_all).idle(3);
+        assert!(fixture.by_label(HOST_ROW).is_some(), "the open menu shows the hidden row");
+        assert!(fixture.by_label(SHOW_ALL).is_none(), "with every row shown, Show All Menu Items goes");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+        assert!(fixture.by_label("Host Close").is_none(), "Escape closed the menu");
+
+        right_click(&mut fixture, bar);
+        assert!(fixture.by_label(HOST_ROW).is_none(), "the next opening hides the row again");
+        let row = |fixture: &Fixture, name: &str| fixture.by_label(name).expect(name).rect;
+        let [collapse, auto, close] = ["Collapse to Icons", "Auto-Collapse Iconic Panels", "Host Close"].map(|name| row(&fixture, name));
+        assert!(close.top() - auto.bottom() > auto.top() - collapse.bottom(), "the separator the host's rows start with shows");
+        // A hold that starts while the menu is open.
+        hold.set(held);
+        let close = fixture.by_label("Host Close").expect("the host's Close row");
+        fixture.click(&close).idle(3);
+        let open = workspace.borrow().layout().panels().contains(&&0);
+        assert_eq!(open, held, "the host's Close closes the first panel unless the host holds it");
+
+        // The host's own Auto-Collapse row obeys the hold too, while the bar's own row of that name does not.
+        hold.set(false);
+        events.borrow_mut().clear();
+        right_click(&mut fixture, bar);
+        hold.set(held);
+        let host_auto = fixture.by_label("Host Auto").expect("the host's Auto-Collapse row");
+        fixture.click(&host_auto).idle(3);
+        assert_eq!(events.borrow().contains(&DockEvent::ToggleAutoCollapse), !held, "the host's row obeys the hold");
+        events.borrow_mut().clear();
+        right_click(&mut fixture, bar);
+        let own_auto = fixture.by_label("Auto-Collapse Iconic Panels").expect("the bar's own row");
+        fixture.click(&own_auto).idle(3);
+        assert!(events.borrow().contains(&DockEvent::ToggleAutoCollapse), "the bar's own row runs whatever the host holds");
+    }
+}
+
+/// A host whose tab rows are dock commands, one of them in a submenu, and which holds Close on the panels in `held`.
+struct Commands {
+    held: Rc<RefCell<Vec<usize>>>,
+}
+
+impl DockPanels<usize> for Commands {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    // Versioned panels, so the columns replay: a command queued for the closed menu has to run them.
+    fn content(&self, _: &usize) -> Option<u64> {
+        Some(self.held.borrow().iter().map(|panel| 1 << panel).sum())
+    }
+
+    fn tab_rows(&mut self, _: &usize) -> Vec<PanelRow> {
+        let float = PanelRow::Labelled(Label::from("Host Float"), CommandRef::from(DockCommands::FloatPanel));
+        vec![
+            PanelRow::Labelled(Label::from("Host Shut"), CommandRef::from(DockCommands::ClosePanel)),
+            PanelRow::Submenu(Label::from("Host More"), vec![float]),
+        ]
+    }
+
+    fn dock_command_enabled(&self, panel: &usize, command: DockCommands) -> bool {
+        !(command == DockCommands::ClosePanel && self.held.borrow().contains(panel))
+    }
+}
+
+/// A dock command among the host's rows of a column bar's menu reads and runs on the column's first panel, though the
+/// focus is in another group: under the host's hold on that panel, not on the focused one.
+#[trial]
+fn a_column_bar_s_dock_command_rows_act_on_the_first_panel() {
+    for iconic in [false, true] {
+        let mut column = Column::new(vec![Group::new(vec![0, 1], 0)]);
+        column.iconic = iconic;
+        let width = if iconic { ICONIC_COLUMN } else { EXPANDED_COLUMN };
+        let dock = Node::dock(DockEdge::Start, vec![column]);
+        let root = Node::split(Axis::X, SplitSize::FixedFirst(width), dock, Node::tabs(vec![2, 3], 0));
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let held = Rc::new(RefCell::new(Vec::new()));
+        let (shared, specs, asked) = (Rc::clone(&workspace), Tracked::new(Specs::default()), Rc::clone(&held));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut shown = shared.borrow().clone();
+            DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut Commands { held: Rc::clone(&asked) }, option_on()).show(ui);
+            *shared.borrow_mut() = shown;
+        });
+        fixture.room(Vec2::new(1200.0, 600.0)).settle();
+        let has = |panel: usize| workspace.borrow().layout().panels().contains(&&panel);
+        let floats = |panel: usize| workspace.borrow().layout().floating.iter().any(|window| window.contains(&panel));
+        let other = fixture.by_label("Panel 2").expect("the other group's tab");
+        fixture.click(&other).idle(3);
+        let bar = fixture.by_label("Move panel column").expect("the column's bar").center();
+        let pick = |fixture: &mut Fixture, name: &str| {
+            let row = fixture.by_label(name).expect(name);
+            fixture.click(&row).idle(3);
+        };
+
+        // The first panel is held, the focused one is not: the row does nothing.
+        held.borrow_mut().push(0);
+        right_click(&mut fixture, bar);
+        pick(&mut fixture, "Host Shut");
+        assert!(has(0) && has(2), "a held first panel stays, and so does the focused one");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+
+        // The focused panel is held, the first one is not: the row closes the first.
+        *held.borrow_mut() = vec![2];
+        right_click(&mut fixture, bar);
+        pick(&mut fixture, "Host Shut");
+        assert!(!has(0) && has(2), "the row closes the column's first panel");
+
+        // A command in a submenu, on the panel that is first now.
+        let bar = fixture.by_label("Move panel column").expect("the column's bar").center();
+        right_click(&mut fixture, bar);
+        pick(&mut fixture, "Host More");
+        pick(&mut fixture, "Host Float");
+        assert!(floats(1) && !floats(2), "the submenu's row floats the column's first panel");
+    }
 }

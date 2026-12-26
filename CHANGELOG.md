@@ -9,6 +9,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
   without comparing it each time. With a 15 MB font, the conversion used to stop with "the program runs too long" after
   about 13,000 new characters and sizes, or 5,000 on wasm32. No call changes.
+### craft-ui-panels, craft-ui-patterns: the menu of a dock column's bar holds the host's tab rows
+
+- With `DockConfig::tab_context_menu`, a right click on the bar of a docked column opens a menu that ends with the host's
+  `DockPanels::tab_rows`, asked for the column's first panel, and whose first row reads Collapse to Icons or Expand
+  Panels, as in the tab and icon menus. The double arrow keeps its name. A column that does not collapse, as a
+  toolbar's, keeps its menu, and so does every column with the option off.
+- `DockColumn::column_menu_after` and `IconicColumn::column_menu_after` give the rows to a column shown without a
+  `DockArea`. A dock row picked among them comes back in the new `after_picked` of `DockColumnOutput` and
+  `IconicColumnOutput`, apart from the bar's own rows in `picked`, and a dock command (`DockCommands`) in their new
+  `after_commands`. The new `column_menu_command_states` of both columns enables, checks and titles those command rows.
+  `DockArea` gives them the first panel's states and runs both kinds on that panel, under the host's hold on it,
+  whichever group has the focus.
+- New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
+  above them, as between the bar's rows and the host's.
+
 ### craft-pathops: a merged face has one anchor where a curve is cut at its top
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
@@ -345,15 +360,6 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   or needs a port nothing listens on, no longer loses the number to another program. The craft-automation and
   craft-control tests use it.
 
-### craft-ui-panels, craft-ui-patterns: the menu of a dock column's bar holds the host's tab rows
-
-- With `DockConfig::tab_context_menu`, a right click on the bar of a docked column opens a menu that ends with the host's
-  `DockPanels::tab_rows`, asked for the column's first panel, and whose first row reads Collapse to Icons or Expand
-  Panels, as in the tab and icon menus. The double arrow keeps its name. A column that does not collapse, as a
-  toolbar's, keeps its menu, and so does every column with the option off.
-- `DockColumn::column_menu_after` and `IconicColumn::column_menu_after` give the rows to a column shown without a
-  `DockArea`.
-
 ### craft-pdf: an ASCII85 string in a CMap may end over two lines
 
 - A CMap with a `<~ ~>` string whose `~` and `>` have a line end or other white space between them is read whole. The
@@ -582,7 +588,7 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 ### craft-ui-panels: a right click on an icon group's grip opens the column menu
 
 - In a docked column collapsed to icons, a right click on the grip above a group opens the menu of the column's bar. A
-  row picked there acts on the whole column and comes back in `IconicColumnOutput::picked`.
+  row picked there acts on the whole column and comes back in `IconicColumnOutput` as from the bar.
 
 ### craft-barcode: Code 128 and QR Code symbols from text
 

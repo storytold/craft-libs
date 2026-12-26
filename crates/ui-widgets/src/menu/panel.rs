@@ -114,14 +114,14 @@ impl PanelRow {
 
 /// The rows of one menu level as shown, and whether any row was left out. With `show_hidden`, or with no hidden row,
 /// the rows as the host gave them; else without the hidden rows and without the separators that hiding left at an end
-/// of the level or next to another separator.
-fn shown_rows(rows: &[&PanelRow], show_hidden: bool) -> (Vec<PanelRow>, bool) {
+/// of the level or next to another separator. Where rows stand above the level (`follows`), its start is no end.
+fn shown_rows(rows: &[&PanelRow], show_hidden: bool, follows: bool) -> (Vec<PanelRow>, bool) {
     if show_hidden || !rows.iter().any(|row| row.is_hidden()) {
         return (rows.iter().map(|row| (*row).clone()).collect(), false);
     }
     let mut shown: Vec<PanelRow> = Vec::with_capacity(rows.len());
     for row in rows.iter().filter(|row| !row.is_hidden()) {
-        if row.is_separator() && shown.last().is_none_or(PanelRow::is_separator) {
+        if row.is_separator() && shown.last().map_or(!follows, PanelRow::is_separator) {
             continue;
         }
         shown.push((*row).clone());
@@ -166,12 +166,13 @@ pub struct PanelMenu {
     host: Vec<PanelRow>,
     group: Vec<PanelRow>,
     show_hidden: bool,
+    follows: bool,
 }
 
 impl PanelMenu {
     /// A menu of the host's `host` rows followed by the dock's `group` rows.
     pub fn new(host: Vec<PanelRow>, group: Vec<PanelRow>) -> Self {
-        PanelMenu { host, group, show_hidden: false }
+        PanelMenu { host, group, show_hidden: false, follows: false }
     }
 
     /// Show the rows the user hid as ordinary rows, without Show All Menu Items: the menu after its Show All Menu
@@ -179,6 +180,14 @@ impl PanelMenu {
     #[must_use]
     pub fn show_hidden(mut self, on: bool) -> Self {
         self.show_hidden = on;
+        self
+    }
+
+    /// The caller shows rows of its own above these in the same menu body, so a separator at the start of these shows,
+    /// between the caller's rows and these.
+    #[must_use]
+    pub fn follows_rows(mut self, on: bool) -> Self {
+        self.follows = on;
         self
     }
 
@@ -190,15 +199,16 @@ impl PanelMenu {
         let mut level: Vec<&PanelRow> = self.host.iter().collect();
         level.push(&PanelRow::Separator);
         level.extend(self.group.iter());
-        Self::level(ui, &level, self.show_hidden, &mut ran);
+        Self::level(ui, &level, self.show_hidden, self.follows, &mut ran);
         PanelMenuOutput { picked: ran.picked, show_all: ran.show_all }
     }
 
     /// One level's rows, then, when some of them are hidden, a separator and Show All Menu Items. A separator shows
-    /// only between two rows, once however many stand there.
-    fn level(ui: &mut Ui, rows: &[&PanelRow], show_hidden: bool, ran: &mut Ran) {
-        let (shown, hid) = shown_rows(rows, show_hidden);
-        let mut has_row = false;
+    /// only between two rows, once however many stand there; where rows stand above the level (`follows`), one at its
+    /// start is between two rows too.
+    fn level(ui: &mut Ui, rows: &[&PanelRow], show_hidden: bool, follows: bool, ran: &mut Ran) {
+        let (shown, hid) = shown_rows(rows, show_hidden, follows);
+        let mut has_row = follows;
         let mut separator = false;
         for row in &shown {
             if row.is_separator() {
@@ -288,10 +298,10 @@ impl PanelMenu {
         let level: Vec<&PanelRow> = rows.iter().collect();
         match key {
             Some(key) => {
-                Menu::submenu_row_keyed(ui, label.clone(), key, enabled, None, |ui, _| Self::level(ui, &level, show_hidden, ran));
+                Menu::submenu_row_keyed(ui, label.clone(), key, enabled, None, |ui, _| Self::level(ui, &level, show_hidden, false, ran));
             }
             None => {
-                Menu::submenu_row_enabled(ui, label.clone(), enabled, |ui, _| Self::level(ui, &level, show_hidden, ran));
+                Menu::submenu_row_enabled(ui, label.clone(), enabled, |ui, _| Self::level(ui, &level, show_hidden, false, ran));
             }
         }
     }
