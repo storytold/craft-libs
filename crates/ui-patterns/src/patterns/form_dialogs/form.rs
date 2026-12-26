@@ -419,7 +419,6 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
 
     /// While the body has `refuses` set, a pick of OK or of an accepting extra button leaves the dialog open and files
     /// no answer; [`FormOutput::ok_refused`] says so. The buttons stay enabled, so the pick is still reported.
-    #[must_use]
     pub(super) fn refuses_ok(mut self, refuses: Rc<Cell<bool>>) -> Self {
         self.refuses_ok = Some(refuses);
         self
