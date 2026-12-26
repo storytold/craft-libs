@@ -2892,6 +2892,20 @@ fn a_value_a_utf16_budget_takes_nothing_of_changes_nothing() {
     assert_eq!(&*value.borrow(), "");
 }
 
+/// Refused text from assistive technology does not end the edit either: the typed draft stays open, and Escape drops it.
+#[trial]
+fn a_replacement_a_utf16_budget_refuses_commits_no_draft() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
+    *value.borrow_mut() = "a".into();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 1, 1)).settle();
+    fixture.frame(vec![Event::Text("b".into())]).settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("c"))).settle();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert_eq!(&*value.borrow(), "a");
+}
+
 /// A composition over a selection that is refused when it is committed gives the selection back with its direction, and
 /// a selection request in the same frame selects what was reported.
 #[trial]
@@ -2915,6 +2929,42 @@ fn a_composition_a_utf16_budget_refuses_gives_the_selection_back() {
             assert_eq!(selection, Some((anchor, focus)), "requested {requested}, {updates} updates");
         }
     }
+}
+
+/// Some platforms clear the composing text right before they commit it. A commit refused then gives the selected text back.
+#[trial]
+fn a_refused_commit_after_a_cleared_composition_keeps_the_selected_text() {
+    let composed = |composing: &str| Event::Ime(egui::ImeEvent::Preedit { text: composing.into(), active_range_chars: None });
+    let commit = || Event::Ime(egui::ImeEvent::Commit("\u{1F600}".into()));
+    let frames = [vec![vec![composed("\u{1F600}"), composed(""), commit()]], vec![vec![composed("\u{1F600}")], vec![composed(""), commit()]]];
+    for frames in frames {
+        let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
+        *value.borrow_mut() = "abc".into();
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(select(&fixture, id, 2, 0)).settle();
+        for events in frames {
+            fixture.frame(events).settle();
+        }
+        assert_eq!(&*value.borrow(), "abc");
+        let selection = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+        assert_eq!(selection, Some((2, 0)));
+    }
+}
+
+/// A replacement that is refused ends the composition it came in, and the commit the input method still sends for that
+/// composition does not touch the selected text.
+#[trial]
+fn a_late_commit_of_a_composition_a_refused_replacement_ended_changes_nothing() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
+    *value.borrow_mut() = "abc".into();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 0, 2)).settle();
+    fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "Y".into(), active_range_chars: None })]).settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("\u{1F600}"))).settle();
+    fixture.frame(vec![Event::Ime(egui::ImeEvent::Commit("Y".into()))]).settle();
+    assert_eq!(&*value.borrow(), "abc", "the composition had ended");
 }
 
 /// A selection request between a composition and its refused commit already recorded the composing text, which the

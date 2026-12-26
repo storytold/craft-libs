@@ -86,7 +86,8 @@ impl<'a> Woven<'a> {
     /// where they would widen the sweep's tolerance, which grows with the farthest coordinate.
     fn arrangement_with(&self, mut outlines: Vec<(BezPath, FillRule)>, areas: impl Iterator<Item = usize>, precision: f64) -> Option<Arrangement> {
         let limit = outlines.iter().map(|(p, _)| reach(p)).fold(AREA_REACH, f64::max);
-        outlines.extend(areas.filter_map(|a| self.raised(a)).map(|r| (held_within(&r.area, limit), r.rule)));
+        let handles = limit.max(TOLERANCE_REACH);
+        outlines.extend(areas.filter_map(|a| self.raised(a)).map(|r| (held_within(&r.area, limit, handles), r.rule)));
         arrangement_of(outlines, precision)
     }
 
@@ -157,7 +158,8 @@ fn positive(precision: f64) -> f64 {
 /// Divide with an open path divides as without weaves, then splits each piece by the areas that reach
 /// over it, in a sweep for each piece. It divides as without weaves when one of these sweeps is too
 /// large, when [`try_pathfinder_with`](super::try_pathfinder_with) reports
-/// [`TooManyPieces`](crate::TooManyPieces), or with more than
+/// [`TooManyPieces`](crate::TooManyPieces), when the sweeps together make more than
+/// [`SHAPE_BUILDER_MAX_MAP_EDGES`](crate::SHAPE_BUILDER_MAX_MAP_EDGES) edges, or with more than
 /// [`SHAPE_BUILDER_MAX_SEGMENTS`](crate::SHAPE_BUILDER_MAX_SEGMENTS) segments of pieces and areas to go
 /// through. A sixteenth of the number of areas counts as segments for each piece that several shapes
 /// cover.
@@ -303,9 +305,13 @@ fn overlap(a: Rect, b: Rect) -> bool {
     a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 }
 
-/// How far from 0 a raised area may reach whatever the shapes are. The sweep's tolerance is at its
-/// least up to about 7e7.
+/// How far from 0 a raised area may reach whatever the shapes are.
 const AREA_REACH: f64 = 8_388_608.0;
+
+/// How far from 0 the points and handles of a sweep may lie with its tolerance ([`eps_for`]) at its
+/// least. The handles of a cubic that stays within a limit lie within five times that limit, so
+/// those of a curve within [`AREA_REACH`] do not reach this.
+const TOLERANCE_REACH: f64 = 7e7;
 
 /// The largest coordinate of `path`, without its sign.
 fn reach(path: &BezPath) -> f64 {
@@ -314,9 +320,9 @@ fn reach(path: &BezPath) -> f64 {
 }
 
 /// The outline of `area`, cut off at `limit` from 0 along x and y: it covers the same points nearer
-/// than that, and none of its handles lies farther. One that the sweep refuses at any size stays as it
-/// is.
-fn held_within(area: &PathData, limit: f64) -> BezPath {
+/// than that, and none of its handles lies farther than `handles`, which is at least `limit`. One that
+/// the sweep refuses at any size stays as it is.
+fn held_within(area: &PathData, limit: f64, handles: f64) -> BezPath {
     let path = fill_bezpath(area);
     if reach(&path) <= limit || eps_for([&path]).is_err() {
         return path;
@@ -326,20 +332,22 @@ fn held_within(area: &PathData, limit: f64) -> BezPath {
     for sp in &area.subpaths {
         let path = fill_bezpath(&PathData::single(sp.clone()));
         if overlap(path.control_box(), square) {
-            out.extend(held_along(&held_along(&path, limit, |p| &mut p.x), limit, |p| &mut p.y));
+            out.extend(held_along(&held_along(&path, limit, handles, |p| &mut p.x), limit, handles, |p| &mut p.y));
         }
     }
     out
 }
 
 /// `path`, one closed outline, with a straight line on the limit for each run of it past `limit` along
-/// `axis`. The run and the line lie on one side of the limit, so nothing nearer changes sides.
-fn held_along(path: &BezPath, limit: f64, axis: fn(&mut Point) -> &mut f64) -> BezPath {
-    let held = |mut p: Point| {
+/// `axis`. The run and the line lie on one side of the limit, so nothing nearer changes sides. No
+/// handle lies past `handles` along `axis`.
+fn held_along(path: &BezPath, limit: f64, handles: f64, axis: fn(&mut Point) -> &mut f64) -> BezPath {
+    let within = |mut p: Point, limit: f64| {
         let c = axis(&mut p);
         *c = c.clamp(-limit, limit);
         p
     };
+    let held = |p: Point| within(p, limit);
     let mut out = BezPath::new();
     let mut last = None;
     for seg in path.segments() {
@@ -349,25 +357,29 @@ fn held_along(path: &BezPath, limit: f64, axis: fn(&mut Point) -> &mut f64) -> B
             last = Some(start);
         }
         let at = |t: f64| *axis(&mut seg.eval(t));
-        // Between these, `seg` stays on one side of each limit.
+        // A curve that only touches a limit can lie past it by a rounding error.
+        let outer = limit * (1.0 + 16.0 * f64::EPSILON);
+        // Between these, `seg` stays on one side of each limit. A turn within the limits is no cut.
         let mut cuts = vec![0.0];
         for run in seg.extrema_ranges() {
-            let mut crossings: Vec<f64> = [-limit, limit].into_iter().filter_map(|side| crossing(at, &run, side)).collect();
+            let mut crossings: Vec<f64> = [-outer, outer].into_iter().filter_map(|side| crossing(at, &run, side)).collect();
             crossings.sort_by(f64::total_cmp);
             cuts.extend(crossings);
-            cuts.push(run.end);
+            if run.end >= 1.0 || at(run.end).abs() > outer {
+                cuts.push(run.end);
+            }
         }
         for (&a, &b) in cuts.iter().zip(cuts.iter().skip(1)).filter(|(a, b)| a < b) {
             let end = held(if b < 1.0 { seg.eval(b) } else { seg.end() });
-            if !matches!(seg, PathSeg::Line(_)) && at(0.5 * (a + b)).abs() <= limit {
-                // The handles of a run within the limit can lie past it. Those of its halves lie nearer to it, so it
-                // is halved until they are within the limit but for rounding.
+            if !matches!(seg, PathSeg::Line(_)) && at(0.5 * (a + b)).abs() <= outer {
+                // The handles of a run within the limit can lie past `handles`. Those of its halves lie nearer to
+                // the limit, so it is halved until they are within `handles` but for rounding.
                 let mut runs = vec![(a, b)];
                 while let Some((a, b)) = runs.pop() {
                     let c = seg.subsegment(a..b).to_cubic();
-                    let (p1, p2) = (held(c.p1), held(c.p2));
+                    let (p1, p2) = (within(c.p1, handles), within(c.p2, handles));
                     let past = (c.p1 - p1).hypot().max((c.p2 - p2).hypot());
-                    if past > 16.0 * f64::EPSILON * limit && b - a > 1e-9 {
+                    if past > 16.0 * f64::EPSILON * handles && b - a > 1e-9 {
                         let mid = 0.5 * (a + b);
                         runs.extend([(mid, b), (a, mid)]);
                     } else {
@@ -419,7 +431,7 @@ fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision:
             Some((r.area.control_bounds()?, segments(&r.area)))
         })
         .collect();
-    let mut work = 0usize;
+    let (mut work, mut edges) = (0usize, 0usize);
     let mut out = vec![];
     for piece in pieces {
         let mut cover = piece.sources.clone();
@@ -446,6 +458,10 @@ fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision:
             return None;
         }
         let arr = woven.arrangement_with(vec![(fill_bezpath(&piece.path), FillRule::NonZero)], near.iter().copied(), precision)?;
+        edges += arr.top.segment_indices().count();
+        if edges > crate::SHAPE_BUILDER_MAX_MAP_EDGES {
+            return None;
+        }
         // The first input is the piece, and the others are the areas of `near`.
         let classes = Classes::new(&arr, |inputs| {
             let (&0, over) = inputs.split_first()? else { return None };

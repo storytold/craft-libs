@@ -241,7 +241,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         // (`focus::host_canvas`): Page Up and Down, Home and End page it as they do while it has the focus. What the
         // canvas takes is its alone, as while it has the focus: the app's shortcuts do not run with it too. It takes the
         // arrows with the modifiers it acts on (`KeyUse::nudge_mods`); the others are the app's, as is a page key or an
-        // arrow bound to a command that runs now (`canvas_key_runs`).
+        // arrow that belongs to a bound command (`canvas_key_runs`).
         let nudges = |press: &Press| {
             canvas.as_ref().is_none_or(|canvas| canvas.stop.keys.nudge_mods.contains(press.mods) && !canvas_key_runs(ctx, canvas, press))
         };
@@ -475,18 +475,25 @@ fn remap_mods(mods: &[(usize, Mods)], kept: &[bool]) -> Vec<(usize, Mods)> {
 }
 
 /// Whether `press`, a page key (Page Up or Down, Home, End) or an arrow with Cmd, Ctrl or Alt, of the window's document
-/// canvas `canvas`, focused or the unfocused window's key target, runs the command the window's keymap binds it to
-/// (`commands::runs_now`): that app shortcut goes ahead of the canvas's page scroll (Q370) and of its nudge. A plain
-/// arrow and one with Shift alone are the canvas's steps whatever is bound to them. A canvas's editor part keeps its keys
-/// as its input.
+/// canvas `canvas`, focused or the unfocused window's key target, belongs to the command the window's keymap binds it to:
+/// that app shortcut goes ahead of the canvas's page scroll (Q370) and of its nudge. A page key does when its command runs
+/// now (`commands::runs_now`). An arrow does when its binding applies to the canvas (`commands::binds_on_canvas`), also
+/// while the command is disabled, so a repeated Zoom Out nudges nothing at the smallest zoom; another panel's binding
+/// leaves the arrow a nudge. A plain arrow and one with Shift alone are the canvas's steps whatever is bound to them. A
+/// canvas's editor part keeps its keys as its input.
 fn canvas_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
     let keys = &canvas.stop.keys;
-    let candidate = matches!(press.key, Key::PageUp | Key::PageDown | Key::Home | Key::End)
-        || (is_arrow(press.key) && (press.mods.cmd || press.mods.ctrl || press.mods.alt));
-    keys.chrome_key
-        && !keys.is_document_editor()
-        && candidate
-        && commands::runs_now(ctx, crate::runtime::egui::pass::current_viewport(ctx), &Chord { mods: press.mods, key: press.key })
+    if !keys.chrome_key || keys.is_document_editor() {
+        return false;
+    }
+    let (viewport, chord) = (crate::runtime::egui::pass::current_viewport(ctx), Chord { mods: press.mods, key: press.key });
+    match press.key {
+        Key::PageUp | Key::PageDown | Key::Home | Key::End => commands::runs_now(ctx, viewport, &chord),
+        key if is_arrow(key) && (press.mods.cmd || press.mods.ctrl || press.mods.alt) => {
+            commands::binds_on_canvas(ctx, viewport, canvas.stop.id, &chord)
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn push(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, intent: Intent, horizontal: bool) {

@@ -83,7 +83,68 @@ pub struct TransformOverlay<'a, W> {
     inside_arrow_pointer: bool,
     context_menu_reach: Option<f32>,
     rotate_pointer_reach: Option<BoundsReach>,
+    control_bands: Option<ControlZones>,
     id: IdSource,
+}
+
+/// The measured zones of [`TransformOverlay::control_bands`], in screen points. Each starts at 0, which keeps no reach:
+/// set the ones the host measured by name.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct ControlZones {
+    /// How far inside the box an edge takes a press; a negative value starts the edges that far outside their lines.
+    pub inside: f32,
+    /// How far outside the box an edge takes a press.
+    pub outside: f32,
+    /// The half side of a corner's square.
+    pub corner: f32,
+    /// How far outside the box a press rotates it, read only with [`RotateZone::Band`].
+    pub rotate: f32,
+    /// How far from a corner or a middle handle it takes a press: the reach of the handles. The box must be large
+    /// enough for it: where a side is shorter than twice this, the corners share the inside.
+    pub handles: f32,
+}
+
+impl ControlZones {
+    /// The zones with no reach; the same as [`ControlZones::default`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// With `inside` as the edges' inward reach.
+    #[must_use]
+    pub fn inside(mut self, inside: f32) -> Self {
+        self.inside = inside;
+        self
+    }
+
+    /// With `outside` as the edges' outward reach.
+    #[must_use]
+    pub fn outside(mut self, outside: f32) -> Self {
+        self.outside = outside;
+        self
+    }
+
+    /// With `corner` as the half side of a corner's square.
+    #[must_use]
+    pub fn corner(mut self, corner: f32) -> Self {
+        self.corner = corner;
+        self
+    }
+
+    /// With `rotate` as the reach of the rotate band.
+    #[must_use]
+    pub fn rotate(mut self, rotate: f32) -> Self {
+        self.rotate = rotate;
+        self
+    }
+
+    /// With `handles` as the reach of the corner and middle handles.
+    #[must_use]
+    pub fn handles(mut self, handles: f32) -> Self {
+        self.handles = handles;
+        self
+    }
 }
 
 impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
@@ -102,6 +163,7 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
             inside_arrow_pointer: false,
             context_menu_reach: None,
             rotate_pointer_reach: None,
+            control_bands: None,
             id: IdSource::Auto,
         }
     }
@@ -185,6 +247,19 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
         self
     }
 
+    /// Measured zones for the box in screen points, in place of the shared ones: [`TransformBox::control_bands`] with
+    /// the `inside`, `outside`, `corner` and `rotate` of `zones`, and [`TransformBox::control_handles`] and
+    /// [`TransformBox::control_corners`] with its `handles`. For a rectangular box, as at the start of a drag.
+    /// The box takes them only with [`RotateZone::Outside`] (the default) or [`RotateZone::Band`]; with
+    /// [`RotateZone::Border`], [`RotateZone::Knob`] or [`RotateZone::Handle`], or in a reach that is not the whole box,
+    /// all of them, `handles` too, are dropped and the box keeps the shared zones. With [`RotateZone::Outside`] `rotate`
+    /// is not read; with [`RotateZone::Band`] it must be greater than `outside`, or they are dropped as well.
+    #[must_use]
+    pub fn control_bands(mut self, zones: ControlZones) -> Self {
+        self.control_bands = Some(zones);
+        self
+    }
+
     /// The app's own box rules in place of [`TransformSession::box_rules`]: a 45° rotate step, a Move tool's rules.
     /// The session's mode and what it allows still win.
     #[must_use]
@@ -214,6 +289,7 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
         rules.allow = session.allows();
         let mut tbox = TransformBox::new(self.label.clone(), Bind::given(*session.state()), session.rect(), session.skew_v())
             .rules(rules)
+            .held_reading(session.reading_at_rest())
             .reference_point(session.reference_point())
             .reach(self.reach)
             .rotate_zone(self.rotate_zone)
@@ -227,6 +303,12 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
         }
         if let Some(reach) = self.rotate_pointer_reach {
             tbox = tbox.rotate_pointer_reach(reach);
+        }
+        if let Some(zones) = self.control_bands {
+            tbox = tbox
+                .control_bands(zones.inside, zones.outside, zones.corner, zones.rotate)
+                .control_handles(zones.handles)
+                .control_corners(zones.handles);
         }
         let shown = tbox.show_at(ui, rect);
         out.edits.extend(shown.edit.events.iter().cloned().map(TransformEdit::Box));
