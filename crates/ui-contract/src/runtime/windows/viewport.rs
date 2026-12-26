@@ -276,6 +276,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             });
         }
         body(ui);
+        if spec.kind == WindowKind::Tool {
+            give_keys_back_after_click(&ctx, viewport);
+        }
         if chrome == WindowChrome::Integrated && os == Os::Windows {
             route_hit_test(&ctx, viewport);
             keep_borderless(&ctx, viewport);
@@ -532,14 +535,7 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId) {
         return;
     }
     let now = crate::runtime::egui::pass::now(ctx);
-    // A child window's own pass reads its facts before the root's listing of it catches up: its recorded facts win.
-    let reported: Vec<(ViewportId, viewports::Facts)> = viewports::reported(ctx)
-        .into_iter()
-        .map(|(id, listed)| {
-            let own = if id == ViewportId::ROOT { None } else { PerViewport::<Record>::with(ctx, id, |record| record.facts) };
-            (id, own.unwrap_or(listed))
-        })
-        .collect();
+    let reported = reported_facts(ctx);
     let back = PerViewport::<Record>::with(ctx, viewport, |record| {
         let (to, due) = record.focus_back?;
         let elsewhere = reported.iter().any(|(id, facts)| *id != viewport && *id != to && facts.focus_reported);
@@ -555,19 +551,36 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId) {
     });
     // A window that closed gets no focus.
     let Some((to, facts)) = back.and_then(|to| reported.iter().find(|(id, _)| *id == to).copied()) else { return };
-    // A child window whose own pass has not run in this frame may have been minimized since: it takes the focus back in
-    // its own pass, which reads it now.
+    return_focus_when_current(ctx, to, viewport, &facts);
+}
+
+/// The facts of every window the app reports, a child window's own recorded facts winning over the root's listing of
+/// it: a child window's own pass reads its facts before the root's listing catches up.
+fn reported_facts(ctx: &Context) -> Vec<(ViewportId, viewports::Facts)> {
+    viewports::reported(ctx)
+        .into_iter()
+        .map(|(id, listed)| {
+            let own = if id == ViewportId::ROOT { None } else { PerViewport::<Record>::with(ctx, id, |record| record.facts) };
+            (id, own.unwrap_or(listed))
+        })
+        .collect()
+}
+
+/// Gives the focus back to `to` from the palette `from`, as [`return_focus`] does, once `to`'s facts are current: a
+/// child window whose own pass has not run in this frame may have been minimized since, so it takes the focus back in
+/// its own pass, which reads it now.
+fn return_focus_when_current(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewports::Facts) {
     let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
     if to != ViewportId::ROOT && PerViewport::<Record>::with(ctx, to, |record| record.facts_frame) != Some(frame) {
-        let due = now + super::FOCUS_HANDOFF_WAIT;
+        let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
         shared(ctx, |shared| {
             shared.focus_return_pending.retain(|(window, _, _)| *window != to);
-            shared.focus_return_pending.push((to, viewport, due));
+            shared.focus_return_pending.push((to, from, due));
         });
         crate::runtime::egui::repaint::request_of(ctx, to);
         return;
     }
-    return_focus(ctx, to, viewport, &facts);
+    return_focus(ctx, to, from, facts);
 }
 
 /// The pass of `viewport` runs with its current `facts`: a focus return decided before it ran ([`hand_focus_back`])
@@ -578,9 +591,39 @@ pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, fac
         let at = shared.focus_return_pending.iter().position(|(to, _, _)| *to == viewport)?;
         Some(shared.focus_return_pending.remove(at))
     });
-    if let Some((_, from, _)) = pending.filter(|(_, _, due)| now <= *due) {
-        return_focus(ctx, viewport, from, facts);
+    let Some((_, from, _)) = pending.filter(|(_, _, due)| now <= *due) else { return };
+    // The palette may give the focus away only while it still holds it: a third window that took the focus meanwhile,
+    // or a popup window on its way to it, keeps it. The windows' live listing counts, since a window's recorded facts
+    // are only as recent as its own last pass.
+    let elsewhere = viewports::reported(ctx).iter().any(|(id, listed)| *id != viewport && *id != from && listed.focus_reported);
+    if elsewhere || shared(ctx, |shared| !shared.focus_opening.is_empty()) {
+        return;
     }
+    return_focus(ctx, viewport, from, facts);
+}
+
+/// A tool window gives the keyboard back after a click in it, as palettes do: the keys stay with the window the user
+/// works in, so its shortcuts and keys such as Return and Space reach it. The click is judged in the pass after it, once
+/// what it opened shows: a click that left the keyboard in a text field, or that opened a menu or other popup, keeps it.
+fn give_keys_back_after_click(ctx: &Context, viewport: ViewportId) {
+    let focused = viewports::current(ctx).focus_reported;
+    let clicked = focused && ctx.input(|input| input.pointer.any_click());
+    let judge = PerViewport::<Record>::with(ctx, viewport, |record| std::mem::replace(&mut record.keys_back_after_click, clicked));
+    if clicked {
+        ctx.request_repaint_of(viewport);
+    }
+    if !judge || clicked || !focused {
+        return;
+    }
+    let typing = crate::runtime::egui::focus::focused(ctx).is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
+    let opening = shared(ctx, |shared| !shared.focus_opening.is_empty());
+    if typing || opening || crate::runtime::overlay::popup_or_modal_open(ctx) {
+        return;
+    }
+    let to = shared(ctx, |shared| shared.stacking.iter().rev().copied().find(|shown| *shown != viewport));
+    // A window that closed gets no focus.
+    let Some((to, facts)) = to.and_then(|to| reported_facts(ctx).into_iter().find(|(id, _)| *id == to)) else { return };
+    return_focus_when_current(ctx, to, viewport, &facts);
 }
 
 /// Gives the focus back to `to`, whose current facts are `facts`, from the palette `from` if no modal blocks it and no

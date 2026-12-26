@@ -13863,3 +13863,76 @@ fn native_geometry_survives_root_passes_and_reports_only_update_changed_axes() {
         });
     }
 }
+
+/// What a click in a palette holding the keyboard does: one frame with the main window focused before, the press and
+/// the release in the palette's window, then a few frames. Returns how often the main window was asked for the focus.
+fn focus_requests_after_click_in_palette(content: impl Fn(&mut egui::Ui)) -> usize {
+    let at = Pos2::new(20.0, 20.0);
+    focus_requests_after_release_in_palette(at, content)
+}
+
+/// As [`focus_requests_after_click_in_palette`], with the release at `up`: away from the press, the click is a drag.
+fn focus_requests_after_release_in_palette(up: Pos2, content: impl Fn(&mut egui::Ui)) -> usize {
+    let windows = on_x11();
+    let palette = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(150.0, 300.0));
+    let frame = |main: bool, child: Vec<Event>| {
+        windows.root_info(focus(main));
+        windows.child_info(ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), focused: Some(!main), ..ViewportInfo::default() });
+        windows.frame(vec![], child, |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| content(ui));
+        })
+    };
+    for _ in 0..4 {
+        frame(true, vec![]);
+    }
+    let at = Pos2::new(20.0, 20.0);
+    frame(false, vec![moved(at), press(at)]);
+    let mut outs = vec![frame(false, vec![moved(up), release(up)])];
+    outs.extend((0..3).map(|_| frame(false, vec![])));
+    outs.iter().map(|out| focus_requests(out, ViewportId::ROOT)).sum()
+}
+
+/// A click on a button in a tool palette gives the keyboard back to the main window, so keys such as Return and Space
+/// reach the canvas right after the user picks a tool in a floating panel.
+#[trial]
+fn a_click_in_a_palette_gives_the_keyboard_back_to_the_main_window() {
+    let requests = focus_requests_after_click_in_palette(|ui| {
+        let _ = ui.button("Pencil");
+    });
+    assert!(requests > 0, "the click gives the keyboard back");
+}
+
+/// A click into a text field of a palette keeps the keyboard there, for the typing.
+#[trial]
+fn a_click_into_a_palette_text_field_keeps_the_keyboard() {
+    let text = RefCell::new(String::from("12"));
+    let requests = focus_requests_after_click_in_palette(|ui| {
+        let _ = ui.text_edit_singleline(&mut *text.borrow_mut());
+    });
+    assert_eq!(requests, 0, "the text field keeps the keyboard");
+}
+
+/// A click that opens a menu in a palette keeps the keyboard with the palette, for the menu's keys.
+#[trial]
+fn a_click_that_opens_a_menu_in_a_palette_keeps_the_keyboard() {
+    let open = Cell::new(false);
+    let requests = focus_requests_after_click_in_palette(|ui| {
+        if ui.button("Brush").clicked() {
+            open.set(true);
+        }
+        if open.get() {
+            Modal { common: Common::new(), props: menu_layer() }.id_salt("menu").show(ui, |_, _| {});
+        }
+    });
+    assert!(open.get(), "the click opened the menu");
+    assert_eq!(requests, 0, "the menu keeps the keyboard");
+}
+
+/// A drag that ends in a palette, such as on a slider, is no click: the keyboard stays where it is.
+#[trial]
+fn a_drag_in_a_palette_keeps_the_keyboard() {
+    let requests = focus_requests_after_release_in_palette(Pos2::new(120.0, 20.0), |ui| {
+        let _ = ui.button("Pencil");
+    });
+    assert_eq!(requests, 0, "a drag is no click");
+}
