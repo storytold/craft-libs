@@ -15,8 +15,8 @@ use wasm_bindgen::{JsCast as _, JsValue};
 use web_sys::js_sys;
 
 use crate::{
-    FontIndex, FontsProblem, Inbox, Incoming, MAX_FONT_INDEX_URL_BYTES, MAX_FONT_INDEXES, Mode, Outgoing, SaveKind, VERSION, check_font_index_len,
-    check_font_index_url, cleaned_name, file_name, message_type,
+    Chrome, ChromeValue, FontIndex, FontsProblem, Inbox, Incoming, MAX_FONT_INDEX_URL_BYTES, MAX_FONT_INDEXES, Mode, Outgoing, SaveKind, VERSION,
+    check_font_index_len, check_font_index_url, cleaned_name, file_name, message_type,
 };
 
 /// A file the host passes in, not yet copied into the app's memory: [`FileData::bytes`] measures
@@ -172,6 +172,12 @@ impl FontIndexView {
             Self::Url { url, sha256 } => FontIndex::from_url(url, sha256),
         }
     }
+}
+
+/// The frame the app on `canvas` draws ([`Chrome::detect`]), whether or not a host is connected.
+pub fn chrome(canvas: &web_sys::Element) -> Chrome {
+    let query = web_sys::window().and_then(|window| window.location().search().ok()).unwrap_or_default();
+    Chrome::detect(&query, canvas.get_attribute("data-chrome").as_deref())
 }
 
 /// The length in bytes of bytes a host passed in, to check against a size limit before copying
@@ -426,6 +432,17 @@ impl Host {
     /// `reads_files`: it takes a `File`/`Blob` and reads it in slices.
     pub fn post_ready(&self, app_version: &str, reads_files: bool) -> Result<(), String> {
         self.post(Outgoing::Ready, &[("version", VERSION.into()), ("appVersion", app_version.into()), ("file", reads_files.into())], None)
+    }
+
+    /// [`Host::post_ready`] that also lists, in `chrome`, the values the app honours, so the host
+    /// need not cover the app's frame for those.
+    pub fn post_ready_honouring_chrome(&self, app_version: &str, reads_files: bool, honours: &[ChromeValue]) -> Result<(), String> {
+        let values: js_sys::Array = honours.iter().map(|value| JsValue::from_str(value.as_str())).collect();
+        self.post(
+            Outgoing::Ready,
+            &[("version", VERSION.into()), ("appVersion", app_version.into()), ("file", reads_files.into()), ("chrome", values.into())],
+            None,
+        )
     }
 
     /// Unsaved changes appeared or went away. Repeats of the last state reported are not sent.
@@ -707,6 +724,39 @@ mod tests {
 
     fn obj(fields: &[(&str, JsValue)]) -> JsValue {
         object(&[], fields).expect("an object").into()
+    }
+
+    #[wasm_bindgen_test]
+    fn chrome_reads_the_canvas_attribute() {
+        let document = web_sys::window().unwrap().document().unwrap();
+        let canvas = document.create_element("canvas").unwrap();
+        assert_eq!(chrome(&canvas), Chrome::FULL);
+        canvas.set_attribute("data-chrome", "nofiletab").unwrap();
+        assert_eq!(chrome(&canvas), Chrome { title_bar: true, file_tab: false });
+        canvas.set_attribute("data-chrome", "none").unwrap();
+        assert_eq!(chrome(&canvas), Chrome { title_bar: false, file_tab: false });
+    }
+
+    #[wasm_bindgen_test]
+    fn ready_lists_the_chrome_values_only_for_an_app_that_honours_them() {
+        forget_connection();
+        let canvas = web_sys::window().unwrap().document().unwrap().create_element("canvas").unwrap();
+        canvas.set_attribute("data-host", "page").unwrap();
+        let host = Host::connect("chrome-test", &canvas).unwrap();
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let messages = received.clone();
+        let ready = Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |event: web_sys::CustomEvent| {
+            messages.borrow_mut().push(get(&event.detail(), "chrome"));
+        });
+        canvas.add_event_listener_with_callback("chrome-test:ready", ready.as_ref().unchecked_ref()).unwrap();
+        host.post_ready("1.0.0", false).unwrap();
+        host.post_ready_honouring_chrome("1.0.0", true, &ChromeValue::GRIDCRAFT).unwrap();
+        let received = received.borrow();
+        assert_eq!(received.len(), 2);
+        assert!(received[0].is_undefined(), "plain ready carries no chrome field");
+        let values: Vec<String> = js_sys::Array::from(&received[1]).iter().map(|value| value.as_string().unwrap()).collect();
+        assert_eq!(values, ["none", "notitlebar", "nofiletab"]);
+        forget_connection();
     }
 
     #[wasm_bindgen_test]
