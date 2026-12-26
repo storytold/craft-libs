@@ -495,18 +495,42 @@ fn lin_arg(a: &[MNode], s: &mut String, depth: usize) {
         return;
     }
     for (i, n) in a.iter().enumerate() {
+        // A numerator, limit base or accent base starting with a number right after a digit, `.` or `,`
+        // would continue the number before it (`2.` then `5/3` reads `2.5/3`, `2` then `3̂` reads `23̂`).
+        // The operand takes everything before the `/` or mark, so brackets can't keep them apart; a
+        // space does.
+        if matches!(n, MNode::Frac { .. } | MNode::Lim { .. } | MNode::Acc { .. })
+            && s.chars().next_back().is_some_and(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+            && first_lin_char(n).is_some_and(|c| c.is_ascii_digit() || c == '.')
+        {
+            s.push(' ');
+        }
+        // A script right after an item is that item's, so a pre-script is written after a space unless
+        // it opens the argument or follows an operator, as the parser reads it (`a _1^n▒Y`, `)
+        // _1^n▒Y`; `+_1^n▒Y`).
+        if matches!(n, MNode::Script { kind: ScriptKind::Pre, .. })
+            && i > 0
+            && !matches!(&a[i - 1], MNode::Run(r) if r.text.chars().next_back().is_some_and(|c| {
+                crate::math_linear::is_boundary(c) && c != '#' && !crate::math_linear::is_closer(c)
+            }))
+        {
+            s.push(' ');
+        }
         lin_node(n, s, depth + 1);
-        // A bare script or limit ends at a space: a letter, digit or period after it is its own item.
-        if matches!(n, MNode::Script { kind, .. } if *kind != ScriptKind::Pre) || matches!(n, MNode::Lim { .. }) {
-            let ends_bare = s.chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '.');
-            // So does a `,` before a digit: a number script reads it as part of the number (`x^2,3`).
-            let comma_digit = || {
-                let mut cs = a[i + 1..].iter().map_while(|n| if let MNode::Run(r) = n { Some(r.text.chars()) } else { None }).flatten();
-                cs.next() == Some(',') && cs.next().is_some_and(|c| c.is_ascii_digit())
-            };
-            if ends_bare && (a.get(i + 1).and_then(first_lin_char).is_some_and(|c| c.is_alphanumeric() || c == '.') || comma_digit()) {
-                s.push(' ');
-            }
+        // A structure written with a bare last operand (a script, `a/2`, `√2`, `∑▒2`, `sin 2`, `¯2`…)
+        // ends at a space: a letter, digit or period after it would join that operand (`a/2` then
+        // `3` as `a/23` reads back as a over 23), and so would a `,` before a digit, which a number
+        // takes (`x^2,3`).
+        let ends_bare = s.chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '.');
+        let comma_digit = || {
+            let mut cs = a[i + 1..].iter().map_while(|n| if let MNode::Run(r) = n { Some(r.text.chars()) } else { None }).flatten();
+            cs.next() == Some(',') && cs.next().is_some_and(|c| c.is_ascii_digit())
+        };
+        if !matches!(n, MNode::Run(_))
+            && ends_bare
+            && (a.get(i + 1).and_then(first_lin_char).is_some_and(|c| c.is_alphanumeric() || c == '.') || comma_digit())
+        {
+            s.push(' ');
         }
     }
 }
@@ -517,7 +541,7 @@ fn first_lin_char(n: &MNode) -> Option<char> {
         MNode::Run(r) => r.text.chars().next(),
         MNode::Func { name, .. } => name.first().and_then(first_lin_char),
         MNode::Script { kind, base, .. } if *kind != ScriptKind::Pre => base.first().and_then(first_lin_char),
-        MNode::Lim { e, .. } => e.first().and_then(first_lin_char),
+        MNode::Lim { e, .. } | MNode::Acc { e, .. } => e.first().and_then(first_lin_char),
         MNode::Frac { num, .. } => num.first().and_then(first_lin_char),
         _ => None,
     }
@@ -566,8 +590,9 @@ fn lin_operand(a: &[MNode], s: &mut String, depth: usize) {
 /// writes it. The parser reads them back as grouping only, so `〖a^b〗^c` keeps its tree, where
 /// `(a^b)^c` would gain a visible delimiter (#6075). A base that is itself one invisible delimiter
 /// (LaTeX `\left.a\right.`) gets an outer pair too, so the inner one reads back as that delimiter.
-/// So does an operator (`⊗`, `×`, `<`…): a script after one reads as a pre-script, so `⊗_i` would
-/// come back as `⊗` and a pre-script, where `〖⊗〗_i` keeps it the base. And so does a run of several
+/// So does an operator (`⊗`, `×`, `<`…): a script after most of them reads as a pre-script, so `⊗_i`
+/// would come back as `⊗` and a pre-script, where `〖⊗〗_i` keeps it the base; a closer stays bare,
+/// since inside `〖…〗` it would end the group early and leave a stray `〗`. And so does a run of several
 /// letters: the parser attaches a script to the last character before it (`mc^2` is `m`, `c²`), so
 /// `mc` is written `〖mc〗^2`, as Word linearizes it (#6228). A number (`10^3`, as Word writes it) and
 /// an upright function name (`sin^2`, read whole as a name) stay bare.
@@ -575,7 +600,7 @@ fn lin_base(a: &[MNode], s: &mut String, depth: usize) {
     let mut inner = String::new();
     lin_arg(a, &mut inner, depth);
     let invisible = matches!(a, [MNode::Delim { beg: None, end: None, elems, .. }] if elems.len() == 1);
-    let operator = matches!(a, [MNode::Run(r)] if r.text.chars().all(crate::math_linear::is_boundary));
+    let operator = matches!(a, [MNode::Run(r)] if r.text.chars().all(|c| crate::math_linear::is_boundary(c) && !crate::math_linear::is_closer(c)));
     let name = |r: &MRun| r.sty == Some(MSty::Plain) && crate::math_linear::FUNCTION_NAMES.contains(&r.text.as_str());
     // A number by the parser's rule (`1,000`, `2.5`, `.5`) is one item, so it stays bare too.
     let number = matches!(a, [MNode::Run(r)] if is_number(&r.text));
@@ -601,7 +626,10 @@ fn lin_script(a: &[MNode], s: &mut String, depth: usize) {
         && r.text.chars().nth(1).is_some()
     {
         let upright_name = r.sty == Some(MSty::Plain) && crate::math_linear::FUNCTION_NAMES.contains(&r.text.as_str());
-        let number = r.text.starts_with(|c: char| c.is_ascii_digit()) && r.text.chars().all(|c| c.is_alphanumeric() || c == '.');
+        // A point continues a number only before a digit: `2.` and `2..3` keep their brackets.
+        let cs: Vec<char> = r.text.chars().collect();
+        let number = cs.first().is_some_and(char::is_ascii_digit)
+            && cs.iter().enumerate().all(|(k, c)| c.is_alphanumeric() || (*c == '.' && cs.get(k + 1).is_some_and(char::is_ascii_digit)));
         let word = r.text.starts_with(char::is_alphabetic) && r.text.chars().all(char::is_alphanumeric);
         let upright_other = r.sty == Some(MSty::Plain) && !upright_name;
         if upright_other || (!number && !word) {
