@@ -7,10 +7,8 @@
 //! From CADCraft's `cadcraft-io` (`dxf_read/entities.rs` `acad_table` and `dxf_table.rs`
 //! `read_table_style`, 5a6aa9b6).
 
-use std::borrow::Cow;
-
 use super::document::Record;
-use super::{Color, Groups, Lineweight, Point, outside_app};
+use super::{Color, Groups, Lineweight, Point, outside_app, own_tags};
 use crate::Tag;
 
 /// Most rows, and most columns, a table keeps.
@@ -70,12 +68,6 @@ fn from_marker<'a>(tags: &'a [Tag], marker: &str) -> &'a [Tag] {
     let tail = tags.get(start..).unwrap_or(&[]);
     let end = outside_app(tail).find(|(_, t)| t.code >= 1000).map_or(tail.len(), |(i, _)| i);
     tail.get(..end).unwrap_or(&[])
-}
-
-/// The tags without the application-defined groups among them, which may hold any code. Only tags
-/// that have such a group are copied.
-fn own_tags(tags: &[Tag]) -> Cow<'_, [Tag]> {
-    if tags.iter().any(|t| t.code == 102) { Cow::Owned(outside_app(tags).map(|(_, t)| t.clone()).collect()) } else { Cow::Borrowed(tags) }
 }
 
 impl Table {

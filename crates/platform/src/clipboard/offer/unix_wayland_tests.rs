@@ -19,7 +19,8 @@ use wayland_server::protocol::wl_data_device_manager::{self as device_manager, W
 use wayland_server::protocol::wl_seat::WlSeat;
 use wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource};
 
-use super::State;
+use super::x11_receipt::ReceiptTracker;
+use super::{ATTACHED_WAYLAND_CLIENT, State, WAYLAND_DISPLAY, WaylandClipboard};
 use crate::clipboard::backend::SystemClipboard;
 use crate::clipboard::types::{ClipboardError, GNOME_COPIED_FILES, SVG, TEXT, URI_LIST};
 
@@ -36,6 +37,7 @@ struct Compositor {
     formats: Vec<&'static str>,
     /// Whether another copy replaces the selection during each transfer.
     replaces: bool,
+    svg: &'static [u8],
     device: Option<ExtDataControlDeviceV1>,
 }
 
@@ -43,9 +45,11 @@ impl Compositor {
     fn new(session: Session) -> Self {
         let (formats, replaces) = match session {
             Session::Replaced(format) => (vec![format], true),
+            Session::EmptySvg => (vec![SVG, URI_LIST], false),
             _ => (vec![SVG, TEXT], false),
         };
-        Self { formats, replaces, device: None }
+        let svg: &'static [u8] = if session == Session::EmptySvg { b"" } else { SVG_BYTES };
+        Self { formats, replaces, svg, device: None }
     }
 
     /// Makes a new offer the selection.
@@ -129,7 +133,7 @@ impl Dispatch<ExtDataControlOfferV1, ()> for Compositor {
                 state.select(client, display);
             }
             let bytes = match mime_type.as_str() {
-                SVG => SVG_BYTES,
+                SVG => state.svg,
                 URI_LIST => URI_LIST_BYTES,
                 GNOME_COPIED_FILES => GNOME_LIST_BYTES,
                 _ => TEXT_BYTES,
@@ -161,6 +165,8 @@ enum Session {
     Inherited,
     /// [`Session::Both`] offering this format alone, where another copy replaces the selection during each transfer.
     Replaced(&'static str),
+    /// [`Session::Both`] offering an SVG without a byte in it beside a file list.
+    EmptySvg,
 }
 
 /// Serves one client until it disconnects.
@@ -238,6 +244,41 @@ fn an_unattached_clipboard_captures_the_data_control_offer() {
     let paste = clipboard.read_paste_from(&offer, 1024, 1).unwrap();
     assert_eq!(paste.svg.as_deref(), Some(SVG_BYTES));
     assert_eq!(paste.text.as_deref().map(str::as_bytes), Some(TEXT_BYTES));
+}
+
+#[test]
+fn a_paste_with_an_empty_svg_reads_the_files() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_paste_with_an_empty_svg_reads_the_files", Session::EmptySvg);
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.track_offers();
+    let offer = clipboard.capture_offer().expect("the data-control offer");
+    let paste = clipboard.read_paste_from(&offer, 1024, 1).unwrap();
+    assert_eq!(paste.svg, None);
+    assert_eq!(paste.files, Some(vec!["/".into()]));
+}
+
+#[test]
+fn x11_offers_are_not_used_once_reads_go_to_an_attached_display() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("x11_offers_are_not_used_once_reads_go_to_an_attached_display", Session::Both);
+    }
+    let mut state = State::new();
+    state.receipt_tracker = Some(Arc::new(ReceiptTracker::stopped_after_one()));
+    let offer = {
+        let slot = WAYLAND_DISPLAY.lock().unwrap();
+        assert!(slot.is_none());
+        state.capture_x11_offer().expect("the display lock does not hide the X11 offer")
+    };
+    // Simulate another clipboard attaching the app's display.
+    let client = Arc::new(WaylandClipboard::start_data_control("craft-attached-display").unwrap().unwrap());
+    *WAYLAND_DISPLAY.lock().unwrap() = Some(Arc::downgrade(&client));
+    *ATTACHED_WAYLAND_CLIENT.lock().unwrap() = Some(Arc::downgrade(&client));
+    assert!(state.capture_x11_offer().is_none(), "the X11 selection can hold another copy");
+    assert_eq!(super::read_x11_files(&mut state, &offer, 1), Err(ClipboardError::Changed));
+    assert!(state.wayland_clipboard().is_some(), "an ordinary read takes up the attached display");
+    assert!(state.receipt_tracker.is_none(), "X11 is no longer observed");
 }
 
 /// Runs the test named `name` in one [`Session::Replaced`] for each of `formats`. `true` in the child process, which
