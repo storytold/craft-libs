@@ -490,10 +490,9 @@ fn a_turned_view_stops_with_100_points_of_its_turned_bounds_in_view() {
     assert!((f64::from(kept) - LEFT_IN_VIEW).abs() <= SHOWN, "the turned bounds keep {kept} points in view");
 }
 
-/// A flick glide keeps today's run: the issue does not measure whether a glide stops at the limit, so it goes on past
-/// it. With Flick Panning off the same release stops where the drag stopped.
+/// A flick released at the limit stays there, as the same release does with Flick Panning off (photocraft#32944).
 #[trial]
-fn a_flick_glide_keeps_today_s_run_past_the_limit_and_flick_off_stops_at_it() {
+fn a_flick_released_at_the_limit_stays_there_with_flick_panning_on_and_off() {
     for flick in [true, false] {
         let label = if flick { "Flick Panning on" } else { "Flick Panning off" };
         let navigation = options(|o| (o.overscroll, o.flick_panning) = (true, flick));
@@ -510,12 +509,66 @@ fn a_flick_glide_keeps_today_s_run_past_the_limit_and_flick_off_stops_at_it() {
             rig.tick(FRAME, Vec::new());
         }
         let after = rig.view().center.x;
-        if flick {
-            assert!(after < at_release - 1.0, "{label}: the glide runs on: {at_release} -> {after}");
-            assert!(after < past_start(Axis::X, 1.0), "{label}: and past the drag's limit: {after}");
-        } else {
-            assert_eq!(after, at_release, "{label}: the release starts no glide: {at_release} -> {after}");
+        assert!((after - past_start(Axis::X, 1.0)).abs() < SHOWN, "{label}: the view stands at the drag's limit: {after}");
+        assert_eq!(after, at_release, "{label}: the release moves it no further: {at_release} -> {after}");
+    }
+}
+
+/// A flick released inside the limits glides to the limit of the axis that reaches it, without passing it or bouncing,
+/// and runs on along the other axis (photocraft#32944).
+#[trial]
+fn a_glide_stops_at_the_limit_of_one_axis_and_runs_on_along_the_other() {
+    let navigation = options(|o| o.overscroll = true);
+    let mut rig = Rig::new(HandTool::new(navigation), navigation, None, DOCUMENT, 1.0);
+    let from = Pos2::new(1100.0, 600.0);
+    let to = Pos2::new(400.0, 400.0);
+    rig.press(from);
+    rig.drag_to(from, to, 8, FRAME);
+    rig.tick(FRAME, vec![pointer::release(to)]);
+    let limit = past_end(Axis::X, DOCUMENT, 1.0);
+    let mut last = rig.view().center;
+    assert!(last.x < limit - 100.0, "the release is well inside the limit: {last:?}");
+    let mut at_limit = None;
+    for _ in 0..150 {
+        rig.tick(FRAME, Vec::new());
+        let center = rig.view().center;
+        assert!(center.x < limit + SHOWN, "the glide does not pass the limit {limit}: {center:?}");
+        assert!(center.x >= last.x, "and does not bounce off it: {last:?} -> {center:?}");
+        if at_limit.is_none() && center.x > limit - SHOWN {
+            at_limit = Some(center);
         }
+        last = center;
+    }
+    let at_limit = at_limit.expect("the glide reaches the limit");
+    assert!(last.y > at_limit.y + 50.0, "the other axis glides on: {at_limit:?} -> {last:?}");
+    assert!(last.y < past_end(Axis::Y, DOCUMENT, 1.0) - SHOWN, "and ends inside its own limit: {last:?}");
+}
+
+/// A glide inside the limits runs as far in a window whose scroll bars cover two edges as without them. The center
+/// passes zero at a fractional zoom, where measuring the limit in the uncovered part rounds it (photocraft#32944).
+#[trial]
+fn a_glide_inside_the_limits_runs_as_far_beside_covered_edges() {
+    let navigation = options(|o| o.overscroll = true);
+    let glided = |covered: CoveredEdges, rotation: f64| {
+        let target = ViewTarget::new(DOCUMENT).covered(covered);
+        let mut rig = Rig::with_target(HandTool::new(navigation), navigation, None, target, 1.3);
+        let mut start = rig.view();
+        (start.center.x, start.rotation) = (60.0, rotation);
+        rig.view.set(start);
+        let (from, to) = (Pos2::new(620.0, 400.0), Pos2::new(700.0, 400.0));
+        rig.press(from);
+        rig.drag_to(from, to, 8, FRAME);
+        rig.tick(FRAME, vec![pointer::release(to)]);
+        let released = rig.view().center;
+        for _ in 0..90 {
+            rig.tick(FRAME, Vec::new());
+        }
+        (rig.view().center - released).hypot()
+    };
+    for rotation in [0.0, 30.0] {
+        let (open, beside_bars) = (glided(CoveredEdges::default(), rotation), glided(CoveredEdges::new(0.0, 0.0, 16.0, 16.0), rotation));
+        assert!(open > 50.0, "turned {rotation}: the flick glides: {open}");
+        assert!((beside_bars - open).abs() < SHOWN, "turned {rotation}: {beside_bars} beside the bars, {open} without them");
     }
 }
 

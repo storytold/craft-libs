@@ -234,6 +234,13 @@ impl FlickPan {
         self.velocity.is_some()
     }
 
+    /// Ends the glide along the screen's x axis, its y axis or both: the view hit its limit there. What is left goes
+    /// on, unless it is slower than a glide ends at.
+    pub(crate) fn stop_axes(&mut self, x: bool, y: bool) {
+        self.velocity =
+            self.velocity.map(|v| Vec2::new(if x { 0.0 } else { v.x }, if y { 0.0 } else { v.y })).filter(|v| v.length() >= Self::MIN_SPEED);
+    }
+
     /// Stops a glide and forgets the drag (the view hit a limit, a click, a key).
     pub fn stop(&mut self) {
         self.velocity = None;
