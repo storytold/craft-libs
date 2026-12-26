@@ -23,10 +23,12 @@ use super::types::{BITMAP, EMF, EPS, HTML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_
 use super::types::{ClipboardError, ClipboardImage, Flavor};
 
 /// The slow part of a read, run off the UI thread ([`ClipboardBackend::read_later`]); `None` when it reads nothing.
+/// On macOS [`SystemClipboard`]'s may ask the pasteboard, so there it must run on the thread that draws.
 pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
 
 /// The slow part of a read, run off the UI thread ([`ClipboardBackend::try_read_later`]); `Ok(None)` when it reads
-/// nothing, and the read's error (an image over the limit, a busy clipboard) when it fails.
+/// nothing, and the read's error (an image over the limit, a busy clipboard) when it fails. On macOS
+/// [`SystemClipboard`]'s may ask the pasteboard, so there it must run on the thread that draws.
 pub type TryLaterRead = Box<dyn FnOnce() -> Result<Option<Flavor>, ClipboardError> + Send>;
 
 /// A flavor and the clipboard text the backend observed when it acquired that flavor's bytes.
@@ -167,7 +169,8 @@ pub enum Written {
 ///
 /// `Send` so a [`ClipboardProbe`](crate::clipboard::ClipboardProbe) can own one on its worker thread. Every method may block on a
 /// slow clipboard owner (an X11 client that never answers); the UI thread calls only
-/// [`Clipboard`](crate::clipboard::Clipboard)'s reads and writes, on a user's copy or paste.
+/// [`Clipboard`](crate::clipboard::Clipboard)'s reads and writes, on a user's copy or paste, except for a
+/// [`caller_thread_only`](Self::caller_thread_only) clipboard on macOS.
 pub trait ClipboardBackend: Send {
     /// Replaces the clipboard's contents with `flavors`, best first, as one offer; none empties
     /// it. A backend may hold fewer flavours than an app offers, so it answers the index in
@@ -186,19 +189,31 @@ pub trait ClipboardBackend: Send {
     fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError>;
     /// Copied files (Finder, Explorer, GNOME Files), at most `limit` of them.
     fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError>;
-    /// Does the clipboard hold one of `mimes`? Cheap enough to ask a few times a second.
+    /// Does the clipboard hold one of `mimes`? Cheap enough to ask a few times a second, and in every frame where it
+    /// is [`caller_thread_only`](Self::caller_thread_only).
     fn has(&mut self, mimes: &[&str]) -> bool;
-    /// As [`has`](Self::has), called only on the probe's worker thread.
+    /// Whether this clipboard may only be asked from the thread that draws the window. On macOS
+    /// [`ClipboardProbe`](crate::clipboard::ClipboardProbe) then asks it there, in every look, so the answer has to be
+    /// cheap; elsewhere the probe does not ask and looks on its worker. `false` by default.
+    fn caller_thread_only(&self) -> bool {
+        false
+    }
+    /// As [`has`](Self::has), as the probe asks it: on its worker thread, or on the thread that draws for a
+    /// [`caller_thread_only`](Self::caller_thread_only) clipboard on macOS.
     fn has_in_background(&mut self, mimes: &[&str]) -> bool {
         self.has(mimes)
     }
     /// As [`read`](Self::read), but the slow part (the Wayland pipe, a DIB conversion) is left in the returned
     /// closure, which runs off the UI thread. Reads now and wraps the result by default.
+    ///
+    /// On macOS run [`SystemClipboard`]'s closure on the thread that draws: the pasteboard is not safe across threads.
     fn read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<LaterRead>, ClipboardError> {
         Ok(self.read(mimes, limit)?.map(|flavor| Box::new(move || Some(flavor)) as LaterRead))
     }
     /// As [`read_later`](Self::read_later), but the closure returns the read's error (an image over `limit`, a busy
     /// clipboard) instead of `None`, so a paste can report it. Reads now and wraps the result by default.
+    ///
+    /// On macOS run [`SystemClipboard`]'s closure on the thread that draws: the pasteboard is not safe across threads.
     fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
         Ok(self.read(mimes, limit)?.map(|flavor| Box::new(move || Ok(Some(flavor))) as TryLaterRead))
     }
@@ -283,6 +298,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
     }
     fn has(&mut self, mimes: &[&str]) -> bool {
         (**self).has(mimes)
+    }
+    fn caller_thread_only(&self) -> bool {
+        (**self).caller_thread_only()
     }
     fn has_in_background(&mut self, mimes: &[&str]) -> bool {
         (**self).has_in_background(mimes)
@@ -449,7 +467,8 @@ impl SystemClipboard {
     }
 
     /// Reads the files from a previously captured offer, with the normal file count limits.
-    /// Returns [`ClipboardError::Changed`] if that offer has been replaced. Call from the paste worker.
+    /// Returns [`ClipboardError::Changed`] if that offer has been replaced. Call from the paste worker; on
+    /// macOS, whose pasteboard is not safe across threads, from the thread that draws.
     pub fn read_files_from(&mut self, captured: &SystemClipboardOffer, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
         #[cfg(any(windows, target_os = "macos"))]
         return self.with_captured_offer(captured, |clipboard| clipboard.read_files(limit));
@@ -462,7 +481,8 @@ impl SystemClipboard {
         }
     }
 
-    /// Reads the SVG, text and file list of one captured offer on the paste worker.
+    /// Reads the SVG, text and file list of one captured offer on the paste worker (on macOS, whose pasteboard is not
+    /// safe across threads, on the thread that draws).
     /// Each field uses its ordinary format limits. A stale offer fails the whole read, and so does a format on offer
     /// whose transfer fails or gets no answer, so that the paste doesn't use another format in its place unnoticed.
     /// An empty SVG counts as absent.
@@ -873,10 +893,16 @@ impl ClipboardBackend for SystemClipboard {
         offer::has(&mut self.offer, mimes)
     }
 
+    // NSPasteboard updates its cached state inside its getters with no lock: a second thread asking while the UI's
+    // (or AppKit's own code on it) does crashes the process.
+    fn caller_thread_only(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
+
     // arboard's get_image decodes the whole bitmap and copies it, and an RTF, SVG, PDF, PNG or app type read waits for
     // the source to send all of its bytes, so these are read in the closure, as are text and HTML everywhere but
-    // Windows: an X11 owner that doesn't answer holds a text read for its whole time limit. NSPasteboard has no
-    // main-thread requirement, so on macOS the closure may run on any thread, as it does for the bitmap. The check
+    // Windows: an X11 owner that doesn't answer holds a text read for its whole time limit. NSPasteboard is not
+    // safe across threads, so on macOS the closure has to run on the thread that draws. The check
     // opens the handle first, as `read_image` does, so a missing backend answers Unavailable and sets
     // `unreadable`. When the offer lists no bitmap, the bitmap is still tried now, as `read` does, so a bitmap that
     // arboard decodes but the offer misses still pastes, and an empty clipboard gives no closure.

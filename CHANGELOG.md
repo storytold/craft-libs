@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform: on macOS the paste probe asks the pasteboard on the thread that draws
+
+- `NSPasteboard` is not safe to use from two threads, and `ClipboardProbe` asked it on its own worker while the app
+  could be asking it too. The new `ClipboardBackend::caller_thread_only` (`false` by default) says that a backend may
+  only be asked by its caller; `SystemClipboard` answers `true` on macOS. There the probe has no worker: it asks in
+  every `pasteable` call while wanted and never wakes the app, so a clipboard changed while the window stays in front
+  with no input is seen at its next frame. `ClipboardProbe::start` must then be called on the thread that draws.
+- A backend that wraps `SystemClipboard` has to forward `caller_thread_only` to get the same.
+- The docs now say that on macOS a `read_later` or `try_read_later` closure of the system clipboard has to run on the
+  thread that draws. The closures themselves are unchanged: an app that runs one on a thread of its own still does.
+
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
