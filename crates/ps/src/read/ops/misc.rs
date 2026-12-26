@@ -433,10 +433,29 @@ pub fn currentpagedevice(ip: &mut Interp) -> R {
     ip.push(Obj::Dict(d))
 }
 
+// The one screen reported to programs, by `currentscreen` and `currenthalftone` alike.
+const SCREEN_FREQUENCY: f64 = 60.0;
+const SCREEN_ANGLE: f64 = 45.0;
+
+fn spot_function() -> Obj {
+    // Takes the two coordinates and leaves one gray value.
+    let pop = Obj::Op(crate::read::ops::op_id(b"pop").unwrap_or(0));
+    Obj::proc(vec![pop.clone(), pop, Obj::Real(0.0)])
+}
+
 pub fn currentscreen(ip: &mut Interp) -> R {
-    ip.push(Obj::Real(60.0))?;
-    ip.push(Obj::Real(45.0))?;
-    ip.push(Obj::proc(vec![Obj::Op(crate::read::ops::op_id(b"pop").unwrap_or(0)), Obj::Real(0.0)]))
+    ip.push(Obj::Real(SCREEN_FREQUENCY))?;
+    ip.push(Obj::Real(SCREEN_ANGLE))?;
+    ip.push(spot_function())
+}
+
+pub fn currenthalftone(ip: &mut Interp) -> R {
+    let d = PDict::new(4);
+    d.put_name(b"HalftoneType", Obj::Int(1));
+    d.put_name(b"Frequency", Obj::Real(SCREEN_FREQUENCY));
+    d.put_name(b"Angle", Obj::Real(SCREEN_ANGLE));
+    d.put_name(b"SpotFunction", spot_function());
+    ip.push(Obj::Dict(d))
 }
 
 pub fn setscreen(ip: &mut Interp) -> R {

@@ -76,6 +76,15 @@ fn procedures_loops_and_dictionaries_run() {
 }
 
 #[test]
+fn currenthalftone_describes_the_current_screen() {
+    let (c, _) = run("currenthalftone /HalftoneType get 1 eq { 10 20 5 5 rectfill } if
+                      currentscreen pop currenthalftone /Angle get eq exch currenthalftone /Frequency get eq and { 20 20 5 5 rectfill } if
+                      currenthalftone /SpotFunction known { 30 20 5 5 rectfill } if
+                      mark 0.25 0.5 currenthalftone /SpotFunction get exec counttomark 1 eq { 40 20 5 5 rectfill } if cleartomark");
+    assert_eq!(c.lines().filter(|line| *line == "f").count(), 4, "{c}");
+}
+
+#[test]
 fn integer_division_overflow_returns_zero() {
     let (c, _) = run("-9223372036854775808 -1 idiv 0 eq { 10 20 5 5 rectfill } if
                       -9223372036854775808 -1 mod 0 eq { 20 20 5 5 rectfill } if");
