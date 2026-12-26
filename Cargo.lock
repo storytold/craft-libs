@@ -2505,6 +2505,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-cpio"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-crop-geom"
 version = "0.1.0"
 dependencies = [
@@ -3573,6 +3580,10 @@ dependencies = [
 
 [[package]]
 name = "craft-ipp"
+version = "0.1.0"
+
+[[package]]
+name = "craft-iso9660"
 version = "0.1.0"
 
 [[package]]
