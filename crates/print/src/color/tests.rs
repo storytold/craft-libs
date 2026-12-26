@@ -229,8 +229,8 @@ fn press_profiles_are_rgb_gray_or_cmyk_ones_that_convert_both_ways() {
     assert!(PressProfile::builtin_named("srgb").is_none(), "only the press conditions");
 }
 
-/// A press profile file is read as a printer profile file is: a FIFO named like one is refused
-/// before it is opened, and a profile file is named by its description, else its file.
+/// A press profile file is read as a printer profile file is: a missing file is named in the
+/// error, bytes that aren't a profile and a directory are refused, and the description names it.
 #[trial]
 fn a_press_profile_file_is_read_like_a_printer_profile_file() {
     let dir = tempfile::tempdir().unwrap();
