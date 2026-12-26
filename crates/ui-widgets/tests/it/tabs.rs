@@ -2631,8 +2631,7 @@ fn block_strip(look: craft_ui::tabs::PanelTabLook, width: f32, scale: f32, direc
 }
 
 /// Short of room, block panel tabs (VectorCraft's) end a cut label in an ellipsis inside the tab, where plain panel
-/// tabs clip it mid-letter, and lay their tabs out as plain tabs do; a name that fits is painted whole. At every scale
-/// and in both directions.
+/// tabs clip it mid-letter; a name that fits is painted whole. At every scale and in both directions.
 #[trial]
 fn block_panel_tabs_short_of_room_end_a_cut_name_in_an_ellipsis() {
     use craft_ui::runtime::env::Direction;
@@ -2640,13 +2639,8 @@ fn block_panel_tabs_short_of_room_end_a_cut_name_in_an_ellipsis() {
     for direction in [Direction::Ltr, Direction::Rtl] {
         for scale in [1.0_f32, 1.5, 2.0] {
             let mut block = block_strip(PanelTabLook::Block, 200.0, scale, direction);
-            let plain = block_strip(PanelTabLook::Plain, 200.0, scale, direction);
             let shapes = block.frame_shapes();
             let case = format!("{direction:?} at scale {scale}");
-            for name in BLOCK_NAMES {
-                let (rects, plain_rects) = (tab_rects(block.tree(), name), tab_rects(plain.tree(), name));
-                assert_eq!(rects, plain_rects, "{case}: the block tab {name} lies where the plain one does");
-            }
             let shown = BLOCK_NAMES[BLOCK_SHOWN];
             assert!(
                 block.texts().iter().any(|run| run.text == shown && !run.elided),
@@ -2670,6 +2664,33 @@ fn block_panel_tabs_short_of_room_end_a_cut_name_in_an_ellipsis() {
             }
             assert!(cut > 0, "{case}: a 200-point room cuts a name: {:?}", block.texts());
         }
+    }
+}
+
+/// Block panel tabs shrunk to their least width still show three letters before the ellipsis, so names that share
+/// their first two letters ("Libraries", "Links") stay apart.
+#[trial]
+fn block_panel_tabs_at_their_least_width_show_three_letters_and_the_ellipsis() {
+    use craft_ui::tabs::PanelTabLook;
+    const NAMES: [&str; 8] = ["Transform", "Pathfinder", "Align", "Navigator", "Libraries", "Links", "Layers", "Properties"];
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2, 3, 4, 5, 6, 7];
+        let source = keyed(&keys, |key: &usize| *key);
+        let strip = TabStrip::new("Panels").kind(TabKind::Panel).panel_look(PanelTabLook::Block).shown(2);
+        let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(NAMES[*key]));
+    });
+    fixture.room(egui::Vec2::new(340.0, 120.0)).settle();
+    let cut: Vec<String> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) => text.galley.job.text.strip_suffix('\u{2026}').map(str::to_owned),
+            _ => None,
+        })
+        .collect();
+    assert!(!cut.is_empty(), "a 340-point room cuts a name");
+    for kept in &cut {
+        assert!(kept.chars().count() >= 3, "a cut block tab keeps three letters before its ellipsis, not {kept:?}: {cut:?}");
     }
 }
 
