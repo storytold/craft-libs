@@ -285,6 +285,47 @@ fn inside_outline(region: Rect) -> Rect {
     region.shrink(band + 2.0 * halo)
 }
 
+/// An area mark paints inside its rect: the outline's bands and halo reach its edges and no further, also for a rect
+/// thinner than the outline's two sides, as a row scrolled almost out of sight is.
+#[trial]
+fn an_area_marks_outline_stays_inside_its_rect() {
+    let (band, halo) = mark_reach();
+    let thin = band / 2.0 + halo;
+    let at = Pos2::new(400.0, 100.0);
+    for rect in [SLOT, Rect::from_min_size(at, Vec2::new(thin, 120.0)), Rect::from_min_size(at, Vec2::new(120.0, thin))] {
+        for mark in [DropMark::Into(rect), DropMark::region(rect)] {
+            let seen = RefCell::new(Seen::default());
+            let mut show = |ui: &mut Ui| {
+                Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+                Slot { common: Common::new(), seen: &seen, mark }.id_salt("slot").show_at(ui, rect);
+            };
+            let mut frames = Frames::new();
+            let (from, to) = (CHIP.center(), rect.center());
+            frames.frame(vec![moved(from)], &mut show);
+            frames.frame(vec![press(from)], &mut show);
+            for step in 1..=4 {
+                frames.frame(vec![moved(from + (to - from) * (step as f32 / 4.0))], &mut show);
+            }
+            frames.idle(1, &mut show);
+            assert_eq!(drag::mark(&frames.ctx), Some(mark), "the target takes the drag");
+            let fills: Vec<Rect> = frames
+                .frame_shapes(&mut show)
+                .into_iter()
+                .filter_map(|shape| match shape {
+                    Shape::Rect(fill) if fill.rect.intersects(rect.expand(2.0 * thin)) => Some(fill.rect),
+                    _ => None,
+                })
+                .collect();
+            for fill in &fills {
+                assert!(rect.expand(0.01).contains_rect(*fill), "{mark:?}: the fill {fill:?} stays inside {rect:?}");
+            }
+            let painted = fills.iter().fold(Rect::NOTHING, |painted, fill| painted.union(*fill));
+            assert!(painted.expand(0.01).contains_rect(rect), "{mark:?}: the outline {painted:?} reaches every edge of {rect:?}");
+            frames.frame(vec![release(to)], &mut show);
+        }
+    }
+}
+
 /// A target that keeps the name off an area shows it on a chip beside that area, level with the pointer, on the side
 /// with more room, for a region mark and for a line, with the target's icon before it. A line reaching past the clear
 /// area moves the chip off the line too.

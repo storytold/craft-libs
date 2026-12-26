@@ -276,6 +276,12 @@ impl<'a> List<'a> {
         self
     }
 
+    /// The scroll bar is docked: a wide bar in a gutter that cuts the rows.
+    pub fn docked_bar(mut self) -> Self {
+        self.items = self.items.docked_bar(true);
+        self
+    }
+
     /// The arrows move the lead only.
     pub fn arrows_move_only(mut self) -> Self {
         self.items = self.items.arrows_select(false);

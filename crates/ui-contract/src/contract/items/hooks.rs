@@ -1463,7 +1463,7 @@ fn horizontal_scroll(view: Rect, height: f32, width: f32, offset: f64) -> (Rect,
 }
 
 /// The look of a collection's scroll bar, `docked` or floating.
-fn bar_look(tokens: &UiTokens, env: crate::runtime::env::EnvView<'_>, docked: bool) -> ScrollBarLook {
+pub(super) fn bar_look(tokens: &UiTokens, env: crate::runtime::env::EnvView<'_>, docked: bool) -> ScrollBarLook {
     let rest = env.get::<ScrollBarRest>();
     if docked {
         scroll_bar_look_at(tokens, ScrollBarKind::Docked, rest, env.get::<ScrollBarSize>()).zoom_ends(tokens, env.get::<ZoomEnds>())
