@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use craft_xml::{El, Local, Writer, value};
 
-use crate::read::{ang, pt};
+use crate::read::{ang, pct, pt};
 use crate::{emu_to_pt, pt_to_emu};
 
 pub mod render;
@@ -36,9 +36,9 @@ pub struct Bevel {
 }
 
 impl Bevel {
-    /// Excel's default: a 3 pt circle.
+    /// Excel's default: a 6 pt circle (the schema's default bevel width and height).
     pub fn circle() -> Self {
-        Self { width: 3.0, height: 3.0, preset: "circle".into() }
+        Self { width: 6.0, height: 6.0, preset: "circle".into() }
     }
 }
 
@@ -77,9 +77,10 @@ impl Shape3D {
 pub struct Camera3D {
     /// `ST_PresetCameraType` (`orthographicFront`, `perspectiveAbove`, `isometricTopUp`, …).
     pub preset: String,
-    /// Field of view in degrees (`a:camera@fov`).
+    /// Field of view in degrees (`a:camera@fov` is 1/60 000 degrees).
     pub fov: Option<f64>,
-    /// Zoom as a fraction (`a:camera@zoom` is thousandths of a percent: 100000 = 100%).
+    /// Zoom as a fraction (`a:camera@zoom` is thousandths of a percent: 100000 = 100%; the
+    /// percentage form `150%` reads the same).
     pub zoom: Option<f64>,
     pub rotation: Option<Rotation3D>,
 }
@@ -108,6 +109,19 @@ impl Default for LightRig {
     }
 }
 
+/// The chart's 3-D backdrop (`a:backdrop`): where the backdrop sits and which way it faces. The
+/// schema requires all three children.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Backdrop {
+    /// `a:anchor` (x, y, z) in points.
+    pub anchor: [f64; 3],
+    /// `a:norm` (dx, dy, dz) in points.
+    pub norm: [f64; 3],
+    /// `a:up` (dx, dy, dz) in points.
+    pub up: [f64; 3],
+}
+
 /// A chart's 3-D scene (`a:scene3d`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -115,7 +129,7 @@ pub struct Scene3D {
     pub camera: Camera3D,
     pub light: LightRig,
     /// `a:backdrop` (the chart's 3-D wall backdrop); `Some` when the element is present.
-    pub backdrop: Option<String>,
+    pub backdrop: Option<Backdrop>,
 }
 
 /// A chart's 3-D view (`c:view3D`).
@@ -154,9 +168,10 @@ pub fn rotation(e: &El) -> Rotation3D {
     Rotation3D { x: ang(e, "lat").unwrap_or(0.0), y: ang(e, "lon").unwrap_or(0.0), z: ang(e, "rev").unwrap_or(0.0) }
 }
 
-/// Reads `a:bevelT`/`a:bevelB`.
+/// Reads `a:bevelT`/`a:bevelB`. An omitted width or height takes the schema's default of
+/// 76 200 EMU, which is 6 pt.
 pub fn bevel(e: &El) -> Bevel {
-    Bevel { width: pt(e, "w").unwrap_or(3.0), height: pt(e, "h").unwrap_or(3.0), preset: e.attr_local("prst").unwrap_or("circle").to_string() }
+    Bevel { width: pt(e, "w").unwrap_or(6.0), height: pt(e, "h").unwrap_or(6.0), preset: e.attr_local("prst").unwrap_or("circle").to_string() }
 }
 
 /// Reads `a:sp3d` (empty when the element has no attributes or bevels).
@@ -171,6 +186,12 @@ pub fn shape3d(e: &El) -> Shape3D {
     }
 }
 
+/// Reads a vector's three components, in points.
+fn vec3(e: Option<&El>, names: [&str; 3]) -> [f64; 3] {
+    let Some(e) = e else { return [0.0; 3] };
+    [pt(e, names[0]).unwrap_or(0.0), pt(e, names[1]).unwrap_or(0.0), pt(e, names[2]).unwrap_or(0.0)]
+}
+
 /// Reads `a:scene3d`.
 pub fn scene3d(e: &El) -> Scene3D {
     let camera = e.child(Local("camera"));
@@ -178,8 +199,8 @@ pub fn scene3d(e: &El) -> Scene3D {
     Scene3D {
         camera: camera.map_or_else(Camera3D::default, |c| Camera3D {
             preset: c.attr_local("prst").unwrap_or("orthographicFront").to_string(),
-            fov: c.attr_local("fov").and_then(value::to_f64),
-            zoom: c.attr_local("zoom").and_then(value::to_f64).map(|v| v / 100_000.0),
+            fov: ang(c, "fov"),
+            zoom: pct(c, "zoom"),
             rotation: c.child(Local("rot")).map(rotation),
         }),
         light: light.map_or_else(LightRig::default, |l| LightRig {
@@ -187,7 +208,11 @@ pub fn scene3d(e: &El) -> Scene3D {
             direction: l.attr_local("dir").unwrap_or("t").to_string(),
             rotation: l.child(Local("rot")).map(rotation),
         }),
-        backdrop: e.child(Local("backdrop")).map(|_| "1".to_string()),
+        backdrop: e.child(Local("backdrop")).map(|b| Backdrop {
+            anchor: vec3(b.child(Local("anchor")), ["x", "y", "z"]),
+            norm: vec3(b.child(Local("norm")), ["dx", "dy", "dz"]),
+            up: vec3(b.child(Local("up")), ["dx", "dy", "dz"]),
+        }),
     }
 }
 
@@ -207,7 +232,12 @@ fn num(v: f64) -> String {
 }
 
 fn write_rotation(w: &mut Writer, r: &Rotation3D) {
-    w.tag("a:rot").attr("lat", num(r.x * 60_000.0)).attr("lon", num(r.y * 60_000.0)).attr("rev", num(r.z * 60_000.0)).empty();
+    // `a:rot` takes whole 1/60 000 degrees, so a fractional degree rounds to one.
+    w.tag("a:rot")
+        .attr("lat", num((r.x * 60_000.0).round()))
+        .attr("lon", num((r.y * 60_000.0).round()))
+        .attr("rev", num((r.z * 60_000.0).round()))
+        .empty();
 }
 
 fn write_bevel(w: &mut Writer, tag: &str, b: &Bevel) {
@@ -254,10 +284,10 @@ pub fn write_scene3d(w: &mut Writer, s: &Scene3D) {
         camera = camera.attr("prst", &s.camera.preset);
     }
     if let Some(fov) = s.camera.fov {
-        camera = camera.attr("fov", num(fov));
+        camera = camera.attr("fov", num((fov * 60_000.0).round()));
     }
     if let Some(zoom) = s.camera.zoom {
-        camera = camera.attr("zoom", num(zoom * 100_000.0));
+        camera = camera.attr("zoom", num((zoom * 100_000.0).round()));
     }
     camera.open();
     if let Some(r) = &s.camera.rotation {
@@ -276,8 +306,13 @@ pub fn write_scene3d(w: &mut Writer, s: &Scene3D) {
         write_rotation(w, r);
     }
     w.close();
-    if s.backdrop.is_some() {
-        w.empty("a:backdrop", &[]);
+    if let Some(b) = &s.backdrop {
+        // `a:backdrop` needs its three children; an empty element is schema-invalid.
+        w.open("a:backdrop", &[]);
+        w.tag("a:anchor").attr("x", pt_to_emu(b.anchor[0])).attr("y", pt_to_emu(b.anchor[1])).attr("z", pt_to_emu(b.anchor[2])).empty();
+        w.tag("a:norm").attr("dx", pt_to_emu(b.norm[0])).attr("dy", pt_to_emu(b.norm[1])).attr("dz", pt_to_emu(b.norm[2])).empty();
+        w.tag("a:up").attr("dx", pt_to_emu(b.up[0])).attr("dy", pt_to_emu(b.up[1])).attr("dz", pt_to_emu(b.up[2])).empty();
+        w.close();
     }
     w.close();
 }
@@ -324,12 +359,16 @@ pub fn chart3d(root: &El) -> Chart3D {
     Chart3D { view, scene: sp.and_then(|s| s.child(Local("scene3d"))).map(scene3d), shape: sp.and_then(|s| s.child(Local("sp3d"))).map(shape3d) }
 }
 
-/// Writes the chart-space children a 3-D chart needs: `c:view3D` inside `c:chart` (the caller
-/// starts that element) and `a:scene3d`/`a:sp3d` inside `c:spPr` (the caller opens it).
-pub fn write_chart3d(w: &mut Writer, c: &Chart3D) {
+/// Writes `c:view3D`, the chart's 3-D view; the caller has opened `c:chart`.
+pub fn write_chart_view3d(w: &mut Writer, c: &Chart3D) {
     if let Some(v) = &c.view {
         write_view3d(w, v);
     }
+}
+
+/// Writes `a:scene3d` and `a:sp3d`, the chart space's 3-D properties; the caller has opened the
+/// chart space's `c:spPr`. They are not siblings of `c:view3D`, which belongs to `c:chart`.
+pub fn write_chart_sppr(w: &mut Writer, c: &Chart3D) {
     if let Some(s) = &c.scene {
         write_scene3d(w, s);
     }
@@ -346,7 +385,7 @@ mod tests {
     #[test]
     fn reads_excel_chart_3d() {
         let d = parse(
-            br#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:depthPercent val="120"/><c:rAngAx val="0"/><c:perspective val="30"/></c:view3D></c:chart><c:spPr><a:scene3d><a:camera prst="perspectiveAbove" fov="45"><a:rot lat="600000" lon="1200000"/></a:camera><a:lightRig rig="flood" dir="t"/></a:scene3d><a:sp3d prstMaterial="legacyMetal" extrusionH="50800"><a:bevelT w="50800" h="50800" prst="circle"/><a:bevelB w="25400" h="25400" prst="softRound"/></a:sp3d></c:spPr></c:chartSpace>"#,
+            br#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:depthPercent val="120"/><c:rAngAx val="0"/><c:perspective val="30"/></c:view3D></c:chart><c:spPr><a:scene3d><a:camera prst="perspectiveAbove" fov="2700000" zoom="150%"><a:rot lat="600000" lon="1200000"/></a:camera><a:lightRig rig="flood" dir="t"/></a:scene3d><a:sp3d prstMaterial="legacyMetal" extrusionH="50800"><a:bevelT w="50800" h="50800" prst="circle"/><a:bevelB w="25400" h="25400" prst="softRound"/></a:sp3d></c:spPr></c:chartSpace>"#,
         )
         .unwrap();
         let view = view3d(d.path(&[Local("chart"), Local("view3D")]).unwrap());
@@ -355,6 +394,7 @@ mod tests {
         let scene = scene3d(sp.child(Local("scene3d")).unwrap());
         assert_eq!(scene.camera.preset, "perspectiveAbove");
         assert_eq!(scene.camera.fov, Some(45.0));
+        assert_eq!(scene.camera.zoom, Some(1.5));
         assert_eq!(scene.camera.rotation, Some(Rotation3D { x: 10.0, y: 20.0, z: 0.0 }));
         assert_eq!(scene.light.rig, "flood");
         let shape = shape3d(sp.child(Local("sp3d")).unwrap());
@@ -364,19 +404,77 @@ mod tests {
     }
 
     #[test]
+    fn omitted_bevel_dimensions_take_the_schema_default() {
+        let d = parse(br#"<a:sp3d xmlns:a="a"><a:bevelT/><a:bevelB w="12700"/></a:sp3d>"#).unwrap();
+        let shape = shape3d(&d);
+        let top = shape.bevel_top.unwrap();
+        assert_eq!((top.width, top.height, top.preset.as_str()), (6.0, 6.0, "circle"));
+        let bottom = shape.bevel_bottom.unwrap();
+        assert_eq!((bottom.width, bottom.height), (1.0, 6.0), "explicit dimensions are kept");
+    }
+
+    #[test]
+    fn camera_round_trips_whole_xml_units() {
+        let scene = Scene3D {
+            camera: Camera3D { preset: "perspectiveAbove".into(), fov: Some(45.0), zoom: Some(1.5), rotation: None },
+            ..Scene3D::default()
+        };
+        let mut w = Writer::new();
+        write_scene3d(&mut w, &scene);
+        let x = w.finish();
+        // `a:camera@fov` is 1/60 000 degrees and `@zoom` thousandths of a percent.
+        assert!(x.contains("fov=\"2700000\""), "{x}");
+        assert!(x.contains("zoom=\"150000\""), "{x}");
+        let d = parse(x.as_bytes()).unwrap();
+        assert_eq!(scene3d(&d), scene);
+    }
+
+    #[test]
+    fn fractional_rotations_write_whole_angle_units() {
+        let r = Rotation3D { x: 0.0078125, y: 10.0, z: -0.000_01 };
+        let mut w = Writer::new();
+        write_rotation(&mut w, &r);
+        let x = w.finish();
+        // 0.0078125° is 468.75 sixtieth-thousandths; `ST_Angle` is an integer.
+        assert!(x.contains("lat=\"469\""), "{x}");
+        assert!(x.contains("lon=\"600000\""), "{x}");
+        assert!(!x.contains(".75") && !x.contains("."), "{x}");
+    }
+
+    #[test]
     fn chart_3d_state_reads_and_writes() {
-        let d = parse(br#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:view3D><c:rotX val="30"/><c:rotY val="45"/><c:depthPercent val="150"/><c:rAngAx val="0"/></c:view3D></c:chart><c:spPr><a:scene3d><a:camera prst="perspectiveFront"/><a:lightRig rig="soft" dir="tl"/><a:backdrop/></a:scene3d><a:sp3d prstMaterial="matte"><a:bevelT w="12700" h="12700" prst="circle"/></a:sp3d></c:spPr></c:chartSpace>"#).unwrap();
+        let d = parse(br#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:view3D><c:rotX val="30"/><c:rotY val="45"/><c:depthPercent val="150"/><c:rAngAx val="0"/></c:view3D></c:chart><c:spPr><a:scene3d><a:camera prst="perspectiveFront"/><a:lightRig rig="soft" dir="tl"/><a:backdrop><a:anchor x="12700" y="25400" z="0"/><a:norm dx="0" dy="0" dz="1"/><a:up dx="0" dy="1" dz="0"/></a:backdrop></a:scene3d><a:sp3d prstMaterial="matte"><a:bevelT w="12700" h="12700" prst="circle"/></a:sp3d></c:spPr></c:chartSpace>"#).unwrap();
         let c = chart3d(&d);
         assert_eq!(c.view.unwrap().rot_x, 30);
         assert_eq!(c.scene.as_ref().unwrap().light.rig, "soft");
+        let backdrop = c.scene.as_ref().unwrap().backdrop.unwrap();
+        assert_eq!(backdrop.anchor, [1.0, 2.0, 0.0]);
+        assert_eq!(backdrop.norm[2], 1.0 / 12_700.0);
         assert_eq!(c.shape.as_ref().unwrap().material.as_deref(), Some("matte"));
+
+        // `c:view3D` goes inside `c:chart`, `a:scene3d`/`a:sp3d` inside chart-space `c:spPr`.
         let mut w = Writer::new();
-        write_chart3d(&mut w, &c);
+        w.open("c:chartSpace", &[("xmlns:c", "c"), ("xmlns:a", "a")]);
+        w.open("c:chart", &[]);
+        write_chart_view3d(&mut w, &c);
+        w.close();
+        w.open("c:spPr", &[]);
+        write_chart_sppr(&mut w, &c);
+        w.close();
+        w.close();
         let x = w.finish();
-        assert!(x.contains("<c:view3D>"));
-        assert!(x.contains("<a:scene3d>"));
-        assert!(x.contains("<a:backdrop/>"));
-        assert!(x.contains("prstMaterial=\"matte\""));
+        let out = parse(x.as_bytes()).unwrap();
+        assert_eq!(chart3d(&out), c, "{x}");
+        assert!(out.path(&[Local("chart"), Local("view3D")]).is_some(), "{x}");
+        assert!(out.path(&[Local("spPr"), Local("scene3d")]).is_some(), "{x}");
+        assert!(out.path(&[Local("spPr"), Local("sp3d")]).is_some(), "{x}");
+        assert!(out.path(&[Local("chart"), Local("scene3d")]).is_none(), "{x}");
+        assert!(out.path(&[Local("chart"), Local("sp3d")]).is_none(), "{x}");
+        assert!(out.path(&[Local("spPr"), Local("view3D")]).is_none(), "{x}");
+        assert!(
+            x.contains("<a:anchor x=\"12700\" y=\"25400\" z=\"0\"/><a:norm dx=\"0\" dy=\"0\" dz=\"1\"/><a:up dx=\"0\" dy=\"1\" dz=\"0\"/>"),
+            "{x}"
+        );
     }
 
     #[test]
