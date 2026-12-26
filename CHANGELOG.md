@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: a short time typed in audio samples fills from the right
+
+- In the audio samples display, `parse_time`, `parse_frames` and so `TimecodeField` take fewer than four fields: `480`
+  is 480 samples, `1:00` is one second and `+480` is 480 samples later. They refused anything but
+  hours:minutes:seconds:samples. No call changes.
+
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
