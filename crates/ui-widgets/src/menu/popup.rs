@@ -642,13 +642,16 @@ impl Component for Menu<'_> {
             let Some(key) = Key::from_char(letter) else { continue };
             let chord = Chord::plain(key);
             cx.claim(chord);
-            if cx.take_claimed(chord) && enabled {
+            // The row leaves out a held letter's auto-repeats when each run flips it.
+            if let Some(repeat) = crate::runtime::keys::take_claimed_repeat(&cx.core.ctx, cx.core.id, chord)
+                && enabled
+            {
                 if self.focus_mnemonics {
                     level.activate_row(row);
                     cx.roving_lead(row);
                     crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));
                 } else {
-                    level.run(row, false);
+                    level.run(row, repeat);
                 }
                 frame::request_repaint(&cx.core.ctx);
             }

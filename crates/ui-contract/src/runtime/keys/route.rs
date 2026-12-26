@@ -337,7 +337,12 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     for (at, chord) in batch.claimed.iter().enumerate() {
         let place = batch.claimed_places.get(at).copied();
         match driven.and_then(|driven| driven.intent_of(chord)) {
-            Some(intent) => push(&mut routed, driven.map(|driven| driven.list), intent, false),
+            // The intent keeps the chord's place, which tells a held key's auto-repeats from its press.
+            Some(intent) => {
+                let source = place.map(|place| Source { place, shift: false, mods: chord.mods, keypad_enter: false });
+                let item = Item { intent, discarded: false, horizontal: false, source, reported: None, from_hold: false };
+                routed.entry(driven.map(|driven| driven.list)).or_default().items.push(item);
+            }
             None => {
                 // A capture's owner, else the claim's: the focused component's own, then its arena root's, then its
                 // menu level's, then the registered menu bar's (keytips hold their letters with no focus), then the

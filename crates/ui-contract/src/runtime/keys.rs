@@ -32,6 +32,8 @@ pub use claims::take_claimed;
 #[doc(hidden)]
 pub use claims::take_claimed_press;
 #[doc(hidden)]
+pub use claims::take_claimed_repeat;
+#[doc(hidden)]
 pub use claims::take_first_claimed;
 pub use claims::take_first_claimed_placed;
 #[doc(hidden)]

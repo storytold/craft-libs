@@ -338,9 +338,13 @@ impl MenuLevel {
     }
 
     /// The container's typed letter or key names the row `id` to run in this pass; `repeat` when the key is an
-    /// auto-repeat of a held one.
+    /// auto-repeat of a held one. A repeat does not take the place of a press that named a row in the same pass.
     pub(crate) fn run(&self, id: Id, repeat: bool) {
-        self.with(|state| state.run = Some((id, repeat)));
+        self.with(|state| {
+            if !repeat || state.run.is_none_or(|(_, repeat)| repeat) {
+                state.run = Some((id, repeat));
+            }
+        });
     }
 
     /// Whether the row `id` runs in this pass, and whether an auto-repeat runs it.

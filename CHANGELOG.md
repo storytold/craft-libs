@@ -82,6 +82,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Play and toggles. The same holds for the face that opens a picker's popup, a control bound to a toggle command or to
   one that reports a checked state, a part with `PartBuilder::toggles`, `PopupHandle::trigger` with `Trigger::Click`,
   and a layer `Overlay::opened_by` opens without an open binding.
+- A held letter that runs a marked menu row by its mnemonic flips the row once while its menu stays open, and the Enter
+  or Tab a text field hands to its open list tells the list whether it is an auto-repeat.
 - The chord that toggles a `NodeGraph`'s focused wire and the X that swaps a `CropOverlay`'s sides act once while held.
 - Other activations still repeat, such as a button that steps one frame.
 - `Component::flips_on_activation` tells which activations of a component flip something. By default, those of a

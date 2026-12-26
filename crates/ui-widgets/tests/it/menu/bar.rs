@@ -277,6 +277,56 @@ fn a_letter_runs_the_row_it_marks_in_a_menu_a_title_click_opened() {
     assert!(fixture.by_label("Save").is_none(), "and the run closes the menu");
 }
 
+/// A held letter flips the marked row it names once, in a menu that stays open; a row that is not marked runs again at
+/// each repeat.
+#[trial]
+fn a_held_letter_flips_a_marked_row_once_and_keeps_running_a_plain_one() {
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::{key_press, key_repeat, text};
+
+    for marked in [true, false] {
+        let (flips, steps) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (flipped, stepped) = (Rc::clone(&flips), Rc::clone(&steps));
+        let mut fixture = Fixture::new(move |ui| {
+            let titles = vec![MenuTitle::new("&View", |ui| {
+                if MenuItem::new("&Zoom In").keep_open(true).show(ui).ran {
+                    stepped.set(stepped.get() + 1);
+                }
+                if MenuItem::new("&Grid").check(flipped.get() % 2 == 1).keep_open(true).show(ui).ran {
+                    flipped.set(flipped.get() + 1);
+                }
+            })];
+            MenuBar::new("Main menu", titles).show(ui);
+        });
+        fixture.os(Os::Linux).settle();
+        let view = fixture.by_label("View").expect("the View title");
+        fixture.click(&view).settle();
+        assert!(fixture.by_label("Grid").is_some(), "View is open");
+        let mut hold = |key, letter| {
+            let repeat = if marked { key_repeat(key, Modifiers::NONE) } else { key_press(key, Modifiers::NONE) };
+            fixture.frame(vec![key_press(key, Modifiers::NONE), text(letter)]);
+            for _ in 0..3 {
+                fixture.frame(vec![repeat.clone(), text(letter)]);
+            }
+            fixture.frame(vec![key_release(key, Modifiers::NONE)]).settle();
+        };
+        hold(Key::G, "g");
+        assert_eq!(flips.get(), 1, "the held letter flips the marked row once, repeats marked: {marked}");
+        hold(Key::G, "g");
+        assert_eq!(flips.get(), 2, "the next press flips it again");
+        hold(Key::Z, "z");
+        assert!(steps.get() > 1, "the repeats run the plain row again: {}", steps.get());
+        assert!(fixture.by_label("Grid").is_some(), "the menu stays open");
+
+        // A press of one letter in the pass of a repeat of another runs its row.
+        let before = steps.get();
+        let repeat = if marked { key_repeat(Key::G, Modifiers::NONE) } else { key_press(Key::G, Modifiers::NONE) };
+        fixture.frame(vec![key_press(Key::G, Modifiers::NONE), text("g")]);
+        fixture.frame(vec![key_press(Key::Z, Modifiers::NONE), text("z"), repeat, text("g")]).settle();
+        assert_eq!((flips.get(), steps.get()), (3, before + 1), "the press runs its row and the repeat flips nothing");
+    }
+}
+
 /// The output's `natural` is the width of every title side by side: the titles' width in a room that holds them all, and
 /// the same width in a room that folds some into "…", where the drawn titles are narrower.
 #[trial]

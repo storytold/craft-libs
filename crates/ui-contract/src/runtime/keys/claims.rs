@@ -39,6 +39,22 @@ pub fn take_claimed_press(ctx: &Context, id: Id, chord: Chord) -> bool {
     take_claimed(ctx, id, chord)
 }
 
+/// Like [`take_claimed`], and tells whether the chord it consumed came from an auto-repeat of a held key; `None` when the
+/// chord did not arrive this pass. A press goes ahead of a repeat.
+#[doc(hidden)]
+pub fn take_claimed_repeat(ctx: &Context, id: Id, chord: Chord) -> Option<bool> {
+    if crate::runtime::measure::active(ctx) {
+        return None;
+    }
+    current(ctx, |stage| {
+        let mine = stage.claimed.iter().enumerate().filter(|(_, (owner, claimed, _))| *owner == id && *claimed == chord);
+        let (at, repeat) =
+            mine.map(|(at, (_, _, place))| (at, place.is_some_and(|place| stage.repeats.contains(&place)))).min_by_key(|(_, repeat)| *repeat)?;
+        stage.claimed.remove(at);
+        Some(repeat)
+    })
+}
+
 /// Reads the earliest claimed chord of `id` that is one of `chords`, consuming it: the claimed chords of a frame come
 /// back in the order they were pressed.
 #[doc(hidden)]
