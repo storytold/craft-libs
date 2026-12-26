@@ -17,17 +17,17 @@ use craft_ui::contract::{
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
-use craft_ui::list::{HoverTint, List, SelectedTint};
+use craft_ui::list::{HoverTint, List, SelectedTint, TreeLeaves};
 use craft_ui::runtime::env::{Env, Label, with_env};
 use egui::Ui;
 
-use super::Session;
 use super::context::PanelContext;
 use super::drag::{
     LayersDrag, accepted_layer_drop, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, mask_release_event, own_mask,
 };
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
+use super::{LayerRowLook, Session};
 use crate::ui::tree::{LayerRowKey, LayerTree, sub_row_of};
 
 /// What the rows' pass returns.
@@ -86,6 +86,7 @@ pub(super) fn show_body<T: LayerTree>(
     let mut list = List::new(cx.words.list.clone())
         .id(cx.list)
         .tree(true)
+        .tree_leaves(if cx.look == LayerRowLook::ColorBar { TreeLeaves::Aligned } else { TreeLeaves::Compact })
         .reorder(if relaxed { reorder } else { reorder.below_rows_at_top_level() })
         .allow_empty(true)
         // Cmd/Ctrl+A with the rows focused is the app's Select All (pixels); selecting every layer is its own command.
