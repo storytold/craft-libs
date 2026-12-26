@@ -151,11 +151,15 @@ jobs:
         CRAFT_TEST_FILTER=${{ needs.platforms.result == 'success' && needs.platforms.outputs.filter || 'all()' }}
         CRAFT_IMAGE_CODECS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.codecs || 'true' }}
       setup-command: &setup bash scripts/ci-test-inputs.sh
-      # The PhotoCraft corpora, keyed on the script that pins them: a hit skips the PhotoCraft
-      # checkout and its xtask build (1:51 on Windows).
-      cache-paths: &cache-paths .test-inputs/photocraft/corpus
+      # The PhotoCraft corpora and the PDF test fonts, keyed on the files that pin them: a hit skips
+      # the PhotoCraft checkout, its xtask build (1:51 on Windows) and the font downloads.
+      cache-paths: &cache-paths |
+        .test-inputs/photocraft/corpus
+        .test-inputs/pdf-test-fonts
       cache-key: &cache-key photocraft-corpus
-      cache-key-files: &cache-key-files scripts/ci-test-inputs.sh
+      cache-key-files: &cache-key-files |
+        scripts/ci-test-inputs.sh
+        crates/pdf/tests/fonts.json
       # A `lint (<os>)` leg beside each `gate (<os>)` leg, so clippy is off the tests' critical path.
       # The Linux leg also fails when a file's wall-clock bounds in test code outnumber its entry in
       # design/time-bounds.toml (crates/design-lint/README.md, "Time bounds in tests").
