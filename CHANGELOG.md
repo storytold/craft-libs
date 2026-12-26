@@ -10,6 +10,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the Shape Builder does. The temporary bridges counted too, so art just under the limit had its faces found in the
   planar map and then united from their outlines, which can leave a hairline gap or a spur where they met.
 
+### craft-ps: a large CIDFont no longer runs an EPS into the step limit
+
+- The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
+  without comparing it each time. With a 15 MB font, the conversion used to stop with "the program runs too long" after
+  about 13,000 new characters and sizes, or 5,000 on wasm32. No call changes.
 ### craft-pathops: a merged face has one anchor where a curve is cut at its top
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
@@ -26,6 +31,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   out as before.
 - Rows that run past a collection's view by half a point or less, as rounding can make them, show no scroll bar.
 
+### craft-platform: a captured clipboard offer says when the copying app didn't answer
+
+These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_files_from`:
+
+- On X11 a read fails with `ClipboardError::TimedOut` when the app that copied doesn't list its formats, or doesn't send
+  a format it lists. The paste came back empty or without that format.
+- On Wayland without data control, an offer whose window lost the keyboard focus fails the read with
+  `ClipboardError::Other` in place of `Changed`, and can be read again when the focus returns with the same offer.
+- On Wayland, `STRING` text that isn't UTF-8 is read as Latin-1, and text that decodes under none of its names is read
+  with replacement characters. Both gave no text.
+- An empty SVG counts as absent, so the files are read. On Windows and macOS it failed the paste.
+- On Linux no X11 offer is captured or read once reads go to a Wayland display the app attached, nor while the compositor
+  accepts no connection. `craft_wayland`'s `WaylandClipboard::start_data_control` gives an error in the second case, in
+  place of `Ok(None)`.
 ### craft-dxf: application-defined groups are left out of what a record says
 
 - The typed readers of `craft_dxf::model` and `acis::text_data` leave out application-defined groups (`102 {` to
@@ -71,6 +90,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In a theme with translucent text colors, colored ranges in text fields, data-colored labels, tinted menus and dimmed
   graph nodes now reach the text minimum. A faint caption and the muted text after a check box fall back to the stronger
   text color where the quieter one does not read. The built-in themes look the same.
+
+### craft-ui-contract: a modal, a palette or a menu brings no app window over a native dialog
+
+- While a native dialog (`FrameInput::external_modal`) is open, the runtime sends no focus or raise for the window of an
+  app modal, a dialog window opened from another window of the app, or a menu's window above a palette. Once it closes
+  and the app is active, a modal still open takes the keyboard from a blocked window that has it, a dialog still open
+  comes in front of its opener, and a menu gives the focus back to its owner. Apps that report their native dialogs
+  change nothing.
+- A dialog window opened from another window of the app while the app is inactive, or none of its windows has the focus,
+  is raised in front of its opener once the app is back, not as it opens. Where a dialog was opened from another one, the
+  opener is raised a frame before it.
+- A palette shown again after its app is restored gives no focus back while a native dialog is open or, on Windows, to a
+  window that a minimized owner hides.
 
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 
@@ -146,6 +178,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `parse_rfc3339` reads a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It accepts the same texts
   and returns the same seconds as before, and the public API is the same.
 
+### craft-raw: the capture time of a CRW is checked with jiff instead of chrono
+
+- The check that leaves out a CRW capture time before 1970 or after 2200 uses jiff, because chrono is unmaintained
+  (RUSTSEC-2026-0543). `Camera::capture_unix` has the same values as before, and the public API is the same.
+
 ### craft-cms: black point compensation fits the shadows of version 2 perceptual and saturation tables
 
 - With compensation on, a perceptual or saturation conversion into a version 2 gray, RGB or CMYK profile that has a
@@ -177,8 +214,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a suitcase font's resource fork once for all its faces, and checks a fork in a confined folder at that opening. A fork
   that can't be read, is over the limit or is outside the folder gives each of those faces the error.
 - `Catalog::load_family` reads such a fork once too. It read the whole fork, up to 256 MiB, again for each face.
-- `load` and `load_within` still read the fork at each call. An app that loads several faces at once calls
+- `load`, `load_within` and `load_single` still open the fork at each call. An app that loads several faces at once calls
   `load_faces_within`.
+
+### craft-font-catalog: a face of a Mac suitcase font loads without the rest of its resource fork
+
+- `Catalog::load`, `load_within`, `load_single` and `load_faces_within` read a suitcase font's list of fonts and only the
+  fonts asked for. Before this, a single face read the whole resource fork, up to 256 MiB, and the previews of a family
+  in the fonts panel read it again for each face.
+- A fork over the limit is refused before it is read, and the `size` of `FontFileError::TooLarge` is the fork's size. It
+  was one byte over the limit.
+- These calls return `FontFileError::Io` when the fork changes while they read it, as they do for other font files. An
+  app can load the face again.
 
 ### craft-ui-contract: the rows of a disabled list look disabled
 
@@ -985,9 +1032,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - On the XPS route, the error for a page that Windows could not draw or add to the print job has the page's number and
   the call that failed, for example "Page 2 could not be drawn (EndDraw) at (300, 300) dpi". It used to say only that
-  the page could not be rendered. The resolution, the size in pixels and the Windows error are still there. The number
-  counts the pages of the file sent to Windows: when `craft-print` arranges the copies itself, the pages of every copy
-  and the blank backs between them count too.
+  the page could not be rendered. The resolution, the size in pixels and the Windows error are still there.
+- The number is that of the page in the app's PDF, on the XPS and the GDI raster route. When `craft-print` writes
+  the copies into one file, the copy comes first: "Copy 2 of 3: Page 1 could not be drawn", or "Copy 1 of 3, the blank
+  back of page 3: ..." for a blank back between two copies. The GDI raster route counted the pages from 0.
+- An error of a page that has no page number itself, such as a page that could not be read, starts with the page that
+  was being printed: "Page 2: Render error: ...", after the copy when it is named.
 
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
@@ -1325,6 +1375,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
   later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
 
+### craft-font-marks: a font in a confined folder is matched only from inside it
+
+- `FaceIndex::update` opens a font file found in a folder set with `Catalog::set_confined_dirs` with the same check as
+  the catalog's loads. A link put in the file's place after the scan, to a file of the same size and modification time,
+  gave the face the id of the font outside the folder. A rebuild of the index now leaves such a face out until its own
+  file is back. Apps change nothing.
+- `FaceInfo::read_suitcase_fonts` in craft-font-catalog reads every font of a face's Mac suitcase font with that check.
+  An app that calls `read_suitcase_fonts` with `FaceInfo::path` calls it instead.
+- `FaceInfo::is_confined` tells whether a face was found in a confined folder. An app that keeps what it reads of font
+  files by path keeps confined faces apart from the others.
+
 ### craft-ui-panels, craft-ui-patterns: a toolbar that leaves the bottom of the window resizes by steps again
 
 - A panel with a `DockGrid` that `DockArea` moves out of a frame, such as the bottom of the window, or out of a group it
@@ -1415,7 +1476,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   with `flyout` refuses the clear. A change of the open flyout that the check refuses, a click on another tab of the
   flyout too, reports no `DockEvent::FlyoutChanged`; the area used to report it although the value stayed.
 - When the panel of the closed flyout leaves the column and the value names the panel that takes its place, that panel's
-  flyout opens. The closed flyout stays closed when its own panel moves to another place in the column.
+  flyout opens, also after a panic that ends the run before the popup shows it. The closed flyout stays closed when its
+  own panel moves to another place in the column. In a `DockArea` it also stays closed when its panel moves to another
+  docked column, and when its column takes another place in the dock because a column before it is removed, inserted,
+  hidden or shown again.
+- The content of a panel that the check of an `IconicColumn`'s binding refuses or replaces no longer runs for one pass:
+  the flyouts follow the value the check leaves.
+- `docking::forget_column_flyouts` drops what an `IconicColumn` keeps of its flyouts while it is hidden, and
+  `docking::forget_flyouts` drops it for every column of a dock. An app that shows such columns itself calls one of them
+  when it removes a column or the dock for good. A `DockArea` does so for its floating windows and its docked columns.
 - A rename of a page's name on a `Pasteboard` reports a cancel when `overlay::end_popups` or `overlay::close_popups`
   closes its field. It used to stay open without a field: the name was not shown and could not be renamed again.
 - `PopupHandle::ended` tells a component that keeps the open state of its popups in a value of its own that
@@ -2404,6 +2473,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   sets them.
 - `TextStylesPanel::redefine_unchanged` sets where Redefine is on offer while the text overrides nothing of its style:
   on the footer button and in the panel menu (the default, as before), in the panel menu only, or in neither.
+
+### craft-platform: high contrast on Cinnamon and GNOME follows the desktop while the app runs
+
+- Where the settings portal gives no contrast preference, `Watcher::contrast()` answers from the desktop's own settings
+  (`gsettings`). They were read once per run, so a change needed a restart. They are now read again each time the app
+  becomes active and after the portal's contrast changes, off the UI thread.
+- The desktop's animation switch, and its text size where the portal has none, are read again at the same times.
+- When the portal's service restarts, high contrast from the desktop's own settings stays. It was dropped.
 
 ### craft-platform: an app that goes back to the system's mode shows the mode the system has now
 
