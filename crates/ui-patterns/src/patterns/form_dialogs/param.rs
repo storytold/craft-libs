@@ -1524,7 +1524,8 @@ impl Param {
     /// host gets the "Invalid numeric entry" alert
     /// ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)). It applies to OK clicked
     /// or pressed with Enter; a field left in another way (Tab, a press elsewhere, Cancel) puts its value back
-    /// silently, as every row does without this. Range rows take it, with or without a popup slider.
+    /// silently, as every row does without this. Range rows take it, with or without a popup slider. A close guard set
+    /// through [`ParamDialog::shaped`](super::ParamDialog::shaped) replaces the one this uses.
     #[must_use]
     pub fn alert_when_empty(mut self) -> Self {
         self.options.get_or_insert_default().alert_when_empty = true;

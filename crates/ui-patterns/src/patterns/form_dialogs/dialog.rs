@@ -1132,6 +1132,14 @@ impl EmptiedEntry {
     }
 }
 
+/// An alert a row of a [`HostedParamDialog`] raised, not worded yet.
+enum RowAlert {
+    /// A typed value past the row's range was clamped.
+    OutOfRange(RangeAlert),
+    /// OK was pressed over the row's emptied text ([`Param::alert_when_empty`]).
+    Emptied(RangeAlert),
+}
+
 /// The presets row above the rows: a pick writes the preset's values over `values` as one edit, and the presets made,
 /// renamed or deleted come back in `events` for the host to store.
 fn show_presets(
@@ -1837,8 +1845,9 @@ pub struct HostedParamDialog {
     /// The drawn color the host last gave ([`StackDialog::drawn_colors`]), over the one `build` gives; `None` until the
     /// host gives one.
     drawn_colors: Option<Option<DrawnColors>>,
-    /// The last alert a row raised, worded and titled, until the host takes it.
-    range_alert: Option<Alert<'static>>,
+    /// The last alert a row raised, with its title and the env the dialog showed in (which words it), until the host
+    /// takes it.
+    row_alert: Option<(Label, RowAlert, Env)>,
     /// The values the dialog opened with, passed to the form as the values Reset restores.
     opening: DialogFields,
     /// Whether the dialog has the Preview check box ([`ParamDialog::previews`] of `build`).
@@ -1994,7 +2003,7 @@ impl HostedParamDialog {
             build: Box::new(build),
             requests: HostRequests::new(),
             drawn_colors: None,
-            range_alert: None,
+            row_alert: None,
             previews,
             preview_on: true,
             close_values: None,
@@ -2385,7 +2394,11 @@ impl HostedParamDialog {
     /// row's emptied text ([`Param::alert_when_empty`]), worded and titled ([`ParamDialog::alert_title`]), once: the
     /// host opens it.
     pub fn take_range_alert(&mut self) -> Option<Alert<'static>> {
-        self.range_alert.take()
+        let (title, alert, env) = self.row_alert.take()?;
+        Some(match alert {
+            RowAlert::OutOfRange(alert) => Alert::range(title, &alert, &env),
+            RowAlert::Emptied(alert) => Alert::invalid_entry(title, &alert, &env),
+        })
     }
 
     /// Answers the listing request `key` with the `files` of its folder.
@@ -2649,11 +2662,11 @@ impl StackDialog for HostedParamDialog {
         if let Some(mut rows) = shown.rows {
             self.requests.absorb(&mut rows);
             if let Some(alert) = rows.out_of_range {
-                self.range_alert = Some(Alert::range(alert_title.clone(), &alert, &Env::of(ui)));
+                self.row_alert = Some((alert_title.clone(), RowAlert::OutOfRange(alert), Env::of(ui)));
             }
         }
         if let Some(alert) = shown.emptied {
-            self.range_alert = Some(Alert::invalid_entry(alert_title, &alert, &Env::of(ui)));
+            self.row_alert = Some((alert_title, RowAlert::Emptied(alert), Env::of(ui)));
         }
         if let Some(point) = shown.preview_click {
             self.requests.request_preview_click(point);
