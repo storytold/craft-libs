@@ -2281,14 +2281,19 @@ fn measure_step(
         ShowAt::Flow => !steps::guard(size, shape, facts.caret()),
     };
     if inert && size != Vec2::ZERO {
-        let now = crate::runtime::frame::clock(ctx);
-        let log = stage.shown::<SizeLog>(sub(id, "size_log"));
-        if now - log.0 >= 1.0 || log.0 > now {
-            log.0 = now;
-            log::debug!("{} measured the size {size:?} and shows nothing", facts.name);
-        }
+        log_shows_nothing(begun, size, stage);
     }
     Sizes { room, measured, uncapped, size, inert, dropped }
+}
+
+/// Logs, at most once a second, that a component measured a size and shows nothing.
+fn log_shows_nothing(begun: &Begun, size: Vec2, stage: &mut MemoryStage) {
+    let now = crate::runtime::frame::clock(&begun.ctx);
+    let log = stage.shown::<SizeLog>(sub(begun.id, "size_log"));
+    if now - log.0 >= 1.0 || log.0 > now {
+        log.0 = now;
+        log::debug!("{} measured the size {size:?} and shows nothing", begun.facts.name);
+    }
 }
 
 /// Steps 6 to 17 under the run's one `CxCore`, which this frame owns: a sizing child that recurses inside step 5
