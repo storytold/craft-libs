@@ -1714,6 +1714,7 @@ dependencies = [
  "craft-affinity",
  "craft-ai",
  "craft-ai-core",
+ "craft-ai-vlm",
  "craft-android-res",
  "craft-anicraft-format",
  "craft-asr",

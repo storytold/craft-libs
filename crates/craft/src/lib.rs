@@ -16,6 +16,8 @@ pub use craft_affinity as affinity;
 pub use craft_ai as ai;
 #[cfg(feature = "ai-core")]
 pub use craft_ai_core as ai_core;
+#[cfg(feature = "ai-vlm")]
+pub use craft_ai_vlm as ai_vlm;
 #[cfg(feature = "android-res")]
 pub use craft_android_res as android_res;
 #[cfg(feature = "anicraft-format")]
