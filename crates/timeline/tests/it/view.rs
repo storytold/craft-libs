@@ -642,3 +642,33 @@ fn the_zoom_bar_floats_over_the_time_area_unless_the_video_look_gives_it_a_row()
     let (body, view) = body_and_view(TimelineLook::Video);
     assert!(body.bottom() < view.bottom() - 2.0, "the video body ends above the bar's row: {body:?} in {view:?}");
 }
+
+/// A monitor's fitted strip from an origin, under a video editor's look (whose timeline fit leaves the panes' vertical
+/// bar's gutter), keeps the view its host hands it, [`TimelineView::origin_fit`] over its width: it writes nothing
+/// back, so a settled frame runs one pass and no other view of the value needs the pass run again.
+#[trial]
+fn a_fitted_strip_from_an_origin_keeps_the_origin_fit_its_host_hands_it_under_the_video_look() {
+    let (origin, end) = (seconds(10.0), seconds(30.0));
+    let rewritten = Rc::new(Cell::new(0_usize));
+    let wrote = rewritten.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let given = TimelineView::origin_fit(&craft_ui::runtime::env::Env::of(ui).tokens, origin, end, ui.available_width().max(1.0));
+        let (mut view, mut fitted) = (given, true);
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), end)
+            .strip()
+            .bar()
+            .fitted(Bind::bound(&mut fitted))
+            .fit_origin(origin)
+            .show(ui, |ui, _| {
+                ui.allocate_space(vec2(ui.available_width(), 20.0));
+            });
+        if view != given {
+            wrote.set(wrote.get() + 1);
+        }
+    });
+    fixture.root_value(TimelineLook::Video).room(vec2(600.0, 80.0)).settle();
+    assert_eq!(rewritten.get(), 0, "the strip kept the fit it was handed while it settled");
+    let passes: Vec<usize> = (0..4).map(|_| fixture.frame(Vec::new()).passes()).collect();
+    assert_eq!(rewritten.get(), 0, "the strip kept the fit it was handed in the idle frames");
+    assert!(passes.iter().all(|&passes| passes == 1), "each idle frame runs one pass: {passes:?}");
+}

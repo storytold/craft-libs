@@ -342,7 +342,7 @@ pub struct TimelineViewStyle {
     fit_margin: f32,
     /// What the fit leaves out of the time area's width at its end edge: under [`TimelineLook::Video`] the panes'
     /// vertical bar's gutter, as thick as the zoom bar's row, so the fit scales time as a video editor whose bars
-    /// stand in a gutter beside the lanes does; else none.
+    /// stand in a gutter beside the lanes does; else none. A strip fitted from an origin has no lanes and leaves none.
     fit_gutter: f32,
     /// The bar takes its own row under the panes ([`TimelineLook::Video`]); else it floats over the time area's
     /// bottom edge.
@@ -925,6 +925,13 @@ impl<'a> TimelineView<'a> {
         self.anim.anchor = None;
     }
 
+    /// The width a fit spreads the sequence over in a time area `width` points wide: less the panes' vertical bar's
+    /// `gutter`. A strip fitted from an origin (a monitor's) has no panes beside it and fits over its whole width, so
+    /// it keeps the [`origin_fit`](Self::origin_fit) a host hands it and writes nothing back.
+    fn fit_width(&self, width: f32, gutter: f32) -> f32 {
+        if self.fit_origin.is_some() { width } else { (width - gutter).max(0.0) }
+    }
+
     /// The view a strip fitted from `origin` ([`fit_origin`](Self::fit_origin)) keeps over `origin..end` in `width`
     /// points under `tokens`. A host that keeps no view of its own hands a fitted strip this one, so the strip keeps
     /// the view it is given and writes nothing back.
@@ -1214,7 +1221,8 @@ impl<'a> TimelineView<'a> {
                 TimeCommand::ZoomIn => self.zoom(next, KEY_ZOOM, anchor, width),
                 TimeCommand::ZoomOut => self.zoom(next, 1.0 / KEY_ZOOM, anchor, width),
                 TimeCommand::Fit => {
-                    self.fit_all(next, (width - cx.style.fit_gutter).max(0.0), cx.style.end_room, cx.style.fit_margin);
+                    let fit = self.fit_width(width, cx.style.fit_gutter);
+                    self.fit_all(next, fit, cx.style.end_room, cx.style.fit_margin);
                     self.fit_asked = true;
                 }
             }
@@ -1345,7 +1353,8 @@ impl Component for TimelineView<'_> {
         let mut next = target;
         let fitted = self.is_fitted(cx);
         if fitted {
-            self.fit_all(&mut next, (width - cx.style.fit_gutter).max(0.0), cx.style.end_room, cx.style.fit_margin);
+            let fit = self.fit_width(width, cx.style.fit_gutter);
+            self.fit_all(&mut next, fit, cx.style.end_room, cx.style.fit_margin);
         }
         // What the user's own moves (wheel, keys, bar, auto-scroll) start from: a fitted view stays fitted until
         // one of them changes it.
