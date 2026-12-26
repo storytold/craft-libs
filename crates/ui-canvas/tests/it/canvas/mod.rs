@@ -35,6 +35,7 @@ pub(crate) mod bar_scrubby_tooltip_tests;
 pub(crate) mod home_end_keys;
 
 pub(crate) mod navigator;
+pub(crate) mod navigator_no_document;
 
 pub(crate) mod node_graph;
 
