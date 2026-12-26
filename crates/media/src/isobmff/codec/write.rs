@@ -17,15 +17,19 @@ fn put_descriptor(b: &mut BoxBuf, tag: u8, body: &[u8]) {
 }
 
 pub(crate) fn esds_payload(oti: u8, asc: &[u8], max_bitrate: u32, avg_bitrate: u32, buffer_size: u32) -> Vec<u8> {
+    esds_payload_with_stream_type(oti, 0x15, asc, max_bitrate, avg_bitrate, buffer_size)
+}
+
+fn esds_payload_with_stream_type(oti: u8, stream_type: u8, dsi: &[u8], max_bitrate: u32, avg_bitrate: u32, buffer_size: u32) -> Vec<u8> {
     let mut dcd = BoxBuf::new();
     dcd.u8(oti);
-    dcd.u8(0x15); // streamType audio (5) << 2 | upstream 0 | reserved 1
+    dcd.u8(stream_type);
     dcd.u8((buffer_size >> 16) as u8);
     dcd.u16(buffer_size as u16);
     dcd.u32(max_bitrate);
     dcd.u32(avg_bitrate);
-    if !asc.is_empty() {
-        put_descriptor(&mut dcd, 5, asc);
+    if !dsi.is_empty() {
+        put_descriptor(&mut dcd, 5, dsi);
     }
     let mut es = BoxBuf::new();
     es.u16(1); // ES_ID
@@ -418,6 +422,7 @@ fn write_video_codec_config(b: &mut BoxBuf, codec: &CodecConfig) {
         CodecConfig::Av1(config) => b.leaf(b"av1C", &config.to_bytes()),
         CodecConfig::Vp9(config) => b.leaf(b"vpcC", &config.to_bytes()),
         CodecConfig::Apv(config) => b.leaf(b"apvC", &config.to_bytes()),
+        CodecConfig::Mpeg4Video { config } => b.leaf(b"esds", &esds_payload_with_stream_type(0x20, 0x11, config, 0, 0, 0)),
         _ => {}
     }
 }
