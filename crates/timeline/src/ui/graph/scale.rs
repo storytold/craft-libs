@@ -48,7 +48,7 @@ pub struct GraphScale {
     /// The names of the curves, in dimension order.
     legend: Vec<String>,
     /// The height of the graph beside it, where the host sets one (`GraphEditor::plot_height`).
-    #[prop(into, quantity = "size")]
+    #[prop(into, quantity = "points")]
     plot_height: Option<f32>,
 }
 

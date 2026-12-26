@@ -575,7 +575,7 @@ pub struct GraphEditor<'a> {
     #[prop]
     layout: GraphLayout,
     /// The height of an inline graph in points, instead of the standard one for its mode ([`GraphResize`] changes it).
-    #[prop(into, quantity = "size")]
+    #[prop(into, quantity = "points")]
     plot_height: Option<f32>,
     picked: Option<SelectionChange<KeyframeId>>,
     keys: Option<DragEvent<GraphKeyMove>>,
