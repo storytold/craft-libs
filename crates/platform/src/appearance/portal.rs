@@ -36,7 +36,8 @@ const CARET_KEY: &str = "cursor-blink";
 const CARET_TIME_KEY: &str = "cursor-blink-time";
 /// The text scales applied; outside them a desktop's factor is no scaling, never clamped.
 const TEXT_SCALES: std::ops::RangeInclusive<f64> = 0.5..=3.0;
-const TIMEOUT: Duration = Duration::from_secs(2);
+// In tests a call stays unanswered until the pretend portal answers it, on a slow machine too.
+const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 2 });
 
 // Outer None means unknown/malformed; Some(None) is an explicit no-preference answer.
 // GNOME 42-46 writes 'default' (portal value 0) for Settings > Appearance > Light, so on GNOME
@@ -350,35 +351,33 @@ impl Fallbacks {
     async fn get(&self, schema: &str, key: &str) -> Option<String> {
         gsettings(self.path.as_deref(), self.sandboxed, schema, key).await
     }
-    async fn theme(&mut self, shared: &Shared) {
+    async fn theme(&mut self, shared: &Shared, changed: &Changed) {
         if std::mem::replace(&mut self.theme_used, true) {
             return;
         }
         if let Some(text) = self.get(GNOME, KEY).await
             && let Some(answer) = decode(GNOME, &Value::from(text.as_str()), shared.gnome)
+            && !changed.theme.get()
         {
             shared.publish(answer);
         }
     }
-    async fn icons(&mut self, shared: &Shared) {
+    async fn icons(&mut self) -> Option<String> {
         if std::mem::replace(&mut self.icons_used, true) {
-            return;
+            return None;
         }
-        if let Some(text) = self.get(GNOME, ICONS_KEY).await
-            && let Some(answer) = decode_icons(&Value::from(text.as_str()))
-        {
-            shared.publish_icons(answer);
-        }
+        decode_icons(&Value::from(self.get(GNOME, ICONS_KEY).await?.as_str()))
     }
-    async fn layout(&mut self, shared: &Shared) {
+    async fn layout(&mut self) -> Option<String> {
         if std::mem::replace(&mut self.layout_used, true) {
-            return;
+            return None;
         }
-        if let Some(text) = self.get(WM, LAYOUT_KEY).await
-            && let Some(answer) = decode_layout(&Value::from(text.as_str()))
-        {
-            shared.publish_layout(answer);
-        }
+        decode_layout(&Value::from(self.get(WM, LAYOUT_KEY).await?.as_str()))
+    }
+    /// The window layout and the icon theme, for a session without a portal to follow.
+    async fn layout_and_icons(&mut self, shared: &Shared, changed: &Changed) {
+        changed.publish_layout(shared, self.layout().await);
+        changed.publish_icons(shared, self.icons().await);
     }
     /// The text size from the desktop's own schema, where the portal passed on none.
     async fn text_scale(&mut self, schemas: Schemas) -> Option<Option<f32>> {
@@ -465,9 +464,9 @@ async fn session(shared: &Shared, gnome_caret: &GnomeCaret, fallbacks: &mut Fall
         fallbacks.desktop(shared.schemas, &mut answers).await;
         let text_scale = fallbacks.text_scale(shared.schemas).await;
         publish_first_reads(shared, fallbacks, &answers, text_scale);
-        fallbacks.theme(shared).await;
-        fallbacks.layout(shared).await;
-        fallbacks.icons(shared).await;
+        let changed = Changed::default();
+        fallbacks.theme(shared, &changed).await;
+        fallbacks.layout_and_icons(shared, &changed).await;
         return None;
     };
     watch_connection(shared, gnome_caret, fallbacks, connected, connection).await
@@ -475,6 +474,30 @@ async fn session(shared: &Shared, gnome_caret: &GnomeCaret, fallbacks: &mut Fall
 enum Event {
     Setting(zbus::Result<zbus::Message>),
     Owner(zbus::Result<zbus::Message>),
+}
+/// What the portal has said changed since this session began. A first read still under way may answer with the older
+/// value, so its answer for these is dropped.
+#[derive(Default)]
+struct Changed {
+    /// Shows that the portal has a color scheme, also when its first reads failed.
+    theme: Cell<bool>,
+    layout: Cell<bool>,
+    icons: Cell<bool>,
+    caret: Cell<Caret>,
+}
+impl Changed {
+    /// Publishes the first answer for the window layout unless the portal has said a later one.
+    fn publish_layout(&self, shared: &Shared, layout: Option<String>) {
+        if let Some(layout) = layout.filter(|_| !self.layout.get()) {
+            shared.publish_layout(layout);
+        }
+    }
+    /// The same for the icon theme.
+    fn publish_icons(&self, shared: &Shared, icons: Option<String>) {
+        if let Some(icons) = icons.filter(|_| !self.icons.get()) {
+            shared.publish_icons(icons);
+        }
+    }
 }
 /// The latest valid answer from each source of a setting that combines several namespaces.
 #[derive(Default)]
@@ -491,6 +514,8 @@ struct Answers<'a> {
     desktop_contrast: Option<Contrast>,
     /// Where changes of GNOME's caret keys go; `None` ignores them.
     gnome_caret: Option<&'a GnomeCaret>,
+    /// Where changes are noted for the first reads still under way.
+    changed: Option<&'a Changed>,
 }
 impl Answers<'_> {
     /// The motion keys as one: any asking for reduced motion wins, then any answering at
@@ -518,11 +543,17 @@ impl Answers<'_> {
         match (namespace, key) {
             (WM, LAYOUT_KEY) => {
                 if let Some(layout) = decode_layout(value) {
+                    if let Some(changed) = self.changed {
+                        changed.layout.set(true);
+                    }
                     shared.publish_layout(layout);
                 }
             }
             (GNOME, ICONS_KEY) => {
                 if let Some(icons) = decode_icons(value) {
+                    if let Some(changed) = self.changed {
+                        changed.icons.set(true);
+                    }
                     shared.publish_icons(icons);
                 }
             }
@@ -540,6 +571,11 @@ impl Answers<'_> {
                 }
             }
             (GNOME, CARET_KEY | CARET_TIME_KEY) if shared.gnome => {
+                if let Some(changed) = self.changed {
+                    let mut caret = changed.caret.get();
+                    caret.apply(key, value);
+                    changed.caret.set(caret);
+                }
                 if let Some(gnome_caret) = self.gnome_caret {
                     gnome_caret.changed(shared, key, value);
                 }
@@ -555,6 +591,9 @@ impl Answers<'_> {
             }
             (STANDARD | GNOME, KEY) => {
                 let Some(answer) = decode(namespace, value, shared.gnome) else { return };
+                if let Some(changed) = self.changed {
+                    changed.theme.set(true);
+                }
                 if namespace == STANDARD {
                     self.standard = Some(answer);
                 } else {
@@ -691,8 +730,18 @@ async fn watch_connection(
     // the theme never waits for it.
     let ((((standard, gnome), (portal_contrast, (motion, gnome_motion, kde_motion))), (text_scale, gnome_text_scale)), caret) =
         first_of_two(reads, read_caret(&connection, shared.gnome)).await;
-    let mut answers =
-        Answers { standard, gnome, motion, gnome_motion, kde_motion, portal_contrast, gnome_caret: Some(gnome_caret), ..Answers::default() };
+    let changed = Changed::default();
+    let mut answers = Answers {
+        standard,
+        gnome,
+        motion,
+        gnome_motion,
+        kde_motion,
+        portal_contrast,
+        gnome_caret: Some(gnome_caret),
+        changed: Some(&changed),
+        ..Answers::default()
+    };
     // The desktop's own schemas answer before the theme settles `wait_first`, so the first frame has them too. The
     // caret's reads go on beside them.
     let schemas = async {
@@ -704,53 +753,60 @@ async fn watch_connection(
     };
     let (text_scale, caret) = first_of_two(schemas, caret).await;
     publish_first_reads(shared, fallbacks, &answers, text_scale);
-    let caret = read_rest(shared, fallbacks, &connection, combined(standard, gnome), caret).await?;
-    *connected = true;
-    if shared.gnome {
-        gnome_caret.answered(shared, caret, gsettings_caret).await;
-    }
-    follow(shared, &connection, &mut settings, &mut owners, &mut answers).await
-}
-/// Publishes the theme, reads what is left and gives the caret's answers; `None` when the portal has neither a color
-/// scheme nor the caret's keys, so there is nothing to follow. `caret` is always polled beside the other reads: left
-/// alone, its timeout could pass with the answer already there.
-async fn read_rest(
-    shared: &Shared,
-    fallbacks: &mut Fallbacks,
-    connection: &zbus::Connection,
-    theme: Option<Option<Theme>>,
-    caret: impl Future<Output = Caret>,
-) -> Option<Caret> {
-    if let Some(theme) = theme {
+    // The reads left can take seconds, so changes are followed beside them. The reads finish also when the portal goes
+    // away, as each fallback is asked only once. `caret` is always polled beside the other reads: left alone, its timeout
+    // could pass with the answer already there.
+    let changes = follow(shared, &connection, &mut settings, &mut owners, &mut answers);
+    if let Some(theme) = combined(standard, gnome) {
         shared.publish(theme);
-        return Some(zip(read_after_theme(shared, fallbacks, connection), caret).await.1);
+        *connected = true;
+        let caret = async {
+            // Awaited first, so a change that comes meanwhile counts.
+            let caret = caret.await;
+            take_caret(shared, gnome_caret, changed.caret.get().or(caret)).await;
+        };
+        let rest = zip(read_after_theme(shared, fallbacks, &connection, &changed), caret);
+        return zip(rest, changes).await.1;
     }
     let settle = async {
-        fallbacks.theme(shared).await;
+        fallbacks.theme(shared, &changed).await;
         // No theme comes from this read, so `wait_first` must not wait for the caret.
         shared.settle();
     };
-    let caret = zip(settle, caret).await.1;
-    if caret.answered() {
-        read_after_theme(shared, fallbacks, connection).await;
-        return Some(caret);
+    let (((), caret), mut changes) = first_of_two(zip(settle, caret), changes).await;
+    // A change already waiting shows that there is a portal to follow.
+    let ended = futures_lite::future::poll_once(&mut changes).await.is_some();
+    let changes = async { if ended { None } else { changes.await } };
+    let caret = changed.caret.get().or(caret);
+    if !caret.answered() && !changed.theme.get() {
+        // The portal has neither a color scheme nor the caret's keys, so there is nothing to follow.
+        fallbacks.layout_and_icons(shared, &changed).await;
+        return None;
     }
-    fallbacks.layout(shared).await;
-    fallbacks.icons(shared).await;
-    None
+    *connected = true;
+    let rest = zip(read_after_theme(shared, fallbacks, &connection, &changed), take_caret(shared, gnome_caret, caret));
+    zip(rest, changes).await.1
+}
+/// Takes the caret's first answers of a portal session, on GNOME-like sessions only.
+async fn take_caret(shared: &Shared, gnome_caret: &GnomeCaret, caret: Caret) {
+    if shared.gnome {
+        gnome_caret.answered(shared, caret, gsettings_caret).await;
+    }
 }
 /// Reads the settings `wait_first` never waits for, once it is settled: the window layout and the icon theme.
-async fn read_after_theme(shared: &Shared, fallbacks: &mut Fallbacks, connection: &zbus::Connection) {
-    match read_with(connection, WM, LAYOUT_KEY, layout_reply).await {
-        Some(layout) => shared.publish_layout(layout),
-        None => fallbacks.layout(shared).await,
-    }
-    match read_with(connection, GNOME, ICONS_KEY, icons_reply).await {
-        Some(icons) => shared.publish_icons(icons),
-        None => fallbacks.icons(shared).await,
-    }
+async fn read_after_theme(shared: &Shared, fallbacks: &mut Fallbacks, connection: &zbus::Connection, changed: &Changed) {
+    let layout = match read_with(connection, WM, LAYOUT_KEY, layout_reply).await {
+        Some(layout) => Some(layout),
+        None => fallbacks.layout().await,
+    };
+    changed.publish_layout(shared, layout);
+    let icons = match read_with(connection, GNOME, ICONS_KEY, icons_reply).await {
+        Some(icons) => Some(icons),
+        None => fallbacks.icons().await,
+    };
+    changed.publish_icons(shared, icons);
 }
-/// Follows the settings after the first read until the portal's owner goes away or a stream ends.
+/// Follows the settings after the first theme until the portal's owner goes away or a stream ends.
 async fn follow(
     shared: &Shared,
     connection: &zbus::Connection,
@@ -968,8 +1024,8 @@ mod tests {
     struct Portal {
         connection: zbus::Connection,
         has: Vec<(&'static str, &'static str, Value<'static>)>,
-        /// Whether calls for the caret's keys wait in `held` instead of being answered.
-        holds_caret: Cell<bool>,
+        /// The keys whose calls wait in `held` instead of being answered.
+        holds: Cell<&'static [&'static str]>,
         held: std::cell::RefCell<Vec<zbus::Message>>,
         shared: Shared,
         wakes: async_channel::Receiver<()>,
@@ -991,17 +1047,23 @@ mod tests {
                     continue;
                 }
                 let (_, key): (String, String) = call.body().deserialize()?;
-                if self.holds_caret.get() && [CARET_KEY, CARET_TIME_KEY].contains(&key.as_str()) {
+                if self.holds.get().contains(&key.as_str()) {
                     self.held.borrow_mut().push(call);
+                    // So `until` sees it.
+                    (self.shared.wake)();
                 } else {
                     self.answer(&call).await?;
                 }
             }
             Ok(())
         }
-        /// Answers the caret calls held so far, and each later one as it comes.
-        async fn release_caret(&self) -> zbus::Result<()> {
-            self.holds_caret.set(false);
+        /// Tells the watcher that the user changed `key` to `value`.
+        async fn changes(&self, namespace: &str, key: &str, value: Value<'_>) -> zbus::Result<()> {
+            self.connection.emit_signal(None::<&str>, super::PATH, super::IFACE, "SettingChanged", &(namespace, key, value)).await
+        }
+        /// Answers the calls held so far, and each later one as it comes.
+        async fn release(&self) -> zbus::Result<()> {
+            self.holds.set(&[]);
             for call in self.held.take() {
                 self.answer(&call).await?;
             }
@@ -1040,7 +1102,8 @@ mod tests {
             );
             shared.gnome = gnome;
             shared.schemas = if gnome { Schemas::Gnome } else { Schemas::Other };
-            let portal = Portal { connection: portal?, has, holds_caret: Cell::new(holds_caret), held: Default::default(), shared, wakes };
+            let holds: &[&str] = if holds_caret { &[CARET_KEY, CARET_TIME_KEY] } else { &[] };
+            let portal = Portal { connection: portal?, has, holds: Cell::new(holds), held: Default::default(), shared, wakes };
             // The fallbacks count as used, so the test never runs this system's `gsettings`.
             let mut fallbacks = super::Fallbacks {
                 theme_used: true,
@@ -1077,7 +1140,7 @@ mod tests {
             (super::WM, super::LAYOUT_KEY, Value::from("close:")),
         ];
         let (first, connected) = with_portal(true, has, false, async |portal| {
-            portal.until(|shared| caret(shared).is_some()).await;
+            portal.until(|shared| caret(shared).is_some() && shared.layout.lock().unwrap().is_some()).await;
             let settled = *portal.shared.settled.lock().unwrap();
             let layout = portal.shared.layout.lock().unwrap().clone();
             let first = (caret(&portal.shared), layout, settled);
@@ -1102,11 +1165,101 @@ mod tests {
         let (early, _) = with_portal(true, has, true, async |portal| {
             portal.until(|shared| shared.get() == Some(Theme::Dark)).await;
             let at_theme = caret(&portal.shared);
-            portal.release_caret().await?;
+            portal.release().await?;
             portal.until(|shared| caret(shared) == CaretBlink::from_millis(923, 923)).await;
             Ok(at_theme)
         })?;
         assert_eq!(early, None, "the theme comes while the caret's calls are unanswered");
+        Ok(())
+    }
+    // A theme and a caret changed while the caret's first calls are unanswered come at once, and the older answers don't
+    // undo the change. Changes that waited for the calls would not come, as the calls are answered only after them.
+    #[test]
+    fn changes_do_not_wait_for_the_carets_first_answers() -> Result<(), Box<dyn std::error::Error>> {
+        let caret_keys = || vec![(GNOME, CARET_KEY, Value::Bool(false)), (GNOME, CARET_TIME_KEY, Value::I32(1846))];
+        let mut with_scheme = caret_keys();
+        with_scheme.push((STANDARD, super::KEY, Value::U32(1)));
+        for (had, has) in [("a color scheme", with_scheme), ("no color scheme", caret_keys())] {
+            let (last, _) = with_portal(true, has, true, async |portal| {
+                portal.until(|_| !portal.held.borrow().is_empty()).await;
+                portal.changes(STANDARD, super::KEY, Value::U32(2)).await?;
+                portal.until(|shared| shared.get() == Some(Theme::Light)).await;
+                portal.changes(GNOME, CARET_TIME_KEY, Value::I32(1800)).await?;
+                portal.until(|shared| caret(shared) == CaretBlink::from_millis(900, 900)).await;
+                portal.release().await?;
+                portal.until(|shared| caret(shared) == Some(CaretBlink::STEADY)).await;
+                portal.changes(GNOME, CARET_KEY, Value::Bool(true)).await?;
+                portal.until(|shared| caret(shared) != Some(CaretBlink::STEADY)).await;
+                Ok(caret(&portal.shared))
+            })?;
+            assert_eq!(last, CaretBlink::from_millis(900, 900), "{had}: the changed time stands, not the 1846 ms of the older answer");
+        }
+        Ok(())
+    }
+    // A portal that had no answer is followed once it says that the color scheme changed. A session that ended instead gives
+    // an error.
+    #[test]
+    fn a_changed_color_scheme_keeps_the_session() -> Result<(), Box<dyn std::error::Error>> {
+        // Only the layout answers, so its arrival shows that the caret's calls have failed and the session goes on.
+        let has = vec![(super::WM, super::LAYOUT_KEY, Value::from("close:"))];
+        let (_, connected) = with_portal(true, has, true, async |portal| {
+            portal.until(|_| !portal.held.borrow().is_empty()).await;
+            portal.changes(STANDARD, super::KEY, Value::U32(2)).await?;
+            portal.until(|shared| shared.get() == Some(Theme::Light)).await;
+            portal.release().await?;
+            portal.until(|shared| shared.layout.lock().unwrap().is_some()).await;
+            portal.changes(STANDARD, super::KEY, Value::U32(1)).await?;
+            portal.until(|shared| shared.get() == Some(Theme::Dark)).await;
+            Ok(())
+        })?;
+        assert!(connected, "a session that is followed counts as connected");
+        Ok(())
+    }
+    // The same for the window layout and the icon theme, which are read one after the other.
+    #[test]
+    fn a_changed_layout_or_icon_theme_stands_over_an_older_answer() -> Result<(), Box<dyn std::error::Error>> {
+        fn text(slot: &std::sync::Mutex<Option<String>>) -> Option<String> {
+            slot.lock().unwrap().clone()
+        }
+        let has = || {
+            vec![
+                (STANDARD, super::KEY, Value::U32(1)),
+                (GNOME, CARET_KEY, Value::Bool(true)),
+                (GNOME, CARET_TIME_KEY, Value::I32(1846)),
+                (super::WM, super::LAYOUT_KEY, Value::from("old:")),
+                (GNOME, super::ICONS_KEY, Value::from("Old")),
+            ]
+        };
+        let ((early_icons, layout), _) = with_portal(true, has(), false, async |portal| {
+            portal.holds.set(&[super::LAYOUT_KEY]);
+            portal.until(|shared| shared.get() == Some(Theme::Dark)).await;
+            portal.until(|_| !portal.held.borrow().is_empty()).await;
+            portal.changes(super::WM, super::LAYOUT_KEY, Value::from("new:")).await?;
+            portal.until(|shared| text(&shared.layout).is_some()).await;
+            let early_icons = text(&portal.shared.icons);
+            portal.release().await?;
+            // The icon theme is asked for once the layout's answer is in.
+            portal.until(|shared| text(&shared.icons).is_some()).await;
+            Ok((early_icons, text(&portal.shared.layout)))
+        })?;
+        assert_eq!(early_icons, None, "the change comes while the layout's call is unanswered");
+        assert_eq!(layout.as_deref(), Some("new:"));
+
+        // Nothing is read after the icon theme. Its answer has reached the watcher with the first theme change after it,
+        // and has been taken with the second.
+        let (icons, _) = with_portal(true, has(), false, async |portal| {
+            portal.holds.set(&[super::ICONS_KEY]);
+            portal.until(|_| !portal.held.borrow().is_empty()).await;
+            portal.changes(GNOME, super::ICONS_KEY, Value::from("New")).await?;
+            portal.until(|shared| text(&shared.icons).is_some()).await;
+            portal.release().await?;
+            for (code, theme) in [(2, Theme::Light), (1, Theme::Dark)] {
+                portal.changes(STANDARD, super::KEY, Value::U32(code)).await?;
+                portal.until(|shared| shared.get() == Some(theme)).await;
+            }
+            Ok(text(&portal.shared.icons))
+        })?;
+        assert_eq!(icons.as_deref(), Some("New"));
         Ok(())
     }
     // With no color scheme, the session ends for the next attempt unless a GNOME desktop's portal has the caret's keys.

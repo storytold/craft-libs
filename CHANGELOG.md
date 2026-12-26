@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform: a theme changed just after an app starts shows at once on Linux
+
+- `appearance::Watcher` applies changes from the settings portal while it still reads the window layout, the icon theme
+  and the caret blink for the first time. With a portal or `gsettings` slow to answer, a change made then waited for
+  those reads, each of which can take seconds.
+- An answer that is older than such a change no longer replaces it.
+
 ### craft-dxf: a table style keeps its true colors
 
 - `TableStyle::read` takes the true colors of a TABLESTYLE for the text (group 420), the fill (421) and the borders
