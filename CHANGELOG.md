@@ -159,6 +159,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `parse_rfc3339` reads a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It accepts the same texts
   and returns the same seconds as before, and the public API is the same.
 
+### craft-raw: the capture time of a CRW is checked with jiff instead of chrono
+
+- The check that leaves out a CRW capture time before 1970 or after 2200 uses jiff, because chrono is unmaintained
+  (RUSTSEC-2026-0543). `Camera::capture_unix` has the same values as before, and the public API is the same.
+
 ### craft-cms: black point compensation fits the shadows of version 2 perceptual and saturation tables
 
 - With compensation on, a perceptual or saturation conversion into a version 2 gray, RGB or CMYK profile that has a
