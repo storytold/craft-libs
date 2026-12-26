@@ -9,7 +9,7 @@ use crate::patterns::presets::{PresetFns, PresetKind, PresetPicker, PresetSource
 use crate::runtime::commands::{CommandState, Commands as _};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, ListingRequest, PathRequest};
 
-use super::param::{CustomContext, Head, Lifted, Param, ParamKind, RowOptions, edited_rows, fill_defaults, path_list};
+use super::param::{CustomContext, Head, Lifted, Param, ParamKind, RowOptions, edited_rows, fill_defaults, path_list, unit_value};
 use super::path_row::PathRow;
 use super::words::ParamWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
@@ -26,7 +26,7 @@ use crate::layout_components::{Row, Stack};
 
 use crate::pickers::{Select, UnitSelect};
 
-use crate::runtime::env::{Env, Label, Message, UnitKind, Units, with_env};
+use crate::runtime::env::{Env, Label, LengthUnits, Message, UnitKind, Units, with_env};
 
 use crate::sections::{HeaderStrength, Section};
 use crate::style::{SurfaceKind, TypeRole};
@@ -1053,6 +1053,11 @@ impl<'p> Pass<'p> {
         let bare = bare || (self.beside_run && plain(&param.label).as_str().is_empty());
         let mut line = self.make_line(param, compact || self.beside_run, nested, bare);
         let held = self.work.get(line.key).cloned();
+        let held_unit = param.option().typed_unit_key(&param.key).map(|unit| HeldUnit {
+            key: unit.to_owned(),
+            value: self.work.get(unit).cloned(),
+            mixed: self.work.is_mixed(unit),
+        });
         // A disabled row shows its `disabled_value` over the values, which keep its own.
         let own = param.shown_disabled().filter(|_| !line.enabled).map(|shown| {
             line.mixed = false;
@@ -1090,7 +1095,7 @@ impl<'p> Pass<'p> {
             let color = self.work.color(&picks.key).map_or(Srgba::rgb(0.0, 0.0, 0.0), Srgba::from_rgb_array);
             self.color = Some(ColorRequest::new(picks.key.clone(), color).title(picks.title.clone()));
         }
-        self.lift(line.key, held);
+        self.lift(line.key, held, held_unit);
         if let Some(link) = param.option().help_link().filter(|_| line.helped.get()) {
             self.help_link = Some(link.to_owned());
         }
@@ -1141,8 +1146,9 @@ impl<'p> Pass<'p> {
     }
 
     /// Lifts the events the row's control noted to edits of the whole values: each carries the values around the
-    /// row's own, which stood at `held` before the row.
-    fn lift(&mut self, key: &str, held: Option<FieldValue>) {
+    /// row's own, which stood at `held` before the row. A row that keeps a typed unit may have changed it with its
+    /// value: `unit` is what that unit held before the row, which the values before each edit carry.
+    fn lift(&mut self, key: &str, held: Option<FieldValue>, unit: Option<HeldUnit>) {
         let events = std::mem::take(&mut self.pending);
         if events.is_empty() {
             return;
@@ -1154,10 +1160,16 @@ impl<'p> Pass<'p> {
                 base.remove(key);
             }
         }
-        self.events.extend(events.map(|value| {
+        let lifted = events.map(|value| {
             let mut fields = base.clone();
             fields.set(key, value);
             fields
+        });
+        self.events.extend(lifted.into_iter().map(|mut event| {
+            if let Some(unit) = &unit {
+                unit_before(&mut event, unit);
+            }
+            event
         }));
     }
 
@@ -1418,8 +1430,23 @@ impl<'p> Pass<'p> {
         let value = self.work.number(line.key).unwrap_or(0.0);
         let option = line.param.option();
         let default = line.param.default_value().and_then(number_of).map(Some);
+        let lengths = option.length_in(line.key, &self.work);
+        // The row's step and unit label are for its lengths' own unit, not for a kept typed unit shown in its place.
+        // A field without a conversion shows the stored unit.
+        let units = self.units;
+        let in_field = |lengths: LengthUnits| {
+            if lengths.shown == lengths.stored || units.length_scale(lengths).is_some() { lengths.shown } else { lengths.stored }
+        };
+        let typed_unit = lengths.zip(option.length()).map(|(now, own)| (in_field(now), in_field(own))).filter(|(now, own)| now != own);
+        let step = match typed_unit {
+            // A whole-only row steps by one where the unit's own step is a fraction.
+            Some((unit, _)) if option.whole_only() => unit.step().max(1.0),
+            Some((unit, _)) => unit.step(),
+            None => step,
+        };
+        let unit_label = line.param.unit_label_text().filter(|_| typed_unit.is_none());
         line.show(ui, |ui| {
-            let mut field = match (option.length(), option.codec()) {
+            let mut field = match (lengths, option.codec()) {
                 (Some(lengths), Some(codec)) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths).codec(codec.clone()),
                 (Some(lengths), None) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths),
                 (None, codec) => {
@@ -1430,10 +1457,13 @@ impl<'p> Pass<'p> {
             .numeric_only(option.numeric_only())
             .refuse_letters(option.refuse_letters())
             .clamp_display(option.clamp_display());
+            if let Some(places) = option.length_decimals().filter(|_| option.length().is_some()) {
+                field = field.max_decimals(places);
+            }
             if let Some(key) = &line.automation_key {
                 field = field.automation_key(key.clone());
             }
-            if let Some(text) = line.param.unit_label_text() {
+            if let Some(text) = unit_label {
                 field = field.unit(text.clone());
             }
             if let Some(range) = range.clone() {
@@ -1466,6 +1496,9 @@ impl<'p> Pass<'p> {
             let value = if option.clamp_display() { shown.edit.events.landed() } else { shown.edit.value() };
             if let Some(v) = value.copied().flatten() {
                 self.work.set(line.key, FieldValue::Number(v));
+            }
+            if let (Some(key), Some(unit)) = (option.typed_unit_key(line.key), shown.typed_unit.and_then(unit_value)) {
+                self.work.set(key, unit);
             }
         });
     }
@@ -2340,6 +2373,31 @@ fn lifted_edit(step: Lifted, before: &DialogFields, after: &DialogFields, label:
         (Some(id), Some(GesturePhase::Commit)) => EditEvent::commit(id, was, after.clone()),
         (Some(id), Some(GesturePhase::Cancel)) => EditEvent::cancel(id, step.reason.unwrap_or(CancelReason::Dismissed), Some(was)),
         _ => EditEvent::set(was, after.clone(), label.as_str().into(), None),
+    }
+}
+
+/// The kept typed unit of a row as it stood before the row.
+struct HeldUnit {
+    key: String,
+    value: Option<FieldValue>,
+    mixed: bool,
+}
+
+/// Puts the unit back to what `held` says (its value, mixed or absent) in the values before `event`'s edit.
+fn unit_before(event: &mut EditEvent<DialogFields>, held: &HeldUnit) {
+    let before = match event {
+        EditEvent::Begin { before, .. } | EditEvent::Commit { before, .. } | EditEvent::Set { before, .. } => Some(before),
+        EditEvent::Cancel { before, .. } => before.as_mut(),
+        _ => None,
+    };
+    if let Some(Mixed::Same(fields)) = before {
+        match &held.value {
+            Some(was) => fields.set(&held.key, was.clone()),
+            None if held.mixed => fields.set_mixed(&held.key),
+            None => {
+                fields.remove(&held.key);
+            }
+        }
     }
 }
 
