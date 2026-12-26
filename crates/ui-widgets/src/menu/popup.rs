@@ -637,13 +637,19 @@ impl Component for Menu<'_> {
         // The letters the rows' mnemonics name are the level's claims while focus is in it; any other key reaches the
         // app. A greyed row's letter is claimed too and does nothing: the menu stays open and no shortcut runs behind
         // it.
+        // A letter several enabled rows share runs none of them: it moves to the next one, which Enter runs.
         self.lettered = level.lettered_rows();
-        for &(letter, row, enabled) in &self.lettered {
+        for (at, &(letter, ..)) in self.lettered.iter().enumerate() {
+            if self.lettered[..at].iter().any(|(earlier, ..)| *earlier == letter) {
+                continue;
+            }
             let Some(key) = Key::from_char(letter) else { continue };
             let chord = Chord::plain(key);
             cx.claim(chord);
-            if cx.take_claimed(chord) && enabled {
-                if self.focus_mnemonics {
+            if cx.take_claimed(chord)
+                && let Some((row, shared)) = level.row_of_letter(letter)
+            {
+                if self.focus_mnemonics || shared {
                     level.activate_row(row);
                     cx.roving_lead(row);
                     crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));

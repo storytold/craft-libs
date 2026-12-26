@@ -6,7 +6,8 @@
 //! that act on the root window through the runtime.
 
 use craft_behavior::IconId;
-use craft_keymap::{CommandRef, Platform, mnemonic};
+use craft_keymap::mnemonic::{self, Own};
+use craft_keymap::{CommandRef, Platform};
 use craft_theme::Srgba;
 use craft_ui::contract::{Props as _, Show as _, TooltipSpec};
 use craft_ui::display::Divider;
@@ -93,12 +94,13 @@ pub(crate) struct BarLabels {
     pub(crate) menus: Vec<LevelLabels>,
 }
 
-/// A label as its menu shows it, and the English letter it takes without showing it: a translated label with no
-/// letter of its own in a script that writes none after it (Cyrillic, Greek, Arabic…).
+/// A label as its menu shows it, and the letter it takes without a marker in the label: the English letter of a
+/// translated label with no letter of its own in a script that writes none after it (Cyrillic, Greek, Arabic…), or the
+/// fixed letter of a row ([`Rows::fixed`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Shown {
     pub(crate) label: String,
-    pub(crate) hidden: Option<char>,
+    pub(crate) hidden: Option<Own>,
 }
 
 /// Whether the interface language of `env`'s scope is written in a CJK script.
@@ -114,6 +116,8 @@ pub(crate) struct Rows<'a> {
     /// Whether a label with no letter of its own shows its English label's letter after it.
     cjk: bool,
     preferred: &'a [(&'a str, char)],
+    /// The rows whose letter is exactly the given one, or none ([`crate::MenuBarUi::fixed_mnemonics`]).
+    fixed: &'a [(&'a str, Option<char>)],
     /// Whether rows show their command's icon.
     icons: bool,
     item_icon: Option<fn(&Item) -> Option<IconId>>,
@@ -129,7 +133,18 @@ pub(crate) struct Rows<'a> {
 
 impl<'a> Rows<'a> {
     pub(crate) fn new(target: Target) -> Self {
-        Rows { target, cjk: false, preferred: &[], icons: true, item_icon: None, compact: false, custom: None, state: None, documents: &[] }
+        Rows {
+            target,
+            cjk: false,
+            preferred: &[],
+            fixed: &[],
+            icons: true,
+            item_icon: None,
+            compact: false,
+            custom: None,
+            state: None,
+            documents: &[],
+        }
     }
 
     pub(crate) fn state(mut self, state: Option<StateFn<'a>>) -> Self {
@@ -167,6 +182,11 @@ impl<'a> Rows<'a> {
         self
     }
 
+    pub(crate) fn fixed(mut self, fixed: &'a [(&'a str, Option<char>)]) -> Self {
+        self.fixed = fixed;
+        self
+    }
+
     /// The labels of `siblings` as their menu shows them: markers escaped and the app's preferred letter marked. A
     /// label with no letter or digit of its own takes its English label's letter: in a CJK language shown after it,
     /// "文件(&F)", the convention there; in any other script hidden, so Alt+F still opens "Файл". `key` names each
@@ -190,8 +210,11 @@ impl<'a> Rows<'a> {
                 let typed = text.chars().any(|c| c.is_ascii_alphanumeric());
                 match letter.filter(|_| !typed) {
                     Some((letter, _)) if self.cjk => Shown { label: with_key(&escaped, letter), hidden: None },
-                    Some((letter, _)) => Shown { label: escaped, hidden: Some(letter) },
+                    Some((letter, _)) => Shown { label: escaped, hidden: Some(Own::Letter(letter)) },
                     None => {
+                        if let Some(own) = self.fixed_letter(key(sibling), text) {
+                            return Shown { label: escaped, hidden: Some(own) };
+                        }
                         let label = match self.preferred_letter(key(sibling)) {
                             Some(letter) => marked(&escaped, letter),
                             None => escaped,
@@ -205,6 +228,14 @@ impl<'a> Rows<'a> {
 
     fn preferred_letter(&self, key: &str) -> Option<char> {
         self.preferred.iter().find(|(k, _)| *k == key).map(|(_, c)| *c)
+    }
+
+    /// The fixed letter of the row `key` labelled `text`, none for a row without one or whose label lacks it.
+    fn fixed_letter(&self, key: &str, text: &str) -> Option<Own> {
+        match self.fixed.iter().find(|(k, _)| *k == key)?.1 {
+            Some(letter) => text.chars().any(|c| c.eq_ignore_ascii_case(&letter)).then_some(Own::Shared(letter)),
+            None => Some(Own::Unlettered),
+        }
     }
 
     /// The label a node shows as the menu's sibling, for the preferred letters and the English labels.

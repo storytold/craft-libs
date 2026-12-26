@@ -114,3 +114,49 @@ fn a_menu_alt_with_a_letter_opened_takes_a_row_letter_after_alt_is_released() {
     fixture.settle();
     assert!(fixture.by_label("Open").is_some(), "R opens Recent");
 }
+
+/// Rows with fixed letters: Light and Levels hold L together, Lookup has none, and Color, which has no fixed letter,
+/// picks one no fixed row holds. A shared letter moves between its rows and runs none until Enter; a letter one enabled
+/// row holds runs it at once.
+#[trial]
+fn a_shared_letter_moves_between_its_rows_and_an_unlettered_row_has_none() {
+    const FIXED: &[(&str, Option<char>)] =
+        &[("new.light", Some('L')), ("new.levels", Some('L')), ("new.lookup", None), ("new.curves", Some('C')), ("new.grain", Some('G'))];
+    let rows = vec![
+        Item::new("new.light", "Light").into(),
+        Item::new("new.color", "Color").into(),
+        Item::new("new.grain", "Grain").enabled(false).into(),
+        Item::new("new.levels", "Levels").into(),
+        Item::new("new.lookup", "Lookup").into(),
+        Item::new("new.curves", "Curves").into(),
+    ];
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new("File", rows)]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).fixed_mnemonics(FIXED).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let letter = |fixture: &Fixture, label: &str| {
+        let row = fixture.by_label(label).unwrap_or_else(|| panic!("no row {label}"));
+        fixture.tree().access_key_of(row.node)
+    };
+    let title = fixture.by_label("File").expect("File title");
+    fixture.click(&title).settle();
+    assert_eq!((letter(&fixture, "Light"), letter(&fixture, "Levels")), (Some('L'), Some('L')));
+    assert_eq!(letter(&fixture, "Lookup"), None);
+    assert_eq!(letter(&fixture, "Curves"), Some('C'));
+    assert_eq!(letter(&fixture, "Color"), Some('O'), "a picked letter leaves the fixed ones alone");
+
+    // Nothing is highlighted in a menu the pointer opened: the first L goes to the first row, then on and around.
+    let fired = |fixture: &Fixture| craft_ui::runtime::frame::take_output(fixture.ctx()).fired.len();
+    for label in ["Light", "Levels", "Light", "Levels"] {
+        fixture.type_key(Key::L, "l").settle();
+        assert_eq!(fired(&fixture), 0, "a shared letter runs nothing");
+        let row = fixture.by_label(label).unwrap_or_else(|| panic!("no row {label}"));
+        assert_eq!(fixture.tree().focused_key(), row.node, "L moves to {label}");
+    }
+    fixture.type_key(Key::G, "g").settle();
+    assert_eq!(fired(&fixture), 0, "a greyed row's letter runs nothing");
+    assert!(fixture.by_label("Levels").is_some(), "and leaves the menu open");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(fired(&fixture), 1, "Enter runs the row L is on");
+}

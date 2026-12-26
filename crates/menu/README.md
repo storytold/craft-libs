@@ -226,7 +226,9 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
   keyboard on the bar, a letter on the focused bar still opens its menu, and the titles underline
   their mnemonics only while the bar has focus. A CJK title still shows its letter after the
   label, as described below. `.mnemonics(&[("View", 'W'), ("file.open", 'P')])` names preferred
-  letters by title as shown or by command id. A label without an ASCII letter or digit takes its
+  letters by title as shown or by command id. `.fixed_mnemonics(&[("file.open", Some('O')), ("file.close", None)])`
+  names exact letters for rows: rows of one menu may hold the same letter, which then moves between
+  them for Enter to run, and `None` is a row with no letter. A label without an ASCII letter or digit takes its
   English label's letter when the item, submenu or menu carries that English label
   (`Item::english`, `Node::english`, `Menu::english`). In a CJK interface language the letter
   shows after the label, "文件(F)", before a trailing ellipsis ("開く(O)…"); in any other script
