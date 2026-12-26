@@ -120,6 +120,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   its builder names. It kept those a command gave the window before it.
 - The focused window stays behind a window raised over it when the app moves or resizes it, also to a size outside its
   limits. A user move or resize, including a slow drag, puts it back in front. Apps change nothing.
+### craft-ui-contract: a right click on a panel's icon no longer toggles its flyout
+
+- A right click on an icon of a panel column collapsed to icons opens the icon's menu. It also opened or closed the
+  panel's flyout, as a click does. Only the primary button now toggles the popup of a part that declares
+  `PartBuilder::toggles` or `toggles_at`, so a middle press on the arrow of a `NumberField` opens no popup either. Apps
+  change nothing.
 
 ### craft-ui-contract: the app stays active while a window it opened with egui itself has the focus
 
