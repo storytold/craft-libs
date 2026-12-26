@@ -436,6 +436,10 @@ pub struct KeyUse {
     /// A bare Tab moves the focus off the component however it got the focus, as from a text field, in a window whose
     /// Tab otherwise hides the panels from a control a press focused (`RootEnv::tab_toggles_chrome`).
     pub tab_moves_on: bool,
+    /// In a dialog's or a popup's body the component comes after the body's other stops in Tab order, before the
+    /// footer: the unit list beside a size, which Tab from the size passes on its way to the next field. Elsewhere it
+    /// keeps its place.
+    pub tab_last: bool,
 }
 
 /// Where a dialog with the default first focus (`Initial::FirstField`) puts the focus when it opens.
@@ -489,6 +493,7 @@ impl KeyUse {
         command_keys: false,
         shift_tab_leaves: false,
         tab_moves_on: false,
+        tab_last: false,
     };
     /// A divider between panes: it takes the arrows as moves of its value, but it is no document and no canvas tool, so
     /// it marks no window as showing a document and takes no nudges.
@@ -537,6 +542,7 @@ impl KeyUse {
             command_keys: false,
             shift_tab_leaves: false,
             tab_moves_on: false,
+            tab_last: false,
         }
     }
 
@@ -549,6 +555,12 @@ impl KeyUse {
     /// The same use letting a bare Tab move the focus on also after a press gave it (`tab_moves_on`).
     pub const fn with_tab_moves_on(mut self) -> Self {
         self.tab_moves_on = true;
+        self
+    }
+
+    /// The same use coming after the other stops of its dialog's body in Tab order (`tab_last`).
+    pub const fn with_tab_last(mut self) -> Self {
+        self.tab_last = true;
         self
     }
 

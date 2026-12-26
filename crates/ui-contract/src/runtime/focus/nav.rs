@@ -1257,7 +1257,8 @@ fn cycle(entries: &[Entry], current: Option<&StopRec>, top: Option<Id>, forward:
 }
 
 /// Puts the stops of the innermost open scope in Tab order: the body's, then the footer's, then the header's, so a
-/// dialog's or a window's title row comes last. A pane in the page (not a layer's scope) keeps its regions in reading
+/// dialog's or a window's title row comes last. Within the body the stops that declare `KeyUse::tab_last` follow the
+/// others. A pane in the page (not a layer's scope) keeps its regions in reading
 /// order, as the page around it does: its header (a dock group's tabs, a section's title row) comes before its body.
 /// Inner scopes closed already and lie within one region, so they move with it. Returns how many stops the body holds,
 /// now the scope's first ones; `None` when the scope marked no body or keeps reading order.
@@ -1284,7 +1285,10 @@ pub(super) fn order_regions(state: &mut State) -> Option<usize> {
     let first = first.min(end);
     let body = body.clamp(first, end);
     state.stops[first..end].rotate_left(body - first);
-    Some(body_end.map_or(end, |body_end| body_end.clamp(body, end)) - body)
+    let count = body_end.map_or(end, |body_end| body_end.clamp(body, end)) - body;
+    // Stable, so each half keeps its reading order.
+    state.stops[first..first + count].sort_by_key(|rec| rec.stop.keys.tab_last);
+    Some(count)
 }
 
 /// Closes the innermost open scope; a scope shown for the first time moves focus to its initial stop. `body` is how

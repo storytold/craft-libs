@@ -10,6 +10,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
+### craft-draw: Tab goes from Width to Height in Create Shape
+
+- In the Create Shape dialogs Tab goes from Width to the next field, and reaches the two unit lists after From Center.
+  Tab used to stop on the unit list after each size, so a height typed after the width was lost.
+- `UnitSelect::unit_tab_last` and `Select::tab_last` give another dialog the same order. In a component of your own,
+  `KeyUse::with_tab_last` puts its stop after the others of a dialog's body.
+
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested

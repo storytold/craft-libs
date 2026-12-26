@@ -734,6 +734,32 @@ fn create_triangle_takes_one_corner_radius() {
     assert_eq!(radii, Some([30.0; 4]), "the typed radius is the triangle's");
 }
 
+/// Tab goes from Width to Height, so a typed width, Tab, a typed height and Enter create that ellipse; the unit selects
+/// come after From Center, and Tab goes on from them (storytold/photocraft#33980).
+#[trial]
+fn create_shape_tab_goes_from_width_to_height_and_reaches_the_units_after_the_fields() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::Vec2::new(1200.0, 900.0));
+    host.borrow_mut().open(CreateShapeDialog::new(CreateShapeOptions::initial(ShapeKind::Ellipse, Point::ZERO).recalled()));
+    fixture.settle();
+    let first = fixture.focused();
+    let mut roles = Vec::new();
+    while roles.is_empty() || (fixture.focused() != first && roles.len() < 20) {
+        roles.push(fixture.tree().role_of(craft_ui::testing::access::focused_key(fixture.tree())));
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+    }
+    let fields = [Role::SPIN_BUTTON, Role::SPIN_BUTTON, Role::CHECK_BOX, Role::COMBO_BOX, Role::COMBO_BOX].map(Some);
+    assert_eq!(roles[..5], fields, "Height follows Width, and the unit selects come after From Center");
+    assert_eq!(fixture.focused(), first, "Tab comes round to Width");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("150").key(Key::Tab, Modifiers::NONE).settle();
+    fixture.type_text("80").key(Key::Enter, Modifiers::NONE).settle();
+    let Some(DialogResult::Ok(shape)) = host.borrow_mut().take::<CreateShapeDialog>() else { panic!("Enter answers the shape") };
+    assert_eq!(shape.geometry.bounds(), Rect::new(0.0, 0.0, 150.0, 80.0));
+}
+
 /// Preview edits affect the drawn line immediately and never the committed Star outline.
 #[trial]
 fn a_shape_preview_uses_its_opted_in_style_without_changing_geometry() {

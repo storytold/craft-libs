@@ -174,7 +174,8 @@ struct Memory {
 /// - OK answers [`CreatedShape`] at the click (centred on it with From Center, unrounded) and
 ///   remembers width, height, From Center and the star ratio per kind; Cancel answers nothing and
 ///   remembers nothing.
-/// - Keyboard: Enter is OK, Esc Cancel; every field is a Tab stop in reading order.
+/// - Keyboard: Enter is OK, Esc Cancel; every field is a Tab stop in reading order, then the two unit selects, so Tab
+///   goes from Width to Height.
 pub struct CreateShapeDialog {
     id: DialogId,
     options: CreateShapeOptions,
@@ -381,7 +382,7 @@ fn size_field(
     if let (Some(low), Some(high)) = (low, high) {
         field = field.range(low.min(high)..=low.max(high));
     }
-    let out = field.show(ui);
+    let out = field.unit_tab_last(true).show(ui);
     if let Some(kind) = out.unit.value().copied() {
         *unit = kind;
     }
