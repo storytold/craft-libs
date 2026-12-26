@@ -28,6 +28,7 @@ struct Setup {
     end: Tick,
     points_per_second: f64,
     wheel: WheelScroll,
+    zoom_limit: u32,
     /// A scrolling pane of buttons over the top half of the time area.
     pane: bool,
     room: Vec2,
@@ -35,7 +36,14 @@ struct Setup {
 
 impl Setup {
     fn new(end_seconds: f64, points_per_second: f64) -> Self {
-        Setup { end: Tick::from_seconds_f64(end_seconds), points_per_second, wheel: WheelScroll::Tracks, pane: false, room: vec2(600.0, 200.0) }
+        Setup {
+            end: Tick::from_seconds_f64(end_seconds),
+            points_per_second,
+            wheel: WheelScroll::Tracks,
+            zoom_limit: 0,
+            pane: false,
+            room: vec2(600.0, 200.0),
+        }
     }
 }
 
@@ -61,6 +69,7 @@ fn rig(setup: Setup) -> Rig {
             .automation_key("time")
             .track_key("timeline.tracks")
             .wheel_scroll(setup.wheel)
+            .zoom_limit(setup.zoom_limit)
             .follow(FollowMode::Page, false, at.get())
             .show(ui, |ui, _| {
                 if setup.pane {
@@ -205,6 +214,40 @@ fn seconds(at: f64) -> Tick {
     Tick::from_seconds_f64(at)
 }
 
+/// A view whose `follow` has no playhead follows none: playing, a view the playhead would page on keeps its start; and
+/// its ruler with `hide_playhead` has no head to grab, where one with a playhead does.
+#[trial]
+fn a_view_with_no_playhead_follows_none_and_its_ruler_shows_no_head() {
+    use craft_timeline::ui::{RulerLook, TimelineRuler};
+    for playhead in [Some(seconds(50.0)), None] {
+        let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 40.0)));
+        let shown = view.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut view = shown.borrow_mut();
+            let mut at = playhead.unwrap_or(Tick::ZERO);
+            TimelineView::new(AREA, Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), seconds(120.0))
+                .strip()
+                .follow(FollowMode::Page, true, playhead)
+                .show(ui, |ui, _| {
+                    // The monitor look's head is a part of its own, over In and Out marks that span the sequence.
+                    TimelineRuler::new("Ruler", Bind::bound(&mut at))
+                        .look(RulerLook::Monitor)
+                        .in_out((Some(Tick::ZERO), Some(seconds(110.0))))
+                        .playhead_key("ruler.head")
+                        .hide_playhead(playhead.is_none())
+                        .show(ui);
+                });
+        });
+        fixture.room(vec2(600.0, 80.0)).settle();
+        let start = view.borrow().start;
+        let heads = fixture.tree().find_key("ruler.head").len();
+        match playhead {
+            Some(_) => assert!(start > Tick::ZERO && heads == 1, "premise: a playhead past the view pages it ({start:?}) and has a head"),
+            None => assert!(start == Tick::ZERO && heads == 0, "no playhead: the view keeps its start ({start:?}) and the ruler has no head"),
+        }
+    }
+}
+
 /// Two zooms that are the same to rounding.
 fn same_zoom(a: f64, b: f64) -> bool {
     (a - b).abs() <= a.abs().max(b.abs()) * 1e-6
@@ -286,6 +329,24 @@ fn zooming_out_stops_where_the_whole_span_is_in_view() {
             assert!(first > TimeView::MIN_ZOOM, "twelve hours stop above the least zoom of all: {first}");
         }
     }
+}
+
+#[trial]
+fn a_sample_editor_can_wheel_past_the_usual_ceiling_and_back_without_losing_the_anchor() {
+    let rate = 48_000;
+    let mut editor = rig(Setup { zoom_limit: rate * 2, ..Setup::new(1.0, TimeView::MAX_ZOOM) });
+    let area = editor.area();
+    let at = area.center();
+    let anchor = editor.shown().time_at(at.x, area.left());
+    for _ in 0..4 {
+        editor.turn(at, 120.0, Modifiers::ALT);
+    }
+    let fine = editor.shown();
+    assert!(fine.points_per_second > f64::from(rate) && fine.points_per_second <= f64::from(rate * 2));
+    assert!((fine.x_of(anchor, area.left()) - at.x).abs() < 1.0);
+    editor.turn(at, -12.0, Modifiers::ALT);
+    let back = editor.shown();
+    assert!(back.points_per_second < fine.points_per_second && back.points_per_second > TimeView::MAX_ZOOM);
 }
 
 #[trial]
@@ -454,27 +515,59 @@ fn a_thumb_drag_past_either_end_and_back_shows_the_same_start_at_the_same_x() {
 }
 
 #[trial]
-fn a_thumb_end_drag_past_the_floor_and_back_shows_the_same_zoom_at_the_same_x() {
-    let mut rig = thumb_rig();
-    let (bar, width) = (rig.bar(), rig.area().width());
-    let y = bar.center().y;
-    let (_, last) = grips(&mut rig);
-    let x = last - width / 8.0;
-    rig.fixture.frame(vec![pointer::moved(pos2(last, y))]);
-    rig.fixture.frame(vec![pointer::press(pos2(last, y))]);
-    walk(&mut rig, last, x, y);
-    let at_x = rig.shown();
+fn a_thumb_end_drag_past_its_limit_and_back_shows_the_same_zoom_at_the_same_x() {
+    for start_end in [false, true] {
+        let mut rig = thumb_rig();
+        let (bar, width) = (rig.bar(), rig.area().width());
+        let y = bar.center().y;
+        // The thumb starts mid-way, so that either end has room to move out.
+        rig.view.borrow_mut().start = Tick::from_seconds_f64(rig.seconds_shown().end);
+        rig.fixture.settle();
+        let (first, last) = grips(&mut rig);
+        let (grab, inward, outward) = if start_end { (first, width / 8.0, -width) } else { (last, -width / 8.0, width) };
+        let x = grab + inward;
+        rig.fixture.frame(vec![pointer::moved(pos2(grab, y))]);
+        rig.fixture.frame(vec![pointer::press(pos2(grab, y))]);
+        walk(&mut rig, grab, x, y);
+        let (at_x, seen) = (rig.shown(), rig.seconds_shown());
 
-    // Far out the zoom stops at the floor; back at the same x it is the zoom it was there.
-    let far = bar.right() + width;
-    walk(&mut rig, x, far, y);
-    let floor = rig.shown();
-    assert!(floor.points_per_second < at_x.points_per_second, "dragging the end out zooms out: {at_x:?} to {floor:?}");
-    walk(&mut rig, far, x, y);
-    let back = rig.shown();
-    assert!(same_zoom(back.points_per_second, at_x.points_per_second), "back at the same x the zoom is {at_x:?}: {back:?}");
-    assert_eq!(back.start, at_x.start, "the start end stays");
-    rig.fixture.release_at(pos2(x, y));
+        // Far out the end stops; back at the same x the view is what it was there.
+        let far = if start_end { bar.left() } else { bar.right() } + outward;
+        walk(&mut rig, x, far, y);
+        assert!(rig.shown().points_per_second < at_x.points_per_second, "dragging the end out zooms out from {at_x:?}");
+        walk(&mut rig, far, x, y);
+        let back = rig.shown();
+        assert!(same_zoom(back.points_per_second, at_x.points_per_second), "back at the same x the zoom is {at_x:?}: {back:?}");
+        let now = rig.seconds_shown();
+        assert!((now.start - seen.start).abs() < 0.01 && (now.end - seen.end).abs() < 0.01, "back at the same x: {seen:?}, {now:?}");
+        rig.fixture.release_at(pos2(x, y));
+    }
+}
+
+#[trial]
+fn a_view_the_app_moves_during_a_thumb_drag_stays_and_the_drag_goes_on_from_it() {
+    let mut rig = thumb_rig();
+    let bar = rig.bar();
+    let y = bar.center().y;
+    let (first, last) = grips(&mut rig);
+    let grab = (first + last) / 2.0;
+    rig.fixture.frame(vec![pointer::moved(pos2(grab, y))]);
+    rig.fixture.frame(vec![pointer::press(pos2(grab, y))]);
+    // Once with the pointer within the bar's reach and once past the end of it.
+    for x in [grab + bar.width() / 4.0, bar.right() + bar.width() / 4.0] {
+        walk(&mut rig, grab, x, y);
+        let dragged = rig.shown().start;
+        let elsewhere = Tick::from_seconds_f64(dragged.seconds() / 2.0);
+        rig.view.borrow_mut().start = elsewhere;
+        rig.fixture.frame(Vec::new()).frame(Vec::new());
+        assert_eq!(rig.shown().start, elsewhere, "at {x}: a still pointer leaves the app's view");
+        let back = x - 8.0;
+        walk(&mut rig, x, back, y);
+        let moved = rig.shown().start;
+        assert!(moved < elsewhere, "at {x}: the thumb goes on from where the app left it: {elsewhere:?} to {moved:?}");
+        walk(&mut rig, back, grab, y);
+    }
+    rig.fixture.release_at(pos2(grab, y));
 }
 
 #[trial]

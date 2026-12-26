@@ -410,6 +410,8 @@ pub(crate) fn poll<T: Clone + Send + Sync + 'static, E: Clone + Send + Sync + 's
                 }
             }
             Landed::Waiting | Landed::Lost => {
+                // A memoized view that reads a loading result runs again once it lands, as for a loading texture.
+                crate::runtime::replay::note_unsettled(&ctx);
                 slot.shown = Pending::Loading { progress: started.shared.progress.get() };
                 if !sizing && let Some(host) = &host {
                     queue_of(&ctx, host.jobs_shared()).0.resume();

@@ -89,6 +89,107 @@ impl<T> Tag<T> {
     }
 }
 
+/// A structure type named by the application, such as `Story` or `Body`, that
+/// stands for a standard type (its role) in the PDF's role map. Readers that
+/// don't know the name treat the element as its role.
+///
+/// Created with [`TagKind::custom`]. It starts with the attributes of its role
+/// (such as a Figure's alt text or a heading's title), and the global
+/// attributes can be changed afterwards. Checks that apply to the role (alt
+/// text on a Figure or Formula, a title on a heading) apply to the custom type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomTag {
+    name: String,
+    role: Box<TagKind>,
+    inner: AnyTag,
+}
+
+/// Why a [`CustomTag`] could not be created.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CustomTagError {
+    /// The name is empty or contains a NUL byte.
+    InvalidName,
+    /// The name is one the writer or PDF already uses for a standard or
+    /// built-in structure type, so mapping it would change that type.
+    ReservedName,
+    /// The role has no PDF 2.0 structure type to map to (for example
+    /// `Article` or `TOC`), or is itself a custom type.
+    UnsupportedRole,
+}
+
+impl std::fmt::Display for CustomTagError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidName => "a custom structure type needs a non-empty name without NUL bytes",
+            Self::ReservedName => "the name is already a standard or built-in structure type",
+            Self::UnsupportedRole => "the role has no standard structure type to map to",
+        })
+    }
+}
+
+impl std::error::Error for CustomTagError {}
+
+impl CustomTag {
+    /// The structure type name written to the PDF.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The standard kind this type stands for.
+    pub fn role(&self) -> &TagKind {
+        &self.role
+    }
+
+    /// A raw tag, which allows reading all attributes.
+    pub fn as_any(&self) -> &AnyTag {
+        &self.inner
+    }
+
+    /// A raw tag, which allows reading all attributes and additionally writing
+    /// all global ones.
+    pub fn as_any_mut(&mut self) -> &mut AnyTag {
+        &mut self.inner
+    }
+}
+
+impl TagKind {
+    /// A structure type with its own `name` that stands for the standard kind
+    /// `role`. The PDF's role map (and, for PDF 2.0, the custom namespace's role
+    /// map) maps `name` to the role's standard type, so readers without the
+    /// name still understand the element. If two custom types share a name with
+    /// different roles, the role registered first is the one mapped.
+    pub fn custom(name: impl Into<String>, role: TagKind) -> Result<TagKind, CustomTagError> {
+        let name = name.into();
+        if name.is_empty() || name.contains('\0') {
+            return Err(CustomTagError::InvalidName);
+        }
+        if is_reserved_name(&name) {
+            return Err(CustomTagError::ReservedName);
+        }
+        if role.target_role().is_none() {
+            return Err(CustomTagError::UnsupportedRole);
+        }
+        let inner = role.as_any().clone();
+        Ok(TagKind::Custom(CustomTag { name, role: Box::new(role), inner }))
+    }
+}
+
+/// Names that already mean a standard (PDF 1.7 or 2.0) or krilla built-in
+/// structure type.
+fn is_reserved_name(name: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "Document", "DocumentFragment", "Part", "Art", "Sect", "Div", "Aside", "BlockQuote", "Caption", "TOC", "TOCI", "Index",
+        "NonStruct", "Private", "P", "H", "Title", "FENote", "Sub", "Lbl", "Span", "Em", "Strong", "Link", "Annot", "Form", "Ruby",
+        "RB", "RT", "RP", "Warichu", "WT", "WP", "L", "LI", "LBody", "Table", "TR", "TH", "TD", "THead", "TBody", "TFoot", "Figure",
+        "Formula", "Artifact", "Quote", "Note", "Reference", "BibEntry", "Code", "Datetime", "Terms",
+    ];
+    if RESERVED.contains(&name) {
+        return true;
+    }
+    // `H1`..`H6`, and `Hn` (n >= 1) which the writer maps in PDF 1.x.
+    name.strip_prefix('H').is_some_and(|n| !n.starts_with('0') && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// A raw tag, which allows reading all attributes and additionally writing all
 /// global ones.
 #[derive(Clone, Debug, PartialEq)]
