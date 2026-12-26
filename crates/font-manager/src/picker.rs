@@ -1037,6 +1037,10 @@ struct Typing {
     rows_width: Option<f32>,
     /// The fixed menu controls and a usable minimum list height measured on the last shown pass.
     popup_floor: Option<egui::Vec2>,
+    /// The open list has brought the current row into view; false while it is closed and until its height stands.
+    current_shown: bool,
+    /// How high the list was in the last pass that brought the current row into view.
+    list_height: f32,
     /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
     expanded: Arc<Vec<String>>,
