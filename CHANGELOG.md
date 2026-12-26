@@ -831,6 +831,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A `Button` shown in the footer content of a dialog, at the start edge of the button row, has the height of the
   dialog's buttons. It used to be lower. Buttons of a footer in a column are unchanged.
 
+### craft-menu: rows with an exact letter, a shared letter or none
+
+- `MenuBarUi::fixed_mnemonics` names the exact letter of a row, or `None` for a row with no letter. Rows of one menu may
+  hold the same letter: typing it moves to the next of them, and Enter runs the row it is on.
+- `craft_keymap::mnemonic::assign_own` and `Own` assign such letters, and `MenuItem::mnemonic` takes an `Own` as well as
+  a `char`.
+
 ### craft-ui-widgets: notices with a dismiss button, and primary and loading notice actions
 
 - The dismiss button of a `Notice` no longer makes its first line higher, so the padding above and below a message is

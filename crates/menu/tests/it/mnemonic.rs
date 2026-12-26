@@ -114,3 +114,134 @@ fn a_menu_alt_with_a_letter_opened_takes_a_row_letter_after_alt_is_released() {
     fixture.settle();
     assert!(fixture.by_label("Open").is_some(), "R opens Recent");
 }
+
+/// Rows with fixed letters: Light and Levels hold L together, Lookup has none, and Color, which has no fixed letter,
+/// picks one no fixed row holds. A shared letter moves between its rows and runs none until Enter; a letter one enabled
+/// row holds runs it at once. A translated row without a letter does not take its English one, and the title "File"
+/// keeps its letter: the fixed letters are the rows'.
+#[trial]
+fn a_shared_letter_moves_between_its_rows_and_an_unlettered_row_has_none() {
+    const FIXED: &[(&str, Option<char>)] = &[
+        ("new.light", Some('L')),
+        ("new.levels", Some('L')),
+        ("new.lookup", None),
+        ("new.curves", Some('C')),
+        ("new.grain", Some('G')),
+        ("new.paste", None),
+        ("File", None),
+    ];
+    let rows = vec![
+        Item::new("new.light", "Light").into(),
+        Item::new("new.color", "Color").into(),
+        Item::new("new.grain", "Grain").enabled(false).into(),
+        Item::new("new.levels", "Levels").into(),
+        Item::new("new.lookup", "Lookup").into(),
+        Item::new("new.curves", "Curves").into(),
+        Item::new("new.paste", "粘贴").english("Paste").into(),
+    ];
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new("File", rows)]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).fixed_mnemonics(FIXED).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let letter = |fixture: &Fixture, label: &str| {
+        let row = fixture.by_label(label).unwrap_or_else(|| panic!("no row {label}"));
+        fixture.tree().access_key_of(row.node)
+    };
+    let title = fixture.by_label("File").expect("File title");
+    fixture.click(&title).settle();
+    assert_eq!((letter(&fixture, "Light"), letter(&fixture, "Levels")), (Some('L'), Some('L')));
+    assert_eq!((letter(&fixture, "Lookup"), letter(&fixture, "粘贴"), letter(&fixture, "File")), (None, None, Some('F')));
+    assert_eq!(letter(&fixture, "Curves"), Some('C'));
+    assert_eq!(letter(&fixture, "Color"), Some('O'), "a picked letter leaves the fixed ones alone");
+
+    // Nothing is highlighted in a menu the pointer opened: the first L goes to the first row, then on and around.
+    let fired = |fixture: &Fixture| -> Vec<String> {
+        craft_ui::runtime::frame::take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id.to_string()).collect()
+    };
+    for label in ["Light", "Levels", "Light", "Levels"] {
+        fixture.type_key(Key::L, "l").settle();
+        assert!(fired(&fixture).is_empty(), "a shared letter runs nothing");
+        let row = fixture.by_label(label).unwrap_or_else(|| panic!("no row {label}"));
+        assert_eq!(fixture.tree().focused_key(), row.node, "L moves to {label}");
+    }
+    fixture.type_key(Key::G, "g").settle();
+    assert!(fired(&fixture).is_empty(), "a greyed row's letter runs nothing");
+    let levels = fixture.by_label("Levels").expect("a greyed row's letter leaves the menu open");
+    assert_eq!(fixture.tree().focused_key(), levels.node, "and leaves the focus on Levels");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(fired(&fixture), ["new.levels"], "Enter runs the row L is on");
+}
+
+/// Two presses of a shared letter in one frame move on by two rows, and two letters in one frame take effect in the
+/// order they were typed, not in the order of the rows.
+#[trial]
+fn presses_of_one_frame_move_a_shared_letter_in_the_order_typed() {
+    const FIXED: &[(&str, Option<char>)] =
+        &[("new.light", Some('L')), ("new.levels", Some('L')), ("new.lens", Some('L')), ("new.grain", Some('G')), ("new.gap", Some('G'))];
+    let rows = vec![
+        Item::new("new.light", "Light").into(),
+        Item::new("new.grain", "Grain").into(),
+        Item::new("new.levels", "Levels").into(),
+        Item::new("new.gap", "Gap").into(),
+        Item::new("new.lens", "Lens").into(),
+    ];
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new("File", rows)]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).fixed_mnemonics(FIXED).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let title = fixture.by_label("File").expect("File title");
+    fixture.click(&title).settle();
+    let press = |key: Key, text: &str| {
+        [
+            egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            egui::Event::Text(text.to_owned()),
+        ]
+    };
+    let focused = |fixture: &Fixture, label: &str| {
+        let row = fixture.by_label(label).unwrap_or_else(|| panic!("no row {label}"));
+        fixture.tree().focused_key() == row.node
+    };
+    // Nothing is highlighted in a menu the pointer opened: two presses of L reach the second of its three rows.
+    fixture.frame([press(Key::L, "l"), press(Key::L, "l")].concat()).settle();
+    assert!(focused(&fixture, "Levels"), "two presses of L in one frame move two rows");
+    // G, then L: G moves on from Levels to Gap, and the later L on from Gap to Lens. In the order of the rows the L
+    // would come first and move on to Lens, and the G from there to Grain.
+    fixture.frame([press(Key::G, "g"), press(Key::L, "l")].concat()).settle();
+    assert!(focused(&fixture, "Lens"), "the presses of a frame take effect in the order they were typed");
+    assert_eq!(craft_ui::runtime::frame::take_output(fixture.ctx()).fired.len(), 0, "a shared letter runs nothing");
+}
+
+/// Enter typed in the frame of a shared letter belongs to the press order: after the letter it runs the row the letter
+/// moved to, before the letter it runs the row that held the focus.
+#[trial]
+fn enter_in_the_frame_of_a_shared_letter_runs_the_row_by_press_order() {
+    const FIXED: &[(&str, Option<char>)] = &[("new.light", Some('L')), ("new.levels", Some('L'))];
+    let rows = vec![Item::new("new.light", "Light").into(), Item::new("new.levels", "Levels").into()];
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new("File", rows)]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).fixed_mnemonics(FIXED).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let press = |key: Key, text: &str| {
+        let mut events = vec![egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+        if !text.is_empty() {
+            events.push(egui::Event::Text(text.to_owned()));
+        }
+        events
+    };
+    let fired = |fixture: &Fixture| -> Vec<String> {
+        craft_ui::runtime::frame::take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id.to_string()).collect()
+    };
+    // The keyboard drives the menu and the focus is on Light; L then Enter in one frame runs Levels.
+    for (events, ran) in [([press(Key::L, "l"), press(Key::Enter, "")], "new.levels"), ([press(Key::Enter, ""), press(Key::L, "l")], "new.light")] {
+        let title = fixture.by_label("File").expect("File title");
+        fixture.click(&title).settle();
+        fixture.type_key(Key::L, "l").settle();
+        assert!(fired(&fixture).is_empty(), "the first L only moves to Light");
+        fixture.frame(events.concat()).settle();
+        assert_eq!(fired(&fixture), [ran], "the press order decides which row Enter runs");
+        fixture.settle();
+    }
+}

@@ -51,6 +51,8 @@ pub(crate) use input::{
 };
 pub use intents::Intents;
 #[doc(hidden)]
+pub use intents::hand_over_activation;
+#[doc(hidden)]
 pub use intents::intents_of;
 #[cfg(feature = "suite")]
 pub(crate) use intents::lent_taken;

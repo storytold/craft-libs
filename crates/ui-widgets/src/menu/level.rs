@@ -5,7 +5,7 @@ use crate::contract::{Component, Cx, Remember as _};
 use crate::runtime::env::{AppValues, EnvValue};
 use craft_behavior::NavMove;
 use craft_i18n::Folder;
-use craft_keymap::mnemonic;
+use craft_keymap::mnemonic::{self, Own};
 use egui::{Id, IdMap, Pos2, Rect, pos2};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -24,8 +24,8 @@ pub fn heads_toward(from: Pos2, now: Pos2, submenu: Rect) -> bool {
 struct Row {
     id: Id,
     text: String,
-    /// The letter the row asks for in place of the level's pick, shown or not in its text.
-    own: Option<char>,
+    /// The letter the row asks for in place of the level's pick, shown or not in its text, or that it takes none.
+    own: Option<Own>,
     enabled: bool,
 }
 
@@ -44,7 +44,7 @@ struct OpenSubmenu {
 }
 
 /// A row's text and own letter, as the level's letters were assigned for it.
-type Lettered = (String, Option<char>);
+type Lettered = (String, Option<Own>);
 
 /// A level's letters (each row's mnemonic, or none) with the folder and rows they were assigned for.
 type KeptLetters = (Folder, Vec<Lettered>, Vec<Option<(char, Option<usize>)>>);
@@ -114,8 +114,8 @@ impl LevelState {
         };
         if !same {
             let labels: Vec<&str> = self.now.iter().map(|row| row.text.as_str()).collect();
-            let own: Vec<Option<char>> = self.now.iter().map(|row| row.own).collect();
-            let assigned = mnemonic::assign_with(&labels, &own, &folder);
+            let own: Vec<Option<Own>> = self.now.iter().map(|row| row.own).collect();
+            let assigned = mnemonic::assign_own(&labels, &own, &folder);
             self.letters = Some((folder, self.now.iter().map(|row| (row.text.clone(), row.own)).collect(), assigned));
             self.matched = self.now.len();
         }
@@ -244,7 +244,7 @@ impl MenuLevel {
 
     /// Registers the row `id` for the pass `pass`. A row registers several times in a pass, in the measuring run and
     /// in the real run, each time right after the one before it: the last row registered is looked at first.
-    pub(super) fn register(&self, pass: u64, id: Id, text: &str, own: Option<char>, enabled: bool) {
+    pub(super) fn register(&self, pass: u64, id: Id, text: &str, own: Option<Own>, enabled: bool) {
         self.with(|state| {
             if state.pass != pass {
                 state.pass = pass;
@@ -314,6 +314,22 @@ impl MenuLevel {
                     .filter_map(move |row| row.mnemonic.map(|(letter, _)| (letter, row.id, enabled)))
             };
             lettered(true).chain(lettered(false)).collect()
+        })
+    }
+
+    /// The rows the user last saw, in menu order.
+    pub(super) fn row_ids(&self) -> Vec<Id> {
+        self.with(|state| state.shown.iter().map(|row| row.id).collect())
+    }
+
+    /// The enabled row a typed `letter` lands on, and whether other enabled rows hold it too: the only one that holds
+    /// it, or of several the next one after the active row, from the last on to the first.
+    pub(super) fn row_of_letter(&self, letter: char) -> Option<(Id, bool)> {
+        self.with(|state| {
+            let holds = |row: &&Assigned| row.enabled && row.mnemonic.is_some_and(|(held, _)| held == letter);
+            let from = state.active.and_then(|active| state.shown.iter().position(|row| row.id == active)).map_or(0, |at| at + 1);
+            let next = state.shown[from..].iter().chain(&state.shown[..from]).find(holds)?;
+            Some((next.id, state.shown.iter().filter(holds).count() > 1))
         })
     }
 
