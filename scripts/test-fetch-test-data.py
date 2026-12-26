@@ -28,7 +28,7 @@ XIPH = "https://downloads.xiph.org/releases/opus/opus_testvectors-rfc8251.tar.gz
 # Eight ranges are in flight at a time, so it starts only after two others have arrived.
 LAST_RANGE = "^18000-"
 
-# Serves the byte range of $SERVED (or of $WRONG, for the URL that $WRONG_URL names) and logs the
+# Serves the byte range of $ARCHIVE (or of $WRONG, for the URL that $WRONG_URL names) and logs the
 # URL and the range. $DOWN names the URL that fails, for the ranges that match $DOWN_RANGES.
 FAKE_CURL = """#!/usr/bin/env bash
 while [ $# -gt 1 ]; do
@@ -40,7 +40,7 @@ while [ $# -gt 1 ]; do
 done
 echo "$1 $range" >> "$LOG"
 if [[ "$DOWN" = *"$1"* && "$range" =~ $DOWN_RANGES ]]; then exit 22; fi
-from=$SERVED
+from=$ARCHIVE
 if [[ "$WRONG_URL" = *"$1"* ]]; then from=$WRONG; fi
 tail -c "+$((${range%-*} + 1))" "$from" | head -c "$((${range#*-} - ${range%-*} + 1))" > "$out"
 """
@@ -143,7 +143,7 @@ class OpusTests(ScriptTests):
         copy.write_text(script, encoding="utf-8", newline="\n")
         result, log = run_script(
             copy, ["vectors"], {"curl": FAKE_CURL}, self.folder,
-            SERVED=served.as_posix(), WRONG=(self.folder / "wrong.tar.gz").as_posix(),
+            ARCHIVE=served.as_posix(), WRONG=(self.folder / "wrong.tar.gz").as_posix(),
             DOWN=down, DOWN_RANGES=down_ranges, WRONG_URL=wrong,
         )
         self.ranges = -(-len(data) // 2000)
