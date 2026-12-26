@@ -111,6 +111,10 @@ pub enum BalloonPlace {
 ///   again keeps its own edit draft (one the app could not write back), and an edit takes the keyboard in the pass
 ///   it opens, so one click on a balloon whose edit the app opens is enough to type.
 /// - A dashed leader runs on the page to the page's edge, a solid one on to the card.
+/// - Without room beside the pages, a comment's card, which takes typing, floats over their edge to stay whole in view.
+///   A revision's card stays in its [`Column`](BalloonPlace::Column), for the page view to scroll to: over the page it
+///   would hide the text under review. With no markup area beside its page to hold it ([`PlacedPage::markup`]), it
+///   floats too.
 #[must_use = "show the balloons with `show`"]
 #[derive(Pattern)]
 pub struct CommentBalloons<'a> {
@@ -203,14 +207,22 @@ impl<'a> CommentBalloons<'a> {
             pages.iter().map(|page| page.rect.right()).fold(f32::NEG_INFINITY, f32::max) + gap
         };
         // A card always lies whole inside the room: without room beside the pages it floats over their edge, so
-        // its text is never cut off by the room's clip.
-        let x_of = |page: &PlacedPage| {
+        // its text is never cut off by the room's clip. Only a revision's card stays in the column, if the markup area
+        // beside its page holds it: the view scrolls there, but not past the area's end, so in an area without room for
+        // the whole gap the card stands closer to the pages.
+        let x_of = |page: &PlacedPage, item: BalloonItem<'_>| {
             let preferred = match place {
                 BalloonPlace::Column => column,
                 BalloonPlace::Floating if rtl => page.rect.left() - gap - width,
                 BalloonPlace::Floating => page.rect.right() + gap,
             };
-            preferred.min(room.right() - width).max(room.left())
+            match (place, item) {
+                (BalloonPlace::Column, BalloonItem::Revision { .. }) if width <= page.markup => {
+                    let past_end = (gap + width - page.markup).max(0.0);
+                    if rtl { preferred + past_end } else { preferred - past_end }
+                }
+                _ => preferred.min(room.right() - width).max(room.left()),
+            }
         };
 
         let count = order.len();
@@ -224,7 +236,7 @@ impl<'a> CommentBalloons<'a> {
             for (at, &(index, page)) in order.iter().enumerate() {
                 let item = items[index];
                 let anchor = page.to_screen(Point::new(f64::from(item.anchor().x), f64::from(item.anchor().y)));
-                let x = x_of(page);
+                let x = x_of(page, item);
                 // A card goes below the card before it on its page, and then down to the first place at or below
                 // that where no card placed before, from its page or an earlier one, lies in its way: cards that
                 // run past a page's foot push the next page's cards down rather than lie over them, while a card

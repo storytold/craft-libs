@@ -1,6 +1,6 @@
 //! The accessibility bridge: what a describer adds reaches the page view's tree.
 
-use craft_pages::layout::LayoutOptions;
+use craft_pages::layout::{Fit, LayoutOptions};
 use craft_pages::ui::fixtures::{DemoPages, PAPER};
 use craft_pages::ui::view::PlacedPage;
 use craft_pages::ui::{AccessBuilder, AccessDescriber, AccessPosition, BlockRole, PageView, PageViewState};
@@ -89,6 +89,27 @@ fn headings_and_list_items_take_accesskit_zero_based_levels() {
     let levels = |role| fixture.by_role(role).iter().map(|target| fixture.tree().level_of(target.node)).collect::<Vec<_>>();
     assert_eq!(levels(Role::HEADING), [Some(0), Some(1)], "Heading 1 and Heading 2");
     assert_eq!(levels(Role::LIST_ITEM), [Some(0)], "a first-level list item");
+}
+
+/// While the balloons' column shows, the view also lists a page it has scrolled past, for the cards of that page. The page
+/// itself is out of view, so its text is not in the tree.
+#[trial]
+fn a_page_listed_only_for_its_balloons_has_no_text_in_the_tree() {
+    let scrolled = |offset: f64| {
+        let listed = Rc::new(Cell::new(0));
+        let (seen, pages) = (Rc::clone(&listed), DemoPages::new(1));
+        let mut state = PageViewState::default();
+        (state.fit, state.zoom, state.offset.0) = (Fit::None, 3.0, offset);
+        let mut fixture = Fixture::new(move |ui| {
+            let options = LayoutOptions { markup: 216.0, ..LayoutOptions::WORD };
+            let out = PageView::new("Pages", &pages, &mut state, PAPER).options(options).access(&Outline).show(ui, |_, _| ());
+            seen.set(out.pages.len());
+        });
+        fixture.room(vec2(600.0, 600.0)).settle();
+        (listed.get(), fixture.by_role(Role::HEADING).len())
+    };
+    assert_eq!(scrolled(0.0), (1, 2), "in view, the page is listed and its headings are in the tree");
+    assert_eq!(scrolled(10_000.0), (1, 0), "past it, at the column, it is listed and they are not");
 }
 
 /// One right-to-left and one top-to-bottom line, on the first page.

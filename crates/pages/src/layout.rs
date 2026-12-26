@@ -47,7 +47,7 @@ fn sane_scale(scale: f64) -> f64 {
     }
 }
 
-fn sane_extent(v: f64) -> f64 {
+pub(crate) fn sane_extent(v: f64) -> f64 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
@@ -101,7 +101,7 @@ pub struct LayoutOptions {
     /// gaps off: pages are then sized in whole device pixels so no hairline seams show).
     pub page_gaps: bool,
     /// Page points beside each page for comment and revision balloons (WordCraft's markup area,
-    /// 216 pt when shown), or 0.
+    /// 216 pt when shown), or 0. [`PageDisplay::TwoUp`] keeps none.
     pub markup: f64,
     /// [`PageDisplay::Columns`]: at least this many pages across.
     pub min_columns: usize,
@@ -154,9 +154,9 @@ pub struct PagedLayout {
 /// Place pages of `sizes` (page points) at `scale` screen points per page point in a viewport
 /// `viewport` wide and tall.
 ///
-/// - [`PageDisplay::Single`]: each page centred, at least [`side`](PageSpacing::side) from the
-///   left, `gap` below the one before (none with [`page_gaps`](LayoutOptions::page_gaps) off),
-///   from `margin` at the top.
+/// - [`PageDisplay::Single`]: each page centred with its markup area on its right, at least
+///   [`side`](PageSpacing::side) from the left, `gap` below the one before (none with
+///   [`page_gaps`](LayoutOptions::page_gaps) off), from `margin` at the top.
 /// - [`PageDisplay::TwoUp`]: pages in pairs, each pair centred and a shorter page centred vertically
 ///   on the taller one; with a cover the first
 ///   page sits alone right of the centre line.
@@ -187,12 +187,14 @@ pub fn place_pages(sizes: &[Size], scale: f64, viewport: Size, options: &LayoutO
     let mut y = spacing.margin;
     let mut columns = 1;
     let content_w;
+    let markup = sane_extent(options.markup);
     match options.display {
         PageDisplay::Single => {
             let widest = shown.iter().map(|s| s.width).fold(0.0, f64::max);
-            content_w = (widest + 2.0 * spacing.side).max(vw);
+            let area = markup * scale;
+            content_w = (widest + area + 2.0 * spacing.side).max(vw);
             for size in &shown {
-                rects.push(Rect::from_origin_size(Point::new(((content_w - size.width) / 2.0).max(spacing.side), y), *size));
+                rects.push(Rect::from_origin_size(Point::new(((content_w - area - size.width) / 2.0).max(spacing.side), y), *size));
                 y += size.height + gap;
             }
         }
@@ -219,17 +221,17 @@ pub fn place_pages(sizes: &[Size], scale: f64, viewport: Size, options: &LayoutO
             }
         }
         PageDisplay::Columns => {
-            let markup = if options.markup.is_finite() { options.markup.max(0.0) } else { 0.0 };
-            let widest = dims.iter().map(|d| d.width).fold(0.0, f64::max);
-            let slot = (widest + markup) * scale;
+            // From the widths shown, which are rounded without gaps, so that each page has its whole markup area beside it.
+            let widest = shown.iter().map(|s| s.width).fold(0.0, f64::max);
+            let slot = widest + markup * scale;
             let fit = ((vw - gap) / (slot + gap)).floor().max(1.0) as usize;
             columns = fit.max(options.min_columns).min(dims.len().max(1)).max(1);
             let row_w = columns as f64 * slot + (columns as f64 - 1.0) * gap;
             content_w = (row_w + 2.0 * gap).max(vw);
-            for row in shown.chunks(columns).zip(dims.chunks(columns)) {
-                let row_h = row.0.iter().map(|s| s.height).fold(0.0, f64::max);
-                for (i, (size, dim)) in row.0.iter().zip(row.1).enumerate() {
-                    let centred = ((widest - dim.width) * scale / 2.0).max(0.0);
+            for row in shown.chunks(columns) {
+                let row_h = row.iter().map(|s| s.height).fold(0.0, f64::max);
+                for (i, size) in row.iter().enumerate() {
+                    let centred = (widest - size.width) / 2.0;
                     let x = (content_w - row_w) / 2.0 + i as f64 * (slot + gap) + centred;
                     rects.push(Rect::from_origin_size(Point::new(x, y), *size));
                 }

@@ -274,6 +274,10 @@ pub struct PlacedPage {
     pub scale: f64,
     /// The part of the page's height that shows (screen points from its top).
     pub band: (f32, f32),
+    /// The width the layout keeps beside the page for balloons ([`LayoutOptions::markup`]), screen points, less a pixel that
+    /// the end of the scroll range may not reach; 0 where it keeps none, as in [`PageDisplay::TwoUp`]. A page scrolled out
+    /// of view sideways stays listed while the area beside the outermost page shows, where the balloons of all pages lie.
+    pub markup: f32,
     /// The page beside this one in its row (its spread's other page), placed as this one is, though it may be off screen
     /// and so not in [`PageBody::pages`]; `None` for a page alone in its row. It has no picture and no partner of its
     /// own. The rulers read a spread's spine from it, which a scroll that leaves the other page out of view must not move.
@@ -288,7 +292,7 @@ impl PlacedPage {
     /// Page `page` at `rect` on screen, `scale` screen points to a page point, with `band` the visible part of its height in
     /// screen points; its picture `Missing` until [`showing`](Self::showing) says what it shows.
     pub const fn new(page: usize, rect: Rect, scale: f64, band: (f32, f32)) -> Self {
-        PlacedPage { page, rect, scale, band, partner: None, picture: TextureState::Missing, picture_revision: None }
+        PlacedPage { page, rect, scale, band, markup: 0.0, partner: None, picture: TextureState::Missing, picture_revision: None }
     }
 
     /// The page with `picture` as what its picture shows this pass.
@@ -333,7 +337,7 @@ impl PlacedPage {
 pub struct PageBody<'b> {
     /// The canvas body's rect; with [`PageView::rulers`] it also covers the strips along the top and left.
     pub rect: Rect,
-    /// The pages on screen this pass.
+    /// The pages on screen this pass, and those listed for their balloons ([`PlacedPage::markup`]).
     pub pages: &'b [PlacedPage],
     /// The view the canvas shows this pass.
     pub view: CanvasView,
@@ -412,7 +416,7 @@ pub struct PageViewOutput {
     pub pages: Vec<PlacedPage>,
     /// The whole layout, in screen points from the content's top-left.
     pub layout: PagedLayout,
-    /// The pages at least partly in view.
+    /// The pages at least partly in view, and those listed for their balloons ([`PlacedPage::markup`]).
     pub visible: Range<usize>,
     /// The current page changed (scrolling, the wheel turning a page, a tool's view).
     pub current_changed: bool,
@@ -779,7 +783,8 @@ impl<'a> PageView<'a> {
         // The canvas is given the view of the state as the pass will read it.
         let mut start = state.clone();
         start.normalise();
-        let build = Geometry { sizes: &sizes, viewport, options, spacing, bodies, go_to_place, fill_screen, cache: RefCell::new(None) };
+        let rtl = Env::of(ui).direction.is_rtl();
+        let build = Geometry { sizes: &sizes, viewport, options, rtl, spacing, bodies, go_to_place, fill_screen, cache: RefCell::new(None) };
         let geo = build.of(&start);
         let frame = Frame::of(&geo);
         let given = frame.view(rect, start.offset, geo.scale / SCREEN_POINTS_PER_POINT);
@@ -935,6 +940,7 @@ impl Seen {
             geo: Arc::new(Placed {
                 layout: PagedLayout::default(),
                 scale: SCREEN_POINTS_PER_POINT,
+                markup: 0.0,
                 row: 0..0,
                 doc: DocRect::ZERO,
                 pages: DocRect::ZERO,
@@ -1213,17 +1219,17 @@ fn run_pass(
         preliminary_view.y1 * drawn_frame.zoom + drawn_frame.origin.y,
     );
     let pixel_scale = pixel_aligned_pages.then(|| ui.ctx().pixels_per_point());
-    let preliminary: Vec<PlacedPage> = drawn
-        .row
-        .clone()
-        .filter_map(|page| {
-            if !overlaps(band_rect(&drawn.layout, page), preliminary_view) {
-                return None;
-            }
+    // The canvas may set its view on whole pixels, and `pixel_aligned_pages` sets each page on them, each up to half a pixel
+    // further out. So at the end of the scroll range, up to a pixel of a page's area can be out of reach.
+    let (markup, out_of_reach) = (drawn.markup, 1.0 / f64::from(ui.ctx().pixels_per_point()));
+    let markup_on_screen = |ratio: f64| (markup * ratio - out_of_reach).max(0.0) as f32;
+    let preliminary: Vec<PlacedPage> = listed(&drawn, build.rtl, preliminary_view)
+        .into_iter()
+        .map(|page| {
             let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
             let ratio = shown.zoom / drawn_frame.zoom;
             let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
-            Some(PlacedPage::new(page, rect, drawn.scale * ratio, band))
+            PlacedPage { markup: markup_on_screen(ratio), ..PlacedPage::new(page, rect, drawn.scale * ratio, band) }
         })
         .collect();
     let slot = PaintSlot::reserve(&ui.painter_at(cx.rect));
@@ -1259,7 +1265,7 @@ fn run_pass(
             seen.x1 * drawn_frame.zoom + drawn_frame.origin.x,
             seen.y1 * drawn_frame.zoom + drawn_frame.origin.y,
         );
-        let rows: Vec<usize> = drawn.row.clone().filter(|&p| overlaps(band_rect(&drawn.layout, p), in_view)).collect();
+        let rows = listed(&drawn, build.rtl, in_view);
         let visible = match (rows.first(), rows.last()) {
             (Some(&first), Some(&last)) => first..last + 1,
             _ => 0..0,
@@ -1277,7 +1283,7 @@ fn run_pass(
         let place = |page: usize| {
             let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
             let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
-            PlacedPage::new(page, rect, drawn.scale * ratio, band)
+            PlacedPage { markup: markup_on_screen(ratio), ..PlacedPage::new(page, rect, drawn.scale * ratio, band) }
         };
         // The page beside `placed` in its row, though it is out of view: a spread keeps its spine while one of its pages shows.
         let columns = drawn.layout.columns.max(1);
@@ -1369,7 +1375,7 @@ fn run_pass(
         // Pages that fit the view's width can't scroll sideways, so there is no horizontal bar. The layout drawn
         // decides, as the bars measure it.
         let (x_lo, x_hi) = offset_range(drawn.doc.x0, drawn.doc.x1, vw);
-        let bars = if x_lo >= x_hi { bars.bars(ShownBars::Vertical) } else { bars };
+        let bars = if x_hi - x_lo < OFFSET_EPSILON { bars.bars(ShownBars::Vertical) } else { bars };
         // Full screen's edge-to-edge view (`PageView::fill_screen`) has no scroll bars: nothing is drawn and nothing takes a press
         // along the window's edges.
         let bar_moved = if build.fill_screen {
@@ -1855,6 +1861,8 @@ struct Placed {
     layout: PagedLayout,
     /// Screen points per page point.
     scale: f64,
+    /// The width of the markup area kept beside each page, screen points.
+    markup: f64,
     /// The pages that show: all when continuous, else the current page or spread.
     row: Range<usize>,
     /// The scroll area in content coordinates: the pages that show with the margins above and below them.
@@ -1925,6 +1933,7 @@ struct LayoutKey {
     sizes: Vec<Size>,
     viewport: Size,
     options: LayoutOptions,
+    rtl: bool,
     spacing: PageSpacing,
     fit: Fit,
     /// The fixed zoom; a fit ignores it.
@@ -1954,6 +1963,8 @@ struct Geometry<'a> {
     sizes: &'a [Size],
     viewport: Size,
     options: LayoutOptions,
+    /// The interface runs right to left, so the balloons are left of the pages.
+    rtl: bool,
     spacing: PageSpacing,
     bodies: Option<&'a [(f64, f64)]>,
     /// Where Go To puts a page's top (`PageView::go_to_place`).
@@ -1975,6 +1986,7 @@ impl Geometry<'_> {
             sizes: self.sizes.to_vec(),
             viewport: self.viewport,
             options,
+            rtl: self.rtl,
             spacing: self.spacing,
             fit: state.fit,
             zoom: (state.fit == Fit::None).then_some(state.zoom),
@@ -2023,8 +2035,12 @@ impl Geometry<'_> {
         let whole = DocRect::new(0.0, 0.0, layout.size.width, layout.size.height);
         let pages = row.clone().map(|p| band_rect(&layout, p)).reduce(|a, b| a.union(b));
         let doc = pages.map_or(whole, |shown| DocRect::new(0.0, shown.y0 - self.spacing.margin, layout.size.width, shown.y1 + self.spacing.margin));
+        // The layout keeps the markup area right of each page; two pages up have none. Right to left the balloons are left
+        // of the pages, so the view scrolls that much further left instead of right.
+        let markup = if options.display == PageDisplay::TwoUp { 0.0 } else { crate::layout::sane_extent(options.markup) * scale };
+        let doc = doc - craft_behavior::kurbo::Vec2::new(if self.rtl { markup } else { 0.0 }, 0.0);
         let scroll_rows = scroll_rows(&layout, &options, self.viewport.height, self.spacing.margin);
-        Placed { layout, scale, row, doc, pages: pages.unwrap_or(whole), scroll_rows }
+        Placed { layout, scale, markup, row, doc, pages: pages.unwrap_or(whole), scroll_rows }
     }
 }
 
@@ -2033,6 +2049,27 @@ fn band_rect(layout: &PagedLayout, page: usize) -> DocRect {
     let r = layout.rects[page];
     let (top, bottom) = layout.bands[page];
     DocRect::new(r.x0, r.y0 + top, r.x1, r.y0 + bottom)
+}
+
+/// The pages to list for `view`, content coordinates: those it shows and, while it shows the column of the balloons, those it
+/// has passed on the way there. The balloons of all listed pages share one column, the markup area beside the outermost of
+/// them (left of the pages with `rtl`), so the cards of a page that has left the view may lie in it.
+fn listed(placed: &Placed, rtl: bool, view: DocRect) -> Vec<usize> {
+    let band = |page: &usize| band_rect(&placed.layout, *page);
+    let (from, to) = if rtl { (view.x0, f64::INFINITY) } else { (f64::NEG_INFINITY, view.x1) };
+    let shown_or_passed = DocRect::new(from, view.y0, to, view.y1);
+    let mut pages: Vec<usize> = placed.row.clone().filter(|page| overlaps(band(page), shown_or_passed)).collect();
+    let column = if rtl {
+        let edge = pages.iter().map(|page| band(page).x0).fold(f64::INFINITY, f64::min);
+        edge - placed.markup..edge
+    } else {
+        let edge = pages.iter().map(|page| band(page).x1).fold(f64::NEG_INFINITY, f64::max);
+        edge..edge + placed.markup
+    };
+    if column.is_empty() || column.end <= view.x0 || view.x1 <= column.start {
+        pages.retain(|page| overlaps(band(page), view));
+    }
+    pages
 }
 
 fn overlaps(a: DocRect, b: DocRect) -> bool {
