@@ -5,15 +5,15 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::geometry::quad::{self, BoxAllow, BoxDrag, BoxPart, BoxRules, BoxState, ScaleRule, TransformMode};
+use craft_behavior::geometry::quad::{self, BoxAllow, BoxDrag, BoxPart, BoxRules, BoxState, Parts, Reading, ScaleRule, TransformMode};
 use craft_behavior::geometry::{SNAP_PX, SnapKind, SnapKinds, SnapLine, SnapSuspend};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
-    Axis, CancelReason, CanvasView, Cursor, CursorBadge, CursorIcon, CursorPriority, GesturePhase, HitLevel, HitPriority, HitShape, Intent, Metrics,
-    NavShape, PaintedCursor, PartKey, PartRef, PointerButton, PressPhase, Roving, Sense, resize_cursor,
+    Axis, CancelReason, CanvasView, Cursor, CursorBadge, CursorIcon, CursorPriority, GesturePhase, HitLevel, HitPriority, HitShape, IconId, Intent,
+    Metrics, NavShape, PaintedCursor, PartKey, PartRef, PointerButton, PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::Mods;
-use craft_ui::canvas::{CanvasSpace, GestureSnap, RulerText, Snap, canvas_snap, canvas_space, readout};
+use craft_ui::canvas::{CanvasSpace, GestureSnap, ReadoutLead, RulerText, Snap, canvas_snap, canvas_space, readout_rows};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
@@ -690,6 +690,10 @@ pub struct TransformBox<'a> {
     state: Bind<'a, BoxState>,
     start: DocRect,
     skew_v: f64,
+    /// How the session's fields read the box before the drag: the readout of a drag then shows what they will. `None`
+    /// (the default): read with the V skew alone.
+    #[prop(vis = "pub(super)")]
+    held_reading: Option<Reading>,
     press_data: Option<PressData>,
     /// The mode, scaling rule, aspect link, what the content allows and the rotate step.
     #[prop]
@@ -800,6 +804,7 @@ impl<'a> TransformBox<'a> {
             state,
             start,
             skew_v,
+            held_reading: None,
             press_data: None,
             rules: BoxRules::default(),
             reference_point: true,
@@ -1227,11 +1232,23 @@ impl<'a> TransformBox<'a> {
         }
     }
 
-    /// The rows of the readout of a drag of `part`: the box `now` against the box `at_press`.
-    fn readout_rows(&self, cx: &Cx<'_, Self>, space: &CanvasSpace, part: BoxPart, now: &BoxState, at_press: &BoxState) -> Vec<(Label, String)> {
+    /// How the fields read the box `now` of a drag that began on `at_press`.
+    fn reading(&self, now: &BoxState, at_press: &BoxState) -> Reading {
+        self.held_reading.map_or(Reading::new(self.skew_v, false), |held| now.reading_after(at_press, held, self.start))
+    }
+
+    /// The rows of the readout of a drag of `part` that does `kind`: the box `now` against the box `at_press`.
+    fn readout_rows(
+        &self,
+        cx: &Cx<'_, Self>,
+        space: &CanvasSpace,
+        (part, kind): (BoxPart, Option<BoxDrag>),
+        now: &BoxState,
+        at_press: &BoxState,
+    ) -> Vec<(ReadoutLead, String)> {
         let words = cx.words::<TransformBoxWords>();
         let units = cx.env.units();
-        let row = |label: &Label, value: String| (label.clone(), value);
+        let row = |label: &Label, value: String| (ReadoutLead::from(label.clone()), value);
         let compact = cx.env.get::<BoxReadout>() == BoxReadout::Compact;
         let length = |ruler: &RulerText, value: f64| {
             if compact && ruler.kind == UnitKind::Pixels {
@@ -1245,9 +1262,13 @@ impl<'a> TransformBox<'a> {
             || (matches!(part, BoxPart::Corner(_) | BoxPart::Edge(_)) && self.rules.effective_mode() == TransformMode::Rotate);
         if rotating {
             // The Angle field's reading, which a distorted box takes from its longer side.
-            let angle = now.parts(self.start, self.skew_v).angle;
+            let angle = now.parts_read(self.start, self.reading(now, at_press)).angle;
             let label = if compact { Label::default() } else { words.readout_angle.clone() };
-            return vec![(label, units.text(UnitKind::Degrees, fixed(angle, 1), 1..=1))];
+            return vec![row(&label, units.text(UnitKind::Degrees, fixed(angle, 1), 1..=1))];
+        }
+        if matches!(kind, Some(BoxDrag::Skew | BoxDrag::SlideCorner | BoxDrag::Distort | BoxDrag::Perspective)) {
+            let skew = shown_skew(&now.parts_read(self.start, self.reading(now, at_press)));
+            return vec![(SKEW_ICON.into(), units.text(UnitKind::Degrees, fixed(skew, 1), 1..=1))];
         }
         match part {
             BoxPart::Inside => {
@@ -1260,14 +1281,14 @@ impl<'a> TransformBox<'a> {
                     let arrow = |ruler: &RulerText, by: f64, back: &'static str, on: &'static str| {
                         let distance = length(ruler, by.abs());
                         let backwards = by < 0.0 && distance != length(ruler, 0.0);
-                        (Label::from(if backwards { back } else { on }), distance)
+                        row(&Label::from(if backwards { back } else { on }), distance)
                     };
                     return vec![arrow(&across_x, moved.x, "←", "→"), arrow(&across_y, moved.y, "↑", "↓")];
                 }
                 vec![row(&words.readout_dx, length(&across_x, moved.x)), row(&words.readout_dy, length(&across_y, moved.y))]
             }
             BoxPart::Corner(_) | BoxPart::Edge(_) if now.is_parallelogram() => {
-                let parts = now.parts(self.start, self.skew_v);
+                let parts = now.parts_read(self.start, self.reading(now, at_press));
                 let percent = |v: f64| units.text(UnitKind::Percent, fixed(v * 100.0, 1), 1..=1);
                 // Size in the rulers' unit, as the move rows are; a percent ruler keeps the share of the start box.
                 let rulers = space.rulers();
@@ -1461,7 +1482,8 @@ impl<'a> TransformBox<'a> {
         let style = cx.style;
         let (next, lines) = self.proposal(space, snap, grip, pos, mods);
         self.report.snapped = lines;
-        grip.rotating = self.rules.drag_kind(grip.part, drag_mods(mods, suspend_key(snap))) == Some(BoxDrag::Rotate);
+        let kind = self.rules.drag_kind(grip.part, drag_mods(mods, suspend_key(snap)));
+        grip.rotating = kind == Some(BoxDrag::Rotate);
         if grip.rotating {
             // Only this pass's pointer phase advances the sum; a second pass has no movement event.
             let step = (next.angle() - grip.last.angle() + 180.0).rem_euclid(360.0) - 180.0;
@@ -1470,8 +1492,8 @@ impl<'a> TransformBox<'a> {
         }
         grip.last = next;
         cx.propose(next);
-        let rows = self.readout_rows(cx, space, grip.part, &next, &grip.start);
-        readout(&*cx, pos, &rows);
+        let rows = self.readout_rows(cx, space, (grip.part, kind), &next, &grip.start);
+        readout_rows(&*cx, pos, &rows);
         let acting = drag_mods(mods, suspend_key(snap));
         let cursor = self.cursor(&CursorLook { space, screen: &on_screen(&space.view, &next), style }, grip.part, pos, acting, true);
         cx.cursor(cursor, CursorPriority::Drag);
@@ -3128,6 +3150,14 @@ pub(crate) mod hit_trials {
             assert_eq!(seen.borrow().3, 0, "neither hover nor a shown-box drag emits an edit");
         }
     }
+
+    /// The readout shows the V skew only while the H skew reads 0 at the field's two decimals, else the H skew.
+    #[trial]
+    fn the_shown_skew_is_the_v_skew_only_while_the_h_skew_reads_zero() {
+        assert_eq!(shown_skew(&Parts::new(1.0, 1.0, 0.0, 0.0, -5.7)), -5.7, "an edge slid along itself");
+        assert_eq!(shown_skew(&Parts::new(1.0, 1.0, 0.0, 0.001, 8.0)), 8.0, "an H skew under the field's two decimals");
+        assert_eq!(shown_skew(&Parts::new(1.0, 1.0, 0.0, 11.3, 8.0)), 11.3, "an H skew");
+    }
 }
 
 /// `state` as the view draws it, in screen points.
@@ -3510,6 +3540,16 @@ fn on_pixel_grid(state: BoxState) -> BoxState {
     }
     let snapped = BoxState::new(rounded, state.pivot);
     state.anchor_of_pivot().map_or(snapped, |anchor| BoxState::new(rounded, snapped.point_at(anchor)))
+}
+
+/// The icon of the skew angle in the readout of a drag, the suite's slanted box: one icon for the H and the V skew, as
+/// measured in the reference application (storytold/photocraft#28335).
+const SKEW_ICON: IconId = IconId::new("skew_horizontal");
+
+/// The skew a drag's readout shows, in degrees: the H skew, or the V skew while the H skew field, which has two
+/// decimals, shows 0.
+fn shown_skew(parts: &Parts) -> f64 {
+    if fixed(parts.skew_h, 2) == 0.0 { parts.skew_v } else { parts.skew_h }
 }
 
 /// `v` rounded to `places` decimals, with no negative zero (a hair below zero never reads "-0").

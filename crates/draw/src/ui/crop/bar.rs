@@ -31,6 +31,9 @@ pub struct CropRatioChange {
     /// True while a ratio field is scrubbed, so the frame refits from the frame the edit began with. A typed edit
     /// reports once, when the typing run ends, so typing never refits live.
     pub editing: bool,
+    /// The swap button between the two fields was pressed: the app calls `CropTool::swap_frame` in place of
+    /// `CropTool::refit`.
+    pub swapped: bool,
     /// Escape cancelled a scrub of a ratio field that began over the Selection entry: the stored ratio, ratio fields
     /// and size are back in the settings. The app calls `CropTool::cancel_refit` instead of `CropTool::refit`, so the
     /// list shows Selection again and the frame is not fitted to the restored ratio.
@@ -46,8 +49,9 @@ pub struct CropRatioChange {
 pub struct CropBarOutput {
     /// The strip's response.
     pub response: Response,
-    /// The ratio changed: the app calls `CropTool::refit` with [`CropRatioChange::editing`], or, when
-    /// [`CropRatioChange::cancelled`], `CropTool::cancel_refit`.
+    /// The ratio changed: the app calls `CropTool::refit` with [`CropRatioChange::editing`], `CropTool::swap_frame` when
+    /// it was [`swapped`](CropRatioChange::swapped), or `CropTool::cancel_refit` when it was
+    /// [`cancelled`](CropRatioChange::cancelled).
     pub ratio: Option<CropRatioChange>,
     /// The Straighten button was pressed: the app calls `CropTool::toggle_straighten`.
     pub straighten: bool,
@@ -211,7 +215,7 @@ impl<'a> CropBar<'a> {
             if settings.ratio == CropRatio::Size {
                 let cells = size_cells::show(ui, &mut settings.size, SizeLimits::CROP, document, &units, &words);
                 if cells.changed {
-                    report.ratio = Some(CropRatioChange { editing: false, cancelled: false });
+                    report.ratio = Some(CropRatioChange { editing: false, swapped: cells.swapped, cancelled: false });
                 }
                 // The body can run more than once in a pass: a later run does not drop an alert an earlier one raised.
                 if cells.out_of_range.is_some() {
@@ -234,7 +238,7 @@ impl<'a> CropBar<'a> {
             if clicked(&Button::new(words.clear.clone()).show(ui)) {
                 settings.clear();
                 clear_pressed = true;
-                report.ratio = Some(CropRatioChange { editing: false, cancelled: false });
+                report.ratio = Some(CropRatioChange { editing: false, swapped: false, cancelled: false });
             }
             let toggle = ToggleButton::new(words.straighten_name.clone(), Bind::given(straighten))
                 .enabled(!document.upright)
@@ -335,7 +339,8 @@ fn ratio_fields(
     let original = settings.ratio == CropRatio::Original;
     let swap = IconButton::new(IconId::new("swap_horizontal")).label(words.swap.clone()).enabled(has_document || !original).show(ui);
     ratio_field(ui, cx, 1, &words.height, shown, settings, start, units, (&mut changed, &mut editing, &mut cancelled), (&mut alert, &mut invalid));
-    if clicked(&swap) {
+    let swapped = clicked(&swap);
+    if swapped {
         if original {
             settings.swap(document);
         } else {
@@ -344,7 +349,7 @@ fn ratio_fields(
         changed = true;
     }
     if changed {
-        report.ratio = Some(CropRatioChange { editing, cancelled });
+        report.ratio = Some(CropRatioChange { editing, swapped, cancelled });
     }
     if alert.is_some() {
         report.out_of_range = alert;

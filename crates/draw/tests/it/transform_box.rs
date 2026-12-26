@@ -852,6 +852,30 @@ fn a_scale_drag_reads_its_size_in_the_ruler_unit_and_percent_only_in_percent_rul
     assert!(width.contains("150.0") && width.contains('%'), "the scale in percent: {width:?} in {texts:?}");
 }
 
+/// A skew, distort or perspective drag has one row, the skew angle behind an icon, and follows the pointer.
+#[trial]
+fn a_drag_that_leans_the_box_reads_its_skew_angle() {
+    let cases = [
+        (TransformMode::Skew, Point::new(200.0, 80.0), (28.0, 0.0), "-11.3°"),
+        (TransformMode::Distort, Point::new(100.0, 80.0), (28.0, 14.0), "0.0°"),
+        (TransformMode::Perspective, Point::new(100.0, 80.0), (28.0, 0.0), "11.3°"),
+    ];
+    for (mode, from, (dx, dy), want) in cases {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.rules.mode = mode);
+        let start = h.screen(from);
+        frame(&mut h, vec![pointer::moved(start)]);
+        frame(&mut h, vec![pointer::press(start)]);
+        // The decimal mark is the system's.
+        let texts = |h: &Harness| h.fixture.texts().iter().map(|run| run.text.replace(',', ".")).collect::<Vec<_>>();
+        frame(&mut h, vec![pointer::moved(start + by(dx / 2.0, dy / 2.0))]);
+        let halfway = texts(&h);
+        frame(&mut h, vec![pointer::moved(start + by(dx, dy))]);
+        let shown = texts(&h);
+        assert_eq!(shown, [want], "{mode:?}");
+        assert_eq!(halfway != shown, want != "0.0°", "{mode:?} is live: {halfway:?}");
+    }
+}
+
 /// Under `BoxReadout::Compact` a move reads as arrows with whole pixels, or with the digits of another ruler unit, and
 /// the box keeps its fractions.
 #[trial]
@@ -2123,6 +2147,32 @@ fn overlay(session: TransformSession<()>, reach: TransformReach, reference_point
     });
     fixture.settle();
     (fixture, view)
+}
+
+/// The first update of a turn already shows the angle the fields take from the turned corners: the slope of a slid edge,
+/// a V skew until then, is part of it (storytold/photocraft#28330).
+#[trial]
+fn the_overlays_first_turn_reading_counts_the_slope_of_a_slid_edge() {
+    let shown = |state: BoxState| {
+        let (mut fixture, view) = overlay(TransformSession::with_state(RECT, state), TransformReach::Box, false);
+        let at = view.borrow().to_screen(Point::new(RECT.x0 - 10.0, RECT.y0 - 10.0));
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::press(at)]);
+        fixture.frame(vec![pointer::moved(at + by(40.0, 0.0))]);
+        fixture.frame(Vec::new());
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        let label = texts.iter().position(|text| text == "Angle:").unwrap_or_else(|| panic!("no angle row: {texts:?}"));
+        let number: String = texts[label + 1].replace(',', ".").chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-')).collect();
+        number.parse::<f64>().expect("a number")
+    };
+    let plain = BoxState::from_rect(RECT);
+    let mut quad = plain.quad;
+    quad[1].y += 40.0;
+    quad[2].y += 40.0;
+    let slope = (40.0 / RECT.width()).atan().to_degrees();
+    let (turned, slid) = (shown(plain), shown(BoxState::new(quad, plain.pivot)));
+    assert!(turned > 1.0, "the drag turns the box: {turned}");
+    assert!((slid - turned - slope).abs() < 0.11, "the bubble shows {slid}, not {turned} and the slope {slope}");
 }
 
 /// The cursor after hovering the document point `at` with `held` down in the frames.

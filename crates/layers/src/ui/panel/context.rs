@@ -121,6 +121,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) rename_on: RenameOn,
     /// The most UTF-16 units the name field takes.
     pub(super) rename_max_utf16_units: Option<usize>,
+    /// The name field keeps the first line of entered text.
+    pub(super) rename_first_line: bool,
     /// Tab in a layer's name field selects the layer it moves to.
     pub(super) rename_tab_selects: bool,
     /// The Down arrow does nothing in the name field.
