@@ -468,6 +468,71 @@ fn a_windowed_dialog_runs_in_its_own_window_and_stores_its_result() {
     assert_eq!(host.take::<Windowed>(), Some(DialogResult::Ok(7)));
 }
 
+/// The hosted child owns input even when its parent is in another viewport.
+#[trial]
+fn a_windowed_parent_waits_for_its_modal_child() {
+    struct Panel;
+
+    impl StackDialog for Panel {
+        type Result = ();
+
+        fn id(&self) -> DialogId {
+            dialog_id("panel")
+        }
+
+        fn windowed(&self) -> bool {
+            true
+        }
+
+        fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+            craft_ui::buttons::Button::new("Apply").show(ui).clicked().then_some(DialogResult::Ok(()))
+        }
+    }
+
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut host = DialogHost::new();
+    let parent = host.open(Panel);
+    let frame = |host: &mut DialogHost, events| {
+        windows.frame(vec![], events, |ui| {
+            host.run(ui);
+            host.run_windowed(ui.ctx());
+        })
+    };
+    for _ in 0..5 {
+        frame(&mut host, vec![]);
+    }
+    let out = frame(&mut host, vec![]);
+    let (panel, texts) = out.texts.iter().find(|(v, _)| *v != ViewportId::ROOT).unwrap();
+    let at = texts.iter().find(|t| t.text == "Apply").unwrap().visible_bounds.center();
+    let click = |host: &mut DialogHost| {
+        for event in [pointer::moved(at), pointer::press(at), pointer::release(at)] {
+            frame(host, vec![event]);
+        }
+    };
+    // A child opened before its first draw has no overlay to intercept a release yet.
+    for event in [pointer::moved(at), pointer::press(at)] {
+        frame(&mut host, vec![event]);
+    }
+    host.open_child(Probe::<1>::new("child"), parent);
+    frame(&mut host, vec![pointer::release(at)]);
+    assert!(host.cancel::<Probe<1>>(&windows.ctx), "the release cannot finish the parent");
+    host.open_child(HostedAlert::new(Alert::new("Child notice", "Child message")), parent);
+    for _ in 0..5 {
+        frame(&mut host, vec![]);
+    }
+    click(&mut host);
+    assert!(host.is_open::<HostedAlert>(), "the parent button must not dismiss the child");
+    windows.close(*panel);
+    frame(&mut host, vec![]);
+    assert!(host.is_open::<HostedAlert>(), "the parent close button waits too");
+    assert!(host.cancel::<HostedAlert>(&windows.ctx));
+    for _ in 0..5 {
+        frame(&mut host, vec![]);
+    }
+    click(&mut host);
+    assert_eq!(host.take::<Panel>(), Some(DialogResult::Ok(())));
+}
+
 /// A measuring run, which draws a window's body in its parent's pass to size it, opens no window: one opened there
 /// would be the parent's child for that pass only, closed and opened again pass after pass.
 #[trial]
