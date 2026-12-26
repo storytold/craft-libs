@@ -211,3 +211,39 @@ fn changing_the_edit_target_drops_an_unfinished_value_in_every_paragraph_number_
         assert_eq!(edits.borrow().iter().map(|(at, _)| *at).collect::<Vec<_>>(), [1], "{label}: a value typed for the new target commits to it");
     }
 }
+
+/// A clamped indent or space comes back as a report. Text that is no number does too, but only for a host that asks for it with
+/// `invalid_entries`; without that, Enter leaves the text in the field (photocraft#31463).
+#[trial]
+fn each_number_field_reports_a_clamped_value_and_on_request_text_that_is_no_number() {
+    use egui::{Key, Modifiers};
+
+    let cases = [
+        ("Indent left margin", "5000", false, 1, 0),
+        ("Indent right margin", "5000", false, 1, 0),
+        ("Indent first line", "5000", false, 1, 0),
+        ("Add space before paragraph", "5000", false, 1, 0),
+        ("Add space after paragraph", "5000", false, 1, 0),
+        ("Indent left margin", "abc", true, 0, 1),
+        ("Indent left margin", "abc", false, 0, 0),
+    ];
+    for (label, typed, asks, clamped, invalid) in cases {
+        let reports = Rc::new(RefCell::new((Vec::new(), Vec::new())));
+        let seen = Rc::clone(&reports);
+        let mut fixture = Fixture::new(move |ui| {
+            let values = ParagraphValues { start_indent: Some(12.0), ..ParagraphValues::default() };
+            let out = ParagraphControls::new("Paragraph", &values).invalid_entries(asks).show(ui);
+            let mut seen = seen.borrow_mut();
+            seen.0.extend(out.out_of_range);
+            seen.1.extend(out.invalid_entry);
+        });
+        fixture.room(Vec2::new(402.0, 800.0)).idle(10);
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+        let reports = reports.borrow();
+        assert_eq!((reports.0.len(), reports.1.len()), (clamped, invalid), "{label} {typed}, asked {asks}: {reports:?}");
+        let kept = fixture.texts().iter().any(|text| text.text == "abc");
+        assert_eq!(kept, typed == "abc" && !asks, "{label} {typed}, asked {asks}: whether the text stays in the field");
+    }
+}
