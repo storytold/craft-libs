@@ -116,8 +116,9 @@ impl Allowance {
 pub(crate) enum Refusal<E> {
     /// It is over a limit on its own, or malformed.
     Own(E),
-    /// The documents before it left too little of the allowance. On its own it is within the limits,
-    /// except perhaps the one on nodes: the reader stops at those that are left.
+    /// The documents before it left too little of the allowance. On its own it is within the limits
+    /// checked so far, except perhaps those on nodes and on selector tests: reading stops at what is
+    /// left of them.
     Shared(E),
 }
 

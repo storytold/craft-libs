@@ -464,19 +464,35 @@ mod resource_limit_usage {
         assert_counts(&format!("{nested}{small}"), (4, 1, 1, 0), "one more after three in another");
         // Too many on its own: they have been read, so nothing is left for the next.
         assert_counts(&format!("{quarter}{past}{small}"), (1, 2, 2, 0), "too many on its own");
+        // Selector tests past the limit would make it invalid, and none are made once the styles are used up.
+        assert_counts(&format!("{}{}{plain}", quarter.repeat(4), tested(11)), (5, 1, 1, 0), "refused before its style sheet is read");
+        // Elements that nest too deep, whatever the style sheet says, are left out for that alone: seven here,
+        // in a drawing that is five deep.
+        let deep = embed(&styled("a{b:c}", &format!("{}{}", "<g>".repeat(6), "</g>".repeat(6))));
+        let (_, usage) = resolved(&svg(&format!("{}{deep}{plain}", quarter.repeat(4))), Limits { tree_depth: 10, ..shallow() }, 5);
+        assert_eq!(counts(usage), (5, 1, 0, 0), "too deep, and no styles left");
+        // A style sheet can take these references away, so without it the depth is not known.
+        let clips: String = (0..300).map(|n| format!("<clipPath id='c{n}'><path d='M0 0h1v1z' clip-path='url(#c{})'/></clipPath>", n + 1)).collect();
+        let shallow_if_read = embed(&styled("path{clip-path:none}", &clips));
+        assert_counts(&shallow_if_read, (1, 0, 0, 0), "clip paths its style sheet takes away");
+        assert_counts(&format!("{}{shallow_if_read}{plain}", quarter.repeat(4)), (5, 1, 1, 0), "the same, and no styles left");
+    }
+
+    /// An embedded document in which each of 1,000 rectangles looks for a `q` in all those before it:
+    /// 499,500 selector tests for each of the `selectors`.
+    fn tested(selectors: usize) -> String {
+        let css = ["q~rect"].repeat(selectors).join(",");
+        embed(&svg(&format!("{}<style>{css}{{fill:red}}</style>", "<rect width='1' height='1'/>".repeat(1000))))
     }
 
     #[test]
     fn embedded_svgs_share_the_selector_tests_one_document_may_take() {
-        // Each of 1,000 rectangles looks for a `q` in all those before it: 499,500 tests for a selector.
-        let tested = |selectors: usize| {
-            let css = ["q~rect"].repeat(selectors).join(",");
-            embed(&svg(&format!("{}<style>{css}{{fill:red}}</style>", "<rect width='1' height='1'/>".repeat(1000))))
-        };
         let plain = embed(&svg("<rect width='1' height='1'/>"));
         assert_counts(&tested(5).repeat(2), (2, 0, 0, 0), "4,995,000 tests");
         assert_counts(&format!("{}{plain}", tested(5).repeat(3)), (3, 1, 1, 0), "7,492,500 tests");
         assert_counts(&format!("{}{plain}", tested(11)), (1, 0, 0, 1), "too many on its own");
+        // The tests stop at those the first one left, so how many it takes on its own is not known.
+        assert_counts(&format!("{}{}{plain}", tested(5), tested(11)), (2, 1, 1, 0), "too many on its own, after another");
     }
 
     #[test]

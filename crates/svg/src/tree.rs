@@ -296,17 +296,24 @@ impl StyleAllowance {
     }
 }
 
+/// The texts of the style sheets in `xml` that usvg reads, in its order.
+fn style_texts<'a>(xml: &'a roxmltree::Document<'_>) -> impl Iterator<Item = &'a str> {
+    let sheets = xml.descendants().filter(|n| n.has_tag_name("style") && matches!(n.attribute("type"), None | Some("text/css")));
+    sheets.filter_map(|n| n.text())
+}
+
+/// Whether the text of a style sheet can hold a declaration. Without a `{` or a `:` it has none, so no rule of it is kept.
+fn may_declare(text: &str) -> bool {
+    text.contains('{') && text.contains(':')
+}
+
 /// An error when usvg would leave out a rule of the style sheets of `xml` and of the caller's own, `injected`, or
 /// when putting their rules in order takes more than [`MAX_RULE_SORTS`].
 ///
 /// `shared` is what the documents embedded in one drawing may still cost, for one of them: its styles are taken from
 /// that, and more than are left use up the rest, as they have been read. `None` for a document on its own.
 fn check_styles(xml: &roxmltree::Document<'_>, injected: Option<&str>, shared: Option<&mut StyleAllowance>) -> Result<(), Error> {
-    // The texts usvg reads, in its order. One without a `{` or a `:` holds no declaration, so no rule of it is kept.
-    let texts = || {
-        let own = xml.descendants().filter(|n| n.has_tag_name("style") && matches!(n.attribute("type"), None | Some("text/css")));
-        injected.into_iter().chain(own.filter_map(|n| n.text())).filter(|text| text.contains('{') && text.contains(':'))
-    };
+    let texts = || injected.into_iter().chain(style_texts(xml)).filter(|text| may_declare(text));
     // A rule set ends at a `}` or at the end of its text and has one selector more than it has `,`, and a declaration
     // has a `:`. With every declaration under every selector most sheets are still far below the limit, and need no
     // parsing here.
@@ -476,7 +483,14 @@ fn preflight_within<'s>(svg: &'s str, limits: &Limits, left: &mut Allowance) -> 
         Refusal::Own(error) => Refusal::Own(text_error(error)),
         Refusal::Shared(error) => Refusal::Shared(text_error(error)),
     })?;
-    let Some(height) = height_within(&xml, limits.tree_depth, &mut left.styles)? else {
+    // With no rules and declarations left, `check_styles` refuses a document whose style sheets may declare
+    // something. They are not read for its height either: its elements nest this deep whatever they say.
+    let height = if left.styles.kept == 0 && style_texts(&xml).any(may_declare) {
+        Some(depth).filter(|depth| *depth <= limits.tree_depth)
+    } else {
+        height_within(&xml, limits.tree_depth, &mut left.styles)?
+    };
+    let Some(height) = height else {
         return Err(Refusal::Own(Error::TooDeep(limits.tree_depth)));
     };
     Ok(Preflight {
@@ -726,9 +740,9 @@ pub struct ImageUsage {
     /// entity references, attribute work or XML nodes that come to more than the embedded documents
     /// before it left (counted at each read: the validated context reads a document again when it
     /// repairs an image URL in it), or for more styles than the parser keeps, over all the embedded
-    /// documents, or more sorting or selector tests than those before it left. The nodes are counted
-    /// as the document is read, so one that holds more than are left counts here also when it is over
-    /// [`Limits::xml_nodes`] on its own.
+    /// documents, or more sorting or selector tests than those before it left. Reading stops at the
+    /// nodes and the selector tests that are left, so a document with more counts here also when it is
+    /// over [`Limits::xml_nodes`], or takes too many selector tests, on its own.
     /// XML/tree-depth omissions and invalid or corrupt data do not set this counter. Consumers
     /// can reject resource overruns while still allowing an optional, over-deep child to be omitted.
     pub svg_resource_limit_images: usize,
