@@ -439,24 +439,23 @@ mod tests {
     fn a_refusal_after_the_connection_is_opened_sends_nothing() {
         use std::{
             net::TcpListener,
-            sync::{Arc, Mutex, mpsc},
+            sync::{Arc, Mutex},
         };
         let service = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        service.set_nonblocking(true).unwrap();
         let config = AccountConfig::new(format!("http://{}", service.local_addr().unwrap()));
-        let (arrived, connections) = mpsc::channel();
-        std::thread::spawn(move || arrived.send(service.accept().unwrap().0));
-        let (connections, opened) = (Mutex::new(connections), Arc::new(Mutex::new(None)));
+        let opened = Arc::new(Mutex::new(None));
         let seen = Arc::clone(&opened);
         let refuse = move || {
-            // The time is only for a broken build, which would ask before there is a connection.
-            *seen.lock().unwrap() = connections.lock().unwrap().recv_timeout(Duration::from_secs(10)).ok();
+            // The listener has a queued connection if the client connected before calling this closure.
+            *seen.lock().unwrap() = service.accept().ok().map(|(connection, _)| connection);
             Err(Error::new(ErrorKind::Cancelled, "not any more"))
         };
         let session = Session::read("session").unwrap();
         let answer = Http::new(&config, true).post_once("/paid", &Value::Null, &session, refuse);
         assert_eq!(answer.err().map(|refused| refused.kind), Some(ErrorKind::Cancelled));
         let mut connection = opened.lock().unwrap().take().expect("the connection was open when it was asked");
-        connection.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        connection.set_nonblocking(false).unwrap();
         let mut sent = Vec::new();
         connection.read_to_end(&mut sent).unwrap();
         assert!(sent.is_empty(), "{sent:?}");
