@@ -45,6 +45,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and the app is active, a modal still open takes the keyboard from a blocked window that has it, a dialog still open
   comes in front of its opener, and a menu gives the focus back to its owner. Apps that report their native dialogs
   change nothing.
+- A dialog window opened from another window of the app while the app is inactive, or none of its windows has the focus,
+  is raised in front of its opener once the app is back, not as it opens. Where a dialog was opened from another one, the
+  opener is raised a frame before it.
 - A palette shown again after its app is restored gives no focus back while a native dialog is open or, on Windows, to a
   window that a minimized owner hides.
 

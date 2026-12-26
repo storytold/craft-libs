@@ -355,8 +355,8 @@ pub(crate) struct Record {
     /// The root frame in which the window last came in front of the other windows at its level: it appeared or took the
     /// level. `None` while the window is hidden.
     in_front_since: Option<u64>,
-    /// The dialog appeared under a native dialog and comes in front of its opener once the native dialog closes and the
-    /// app is back, if it still shows.
+    /// The dialog appeared under a native dialog or while the app was away, and comes in front of its opener once no native
+    /// dialog is open and the app is back, if it still shows.
     pending_appearance_raise: bool,
     /// The root frame in which a press, the focus or the app last brought the window in front of the others at its level
     /// ([`note_came_forward`]).
@@ -1497,17 +1497,28 @@ pub(crate) fn app_away(ctx: &Context) -> bool {
     shared(ctx, |shared| shared.app.away)
 }
 
-/// Whether a raise or a restore that waited for a native dialog to close still waits, because another app may be in
-/// front: the system reports this one inactive, or each of its windows, those it opened with egui itself included, now
-/// reports that it has no focus. An unknown focus counts as focused, as it does for [`AppState::away`]: a platform that
-/// never reports the focus would hold them forever.
+/// Whether a dialog's raise as it appears, or a modal's restore, waits because another app may be in front: the system
+/// reports this one inactive, or each of its windows, those it opened with egui itself included, now reports that it has
+/// no focus. An unknown focus counts as focused, as it does for [`AppState::away`]: a platform that never reports the
+/// focus would hold them forever.
 fn app_elsewhere(ctx: &Context) -> bool {
-    // A window whose pass ran in this frame may know more than the root's input.
+    shared(ctx, |shared| shared.system_active == Some(false)) || !latest_facts(ctx).into_iter().any(|facts| facts.focused)
+}
+
+/// The facts of each open window, those the app opened with egui itself included. A window whose pass ran in this frame
+/// may know more than the root's input, so its own report counts there. The root's input does not list a window that
+/// opened in this frame: one that has not said it is focused may still wait for the focus and counts as unfocused.
+fn latest_facts(ctx: &Context) -> Vec<viewports::Facts> {
     let frame = pass::root_frame_nr(ctx);
-    let recorded = |record: &mut Record| record.facts.filter(|_| record.facts_frame == Some(frame));
-    let latest = |viewport, facts| PerViewport::<Record>::with_existing(ctx, viewport, recorded).flatten().unwrap_or(facts);
-    shared(ctx, |shared| shared.system_active == Some(false))
-        || !viewports::reported(ctx).into_iter().any(|(viewport, facts)| latest(viewport, facts).focused)
+    let listed = viewports::reported(ctx);
+    let mut latest: Vec<(ViewportId, viewports::Facts)> = Vec::new();
+    PerViewport::<Record>::each_viewport(ctx, |viewport, record| {
+        let Some(mut facts) = record.facts.filter(|_| record.facts_frame == Some(frame)) else { return };
+        facts.focused &= facts.focus_reported || listed.iter().any(|(window, _)| *window == viewport);
+        latest.push((viewport, facts));
+    });
+    let unrecorded = listed.into_iter().filter(|(window, _)| !latest.iter().any(|(recorded, _)| recorded == window));
+    unrecorded.map(|(_, facts)| facts).chain(latest.iter().map(|(_, facts)| *facts)).collect()
 }
 
 /// Sends restore commands to the modal window's minimized Windows owners, outermost first. The backend processes
@@ -2077,15 +2088,16 @@ fn follow_activity(ctx: &Context) -> bool {
     let poll = match active {
         Some(true) => !away && (palettes.contains(&egui::WindowLevel::AlwaysOnTop) || lift::has_topmost_window(ctx)),
         // A window still reports focus while the system reports the app inactive: the focus change that would start the
-        // pass after the app is activated again may never arrive either.
+        // pass after the app is activated again may never arrive either. Nor does it for a window whose focus is unknown.
         // `unfocused` leaves out the windows the app opened with egui itself and the lifted ones.
-        Some(false) if unfocused => viewports::reported(ctx).iter().any(|(_, facts)| facts.focus_reported) && waits_for_activation(),
+        Some(false) if unfocused => latest_facts(ctx).iter().any(|facts| facts.focused) && waits_for_activation(),
         Some(false) => !palettes.is_empty() || waits_for_activation(),
         None => false,
     };
     if poll {
         repaint::request_after(ctx, ViewportId::ROOT, ACTIVE_POLL_SECONDS);
     }
+    viewport::raise_appeared(ctx, &windows);
     let frame = pass::root_frame_nr(ctx);
     // The windows the app opened with egui itself stand among the others, though the app's state does not follow them.
     let own = live.iter().copied().filter(|viewport| *viewport != ViewportId::ROOT && !mounted(ctx, *viewport));

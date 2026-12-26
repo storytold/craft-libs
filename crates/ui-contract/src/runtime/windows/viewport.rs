@@ -366,12 +366,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     }
     // A dialog opened from another window of the app comes in front of it as it appears. No window has an owner the
     // window system keeps it above, and a window that appears is not always put in front of the one it was opened
-    // from: Windows left such a dialog hidden behind its opener. A raise held up by a native dialog waits until the
-    // native dialog closes and the app is back, so it does not put the dialog over another app.
+    // from: Windows left such a dialog hidden behind its opener. The end of the root pass raises it ([`raise_appeared`]).
     let raises_on_appearance = spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner);
-    let native_dialog = crate::runtime::frame::external_modal_open(ctx);
-    let elsewhere = raises_on_appearance && !native_dialog && super::app_elsewhere(ctx);
-    let raise = PerViewport::<Record>::with(ctx, viewport, |record| {
+    PerViewport::<Record>::with(ctx, viewport, |record| {
         let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
         if record.stood_away.is_some_and(|(stood, _)| stood != away) {
             record.stood_away = Some((away, Some(frame)));
@@ -383,22 +380,38 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             Some(since) if !reveal && !leveled && !recreated => Some(since),
             _ => Some(frame),
         };
-        if record.in_front_since.is_none() || !raises_on_appearance {
-            record.pending_appearance_raise = false;
-            return false;
-        }
         let appeared = before.is_none();
-        if native_dialog {
-            record.pending_appearance_raise |= appeared;
-            return false;
-        }
-        (!elsewhere && std::mem::take(&mut record.pending_appearance_raise)) || appeared
+        record.pending_appearance_raise = record.in_front_since.is_some() && raises_on_appearance && (appeared || record.pending_appearance_raise);
     });
-    if raise {
-        act(ctx, viewport, WindowAction::Raise);
-    }
     // After the visibility above, so a window that stays hidden is not looked for and one just shown is.
     super::native::own_on_x11(ctx, viewport);
+}
+
+/// Raises the dialogs among `windows`, the app's shown windows, that appeared since their last raise in front of the
+/// windows they were opened from. Runs at the end of the root pass, when each window has reported its focus. The raise
+/// waits while a native dialog is open or the app is away, so it does not put the dialog over the native dialog or
+/// another app. What one frame's output tells several windows reaches them in no set order, so a dialog opened from one
+/// that is raised in this frame is raised in the next.
+pub(super) fn raise_appeared(ctx: &Context, windows: &[ViewportId]) {
+    let mut due = windows.to_vec();
+    due.retain(|window| PerViewport::<Record>::with(ctx, *window, |record| record.pending_appearance_raise));
+    if due.is_empty() || crate::runtime::frame::external_modal_open(ctx) || super::app_elsewhere(ctx) {
+        return;
+    }
+    // An earlier pass of this frame may have raised an opener.
+    let raised: Vec<ViewportId> = shared(ctx, |shared| shared.raised.iter().filter(|raised| raised.fresh).map(|raised| raised.window).collect());
+    let opener_first = |window: &ViewportId| {
+        let openers = owner_chain(ctx, *window, |record| record.owner);
+        openers.iter().any(|opener| due.contains(opener) || raised.contains(opener))
+    };
+    let (later, now): (Vec<ViewportId>, Vec<ViewportId>) = due.iter().copied().partition(opener_first);
+    for window in now {
+        PerViewport::<Record>::with(ctx, window, |record| record.pending_appearance_raise = false);
+        act(ctx, window, WindowAction::Raise);
+    }
+    if !later.is_empty() {
+        ctx.request_repaint();
+    }
 }
 
 /// Whether `viewport`, shown from `owner`'s window, stands in this frame as a window of an app without the focus, where
