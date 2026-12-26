@@ -2,6 +2,7 @@
 #![allow(clippy::type_complexity)]
 mod alt_chunks;
 mod annotation_ids;
+mod aspect_lock;
 mod bidi;
 mod bidi_runs;
 mod border_lines;
