@@ -5,7 +5,7 @@ use craft_theme::variant::Tone;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
+use craft_ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Divider, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
@@ -43,7 +43,7 @@ craft_ui::words! {
 }
 
 /// The least and greatest Expansion, in pixels.
-const EXPANSION: std::ops::RangeInclusive<f64> = -50.0..=100.0;
+const EXPANSION: std::ops::RangeInclusive<f64> = -20.0..=100.0;
 /// The least and greatest fixed rotation, in degrees.
 const ROTATION: std::ops::RangeInclusive<f64> = -360.0..=360.0;
 
@@ -135,6 +135,16 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
             .unit_kind(UnitKind::Pixels)
             .commit_decimals(0)
             .show(ui);
+        let id = field.response().id.with("range-alert");
+        if let Some(alert) = &field.out_of_range {
+            ui.ctx().data_mut(|data| data.insert_temp(id, alert.clone()));
+        }
+        let alert = ui.ctx().data(|data| data.get_temp::<craft_ui::text::RangeAlert>(id));
+        if let Some(alert) = alert
+            && craft_ui::dialog::Alert::range(words.expansion.clone(), &alert, &Env::of(ui)).show(ui).closed.is_some()
+        {
+            ui.ctx().data_mut(|data| data.remove::<craft_ui::text::RangeAlert>(id));
+        }
         // A remesh per update would rebuild the mesh while the value is still being typed or scrubbed: only the
         // value that ends the edit goes out.
         for event in &field.events {
