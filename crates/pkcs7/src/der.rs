@@ -315,7 +315,8 @@ pub struct Time {
 }
 
 impl Time {
-    /// From a PDF date (`D:YYYYMMDDHHmmSS±HH'mm'`), converted to UTC.
+    /// From a PDF date (`D:YYYYMMDDHHmmSS±HH'mm'`), converted to UTC. `None` for a date or a time of day that doesn't
+    /// exist (month 13, 31 April, hour 24).
     pub fn from_pdf(s: &str) -> Option<Time> {
         let s = s.strip_prefix("D:").unwrap_or(s);
         let d = |r: std::ops::Range<usize>, default: u32| s.get(r).map_or(Some(default), |x| x.parse::<u32>().ok());
@@ -324,6 +325,7 @@ impl Time {
         if t.year == 0 {
             return None;
         }
+        chrono::NaiveDate::from_ymd_opt(i32::try_from(t.year).ok()?, t.month, t.day)?.and_hms_opt(t.hour, t.minute, t.second)?;
         let tz = s.get(14..).unwrap_or("");
         let sign = match tz.chars().next() {
             Some('+') => -1i64,
@@ -640,6 +642,15 @@ mod tests {
         // Nesting is bounded, so a file made of nothing but wrappers fails instead of crashing.
         let deep = [[0x30u8, 0x80].repeat(400), [0u8, 0].repeat(400)].concat();
         assert!(Tlv::parse_all_ber(&deep).is_err());
+    }
+
+    #[test]
+    fn a_pdf_date_that_does_not_exist_is_refused() {
+        for bad in ["D:20261301", "D:20260431", "D:20250229", "D:20261002240000Z", "D:20261002096000Z", "D:20261002093060+02'00'"] {
+            assert_eq!(Time::from_pdf(bad), None, "{bad}");
+        }
+        assert!(Time::from_pdf("D:20240229235959Z").is_some(), "a leap day, at its last second");
+        assert_eq!(Time::from_pdf("D:2026"), Time::from_pdf("D:20260101000000Z"), "missing fields take their first value");
     }
 
     #[test]
