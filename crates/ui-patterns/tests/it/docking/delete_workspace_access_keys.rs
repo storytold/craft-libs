@@ -108,6 +108,23 @@ fn the_letters_are_underlined_while_alt_is_held() {
     let expected = [("D", "Delete"), ("W", "Workspace")].map(|(letter, label)| (letter.to_owned(), label.to_owned()));
     assert_eq!(underlined(&mut fixture), expected);
     assert!(fixture.by_label("Cancel").is_some(), "Cancel stays, without a letter");
+    // The label's rect clips its paint, so the line under the W has to lie inside it to show.
+    let shapes = fixture.frame_clipped_shapes();
+    let (clip, name) = shapes
+        .iter()
+        .find_map(|(clip, shape)| match shape {
+            egui::Shape::Text(text) if text.galley.text() == "Workspace" => Some((*clip, shape.visual_bounding_rect())),
+            _ => None,
+        })
+        .expect("the list's label");
+    let line = shapes
+        .iter()
+        .filter(|(at, shape)| *at == clip && !matches!(shape, egui::Shape::Text(_)))
+        .map(|(_, shape)| shape.visual_bounding_rect())
+        .find(|rect| rect.is_finite() && rect.height() <= 2.0 && rect.width() > 2.0)
+        .expect("a line under the W");
+    assert!(clip.contains_rect(line), "the line {line:?} lies inside the clip {clip:?}");
+    assert!(line.right() < name.center().x && line.center().y > name.center().y, "the line {line:?} lies under the start of {name:?}");
     let (mut mac, _) = dialog(Os::Mac, SAVED);
     mac.hold(Modifiers::ALT).idle(10);
     assert!(underlined(&mut mac).is_empty(), "macOS shows no letters");
