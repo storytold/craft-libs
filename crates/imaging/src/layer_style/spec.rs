@@ -79,9 +79,11 @@ pub enum FieldKind {
         /// The highest value the field takes, in degrees.
         max: f64,
     },
-    /// Gradient Overlay's Angle: the [`Angle`](Self::Angle) dial and field with a Reset Alignment button right of the
-    /// field, on the same row and always enabled. A click sets the point parameter `offset` back to (0, 0) in one edit
-    /// and leaves every other value as it is; with the point already there it makes no edit.
+    /// Gradient Overlay's Angle: the [`AngleRange`](Self::AngleRange) dial and field over −360..=360, the range the
+    /// reference application's field takes (photocraft#14913), with a Reset Alignment button right of the field, on the
+    /// same row and always enabled. As with `AngleRange`, the dial keeps −180..=180 and a value committed as a full
+    /// turn either way is stored as 0. A click sets the point parameter `offset` back to (0, 0) in one edit and leaves
+    /// every other value as it is; with the point already there it makes no edit.
     GradientAngle {
         /// The key of the point parameter the button centres: Gradient Overlay's `offset`, which the drag on the image
         /// moves.
@@ -170,16 +172,17 @@ impl EffectSpec {
     /// Photoshop's table and factory defaults for `kind`, as PhotoCraft has them. Keys and labels,
     /// ranges in the field's unit (Slider min..max unit):
     ///
-    /// - Drop Shadow: blend Blend Mode; color Color; opacity Opacity 0..100 %; angle Angle;
+    /// - Drop Shadow: blend Blend Mode; color Color; opacity Opacity 0..100 %; angle Angle
+    ///   −360..360 ° (`AngleRange`, a typed full turn stored as 0, photocraft#14893);
     ///   useGlobalLight Use Global Light; distance Distance 0..300 px; spread Spread 0..100 %;
     ///   size Size 0..250 px; contour Contour (anti-alias key `antiAlias`); noise Noise 0..100 %;
     ///   knocksOut Layer Knocks Out Drop Shadow. Defaults: Multiply, #000000, 75, 120, true, 5, 0,
     ///   5, Linear, antiAlias false, 0, true.
-    /// - Inner Shadow: as Drop Shadow with choke Choke 0..100 % in place of Spread and no
-    ///   knocksOut, under two group titles: structure Structure (Blend Mode to Size) and quality
-    ///   Quality (Contour and Noise), photocraft#15895. Defaults: Multiply, #000000, 75, 120, true,
-    ///   5, choke 0, 5, Linear, false, 0, and `localAngle` 90, the angle a new instance shows once
-    ///   Use Global Light is off.
+    /// - Inner Shadow: as Drop Shadow (angle −360..360 °, photocraft#14940) with choke Choke
+    ///   0..100 % in place of Spread and no knocksOut, under two group titles: structure Structure
+    ///   (Blend Mode to Size) and quality Quality (Contour and Noise), photocraft#15895. Defaults:
+    ///   Multiply, #000000, 75, 120, true, 5, choke 0, 5, Linear, false, 0, and `localAngle` 90, the
+    ///   angle a new instance shows once Use Global Light is off.
     /// - Outer Glow (Technique before Spread and Range after Contour, Photoshop's order, #6698;
     ///   Noise right under Opacity and the three group headings, photocraft#14944): heading
     ///   structure Structure; blend; opacity 0..100 %; noise 0..100 %; color; heading elements
@@ -198,10 +201,11 @@ impl EffectSpec {
     /// - Gradient Overlay (every row under one group heading, photocraft#16710): heading gradient
     ///   Gradient; blend; opacity; stops Gradient (Gradient); reverse Reverse; style
     ///   Style (linear Linear, radial Radial, angle Angle, reflected Reflected, diamond Diamond);
-    ///   angle Angle (GradientAngle, with Reset Alignment of `offset`); scale Scale 10..150 %;
-    ///   method Method (GradientMethod). Defaults: Normal, 100, black to white, false, linear, 90,
-    ///   100, smooth, and `offset` (0, 0), a point with no field of its own that the drag on the
-    ///   image moves and Reset Alignment puts back.
+    ///   angle Angle −360..360 ° (GradientAngle, a typed full turn stored as 0, photocraft#14913,
+    ///   with Reset Alignment of `offset`); scale Scale 10..150 %; method Method (GradientMethod).
+    ///   Defaults: Normal, 100, black to white, false, linear, 90, 100, smooth, and `offset` (0, 0),
+    ///   a point with no field of its own that the drag on the image moves and Reset Alignment puts
+    ///   back.
     /// - Pattern Overlay: blend; opacity; pattern Pattern; angle Angle −360..360 ° (`AngleRange`,
     ///   a typed full turn stored as 0, photocraft#14973); scale Scale 1..1000 %; link Link with
     ///   Layer. Defaults: Normal, 100, "", 0, 100, true. `phaseX` and `phaseY` are two numbers
@@ -242,7 +246,7 @@ impl EffectSpec {
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("color", "Color", FieldKind::Color),
                     field("opacity", "Opacity", percent()),
-                    field("angle", "Angle", FieldKind::Angle),
+                    field("angle", "Angle", FieldKind::angle_range(-360.0, 360.0)),
                     field("useGlobalLight", "Use Global Light", FieldKind::Check),
                     field("distance", "Distance", slider(0.0, 300.0, Pixels)),
                     field("spread", "Spread", percent()),
@@ -273,7 +277,7 @@ impl EffectSpec {
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("color", "Color", FieldKind::Color),
                     field("opacity", "Opacity", percent()),
-                    field("angle", "Angle", FieldKind::Angle),
+                    field("angle", "Angle", FieldKind::angle_range(-360.0, 360.0)),
                     field("useGlobalLight", "Use Global Light", FieldKind::Check),
                     field("distance", "Distance", slider(0.0, 300.0, Pixels)),
                     field("choke", "Choke", percent()),
