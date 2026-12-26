@@ -1,16 +1,19 @@
 //! The Wayland calls that need `unsafe`, behind a safe API: unmapping a window while it and its connection stay open
-//! ([`unmap_window`]), and reading pen tablet events on the window's own connection ([`spawn_tablet`]). Linux only; the
-//! crate is empty elsewhere.
+//! ([`unmap_window`]), reading pen tablet events on the window's own connection ([`spawn_tablet`]), and reading Caps Lock
+//! on it ([`LockKeys`]). Linux only; the crate is empty elsewhere.
 //!
 //! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
 //! block says why it is sound.
 #![warn(missing_docs)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![cfg(target_os = "linux")]
 #![allow(unsafe_code)]
 
 pub mod clipboard;
+mod lock_keys;
 mod tablet;
 
+pub use lock_keys::LockKeys;
 pub use tablet::{Capability, Cursor, CursorImage, Tablet, TabletEvent, ToolType, compositor_offers_tablet, spawn_tablet, surface_id};
 /// The cursor shapes of `cursor_shape_v1`, for [`Cursor::Shape`].
 pub use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape as CursorShape;

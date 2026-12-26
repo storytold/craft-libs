@@ -1,18 +1,22 @@
 //! `PropertiesDialog`: an object's properties as tabs of label and value rows, with text, number and check rows to
 //! edit and read-only rows to read.
 
-use super::dialog::{ResetFooter, ResetPick, apply_answers, set_param_field};
+use super::dialog::{FooterToggles, ResetFooter, ResetPick, apply_answers, footer_toggle, set_param_field};
 use super::form::{read_bind, write_bind};
 use super::param::fill_defaults;
-use super::{DialogFields, FormDialog, HostRequests, Param, ParamDialog, ParamRows, ParamRowsOutput, ParamTab, SectionList, SharedRows, open_fields};
+use super::{
+    DialogFields, FormButtons, FormDialog, HostRequests, Param, ParamDialog, ParamRows, ParamRowsOutput, ParamTab, SectionList, SharedRows,
+    open_fields,
+};
 use crate::buttons::Button;
 use crate::contract::{Bind, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, Sampler as _, Show as _, ShowCollection as _, clicked};
-use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
+use crate::dialog::{DialogId, DialogResult, DialogStack, DrawnColors, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use crate::display::Text;
 use crate::form::AfterSlider;
 use crate::list::ListRow;
 use crate::notices::{Notice, NoticeLayout};
-use crate::runtime::env::{Env, Label};
+use crate::runtime::env::{Env, Label, with_env};
+use crate::runtime::memory::unique;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::requests::{ColorRequest, HostAnswer};
 use crate::runtime::words::CommonWords;
@@ -164,6 +168,8 @@ fn params(rows: &[PropertyRow], prefix: &str) -> Vec<Param> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct PropertiesOutput {
+    footer_action: Option<String>,
+    scope: Option<egui::Id>,
     /// The dialog's response.
     pub response: Response,
     /// How the dialog closed in this pass; `None` while it stays open.
@@ -259,6 +265,14 @@ pub struct PropertiesDialog<'a> {
     /// Where the shared rows go: above the tab strip, or under the shown tab's rows.
     #[prop]
     shared_rows: SharedRows,
+    /// Whether the body owns its scrolling. Pass false for ordinary fields to scroll above the footer.
+    #[prop]
+    collection_body: Option<bool>,
+    /// The color each color row draws in place of its own, for a host that previews how a color comes out (its
+    /// nearest printable one); `None`, the default, draws each row's own color. Display only, as
+    /// [`ParamDialog::drawn_colors`] says.
+    #[prop(optional)]
+    drawn_colors: Option<DrawnColors>,
 }
 
 impl<'a> PropertiesDialog<'a> {
@@ -284,6 +298,8 @@ impl<'a> PropertiesDialog<'a> {
             extra_buttons: Vec::new(),
             shared: Vec::new(),
             shared_rows: SharedRows::default(),
+            collection_body: None,
+            drawn_colors: None,
         }
     }
 
@@ -297,7 +313,22 @@ impl<'a> PropertiesDialog<'a> {
     /// }));
     /// ```
     pub fn into_param_dialog(self) -> ParamDialog<'a> {
-        let PropertiesDialog { key, title, tabs, values, read_only, open, tab, canvas, extra_buttons, shared, shared_rows, .. } = self;
+        let PropertiesDialog {
+            key,
+            title,
+            tabs,
+            values,
+            read_only,
+            open,
+            tab,
+            canvas,
+            extra_buttons,
+            shared,
+            shared_rows,
+            collection_body,
+            drawn_colors,
+            ..
+        } = self;
         let tabs: Vec<ParamTab> = tabs.iter().enumerate().map(|(at, tab)| tab.param_tab(at)).collect();
         let extra_buttons = extra_buttons.into_iter().map(|(id, label)| (id, FooterButton::new(label, DialogRole::Other).stays_open(true))).collect();
         let mut dialog = ParamDialog::new(key, title, params(&shared, "properties.shared"))
@@ -305,7 +336,11 @@ impl<'a> PropertiesDialog<'a> {
             .shared_rows(shared_rows)
             .read_only(read_only)
             .values(values)
-            .extra_buttons(extra_buttons);
+            .extra_buttons(extra_buttons)
+            .drawn_colors(drawn_colors);
+        if let Some(collection_body) = collection_body {
+            dialog = dialog.collection_body(collection_body);
+        }
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
@@ -332,6 +367,8 @@ impl<'a> PropertiesDialog<'a> {
         if !use_form_dialog {
             let shown = self.into_param_dialog().show(ui);
             return PropertiesOutput {
+                footer_action: shown.footer_action,
+                scope: shown.scope,
                 response: shown.response,
                 closed: shown.closed,
                 result: shown.result.map(|result| result.fields),
@@ -342,6 +379,7 @@ impl<'a> PropertiesDialog<'a> {
             };
         }
         let PropertiesDialog {
+            key,
             title,
             tabs,
             mut values,
@@ -357,25 +395,47 @@ impl<'a> PropertiesDialog<'a> {
             hold_ok,
             finish_held,
             refusal,
+            extra_buttons,
+            shared,
+            shared_rows,
+            collection_body,
+            drawn_colors,
             ..
         } = self;
         let env = Env::of(ui);
         let common = env.words::<CommonWords>();
         let words = env.words::<PropertiesWords>();
         let per_tab: Vec<Vec<Param>> = tabs.iter().enumerate().map(|(at, tab)| tab.params(at)).collect();
+        let shared = params(&shared, "properties.shared");
+        let footer_rows: Vec<_> = if read_only { Vec::new() } else { shared.iter().filter(|param| param.footer_on().is_some()).collect() };
+        let footer_buttons = footer_rows.iter().map(|param| footer_toggle(param, false, true));
+        let footer_owner = crate::runtime::overlay::running_dialog(ui.ctx()).unwrap_or_else(|| ui.scope_id());
+        let footer_owner = unique(("paramDialog.footer.owner", footer_owner, key.as_str()));
         let hold = hold_ok && !read_only;
         let bound_tab = tab_bind.as_mut().and_then(read_bind);
         let footer = ResetFooter::new(ui, None, !read_only);
         // The footer is a region of its own: the body tells it whether the shown tab resets, and it tells back a press.
         let (resettable, pressed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
-        let mut dialog =
-            FormDialog::new(title.clone(), values.reborrowed()).collection_body(true).ok_enabled(ok_enabled).accept_stays_open(hold).answers(answers);
+        let fallback_buttons: Vec<_> = extra_buttons
+            .iter()
+            .enumerate()
+            .map(|(at, (id, label))| FooterButton::new(label.clone(), DialogRole::Other).key(format!("properties.extra.{at}.{id}")).stays_open(true))
+            .collect();
+        let mut dialog = FormDialog::new(title.clone(), values.reborrowed())
+            .collection_body(collection_body.unwrap_or(true))
+            .ok_enabled(ok_enabled)
+            .accept_stays_open(hold)
+            .answers(answers)
+            .extra_buttons(fallback_buttons.iter().cloned().chain(footer_buttons));
         if let Some(reason) = ok_reason {
             dialog = dialog.ok_reason(reason);
         }
         if read_only {
-            let ok = FooterButton::new(common.ok.clone(), DialogRole::Accept);
-            dialog = dialog.alt_resets(false).shaped(move |dialog| dialog.buttons([ok]));
+            let ok = FooterButton::new(common.ok.clone(), DialogRole::Accept).enabled(ok_enabled);
+            dialog = dialog
+                .alt_resets(false)
+                .buttons(FormButtons::Close)
+                .shaped(move |dialog| dialog.buttons(std::iter::once(ok).chain(fallback_buttons)).close_on_enter(ok_enabled));
         } else if tabs.iter().any(|tab| tab.resettable) {
             let (on, pressed, label) = (Rc::clone(&resettable), Rc::clone(&pressed), words.reset_tab.clone());
             dialog = dialog.footer_extra(move |ui| {
@@ -394,17 +454,22 @@ impl<'a> PropertiesDialog<'a> {
         // The tab the body showed; none when the body did not run (a closed dialog, or a measuring run that ends before
         // the body), and then the bound tab keeps its value.
         let (shown_tab, mut latest) = (Cell::new(None::<usize>), None::<DialogFields>);
+        let mut scope = None;
         let shown = dialog.show(ui, |ui, form, fields| {
+            scope = crate::runtime::focus::open_scope(ui.ctx());
+            *rows.borrow_mut() = None;
             if form.first() {
-                let all: Vec<Param> = per_tab.iter().flatten().cloned().collect();
+                let all: Vec<Param> = shared.iter().chain(per_tab.iter().flatten()).cloned().collect();
                 open_fields(&all, fields);
             }
             let last = tabs.len().saturating_sub(1);
             let mut current = bound_tab.unwrap_or_else(|| form.memory::<OpenTab>().0).min(last);
             let answers = form.take_answers();
-            if let Some(params) = per_tab.get(current) {
-                apply_answers(params, fields, answers);
+            if !answers.is_empty() {
+                let active: Vec<Param> = shared.iter().chain(per_tab.get(current).into_iter().flatten()).cloned().collect();
+                apply_answers(&active, fields, answers);
             }
+            FooterToggles::apply(ui.ctx(), footer_owner, &footer_rows, fields);
             // A measuring run closes nothing: the real run of the same pass makes the close.
             if finish_held && !crate::runtime::measure::active(ui.ctx()) {
                 form.request_close_as(CloseReason::Activated);
@@ -412,14 +477,34 @@ impl<'a> PropertiesDialog<'a> {
             if let Some(canvas) = canvas {
                 form.keep_view_open(canvas);
             }
+            let mut show_group = |ui: &mut Ui, params: &[Param], group_read_only: bool| {
+                let mut group = ParamRows::new(title.clone(), params, Bind::bound(&mut *fields))
+                    .read_only(group_read_only)
+                    .after_slider(AfterSlider::FocusNumber);
+                if let Some(canvas) = canvas {
+                    group = group.canvas(canvas);
+                }
+                if let Some(drawn) = &drawn_colors {
+                    group = group.drawn_colors(drawn);
+                }
+                let next = group.show(ui);
+                let mut results = rows.borrow_mut();
+                let earlier = results.take();
+                *results = Some(match earlier {
+                    Some(earlier) => earlier.merged(next),
+                    None => next,
+                });
+            };
+            let shared_scope = |scope: &mut crate::runtime::env::Overrides| scope.id_salt = Some(unique("properties.shared"));
+            if shared_rows == SharedRows::Above && !shared.is_empty() {
+                with_env(ui, shared_scope, |ui| show_group(ui, &shared, read_only));
+            }
             let mut show_rows = |ui: &mut Ui, current: usize| {
                 if let Some(params) = per_tab.get(current) {
-                    let mut tab_rows =
-                        ParamRows::new(title.clone(), params, Bind::bound(&mut *fields)).read_only(read_only).after_slider(AfterSlider::FocusNumber);
-                    if let Some(canvas) = canvas {
-                        tab_rows = tab_rows.canvas(canvas);
-                    }
-                    *rows.borrow_mut() = Some(tab_rows.show(ui));
+                    show_group(ui, params, read_only || tabs[current].read_only);
+                }
+                if shared_rows == SharedRows::Below && !shared.is_empty() {
+                    with_env(ui, shared_scope, |ui| show_group(ui, &shared, read_only));
                 }
             };
             let titles = Titles(&tabs);
@@ -456,7 +541,8 @@ impl<'a> PropertiesDialog<'a> {
             if hold {
                 latest = Some(fields.clone());
             }
-            true
+            *form.memory::<FooterToggles>() = FooterToggles::from_rows(footer_owner, &footer_rows, fields);
+            finish_held || rows_can_confirm(rows.borrow().as_ref())
         });
         if let Some(bind) = tab_bind.as_mut()
             && let Some(at) = shown_tab.get()
@@ -478,7 +564,10 @@ impl<'a> PropertiesDialog<'a> {
             (Some(ResetPick::Accept), Some(fields)) if result.is_none() => Some(fields),
             _ => None,
         };
-        PropertiesOutput { response: shown.response, closed: shown.closed, result, rows: rows.into_inner(), tab_reset, held, action: None }
+        let rows = rows.into_inner();
+        let footer_action = shown.picked.and_then(|at| at.checked_sub(2)).and_then(|at| extra_buttons.get(at)).map(|(id, _)| id.clone());
+        let action = footer_action.clone().or_else(|| rows.as_ref().and_then(|rows| rows.action.clone()));
+        PropertiesOutput { footer_action, scope, response: shown.response, closed: shown.closed, result, rows, tab_reset, held, action }
     }
 
     /// Puts the keys of `tab` (the tab at position `at`) back to their rows' defaults, as the Reset Panel button does;
@@ -516,6 +605,11 @@ pub struct HostedPropertiesDialog {
     build: Box<Build>,
     /// The colour requests the rows made, and the host's answers to them.
     requests: HostRequests,
+    rows_can_confirm: bool,
+    scope: Option<egui::Id>,
+    /// The drawn color the host last gave ([`StackDialog::drawn_colors`]), over the one `build` gives; `None` until the
+    /// host gives one.
+    drawn_colors: Option<Option<DrawnColors>>,
     /// The tab the host shows, bound to the dialog's `tab` prop.
     tab: usize,
     /// Whether the dialog has the Preview check box ([`previews`](HostedPropertiesDialog::previews)).
@@ -545,6 +639,9 @@ impl HostedPropertiesDialog {
             fields,
             build: Box::new(build),
             requests: HostRequests::new(),
+            rows_can_confirm: true,
+            scope: None,
+            drawn_colors: None,
             tab: 0,
             previews: false,
             preview_on: true,
@@ -559,9 +656,18 @@ impl HostedPropertiesDialog {
         (self.build)(Bind::given(self.fields.clone())).tabs.into_owned()
     }
 
-    /// The params of every tab, for the rows `set_json_field` may set.
-    fn params(&self) -> Vec<Param> {
-        self.tabs().iter().enumerate().flat_map(|(at, tab)| tab.params(at)).collect()
+    /// The shared params and the params of every tab, for the rows `set_json_field` may set.
+    fn params(&self) -> (bool, Vec<Param>) {
+        let dialog = (self.build)(Bind::given(self.fields.clone()));
+        let mut params = params(&dialog.shared, "properties.shared");
+        params.extend(
+            dialog
+                .tabs
+                .iter()
+                .enumerate()
+                .flat_map(|(at, tab)| tab.params(at).into_iter().map(|param| if tab.read_only { param.disabled() } else { param })),
+        );
+        (dialog.read_only, params)
     }
 
     /// The values the dialog shows.
@@ -638,6 +744,34 @@ impl HostedPropertiesDialog {
             None => Value::from(at),
         }
     }
+
+    /// Writes one field of [`StackDialog::set_json_fields`], which puts everything back when this refuses.
+    fn write_field(&mut self, field: &str, value: &Value) -> Result<(), String> {
+        let rejects = || FieldRefusal::Rejects(value).message(field);
+        match field {
+            "tab" => {
+                let tabs = self.tabs();
+                let at = match value {
+                    Value::String(key) => tabs.iter().position(|tab| tab.key.as_deref() == Some(key.as_str())),
+                    Value::Number(at) => at.as_u64().and_then(|at| usize::try_from(at).ok()).filter(|at| *at < tabs.len()),
+                    _ => None,
+                };
+                self.tab = at.ok_or_else(rejects)?;
+                Ok(())
+            }
+            "preview" if self.previews => {
+                self.preview_on = value.as_bool().ok_or_else(rejects)?;
+                Ok(())
+            }
+            _ => {
+                let (read_only, params) = self.params();
+                if read_only {
+                    return Err(FieldRefusal::ReadOnly.message(field));
+                }
+                set_param_field(&params, &mut self.fields, field, value.clone())
+            }
+        }
+    }
 }
 
 impl StackDialog for HostedPropertiesDialog {
@@ -656,6 +790,9 @@ impl StackDialog for HostedPropertiesDialog {
         if self.previews {
             dialog = dialog.preview(Bind::bound(&mut self.preview_on));
         }
+        if let Some(drawn) = &self.drawn_colors {
+            dialog = dialog.drawn_colors(drawn.clone());
+        }
         // The host's refusal of the held OK leaves OK enabled; its refusal of the values does not.
         if let Some((reason, refused)) = self.held.refusal() {
             dialog = dialog.refusal((reason.clone(), refused.clone()));
@@ -667,8 +804,13 @@ impl StackDialog for HostedPropertiesDialog {
             dialog = dialog.ok_enabled(false);
         }
         let mut shown = dialog.show(ui);
+        self.rows_can_confirm = rows_can_confirm(shown.rows.as_ref());
+        self.scope = shown.scope;
         if let Some(rows) = shown.rows.as_mut() {
             self.requests.absorb(rows);
+        }
+        if let Some(action) = shown.footer_action {
+            self.requests.push_action(action);
         }
         if self.held.refusal().is_some_and(|(_, refused)| *refused != self.fields) {
             self.held.clear_refusal();
@@ -680,8 +822,8 @@ impl StackDialog for HostedPropertiesDialog {
             self.held.file(answer);
         }
         match (shown.result, shown.closed) {
+            (_, Some(CloseReason::Activated)) if finish => Some(self.held.finish().map_or(DialogResult::Cancel, DialogResult::Ok)),
             (Some(result), _) => Some(DialogResult::Ok(result)),
-            (None, Some(CloseReason::Activated)) if finish => Some(self.held.finish().map_or(DialogResult::Cancel, DialogResult::Ok)),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
@@ -703,6 +845,15 @@ impl StackDialog for HostedPropertiesDialog {
         self.requests.take_color()
     }
 
+    fn take_actions(&mut self) -> Vec<Value> {
+        self.requests.take_actions().into_iter().map(Value::String).collect()
+    }
+
+    /// Draws the color rows in the host's color from the next pass on ([`PropertiesDialog::drawn_colors`]).
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        self.drawn_colors = Some(drawn);
+    }
+
     // PLAN: fl.F36 names inherent `pick_color`/`answer_color`/`cancel_color`; they clash with co.K13's trait methods,
     // so these serve, and `cancelled` drops the pending request.
     fn answer_color(&mut self, key: &str, color: craft_theme::Srgba) {
@@ -722,31 +873,29 @@ impl StackDialog for HostedPropertiesDialog {
     }
 
     /// Takes `tab` (a key, or a position), `preview` (a bool), else a param field over every tab's params; inactive and
-    /// unknown fields are refused.
-    fn set_json_field(&mut self, _: &Context, field: &str, value: Value) -> Result<(), String> {
-        match field {
-            "tab" => {
-                let tabs = self.tabs();
-                let at = match &value {
-                    Value::String(key) => tabs.iter().position(|tab| tab.key.as_deref() == Some(key.as_str())),
-                    Value::Number(at) => at.as_u64().and_then(|at| usize::try_from(at).ok()).filter(|at| *at < tabs.len()),
-                    _ => None,
-                };
-                self.tab = at.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
-                Ok(())
+    /// unknown fields are refused, and a refused field changes nothing.
+    fn set_json_field(&mut self, ctx: &Context, field: &str, value: Value) -> Result<(), String> {
+        self.set_json_fields(ctx, &[(field.to_owned(), value)])
+    }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values, the shown
+    /// tab and the Preview check box as they were before the first: a key that had no value, a mixed mark and the value
+    /// of a disabled row too, which `json_fields` does not list or `set_json_field` does not take.
+    fn set_json_fields(&mut self, _: &Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.fields.clone(), self.tab, self.preview_on);
+        for (field, value) in fields {
+            if let Err(refusal) = self.write_field(field, value) {
+                (self.fields, self.tab, self.preview_on) = before;
+                return Err(refusal);
             }
-            "preview" if self.previews => {
-                self.preview_on = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
-                Ok(())
-            }
-            _ => set_param_field(&self.params(), &mut self.fields, field, value),
         }
+        Ok(())
     }
 
     /// The values, as OK answers them (empty values when read-only); none while OK is disabled. A held dialog files the
     /// answer for the host, as its button does, and answers none; once the host accepted the held answer, it answers
     /// that.
-    fn confirm(&mut self, _: &Context) -> Option<DialogFields> {
+    fn confirm(&mut self, ctx: &Context) -> Option<DialogFields> {
         if self.held.is_accepted() {
             return self.held.finish();
         }
@@ -757,7 +906,7 @@ impl StackDialog for HostedPropertiesDialog {
             let dialog = (self.build)(Bind::bound(&mut self.fields));
             (dialog.ok_enabled, dialog.read_only)
         };
-        if !enabled {
+        if !enabled || !self.rows_can_confirm || self.scope.is_some_and(|scope| !crate::contract::drafts_parse(ctx, scope)) {
             return None;
         }
         let answer = if read_only { DialogFields::new() } else { self.fields.clone() };
@@ -772,6 +921,10 @@ impl StackDialog for HostedPropertiesDialog {
     fn cancelled(&mut self, _: &Context) {
         self.requests.cancel();
     }
+}
+
+fn rows_can_confirm(rows: Option<&ParamRowsOutput>) -> bool {
+    rows.is_none_or(|rows| !rows.unparsed && rows.out_of_range.is_none())
 }
 
 impl HoldsOk for HostedPropertiesDialog {

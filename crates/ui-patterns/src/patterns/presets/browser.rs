@@ -56,17 +56,18 @@ use std::sync::Arc;
 #[command(prefix = "presetItem")]
 #[non_exhaustive]
 pub enum PresetItemCommands {
+    // The rows also run inside a modal dialog: a preset picker in a dialog renames and deletes its presets there.
     /// Delete the preset.
-    #[command(label = "Delete")]
+    #[command(modal = "in_dialogs", label = "Delete")]
     Delete,
     /// Delete the group and the presets in it.
-    #[command(label = "Delete Group")]
+    #[command(modal = "in_dialogs", label = "Delete Group")]
     DeleteGroup,
     /// Rename the preset.
-    #[command(label = "Rename…")]
+    #[command(modal = "in_dialogs", label = "Rename…")]
     Rename,
     /// Rename the group.
-    #[command(label = "Rename Group…")]
+    #[command(modal = "in_dialogs", label = "Rename Group…")]
     RenameGroup,
 }
 
@@ -394,6 +395,7 @@ impl<'a, K> BrowserBand<'a, K> {
 /// - **Row menu.** Rename, Move to, Delete, the host's `row_items` and its `row_body` (`row_menu`) act on the row the
 ///   menu was asked for, which the browser keeps until the menu closes, else on the selection's lead (none with
 ///   `row_menu_needs_row`).
+/// - **Secondary click.** It selects the preset for the row menu and is no pick, unless `secondary_picks` is on.
 /// - **Actions.** Rows after the presets, below a divider (`actions`): Down from the last preset reaches them, and a
 ///   click or Enter reports `PresetEvent::Action`. They are never selected, dragged or renamed.
 ///
@@ -422,6 +424,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// Lets selection interactions include titled groups in both views. Group disclosure remains a separate control.
     #[prop]
     select_groups: bool,
+    /// With `select_groups`, a click without modifiers on a group's header in the grid also opens or closes the group,
+    /// as it does without `select_groups`. Off by default. The list is unchanged.
+    #[prop]
+    toggle_picked_groups: bool,
     /// Scrolls this preset into view once.
     #[prop]
     reveal: Option<K>,
@@ -503,6 +509,12 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// menu then acts on the selection's lead.
     #[prop]
     row_menu_needs_row: bool,
+    /// A secondary click on a preset picks it: its release reports `PresetEvent::Select`, as a plain click does (under
+    /// `SelectMode::Multi` it first narrows a multiple selection to the preset, with `PresetEvent::Selection`). Off by
+    /// default. For a picker without a row menu (`PresetRowMenu::Off`); the context-menu key and a click on a row's
+    /// mark never pick, and neither does a press and release on different presets or columns.
+    #[prop]
+    secondary_picks: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`),
     /// before any `row_body`. Items, separators and headings show only when one of the rows is an item; with
     /// `PresetRowMenu::Host`, a target with none (and no `row_body`) opens no menu.
@@ -614,6 +626,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             selection: None,
             select: SelectMode::Single,
             select_groups: false,
+            toggle_picked_groups: false,
             reveal: None,
             cell_shape: CellShape::Square,
             tiles: PresetTiles::Thumbnails,
@@ -634,6 +647,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             label_double_click_rename: false,
             row_body: None,
             row_menu_needs_row: false,
+            secondary_picks: false,
             row_items: None,
             caption_place: None,
             current: Vec::new(),
@@ -928,7 +942,12 @@ enum Seen<K> {
     Dropped(DropAt<K>, DropOperation, DropPayload),
     Activate(K),
     Open(OpenChange<K>),
-    Menu(K),
+    /// A row's menu was asked for: `clicked` by a secondary click on the row itself, else on its mark, by a key, by the
+    /// row's button or by a press and release on different rows or columns.
+    Menu {
+        key: K,
+        clicked: bool,
+    },
     Reorder(EditEvent<ReorderMove<K>>),
     Rename(EditEvent<Rename<K>>),
     Delete(Vec<K>),
@@ -952,7 +971,10 @@ fn seen<K: Clone, E>(events: Vec<CollectionEvent<K, E>>) -> Vec<Seen<K>> {
             CollectionEvent::Picked { key, .. } => out.push(Seen::Select(key)),
             CollectionEvent::Activate(key) => out.push(Seen::Activate(key)),
             CollectionEvent::Open(change) => out.push(Seen::Open(change)),
-            CollectionEvent::ContextMenu(request) => out.push(Seen::Menu(request.key)),
+            CollectionEvent::ContextMenu(request) => {
+                let clicked = request.click && request.column != Some(MARK);
+                out.push(Seen::Menu { key: request.key, clicked });
+            }
             CollectionEvent::Reorder(edit) => out.push(Seen::Reorder(edit)),
             CollectionEvent::Rename(edit) => out.push(Seen::Rename(edit)),
             CollectionEvent::Delete(keys) => out.push(Seen::Delete(keys)),
@@ -1032,6 +1054,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             selection,
             select,
             select_groups,
+            toggle_picked_groups,
             reveal,
             cell_shape,
             tiles: tile_size,
@@ -1052,6 +1075,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             label_double_click_rename,
             row_body,
             row_menu_needs_row,
+            secondary_picks,
             row_items,
             after,
             caption_place,
@@ -1212,6 +1236,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 selection: held.clone(),
                 select,
                 select_groups,
+                toggle_picked_groups,
                 reveal: reveal.clone(),
                 menu_target,
                 cell_shape,
@@ -1231,6 +1256,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 delete_keys,
                 label_double_click_rename,
                 row_menu_needs_row,
+                secondary_picks,
                 drags,
                 group_heads,
                 caption_place,
@@ -1394,6 +1420,7 @@ struct ListProps<'p, 'a, K: 'static> {
     selection: Selection<K>,
     select: SelectMode,
     select_groups: bool,
+    toggle_picked_groups: bool,
     reveal: Option<K>,
     menu_target: Option<K>,
     cell_shape: CellShape,
@@ -1413,6 +1440,7 @@ struct ListProps<'p, 'a, K: 'static> {
     delete_keys: bool,
     label_double_click_rename: bool,
     row_menu_needs_row: bool,
+    secondary_picks: bool,
     drags: bool,
     group_heads: GroupHeads,
     #[memo_props(hash = "a fieldless enum")]
@@ -1504,6 +1532,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let mut held = props.selection.clone();
     let mut menu_target = props.menu_target.clone();
     let row_menu_needs_row = props.row_menu_needs_row;
+    let secondary_picks = props.secondary_picks;
     let mut open_flags = props.open.clone();
     open_flags.resize(rows.len(), false);
     if names {
@@ -1539,6 +1568,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     };
     let list_accepts = |drag: &ListDrag<BrowserKey>, over: Option<&BrowserKey>, insert: usize| insert <= shown.len() && accepts(drag, over, insert);
     let rename_row = |key: &BrowserKey| key.preset::<K>().is_some_and(|key| source.can_rename(key));
+    let rename_problem = |key: &BrowserKey, name: &str| source.rename_problem(key.preset::<K>()?, name);
     let paint = |row: &PresetRow<K>, selected: bool| {
         let key = row.key.clone();
         let preview = row.preview.clone();
@@ -1604,6 +1634,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .deletable(delete_keys)
             .rows_stamp(stamp)
             .can_rename(rename_row)
+            .rename_check(rename_problem)
             .can_drag(can_drag)
             .accepts(accepts)
             .card_columns(usize::from(columns));
@@ -1690,6 +1721,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .deletable(delete_keys)
             .rows_stamp(stamp)
             .can_rename(rename_row)
+            .rename_check(rename_problem)
             .can_drag(can_drag)
             .accepts(list_accepts);
         if props.mark.is_some() {
@@ -1840,7 +1872,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                     toggle(&mut open_flags, &mut events, at, Some(open));
                 }
             }
-            GridEvent::GroupPicked { group, .. } if !select_groups => {
+            GridEvent::GroupPicked { group, mods, .. } if !select_groups || (props.toggle_picked_groups && mods.is_none()) => {
                 if let Some(&at) = grid_group_row(&shown, rows, group) {
                     toggle(&mut open_flags, &mut events, at, None);
                 }
@@ -1865,6 +1897,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         // A secondary press or release selects the row it lands on so that the row's menu acts on it, and a middle
         // press can select the row it lands on too; neither selection is a pick, and a picker would commit it.
         let frame = crate::runtime::pointer::frame(ui.ctx());
+        // This run read the pointer only because it has events to place: a replay of it would hold an input that the
+        // next run, with no events, does not read. It runs once more instead.
+        crate::runtime::frame::note_unsettled(ui.ctx());
         let secondary = frame.buttons.intersects(craft_behavior::Buttons::SECONDARY | craft_behavior::Buttons::MIDDLE)
             || matches!(frame.release, Some(craft_behavior::PointerButton::Secondary | craft_behavior::PointerButton::Middle));
         let mods = frame.pick_mods;
@@ -1936,8 +1971,18 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                         events.push(PresetEvent::Open(OpenChange { key, open: change.open, all: change.all }));
                     }
                 }
-                Seen::Menu(key) => {
+                Seen::Menu { key, clicked } => {
                     if let Some(key) = key.app::<K>() {
+                        let preset = row_of(&key).is_some_and(|at| !rows[at].is_group());
+                        if secondary_picks && select != SelectMode::None && clicked && preset && !mods.shift && !mods.cmd {
+                            // A right-click keeps a multiple selection the row is part of; a plain click narrows it to the row.
+                            if held.items.iter().any(|item| *item != key) {
+                                let narrow = SelectionChange::Set(vec![key.clone()]);
+                                held.apply(narrow.clone());
+                                events.push(PresetEvent::Selection(narrow));
+                            }
+                            events.push(PresetEvent::Select { key: key.clone(), mods });
+                        }
                         menu_target = Some(key);
                     }
                 }
@@ -1961,11 +2006,12 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                     }
                 }
                 Seen::Rename(edit) => {
-                    let ended = matches!(edit.phase(), Some(GesturePhase::Commit) | None);
-                    if let (true, Some(rename)) = (ended, edit.value())
+                    if let EditEvent::Commit { before, after: rename, .. } | EditEvent::Set { before, after: rename, .. } = &edit
                         && let Some(key) = rename.key.preset::<K>()
-                        && let Some(text) = row_of(key)
-                            .and_then(|at| inline_name(&rows[at].label, &rename.name, props.allow_empty_inline_rename && !rows[at].is_group()))
+                        && let Some(text) = row_of(key).and_then(|at| {
+                            let previous = before.same().map_or(rows[at].label.as_str(), |rename| rename.name.as_str());
+                            inline_name(previous, &rename.name, props.allow_empty_inline_rename && !rows[at].is_group())
+                        })
                     {
                         events.push(PresetEvent::Rename { key: key.clone(), text: text.to_owned() });
                     }

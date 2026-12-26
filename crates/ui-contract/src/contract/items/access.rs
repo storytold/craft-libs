@@ -1,12 +1,13 @@
 //! AccessKit nodes and requests of item rows, section rows and toggle cells.
 
+use super::lead::PickBy;
 use super::{ITEM_NODE, ItemsHooks, Placement, TOGGLE_CELL, key_hash, section_part};
 use crate::contract::collection::{ActivateOn, CollectionEvent, ContextMenuRequest, LeadSource, OpenChange};
 use crate::contract::cx::Pointer as _;
 use crate::contract::{Collection, Cx};
 use crate::runtime::access::{self, Role};
 use crate::runtime::focus;
-use craft_behavior::ColumnKey;
+use craft_behavior::{ColumnKey, PartRef};
 use egui::{Context, Id, Rect};
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
@@ -23,9 +24,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         (cells, clip, enabled): (&[(ColumnKey, Rect)], Rect, bool),
         env: &crate::runtime::env::EnvView<'_>,
     ) {
+        let mut toggles = None;
         for (column, toggle) in self.header.toggle_columns() {
             let Some((_, rect)) = cells.iter().find(|(held, _)| *held == column) else { continue };
-            let Some(cell) = self.header.toggle_cell(ctx, item, &column, env) else { continue };
+            let recorded = toggles.get_or_insert_with(|| super::header::recorded_toggle_names(ctx, item)).as_ref();
+            let Some(cell) = self.header.toggle_cell(recorded, item, &column, env) else { continue };
             let role = match (toggle.exclusive, cell.check_box) {
                 (true, _) => Role::RADIO_BUTTON,
                 (false, true) => Role::CHECK_BOX,
@@ -48,7 +51,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 owner: id,
                 component: "",
                 node: &node,
-                rect: *rect,
+                rect: recorded.and_then(|row| row.band).map_or(*rect, |band| rect.intersect(band)),
                 clip,
                 enabled: enabled && self.source.enabled(at) && self.toggle_open(at, &column),
                 focusable: false,
@@ -61,6 +64,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 parent: cell.cell,
             };
             access::report_sub(ctx, &decl);
+            if cell.tipped {
+                crate::runtime::egui::access::note_hinted(ctx, access::sub_node_id(id, node.part));
+            }
         }
     }
 
@@ -145,20 +151,29 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     if self.lead.key.as_ref() != Some(&key) {
                         self.move_lead(at, LeadSource::Keys);
                     }
-                    focus::request_now(&cx.core.ctx, focus::FocusTarget::Id(cx.core.id));
+                    // A Click takes the focus where a press on the row does: a dropdown's options leave it on the
+                    // opener, so the pick gives the keys back to the field.
+                    if request.action == AccessAction::Focus || props.focus_on_press {
+                        focus::request_now(&cx.core.ctx, focus::FocusTarget::Id(cx.core.id));
+                    }
                     if request.action == AccessAction::Click {
                         if self.source.section_stop(at) && !self.source.selectable_section(at) {
                             self.events.push(CollectionEvent::Activate(key));
                         } else {
-                            self.click_pick(comp, at, false, false, craft_keymap::Mods::NONE);
+                            self.plain_pick(comp, at, PickBy::Keys);
                             if props.activate == ActivateOn::Click {
                                 self.activation_clicks = 1;
                                 self.events.push(CollectionEvent::Activate(key));
                             }
                         }
+                        // As a plain pointer click does (`press.rs`), the click also asks for the row's menu under
+                        // `menu_on_click` when the source allows it for that row.
+                        if props.menu_on_click && self.source.menu_on_click(at) {
+                            self.row_menu(cx, layout, place, at, None, None);
+                        }
                     }
                 }
-                AccessAction::ShowContextMenu => self.menu_by_access(cx, layout, place, at, None),
+                AccessAction::ShowContextMenu => self.row_menu(cx, layout, place, at, None, None),
                 AccessAction::ScrollIntoView => {
                     self.reveal_with(layout, at);
                     // In a view's body the view pans to the row (`reveal_with`); the rows' clipped rect would undo it.
@@ -177,17 +192,28 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// The context menu of row `at` (in `column`, for a cell's request) asked through AccessKit, not of the lead: the
-    /// row becomes the lead first.
-    fn menu_by_access(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, place: Placement, at: usize, column: Option<ColumnKey>) {
+    /// The context menu of row `at` (in `column`, for a cell's request) asked at the row rather than at a pointer: by
+    /// the keyboard or through AccessKit. The request is at the row's bottom start corner, and the context request a
+    /// `Trigger::Context` opener reads (9.2 rule 3) is the row's rect. The row becomes the lead first. `part` is the
+    /// part of the row the request is at (a focused thumbnail button), as the part under the pointer is for a secondary
+    /// click.
+    pub(super) fn row_menu(
+        &mut self,
+        cx: &mut Cx<'_, C>,
+        layout: &C::ItemLayout,
+        place: Placement,
+        at: usize,
+        column: Option<ColumnKey>,
+        part: Option<PartRef>,
+    ) {
         let key = self.source.key(at);
         if self.lead.key.as_ref() != Some(&key) {
             self.move_lead(at, LeadSource::Keys);
         }
         let rect = self.screen(layout, place.rect, at, place.offset, place.rtl);
-        crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
+        crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None, crate::runtime::keys::ContextSource::KeyOrAccess);
         let spot = self.on_screen(rect.left_bottom());
-        self.ask_menu(ContextMenuRequest { key, at: spot, column, part: None, pointer: None });
+        self.ask_menu(ContextMenuRequest { key, at: spot, column, part, pointer: None, click: false });
     }
 
     /// An AccessKit click on a toggle cell's sub-node flips that cell, as a click on it does; its context-menu action
@@ -217,10 +243,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             });
             match found {
                 Some((at, column, _)) if request.action == AccessAction::ShowContextMenu => {
-                    self.menu_by_access(cx, layout, place, at, Some(column));
+                    self.row_menu(cx, layout, place, at, Some(column), None);
                 }
                 Some((at, column, toggle)) => {
-                    self.flip_toggle(cx, at, column, toggle);
+                    let mods = crate::runtime::pointer::frame_raw(&cx.core.ctx).mods;
+                    self.flip_toggle(cx, at, column, toggle, mods);
                 }
                 None => {}
             }

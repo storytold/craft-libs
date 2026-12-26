@@ -1,5 +1,6 @@
 //! The side label as a leaf component: its node, press state, reset dot and colon.
 
+use super::place::with_tolerance;
 use super::props::{AfterInk, CaptionInk, FieldLayout, Glyph, GlyphColon, LabelKind, LabelScheme, LinkLabelInk, LinkLabelUnderline, SideLabel};
 use crate::contract::InBar;
 use crate::contract::Tooltip;
@@ -42,6 +43,8 @@ pub(super) struct LabelStyle {
     /// The width (`stroke.thin`) of a one-line link's underline where the label draws it inside its rect
     /// ([`LinkLabelUnderline::Inside`]); `None` where egui draws it with the text.
     underline: Option<f32>,
+    /// A disabled link label drops its underline: at high contrast.
+    drops_underline: bool,
 }
 
 /// What the label leaf reports.
@@ -133,6 +136,12 @@ impl LabelLeaf {
         let types = |c: char| c.to_uppercase().eq(letter.to_uppercase());
         let text = cx.core.resolved.label;
         at.filter(|at| text.chars().nth(*at).is_some_and(types)).or_else(|| text.chars().position(types))
+    }
+
+    /// Whether a name `name` wide wraps in `room`. A name with a detail wraps as soon as the room is narrower, so the
+    /// detail starts under it rather than in no room beside it.
+    fn name_wraps(&self, ctx: &egui::Context, name: f32, room: f32) -> bool {
+        name > if self.detail.is_some() { room } else { with_tolerance(ctx, room) }
     }
 
     /// The width the trailing content and its gap take at the end of the label.
@@ -231,13 +240,7 @@ impl Component for LabelLeaf {
                 };
                 // The label stays clickable, so the muted ink must still pass text contrast on every surface a label sits on;
                 // in a theme where it would not, the label keeps the full ink.
-                let min = craft_theme::text_contrast_min(cx.contrast());
-                let legible = |ink| {
-                    [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup]
-                        .iter()
-                        .all(|&kind| craft_theme::contrast_ratio(ink, craft_theme::Rgba::from(cx.surface(kind).fill)) >= min)
-                };
-                let muted = cx.env::<AfterInk>() == AfterInk::Muted && legible(text.muted);
+                let muted = cx.env::<AfterInk>() == AfterInk::Muted && legible_on_surfaces(cx, text.muted);
                 let after = if muted { text.muted } else { text.normal };
                 let (role, ink) = if key.after { (TypeRole::Body, after) } else { (TypeRole::Label, caption) };
                 let neutral = cx.env::<LinkLabelInk>() == LinkLabelInk::Neutral;
@@ -256,6 +259,7 @@ impl Component for LabelLeaf {
                 Stateful::new(None).off(States::new(None, None, None, off))
             },
             underline: (cx.env::<LinkLabelUnderline>() == LinkLabelUnderline::Inside).then_some(cx.tokens.stroke.thin),
+            drops_underline: cx.contrast() == craft_theme::Contrast::High,
         }
     }
 
@@ -297,7 +301,7 @@ impl Component for LabelLeaf {
             && let Some(room) = room
         {
             let left = (room - self.slot - icon - colon - trailing).max(0.0);
-            if name.x > left {
+            if self.name_wraps(cx.ui.ctx(), name.x, left) {
                 name = cx.layout_at(&TextRun::new(cx.resolved.label).role(cx.style.name.role).wrap(Wrap::Wrap), left).size();
             }
         }
@@ -402,7 +406,7 @@ impl Component for LabelLeaf {
         let wrapped = (self.after || self.wrap_name) && self.glyph.is_none() && {
             let colon = self.colon.as_deref().map_or(0.0, |colon| draw.layout(&TextRun::new(colon).role(cx.style.name.role), f32::INFINITY).size().x);
             let icon = self.lead_width(cx.style.icon, cx.style.gap);
-            line.x > rest.rect().width() - self.trailing_width(cx.style.gap) - icon - colon
+            self.name_wraps(ui.ui.ctx(), line.x, rest.rect().width() - self.trailing_width(cx.style.gap) - icon - colon)
         };
         let line = line.y;
         let first = line.max(if self.has_lead() { cx.style.icon } else { 0.0 }).max(self.trailing.y);
@@ -451,8 +455,11 @@ impl Component for LabelLeaf {
             let name_ink = hue.unwrap_or_else(|| cx.resolve(&cx.style.name.color));
             let colon = self.colon.as_deref().map(|colon| TextRun::new(colon).role(cx.style.name.role).color(name_ink));
             let colon_width = colon.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().x);
-            let underline = cx.style.underline.filter(|_| self.link && !wrapped);
-            let named = if self.link && underline.is_none() {
+            // A disabled link is not underlined at high contrast, where its color stands only a small step from an
+            // enabled one's.
+            let underlined = self.link && (cx.core.resolved.enabled || !cx.style.drops_underline);
+            let underline = cx.style.underline.filter(|_| underlined && !wrapped);
+            let named = if underlined && underline.is_none() {
                 TextRun::spans(vec![Span::new(cx.core.resolved.label).underline()])
             } else {
                 TextRun::mnemonic(cx.core.resolved.label, self.shown_access_key(cx))
@@ -543,15 +550,17 @@ pub(super) fn colon(env: &Env, side: &SideLabel, text: &Label) -> Option<String>
     Some(colon_of(&env.words::<CommonWords>()))
 }
 
-/// `text` in `ink`, or in the run's own ink without one.
 /// Whether `ink` passes text contrast on every surface a label sits on: chrome, background, panel, dialog and popup.
+/// Translucent ink is measured as it shows over each.
 fn legible_on_surfaces(cx: &StyleCx<'_>, ink: craft_theme::Rgba) -> bool {
     let min = craft_theme::text_contrast_min(cx.contrast());
-    [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup]
-        .iter()
-        .all(|&kind| craft_theme::contrast_ratio(ink, craft_theme::Rgba::from(cx.surface(kind).fill)) >= min)
+    [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup].iter().all(|&kind| {
+        let fill = craft_theme::Rgba::from(cx.surface(kind).fill);
+        craft_theme::contrast_ratio(craft_theme::over(ink, fill), fill) >= min
+    })
 }
 
+/// `text` in `ink`, or in the run's own ink without one.
 fn inked(text: &str, ink: Option<StyleColor>) -> TextRun<'_> {
     ink.map_or_else(|| TextRun::new(text), |ink| TextRun::new(text).color(ink))
 }

@@ -5,6 +5,12 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 
 Third-party material
 
+QR Code symbols
+
+`craft-barcode` uses the unmodified `qrcodegen` 1.8.0 dependency (Copyright (c) Project Nayuki, MIT License,
+https://www.nayuki.io/page/qr-code-generator-library). Applications distributing this crate retain the
+copyright and permission notice.
+
 UFO filename comparison
 
 `craft-font-source` uses unmodified `caseless` 0.2.2 (Copyright (c) 2017 Simon Sapin,
@@ -18,6 +24,13 @@ Windows oracle process cleanup
 `craft-testkit` uses the unmodified `process-wrap` 11.0.0 dependency by Félix Saparelli
 for Windows Job Objects. It is licensed under Apache-2.0 OR MIT and is available from
 https://github.com/watchexec/process-wrap and crates.io.
+
+Open font file paths
+
+`craft-font-catalog` uses the unmodified `rustix` 1.1.6 (Unix) and `winx` 0.36.4 (Windows)
+dependencies by Dan Gohman and Jakub Konka. `rustix` is licensed under Apache-2.0 WITH
+LLVM-exception OR Apache-2.0 OR MIT (https://github.com/bytecodealliance/rustix), and `winx`
+under Apache-2.0 WITH LLVM-exception (https://github.com/sunfishcode/winx).
 
 Optional DWG bridge
 
@@ -333,7 +346,7 @@ upstream licence files. The first five are patched sources transferred from PdfC
 (https://github.com/storytold/pdfcraft): hayro-cmap from revision
 a2ec27b4775f53c40cad3456936d9406611e3a8d, the others from revision
 ec0a965074f376a5bf610435948e4e5184bf3299. hayro-postscript is the crates.io 0.1.0 package
-(upstream revision a2354aebaf86f5ab13e5fd6b6b0521306488bf9d) with one local patch.
+(upstream revision a2354aebaf86f5ab13e5fd6b6b0521306488bf9d) with three local patches.
 See vendor/README.craft-reader.md and each crate's SOURCE.json for provenance and local changes.
 The hayro-interpret plate mode (separations, overprint and output-intent simulation) is ported
 from PdfCraft pull request #2770 by Guillem Hermida, commit
@@ -372,6 +385,30 @@ MIT OR Apache-2.0, is stored in vendor/skrifa with its upstream license files an
 src/outline/autohint/metrics/blues.rs. Its LICENSE-MIT reads "Copyright (c) 2019 Fontations
 Developers". See vendor/skrifa/README.craft.md and vendor/skrifa/SOURCE.json for provenance and the
 local patch.
+
+skrifa 0.47.0 (https://crates.io/crates/skrifa/0.47.0), under the same licenses and copyright, is
+stored in vendor/craft-skrifa under the name craft-skrifa, with its upstream license files and local
+patches to its TrueType interpreter in src/outline/glyf/hint. See
+vendor/craft-skrifa/README.craft.md and vendor/craft-skrifa/SOURCE.json for provenance and the local
+patches.
+
+simplecss
+
+simplecss 0.2.2 (https://crates.io/crates/simplecss/0.2.2, https://github.com/linebender/simplecss),
+MIT OR Apache-2.0, is stored in vendor/simplecss with its upstream license files and local patches,
+to src/lib.rs, src/selector.rs and src/stream.rs. Its source files carry "Copyright <year> the
+SimpleCSS Authors" lines (2016 and 2019), and its LICENSE-MIT reads "Copyright (c) 2018 Reizner
+Evgeniy". See vendor/simplecss/README.craft.md and vendor/simplecss/SOURCE.json for provenance and
+the local patches.
+
+usvg
+
+usvg 0.48.1 (https://crates.io/crates/usvg/0.48.1, https://github.com/linebender/resvg),
+Apache-2.0 OR MIT, is stored in vendor/usvg with its upstream license files and a local patch, to
+src/lib.rs, src/parser/converter.rs and src/tree/mod.rs. Its source files carry "Copyright <year>
+the Resvg Authors" lines (2018 to 2025), and its LICENSE-MIT reads "Copyright 2017 the Resvg
+Authors". See vendor/usvg/README.craft.md and vendor/usvg/SOURCE.json for provenance and the local
+patch.
 
 Platform lifecycle source provenance
 

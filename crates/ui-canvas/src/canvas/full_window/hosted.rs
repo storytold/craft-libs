@@ -5,7 +5,7 @@ use std::sync::Arc;
 use egui::{Context, Response, Ui};
 
 use crate::contract::Bind;
-use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
+use crate::dialog::{DialogId, DialogResult, DialogStack, DrawnColors, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use crate::runtime::env::Label;
 
 /// A full-window workspace (Liquify, Filter Gallery, Select and Mask) that a [`HostedWorkspace`] shows on the app's
@@ -38,6 +38,13 @@ pub trait FullWindowWorkspace: Send + 'static {
     /// Shows one pass of the workspace's [`FullWindowDialog`](crate::dialog::FullWindowDialog), whose open state
     /// it binds to `open` ([`opened`](crate::dialog::FullWindowDialog::opened)).
     fn show(&mut self, ui: &mut Ui, cx: WorkspaceCx<'_, Self::Source>) -> WorkspacePass<Self::Event, Self::Result>;
+
+    /// The color each color row draws in place of its own, for a host that previews how a color prints.
+    /// `None` draws each row's own color. The mapping affects only drawing. Values, color requests, and accessible
+    /// values keep the rows' own colors. Does nothing by default.
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        let _ = drawn;
+    }
 
     /// The workspace's fields as JSON for the automation surface; `None` when it has none. `source` is what the app
     /// shows the workspace, for the fields that read it (the readout under the pointer).
@@ -331,6 +338,10 @@ impl<W: FullWindowWorkspace> StackDialog for HostedWorkspace<W> {
 
     fn canvas(&self) -> Option<egui::Id> {
         self.canvas
+    }
+
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        self.workspace.drawn_colors(drawn);
     }
 
     /// OK as the Accept button: a held workspace files the result and answers none, and answers the held result once
