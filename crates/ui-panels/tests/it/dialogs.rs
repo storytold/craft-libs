@@ -2280,6 +2280,42 @@ fn a_default_dialog_grows_by_its_corner_and_stops_at_its_least_size() {
     assert!(least.contains_rect(ok), "OK {ok:?} stays inside the dialog {least:?}");
 }
 
+/// A `Dialog::new` the user resized keeps its `DragBounds::TitleVisible` rule: dragged by its title past the window's
+/// corner it hangs past the edges, and still hangs once the drag ends, with its title strip inside the window.
+#[trial]
+fn a_resized_dialog_keeps_its_title_visible_hang_after_a_drag_ends() {
+    use craft_ui::contract::overlay::DragBounds;
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Watermark")
+            .drag_bounds(DragBounds::TitleVisible)
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                for line in 1..=40 {
+                    Text::new(format!("Option {line}")).show(ui);
+                }
+            });
+    });
+    fixture.room(room.size());
+    fixture.settle();
+    let (before, _) = dialog_and_body(&fixture);
+    fixture.drag_at(before.right_bottom() - Vec2::splat(2.0), Vec2::new(120.0, 80.0)).settle();
+    let (resized, _) = dialog_and_body(&fixture);
+    assert!(resized.width() > before.width() && resized.height() > before.height(), "the corner drag resized it: {before:?} to {resized:?}");
+
+    let title =
+        fixture.by_role(Role::HEADING).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Watermark")).expect("the title");
+    fixture.drag(&title, Vec2::new(4000.0, 4000.0)).settle();
+    let (moved, _) = dialog_and_body(&fixture);
+    assert!(moved.right() > room.right() + 1.0 && moved.bottom() > room.bottom() + 1.0, "the dialog hangs past the corner: {moved:?} in {room:?}");
+    assert!(moved.left() < room.right() && moved.top() < room.bottom(), "its title strip stays inside the window: {moved:?} in {room:?}");
+    fixture.settle();
+    let (rested, _) = dialog_and_body(&fixture);
+    assert_eq!(rested, moved, "the dialog stays where the drag left it, hanging past the window");
+}
+
 /// A dialog whose least size is larger than the room it is shown in still stops at the room's edges when a grip is
 /// dragged: the room wins over the least size, on both axes and from either side.
 #[trial]

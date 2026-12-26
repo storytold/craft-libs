@@ -246,7 +246,8 @@ fn resting_placement(
                 placement.size = Some(size.into());
             }
             let rect = Rect::from_min_size(Pos2::from(pos), size);
-            let at = if fit_saved { crate::contract::body::keep_inside(rect, region) } else { overlay.drag_bounds.keep(rect, region, tokens) };
+            // The size is fitted to the room above; the place follows the layer's own keep rule either way.
+            let at = overlay.drag_bounds.keep(rect, region, tokens);
             placement.pos = Some(at.min.into());
         }
         return placement;
