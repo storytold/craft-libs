@@ -8,6 +8,8 @@
 //! loads the ranges it names and asks again. Once it says [`HeaderPlan::Ready`], probing the buffer
 //! gives what probing the whole file gives.
 //!
+//! Bare sensor dumps need short bands at distributed row positions for the packing and Bayer checks.
+//!
 //! Only bulk sample data is left out: the strips and tiles of each large TIFF image (keeping the
 //! start of the first one, where the coding headers a header probe validates sit), a CR3's image
 //! tracks (keeping the raw track's coding headers and quantization maps, and the timed-metadata
@@ -216,7 +218,10 @@ fn plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     if !w.want(0, 16) {
         return w.into_plan().unwrap_or(HeaderPlan::Whole("file too short"));
     }
-    if crate::probe(bytes) == Some(RawFormat::Cr3) {
+    // Only the signature is loaded here. Do not run a statistical
+    // headerless probe over the zero-filled holes.
+    let signature = crate::probe(&bytes[..bytes.len().min(16)]);
+    if signature == Some(RawFormat::Cr3) {
         #[cfg(feature = "cr3")]
         return if is_cr3(bytes) { cr3_plan(bytes, loaded, preview) } else { HeaderPlan::Whole("CR3 structure") };
         #[cfg(not(feature = "cr3"))]
@@ -234,6 +239,14 @@ fn plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     } else if Tiff::sniff(bytes).is_some() {
         tiff_plan(bytes, loaded, preview)
     } else {
+        if !preview
+            && signature.is_none()
+            && crate::headerless::ranges(bytes.len(), |a, b| {
+                w.want(a as u64, b as u64);
+            })
+        {
+            return w.into_plan().unwrap_or(HeaderPlan::Ready);
+        }
         HeaderPlan::Whole("not a raw layout read in part")
     }
 }
