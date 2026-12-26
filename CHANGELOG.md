@@ -1912,6 +1912,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
 
+### craft-text: a styles panel can duplicate "No character style"
+
+- `TextStylesPanel::duplicate_none` enables Duplicate for character style 0 in the footer, the panel menu and the row's
+  menu, and lets its row be dragged onto New in a panel with `highlighting`. Style Options, Delete and Redefine stay
+  disabled for that row. Off by default.
+
 ### craft-draw: the Shape bar's Weight keeps a typed unit
 
 - `ShapeBar::weight_unit` shows the Line's Weight in a unit, and `ShapeBarOutput::weight_unit` reports the unit a typed

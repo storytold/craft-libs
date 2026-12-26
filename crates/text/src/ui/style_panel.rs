@@ -157,7 +157,8 @@ pub enum TextStyleAction {
         /// Whether Alt was held on the New footer button: the host asks for the new style's name.
         ask_name: bool,
     },
-    /// Duplicate the selected row's style.
+    /// Duplicate the selected row's style. Not for character style 0 unless it is a base style
+    /// ([`TextStylesPanel::base_character_style`]) or the app takes it ([`TextStylesPanel::duplicate_none`]).
     Duplicate(u64),
     /// Delete the selected row's style (never id 0).
     Delete(u64),
@@ -219,6 +220,8 @@ struct Facts {
     picked: Option<u64>,
     /// The selected rows; Duplicate and Delete act on all of them from the second on.
     selected: Vec<u64>,
+    /// [`TextStylesPanel::duplicate_none`].
+    duplicate_none: bool,
     /// [`TextStylesPanel::pick_several`]: of the commands on a style, several selected rows leave only Delete.
     pick_several: bool,
 }
@@ -264,7 +267,7 @@ impl Facts {
             TextStyleCommand::New => Some(TextStyleAction::new_style(self.target, false)),
             TextStyleCommand::Duplicate if several => Some(TextStyleAction::DuplicateHighlighted),
             TextStyleCommand::Delete if several => Some(TextStyleAction::DeleteHighlighted),
-            TextStyleCommand::Duplicate => editable.map(TextStyleAction::Duplicate),
+            TextStyleCommand::Duplicate => self.picked.filter(|id| *id != 0 || self.base || self.duplicate_none).map(TextStyleAction::Duplicate),
             TextStyleCommand::Delete => editable.filter(|id| *id != 0).map(TextStyleAction::Delete),
             TextStyleCommand::Options => editable.map(TextStyleAction::Options),
             TextStyleCommand::SelectUnused => Some(TextStyleAction::SelectUnused),
@@ -428,6 +431,9 @@ const START_ACTIONS: usize = 2;
 /// - Right-click: selects the row (unless it is selected) and opens its menu: Style Options…, Duplicate Style and Delete
 ///   Style act as the footer's with that row as the lead; Redefine Style redefines the row's style, and Clear Override
 ///   applies it without the overrides.
+/// - With [`duplicate_none`](Self::duplicate_none), Duplicate is enabled for character style 0 as well, in the footer,
+///   the panel menu and the row's menu, and with [`highlighting`](Self::highlighting) its row dragged onto New
+///   duplicates it.
 /// - With [`layer_clicks`](Self::layer_clicks), Shift-click applies the style and keeps the overrides, as a click
 ///   does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click does nothing.
 /// - Footer: Clear Override and Redefine at the start edge; Style Options, Duplicate, New and Delete at the end edge,
@@ -464,6 +470,10 @@ pub struct TextStylesPanel<'a> {
     /// Duplicate and Redefine as paragraph style 0 does, is drawn like the other rows, and is still never deleted.
     #[prop]
     base_character_style: bool,
+    /// Duplicate also takes "No character style" (character style 0): the app makes a style that sets nothing. Nothing
+    /// else changes for that row, unlike with [`base_character_style`](Self::base_character_style).
+    #[prop]
+    duplicate_none: bool,
     /// The footer has four buttons, Clear Override, Redefine, New and Delete, with a circular arrow on Clear Override and
     /// a square plus on New. In a Character Styles panel the last three say what they do to a character style. Style
     /// Options and Duplicate stay in the panel menu and the row menu.
@@ -525,6 +535,7 @@ impl<'a> TextStylesPanel<'a> {
             highlighting: false,
             pick_several: false,
             base_character_style: false,
+            duplicate_none: false,
             four_button_footer: false,
             layer_clicks: false,
             alt_click_tip: true,
@@ -555,6 +566,7 @@ impl<'a> TextStylesPanel<'a> {
             highlighting,
             pick_several,
             base_character_style,
+            duplicate_none,
             four_button_footer,
             layer_clicks,
             alt_click_tip,
@@ -599,9 +611,9 @@ impl<'a> TextStylesPanel<'a> {
                 };
                 let button = FooterAction::new(IconId::new(icon), text.clone()).enabled(facts.button_action(command).is_some());
                 match command {
-                    TextStyleCommand::New => button
-                        .takes_drops_disabled(true)
-                        .accepts_drops::<ListDrag<u64>>(move |drag| drag.list == list_id && drag.keys.iter().any(|id| *id != 0 || base)),
+                    TextStyleCommand::New => button.takes_drops_disabled(true).accepts_drops::<ListDrag<u64>>(move |drag| {
+                        drag.list == list_id && drag.keys.iter().any(|id| *id != 0 || base || duplicate_none)
+                    }),
                     TextStyleCommand::Delete => button
                         .takes_drops_disabled(true)
                         .accepts_drops::<ListDrag<u64>>(move |drag| drag.list == list_id && drag.keys.iter().any(|id| *id != 0)),
@@ -617,7 +629,7 @@ impl<'a> TextStylesPanel<'a> {
                     Some(TextStyleCommand::Delete) if many => Some(TextStyleAction::DeleteHighlighted),
                     Some(TextStyleCommand::Delete) => (drag.grabbed != 0).then_some(TextStyleAction::Delete(drag.grabbed)),
                     Some(TextStyleCommand::New) if many => Some(TextStyleAction::DuplicateHighlighted),
-                    Some(TextStyleCommand::New) => (drag.grabbed != 0 || base).then_some(TextStyleAction::Duplicate(drag.grabbed)),
+                    Some(TextStyleCommand::New) => (drag.grabbed != 0 || base || duplicate_none).then_some(TextStyleAction::Duplicate(drag.grabbed)),
                     _ => None,
                 };
                 if dropped.is_some() {
@@ -645,7 +657,17 @@ impl<'a> TextStylesPanel<'a> {
                 }
                 let held = selection.reborrow().read(cx).and_then(|held| held.same().cloned()).unwrap_or_default();
                 let picked = held.lead.or(current);
-                let facts = Facts { base, target, overridden, redefine_unchanged, current, picked, selected: held.items.clone(), pick_several };
+                let facts = Facts {
+                    base,
+                    target,
+                    overridden,
+                    redefine_unchanged,
+                    current,
+                    picked,
+                    selected: held.items.clone(),
+                    pick_several,
+                    duplicate_none,
+                };
                 for command in [
                     TextStyleCommand::ClearOverride,
                     TextStyleCommand::Redefine,
