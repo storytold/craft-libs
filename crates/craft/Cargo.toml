@@ -721,6 +721,7 @@ indd = ["dep:craft-indd"]
 
 ink = ["dep:craft-ink"]
 ink-serde = ["ink", "craft-ink/serde"]
+
 insv = ["dep:craft-insv"]
 
 ipc = ["dep:craft-ipc"]

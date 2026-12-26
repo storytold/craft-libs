@@ -2009,10 +2009,11 @@ mod tests {
             [50.0 + 50.0 * r * a.cos(), 2.0 + 2.0 * r * a.sin()]
         };
         let mut stroke = vec![sample(1.0, 0.0), sample(0.76, -25.0), sample(1.2, 55.0)];
-        let mut deg = 56.0f32;
-        while deg <= 360.0 {
-            stroke.push(sample(1.0, deg));
-            deg += 0.125;
+        // 0.125 is exact in binary, so the step count reproduces the same degrees as an
+        // accumulating float loop without comparing floats in the loop condition.
+        let steps = ((360.0f32 - 56.0) / 0.125).round() as usize;
+        for step in 0..=steps {
+            stroke.push(sample(1.0, 56.0 + step as f32 * 0.125));
         }
         assert!(!matches!(recognise(&stroke), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&stroke));
     }
