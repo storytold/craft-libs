@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use craft_behavior::geometry::quad::Homography;
@@ -16,7 +17,7 @@ use craft_imaging::ui::vanishing_point::{
 use craft_imaging::ui::wide_angle::PreviewDone;
 use craft_ui::canvas::{PixelRect, RasterSource};
 use craft_ui::contract::Job;
-use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace, HostedWorkspace};
+use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace, HostedWorkspace, StackDialog as _};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -118,6 +119,7 @@ impl VanishingScene for Flat {
 /// A solid layer with the scene its planes live in.
 struct Layer {
     scene: Flat,
+    renders: Arc<AtomicUsize>,
 }
 
 impl RasterSource for Layer {
@@ -156,6 +158,7 @@ impl VanishingPointSource for Layer {
     }
 
     fn preview_job(&self, _: &VanishingPreviewRequest) -> Job<PreviewDone, String> {
+        self.renders.fetch_add(1, Ordering::Relaxed);
         Job::new(|_, _| Ok(PreviewDone::new(Duration::ZERO)))
     }
 }
@@ -167,6 +170,7 @@ struct App {
     host: DialogHost,
     events: Vec<VanishingPointEvent>,
     closed: Option<DialogResult<VanishingPointCommand>>,
+    renders: Arc<AtomicUsize>,
     /// Every frame runs its pass twice.
     rerun: bool,
 }
@@ -193,9 +197,10 @@ fn open_hosted(
     let mut workspace = VanishingPointWorkspace::new(VanishingPointOpen::new(LAYER, "Photo", limits).session(session));
     workspace.tool(tool);
     let mut host = DialogHost::new();
-    let hosted = HostedWorkspace::new(workspace, Arc::new(Layer { scene: Flat { verdicts } }));
+    let renders = Arc::new(AtomicUsize::new(0));
+    let hosted = HostedWorkspace::new(workspace, Arc::new(Layer { scene: Flat { verdicts }, renders: Arc::clone(&renders) }));
     host.open(if held { hosted.held_ok() } else { hosted });
-    let app = Rc::new(RefCell::new(App { host, events: Vec::new(), closed: None, rerun: false }));
+    let app = Rc::new(RefCell::new(App { host, events: Vec::new(), closed: None, renders, rerun: false }));
     let shown = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
         let mut app = shown.borrow_mut();
@@ -409,10 +414,93 @@ fn drawn_and_torn() -> serde_json::Value {
     ])
 }
 
+/// Sets `list` on the hosted workspace, as `ui.dialog.set` does.
+fn set_list(fixture: &Fixture, app: &Rc<RefCell<App>>, list: &[(&str, serde_json::Value)]) -> Result<(), String> {
+    let list: Vec<_> = list.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect();
+    app.borrow_mut().host.get_mut::<Hosted>().expect("the workspace is open").set_json_fields(fixture.ctx(), &list)
+}
+
+/// A refused list leaves the planes, the selected plane, the tool, the settings, the step Redo goes to and the queued
+/// event.
+#[trial]
+fn a_refused_list_leaves_the_planes_and_the_history() {
+    let (mut fixture, app) = open(VanishingTool::EditPlane);
+    let info = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
+    fixture.host(Arc::new(craft_host::Host::builder(info).jobs(Arc::new(craft_host::InlineJobs)).build()));
+    let stroke =
+        serde_json::json!([{"source": [110.0, 60.0], "points": [[120.0, 70.0], [130.0, 80.0]], "size": 50.0, "hardness": 25.0, "opacity": 75.0}]);
+    assert_eq!(set_list(&fixture, &app, &[("clone", stroke)]), Ok(()));
+    let plane = |right: f64| serde_json::json!([{"corners": [[100.0, 50.0], [right, 50.0], [right, 100.0], [100.0, 100.0]]}]);
+    assert_eq!(set_list(&fixture, &app, &[("planes", plane(300.0)), ("planes", plane(400.0))]), Ok(()));
+    fixture.settle();
+    let undone = session(&app);
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_ne!(session(&app), undone);
+    app.borrow_mut().events.clear();
+    assert_eq!(set_list(&fixture, &app, &[("newLayer", serde_json::json!(true))]), Ok(()));
+    let settings = with_workspace(&app, |workspace| *workspace.settings());
+
+    let state = || (app.borrow().host.get::<Hosted>().expect("the workspace is open").json_fields(), session(&app));
+    let before = state();
+    let renders = app.borrow().renders.load(Ordering::Relaxed);
+    assert!(renders > 0, "the clone stroke requested a preview");
+    let list = [
+        ("tool", serde_json::json!("stamp")),
+        ("newLayer", serde_json::json!(false)),
+        ("planes", drawn_and_torn()),
+        ("select", serde_json::json!(null)),
+        ("noSuchField", serde_json::json!(1)),
+    ];
+    let refused = set_list(&fixture, &app, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(state(), before);
+    fixture.settle();
+    assert_eq!(app.borrow().events, [VanishingPointEvent::Settings(settings)]);
+    assert_eq!(app.borrow().renders.load(Ordering::Relaxed), renders, "the refused list requests no preview render");
+    fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+    assert_eq!(session(&app), undone, "Redo still brings back the undone planes");
+}
+
+/// Corners clicked with Create Plane and a node's drag go on through a refused list that dropped them.
+#[trial]
+fn a_refused_list_leaves_the_pending_corners_and_a_drag() {
+    let (mut fixture, app) = open(VanishingTool::CreatePlane);
+    let unknown = ("noSuchField", serde_json::json!(1));
+    for (i, offset) in corners().into_iter().enumerate() {
+        if i == 2 {
+            app.borrow_mut().events.clear();
+            assert_eq!(set_list(&fixture, &app, &[("newLayer", serde_json::json!(true))]), Ok(()));
+            let settings = with_workspace(&app, |workspace| *workspace.settings());
+            assert!(set_list(&fixture, &app, &[("tool", serde_json::json!("edit")), unknown.clone()]).is_err());
+            fixture.idle(1);
+            assert_eq!(app.borrow().events, [VanishingPointEvent::Settings(settings)]);
+        }
+        let to = at(&fixture, offset);
+        click(&mut fixture, to);
+    }
+    let drawn = session(&app);
+    assert_eq!(drawn.planes.len(), 1, "the fourth corner closes the plane");
+    app.borrow_mut().events.clear();
+
+    let node = at(&fixture, Vec2::new(0.0, -HALF.y));
+    let to = node - Vec2::new(0.0, HALF.y * 0.8);
+    fixture.frame(vec![pointer::moved(node)]);
+    fixture.frame(vec![pointer::press(node)]);
+    fixture.frame(vec![pointer::moved(node + (to - node) * 0.5)]);
+    assert!(set_list(&fixture, &app, &[("planes", serde_json::json!([])), unknown]).is_err());
+    fixture.frame(vec![pointer::moved(to)]);
+    fixture.frame(vec![pointer::release(to)]);
+    fixture.idle(1);
+    let seen = phases(&app);
+    assert_eq!((seen.first().copied(), seen.last().copied()), (Some("planes begin"), Some("planes commit")), "{seen:?}");
+    assert!(seen.iter().all(|phase| !["planes cancel", "planes set"].contains(phase)), "{seen:?}");
+    assert!(session(&app).planes[0].corners[0][1] < drawn.planes[0].corners[0][1], "the edge moved up");
+}
+
 #[trial]
 fn the_command_writes_and_reads_the_engines_planes_and_strokes() {
     let (mut fixture, app) = open(VanishingTool::EditPlane);
-    let layer = Layer { scene: Flat { verdicts: Vec::new() } };
+    let layer = Layer { scene: Flat { verdicts: Vec::new() }, renders: Arc::default() };
     let ctx = fixture.ctx().clone();
     let set = |field: &str, value: serde_json::Value| {
         let mut app = app.borrow_mut();

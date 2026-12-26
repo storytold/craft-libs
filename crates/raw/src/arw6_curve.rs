@@ -18,6 +18,7 @@ fn table() -> &'static [u16; 4096] {
         let mut k = 0u32;
         for (code, v) in t.iter_mut().enumerate() {
             let c = code as f64;
+            #[expect(clippy::while_float, reason = "the knots pass the last code, 4,095, at knot 306")]
             while knot(k + 1) < c {
                 k += 1;
             }

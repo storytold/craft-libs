@@ -3,8 +3,9 @@
 use crate::contract::SizeLimits;
 use crate::docking::{DockGrid, DockHeights, DockSizes, PanelSpec};
 use craft_behavior::Flow;
-use craft_behavior::dock::{Column, DockEdge};
+use craft_behavior::dock::{Action, Column, DockEdge, Layout};
 use egui::{Pos2, Rect};
+use std::hash::Hash;
 
 /// The width bounds of an expanded column: no narrower than `least` or the widest minimum of its panels, no wider
 /// than the narrowest maximum.
@@ -61,8 +62,56 @@ impl DockSizes {
     /// steps or whose panels declare none, which sizes as any other. Every dock reads a panel's grid through here.
     pub fn stepped<P>(&self, column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec) -> Option<(DockGrid, u16)> {
         let steps = column.steps?;
-        let grid = column.panels().find_map(|panel| spec(panel).grid.map(|grid| grid.resolved(self)).filter(|grid| grid.valid()))?;
+        let grid = column.panels().find_map(|panel| self.grid(panel, spec))?;
         Some((grid, grid.clamp(steps)))
+    }
+
+    /// The valid grid `panel` declares, in these sizes.
+    fn grid<P>(&self, panel: &P, spec: &dyn Fn(&P) -> PanelSpec) -> Option<DockGrid> {
+        spec(panel).grid.map(|grid| grid.resolved(self)).filter(|grid| grid.valid())
+    }
+
+    /// The action that gives steps to the toolbar column that a move of `moved`, from `before` to `after`, left
+    /// without them; `moved` is the panel the move names. The column gets one step. In a floating window exactly as wide
+    /// as a higher count of steps it gets that count: a dock area opens such a window for a toolbar that is too tall for
+    /// the area at one step. The steps are those of the grid the window shows with, of its first panel that is `shown`:
+    /// a panel the area hides stays in the column. Where none is shown they are those of its first panel: a revealed dock
+    /// hides again as the drop that took a toolbar out of it is applied.
+    ///
+    /// A toolbar column is one whose panels all declare a valid [`DockGrid`]. Only a column holds steps, so a toolbar
+    /// that leaves a frame of the tree (the bottom of the window), or a column it shared with a panel without a grid,
+    /// brings none. A toolbar column a host set without steps keeps the width it was given: when it moves, when another
+    /// toolbar joins it, and in the column a toolbar that leaves it gets. Apply the action after the move; a dock area
+    /// does so for its own moves.
+    pub fn missing_steps<P: Clone + Eq + Hash>(
+        &self,
+        before: &Layout<P>,
+        after: &Layout<P>,
+        moved: &P,
+        spec: &dyn Fn(&P) -> PanelSpec,
+        shown: &dyn Fn(&P) -> bool,
+    ) -> Option<Action<P>> {
+        // The toolbar column without steps that `panel` is in.
+        let unstepped = |layout: &Layout<P>, panel: &P| {
+            let column = layout.place(panel).and_then(|place| layout.column(&place).cloned())?;
+            (column.steps.is_none() && column.panels().all(|panel| self.grid(panel, spec).is_some())).then_some(column)
+        };
+        if before.same_arrangement(after) {
+            return None;
+        }
+        let made = unstepped(after, moved)?;
+        let kept = made.panels().any(|panel| unstepped(before, panel).is_some());
+        if kept {
+            return None;
+        }
+        let window = after.floating.iter().find(|window| window.contains(moved)).map(|window| window.rect.width());
+        let first = made.panels().find(|panel| shown(panel)).or_else(|| made.panels().next());
+        let grid = first.and_then(|panel| self.grid(panel, spec));
+        let steps = window.zip(grid).and_then(|(width, grid)| {
+            let steps = grid.steps_within(width);
+            ((grid.width(steps) - width).abs() <= 0.5).then_some(steps)
+        });
+        Some(Action::set_column_steps(moved.clone(), steps.unwrap_or(1)))
     }
 }
 
@@ -219,11 +268,50 @@ pub fn stacked(area: Rect, heights: &[f32]) -> Vec<Rect> {
 }
 
 /// The height of the groups of `column` stacked at their least heights: each minimized group's strip, and each open
-/// group's minimum or the height the user gave it, whichever is taller. A scrolling body needs at least this height
-/// to hold those floors. A scrolling [`DockColumn`](super::DockColumn) uses
+/// group's minimum or the height the user gave it, whichever is taller. The last open group counts only its minimum,
+/// since it fills the column whatever height it was given. A scrolling body needs at least this height to hold those
+/// floors. A scrolling [`DockColumn`](super::DockColumn) uses
 /// [`saved_height_floors`](super::DockColumn::saved_height_floors) to enforce them in its sizing plan.
 pub fn stacked_height<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> f32 {
+    floors(&group_sizes(column, spec, sizes), sizes.strip).iter().sum()
+}
+
+/// [`stacked_height`] with the last open group at the height the user gave it too: the least height of a body that is
+/// sized to its groups, such as a floating window that fits its content. A divider moved up in such a body gives the
+/// last group the height it takes from the group above, so the body keeps its height and the divider can go back. A
+/// group open alone has no divider, so it counts its minimum as in [`stacked_height`].
+pub fn stacked_saved_height<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> f32 {
+    if column.groups.iter().filter(|group| !group.minimized).count() < 2 {
+        return stacked_height(column, spec, sizes);
+    }
     group_sizes(column, spec, sizes).iter().map(|group| group.floor(sizes.strip)).sum()
+}
+
+/// Whether groups that need the height `least` scroll in a column `room` high. A drag of a divider to its limit makes
+/// the two equal, so a rounding error between them does not start a scroll.
+pub fn column_scrolls(least: f32, room: f32) -> bool {
+    /// Points: above the rounding of sums of heights, below what shows on a screen.
+    const ROUNDING: f32 = 0.1;
+    least > room + ROUNDING
+}
+
+/// The [`GroupSize::floor`] of each group, except that the last open group counts only its minimum: it fills the
+/// column, and [`group_heights`] does not read its saved height.
+fn floors(groups: &[GroupSize], strip: f32) -> Vec<f32> {
+    let filling = groups.iter().rposition(|group| !group.minimized);
+    groups.iter().enumerate().map(|(at, group)| if Some(at) == filling { group.min } else { group.floor(strip) }).collect()
+}
+
+/// The heights of stacked groups in a scrolling column body `room` high: their [`floors`], with the room those leave
+/// given to the last open group. The other groups take none of it, so while the body keeps its height during a divider
+/// drag, only the groups the divider moves change.
+pub(super) fn scrolled_heights(groups: &[GroupSize], strip: f32, room: f32) -> Vec<f32> {
+    let mut heights = floors(groups, strip);
+    let spare = (room - heights.iter().sum::<f32>()).max(0.0);
+    if let Some(filling) = groups.iter().rposition(|group| !group.minimized).and_then(|at| heights.get_mut(at)) {
+        *filling += spare;
+    }
+    heights
 }
 
 /// The sizes of the groups of `column` for [`group_heights`]: the strip added to the tallest minimum of a group's

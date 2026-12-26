@@ -123,6 +123,7 @@ fn trim_end(mut s: SubPath, cut: f64) -> Option<SubPath> {
         return None;
     }
     let mut left = cut;
+    #[expect(clippy::while_float, reason = "each turn but the last takes an anchor off `s`")]
     while left > 0.0 {
         let c = last_segment(&s)?;
         let len = c.arclen(ACCURACY);

@@ -48,6 +48,23 @@ pub enum ToolCursorSize {
     Compact,
 }
 
+/// Where the marks of a brush tip go (its centre cross and badge, a small tip's arms) when the window cannot take the
+/// whole tip as its cursor image: the tip is too large for one, leaves its canvas, or lies under a panel. Set this in
+/// `RootEnv::values`. A tip the window takes whole is one image either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum BrushTipMarks {
+    /// The window takes the marks as its cursor image, so they move with the hardware pointer; the ring is painted and
+    /// can trail them.
+    #[default]
+    WithPointer,
+    /// The marks are painted with the ring, on its layer, so the two never part. Only the marks the tip asks for show:
+    /// one without a centre mark is its ring alone, so a tip that can reach past its window needs the mark
+    /// ([`PaintedCursor::marked`]). A pointer that has itself left the canvas, as in a drag onto a panel, shows the marks
+    /// as [`WithPointer`](Self::WithPointer) does.
+    WithRing,
+}
+
 /// What a text field asks for under the pointer in a native Windows window. Set this in `RootEnv::values`. Windows'
 /// own I-beam is a legacy inverting cursor, which a GPU-drawn window can show white over a light field; the painted
 /// I-beam is drawn in the theme's colors. Other platforms and the web keep the system text cursor either way.
