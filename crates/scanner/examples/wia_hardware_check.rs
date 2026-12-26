@@ -7,8 +7,9 @@
 //!
 //! It scans one page on the glass, then from the feeder with the scan cancelled after the first page completes. It prints
 //! each page returned and each page kept for recovery, with its SHA-256 and whether its file ends as a whole image or
-//! document, then checks the device opens again. It uses only the crate's public `windows_scan` API and needs no
-//! dependency beyond the crate itself. On other platforms it prints that it is unsupported and exits.
+//! document, then checks the device opens again. It uses the `windows_scan` API and the crate's public types, and `chrono`
+//! for timestamps, which the crate already depends on; it adds no dependency. On other platforms it prints that it is
+//! unsupported and exits.
 
 #[cfg(not(windows))]
 fn main() {
@@ -24,10 +25,11 @@ fn main() {
 mod check {
     use chrono::Utc;
     use craft_scanner::windows_scan::{self, WindowsScanner};
-    use craft_scanner::{Capabilities, ScanError, ScanEvent, Settings, Source};
+    use craft_scanner::{Capabilities, ScanError, ScanEvent, Settings, Source, StopOutcome};
     use std::io::{self, BufRead, Write};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Verdict {
@@ -68,6 +70,12 @@ mod check {
 
     /// A file's name and its bytes.
     type Page = (String, Vec<u8>);
+
+    const FEEDER_FIRST_PAGE: &str = "feeder: first page returned after the cancel";
+    /// How long to wait for a cancelled scan's folder to be released: the completion watcher's own limit.
+    const SETTLE_LIMIT: Duration = Duration::from_secs(600);
+    /// How often the wait reports that it is still going.
+    const PROGRESS_EVERY: Duration = Duration::from_secs(15);
 
     pub fn run() {
         match session() {
@@ -205,8 +213,17 @@ mod check {
         Ok(Run { result, cancelled: cancel.load(Ordering::SeqCst), completed: completed.load(Ordering::SeqCst) })
     }
 
+    /// A source that could not be scanned at all: its line is a FAIL, and the run goes on to the rest.
+    fn unscanned(name: &'static str, message: String) -> Check {
+        Check { name, verdict: Verdict::Fail, detail: message }
+    }
+
     fn glass(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Check, String> {
         pause("Place one page face down on the glass.")?;
+        Ok(glass_scan(scanner, caps, root).unwrap_or_else(|message| unscanned("glass page returned and complete", message)))
+    }
+
+    fn glass_scan(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Check, String> {
         let settings = settings_for(caps, Source::Glass)?;
         println!("{} glass scan: {:?}, {} dpi, {:?}", now(), settings.colour, settings.dpi, settings.paper);
         let run = scan_once(scanner, settings, &make_folder(root, "glass")?, false)?;
@@ -230,11 +247,16 @@ mod check {
 
     fn feeder(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Vec<Check>, String> {
         pause("Load at least three pages face up in the feeder. The scan is cancelled after the first page completes.")?;
+        Ok(feeder_scan(scanner, caps, root).unwrap_or_else(|message| vec![unscanned(FEEDER_FIRST_PAGE, message)]))
+    }
+
+    fn feeder_scan(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Vec<Check>, String> {
         let settings = settings_for(caps, Source::Feeder)?;
         let folder = make_folder(root, "feeder")?;
         println!("{} feeder scan: {:?}, {} dpi, {:?}", now(), settings.colour, settings.dpi, settings.paper);
         let run = scan_once(scanner, settings, &folder, true)?;
         println!("{} feeder scan ended; completed files reported by the driver: {}", now(), run.completed);
+        wait_for_scan_folders(&folder);
         let mut checks = vec![first_page(&run)];
         if let Ok(scan) = &run.result {
             print_warning(scan.warning.as_deref());
@@ -242,32 +264,72 @@ mod check {
             let (verdict, detail) = if scan.files.is_empty() { (Verdict::Fail, "no page was returned".to_owned()) } else { judge(&scan.files) };
             checks.push(Check { name: "feeder: returned pages complete", verdict, detail });
         }
-        let retained = kept_for_recovery(&folder)?;
-        println!("Kept for recovery: {} file(s)", retained.len());
-        let (verdict, detail) = if retained.is_empty() { (Verdict::Pass, "no page was kept for recovery".to_owned()) } else { judge(&retained) };
-        checks.push(Check { name: "feeder: kept for recovery complete (no incomplete page offered)", verdict, detail });
+        checks.push(kept_for_recovery_check(&folder));
         checks.push(folders_free(&folder));
         Ok(checks)
     }
 
-    fn first_page(run: &Run) -> Check {
-        let name = "feeder: first page returned after the cancel";
-        let (verdict, detail) = match &run.result {
-            Ok(scan) if run.cancelled && !scan.files.is_empty() => {
-                (Verdict::Pass, format!("{} page(s) returned, stop: {:?}", scan.files.len(), scan.stop))
+    /// Wait, for up to `SETTLE_LIMIT`, while a `craft-scan-` folder under `folder` is still in use: a job whose stop is
+    /// unconfirmed keeps its folder until its watcher lets go. Reports the wait every `PROGRESS_EVERY`. Returns when none
+    /// is in use or the limit is reached; `folders_free` then reports any still in use.
+    fn wait_for_scan_folders(folder: &Path) {
+        let started = Instant::now();
+        let mut next_report = PROGRESS_EVERY;
+        loop {
+            let busy = named_in(folder, "craft-scan-").iter().filter(|scan| windows_scan::scan_folder_in_use(scan)).count();
+            let elapsed = started.elapsed();
+            if busy == 0 || elapsed >= SETTLE_LIMIT {
+                return;
             }
-            Ok(_) if !run.cancelled => (Verdict::Fail, "no page completed, so the cancel was never sent".to_owned()),
-            Ok(_) => (Verdict::Fail, "no page was returned".to_owned()),
-            Err(error) => (Verdict::Fail, error.to_string()),
-        };
-        Check { name, verdict, detail }
+            if elapsed >= next_report {
+                println!("{} still waiting: {busy} scan folder(s) in use after {} s", now(), elapsed.as_secs());
+                next_report += PROGRESS_EVERY;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
 
-    /// The files kept for recovery in every `craft-recovery-` folder under `root`.
-    fn kept_for_recovery(root: &Path) -> Result<Vec<Page>, String> {
+    fn first_page(run: &Run) -> Check {
+        let (verdict, detail) = match &run.result {
+            Err(error) => (Verdict::Fail, error.to_string()),
+            Ok(scan) if !run.cancelled => {
+                (Verdict::Fail, format!("no page completed, so the cancel was never sent; {} page(s) returned", scan.files.len()))
+            }
+            Ok(scan) if scan.files.is_empty() => (Verdict::Fail, "no page was returned".to_owned()),
+            Ok(scan) if scan.stop != Some(StopOutcome::Cancelled) => {
+                (Verdict::Fail, format!("{} page(s) returned, but the stop is {:?}, not a confirmed cancel", scan.files.len(), scan.stop))
+            }
+            Ok(scan) => (Verdict::Pass, format!("{} page(s) returned, stop: {:?}", scan.files.len(), scan.stop)),
+        };
+        Check { name: FEEDER_FIRST_PAGE, verdict, detail }
+    }
+
+    /// Whether the pages kept for recovery are whole. Without a `craft-recovery-` folder nothing was kept to check.
+    fn kept_for_recovery_check(folder: &Path) -> Check {
+        let name = "feeder: kept for recovery complete (no incomplete page offered)";
+        let folders = named_in(folder, "craft-recovery-");
+        if folders.is_empty() {
+            return Check { name, verdict: Verdict::NotChecked, detail: "no recovery folder was made, so nothing was kept to check".to_owned() };
+        }
+        match kept_for_recovery(&folders) {
+            Ok(retained) => {
+                println!("Kept for recovery: {} file(s)", retained.len());
+                let (verdict, detail) = if retained.is_empty() {
+                    (Verdict::Pass, "no page was kept for recovery".to_owned())
+                } else {
+                    judge(&retained)
+                };
+                Check { name, verdict, detail }
+            }
+            Err(message) => Check { name, verdict: Verdict::Fail, detail: format!("could not read the recovery folder: {message}") },
+        }
+    }
+
+    /// The files kept for recovery in the given `craft-recovery-` folders.
+    fn kept_for_recovery(folders: &[PathBuf]) -> Result<Vec<Page>, String> {
         let mut pages = Vec::new();
-        for folder in named_in(root, "craft-recovery-") {
-            pages.extend(read_folder(&folder)?);
+        for folder in folders {
+            pages.extend(read_folder(folder)?);
         }
         Ok(pages)
     }
@@ -398,7 +460,7 @@ mod check {
         let end = if tail.len() < 56 { 64 } else { 128 };
         let bits = (data.len() as u64).wrapping_mul(8);
         last[end - 8..end].copy_from_slice(&bits.to_be_bytes());
-        for block in last[..end].chunks_exact(64) {
+        for block in last[..end].as_chunks::<64>().0 {
             compress(&mut h, block);
         }
         h.iter().map(|word| format!("{word:08x}")).collect()

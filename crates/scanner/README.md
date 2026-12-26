@@ -146,7 +146,11 @@ cargo run -p craft-scanner --example wia_hardware_check -- [part of the scanner'
 
 It scans one page on the glass, then from the feeder with the scan cancelled after the first page completes. It prints
 each page returned and each kept for recovery, with its SHA-256, then whether the device opens again, and ends with a
-summary block to paste into the pull request. It takes no other input from the crate than the `windows_scan` API.
+summary block to paste into the pull request. After the feeder scan it waits up to ten minutes for the scan folder to be
+released before it reads recovery files. A source that cannot be scanned is a FAIL line, and the run still reaches the
+summary. It uses the `windows_scan` API and the crate's public types (`Capabilities`, `ScanError`, `ScanEvent`,
+`Settings`, `Source`, `StopOutcome`), and `chrono` for timestamps, which the crate already depends on; it adds no
+dependency.
 
 ## Testing discovery
 
