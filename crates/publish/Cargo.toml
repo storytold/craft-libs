@@ -32,3 +32,4 @@ getrandom = "0.3"
 [dev-dependencies]
 # The integration tests drive the real HTTP transport against a local fake server.
 craft-publish = { path = ".", features = ["net"] }
+craft-testkit = { workspace = true }

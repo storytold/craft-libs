@@ -53,6 +53,12 @@ impl ReceiptTracker {
         Some(Self { state, barriers, worker })
     }
 
+    /// A tracker that has seen one selection and whose observer has stopped.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn stopped_after_one() -> Self {
+        Self { state: Arc::new(AtomicUsize::new(1)), barriers: mpsc::sync_channel(1).0, worker: std::thread::spawn(|| {}) }
+    }
+
     /// A running worker can still be initializing and have no observable generation.
     pub(super) fn is_running(&self) -> bool {
         !self.worker.is_finished()

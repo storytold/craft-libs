@@ -414,9 +414,10 @@ fn floats_alone<P: Clone + Eq + Hash>(layout: &Layout<P>, unit: &DragUnit<P>) ->
 }
 
 /// The rect a command floats `unit` at, inside the float area: the size [`FloatSpace::size_of`] gives it, from the
-/// size of the group the command runs from.
+/// size of the group the command runs from, under the chrome of the window that holds it.
 fn placed<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, unit: &DragUnit<P>) -> Rect {
-    scene.space.place(scene.space.size_of(unit, scene.source))
+    let chrome = scene.space.chrome_of(&moving_panels(scene.layout, unit));
+    scene.space.place(scene.space.size_under(chrome, unit, scene.source))
 }
 
 /// The panels of the last column of the dock on `edge`.
