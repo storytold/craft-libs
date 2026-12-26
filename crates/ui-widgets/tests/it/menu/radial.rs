@@ -1089,6 +1089,8 @@ fn an_auto_repeat_of_enter_or_space_picks_nothing() {
         fixture.idle(2);
         assert!(is_open(&state) && picked(&state).is_empty(), "a repeat of {held:?} held from before the ring opened picks nothing");
         fixture.frame(vec![key_release(held, Modifiers::NONE)]);
+        fixture.idle(2);
+        assert!(is_open(&state) && picked(&state).is_empty(), "the release of {held:?} picks nothing");
         key(&mut fixture, held, Modifiers::NONE);
         assert_eq!(picked(&state), vec!["copy".to_owned()], "a fresh press of {held:?} picks");
     }
