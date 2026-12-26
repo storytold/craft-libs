@@ -461,7 +461,11 @@ impl Checker<'_> {
                 if self.before_is(i, &["je", "tu", "on", "il", "elle"])
                     && self.subject(i - 1)
                     && self.next(i).is_some_and(|v| {
-                        v.plain() && participle(&v.lower, lex) && !matches!(v.lower.as_str(), "dit" | "fait" | "finit" | "écrit")
+                        v.plain()
+                            && participle(&v.lower, lex)
+                            && !matches!(v.lower.as_str(), "dit" | "fait" | "finit" | "écrit")
+                            // `je les pris dans mes bras`: the past historic.
+                            && !(v.lower.ends_with("is") && self.before_is(i, &["je", "tu"]))
                     }) =>
             {
                 let fix = if self.before_is(i, &["je"]) {
@@ -1084,8 +1088,8 @@ impl Checker<'_> {
         let (Some(s), Some(n)) = (self.at(i), self.at(i + 1)) else { return };
         let subject = if s.lower == "j" { "je" } else { s.lower.as_str() }.to_string();
         let next = n.lower.clone();
-        // `j’hallucine` shows that its `h` is mute.
-        if s.lower == "j" || ne_elides(&next) {
+        // `j’hallucine` shows that its `h` is mute; a lone `J` shows nothing.
+        if (s.lower == "j" && n.joined) || ne_elides(&next) {
             self.mark(i, i + 1, "Négation incomplète", &[&format!("{subject} n’{next}")]);
         } else {
             self.mark(i, i, "Négation incomplète", &[&format!("{subject} ne")]);
@@ -1353,6 +1357,8 @@ mod tests {
         one("Il hypothèque pas la maison.", "Il hypothèque", "Il n’hypothèque");
         one("J'hallucine pas.", "J'hallucine", "Je n’hallucine");
         one("Il habite pas là.", "Il habite", "Il n’habite");
+        // A lone `J` shows nothing of the letter after it.
+        one("J vais pas.", "J", "Je ne");
         quiet(&["Je ne sais pas.", "Il va pas à pas.", "C'est le plus petit que j'aie jamais vu.", "J'ai rien que ça."]);
     }
 
@@ -1364,6 +1370,14 @@ mod tests {
         one("Dite moi tout.", "Dite moi", "Dites-moi");
         one("Comment va t'il ?", "va t'il", "va-t-il");
         quiet(&["C'est ce que je mange.", "L'homme est ce qu'il mange.", "Il dit que tu peux.", "Allez vous porter là."]);
+    }
+
+    #[test]
+    fn a_past_historic_is_not_a_participle_without_its_auxiliary() {
+        quiet(&["Je les pris dans mes bras.", "Tu les mis sur la table.", "Je la compris enfin.", "Je les appris vite."]);
+        one("Je la vu hier.", "la", "l’ai");
+        // The third person is `prit`.
+        one("Il les pris dans ses bras.", "les", "l’a");
     }
 
     #[test]

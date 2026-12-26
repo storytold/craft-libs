@@ -133,6 +133,8 @@ const BASE_VERBS: &[&str] = &[
 ];
 /// Words after `need` the modal (`he need not worry`, `she need only ask`).
 const AFTER_MODAL_NEED: &[&str] = &["not", "never", "only", "hardly", "scarcely", "be", "have", "do", "fear"];
+/// Words that open a noun: `he need only a pen` lacks the `-s` of the full verb.
+const OPENS_NOUN: &[&str] = &["a", "an", "the", "my", "your", "his", "her", "its", "our", "their", "this", "these", "those", "some", "one", "two"];
 /// Past tenses and their base form, wrong after `did` or `do` (`didn't went`).
 const PASTS: &[(&str, &str)] = &[
     ("went", "go"),
@@ -319,7 +321,7 @@ impl Checker<'_> {
             return;
         }
         // `he need not worry`: the modal has no `-s`.
-        if self.is(i + 1, &["need"]) && self.next_is(i + 1, AFTER_MODAL_NEED) {
+        if self.is(i + 1, &["need"]) && self.next_is(i + 1, AFTER_MODAL_NEED) && !self.next_is(i + 2, OPENS_NOUN) {
             return;
         }
         let Some(verb) = self.words.get(i + 1) else { return };
@@ -444,6 +446,7 @@ mod tests {
             ("He am agree with you.", "am agree", "agrees"),
             ("I are agree with you.", "are agree", "agree"),
             ("He need help.", "need", "needs"),
+            ("He need only a pen.", "need", "needs"),
             ("I didn't saw you.", "saw", "see"),
             ("Its going to rain.", "Its", "It's"),
             ("Its not fair.", "Its", "It's"),
