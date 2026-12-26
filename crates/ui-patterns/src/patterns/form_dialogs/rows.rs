@@ -9,7 +9,7 @@ use crate::patterns::presets::{PresetFns, PresetKind, PresetPicker, PresetSource
 use crate::runtime::commands::{CommandState, Commands as _};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, ListingRequest, PathRequest};
 
-use super::param::{CustomContext, Head, Lifted, Param, ParamKind, RowOptions, edited_rows, fill_defaults, path_list};
+use super::param::{CustomContext, Head, Lifted, Param, ParamKind, RowOptions, edited_rows, fill_defaults, path_list, unit_value};
 use super::path_row::PathRow;
 use super::words::ParamWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
@@ -26,7 +26,7 @@ use crate::layout_components::{Row, Stack};
 
 use crate::pickers::{Select, UnitSelect};
 
-use crate::runtime::env::{Env, Label, Message, UnitKind, Units, with_env};
+use crate::runtime::env::{Env, Label, LengthUnits, Message, UnitKind, Units, with_env};
 
 use crate::sections::{HeaderStrength, Section};
 use crate::style::{SurfaceKind, TypeRole};
@@ -86,6 +86,9 @@ pub struct ParamRowsOutput {
     pub listing: Option<ListingRequest>,
     /// A typed value a row clamped to its range, in the pass it committed: the host shows the range alert.
     pub out_of_range: Option<RangeAlert>,
+    /// A row that asks for it ([`Param::alert_when_empty`]) was left with its text emptied, in that pass; the row keeps
+    /// its value. The dialog raises the alert when OK is what ended the edit.
+    pub(crate) emptied: Option<RangeAlert>,
     /// The pass's edits of the whole values, lifted from the rows' controls: a gesture as begin, update, commit or
     /// cancel with the control's gesture id, a one-step change as a set; empty when nothing changed.
     pub events: EditEvents<DialogFields>,
@@ -117,6 +120,7 @@ impl ParamRowsOutput {
             eyedropper,
             listing,
             out_of_range,
+            emptied,
             events,
             unparsed,
             help_link,
@@ -134,6 +138,7 @@ impl ParamRowsOutput {
         self.eyedropper = eyedropper.or(self.eyedropper);
         self.listing = listing.or(self.listing);
         self.out_of_range = out_of_range.or(self.out_of_range);
+        self.emptied = emptied.or(self.emptied);
         self.events.extend(events);
         self.unparsed |= unparsed;
         self.help_link = help_link.or(self.help_link);
@@ -457,6 +462,7 @@ impl<'a> ParamRows<'a> {
             eyedropper,
             listing,
             out_of_range,
+            emptied: pass.emptied.filter(|_| !read_only),
             events: pass.events,
             unparsed: pass.unparsed,
             help_link,
@@ -506,6 +512,8 @@ struct Pass<'p> {
     listing: Option<ListingRequest>,
     /// The range alert of the number row that clamped a typed value; one a pass is the most a user can cause.
     out_of_range: Option<RangeAlert>,
+    /// What a row that alerts when empty was left with ([`ParamRowsOutput::emptied`]).
+    emptied: Option<RangeAlert>,
     /// The id a custom row's button asked the host to act on.
     action: Option<String>,
     /// An eyedropper row is armed.
@@ -748,6 +756,7 @@ impl<'p> Pass<'p> {
             eyedropper: None,
             listing: None,
             out_of_range: None,
+            emptied: None,
             action: None,
             sampling: false,
             patterns,
@@ -796,6 +805,7 @@ impl<'p> Pass<'p> {
         self.eyedropper = None;
         self.listing = None;
         self.out_of_range = None;
+        self.emptied = None;
         self.action = None;
         self.sampling = false;
         self.shown_rows = 0;
@@ -1053,6 +1063,11 @@ impl<'p> Pass<'p> {
         let bare = bare || (self.beside_run && plain(&param.label).as_str().is_empty());
         let mut line = self.make_line(param, compact || self.beside_run, nested, bare);
         let held = self.work.get(line.key).cloned();
+        let held_unit = param.option().typed_unit_key(&param.key).map(|unit| HeldUnit {
+            key: unit.to_owned(),
+            value: self.work.get(unit).cloned(),
+            mixed: self.work.is_mixed(unit),
+        });
         // A disabled row shows its `disabled_value` over the values, which keep its own.
         let own = param.shown_disabled().filter(|_| !line.enabled).map(|shown| {
             line.mixed = false;
@@ -1090,7 +1105,7 @@ impl<'p> Pass<'p> {
             let color = self.work.color(&picks.key).map_or(Srgba::rgb(0.0, 0.0, 0.0), Srgba::from_rgb_array);
             self.color = Some(ColorRequest::new(picks.key.clone(), color).title(picks.title.clone()));
         }
-        self.lift(line.key, held);
+        self.lift(line.key, held, held_unit);
         if let Some(link) = param.option().help_link().filter(|_| line.helped.get()) {
             self.help_link = Some(link.to_owned());
         }
@@ -1141,8 +1156,9 @@ impl<'p> Pass<'p> {
     }
 
     /// Lifts the events the row's control noted to edits of the whole values: each carries the values around the
-    /// row's own, which stood at `held` before the row.
-    fn lift(&mut self, key: &str, held: Option<FieldValue>) {
+    /// row's own, which stood at `held` before the row. A row that keeps a typed unit may have changed it with its
+    /// value: `unit` is what that unit held before the row, which the values before each edit carry.
+    fn lift(&mut self, key: &str, held: Option<FieldValue>, unit: Option<HeldUnit>) {
         let events = std::mem::take(&mut self.pending);
         if events.is_empty() {
             return;
@@ -1154,10 +1170,16 @@ impl<'p> Pass<'p> {
                 base.remove(key);
             }
         }
-        self.events.extend(events.map(|value| {
+        let lifted = events.map(|value| {
             let mut fields = base.clone();
             fields.set(key, value);
             fields
+        });
+        self.events.extend(lifted.into_iter().map(|mut event| {
+            if let Some(unit) = &unit {
+                unit_before(&mut event, unit);
+            }
+            event
         }));
     }
 
@@ -1195,6 +1217,13 @@ impl<'p> Pass<'p> {
         }
     }
 
+    /// Keeps a row's emptied entry for the output, when the row asks for it ([`Param::alert_when_empty`]).
+    fn note_emptied(&mut self, line: &Line<'_>, emptied: Option<RangeAlert>) {
+        if line.param.option().alert_when_empty() && emptied.is_some() {
+            self.emptied = emptied;
+        }
+    }
+
     /// A range row: inline beside its label in the row's field, or stacked under its own caption across the form.
     fn range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, scale: SliderScale) {
         let value = self.work.number(line.key).unwrap_or(*range.start());
@@ -1209,6 +1238,7 @@ impl<'p> Pass<'p> {
         let after = self.after_slider;
         let default = line.param.default_value().and_then(number_of);
         let short = option.short_slider();
+        let helped = option.help_link().is_some() && !line.bare;
         let mut show = |ui: &mut Ui| {
             let mut slider =
                 SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout).after_slider(after);
@@ -1218,7 +1248,9 @@ impl<'p> Pass<'p> {
             }
             if let Some(places) = option.truncated_range_display {
                 slider = slider.truncate_display(places);
-            } else if let Some(places) = row_places(ui, places, line.param.unit, step).filter(|_| option.length().is_none()) {
+            } else if let Some(places) =
+                row_places(ui, places, option.range_typed_decimals, line.param.unit, step).filter(|_| option.length().is_none())
+            {
                 slider = slider.field_decimals(FieldDecimals::AtMost(places));
             }
             if let Some(key) = &line.automation_key {
@@ -1255,21 +1287,47 @@ impl<'p> Pass<'p> {
                 slider = slider.unit(text.clone());
             }
             if layout == SliderFieldLayout::Stacked {
-                slider = slider.id_salt(line.key).enabled(line.enabled);
+                // Beside its help button the row's own id holds the key: a row keyed "help" would share the button's id.
+                let salt = if helped { "slider" } else { line.key };
+                slider = slider.id_salt(salt).enabled(line.enabled).reset_dot(option.resettable());
                 if let Some(tip) = line.param.tooltip_text() {
                     slider = slider.tooltip(tip.clone());
                 }
+                // A bare row takes none of these, as an inline one does not.
+                if let Some(icon) = option.caption_icon.as_ref().filter(|_| !line.bare) {
+                    slider = slider.caption_icon(icon.clone());
+                }
+                if let Some((letter, at)) = line.param.access().filter(|_| !line.bare) {
+                    slider = slider.caption_access_key(letter, at);
+                }
             }
             let shown = slider.show(ui);
-            let value = shown.edit.events.landed().copied();
             self.unparsed |= shown.edit.unparsed;
-            self.note(&shown.edit.events, |v| Some(line.param.range_value(v)));
+            // A press on the slider can commit a typed number in the same pass: each part's events round by its own rule.
+            let typed_events = shown.edit.events.len() - shown.slid_events;
+            let mut events = shown.edit.events.into_iter();
+            let typed: EditEvents<f64> = events.by_ref().take(typed_events).collect();
+            let slid: EditEvents<f64> = events.collect();
+            let typed_value = |v: f64| line.param.range_value_at(v, places);
+            let slid_value = |v: f64| line.param.slid_value_at(v, places);
+            self.note(&typed, |v| Some(typed_value(v)));
+            self.note(&slid, |v| Some(slid_value(v)));
             self.alert(shown.out_of_range);
-            if let Some(v) = value {
-                self.work.set(line.key, line.param.range_value(v));
+            self.note_emptied(line, shown.emptied);
+            let landed = slid.landed().map(|v| slid_value(*v)).or_else(|| typed.landed().map(|v| typed_value(*v)));
+            if let Some(value) = landed {
+                self.work.set(line.key, value);
             }
         };
         match layout {
+            SliderFieldLayout::Stacked if helped => {
+                let row = Row::new().id_salt(line.key).enabled(line.enabled);
+                let row = if line.compact { row } else { row.fill_width() };
+                row.show(ui, |ui, _| {
+                    show(ui);
+                    line.help_button(ui);
+                });
+            }
             SliderFieldLayout::Stacked => show(ui),
             // A short row is as wide as its content, as a row in a shared line is.
             _ if short => {
@@ -1348,7 +1406,10 @@ impl<'p> Pass<'p> {
                 }
                 if let Some(places) = option.truncated_range_display {
                     field = field.truncate_display(places);
-                } else if let Some(places) = row_places(ui, places, kind, Some(step)).or(typed_display).filter(|_| lengths.is_none()) {
+                } else if let Some(places) = row_places(ui, places, option.range_typed_decimals, kind, Some(step))
+                    .or(typed_display.filter(|places| option.range_typed_decimals.is_none_or(|typed| typed <= *places)))
+                    .filter(|_| lengths.is_none())
+                {
                     field = field.display_max_decimals(places);
                 }
                 if let Some(key) = &line.automation_key {
@@ -1403,9 +1464,11 @@ impl<'p> Pass<'p> {
                     Text::new(symbol.clone()).show(ui);
                 }
                 self.alert(shown.out_of_range);
+                self.note_emptied(line, shown.emptied);
                 self.unparsed |= shown.edit.unparsed;
                 // A whole shown value keeps the precision the stored unit needs, so the row's decimals do not round it again.
-                let stored = |v: f64| line.param.range_value_at(v, places);
+                let slid = shown.slid;
+                let stored = |v: f64| if slid { line.param.slid_value_at(v, places) } else { line.param.range_value_at(v, places) };
                 self.note(&shown.edit.events, |v| v.map(stored));
                 if let Some(value) = shown.edit.value().copied().flatten() {
                     self.work.set(line.key, stored(value));
@@ -1418,8 +1481,23 @@ impl<'p> Pass<'p> {
         let value = self.work.number(line.key).unwrap_or(0.0);
         let option = line.param.option();
         let default = line.param.default_value().and_then(number_of).map(Some);
+        let lengths = option.length_in(line.key, &self.work);
+        // The row's step and unit label are for its lengths' own unit, not for a kept typed unit shown in its place.
+        // A field without a conversion shows the stored unit.
+        let units = self.units;
+        let in_field = |lengths: LengthUnits| {
+            if lengths.shown == lengths.stored || units.length_scale(lengths).is_some() { lengths.shown } else { lengths.stored }
+        };
+        let typed_unit = lengths.zip(option.length()).map(|(now, own)| (in_field(now), in_field(own))).filter(|(now, own)| now != own);
+        let step = match typed_unit {
+            // A whole-only row steps by one where the unit's own step is a fraction.
+            Some((unit, _)) if option.whole_only() => unit.step().max(1.0),
+            Some((unit, _)) => unit.step(),
+            None => step,
+        };
+        let unit_label = line.param.unit_label_text().filter(|_| typed_unit.is_none());
         line.show(ui, |ui| {
-            let mut field = match (option.length(), option.codec()) {
+            let mut field = match (lengths, option.codec()) {
                 (Some(lengths), Some(codec)) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths).codec(codec.clone()),
                 (Some(lengths), None) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths),
                 (None, codec) => {
@@ -1430,10 +1508,13 @@ impl<'p> Pass<'p> {
             .numeric_only(option.numeric_only())
             .refuse_letters(option.refuse_letters())
             .clamp_display(option.clamp_display());
+            if let Some(places) = option.length_decimals().filter(|_| option.length().is_some()) {
+                field = field.max_decimals(places);
+            }
             if let Some(key) = &line.automation_key {
                 field = field.automation_key(key.clone());
             }
-            if let Some(text) = line.param.unit_label_text() {
+            if let Some(text) = unit_label {
                 field = field.unit(text.clone());
             }
             if let Some(range) = range.clone() {
@@ -1441,6 +1522,9 @@ impl<'p> Pass<'p> {
             }
             if let Some(arrows) = option.step_arrows() {
                 field = field.step_arrows(arrows);
+            }
+            if option.scrub_by_label() {
+                field = field.scrub_by_label();
             }
             if option.whole_only() {
                 field = field.whole_only(true);
@@ -1466,6 +1550,9 @@ impl<'p> Pass<'p> {
             let value = if option.clamp_display() { shown.edit.events.landed() } else { shown.edit.value() };
             if let Some(v) = value.copied().flatten() {
                 self.work.set(line.key, FieldValue::Number(v));
+            }
+            if let (Some(key), Some(unit)) = (option.typed_unit_key(line.key), shown.typed_unit.and_then(unit_value)) {
+                self.work.set(key, unit);
             }
         });
     }
@@ -2343,6 +2430,31 @@ fn lifted_edit(step: Lifted, before: &DialogFields, after: &DialogFields, label:
     }
 }
 
+/// The kept typed unit of a row as it stood before the row.
+struct HeldUnit {
+    key: String,
+    value: Option<FieldValue>,
+    mixed: bool,
+}
+
+/// Puts the unit back to what `held` says (its value, mixed or absent) in the values before `event`'s edit.
+fn unit_before(event: &mut EditEvent<DialogFields>, held: &HeldUnit) {
+    let before = match event {
+        EditEvent::Begin { before, .. } | EditEvent::Commit { before, .. } | EditEvent::Set { before, .. } => Some(before),
+        EditEvent::Cancel { before, .. } => before.as_mut(),
+        _ => None,
+    };
+    if let Some(Mixed::Same(fields)) = before {
+        match &held.value {
+            Some(was) => fields.set(&held.key, was.clone()),
+            None if held.mixed => fields.set_mixed(&held.key),
+            None => {
+                fields.remove(&held.key);
+            }
+        }
+    }
+}
+
 /// The entry of choice option `id`, with its configured icon, description and disabled reason.
 fn option_entry(param: &Param, id: &str, label: &Label) -> Entry<String> {
     let mut entry = Entry::new(id.to_owned(), label.clone()).key(id.to_owned()).enabled(param.option_enabled(id));
@@ -2414,20 +2526,24 @@ fn text_after_undo<'a>(ui: &Ui, field: TextField<'a>) -> TextField<'a> {
 
 /// The most decimals a range row's field moving by `step` shows when the row keeps `places` and the field's own look
 /// for its `unit` shows fewer at the app's precision ("35.26°" over 35.26 where degrees show one, "12.5%" where a
-/// percent shows none). Only the display changes: typing, keys and the wheel keep the field's own precision. `None`
+/// percent shows none, "0.12345" where a number without a unit kind shows three). Only the display changes: typing,
+/// keys and the wheel keep the field's own precision. A field with `typed` decimals ([`Param::typed_decimals`]) shows
+/// those, so a row with more of them than places keeps the field's look, which shows a finer endpoint whole. `None`
 /// leaves the field's own look.
-fn row_places(ui: &Ui, places: Option<u32>, unit: Option<UnitKind>, step: Option<f64>) -> Option<usize> {
-    let (unit, step) = (unit?, step?);
-    let step_places = decimals_for_step(step).min(12);
+fn row_places(ui: &Ui, places: Option<u32>, typed: Option<usize>, unit: Option<UnitKind>, step: Option<f64>) -> Option<usize> {
+    let step_places = decimals_for_step(step?).min(12);
     // The field's look ([`NumberField`]): its step's decimals in full at the stepped precision, a percent's own (one
-    // at most, none for a whole step), two at the hundredths precision, else the unit's.
-    let shown = match Env::of(ui).get::<NumberPrecision>() {
-        NumberPrecision::Stepped => step_places,
-        NumberPrecision::Measured | NumberPrecision::Hundredths if unit == UnitKind::Percent => 0,
-        _ if unit == UnitKind::Percent => step_places.min(1),
-        NumberPrecision::Hundredths => 2,
-        _ => *unit.decimals().end(),
+    // at most, none for a whole step), two at the hundredths precision, else the unit's; three without a unit kind.
+    let shown = match (Env::of(ui).get::<NumberPrecision>(), unit) {
+        (NumberPrecision::Stepped, _) => step_places,
+        (_, None) => 3,
+        (NumberPrecision::Measured | NumberPrecision::Hundredths, Some(UnitKind::Percent)) => 0,
+        (_, Some(UnitKind::Percent)) => step_places.min(1),
+        (NumberPrecision::Hundredths, _) => 2,
+        (_, Some(unit)) => *unit.decimals().end(),
     };
+    // Typing decimals of the row's own are the field's look at every precision.
+    let shown = typed.map_or(shown, |typed| typed.min(12));
     let places = usize::try_from(places?).ok()?.min(12);
     (places > shown).then_some(places)
 }

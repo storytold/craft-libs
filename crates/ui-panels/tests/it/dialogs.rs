@@ -603,6 +603,26 @@ fn automation_answers_a_recovery_prompt_with_discard() {
     );
 }
 
+/// A refused list that chose Discard and a document that cannot be recovered leaves the first document and Recover.
+#[trial]
+fn a_refused_list_leaves_the_recovery_choice_and_the_chosen_document() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let age = Duration::from_secs(300);
+    let documents =
+        [RecoveredDocument::new("poster", "poster.psd", age), RecoveredDocument::new("flyer", "flyer.psd", age).blocked("Stop recording first")];
+    let id = host.open(RecoveryDialog::sessions(documents).expect("two documents"));
+    let listed = |host: &DialogHost| host.open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields);
+    let before = listed(&host);
+    let list =
+        [("choice", json!("discard")), ("document", json!("flyer")), ("noSuchField", json!(1))].map(|(field, value)| (field.to_owned(), value));
+    let refused = host.set_json_fields(&ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(listed(&host), before);
+    assert!(host.confirm_by_id(&ctx, id));
+    assert!(matches!(host.take::<RecoveryDialog>(), Some(DialogResult::Ok(RecoveryChoice { answer: RecoveryAnswer::Recover, .. }))));
+}
+
 /// A prompt given an automation key is listed under it while open and keeps its answer under it, so automation finds
 /// the question and the app tells which command asked it.
 #[trial]
@@ -4084,4 +4104,31 @@ fn focus_return_skips_a_parent_dialog_that_closed_under_its_question() {
     assert!(host.borrow_mut().take::<HostedAlert>().is_some(), "Enter answers the question");
     assert_ne!(fixture.tree().focused_key(), ask_button.node, "the focus does not go back to the closed dialog's control");
     assert_eq!(fixture.tree().focused_key(), opener.node, "the focus goes back to the window's opener of the closed dialog");
+}
+
+/// A dialog opens with the focus on its default button, in the footer: the page keys scroll its body from there.
+#[trial]
+fn page_keys_on_a_footer_button_scroll_the_dialogs_body() {
+    let mut fixture = Fixture::new(|ui| {
+        Dialog::new("Long list").buttons([FooterButton::new("Done", DialogRole::Accept)]).show(ui, |ui, _| {
+            for row in 0..80 {
+                Text::new(format!("Row {row}")).show(ui);
+            }
+        });
+    });
+    fixture.window(vec2(500.0, 400.0)).settle();
+    let done = fixture.by_label("Done").expect("the button shows").node;
+    assert_eq!(fixture.tree().focused_key(), done, "the default button has the focus");
+    let shown = |fixture: &Fixture| ["Row 0", "Row 79"].map(|row| fixture.by_label(row).is_some_and(|text| !fixture.tree().clipped(text.node)));
+    let press = |fixture: &mut Fixture, key| {
+        fixture.key(key, Modifiers::NONE).settle();
+        shown(fixture)
+    };
+    assert_eq!(shown(&fixture), [true, false], "the dialog opens at its first row");
+    assert_eq!(press(&mut fixture, egui::Key::PageDown), [false, false], "Page Down leaves the first row and does not reach the last");
+    assert_eq!(press(&mut fixture, egui::Key::End), [false, true], "End shows the last row");
+    assert_eq!(press(&mut fixture, egui::Key::Home), [true, false], "Home shows the first row");
+    fixture.key(egui::Key::Tab, Modifiers::NONE).settle();
+    assert_ne!(fixture.tree().focused_key(), done, "Tab moves on to the header's Close");
+    assert_eq!(press(&mut fixture, egui::Key::PageDown), [false, false], "Page Down on the header's button scrolls the body too");
 }

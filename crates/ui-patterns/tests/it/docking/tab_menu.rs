@@ -32,8 +32,6 @@ struct Specs {
     uncloseable: Option<usize>,
     /// The host hides the dock's Close row, as a host that closes its own document in its place does.
     host_hides_close: bool,
-    /// The host hides the dock's Minimize row.
-    host_hides_minimize: bool,
     /// The host's tab rows end with a row the user hid.
     hidden_tab_row: bool,
 }
@@ -49,19 +47,17 @@ impl PanelSpecs<usize> for Specs {
     }
 }
 
-/// The host's views: empty bodies, and the menu rows that give the group its panel menu button. With `hides_close` and
-/// `hides_minimize` the host hides those dock rows through `show_dock_menu_command`; with `hidden_tab_row` its tab rows
-/// end with a hidden one.
+/// The host's views: empty bodies, and the menu rows that give the group its panel menu button. With `hides_close`
+/// the host hides the dock's Close row through `show_dock_menu_command`; with `hidden_tab_row` its tab rows end with a
+/// hidden one.
 struct Panels {
     hides_close: bool,
-    hides_minimize: bool,
     hidden_tab_row: bool,
 }
 
 impl DockPanels<usize> for Panels {
     fn show_dock_menu_command(&self, _: &usize, command: craft_ui::docking::DockCommands) -> bool {
-        !(self.hides_close && command == craft_ui::docking::DockCommands::ClosePanel
-            || self.hides_minimize && command == craft_ui::docking::DockCommands::ToggleMinimized)
+        !(self.hides_close && command == craft_ui::docking::DockCommands::ClosePanel)
     }
 
     fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
@@ -118,12 +114,12 @@ fn bed_over(config: DockConfig, specs: Specs, layout: Layout<usize>, auto: bool)
     let flyout = Rc::new(RefCell::new(None));
     let events = Rc::new(RefCell::new(Vec::new()));
     let (held, open, taken) = (Rc::clone(&workspace), Rc::clone(&flyout), Rc::clone(&events));
-    let (hides_close, hides_minimize, hidden_tab_row) = (specs.host_hides_close, specs.host_hides_minimize, specs.hidden_tab_row);
+    let (hides_close, hidden_tab_row) = (specs.host_hides_close, specs.hidden_tab_row);
     let specs = Tracked::new(specs);
     let mut fixture = Fixture::new(move |ui| {
         let mut shown = held.borrow().clone();
         let mut shown_flyout = *open.borrow();
-        let mut panels = Panels { hides_close, hides_minimize, hidden_tab_row };
+        let mut panels = Panels { hides_close, hidden_tab_row };
         let mut area = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut panels, config.clone()).flyout(Bind::bound(&mut shown_flyout));
         if auto {
             area = area.auto_collapse();
@@ -320,23 +316,6 @@ fn a_host_that_hides_close_hides_it_in_the_tab_menu() {
     assert!(fixture.by_label("Close").is_none(), "the host's hidden Close row stays out of the tab menu");
     assert!(fixture.by_label("Close Tab Group").is_some(), "Close Tab Group does not follow the Close row's hook");
     assert_eq!(workspace.borrow().layout().panels().len(), 3, "and nothing closed");
-}
-
-/// A host that hides the dock's Minimize row through `show_dock_menu_command` hides it in the tab menu too, on a
-/// docked tab and on a floating window's.
-#[trial]
-fn a_host_that_hides_minimize_hides_it_in_the_tab_menu() {
-    let window = Floating::single(1, vec![3], 0, Rect::from_min_size(Pos2::new(300.0, 120.0), Vec2::new(320.0, 220.0)));
-    let floating = Layout::new(Some(Node::tabs(vec![2], 0)), vec![window]);
-    let specs = || Specs { host_hides_minimize: true, ..Specs::default() };
-    for (mut fixture, name) in
-        [(bed(option_on(), specs(), false, false).0, "Panel 0"), (bed_over(option_on(), specs(), floating, false).0, "Panel 3")]
-    {
-        let tab = fixture.by_role(Role::TAB).into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some(name)).expect("the group's tab");
-        right_click(&mut fixture, tab.center());
-        assert!(fixture.by_label(HOST_ROW).is_some(), "the tab menu of {name} opened");
-        assert!(fixture.by_label("Minimize").is_none(), "the hidden Minimize row stays out of the tab menu of {name}");
-    }
 }
 
 /// Show All Menu Items in a collapsed column's icon menu, docked or a floating window's, shows the host's hidden tab

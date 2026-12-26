@@ -3,7 +3,7 @@
 use craft_behavior::{ColumnKey, Metrics, PartKey, Sense};
 use craft_ui::contract::{Access, Component, Cx, MeasureCx, Name, PaintUi, PartsCx, Role};
 use craft_ui::primitives::{PaintShape, RectSide, RuleKind};
-use craft_ui::style::{ComponentStyle, Flags, StateSet, Stateful, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, Flags, State, StateMix, StateSet, Stateful, StyleColor, StyleCx};
 use egui::{CornerRadius, Rect, Response, Vec2};
 
 use super::{CellAt, GridModel, edges};
@@ -122,7 +122,9 @@ impl Component for GridRow<'_> {
             let Some(column) = key.position() else { continue };
             let cell = CellAt::new(self.row, column);
             if !self.merged(cell) {
-                cells.paint(ui, cell, *rect, &cx.part_state(PartKey::CELL.at(u64::from(column))));
+                // The tint follows the flags alone, so a disabled grid still shows its selection, as its merged cells do.
+                let flags = cx.part_state(PartKey::CELL.at(u64::from(column))).flags;
+                cells.paint(ui, cell, *rect, &StateSet::new(State::Rest, flags, StateMix::REST));
             }
         }
     }

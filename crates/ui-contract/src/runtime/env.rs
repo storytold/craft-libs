@@ -364,7 +364,7 @@ pub struct Scoped {
     /// The group whose toggles one drag sweeps, when it is not the layout a toggle stands in: that of the enclosing
     /// container with `ContainerProps::toggle_sweep`, or for what a labeled row shows, the group the row itself stands in.
     /// A container with a header, a collection's row and a popup, dialog or window opened inside start without one.
-    /// Part of `memo_scope_key`: a memoized view keeps the groups of its toggles (`replay::Facts::sweep_groups`).
+    /// Part of `memo_scope_key`: a memoized view keeps the groups of its toggles (`replay::Facts::swept_toggles`).
     pub(crate) sweep_group: Option<Id>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
@@ -422,6 +422,9 @@ pub struct Scoped {
     /// The innermost scrolling body that encloses the scope: a collection under it owns no scroll of its own, and
     /// page and end moves a component leaves untaken go to it.
     pub(crate) scroll_owner: Option<ScrollOwner>,
+    /// The innermost layer with a scrolling body, for its header, end region and footer too: where no scroll owner
+    /// encloses a component, the page and end moves it leaves untaken go to this layer's body.
+    pub(crate) page_keys: Option<Id>,
     /// The enclosing strip row's reveal geometry.
     pub(crate) scroll_reveal_row: Option<crate::runtime::lazy::StripRow>,
     /// The enclosing region's fallback collection for unused moves.
@@ -558,7 +561,7 @@ impl Deref for Scoped {
 }
 
 /// The shrink step of an unwrapped `Row` or a `Stack` body, as its direct children shown in flow see it. In a row
-/// each leaf, and each body that does not fill the row, is a unit the row narrows to fit.
+/// each leaf, and each body that does not fill a width the row gives it, is a unit the row narrows to fit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Shrink {
     /// The first sweep of a measuring run of the row: each unit reports its widths to the row (`layout::report_shrink`),
@@ -722,6 +725,7 @@ impl Scoped {
         self.roving = None;
         self.view_scale = 1.0;
         self.scroll_owner = None;
+        self.page_keys = None;
         self.scroll_reveal_row = None;
         self.fallback_collection = None;
         self.wheel = WheelScope::Plain;
@@ -926,7 +930,7 @@ impl Scoped {
             // The OS, which `EnvView::os` reads without subscribing to `Input::Shell`: a measuring replay has no place to
             // compare `EnvKey`, so a size measured for another OS must not match.
             key.feed_hash(&self.os);
-            key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
+            key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view)), self.page_keys));
             key.feed_hash(&self.sweep_group);
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
             key.feed_hash(&self.view_scale.to_bits());
@@ -1190,6 +1194,7 @@ impl Env {
                 shown_least: None,
                 measure: None,
                 scroll_owner: None,
+                page_keys: None,
                 scroll_reveal_row: None,
                 fallback_collection: None,
                 unbounded: (false, false),

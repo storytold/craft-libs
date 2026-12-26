@@ -73,13 +73,31 @@ pub struct Tombstone {
 /// Where [`Accounts::locate`] found (or didn't find) an id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Located<'a> {
-    /// A row is on the list.
+    /// A row is on the list, and no removal of it has started.
     Active(&'a Account),
-    /// No row, but a tombstone: the account was removed and holds this generation. A write against
-    /// it is stale, never [`crate::Error::Unknown`]; see [`crate::Store::update_token`].
+    /// A tombstone: the account was removed and holds this generation. Its row can still be on the
+    /// list when the removal was cut short. A write against it is stale, never
+    /// [`crate::Error::Unknown`]; see [`crate::Store::update_token`].
     Tombstoned(u32),
     /// Neither. This handle has never been on this list.
     Unknown,
+}
+
+/// The generations a list had for one account when a caller looked at it: see [`Accounts::seen`]. Every
+/// sign-in, refresh and removal that ends changes at least one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Seen {
+    /// The row's, as [`Accounts::settled`] gives it.
+    row: Option<u32>,
+    /// The tombstone's.
+    removed: Option<u32>,
+}
+
+impl Seen {
+    /// The highest generation the account had reached, or 0 when it was never on the list.
+    pub(crate) fn reached(self) -> u32 {
+        self.row.max(self.removed).unwrap_or(0)
+    }
 }
 
 /// The whole file.
@@ -104,7 +122,8 @@ pub struct Accounts {
     /// [`Accounts::current_for_service`] says what a service without an entry answers.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub active_by_service: BTreeMap<String, String>,
-    /// Removed accounts, holding the generation they reached. See [`Tombstone`].
+    /// Removed accounts, holding the generation they reached. See [`Tombstone`]. The row of a removal
+    /// that was cut short can still be in `accounts`; see [`Accounts::locate`].
     #[serde(default)]
     pub tombstones: Vec<Tombstone>,
 }
@@ -129,14 +148,56 @@ impl Accounts {
     /// [`crate::Store::update_token`] needs to answer a write with the right error: a stale
     /// generation against a row that is still there, a stale generation against one that was
     /// removed, or a handle that was never on this list at all.
+    ///
+    /// A row with a tombstone at its generation or past it is one whose removal was cut short, and
+    /// answers as removed. A sign-in drops the tombstone.
     pub fn locate(&self, id: &str) -> Located<'_> {
-        match self.get(id) {
-            Some(account) => Located::Active(account),
-            None => match self.tombstone_generation(id) {
-                Some(generation) => Located::Tombstoned(generation),
-                None => Located::Unknown,
-            },
+        match (self.get(id), self.tombstone_generation(id)) {
+            (Some(account), Some(removed)) if removed >= account.generation => Located::Tombstoned(removed),
+            (Some(account), _) => Located::Active(account),
+            (None, Some(removed)) => Located::Tombstoned(removed),
+            (None, None) => Located::Unknown,
         }
+    }
+
+    /// Whether the account's row is on the list with its removal started.
+    pub(crate) fn is_leaving(&self, id: &str) -> bool {
+        self.get(id).is_some() && matches!(self.locate(id), Located::Tombstoned(_))
+    }
+
+    /// The account's row, at the generation it had before a removal of it started.
+    ///
+    /// While a removal waits for the keychain, the row is at the generation of its tombstone. The list
+    /// is put back when the keychain refuses, and the next change then reaches that generation again.
+    /// A caller that is handed the account therefore gets the earlier one. A refresh made against it is
+    /// stale unless the list is put back.
+    pub(crate) fn settled(&self, id: &str) -> Option<Account> {
+        let mut account = self.get(id)?.clone();
+        if let Located::Tombstoned(removed) = self.locate(id) {
+            account.generation = removed.saturating_sub(1);
+        }
+        Some(account)
+    }
+
+    /// Puts every row at the generation [`Accounts::settled`] gives it, and keeps the tombstones. For a
+    /// list that is handed to a caller, never for one that is written.
+    pub(crate) fn settle_removals(&mut self) {
+        let mut removals = BTreeMap::new();
+        for tombstone in &self.tombstones {
+            removals.entry(tombstone.id.as_str()).or_insert(tombstone.generation);
+        }
+        for account in &mut self.accounts {
+            if let Some(&removed) = removals.get(account.id.as_str())
+                && removed >= account.generation
+            {
+                account.generation = removed.saturating_sub(1);
+            }
+        }
+    }
+
+    /// What the list says about `id` now, for a write that goes through only while it says the same.
+    pub(crate) fn seen(&self, id: &str) -> Seen {
+        Seen { row: self.settled(id).map(|account| account.generation), removed: self.tombstone_generation(id) }
     }
 
     /// The active account, when one is named and still on the list.
@@ -161,7 +222,13 @@ impl Accounts {
         let service = base(service);
         let here = |account: &&Account| base(&account.service) == service;
         let chosen = self.active_by_service.get(service).and_then(|id| self.get(id)).filter(here);
-        chosen.or_else(|| self.current().filter(here)).or_else(|| self.accounts.iter().rev().filter(here).max_by_key(|a| a.last_used))
+        chosen.or_else(|| self.current().filter(here)).or_else(|| self.last_used_at(service))
+    }
+
+    /// The most recently used account at a service, the first on the list among equals. `service` is as
+    /// [`base`] gives it.
+    fn last_used_at(&self, service: &str) -> Option<&Account> {
+        self.accounts.iter().rev().filter(|a| base(&a.service) == service).max_by_key(|a| a.last_used)
     }
 
     /// Records the account each service uses now, so that a change to one service's rows leaves
@@ -256,6 +323,13 @@ impl Accounts {
         self.choose(&id);
     }
 
+    /// Ends the removal of an account whose row is still on the list, with a new row in its place. The
+    /// accounts in use stay as they are, as in [`Accounts::refresh_in_place`].
+    pub(crate) fn put_back(&mut self, account: Account) {
+        self.tombstones.retain(|t| t.id != account.id);
+        self.refresh_in_place(&account.id.clone(), account);
+    }
+
     /// Replaces an active row's content without touching which account is current, overall or at
     /// its service.
     ///
@@ -292,7 +366,7 @@ impl Accounts {
     /// Wrapping past it would hand out a small number again. A stale caller's check against that
     /// small number would then pass. Monotonic generations exist to rule that out.
     pub fn remove_with_tombstone(&mut self, id: &str, generation: u32) -> Result<(), Error> {
-        let bumped = generation.checked_add(1).ok_or_else(|| Error::GenerationExhausted(id.to_owned()))?;
+        self.bury(id, generation)?;
         self.settle_services();
         let service = self.get(id).map(|a| a.service.clone());
         self.accounts.retain(|a| a.id != id);
@@ -301,11 +375,60 @@ impl Accounts {
             let next = service.and_then(|service| self.current_for_service(&service)).map(|a| a.id.clone());
             self.active = next.or_else(|| self.active.take());
         }
+        Ok(())
+    }
+
+    /// Leaves the tombstone of a removal that starts, with the row still on the list. Every refresh of
+    /// the account is stale from then on. See [`Accounts::locate`].
+    ///
+    /// The row moves to the tombstone's generation. A build that does not look at the tombstone of a
+    /// listed account then refuses a refresh from before the removal too.
+    ///
+    /// Refuses as [`Accounts::remove_with_tombstone`] does, and then changes nothing.
+    pub(crate) fn bury(&mut self, id: &str, generation: u32) -> Result<(), Error> {
+        let bumped = generation.checked_add(1).ok_or_else(|| Error::GenerationExhausted(id.to_owned()))?;
+        for account in self.accounts.iter_mut().filter(|a| a.id == id) {
+            account.generation = bumped;
+        }
         match self.tombstones.iter_mut().find(|t| t.id == id) {
             Some(existing) => existing.generation = bumped,
             None => self.tombstones.push(Tombstone { id: id.to_owned(), generation: bumped }),
         }
         Ok(())
+    }
+
+    /// The list for a write that has no room for the `last_used` of `id`, with that time at 0.
+    ///
+    /// The accounts of its service that were used before it have no time either then, and the order of
+    /// their rows says which one was used last. The service's accounts so keep their order, which decides
+    /// the account it uses, and the next one after [`Accounts::remove_with_tombstone`]. That holds too when
+    /// `active` or [`Accounts::active_by_service`] names the account in use, because an earlier build can
+    /// change the one and drop the other; see [`Accounts::place_first`]. No row takes more room than it did.
+    fn without_last_use(&self, id: &str) -> Accounts {
+        let mut list = self.clone();
+        let Some(row) = list.accounts.iter_mut().find(|a| a.id == id) else { return list };
+        row.last_used = 0;
+        let service = normalise(&row.service);
+        let before = self.latest_first(&service);
+        if list.latest_first(&service).iter().map(|(at, _)| at).eq(before.iter().map(|(at, _)| at)) {
+            return list;
+        }
+        // A time before 0 would come after the ones that are 0 now.
+        let earlier: Vec<(usize, &Account)> = before.into_iter().skip_while(|(_, a)| a.id != id && a.last_used > 0).collect();
+        let places: BTreeSet<usize> = earlier.iter().map(|(at, _)| *at).collect();
+        let rows = list.accounts.iter_mut().enumerate().filter(|(at, _)| places.contains(at));
+        for ((_, row), (_, account)) in rows.zip(earlier) {
+            *row = Account { last_used: 0, ..account.clone() };
+        }
+        list
+    }
+
+    /// The accounts at a service with their places on the list, the most recently used one first, in the
+    /// order of the list among equals. `service` is as [`base`] gives it.
+    fn latest_first(&self, service: &str) -> Vec<(usize, &Account)> {
+        let mut accounts: Vec<(usize, &Account)> = self.accounts.iter().enumerate().filter(|(_, a)| base(&a.service) == service).collect();
+        accounts.sort_by_key(|(_, a)| std::cmp::Reverse(a.last_used));
+        accounts
     }
 }
 
@@ -471,7 +594,58 @@ pub fn write(path: &Path, accounts: &Accounts) -> Result<(), Error> {
 /// A caller that also changes the keychain calls this first and [`write_encoded`] after it. A list
 /// that is refused then leaves the keychain as it was.
 pub(crate) fn encode(path: &Path, accounts: &Accounts) -> Result<Vec<u8>, Error> {
-    let json = serde_json::to_vec_pretty(accounts).map_err(|e| Error::Malformed(e.to_string()))?;
+    capped(path, serde_json::to_vec_pretty(accounts))
+}
+
+/// [`encode`] for a list that [`Accounts::bury`] was called on for `id`, which holds more than the one
+/// that was read. When it is too large, the line breaks go. When it is too large without them too, the
+/// row goes in without [`DETAILS`]. Its service goes on using the same account; see
+/// [`Accounts::without_last_use`].
+///
+/// Without them a list that this crate wrote always fits. `None` takes a file whose rows did not have
+/// all their fields and that is full to the last bytes.
+pub(crate) fn encode_leaving(path: &Path, accounts: &Accounts, id: &str) -> Option<Vec<u8>> {
+    encode_whole(path, accounts).or_else(|| encode_without(path, &accounts.without_last_use(id), id, &DETAILS))
+}
+
+/// The list without the fields of the row of `id` that only a user interface shows, and without line
+/// breaks. For a list whose token of `id` is cleared, when [`encode_whole`] has no room for it. The row
+/// keeps its `last_used`, which can decide the account its service uses.
+pub(crate) fn encode_forgotten(path: &Path, accounts: &Accounts, id: &str) -> Option<Vec<u8>> {
+    encode_without(path, accounts, id, &["display", "email", "added", "linked"])
+}
+
+/// [`encode`], or the list without line breaks when only that fits.
+pub(crate) fn encode_whole(path: &Path, accounts: &Accounts) -> Option<Vec<u8>> {
+    encode(path, accounts).or_else(|_| capped(path, serde_json::to_vec(accounts))).ok()
+}
+
+/// The list without line breaks and without these `fields` in the row of `id`, when that fits.
+fn encode_without(path: &Path, accounts: &Accounts, id: &str, fields: &[&str]) -> Option<Vec<u8>> {
+    capped(path, without_fields(accounts, id, fields).and_then(|list| serde_json::to_vec(&list))).ok()
+}
+
+/// The fields of a row that finding its token, checking its address and refusing a refresh do not need.
+/// A row without them reads with their defaults. They take at least 64 bytes, and [`Accounts::bury`]
+/// adds at most 59: a tombstone of 58 with its comma, and a digit of the row's generation.
+const DETAILS: [&str; 5] = ["display", "email", "added", "last_used", "linked"];
+
+/// The list as JSON, with the row of `id` without these `fields`.
+fn without_fields(accounts: &Accounts, id: &str, fields: &[&str]) -> serde_json::Result<serde_json::Value> {
+    use serde_json::Value;
+    let mut list = serde_json::to_value(accounts)?;
+    let rows = list.get_mut("accounts").and_then(Value::as_array_mut).into_iter().flatten();
+    for row in rows.filter_map(Value::as_object_mut).filter(|row| row.get("id").and_then(Value::as_str) == Some(id)) {
+        for field in fields {
+            row.remove(*field);
+        }
+    }
+    Ok(list)
+}
+
+/// `json`, unless it is past `MAX_BYTES`.
+fn capped(path: &Path, json: serde_json::Result<Vec<u8>>) -> Result<Vec<u8>, Error> {
+    let json = json.map_err(|e| Error::Malformed(e.to_string()))?;
     if json.len() as u64 > MAX_BYTES {
         return Err(Error::Malformed(format!(
             "the account list would be {} bytes, too large to write; {} would reject it unread",

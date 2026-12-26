@@ -1,5 +1,5 @@
 //! Hand-written decoders of the records a drawing's objects refer to: the `loda` argument table
-//! (R6), transforms (R8), colors (R14), fills (R11, R89) and outlines (R12, R13).
+//! (R6), transforms (R8), colors (R14), fills (R11, R89, R107) and outlines (R12, R13).
 
 use crate::bytes::Rd;
 use crate::layout::{ColorLayout, Profile};
@@ -274,7 +274,24 @@ pub(crate) enum Fill {
     Uniform(Color),
     /// A two-color pattern, a color bitmap or a texture, repeated as tiles (R89).
     Tiles(TileFill),
+    /// A vector pattern, repeated as tiles (R107).
+    VectorTiles(VectorFill),
 }
+
+/// A fill whose tiles each show a part of a drawing (R107).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct VectorFill {
+    /// The id of the `vpat` chunk that holds the drawing and the part of it one tile shows, from
+    /// each layout the record has room for, likeliest first. The first that names a chunk of the
+    /// file holds.
+    pub(crate) drawings: Vec<(u32, Option<Part>)>,
+    pub(crate) size: TileSize,
+    /// The tiles change with the object's transform.
+    pub(crate) transforms: bool,
+}
+
+/// The part of a pattern's drawing that one tile shows: its left, bottom, right and top edges.
+pub(crate) type Part = [f64; 4];
 
 /// A fill of repeated tiles (R89).
 #[derive(Clone, Debug, PartialEq)]
@@ -306,7 +323,12 @@ pub(crate) enum TileSize {
 /// Fill types (R11).
 const TWO_COLOR_PATTERN: u16 = 7;
 const COLOR_BITMAP: u16 = 9;
+const VECTOR_PATTERN: u16 = 10;
 const TEXTURE: u16 = 11;
+/// The tag of the record that holds the part of a drawing a vector pattern's tile shows (R107).
+const TAG_1600: u32 = 1600;
+/// The length that the record of a vector pattern's tile states in either layout (R107).
+const VECTOR_LEN: usize = 36;
 /// The flags of a fill of tiles (R89): the tiles change with the object, and the tile's size is
 /// the object's.
 const TILE_TRANSFORMS: u8 = 1;
@@ -340,6 +362,7 @@ pub(crate) fn fill(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<(u3
         // Files of 16-bit fields hold tiles that no public file shows: they are not read.
         TWO_COLOR_PATTERN if !p.short => Fill::Tiles(pattern(&mut r, p, warn)?),
         COLOR_BITMAP | TEXTURE if !p.short => Fill::Tiles(image_tiles(&mut r, p, warn)?),
+        VECTOR_PATTERN if !p.short => Fill::VectorTiles(vector_tiles(&mut r, p, warn)?),
         _ => {
             push(warn, Warning::UnsupportedFills);
             Fill::None
@@ -379,6 +402,65 @@ fn image_tiles(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<TileF
     let (size, transforms) = tile(&mut r, p, warn)?;
     r.skip(after)?;
     Some(TileFill { source: TileSource::Bitmap(r.u32()?), size, transforms })
+}
+
+/// A vector pattern (R107) after its fill type. Before version 13: 2 bytes and an id, the tile, 1
+/// byte, the part of the drawing one tile shows, 4 bytes and the id of the `vpat` chunk that holds
+/// the drawing. From it: a record tagged 1600 with that part, then one tagged 1300 with the tile, 1
+/// byte, the part again and the id. In some files the part in the first record has no size and the
+/// part and the id in the second lie 2 bytes later, the id past the length the record states.
+fn vector_tiles(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<VectorFill> {
+    if !p.tagged {
+        r.skip(2 + 4)?;
+        let (size, transforms) = tile(r, p, warn)?;
+        r.skip(1)?;
+        let shown = part(r, p)?;
+        r.skip(4)?;
+        return Some(VectorFill { drawings: vec![(r.u32()?, shown)], size, transforms });
+    }
+    // The part in the record tagged 1600: `Some(None)` for one without a size.
+    let mut first: Option<Option<Part>> = None;
+    for _ in 0..=MAX_SKIPPED {
+        let (tag, len) = (r.u32()?, r.u32()? as usize);
+        if tag == TAG_1300 {
+            let rest = r.bytes(r.left())?;
+            let body = rest.get(..len).unwrap_or(rest);
+            let (size, transforms) = tile(&mut Rd::new(body), p, warn)?;
+            let layout = |(b, at)| {
+                let mut r = Rd::at(b, at);
+                let own = part(&mut r, p)?;
+                Some((r.u32()?, first.flatten().or(own)))
+            };
+            // Only the later layout runs past its length, after a part without a size. At the other
+            // place an id made of two of its fields may name another chunk. It has 8 zero bytes after
+            // the tile's size: a record with others there more likely has the first layout.
+            let later = (first == Some(None) && len == VECTOR_LEN && rest.len() > len).then_some((rest, 18));
+            let zeros = body.get(8..16).is_some_and(|b| b.iter().all(|&b| b == 0));
+            let usual = Some((body, 16));
+            let layouts = if zeros { [later, usual] } else { [usual, later] };
+            let drawings: Vec<_> = layouts.into_iter().flatten().filter_map(layout).collect();
+            return (!drawings.is_empty()).then_some(VectorFill { drawings, size, transforms });
+        }
+        let body = r.bytes(len.min(r.left()))?;
+        if tag == TAG_1600 {
+            first = part(&mut Rd::new(body), p);
+        }
+    }
+    None
+}
+
+/// The part of a drawing that four coordinates give, two opposite corners of it (R107): `Some(None)`
+/// for one without a size, `None` when the record ends early.
+fn part(r: &mut Rd, p: &Profile) -> Option<Option<Part>> {
+    let (x0, y0, x1, y1) = (coord(r, p)?, coord(r, p)?, coord(r, p)?, coord(r, p)?);
+    Some((x0 != x1 && y0 != y1).then_some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]))
+}
+
+/// Whether an object's `ftil` chunk (R107), six f64 laid out as the matrix of a `trfd` (R8), leaves
+/// its fill as it is.
+pub(crate) fn is_plain_fill(b: &[u8]) -> bool {
+    let mut r = Rd::new(b);
+    [1.0, 0.0, 0.0, 0.0, 1.0, 0.0].into_iter().all(|plain: f64| r.f64().is_some_and(|v| (v - plain).abs() < 1e-9))
 }
 
 /// A tile's size and whether it changes with the object (R89): the width and height, where the
@@ -511,11 +593,8 @@ pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<
     }
     // At most 65,535; the read's dash limit is applied where shapes use them.
     let dashes: Vec<f64> = (0..count.min(fits)).filter_map(|_| r.u16().map(f64::from)).collect();
-    let heads = p.marker_after_dash.and_then(|after| {
-        let mut m = Rd::at(b, first_dash + after);
-        Some([m.u32()?, m.u32()?])
-    });
-    let heads = heads.unwrap_or_default();
+    let mut m = Rd::at(b, first_dash + p.marker_after_dash);
+    let heads = m.u32().zip(m.u32()).map_or([0, 0], |(start, end)| [start & p.head_ids, end & p.head_ids]);
     // Bit 0 of the line type: no outline (R13).
     if line_type & 1 != 0 {
         return Some(OutlineRecord { id, outline: None, heads });
@@ -664,24 +743,15 @@ fn windows_1252(c: u8) -> char {
 mod tests {
     use super::*;
 
-    /// An outline names its arrowheads in each version whose arrowhead ids have a known place: 22
-    /// bytes after the first dash in versions 6 to 12, 20 from 13.
+    /// Outline records name their arrowheads 22 bytes after the first dash in versions 6 to 12, and
+    /// 20 in the versions before and after. Version 4 names one by the low 16 bits of its id.
     #[test]
-    fn arrowheads_are_named_from_version_6() {
+    fn outline_records_name_their_arrowheads() {
         let pen = crate::synth::Pen { line_type: 0, width: 1.0, cap: 0, join: 0 };
         let color = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100];
-        for (version, place) in [
-            (500, None),
-            (600, Some(22)),
-            (700, Some(22)),
-            (800, Some(22)),
-            (900, Some(22)),
-            (1000, Some(22)),
-            (1100, Some(22)),
-            (1200, Some(22)),
-            (1300, Some(20)),
-            (1700, Some(20)),
-        ] {
+        for (version, place) in
+            [(400, 20), (500, 20), (600, 22), (700, 22), (800, 22), (900, 22), (1000, 22), (1100, 22), (1200, 22), (1300, 20), (1700, 20)]
+        {
             let p = crate::layout::for_version(version).unwrap();
             let plain = crate::synth::V(version).outline(7, pen, &color, &[]);
             // The record ends with 32 bytes after its dashes, and this one has none.
@@ -689,10 +759,10 @@ mod tests {
             let mut w = vec![];
             assert!(outline(&plain, &p, &mut w).is_some_and(|r| r.id == 7 && r.outline.is_some() && r.heads == [0, 0]), "{version}");
             let mut arrow = plain.clone();
-            let at = first_dash + place.unwrap_or(22);
-            arrow[at..at + 4].copy_from_slice(&9u32.to_le_bytes());
-            arrow[at + 4..at + 8].copy_from_slice(&10u32.to_le_bytes());
-            let named = if place.is_some() { [9, 10] } else { [0, 0] };
+            let at = first_dash + place;
+            arrow[at..at + 4].copy_from_slice(&0x000a_0009u32.to_le_bytes());
+            arrow[at + 4..at + 8].copy_from_slice(&0x000a_0000u32.to_le_bytes());
+            let named = if version < 500 { [9, 0] } else { [0x000a_0009, 0x000a_0000] };
             assert_eq!(outline(&arrow, &p, &mut w).map(|r| r.heads), Some(named), "{version}");
             assert!(w.is_empty(), "{version}: {w:?}");
         }

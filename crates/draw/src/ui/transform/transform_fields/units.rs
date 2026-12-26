@@ -1,7 +1,7 @@
 //! The W and H fields' units: [`SizeUnit`], the [`Conversion`] between box and field values, and the field limits.
 
 use super::{OpenRow, TransformField, TransformRow};
-use craft_behavior::geometry::quad::{BoxState, Homography, SKEW_LIMIT};
+use craft_behavior::geometry::quad::{BoxState, Homography, Reading, SKEW_LIMIT};
 use craft_behavior::kurbo::{Affine, Rect, Size, Vec2};
 use craft_behavior::{NumberCodec, RulerUnits};
 use craft_ui::canvas::{CanvasRulers, RulerText};
@@ -192,13 +192,7 @@ impl Conversion {
     }
 
     fn parts(&self, state: &BoxState, skew_v: f64, half_turn_scales: bool) -> craft_behavior::geometry::quad::Parts {
-        let mut parts = state.parts(self.rect, skew_v);
-        if half_turn_scales {
-            parts.w = -parts.w;
-            parts.h = -parts.h;
-            parts.angle = (parts.angle + 360.0).rem_euclid(360.0) - 180.0;
-        }
-        parts
+        state.parts_read(self.rect, Reading::new(skew_v, half_turn_scales))
     }
 
     pub(super) fn shown_row(&self, row: &TransformRow, field: TransformField) -> f64 {
@@ -306,7 +300,11 @@ impl Conversion {
         let typed = field.axis().filter(|axis| self.has_side(&row.state, row.skew_v, *axis));
         let one_length = typed.is_some() && self.one_length(&row.state, row.skew_v);
         let tells = |axis: usize| typed == Some(axis) || (self.side(axis) >= NO_SCALE && !one_length);
-        let half_turn_scales = row.half_turn_scales
+        // Beyond a quarter turn a mirrored W reads as a mirrored H half a turn on, and the other way round. The sign stays
+        // on the side that has it, and the angle with it, whether the sign or the angle was typed.
+        let one_mirrored = wanted_w * wanted_h < 0.0 && tells(0) && tells(1) && !self.one_length(&row.state, row.skew_v);
+        let other_mirrored = one_mirrored && wanted_w * raw.w < 0.0 && wanted_h * raw.h < 0.0;
+        let half_turn_scales = (row.half_turn_scales || other_mirrored)
             && if tells(0) && wanted_w != 0.0 && raw.w != 0.0 {
                 wanted_w.is_sign_negative() != raw.w.is_sign_negative()
             } else if tells(1) && wanted_h != 0.0 && raw.h != 0.0 {
@@ -314,7 +312,9 @@ impl Conversion {
             } else {
                 false
             };
-        TransformRow { state, skew_v, half_turn_scales }
+        let turns = matches!(field, TransformField::Angle | TransformField::SkewH | TransformField::SkewV);
+        let typed = row.typed || (turns && value != self.shown_row(row, field));
+        TransformRow { state, skew_v, typed, half_turn_scales }
     }
 
     /// What `field` shows for `row`: a flat side's share of the open box's value, and the open box's value for the rest.
