@@ -34,7 +34,9 @@ mod sizing;
 
 use bar::panel_names;
 
-pub(super) use bar::{BarRecord, CHEVRON, ColumnGrip, bar_band, bar_name, bar_slots, describe_chevron, paint_chevron, show_bar};
+pub(super) use bar::{
+    BarRecord, CHEVRON, ColumnGrip, ColumnRowsFn, bar_band, bar_name, bar_slots, column_rows, describe_chevron, paint_chevron, show_bar,
+};
 pub use sizing::{
     GroupSize, column_cells, column_scrolls, fit_widths, group_heights, scale_widths, stacked, stacked_height, stacked_saved_height, width_bounds,
 };
@@ -210,6 +212,11 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// Whether Auto-Collapse Iconic Panels is on, which the column menu shows as checked.
     #[prop]
     auto_collapse: bool,
+    /// The rows the host puts at the end of the menu of the column's own bar, whose first row then has the name it has
+    /// in the tab menu (Collapse to Icons, Expand Panels). A column that does not collapse shows none. Command rows run by
+    /// themselves; the rows are built only while the menu is open.
+    #[prop]
+    column_menu_after: Option<ColumnRowsFn<'a>>,
     /// The window edge the column's dock sits on; the column's inner edge faces away from it.
     #[prop]
     edge: DockEdge,
@@ -264,6 +271,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             column,
             spec,
             auto_collapse: false,
+            column_menu_after: None,
             edge: DockEdge::Start,
             bar: ColumnBar::Own,
             arrow: ColumnArrow::Collapse,
@@ -302,7 +310,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
     ) -> DockColumnOutput<P> {
         let (column, spec, auto_collapse, edge, own, arrow, card) =
             (self.column, self.spec, self.auto_collapse, self.edge, self.bar, self.arrow, self.card);
-        let saved_height_floors = self.saved_height_floors;
+        let (saved_height_floors, after) = (self.saved_height_floors, self.column_menu_after);
         let mut bar = BarRecord::default();
         let shown = &mut bar;
         let body = move |ui: &mut Ui, body: &mut BodyCx<'_>| {
@@ -319,7 +327,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             let plan = column_plan(column, spec, inner, own, &sizes, saved_height_floors, drags);
             if own == ColumnBar::Own {
                 let band = bar_band(ui, plan.bar, edge);
-                *shown = show_bar(ui, band, true, auto_collapse, arrow, false, column_grip(column, spec, body));
+                *shown = show_bar(ui, band, true, auto_collapse, arrow, false, after, column_grip(column, spec, body));
             }
             for (group, rect) in column.groups.iter().zip(&plan.groups) {
                 view(group, *rect, ui, body);

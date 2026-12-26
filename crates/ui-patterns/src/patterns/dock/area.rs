@@ -3902,6 +3902,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let icon_runs = |panel: &P, command: DockCommands| panels.borrow().dock_command_enabled(panel, command);
         // With the tab menu on, a docked icon's menu ends with the host's tab rows, as the docked tab's menu does.
         let icon_after = |panel: &P| panels.borrow_mut().tab_rows(panel);
+        // The menu of the column's own bar ends with them too. It is no panel's, so they are the first panel's, on which
+        // the bar's own rows run.
+        let column_after = || column.panels().next().map_or_else(Vec::new, |first| panels.borrow_mut().tab_rows(first));
         let mut icons = |cell: Rect, open: Option<P>, card: Option<CardInset>| {
             let footer = scene.rail_footer.filter(|panel| mode == IconicMode::Rail && column.panels().any(|item| item == *panel));
             let pass = RefCell::new(&mut *self);
@@ -3926,7 +3929,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .pointer_keeps_focus(scene.config.flyout_pointer_keeps_focus)
                     .icon_menu(&icon_rows)
                     .icon_command_enabled(&icon_runs);
-                let shown = if scene.config.tab_context_menu && !in_window { shown.icon_menu_after(&icon_after) } else { shown };
+                let shown = if scene.config.tab_context_menu && !in_window {
+                    shown.icon_menu_after(&icon_after).column_menu_after(&column_after)
+                } else {
+                    shown
+                };
                 // The rail look is a docked rail's, as `framed` and the rail mode are: a floating window's icons keep
                 // the look around the dock.
                 let shown = match scene.config.rail_active_look.filter(|_| !in_window) {
@@ -4032,6 +4039,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .within(within)
                     .auto_collapse(scene.auto_collapse)
                     .tab_look(scene.config.tab_look);
+                let shown = if scene.config.tab_context_menu && !in_window { shown.column_menu_after(&column_after) } else { shown };
                 let shown = match card {
                     Some(place) => shown.card(place),
                     None => shown,

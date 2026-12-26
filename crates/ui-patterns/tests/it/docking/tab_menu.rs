@@ -396,3 +396,71 @@ fn the_auto_collapse_row_follows_the_setting_and_reports_the_event() {
     fixture.click(&auto).idle(3);
     assert_eq!(*events.borrow(), vec![DockEvent::ToggleAutoCollapse], "the row reports the host's event");
 }
+
+/// With the option on, the menu of a docked column's bar ends with the host's tab rows and names its first row as the
+/// tab and icon menus do; that row still collapses or expands the column. With the option off it keeps its own two rows
+/// (storytold/photocraft#27817).
+#[trial]
+fn a_column_bar_s_menu_ends_with_the_host_s_tab_rows() {
+    let collapsed = |workspace: &Held| {
+        matches!(&workspace.borrow().layout().root, Some(Node::Split { first, .. })
+        if matches!(&**first, Node::Dock { columns, .. } if columns[0].iconic))
+    };
+    let open_menu = |fixture: &mut Fixture| {
+        let bar = fixture.by_label("Move panel column").expect("the column's bar");
+        right_click(fixture, bar.center());
+        fixture.by_role(Role::MENU_ITEM).into_iter().filter_map(|row| fixture.tree().name_of(row.node).map(str::to_owned)).collect::<Vec<_>>()
+    };
+    for (iconic, first) in [(false, "Collapse to Icons"), (true, "Expand Panels")] {
+        let (mut fixture, workspace, _flyout, _events) = bed(option_on(), Specs::default(), iconic, false);
+        assert_eq!(open_menu(&mut fixture), [first, "Auto-Collapse Iconic Panels", HOST_ROW]);
+        let row = fixture.by_label(first).expect("the menu's first row");
+        fixture.click(&row).idle(3);
+        assert_eq!(collapsed(&workspace), !iconic, "{first} acts on the column");
+
+        let (mut fixture, ..) = bed(DockConfig::default(), Specs::default(), iconic, false);
+        let rows = open_menu(&mut fixture);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(!rows.iter().any(|row| row == first || row == HOST_ROW), "the bar keeps its own menu without the option: {rows:?}");
+    }
+}
+
+/// A right click on the grip of any group of a docked icon column opens the menu of the column's bar, and its first row
+/// expands the whole column, not only the grip's group (storytold/photocraft#27822).
+#[trial]
+fn a_group_s_grip_opens_the_menu_of_its_icon_column() {
+    let mut member = Column::new(vec![Group::new(vec![0], 0), Group::new(vec![1], 0)]);
+    member.iconic = true;
+    let dock = Node::dock(DockEdge::Start, vec![member]);
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(ICONIC_COLUMN), dock, Node::tabs(vec![2], 0));
+    let (mut fixture, workspace, ..) = bed_over(option_on(), Specs::default(), Layout::new(Some(root), Vec::new()), false);
+    let rows = |fixture: &Fixture| {
+        let items = fixture.by_role(Role::MENU_ITEM).into_iter();
+        items.filter_map(|row| fixture.tree().name_of(row.node).map(str::to_owned)).collect::<Vec<_>>()
+    };
+    let bar = fixture.by_label("Move panel column").expect("the column's bar").center();
+    let mut grips: Vec<Pos2> = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .filter(|part| fixture.tree().name_of(part.node) == Some("Move tab group"))
+        .map(|part| part.center())
+        // The group beside the column has a grip too.
+        .filter(|grip| grip.x < ICONIC_COLUMN)
+        .collect();
+    grips.sort_by(|a, b| a.y.total_cmp(&b.y));
+    assert_eq!(grips.len(), 2, "every group has a grip");
+    right_click(&mut fixture, bar);
+    let expected = rows(&fixture);
+    assert!(expected.iter().any(|row| row == HOST_ROW), "the bar's menu is open: {expected:?}");
+    for grip in grips {
+        fixture.key(Key::Escape, Modifiers::NONE).idle(3);
+        assert!(rows(&fixture).is_empty(), "the menu closed");
+        right_click(&mut fixture, grip);
+        assert_eq!(rows(&fixture), expected);
+    }
+    let expand = fixture.by_label("Expand Panels").expect("the menu's first row");
+    fixture.click(&expand).idle(3);
+    let workspace = workspace.borrow();
+    let Some(Node::Split { first, .. }) = &workspace.layout().root else { panic!("the split is still there") };
+    assert!(matches!(&**first, Node::Dock { columns, .. } if !columns[0].iconic && columns[0].groups.len() == 2), "the whole column expanded");
+}

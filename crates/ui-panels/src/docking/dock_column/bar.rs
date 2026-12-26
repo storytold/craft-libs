@@ -19,6 +19,9 @@ use std::hash::Hash;
 /// The chevron of a column's bar: a click collapses an expanded column to icons and expands an iconic one.
 pub(in crate::docking) const CHEVRON: PartKey = PartKey::new("chevron");
 
+/// The rows a host adds to the end of the column menu.
+pub(in crate::docking) type ColumnRowsFn<'a> = &'a dyn Fn() -> Vec<PanelRow>;
+
 /// What the user did on a column bar this pass, for the container to read when it finishes.
 #[derive(Default)]
 pub(in crate::docking) struct BarRecord {
@@ -99,7 +102,8 @@ pub(in crate::docking) fn bar_band(ui: &Ui, bar: Rect, edge: DockEdge) -> Rect {
 /// Shows a column's bar in `band`: the band of a column bar ([`bar_band`]) and the column menu, as a memoized view
 /// ([`column_bar`]) held to the band. A drag on the band moves the column, a double click collapses or expands it, and a
 /// context request opens the column menu, which offers the collapse only where the column's double arrow (`arrow`)
-/// collapses it. The chevron at the bar's outer end is the column's own part. `icons` is a collapsed column's bar.
+/// collapses it, and there ends with the host's rows (`after`). The chevron at the bar's outer end is the column's own
+/// part. `icons` is a collapsed column's bar.
 /// Returns what the user did.
 #[allow(clippy::too_many_arguments, reason = "one argument per input of the bar's view")]
 pub(in crate::docking) fn show_bar<P: Clone + Hash + Send + Sync + 'static>(
@@ -109,13 +113,14 @@ pub(in crate::docking) fn show_bar<P: Clone + Hash + Send + Sync + 'static>(
     auto_collapse: bool,
     arrow: ColumnArrow,
     icons: bool,
+    after: Option<ColumnRowsFn<'_>>,
     grip: Option<ColumnGrip<P>>,
 ) -> BarRecord {
     let mut record = BarRecord::default();
     let Some(ColumnGrip { unit, active, ghost, name }) = grip.filter(|_| band.is_positive()) else { return record };
     let mut sent = Vec::new();
     ui.scope_builder(UiBuilder::new().max_rect(band), |ui| {
-        let props = BarProps { expanded, auto_collapse, arrow, unit, active, ghost: ghost.1, name, sent: Outbox::new(&mut sent) };
+        let props = BarProps { expanded, auto_collapse, arrow, after, unit, active, ghost: ghost.1, name, sent: Outbox::new(&mut sent) };
         // Keyed by its column's scope id: unique among the bars of a scroll area's columns. As for the tab row, the env
         // around it holds only values its key follows, so it replays at rest.
         let _ = MemoView::new(ui.scope_id(), props, column_bar::<P>).show(ui);
@@ -146,6 +151,9 @@ struct BarProps<'a, P> {
     expanded: bool,
     auto_collapse: bool,
     arrow: ColumnArrow,
+    /// The host's rows, built only while the column menu is open.
+    #[memo_props(covered_by = "unit", reason = "the rows show only in the open column menu, and the context request that opens it runs the view")]
+    after: Option<ColumnRowsFn<'a>>,
     #[memo_props(hash = "a dock's panels are plain values it keys by their hash")]
     unit: DragUnit<P>,
     active: PanelKey,
@@ -155,12 +163,36 @@ struct BarProps<'a, P> {
     sent: Outbox<'a, BarEvent>,
 }
 
+/// The rows of the menu of a column, `expanded` or collapsed: the collapse, only where the column's double arrow
+/// (`arrow`) collapses it, Auto-Collapse Iconic Panels, and there the host's rows (`after`). The column's bar and the
+/// grips of a collapsed column's groups show them.
+pub(in crate::docking) fn column_rows(
+    (words, menu_words): (&DockWords, &MenuWords),
+    expanded: bool,
+    auto_collapse: bool,
+    arrow: ColumnArrow,
+    after: Option<ColumnRowsFn<'_>>,
+) -> Vec<PanelRow> {
+    // A column that does not collapse, as a toolbar's, keeps its menu without the host's rows.
+    let after = after.filter(|_| arrow == ColumnArrow::Collapse);
+    // Beside the host's rows the first row has the name it has in the tab and icon menus that hold them too.
+    let toggle = match (after, expanded) {
+        (None, expanded) => ColumnArrow::Collapse.name(words, expanded),
+        (Some(_), true) => Label::from(menu_words.panel_collapse_to_icons.as_str().to_owned()),
+        (Some(_), false) => Label::from(menu_words.panel_expand_panels.as_str().to_owned()),
+    };
+    let collapse = (arrow == ColumnArrow::Collapse).then(|| PanelRow::Item(crate::contract::Entry::new(GroupItem::CollapseToIcons, toggle)));
+    let auto = PanelRow::Item(
+        crate::contract::Entry::new(GroupItem::AutoCollapse, Label::from(menu_words.panel_auto_collapse.as_str().to_owned())).checked(auto_collapse),
+    );
+    collapse.into_iter().chain([auto]).chain(after.into_iter().flat_map(|after| after())).collect()
+}
+
 /// A column bar's band, held to the view's room, and the column menu.
 fn column_bar<P: Clone + Hash + Send + Sync + 'static>(props: &mut BarProps<'_, P>, ui: &mut Ui) {
     let band = ui.max_rect();
     let env = crate::runtime::env::Env::of(ui);
     let (words, menu_words) = (env.words::<DockWords>(), env.words::<MenuWords>());
-    let toggle = ColumnArrow::Collapse.name(&words, props.expanded);
     let grip = GroupGrip::new(props.unit.clone(), props.active).ghost(props.ghost.clone()).label(props.name.clone());
     let held = grip.show_at(ui, band);
     if held.drag_started {
@@ -169,15 +201,10 @@ fn column_bar<P: Clone + Hash + Send + Sync + 'static>(props: &mut BarProps<'_, 
     if held.double_pressed {
         props.sent.send(BarEvent::Iconic(props.expanded));
     }
-    let collapse = (props.arrow == ColumnArrow::Collapse).then(|| PanelRow::Item(crate::contract::Entry::new(GroupItem::CollapseToIcons, toggle)));
-    let auto = PanelRow::Item(
-        crate::contract::Entry::new(GroupItem::AutoCollapse, Label::from(menu_words.panel_auto_collapse.as_str().to_owned()))
-            .checked(props.auto_collapse),
-    );
-    let rows: Vec<_> = collapse.into_iter().chain([auto]).collect();
-    let picked = Menu::new(Label::from(words.panels.as_str().to_owned()))
-        .opened_by(&held.response, Trigger::Context)
-        .show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show(ui).picked);
+    let picked = Menu::new(Label::from(words.panels.as_str().to_owned())).opened_by(&held.response, Trigger::Context).show(ui, |ui, _| {
+        let rows = column_rows((&words, &menu_words), props.expanded, props.auto_collapse, props.arrow, props.after);
+        PanelMenu::new(Vec::new(), rows).show(ui).picked
+    });
     if let Some(item) = picked.inner.flatten() {
         props.sent.send(BarEvent::Picked(item));
     }
