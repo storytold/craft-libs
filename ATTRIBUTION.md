@@ -229,6 +229,13 @@ identify the source files, immutable revisions and which behavior or tests came
 from each. The source workspaces declare MIT OR Apache-2.0. Testkit locates
 external oracle executables at runtime.
 
+## AppleSingle and AppleDouble picture recovery
+
+The contributors to this reader generated the transfers in
+`crates/image-codecs/src/applesingle/tests.rs` from original synthetic
+entries and a two-pixel PNG encoded by this crate. These tests and inputs
+are original Codex-assisted work under MIT OR Apache-2.0.
+
 ## Binary Apple property lists
 
 `crates/plist` is extracted from `storytold/craft-anything` (`crates/formats/src/plist.rs` and checked byte reads), at source main `88d1d9cac852aec1c7fd97886db451e005e49d2a`. MIT OR Apache-2.0; source license texts are retained in the crate. Primary import Git authors preserve Brandon Thomas, BFlat, RRFZ and Afloat. Regression imports preserve BFlat. XML, JSON projection, calendar formatting and app policy were not imported into the public API.
