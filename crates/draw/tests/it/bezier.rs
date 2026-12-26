@@ -2645,30 +2645,40 @@ fn constrained_bend_matches_the_measured_curve_and_circle_handle_lengths() {
     assert_facing_handles_only(&before, &after, 3);
 }
 
+/// Handles measured in the reference application (storytold/photocraft#13214), from anchors (400,450) and (700,450).
 #[trial]
-fn constrained_bend_fallbacks_are_exactly_the_existing_operation() {
-    let line = ops_path(EditSubpath::new(vec![Knot::corner(p(20.0, 20.0)), Knot::corner(p(120.0, 20.0))], false));
-    let mut one_retracted = constraint_curve();
-    one_retracted.subpaths[0].knots[0].out_ctrl = one_retracted.subpaths[0].knots[0].anchor;
-    let mut other_retracted = constraint_curve();
-    other_retracted.subpaths[0].knots[1].in_ctrl = other_retracted.subpaths[0].knots[1].anchor;
-    for (before, t) in [
-        (line, 0.5),
-        (one_retracted, 0.5),
-        (other_retracted, 0.5),
-        (constraint_curve(), 0.01),
-        (constraint_curve(), 0.99),
-        (constraint_curve(), f64::NAN),
+fn constrained_bend_matches_the_reference_at_every_handle_angle() {
+    let curve = |out: Point, into: Point| {
+        let (a, b) = (p(400.0, 450.0), p(700.0, 450.0));
+        let knots = vec![Knot { anchor: a, in_ctrl: a, out_ctrl: out, smooth: true }, Knot { anchor: b, in_ctrl: into, out_ctrl: b, smooth: true }];
+        ops_path(EditSubpath::new(knots, false))
+    };
+    for (what, from, by, to) in [
+        ("almost parallel", [p(500.0, 350.0), p(600.0, 551.0)], Vec2::new(0.0, -50.0), [p(527.5, 322.5), p(621.0, 529.8)]),
+        ("19.8 degrees", [p(499.0, 351.0), p(640.4, 576.7)], Vec2::new(0.0, -50.0), [p(526.5, 323.5), p(658.6, 537.9)]),
+        ("21 degrees", [p(499.0, 351.0), p(643.1, 577.9)], Vec2::new(0.0, -50.0), [p(392.0, 458.0), p(750.1, 337.6)]),
+        ("an arch", [p(480.0, 370.0), p(620.0, 370.0)], Vec2::new(0.0, -50.0), [p(546.7, 303.3), p(553.3, 303.3)]),
+        ("parallel, through the anchor", [p(500.0, 350.0), p(600.0, 550.0)], Vec2::new(-150.0, 60.0), [p(354.7, 495.3), p(490.1, 659.9)]),
+        ("at an angle, through the anchor", [p(420.0, 350.0), p(680.0, 350.0)], Vec2::new(30.0, 0.0), [p(460.0, 150.0), p(720.0, 550.0)]),
+        ("one retracted", [p(400.0, 450.0), p(620.0, 370.0)], Vec2::new(0.0, -50.0), [p(400.0, 450.0), p(592.1, 342.1)]),
     ] {
-        let mut free = before.clone();
-        let mut constrained = before;
-        let by = Vec2::new(20.0, -50.0);
-        assert_eq!(
-            PathEdit::bend_segment(7, kr(0), t, by).apply(&mut free),
-            PathEdit::bend_segment_constrained(7, kr(0), t, by).apply(&mut constrained)
-        );
-        assert_eq!(constrained, free, "t={t}");
+        for t in [0.02, 0.5] {
+            let mut after = curve(from[0], from[1]);
+            assert!(PathEdit::bend_segment_constrained(7, kr(0), t, by).apply(&mut after));
+            let knots = &after.subpaths[0].knots;
+            assert!(knots[0].out_ctrl.distance(to[0]) <= 1.0 && knots[1].in_ctrl.distance(to[1]) <= 1.0, "{what}, t={t}: {knots:?}");
+        }
     }
+}
+
+#[trial]
+fn a_constrained_drag_of_a_straight_segment_is_the_existing_operation() {
+    let line = ops_path(EditSubpath::new(vec![Knot::corner(p(20.0, 20.0)), Knot::corner(p(120.0, 20.0))], false));
+    let (mut free, mut constrained) = (line.clone(), line);
+    let by = Vec2::new(20.0, -50.0);
+    assert!(PathEdit::bend_segment(7, kr(0), 0.5, by).apply(&mut free));
+    assert!(PathEdit::bend_segment_constrained(7, kr(0), 0.5, by).apply(&mut constrained));
+    assert_eq!(constrained, free);
     assert!(matches!(PathEdit::bend_segment(7, kr(0), 0.5, Vec2::ZERO), PathEdit::BendSegment { constrain: false, .. }));
 }
 
