@@ -521,13 +521,16 @@ fn keep(name: &str) -> bool {
 }
 
 /// A WordprocessingML 2003 name in its ECMA-376 spelling: `w:sz-cs` → `w:szCs`, `w:first-line`
-/// → `w:firstLine`, `w:fareast` → `w:eastAsia`, `w:vmerge` → `w:vMerge`.
+/// → `w:firstLine`, `w:fareast` → `w:eastAsia`, `w:vmerge` → `w:vMerge`, `w:supressLineNumbers` →
+/// `w:suppressLineNumbers`.
 fn rename(name: &str) -> String {
     let Some(local) = name.strip_prefix("w:") else { return name.to_string() };
     match local {
         "fareast" => return "w:eastAsia".into(),
         "vmerge" => return "w:vMerge".into(),
         "hmerge" => return "w:hMerge".into(),
+        // The 2003 schema spells the paragraph's line numbering exclusion with one p.
+        "supressLineNumbers" => return "w:suppressLineNumbers".into(),
         _ => {}
     }
     let mut out = String::from("w:");
@@ -547,7 +550,15 @@ fn rename(name: &str) -> String {
 
 /// The attributes of `e` that the package keeps, renamed.
 fn attrs(e: &El) -> Vec<(String, String)> {
-    e.attrs.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (rename(k), v.clone())).collect()
+    e.attrs
+        .iter()
+        .filter(|(k, _)| keep(k))
+        .map(|(k, v)| {
+            let key = rename(k);
+            let val = if e.name == "w:lnNumType" && key == "w:restart" { crate::wordml2003_write::line_number_restart(v, false) } else { v.clone() };
+            (key, val)
+        })
+        .collect()
 }
 
 /// A picture's file extension: from its bytes, else from its `wordml://` name.
