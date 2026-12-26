@@ -59,7 +59,8 @@ pub struct Limits {
     /// to the parsing thread; usvg conversion recurses after this preflight.
     pub tree_depth: usize,
     /// Bytes the document type's entity references may expand to in all. The SVG documents embedded
-    /// in `<image>` data URLs may expand to as much again, all of them together.
+    /// in `<image>` data URLs may expand to as much again, all of them together. One left out after
+    /// its entities were expanded, such as for its [`Limits::tree_depth`], still counts.
     pub entity_bytes: usize,
     /// Refuse a document type that declares an entity holding markup, instead of counting what
     /// it expands to ([`guard::entity_holds_markup`]).

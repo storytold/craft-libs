@@ -85,8 +85,8 @@ pub fn parse_text_with_depth<'a>(svg: &'a str, limits: &Limits) -> Result<(roxml
     parse_text_within(svg, limits, &mut EntityAllowance::new(limits.entity_bytes))
 }
 
-/// [`parse_text_with_depth`], with the entity references taken from `entities`, which other
-/// documents may share, instead of held to [`Limits::entity_bytes`].
+/// [`parse_text_with_depth`], with the entity references also taken from `entities`, which other
+/// documents may share.
 pub(crate) fn parse_text_within<'a>(
     svg: &'a str,
     limits: &Limits,
@@ -98,7 +98,7 @@ pub(crate) fn parse_text_within<'a>(
     if limits.refuse_entity_markup && crate::guard::entity_holds_markup(svg) {
         return Err(Error::EntityMarkup);
     }
-    let Some(cost) = entities.cost(svg) else { return Err(Error::Entities) };
+    let Some(cost) = EntityAllowance::new(limits.entity_bytes).cost(svg) else { return Err(Error::Entities) };
     if crate::guard::too_wide(svg, limits.attributes, limits.attribute_work) {
         return Err(Error::TooWide(limits.attributes));
     }
@@ -106,8 +106,11 @@ pub(crate) fn parse_text_within<'a>(
     if prescan.too_deep {
         return Err(Error::TooDeep(limits.depth));
     }
-    // Only now: a document refused above has had nothing expanded.
-    entities.spend(cost);
+    // Only now: a document refused above has had nothing expanded, nor has one whose document type
+    // the reader refuses.
+    if limits.allow_dtd && !entities.spend(cost) {
+        return Err(Error::Entities);
+    }
     let options = roxmltree::ParsingOptions { allow_dtd: limits.allow_dtd, nodes_limit: limits.xml_nodes, ..Default::default() };
     let xml = roxmltree::Document::parse_with_options(svg, options).map_err(|e| Error::Xml(e.to_string()))?;
     Ok((xml, prescan.depth, prescan.open_depth))

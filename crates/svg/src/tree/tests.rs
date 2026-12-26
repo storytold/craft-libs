@@ -346,20 +346,32 @@ mod resource_limit_usage {
         let nested = format!("{}{one}", embed(&document(&one)));
         let three = one.repeat(3);
         // One that is refused before a reader expands anything takes nothing from the next.
-        let deep = format!("{}{one}", embed(&document(&groups(30))));
+        let nesting = embed(&document(&groups(30)));
+        let deep = format!("{nesting}{one}");
+        let late_deep = format!("{one}{nesting}");
+        // References make this one's tree too deep, which shows once a reader has expanded its entities.
+        let chain: String = (0..DEPTH).map(|i| format!("<g id='g{i}'><use href='#g{}'/></g>", i + 1)).collect();
+        let referring = format!("{}{one}", embed(&document(&format!("<defs>{chain}</defs>"))));
         let counts =
             |usage: ImageUsage| (usage.embedded_svg_count, usage.svg_limit_images, usage.svg_resource_limit_images, usage.invalid_svg_images);
-        for (body, entity_bytes, expected) in [
-            (&one, 100, (1, 0, 0, 0)),
+        for (body, entity_bytes, allow_dtd, expected) in [
+            (&one, 100, true, (1, 0, 0, 0)),
             // Over the limit on its own.
-            (&one, 99, (0, 0, 0, 1)),
-            (&three, 300, (3, 0, 0, 0)),
-            (&three, 299, (2, 1, 1, 0)),
-            (&nested, 300, (3, 0, 0, 0)),
-            (&nested, 299, (2, 1, 1, 0)),
-            (&deep, 100, (1, 1, 0, 0)),
+            (&one, 99, true, (0, 0, 0, 1)),
+            (&three, 300, true, (3, 0, 0, 0)),
+            (&three, 299, true, (2, 1, 1, 0)),
+            (&nested, 300, true, (3, 0, 0, 0)),
+            (&nested, 299, true, (2, 1, 1, 0)),
+            (&deep, 100, true, (1, 1, 0, 0)),
+            // Too deep in its text, whatever the ones before it left.
+            (&late_deep, 100, true, (1, 1, 0, 0)),
+            // Left out, but its entities were expanded: that much is gone for the next one.
+            (&referring, 200, true, (1, 1, 0, 0)),
+            (&referring, 199, true, (0, 2, 1, 0)),
+            // A reader that takes no document type expands nothing.
+            (&three, 100, false, (0, 0, 0, 3)),
         ] {
-            let limits = Limits { entity_bytes, ..shallow() };
+            let limits = Limits { entity_bytes, allow_dtd, ..shallow() };
             let (found, usage) = resolved(&svg(body), limits, 1);
             assert_eq!(found, vec![true; expected.0], "{entity_bytes}");
             assert_eq!(counts(usage), expected, "{entity_bytes}");

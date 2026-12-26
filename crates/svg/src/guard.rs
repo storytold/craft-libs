@@ -435,9 +435,14 @@ impl EntityAllowance {
         references_come_to(svg, &entities, &own, Cost::default(), self.0)
     }
 
-    /// Takes `cost` from what is left, once a reader is to expand the references.
-    pub(crate) fn spend(&mut self, cost: Cost) {
-        self.0 = Cost { size: self.0.size.saturating_sub(cost.size), steps: self.0.steps.saturating_sub(cost.steps) };
+    /// Takes `cost` from what is left, once a reader is to expand the references. False, with
+    /// nothing taken, when less than that is left.
+    pub(crate) fn spend(&mut self, cost: Cost) -> bool {
+        let enough = cost.within(self.0);
+        if enough {
+            self.0 = Cost { size: self.0.size - cost.size, steps: self.0.steps - cost.steps };
+        }
+        enough
     }
 }
 
@@ -887,7 +892,7 @@ mod tests {
     #[test]
     fn documents_with_one_allowance_share_its_bytes_and_its_steps() {
         // Whether what is left is enough for `svg`, which then takes its part.
-        let take = |shared: &mut EntityAllowance, svg: &str| shared.cost(svg).map(|cost| shared.spend(cost)).is_some();
+        let take = |shared: &mut EntityAllowance, svg: &str| shared.spend(EntityAllowance::new(MAX_ENTITY_EXPANSION).cost(svg).unwrap());
         let mut shared = EntityAllowance::new(5);
         let text = |times: usize| declaring("<!ENTITY a 'xx'>", &"&a;".repeat(times));
         assert!(take(&mut shared, &text(1)));
