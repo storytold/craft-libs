@@ -115,8 +115,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a suitcase font's resource fork once for all its faces, and checks a fork in a confined folder at that opening. A fork
   that can't be read, is over the limit or is outside the folder gives each of those faces the error.
 - `Catalog::load_family` reads such a fork once too. It read the whole fork, up to 256 MiB, again for each face.
-- `load` and `load_within` still read the fork at each call. An app that loads several faces at once calls
+- `load`, `load_within` and `load_single` still open the fork at each call. An app that loads several faces at once calls
   `load_faces_within`.
+
+### craft-font-catalog: a face of a Mac suitcase font loads without the rest of its resource fork
+
+- `Catalog::load`, `load_within`, `load_single` and `load_faces_within` read a suitcase font's list of fonts and only the
+  fonts asked for. Before this, a single face read the whole resource fork, up to 256 MiB, and the previews of a family
+  in the fonts panel read it again for each face.
+- A fork over the limit is refused before it is read, and the `size` of `FontFileError::TooLarge` is the fork's size. It
+  was one byte over the limit.
+- These calls return `FontFileError::Io` when the fork changes while they read it, as they do for other font files. An
+  app can load the face again.
 
 ### craft-ui-contract: the rows of a disabled list look disabled
 
