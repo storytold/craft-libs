@@ -60,6 +60,9 @@ use vello_cpu::color::palette::css::WHITE;
 use vello_cpu::{Level, Pixmap, RenderMode};
 
 mod renderer;
+
+#[cfg(test)]
+mod invisible_text_tests;
 /// PdfCraft patch: exported for its regression test.
 pub use renderer::{image_resampling_size, tiling_cell_pixels, tiling_cell_scale, usable_cell_scale};
 /// PdfCraft patch: exported for its regression test.
@@ -167,6 +170,15 @@ pub struct RenderSettings {
     /// past it are left out, with `InterpreterWarning::ContentTruncated`. `None` keeps as many
     /// as a strip's index reaches (2^31).
     pub max_coverage: Option<usize>,
+    /// PdfCraft patch: paint text in an invisible rendering mode (3, and 7 beside its clip;
+    /// ISO 32000-2 §9.3.6), such as an OCR layer, filled in this opaque sRGB colour so a viewer
+    /// can show where it lies. This colour wins: the fill colour, `color_replacement` and a
+    /// coloured Type 3 glyph's own colours, nested glyphs included, don't change it (such a
+    /// glyph is drawn as a shape, and its sampled images are left out). Mode 7 text is painted
+    /// when it is shown, before the content its clip lets through, which is drawn over it. Text
+    /// inside a tiling pattern cell or a soft mask is not shown. `None` (the default) paints
+    /// none, as the standard says.
+    pub invisible_text: Option<[u8; 3]>,
     /// Craft patch (hard edges): fills, strokes, glyph outlines and clips are drawn with hard
     /// edges, each pixel covered or not, instead of anti-aliased, so shapes that share an edge
     /// leave no seam. Images and soft masks are drawn as before. `false` renders as without the
@@ -190,6 +202,7 @@ impl Default for RenderSettings {
             y_offset: 0.0,
             color_replacement: None,
             max_coverage: None,
+            invisible_text: None,
             hard_edges: false,
             output_pixel: 1.0,
         }
@@ -276,6 +289,7 @@ pub fn render_into<'a>(
         interpreter_settings.preview,
         Edges::new(render_settings.hard_edges, render_settings.output_pixel),
     );
+    device.invisible_text = render_settings.invisible_text;
 
     if let Some(max) = render_settings.max_coverage {
         device.ctx.set_max_coverage(max);

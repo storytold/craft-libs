@@ -480,6 +480,18 @@ constructors, decode limits, and object sizes are preserved. Cryptographic and i
 run to completion between checkpoints. Synthetic API and backend tests cover interruption inside
 the supported stages.
 
+## Showing invisible text (storytold/pdfcraft#7568)
+
+`hayro::RenderSettings::invisible_text` (and `craft_pdf::raster::Options::invisible_text`)
+fills text in rendering modes 3 and 7 in one opaque sRGB colour; `None`, the default, renders as
+before. The colour wins over the fill colour, `color_replacement` and a coloured Type 3
+glyph's own colours: such a glyph, and any glyph its procedure shows, is drawn through
+`Type3Glyph::interpret_as_shape` (hayro-interpret), as if it began with `d1`. Tiling pattern
+cells and soft masks render with the setting off. Inside an isolated `DeviceCMYK` transparency
+group the hidden text makes the group decline CMYK blending (as reading colours do), so the
+group is drawn in RGB and the colour is not clamped to the CMYK profile's gamut. Tests:
+`hayro::invisible_text_tests` and `craft-pdf`'s `integration::invisible_text`.
+
 ## Craft patches for the flattener
 
 Local changes for craft-prepress's PDF-in adapter (`craft_prepress::flatten::pdf`), which reads
