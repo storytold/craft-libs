@@ -23,6 +23,17 @@ fn a_description_of_zeros_takes_the_tracks_size_with_or_without_its_own() {
     }
 }
 
+/// A description that gives one side of the picture keeps it.
+#[test]
+fn each_side_the_description_leaves_out_comes_from_the_track() {
+    for (at, size) in [(24, (640, 1080)), (26, (1920, 640))] {
+        let mut fixed = [0; 82];
+        fixed[at..at + 2].copy_from_slice(&640u16.to_be_bytes());
+        let e = SampleEntry::from_quicktime_private(&sized(b"AVdh", &fixed, &[]), 1920, 1080).expect("an entry");
+        assert_eq!(size_of(&e), size);
+    }
+}
+
 /// A whole description keeps what it says: its own size, depth and codec configuration.
 #[test]
 fn a_whole_description_is_read_with_its_boxes() {

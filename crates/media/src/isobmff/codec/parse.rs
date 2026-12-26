@@ -291,14 +291,15 @@ impl SampleEntry {
     /// QuickTime `stsd`. `private` is the track's `CodecPrivate`: a sample description from its size and FourCC
     /// on (Matroska codec mappings), or from its FourCC on, as some files leave the size out.
     ///
-    /// `width` and `height` are the track's pixel size, taken where the description says 0: muxers write one whose
+    /// `width` and `height` are the track's pixel size, each taken where the description says 0: muxers write one whose
     /// fixed fields are all zero. A description that ends before its fixed fields do gives an entry of its FourCC
-    /// alone.
+    /// alone. As from a `stsd`, a codec this crate does not know, or whose configuration box is missing or cut
+    /// short, is [`CodecConfig::Unknown`].
     ///
     /// # Errors
     ///
-    /// Without a FourCC, with a size that `private` does not hold, with a description of sound or timecode, or with
-    /// a damaged codec configuration.
+    /// Without a FourCC, with a size that `private` does not hold, with a FourCC this crate knows as sound or
+    /// timecode, or with a codec configuration box that does not parse.
     pub fn from_quicktime_private(private: &[u8], width: u16, height: u16) -> Result<SampleEntry> {
         let (format, payload) = split_quicktime_private(private)?;
         let mut entry = if payload.len() < VIDEO_DESCRIPTION_LEN {
@@ -309,8 +310,11 @@ impl SampleEntry {
         let Some(v) = entry.video.as_mut() else {
             return Err(Error::Unsupported(format!("{format} is not a video sample description")));
         };
-        if v.width == 0 || v.height == 0 {
-            (v.width, v.height) = (width, height);
+        if v.width == 0 {
+            v.width = width;
+        }
+        if v.height == 0 {
+            v.height = height;
         }
         Ok(entry)
     }
