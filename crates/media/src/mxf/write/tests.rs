@@ -312,12 +312,12 @@ fn timestamps() {
     assert_eq!((t.year, t.month, t.day, t.hour, t.minute, t.second), (2023, 11, 14, 22, 13, 20));
     let t = Timestamp::from_unix(951_782_400); // 2000-02-29
     assert_eq!((t.year, t.month, t.day), (2000, 2, 29));
-    // Years far outside chrono's own range are preserved with month/day/time intact and only the
+    // Years far outside jiff's own range are preserved with month/day/time intact and only the
     // year clamped to the MXF `u16`, exactly as the old hand-rolled conversion did (not collapsed
     // to the epoch — reviewer FredApps). `10_000_000_000_000` s → 318857-05-20 17:46:40.
     let t = Timestamp::from_unix(10_000_000_000_000);
     assert_eq!((t.year, t.month, t.day, t.hour, t.minute, t.second), (65535, 5, 20, 17, 46, 40));
-    // Year 10000 (just past chrono's range) still fits the u16 field.
+    // Year 10000 (just past jiff's range) still fits the u16 field.
     let t = Timestamp::from_unix(253_402_300_800);
     assert_eq!((t.year, t.month, t.day, t.hour, t.minute, t.second), (10000, 1, 1, 0, 0, 0));
     // A negative year clamps to 0 but keeps its month/day/time.
@@ -328,6 +328,60 @@ fn timestamps() {
     assert_eq!((t.year, t.month, t.day, t.hour, t.minute, t.second), (65535, 12, 4, 15, 30, 7));
     let t = Timestamp::from_unix(i64::MIN);
     assert_eq!((t.year, t.month, t.day, t.hour, t.minute, t.second), (0, 1, 27, 8, 29, 52));
+}
+
+/// Both sides of leap days, of the 400-year cycles counted from 1970, of the last second jiff holds and of the years a
+/// `u16` holds.
+#[test]
+fn timestamps_at_the_edges_of_the_calendar() {
+    for (secs, (year, month, day), (hour, minute, second)) in [
+        // The year -1 clamps to 0.
+        (-62_167_219_201, (0, 12, 31), (23, 59, 59)),
+        (-62_167_219_200, (0, 1, 1), (0, 0, 0)),
+        (-62_162_121_600, (0, 2, 29), (0, 0, 0)),
+        (-62_135_596_800, (1, 1, 1), (0, 0, 0)),
+        (-11_670_955_200, (1600, 2, 29), (12, 0, 0)),
+        (-2_203_891_201, (1900, 2, 28), (23, 59, 59)),
+        (-2_203_891_200, (1900, 3, 1), (0, 0, 0)),
+        (-1, (1969, 12, 31), (23, 59, 59)),
+        (2_147_483_648, (2038, 1, 19), (3, 14, 8)),
+        (4_107_542_399, (2100, 2, 28), (23, 59, 59)),
+        (4_107_542_400, (2100, 3, 1), (0, 0, 0)),
+        (12_622_780_799, (2369, 12, 31), (23, 59, 59)),
+        (12_622_780_800, (2370, 1, 1), (0, 0, 0)),
+        (253_402_207_200, (9999, 12, 30), (22, 0, 0)),
+        (253_402_207_201, (9999, 12, 30), (22, 0, 1)),
+        (253_402_300_799, (9999, 12, 31), (23, 59, 59)),
+        (253_407_398_400, (10_000, 2, 29), (0, 0, 0)),
+        (2_005_949_145_599, (65_535, 12, 31), (23, 59, 59)),
+        // The year 65536 clamps to 65535, which has no February 29.
+        (2_005_954_243_200, (65_535, 2, 29), (0, 0, 0)),
+    ] {
+        assert_eq!(Timestamp::from_unix(secs), Timestamp { year, month, day, hour, minute, second, millisecond: 0 }, "{secs}");
+    }
+}
+
+/// The preface, the identification and both packages store `modified` as a big-endian year and one byte per other field.
+#[test]
+fn a_file_stores_the_modified_date() {
+    let mut cfg = op1a_config(Rational::new(25, 1), PictureCoding::ProRes { profile: 3 });
+    cfg.sound.clear();
+    cfg.modified = Timestamp::from_unix(253_407_444_330); // 10000-02-29 12:45:30
+    let mut w = MxfWriter::new(Cursor::new(Vec::new()), cfg).unwrap();
+    w.push_picture(&prores_like(0), FrameInfo::intra()).unwrap();
+    let f = w.finish().unwrap().into_inner();
+    // How often the file holds a tag, the length 8, then the year 0x2710, the month, day, hour, minute, second and
+    // quarter milliseconds.
+    let stored = |tag: u16| {
+        let [high, low] = tag.to_be_bytes();
+        let item = [high, low, 0, 8, 0x27, 0x10, 2, 29, 12, 45, 30, 0];
+        f.windows(item.len()).filter(|at| *at == item).count()
+    };
+    // The header and the footer each hold one preface, one identification, and a material and a file package.
+    assert_eq!(stored(0x3B02), 2, "preface");
+    assert_eq!(stored(0x3C06), 2, "identification");
+    assert_eq!(stored(0x4405), 4, "package created");
+    assert_eq!(stored(0x4404), 4, "package modified");
 }
 
 #[test]

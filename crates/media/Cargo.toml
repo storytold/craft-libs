@@ -23,8 +23,8 @@ matroska = []
 avi = []
 # Bink 1 (BIK) demuxer (`craft_media::bink`).
 bink = []
-# MXF demuxer and writer (`craft_media::mxf`); the writer formats dates with chrono.
-mxf = ["dep:chrono"]
+# MXF demuxer and writer (`craft_media::mxf`); the writer formats dates with jiff.
+mxf = ["dep:jiff"]
 # MPEG-2 Systems demuxer: transport streams and program streams (`craft_media::mpegts`), and the
 # transport stream writer (`craft_media::mpegts::mux`).
 mpegts = []
@@ -39,7 +39,7 @@ serde = ["dep:serde"]
 [dependencies]
 thiserror = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
-chrono = { workspace = true, optional = true }
+jiff = { workspace = true, optional = true }
 
 [dev-dependencies]
 craft-media-testkit = { workspace = true }
