@@ -1425,6 +1425,18 @@ fn a_color_row_with_opacity_holds_four_components() {
     assert_eq!(kept.get("stroke"), None, "a stored opacity over 1 is dropped");
 }
 
+/// The value a number row commits for unreadable text is remembered as it is, outside the row's bounds too; any other
+/// value past the bounds is still dropped.
+#[trial]
+fn a_number_row_remembers_its_unreadable_value_outside_its_bounds() {
+    let row = || Param::new("factor", "Factor", ParamKind::number(Some(1.0), Some(100.0), 50.0, 1.0, 1));
+    let mut fields = DialogFields::default();
+    fields.set("factor", FieldValue::Number(0.0));
+    assert_eq!(ParamDialog::remembered(&[row().unreadable_as(0.0)], &fields).number("factor"), Some(0.0), "the fallback is kept");
+    assert_eq!(ParamDialog::remembered(&[row().unreadable_as(3.0)], &fields).number("factor"), None, "another value past the bounds is dropped");
+    assert_eq!(ParamDialog::remembered(&[row()], &fields).number("factor"), None, "a row without the fallback drops it");
+}
+
 /// The opacity field beside a color row with opacity sets the alpha and keeps the color, held to 0 to 100 percent;
 /// it takes no input while the row has no color, and a row without opacity has no such field.
 #[trial]

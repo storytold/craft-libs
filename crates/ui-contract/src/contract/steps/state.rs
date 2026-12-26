@@ -89,7 +89,7 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
     if let Some(facts) = core.env.facts_of(core.id) {
         flags |= facts.flags;
     }
-    if core.text_invalid {
+    if core.text_invalid || core.text_misread {
         flags |= Flags::INVALID;
     }
     core.sync_focus();

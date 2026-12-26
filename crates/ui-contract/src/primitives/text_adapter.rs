@@ -159,6 +159,8 @@ pub(crate) struct TextState {
     /// The modifiers of the Enter that ended the run with `End::Submit`.
     pub submit_mods: Mods,
     pub invalid: bool,
+    /// The draft parses to a value that stands in for text the codec cannot read (`Codec::misreads`).
+    pub misread: bool,
     /// The text a commit left, shown for the pass after it.
     pub normalised: Option<String>,
     pub preedit: Option<Preedit>,

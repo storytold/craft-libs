@@ -778,6 +778,8 @@ pub(crate) struct RowOptions {
     refuse_typed_decimal: bool,
     numeric_only: bool,
     refuse_letters: bool,
+    unreadable_as: Option<f64>,
+    clamp_quietly: bool,
     clamp_display: bool,
     alert_decimals: Option<usize>,
     /// A plain number row's range alert names its bounds without the unit ([`Param::alert_without_unit`]).
@@ -1493,6 +1495,26 @@ impl Param {
     #[must_use]
     pub fn refuse_letters(mut self) -> Self {
         self.options.get_or_insert_default().refuse_letters = true;
+        self
+    }
+
+    /// Text a plain number row cannot read as a number, empty text included, shows the field invalid while it is typed
+    /// and is `value` once the field is left or OK or Enter answers the dialog, which it does not hold back
+    /// (`NumberField::unreadable_as`). With [`refuse_letters`](Self::refuse_letters) both `.` and `,` still type;
+    /// a number with the one the locale does not write is unreadable, also before three digits. `value` is committed
+    /// as it is, also when it lies outside the row's bounds or is not whole: no range hold or alert applies to it.
+    #[must_use]
+    pub fn unreadable_as(mut self, value: f64) -> Self {
+        self.options.get_or_insert_default().unreadable_as = Some(value);
+        self
+    }
+
+    /// A number typed past a plain number row's bounds is held to them without the range alert, so the Enter that
+    /// commits it also answers the dialog, also in a [`whole_only`](Self::whole_only) row. A fraction that such a row
+    /// rounds is still reported, and the Enter that commits it still waits for the alert.
+    #[must_use]
+    pub fn clamp_quietly(mut self) -> Self {
+        self.options.get_or_insert_default().clamp_quietly = true;
         self
     }
 
@@ -2271,7 +2293,8 @@ impl Param {
 
     /// With a UTF-16 budget, a Browse answer may exceed typing budgets without changing its filename. Remember
     /// the whole accepted path, but keep the type checks and automation's [`Param::accepts`] budget checks intact.
-    /// Rows without that opt-in retain their existing scalar-limit validation when remembering text.
+    /// Rows without that opt-in retain their existing scalar-limit validation when remembering text. A number row
+    /// with [`Param::unreadable_as`] also remembers that value when it lies outside the row's bounds.
     pub(crate) fn accepts_remembered(&self, key: &str, value: &FieldValue) -> bool {
         if self.key == key
             && self.browse.is_some()
@@ -2279,6 +2302,13 @@ impl Param {
             && matches!(self.kind, ParamKind::Text { .. })
         {
             return self.kind.fits(value);
+        }
+        // The value an unreadable entry commits as is the row's own, outside its bounds too: it is remembered as it is.
+        if self.key == key
+            && matches!(self.kind, ParamKind::Number { .. })
+            && matches!((self.option().unreadable_value(), value), (Some(fallback), FieldValue::Number(number)) if *number == fallback)
+        {
+            return self.option_allowed(value);
         }
         self.accepts(key, value)
     }
@@ -2370,6 +2400,14 @@ impl RowOptions {
 
     pub(crate) fn refuse_letters(&self) -> bool {
         self.refuse_letters
+    }
+
+    pub(crate) fn unreadable_value(&self) -> Option<f64> {
+        self.unreadable_as
+    }
+
+    pub(crate) fn clamps_quietly(&self) -> bool {
+        self.clamp_quietly
     }
 
     pub(crate) fn clamp_display(&self) -> bool {
