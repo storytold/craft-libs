@@ -206,6 +206,11 @@ pub fn prepare_update_with_options(
     // The option only changes Windows MSI helpers.
     #[cfg(not(windows))]
     let _ = options;
+    // A copy a package manager updates installs nothing itself, whichever `install` the caller
+    // passes: nothing is downloaded or changed.
+    if let Some(distribution) = crate::distribution::distribution() {
+        return Err(format!("{} was installed with {}, so it can't update itself", app.name, distribution.manager));
+    }
     let cur_v = running_version.and_then(|v| current_version(app, v));
     if let (Some(rel_v), Some(cur_v)) = (release.version.as_ref(), cur_v.as_ref())
         && !version::offers_update(rel_v, cur_v)

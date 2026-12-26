@@ -31,3 +31,34 @@ to reinstall the current release or replace a newer development build. Leave it 
 to retain the normal protection against installing an older or equal version.
 
 Web builds have no updater. These settings apply to native builds only.
+
+## Copies a package manager updates
+
+A distribution's package (a Nix package, say) can't update itself, and a release downloaded
+by hand may not run there. Its wrapper script sets both of these before it starts the app:
+
+```sh
+export CRAFT_UPDATE_MANAGED_BY='Nix'
+export CRAFT_UPDATE_MANAGED_HINT='Update your Nix sources and rebuild to get the new version.'
+```
+
+The check still runs. When it finds a newer release, the shared update dialogs
+(`UpdatePromptDialog`, and `UpdateCheckDialog` when an app shows an available release in it)
+show the release notes link and "{app} {version} is available. {app} was installed with
+{manager}, so it can't update itself.", followed by the hint in full. A long hint scrolls
+inside the dialog body while the footer buttons stay visible. The dialogs offer no Download,
+no Update and Restart and no Save and Update. Nothing self-updates, even with an inherited
+`APPIMAGE` variable, and `Updater::read_last_update` (called by `check_at_start` and directly
+when automatic checks are off) leaves the update records of another copy sharing the data
+folder alone. The sentence comes from `UpdateWords::package_managed` (English by default).
+The package manager's name and the hint are trimmed and otherwise shown as given. Plain ASCII
+is safest for both, since an app's fonts may lack other characters.
+
+Both variables must have a value. When one has a value and the other is unset or empty, both
+are ignored and a warning is logged; when neither has one, nothing is logged. A version chosen
+in the ArtCraft Launcher still comes first. Programs that `craft-update` starts (an app the
+launcher starts, a Flatpak run, a file opened) and apps started through `craft-ipc` don't
+inherit the variables; a Craft App gets them from its own wrapper. An app with update screens of
+its own reads the setting through `craft_update::distribution()` to show the hint.
+
+To preview the prompt, combine these variables with a pretend version from above.

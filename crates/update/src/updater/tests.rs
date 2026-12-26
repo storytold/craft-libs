@@ -1191,3 +1191,108 @@ fn later_on_a_finished_install_does_not_close_the_app_after_a_save() {
     u.restart_to_update();
     assert_eq!(screen.pass(&mut u, true, false), Action::Close);
 }
+
+fn nix() -> Option<Distribution> {
+    Some(Distribution::new("Nix", "Rebuild to update."))
+}
+
+/// A package manager updates the copy: a release found at start, or offered by the app, opens the
+/// prompt with its hint and no Download or Update button, and nothing installs, even where the
+/// copy would install the update itself (an inherited `APPIMAGE`, say).
+#[trial]
+fn a_managed_copy_is_shown_the_hint_and_installs_nothing() {
+    let ctx = egui::Context::default();
+    for offered in [false, true] {
+        let mut screen = Screen::new();
+        let mut u = updater(Ok(Some(newer()))).with_probe(Arc::new(|_, _| true)).with_distribution(nix());
+        if offered {
+            offer_now(&mut u);
+        } else {
+            u.check_at_start();
+            u.settle_for_tests(&ctx);
+        }
+        assert_eq!(u.status(), &Status::Idle);
+        assert_eq!(screen.pass(&mut u, true, true), Action::None);
+        assert!(screen.shows("Later"), "Later is shown (offered: {offered})");
+        assert!(screen.fixture.texts().iter().any(|t| t.text.contains("Rebuild to update.")), "hint is shown (offered: {offered})");
+        for absent in ["Download", "Update and Restart", "Save and Update", "Restart to Update"] {
+            assert!(!screen.shows(absent), "{absent} should not be shown (offered: {offered})");
+        }
+        assert!(!u.request_install(true), "request_install(true) returns false for a managed copy (offered: {offered})");
+        assert!(!u.request_install(false), "request_install(false) returns false for a managed copy (offered: {offered})");
+        assert!(u.install.is_none() && !u.installed, "nothing installs a managed copy (offered: {offered})");
+        assert_eq!(prompt_message(&u), "", "no failure or save note is set (offered: {offered})");
+        assert!(!u.take_save_request(), "no save is requested (offered: {offered})");
+        assert_eq!(screen.pass(&mut u, true, false), Action::None);
+        assert!(u.install.is_none() && u.prompt_open(), "a frame starts nothing either (offered: {offered})");
+        // Closing the prompt and requesting an install later does not reopen it either.
+        screen.click("Later");
+        assert_eq!(screen.pass(&mut u, true, false), Action::None);
+        assert!(!u.prompt_open());
+        assert!(!u.request_install(true) && !u.prompt_open(), "request_install does not reopen a managed prompt");
+    }
+}
+
+/// The production path: with the wrapper's variables set (in a child process), `UpdatePromptDialog`,
+/// `UpdateCheckDialog`, and `Updater::new` read them, and the prompt the check opens shows the hint.
+#[trial]
+fn the_wrappers_variables_reach_the_prompt() {
+    const NAME: &str = "updater::tests::the_wrappers_variables_reach_the_prompt";
+    const CHILD: &str = "CRAFT_UPDATE_MANAGED_PROMPT_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        crate::distribution::tests::run_alone(NAME, |cmd| {
+            cmd.env(CHILD, "1").env(crate::distribution::MANAGED_BY_VAR, " Nix ").env(crate::distribution::MANAGED_HINT_VAR, "Rebuild to update.");
+        });
+        return;
+    }
+    assert_eq!(crate::distribution::distribution(), nix());
+
+    let mut screen = Screen::new();
+    let mut u = Updater::new(&PHOTOCRAFT, "0.1.0").with_source(Arc::new(|| Ok(Some(newer())))).with_pins_path(no_pins());
+    u.check_at_start();
+    u.settle_for_tests(screen.fixture.ctx());
+    screen.pass(&mut u, true, true);
+    assert!(screen.fixture.texts().iter().any(|t| t.text.contains("Rebuild to update.")), "Updater prompt shows the wrapper's hint");
+    assert!(!screen.shows("Download") && !screen.shows("Update and Restart"));
+
+    // Standalone dialogs constructed directly also pick up the environment variables.
+    let mut prompt_host = DialogHost::new();
+    prompt_host.open(UpdatePromptDialog::new(newer(), "0.1.0", true));
+    let prompt_host = Rc::new(RefCell::new(prompt_host));
+    let shown = Rc::clone(&prompt_host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|t| t.text.contains("Rebuild to update.")), "UpdatePromptDialog reads the wrapper's hint");
+    assert!(fixture.by_label("Download").is_none() && fixture.by_label("Update and Restart").is_none());
+
+    let mut check = UpdateCheckDialog::new("0.1.0").with_self_updating(true);
+    check.set_available(Some(newer()));
+    let mut check_host = DialogHost::new();
+    check_host.open(check);
+    let check_host = Rc::new(RefCell::new(check_host));
+    let shown = Rc::clone(&check_host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|t| t.text.contains("Rebuild to update.")), "UpdateCheckDialog reads the wrapper's hint");
+    assert!(fixture.by_label("Download").is_none() && fixture.by_label("Update and Restart").is_none());
+}
+
+/// A managed copy installs nothing itself, so the outcome records belong to a copy that does (one
+/// sharing the data folder): neither `check_at_start` nor a direct `read_last_update` touches them.
+#[trial]
+fn a_managed_start_leaves_the_outcome_records_in_place() {
+    let ctx = egui::Context::default();
+    let (_dir, paths, u) = with_records("0.1.0");
+    self_update::record_failure(&paths, "the Windows Installer stopped with error 1603");
+    let mut managed = u.with_distribution(nix());
+    start_answered(&mut managed, &ctx, Ok(None));
+    assert_eq!(managed.status(), &Status::Idle);
+
+    let mut direct = reading(&paths, "0.1.0").with_distribution(nix());
+    direct.read_last_update();
+    assert_eq!(direct.status(), &Status::Idle);
+
+    let mut unmanaged = reading(&paths, "0.1.0");
+    start_answered(&mut unmanaged, &ctx, Ok(None));
+    assert_eq!(unmanaged.status(), &Status::InstallFailed("the Windows Installer stopped with error 1603".into()));
+}
