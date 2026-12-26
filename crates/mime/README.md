@@ -80,7 +80,7 @@ Nothing a caller gives the writer can add a header field, a part or a message:
 
 `parse_date` and `format_date` work on `DateTime`, a plain struct (year, month, day, hour,
 minute, second, offset in minutes east of UTC). No date library is in the public API, so an app
-converts it to whatever it keeps time in (`chrono`, `jiff`, a Unix timestamp). `chrono` is a
+converts it to whatever it keeps time in (`chrono`, `jiff`, a Unix timestamp). `jiff` is a
 private dependency, used for the weekday and for whether a date exists. The raw `Date` text is
 always there as `headers.get("date")`.
 
@@ -159,7 +159,7 @@ settable).
 | Character sets, strict base64 | MailCraft `crates/charset`, same commit |
 | `mailto:` links | MailCraft `crates/mime` (`mailto.rs`), same commit |
 | Code page labels | MailCraft `crates/pst` (`codepage.rs`), same commit |
-| Date parsing and formatting | MailCraft `crates/time` (`text.rs`), same commit; the calendar arithmetic replaced by `chrono` |
+| Date parsing and formatting | MailCraft `crates/time` (`text.rs`), same commit; the calendar arithmetic replaced by `jiff` |
 | `multipart/related` lookups, location resolving, comment-aware parameters, the MHT tests | WordCraft `crates/formats/src/mht.rs` [639b813](https://github.com/storytold/wordcraft/commit/639b8133ea31efb63aac381a7ced8b8aed32aa30) |
 
 MailCraft's implementation is the base: it was the fuller one (the whole message grammar, a
@@ -174,4 +174,4 @@ and injection tests in `tests/hostile.rs`.
 ## Dependencies
 
 `encoding_rs` ((Apache-2.0 OR MIT) AND BSD-3-Clause) for the character sets of the WHATWG
-Encoding Standard, and `chrono` (MIT OR Apache-2.0). No `unsafe`.
+Encoding Standard, and `jiff` (Unlicense OR MIT). No `unsafe`.
