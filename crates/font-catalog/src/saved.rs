@@ -650,7 +650,7 @@ impl<'a> Reader<'a> {
         };
         let (families, styles, full_names, postscript) = (self.texts()?, self.texts()?, self.texts()?, self.texts()?);
         let legacy = self.list(|r| Some((r.text()?, r.text()?)))?;
-        Some(Face { info, keys: Keys { families, styles, legacy, full_names, postscript }, unlisted: false, partly_read: false })
+        Some(Face { info, keys: Keys { families, styles, legacy, full_names, postscript }, unlisted: false, partly_read: None })
     }
 }
 

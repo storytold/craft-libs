@@ -359,7 +359,7 @@ fn a_file_the_system_failed_to_read_whole_is_not_saved() {
     let partly = |bytes: &[u8], fails| {
         let file = Failing(std::io::Cursor::new(bytes.to_vec()), fails);
         let (faces, failed) = scan::reader_faces(file, scan::MAX_FACES, MAX_SCAN_READ, Path::new("/Both.ttc"), Source::System);
-        (faces.iter().map(|f| (f.info.family.clone(), f.partly_read)).collect::<Vec<_>>(), failed.is_some())
+        (faces.iter().map(|f| (f.info.family.clone(), f.partly_read.is_some())).collect::<Vec<_>>(), failed.is_some())
     };
     let one_face = |partly_read, failed| (vec![("One".to_owned(), partly_read)], failed);
     assert_eq!(partly(&both, Fails::Read(half)), one_face(false, true));

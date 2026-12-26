@@ -794,17 +794,26 @@ impl FileStamp {
     }
 }
 
-/// Adds faces from `new` for collection indexes missing from `faces`, including partial reads. Replaces faces of a
-/// partly read font only when `new` contains a whole read of that font.
+/// Adds faces from `new` for collection indexes missing from `faces`, including partial reads. The faces of a partly read
+/// font are replaced with those of a whole read in `new`, or with those that both partial reads give together.
 fn add_missing_faces(faces: &mut Vec<Face>, new: Vec<Face>) {
-    let previous: HashMap<_, _> = faces.iter().map(|face| (face.info.index, face.partly_read)).collect();
-    let accepted: HashSet<_> = new
-        .iter()
-        .filter(|face| previous.get(&face.info.index).is_none_or(|&partly_read| partly_read && !face.partly_read))
-        .map(|face| face.info.index)
-        .collect();
+    let previous: HashMap<_, _> = faces.iter().map(|face| (face.info.index, face.partly_read.clone())).collect();
+    let mut accepted = HashSet::new();
+    let mut added = Vec::new();
+    for read in new.chunk_by(|a, b| a.info.index == b.info.index) {
+        let Some(first) = read.first() else { continue };
+        let better = match (previous.get(&first.info.index), &first.partly_read) {
+            (Some(None), _) => None,
+            (Some(Some(earlier)), Some(later)) => earlier.joined(later, first),
+            (None, _) | (_, None) => Some(read.to_vec()),
+        };
+        if let Some(better) = better {
+            accepted.insert(first.info.index);
+            added.extend(better);
+        }
+    }
     faces.retain(|face| !accepted.contains(&face.info.index));
-    faces.extend(new.into_iter().filter(|face| accepted.contains(&face.info.index)));
+    faces.extend(added);
     faces.sort_by_key(|face| face.info.index);
 }
 
@@ -2126,7 +2135,9 @@ impl Catalog {
         if !unchanged {
             let mut by_path: Vec<(&PathBuf, &Cached)> = files.iter().collect();
             by_path.sort_by(|a, b| a.0.cmp(b.0));
-            *lock(&self.scanned) = by_path.into_iter().flat_map(|(_, c)| c.faces.iter().cloned()).collect();
+            // Only the next scan needs what a partial read gave, so the faces that the catalog lists don't keep it.
+            let listed = |face: &Face| Face { partly_read: None, ..face.clone() };
+            *lock(&self.scanned) = by_path.into_iter().flat_map(|(_, c)| c.faces.iter().map(listed)).collect();
         }
         state.files = files;
         state.list.unsaved |= list_dir.is_some() && (!unchanged || mended);

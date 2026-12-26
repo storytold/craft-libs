@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use skrifa::MetadataProvider;
 use skrifa::raw::tables::name::{Name, NameRecord};
@@ -240,9 +241,56 @@ pub(crate) struct Face {
     /// Whether it is in a font store file that the store's manifest doesn't list, such as an
     /// earlier build of a font that another program held open during the update.
     pub unlisted: bool,
-    /// Whether the system failed to read one of the font's tables, or its file's size, so the font can have more faces
-    /// and the face other properties. A later scan that reads more of the font replaces its faces.
-    pub partly_read: bool,
+    /// What was read of the font, when the system failed to read one of its tables, or its file's size, so the font can
+    /// have more faces and the face other properties. A later scan that reads more of the font replaces its faces.
+    pub partly_read: Option<Arc<PartRead>>,
+}
+
+/// What a read gave of a font that the system failed to read whole.
+#[derive(Debug)]
+pub(crate) struct PartRead {
+    outlines: Outlines,
+    tables: Vec<([u8; 4], Vec<u8>)>,
+    /// The tables that the system failed to read.
+    failed: Vec<[u8; 4]>,
+    /// The file's size, when the system gave it.
+    file_len: Option<u64>,
+}
+
+impl PartRead {
+    /// The faces of the font, the one at `index` in the file at `path`.
+    fn faces(self, index: u32, path: Option<&Path>, source: Source) -> Option<Vec<Face>> {
+        let tables: Vec<(&[u8; 4], &[u8])> = self.tables.iter().map(|(tag, data)| (tag, data.as_slice())).collect();
+        let font = sfnt_of(&tables)?;
+        let mut faces = font_faces(&skrifa::FontRef::new(&font).ok()?, self.outlines, index, path, source);
+        let file_len = self.file_len;
+        let partly_read = (file_len.is_none() || !self.failed.is_empty()).then(|| Arc::new(self));
+        for face in &mut faces {
+            face.info.file_bytes = Some(file_len.unwrap_or_default());
+            face.partly_read.clone_from(&partly_read);
+        }
+        Some(faces)
+    }
+
+    /// The faces of the font from this read and `later`, one of the same file that gave the face `like`; `None` when
+    /// `later` read nothing that this one failed to read.
+    pub fn joined(&self, later: &Self, like: &Face) -> Option<Vec<Face>> {
+        // Also a table that `later` skipped, as over the size a scan reads, stays failed.
+        let gives = |tag: &[u8; 4]| later.tables.iter().any(|(given, _)| given == tag);
+        let failed: Vec<_> = self.failed.iter().copied().filter(|tag| !gives(tag)).collect();
+        let file_len = self.file_len.or(later.file_len);
+        if failed.len() == self.failed.len() && file_len == self.file_len {
+            return None;
+        }
+        let mut tables = self.tables.clone();
+        tables.extend(later.tables.iter().filter(|(tag, _)| self.failed.contains(tag)).cloned());
+        let joined = Self { outlines: self.outlines, tables, failed, file_len };
+        let mut faces = joined.faces(like.info.index, like.info.path.as_deref(), like.info.source)?;
+        for face in &mut faces {
+            face.info.indexed_stamp = like.info.indexed_stamp;
+        }
+        Some(faces)
+    }
 }
 
 /// Every name a face answers to besides its family and style, normalized ([`norm`]).
@@ -748,7 +796,7 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
     };
     let mut keys = Keys { families, styles, legacy, full_names, postscript };
     let instances = named_instances(font, &info, &mut keys);
-    std::iter::once(Face { info, keys, unlisted: false, partly_read: false }).chain(instances).collect()
+    std::iter::once(Face { info, keys, unlisted: false, partly_read: None }).chain(instances).collect()
 }
 
 /// The named instances of a variable face (its `fvar` table) as faces of its family, without the
@@ -812,7 +860,7 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
             ..face.clone()
         };
         let keys = Keys { families: keys.families.clone(), styles, legacy: vec![], full_names: vec![], postscript };
-        out.push(Face { info, keys, unlisted: false, partly_read: false });
+        out.push(Face { info, keys, unlisted: false, partly_read: None });
     }
     sort_dedup(&mut keys.styles);
     sort_dedup(&mut keys.postscript);
@@ -1020,7 +1068,6 @@ pub(crate) fn reader_faces(
     let faces: Vec<Face> = (0u32..)
         .zip(starts)
         .filter_map(|(index, start)| {
-            let before = failures.get();
             let dir = read_at(start.into(), 12)?;
             let tables = usize::from(u16::from_be_bytes(dir.get(4..6)?.try_into().ok()?));
             let records = read_at(u64::from(start) + 12, tables * 16)?;
@@ -1035,20 +1082,16 @@ pub(crate) fn reader_faces(
                 read_at(offset.into(), len as usize)
             };
             let name = table(b"name")?;
-            let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![(b"name", name)];
+            let mut font = PartRead { outlines, tables: vec![(*b"name", name)], failed: vec![], file_len: sized.then_some(file_len) };
             for tag in [b"fvar", b"OS/2"] {
-                if let Some(t) = table(tag) {
-                    tables.push((tag, t));
+                let before = failures.get();
+                match table(tag) {
+                    Some(t) => font.tables.push((*tag, t)),
+                    None if failures.get() > before => font.failed.push(*tag),
+                    None => {}
                 }
             }
-            let refs: Vec<(&[u8; 4], &[u8])> = tables.iter().map(|(t, d)| (*t, d.as_slice())).collect();
-            let font = sfnt_of(&refs)?;
-            let mut faces = font_faces(&skrifa::FontRef::new(&font).ok()?, outlines, index, Some(path), source);
-            for face in &mut faces {
-                face.info.file_bytes = Some(file_len);
-                face.partly_read = !sized || failures.get() > before;
-            }
-            Some(faces)
+            font.faces(index, Some(path), source)
         })
         .flatten()
         .collect();

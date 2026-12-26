@@ -732,6 +732,39 @@ fn a_font_read_without_a_table_gets_it_from_a_later_read() {
     assert_eq!(weights(os2..os2 + 1), [("One".into(), 700.0), ("Two".into(), 500.0)], "a worse read takes nothing away");
 }
 
+/// Two reads that each fail at another table of a font give together what a whole read gives.
+#[test]
+fn reads_without_different_tables_of_a_font_join() {
+    let root = temp("table-reads-join");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("home/.local/share/fonts/One.ttf");
+    let one = font(&Spec { instances: vec![("Heavy", 900.0)], fs_type: 8, ..spec("One", "Regular", 700) });
+    write(&file, &one);
+    let table = |tag: &[u8]| {
+        let record = one[12..].chunks_exact(16).find(|record| record.starts_with(tag)).unwrap();
+        let start = u64::from(u32::from_be_bytes(record[8..12].try_into().unwrap()));
+        start..start + 1
+    };
+    let (os2, fvar) = (table(b"OS/2"), table(b"fvar"));
+    for (first, second) in [(os2.clone(), fvar.clone()), (fvar, os2)] {
+        let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+        let faces = |places: Range<u64>| {
+            fail_reads(&file, places);
+            cat.rescan();
+            cat.scanned_faces().into_iter().map(|face| (face.style, face.fs_type)).collect::<Vec<_>>()
+        };
+        let whole = [("Regular".to_owned(), 8), ("Heavy".to_owned(), 8)];
+        assert_ne!(faces(first.clone()), whole, "{first:?}");
+        let generation = cat.generation();
+        assert_eq!(faces(second.clone()), whole, "{first:?}, then {second:?}");
+        assert_eq!(cat.changes_since(generation).changed, ["One"]);
+        let generation = cat.generation();
+        assert_eq!(faces(first), whole, "a worse read takes nothing away");
+        assert_eq!(faces(0..0), whole);
+        assert_eq!(cat.generation(), generation, "a whole read adds nothing");
+    }
+}
+
 /// What a font read without a table says after a later read is a change of its family, also when its names, weight and
 /// width stay as they were.
 #[test]
