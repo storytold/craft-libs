@@ -131,6 +131,13 @@ The generated craft-print acceptance PDFs are original work by craft-libs contri
 MIT OR Apache-2.0. [The generator](crates/print/examples/print_acceptance/fixture.rs) draws
 numbered sheets and a synthetic checkerboard without bundling an image or font.
 
+## PCX palette regression pictures
+
+The stripe and bit-plane examples in `crates/image-codecs/tests/it/pcx.rs`
+are original numerical patterns generated in the tests under the crate
+license. Header fields follow the ZSoft PCX Technical Reference Manual
+(1988), file header and palette information.
+
 ## Assets embedded by the optional PDF writer
 
 Krilla 0.8.2 bundles the following Compact ICC Profiles by Clinton Ingram, under CC0-1.0.
