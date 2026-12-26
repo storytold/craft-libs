@@ -1640,10 +1640,11 @@ mod native {
         std::panic::catch_unwind(f).map_err(|_| ())
     }
 
-    /// Drop only rows which the DXF-to-DWG conversion can regenerate byte-for-byte.
-    /// Real named cell styles, including modified built-in rows, remain in the DXF.
+    /// Drop built-in rows that match an in-memory reconstruction, subject to conservative guards
+    /// for known differences in DXF row serialization and regeneration order.
     fn drop_built_rows(doc: &mut acadrust::CadDocument) {
-        use acadrust::objects::ObjectType;
+        use acadrust::objects::{ObjectType, TableBorderType, TableCellBorder};
+        use acadrust::types::Color;
         if doc.version < acadrust::DxfVersion::AC1024
             || !doc.objects.values().any(|object| matches!(object, ObjectType::TableStyle(style) if style.modern_overrides.iter().any(|(_, row)| ROW_NAMES.contains(&row.name.as_str()))))
         {
@@ -1665,10 +1666,64 @@ mod native {
         if table_style_row_margins(&mut rebuilt).is_err() {
             return;
         }
+        // The DXF writer does not refresh an existing map once the overrides are empty. Keep the
+        // rows for any style with a linked map so stale map cells cannot replace them on reread.
+        let mapped: std::collections::HashSet<_> = doc
+            .objects
+            .iter()
+            .filter_map(|(handle, object)| {
+                if !matches!(object, ObjectType::TableStyle(_)) {
+                    return None;
+                }
+                let dictionary = doc.extension_dictionary_handle(*handle)?;
+                let Some(ObjectType::Dictionary(entries)) = doc.objects.get(&dictionary) else { return None };
+                entries.get("ACAD_ROUNDTRIP_2008_TABLESTYLE_CELLSTYLEMAP").map(|_| *handle)
+            })
+            .collect();
         for (h, object) in &mut doc.objects {
             let ObjectType::TableStyle(style) = object else { continue };
+            if mapped.contains(h) {
+                continue;
+            }
             let Some(ObjectType::TableStyle(generated)) = rebuilt.objects.get(h) else { continue };
+            // Missing rows are reinserted in built-in order. Keep the map if that could reorder
+            // rows, or if legacy DXF row groups omit these border or colour values. Raw DXF codes
+            // can also differ from the in-memory rows used in the comparison.
+            // A legacy fill with no colour rebuilds as a coloured background, so keep the rows.
+            if [&style.title_row_style, &style.header_row_style, &style.data_row_style]
+                .iter()
+                .any(|row| row.fill_enabled && row.fill_color == Color::None)
+                || style.raw_dxf_codes.is_some()
+                || !style.modern_overrides.iter().take(3).map(|(_, row)| row.name.as_str()).eq(ROW_NAMES)
+                || ROW_NAMES.iter().any(|name| style.modern_overrides.iter().filter(|(_, row)| row.name.eq_ignore_ascii_case(name)).count() != 1)
+                || style.modern_overrides.iter().take(3).any(|(_, row)| {
+                    let cell = &row.cell_style;
+                    cell.content_format.content_color == Color::None
+                        || cell.borders.iter().any(|grid| {
+                            grid.border.border_type != TableBorderType::Single
+                                || grid.border.double_line_spacing != 0.0
+                                || grid.border.property_flags != TableCellBorder::default().property_flags
+                        })
+                })
+            {
+                continue;
+            }
+            // DXF does not carry the modern base. Its replacement has symmetric margins and
+            // default spacing, so do not discard rows that depend on a different base.
+            if base_margins(style) != Some(default_base(style)) {
+                continue;
+            }
             let unique = ROW_NAMES.map(|name| style.modern_overrides.iter().filter(|(_, row)| row.name == name).count() == 1);
+            // A retained data row can change the legacy margins written to DXF. Those margins,
+            // rather than the DWG's modern base style, are used to rebuild missing rows on read.
+            // Keep the other rows too when the data row cannot itself be removed.
+            let data_can_be_dropped = unique[2]
+                && style.modern_overrides.iter().filter(|(_, row)| row.name == "_DATA").all(|(key, row)| {
+                    generated.modern_overrides.iter().any(|(generated_key, generated_row)| key == generated_key && row == generated_row)
+                });
+            if !data_can_be_dropped && style.modern_overrides.iter().any(|(_, row)| row.name.eq_ignore_ascii_case("_DATA")) {
+                continue;
+            }
             style.modern_overrides.retain(|(key, row)| {
                 !ROW_NAMES.iter().zip(unique).any(|(name, one)| *name == row.name && one)
                     || !generated.modern_overrides.iter().any(|(generated_key, generated_row)| key == generated_key && row == generated_row)
@@ -3764,6 +3819,68 @@ mod native {
         use super::*;
         use acadrust::entities::{CellRange, EntityType, Table};
 
+        /// A linked stale map must not resurrect its old cells after cleanup and DXF writing.
+        #[test]
+        fn cleanup_does_not_restore_stale_cell_style_map() {
+            use acadrust::objects::{CellStyleMap, DataObject, DataObjectData, NamedTableCellStyle, ObjectType};
+
+            let mut doc = acadrust::CadDocument::new();
+            table_style_row_margins(&mut doc).expect("generate built-in rows");
+            let handle = *doc.objects.iter().find(|(_, object)| matches!(object, ObjectType::TableStyle(_))).expect("table style").0;
+            let Some(ObjectType::TableStyle(style)) = doc.objects.get(&handle) else { panic!("table style") };
+            let expected = style.modern_overrides.clone();
+            assert_eq!(expected.len(), 3);
+
+            let dictionary = doc.ensure_extension_dictionary(handle);
+            let map_handle = doc.allocate_handle();
+            let stale = NamedTableCellStyle { id: 101, name: "StaleCustom".into(), ..Default::default() };
+            let mut map = DataObject::new(DataObjectData::CellStyleMap(CellStyleMap { cells: vec![stale] }));
+            map.handle = map_handle;
+            map.owner = dictionary;
+            map.reactors = vec![dictionary];
+            doc.objects.insert(map_handle, ObjectType::DataObject(map));
+            let Some(ObjectType::Dictionary(entries)) = doc.objects.get_mut(&dictionary) else { panic!("extension dictionary") };
+            entries.add_entry("ACAD_ROUNDTRIP_2008_TABLESTYLE_CELLSTYLEMAP", map_handle);
+            doc.classes.update_defaults();
+
+            drop_built_rows(&mut doc);
+            let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().expect("write DXF");
+            let reread = acadrust::DxfReader::from_reader(std::io::Cursor::new(dxf)).expect("DXF reader").read().expect("read DXF");
+            let Some(ObjectType::TableStyle(style)) = reread.objects.get(&handle) else { panic!("round-tripped table style") };
+            assert_eq!(style.modern_overrides, expected, "the stale map must not replace the current rows");
+        }
+
+        /// A legacy fill with no colour cannot be rebuilt from DXF, so the rows stay (#5290).
+        #[test]
+        fn cleanup_keeps_rows_when_legacy_fill_has_no_colour() {
+            use acadrust::objects::ObjectType;
+            use acadrust::types::Color;
+            for (enabled, colour, kept) in [(true, Color::None, true), (false, Color::None, false), (true, Color::from_index(30), false)] {
+                let mut doc = acadrust::CadDocument::new();
+                table_style_row_margins(&mut doc).expect("generate built-in rows");
+                for object in doc.objects.values_mut() {
+                    let ObjectType::TableStyle(style) = object else { continue };
+                    style.title_row_style.fill_enabled = enabled;
+                    style.title_row_style.fill_color = colour;
+                    for (_, row) in style.modern_overrides.iter_mut().filter(|(_, row)| row.name == "_TITLE") {
+                        row.cell_style.background_color = if enabled { colour } else { Color::None };
+                    }
+                }
+                drop_built_rows(&mut doc);
+                let mut checked = 0;
+                for object in doc.objects.values() {
+                    let ObjectType::TableStyle(style) = object else { continue };
+                    checked += 1;
+                    assert_eq!(
+                        style.modern_overrides.iter().any(|(_, row)| row.name == "_TITLE"),
+                        kept,
+                        "fill_enabled={enabled} fill_color={colour:?}"
+                    );
+                }
+                assert!(checked > 0);
+            }
+        }
+
         #[test]
         fn generated_rows_are_removed_but_custom_rows_are_kept() {
             use acadrust::objects::{NamedTableCellStyle, ObjectType};
@@ -3784,6 +3901,45 @@ mod native {
                 assert_eq!(style.modern_overrides.iter().map(|(_, row)| row.name.as_str()).collect::<Vec<_>>(), ["_HEADER", "Custom"]);
             }
             assert!(checked > 0);
+        }
+
+        #[test]
+        fn cleanup_keeps_rows_depending_on_asymmetric_base_margins() {
+            use acadrust::objects::ObjectType;
+            let mut doc = acadrust::CadDocument::new();
+            for object in doc.objects.values_mut() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                let mut base = acadrust::objects::NamedTableCellStyle::default();
+                base.cell_style.data_flags = 1;
+                base.cell_style.margin_override_flags = 1;
+                base.cell_style.horizontal_margin = style.horizontal_margin;
+                base.cell_style.vertical_margin = style.vertical_margin;
+                base.cell_style.right_margin = style.horizontal_margin + 0.5;
+                base.cell_style.bottom_margin = style.vertical_margin;
+                base.cell_style.horizontal_spacing = ROW_SPACING;
+                base.cell_style.vertical_spacing = ROW_SPACING;
+                style.modern_style = Some(base);
+            }
+            table_style_row_margins(&mut doc).expect("generate rows");
+            let before: Vec<_> = doc
+                .objects
+                .values()
+                .filter_map(|o| match o {
+                    ObjectType::TableStyle(style) => Some(style.modern_overrides.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert!(!before.is_empty());
+            drop_built_rows(&mut doc);
+            let after: Vec<_> = doc
+                .objects
+                .values()
+                .filter_map(|o| match o {
+                    ObjectType::TableStyle(style) => Some(style.modern_overrides.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(after, before);
         }
 
         #[test]
@@ -5672,6 +5828,173 @@ mod tests {
         }
     }
 
+    /// Built-in rows with values or ordering not represented by legacy row groups keep their map.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn built_in_rows_keep_nonlegacy_values_and_order() {
+        use acadrust::objects::{NamedTableCellStyle, ObjectType, TableBorderType};
+        use acadrust::types::Color;
+
+        #[derive(Clone, Copy, Debug)]
+        enum Case {
+            Control,
+            NoBorderColor,
+            DoubleBorder,
+            NoTitleColor,
+            DuplicateTitle,
+            DistinctDuplicateTitle,
+            OutOfOrder,
+        }
+
+        let head = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nEOF\n";
+        let mut doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(head.as_bytes().to_vec())).unwrap().read().unwrap();
+        for object in doc.objects.values_mut() {
+            if let ObjectType::TableStyle(style) = object {
+                give_style_rows(style, &style_rows());
+            }
+        }
+        let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+        let read = |dwg: &[u8]| acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        let rows = |doc: &acadrust::CadDocument| -> Vec<Vec<(i32, NamedTableCellStyle)>> {
+            doc.objects
+                .values()
+                .filter_map(|object| match object {
+                    ObjectType::TableStyle(style) => Some(style.modern_overrides.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        for version in ["AC1024", "AC1027", "AC1032"] {
+            let seed = read(&dxf_to_dwg_as(&dxf, version).unwrap());
+            for case in [
+                Case::Control,
+                Case::NoBorderColor,
+                Case::DoubleBorder,
+                Case::NoTitleColor,
+                Case::DuplicateTitle,
+                Case::DistinctDuplicateTitle,
+                Case::OutOfOrder,
+            ] {
+                let mut source = seed.clone();
+                for object in source.objects.values_mut() {
+                    let ObjectType::TableStyle(style) = object else { continue };
+                    match case {
+                        Case::Control => {}
+                        Case::NoBorderColor => {
+                            let title = &mut style.modern_overrides.iter_mut().find(|(_, row)| row.name == "_TITLE").unwrap().1;
+                            title.cell_style.borders[0].border.color = Color::None;
+                        }
+                        Case::DoubleBorder => {
+                            let header = &mut style.modern_overrides.iter_mut().find(|(_, row)| row.name == "_HEADER").unwrap().1;
+                            header.cell_style.borders[0].border.border_type = TableBorderType::Double;
+                            header.cell_style.borders[0].border.double_line_spacing = 0.125;
+                        }
+                        Case::NoTitleColor => {
+                            style
+                                .modern_overrides
+                                .iter_mut()
+                                .find(|(_, row)| row.name == "_TITLE")
+                                .unwrap()
+                                .1
+                                .cell_style
+                                .content_format
+                                .content_color = Color::None;
+                        }
+                        Case::DuplicateTitle | Case::DistinctDuplicateTitle => {
+                            let mut title = style.modern_overrides.iter().find(|(_, row)| row.name == "_TITLE").unwrap().1.clone();
+                            title.id = 101;
+                            if matches!(case, Case::DistinctDuplicateTitle) {
+                                title.cell_style.content_format.content_color = Color::from_index(6);
+                            }
+                            style.modern_overrides.push((101, title));
+                        }
+                        Case::OutOfOrder => style.modern_overrides.swap(0, 1),
+                    }
+                }
+                let dwg = acadrust::DwgWriter::write_to_vec(&source).unwrap();
+                let before = rows(&read(&dwg));
+                assert_eq!(before.len(), 1, "{version} {case:?}: source style");
+                match case {
+                    Case::DoubleBorder => {
+                        let header = before[0].iter().find(|(_, row)| row.name == "_HEADER").unwrap();
+                        assert_eq!(header.1.cell_style.borders[0].border.border_type, TableBorderType::Double);
+                        assert_eq!(header.1.cell_style.borders[0].border.double_line_spacing, 0.125);
+                    }
+                    Case::NoTitleColor => {
+                        let title = before[0].iter().find(|(_, row)| row.name == "_TITLE").unwrap();
+                        assert_eq!(title.1.cell_style.content_format.content_color, Color::None);
+                    }
+                    Case::NoBorderColor => {
+                        let title = before[0].iter().find(|(_, row)| row.name == "_TITLE").unwrap();
+                        assert_eq!(title.1.cell_style.borders[0].border.color, Color::None);
+                    }
+                    Case::DuplicateTitle | Case::DistinctDuplicateTitle => {
+                        assert_eq!(before[0].iter().filter(|(_, row)| row.name == "_TITLE").count(), 2);
+                    }
+                    Case::OutOfOrder => assert_eq!(before[0][0].1.name, "_HEADER"),
+                    Case::Control => {}
+                }
+                let out = dwg_to_dxf(&dwg).unwrap();
+                let mid = acadrust::DxfReader::from_reader(std::io::Cursor::new(out.clone())).unwrap().read().unwrap();
+                let mid_rows = rows(&mid);
+                assert_eq!(mid_rows.len(), 1, "{version} {case:?}: DXF style");
+                if matches!(case, Case::Control | Case::NoBorderColor) {
+                    assert!(mid_rows[0].is_empty(), "{version} {case:?}: control has no row map");
+                    assert_eq!(
+                        String::from_utf8_lossy(&out).matches("CELLSTYLEMAP").count(),
+                        String::from_utf8_lossy(&dxf).matches("CELLSTYLEMAP").count(),
+                        "{version} {case:?}: control adds no cell style map"
+                    );
+                } else {
+                    assert_eq!(mid_rows, before, "{version} {case:?}: DXF retains row map");
+                }
+                let after = rows(&read(&dxf_to_dwg_as(&out, version).unwrap()));
+                assert_eq!(after, before, "{version} {case:?}: row values and order after round trip");
+            }
+        }
+    }
+
+    /// Built-in title and header rows retain their margins when the data row has its own (#5290).
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn own_data_margins_survive_dwg_to_dxf_to_dwg() {
+        use acadrust::objects::{NamedTableCellStyle, ObjectType};
+        let rows = style_rows();
+        let head = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nEOF\n";
+        let mut doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(head.as_bytes().to_vec())).unwrap().read().unwrap();
+        for o in doc.objects.values_mut() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            give_style_rows(s, &rows);
+        }
+        let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+        let read = |dwg: &[u8]| acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        let cells = |doc: &acadrust::CadDocument| -> Vec<Vec<(i32, NamedTableCellStyle)>> {
+            doc.objects.values().filter_map(|o| if let ObjectType::TableStyle(s) = o { Some(s.modern_overrides.clone()) } else { None }).collect()
+        };
+        for version in ["AC1024", "AC1027", "AC1032"] {
+            let mut source = read(&dxf_to_dwg_as(&dxf, version).unwrap());
+            for o in source.objects.values_mut() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                for (_, row) in s.modern_overrides.iter_mut().filter(|(_, row)| row.name == "_DATA") {
+                    row.cell_style.horizontal_margin += 0.5;
+                    row.cell_style.right_margin += 0.5;
+                }
+            }
+            let dwg = acadrust::DwgWriter::write_to_vec(&source).unwrap();
+            let before = cells(&read(&dwg));
+            assert!(!before.is_empty(), "the drawing has no table style");
+            for style in &before {
+                for (name, margin) in [("_TITLE", 1.0), ("_HEADER", 1.0), ("_DATA", 1.5)] {
+                    let row = style.iter().find(|(_, row)| row.name == name).expect("missing built-in row");
+                    assert_eq!((row.1.cell_style.horizontal_margin, row.1.cell_style.right_margin), (margin, margin), "{name} in source DWG");
+                }
+            }
+            let out = dwg_to_dxf(&dwg).unwrap();
+            let after = cells(&read(&dxf_to_dwg_as(&out, version).unwrap()));
+            assert_eq!(after, before, "{version}: cell styles back in the DWG");
+        }
+    }
+
     /// A 2010+ DWG written from a DXF whose table styles carry the rows' values, and the DXF it
     /// reads back as: the style's margins and the rows' values survive both ways, and the rows
     /// added for the DWG (which a DWG 2010+ keeps in the style, not as a CELLSTYLEMAP) don't add
@@ -5691,6 +6014,13 @@ mod tests {
         }
         assert!(styles > 0, "the drawing has no table style");
         let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+        let has_map = |doc: &acadrust::CadDocument| {
+            doc.objects.values().any(
+                |object| matches!(object, ObjectType::DataObject(data) if matches!(data.data, acadrust::objects::DataObjectData::CellStyleMap(_))),
+            )
+        };
+        let source = acadrust::DxfReader::from_reader(std::io::Cursor::new(dxf.clone())).unwrap().read().unwrap();
+        assert!(!has_map(&source), "source DXF has no map object");
         let dwg = dxf_to_dwg_as(&dxf, "AC1032").unwrap();
         // The DWG itself carries the three rows with the style's margins as an override: without
         // them the reference app reads the margins as 0.06 (#2920).
@@ -5718,6 +6048,7 @@ mod tests {
         }
         // Read back, the style has the margins and the rows' values, as before.
         let back = acadrust::DxfReader::from_reader(std::io::Cursor::new(out)).unwrap().read().unwrap();
+        assert!(!has_map(&back), "round-tripped DXF has no map object");
         let mut checked = 0;
         for o in back.objects.values() {
             let ObjectType::TableStyle(s) = o else { continue };
