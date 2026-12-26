@@ -661,11 +661,18 @@ async fn read_text_scale(connection: &zbus::Connection, schemas: Schemas) -> (Op
     }
 }
 /// GNOME's caret keys, read on GNOME-like sessions only (`CARET_KEY`).
-async fn read_caret(connection: &zbus::Connection, gnome: bool) -> Caret {
+async fn read_caret(connection: &zbus::Connection, gnome: bool, gnome_caret: &GnomeCaret) -> Caret {
     if !gnome {
         return Caret::default();
     }
-    let read = |key: &'static str| read_with(connection, GNOME, key, move |value, legacy| Caret::reply(key, value, legacy));
+    let started = gnome_caret.tick();
+    let read = |key: &'static str| async move {
+        let answer = read_with(connection, GNOME, key, |value, legacy| Caret::reply(key, value, legacy)).await;
+        if let Some(answer) = answer {
+            gnome_caret.learn(answer, started);
+        }
+        answer
+    };
     let (blink, cycle) = zip(read(CARET_KEY), read(CARET_TIME_KEY)).await;
     Caret { blink: blink.and_then(|caret| caret.blink), cycle: cycle.and_then(|caret| caret.cycle) }
 }
@@ -753,7 +760,7 @@ async fn watch_connection(
     // The caret is asked for at the same time, so a portal slow to start answers both or neither, but
     // the theme never waits for it.
     let ((((standard, gnome), (portal_contrast, (motion, gnome_motion, kde_motion))), (text_scale, gnome_text_scale)), caret) =
-        first_of_two(reads, read_caret(&connection, shared.gnome)).await;
+        first_of_two(reads, read_caret(&connection, shared.gnome, gnome_caret)).await;
     let changed = Changed::default();
     let mut answers = Answers {
         standard,
@@ -1255,6 +1262,22 @@ mod tests {
             })?;
             assert_eq!(last, CaretBlink::from_millis(900, 900), "{had}: the changed time stands, not the 1846 ms of the older answer");
         }
+        Ok(())
+    }
+    // Without learning the switch reply as it arrives, the timing change makes the disabled caret blink.
+    #[test]
+    fn a_timing_change_keeps_the_caret_steady_while_the_first_timing_read_waits() -> Result<(), Box<dyn std::error::Error>> {
+        let has = vec![(STANDARD, super::KEY, Value::U32(1)), (GNOME, CARET_KEY, Value::Bool(false)), (GNOME, CARET_TIME_KEY, Value::I32(1846))];
+        let (blink, _) = with_portal(true, has, false, async |portal| {
+            portal.holds.set(&[CARET_TIME_KEY]);
+            portal.until(|_| portal.held.borrow().len() == 1).await;
+            portal.changes(STANDARD, super::KEY, Value::U32(2)).await?;
+            portal.until(|shared| shared.get() == Some(Theme::Light)).await;
+            portal.changes(GNOME, CARET_TIME_KEY, Value::I32(1800)).await?;
+            portal.until(|shared| caret(shared).is_some()).await;
+            Ok(caret(&portal.shared))
+        })?;
+        assert_eq!(blink, Some(CaretBlink::STEADY));
         Ok(())
     }
     // A portal that had no answer is followed once it says that the color scheme changed. A session that ended instead gives
