@@ -653,8 +653,9 @@ impl<'a> GlyphsPanel<'a> {
                 Row::new().id(picker_ids.with("category-controls")).fill_width().show(ui, |ui, _| category_controls(ui));
             }
             // Only a pick is saved, also one of the entry shown in place of a category the face lacks.
-            // The host can change the face under an open list: a preview the new face lacks no longer counts.
+            // The host can change the face under an open list: a preview or pick the new face lacks no longer counts.
             let preview = preview.filter(|id| offers(id));
+            let picked_category = picked_category.filter(|id| offers(id));
             let category = preview.clone().or_else(|| picked_category.clone()).unwrap_or(shown);
             *cx.memory::<CategoryPreview>() = CategoryPreview(preview);
             if let Some(picked) = picked_category {
