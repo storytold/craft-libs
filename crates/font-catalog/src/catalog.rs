@@ -968,8 +968,8 @@ pub fn open_font_file(path: &Path) -> std::io::Result<std::fs::File> {
 /// Up to 256 fonts from the Mac suitcase at `path`, from one read of its resource fork: [`FaceInfo::index`] is a face's
 /// place in the list. Empty when the file isn't a suitcase, and off macOS. A fork past the 256 MiB read cap gives the
 /// fonts of that prefix. An error when the file or its fork can't be read now, which a later call may be able to.
-/// It isn't checked against confined folders: [`Catalog::load_faces_within`] loads the cataloged faces of a suitcase from
-/// one read with that check.
+/// It isn't checked against confined folders: [`FaceInfo::read_suitcase_fonts`] reads the suitcase of a cataloged face with
+/// that check, and [`Catalog::load_faces_within`] loads the cataloged faces of one.
 pub fn read_suitcase_fonts(path: &Path) -> std::io::Result<Vec<Vec<u8>>> {
     let meta = std::fs::metadata(path)?;
     if crate::suitcase::check_suitcase_of(path, &meta)? { crate::suitcase::read_fonts(path, None) } else { Ok(Vec::new()) }
