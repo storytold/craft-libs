@@ -638,6 +638,7 @@ pub(crate) trait ErasedPass<'a> {
     fn gesture_gate(&mut self);
     fn edit_intents(&mut self);
     fn scrub_by_label(&mut self);
+    fn expand_clicks(&mut self);
     fn update(&mut self);
     fn overlay(&mut self, overlays: &mut OverlayUi<'_>);
     fn apply_values(&mut self) -> steps::ValueEdit;
@@ -1480,6 +1481,7 @@ fn update_steps(p: &mut Pass<'_, '_, '_>, env: &Env, h: &HostStep) {
     // 9 update
     p.trace.mark(Step::Update);
     e.gesture_gate();
+    e.expand_clicks();
     steps::update_inputs(e.core());
     overlay::drive_toggles(e.core(), facts.overlays, facts.name);
     e.edit_intents();
