@@ -4134,8 +4134,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.report.actions.extend(action.into_iter().map(Proposed::from));
         }
         if let Some(item) = work.picked {
-            // The menu of the column's own bar is no panel's: a hold on the first panel does not stop it.
-            self.run_item(first, item);
+            match item {
+                // The bar's own rows are no panel's: a hold on the first panel does not stop them.
+                GroupItem::CollapseToIcons | GroupItem::AutoCollapse => self.run_item(first, item),
+                // Any other row is one of the host's for the first panel.
+                _ => self.pick(first, item),
+            }
         }
         if let Some((panel, item)) = work.icon_picked {
             self.pick(&panel, item);

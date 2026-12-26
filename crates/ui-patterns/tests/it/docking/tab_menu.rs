@@ -5,9 +5,9 @@
 use craft_behavior::Axis;
 use craft_behavior::Mixed;
 use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, StackEntry, Workspace};
-use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Tracked};
+use craft_ui::contract::{Bind, BodyCx, Entry, PlainData, Role, Tracked};
 use craft_ui::docking::{DockConfig, DockEvent, DockPanels, PanelSpec, PanelSpecs};
-use craft_ui::menu::PanelRow;
+use craft_ui::menu::{GroupItem, PanelRow};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -422,5 +422,61 @@ fn a_column_bar_s_menu_ends_with_the_host_s_tab_rows() {
         let rows = open_menu(&mut fixture);
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert!(!rows.iter().any(|row| row == first || row == HOST_ROW), "the bar keeps its own menu without the option: {rows:?}");
+    }
+}
+
+/// A host whose tab rows are a Close of its own and a row the user hid, and which holds its closing commands while
+/// `held` is on.
+struct ClosesAndHides {
+    held: bool,
+}
+
+impl DockPanels<usize> for ClosesAndHides {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn tab_rows(&mut self, _: &usize) -> Vec<PanelRow> {
+        let hidden = PanelRow::Submenu(Label::from(HOST_ROW), Vec::new());
+        vec![PanelRow::Item(Entry::new(GroupItem::ClosePanel, Label::from("Host Close"))), PanelRow::Hidden(Box::new(hidden))]
+    }
+
+    fn dock_command_enabled(&self, _: &usize, command: craft_ui::docking::DockCommands) -> bool {
+        !(self.held && command == craft_ui::docking::DockCommands::ClosePanel)
+    }
+}
+
+/// In the menu of a column's bar, Show All Menu Items shows the host's hidden rows until the menu closes, and a dock row
+/// of the host's obeys the host's hold on the first panel, as in the tab menu.
+#[trial]
+fn a_column_bar_s_host_rows_can_be_revealed_and_obey_the_host_s_hold() {
+    const SHOW_ALL: &str = "Show All Menu Items";
+    for held in [false, true] {
+        let column = Column::new(vec![Group::new(vec![0, 1], 0)]);
+        let dock = Node::dock(DockEdge::Start, vec![column]);
+        let root = Node::split(Axis::X, SplitSize::FixedFirst(EXPANDED_COLUMN), dock, Node::tabs(vec![2], 0));
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let (shared, specs) = (Rc::clone(&workspace), Tracked::new(Specs::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut shown = shared.borrow().clone();
+            DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut ClosesAndHides { held }, option_on()).show(ui);
+            *shared.borrow_mut() = shown;
+        });
+        fixture.room(Vec2::new(1200.0, 600.0)).settle();
+        let bar = fixture.by_label("Move panel column").expect("the column's bar").center();
+
+        right_click(&mut fixture, bar);
+        assert!(fixture.by_label(HOST_ROW).is_none(), "the hidden row is left out");
+        let show_all = fixture.by_label(SHOW_ALL).expect("the menu offers the hidden row");
+        fixture.click(&show_all).idle(3);
+        assert!(fixture.by_label(HOST_ROW).is_some(), "the open menu shows the hidden row");
+        assert!(fixture.by_label(SHOW_ALL).is_none(), "with every row shown, Show All Menu Items goes");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+        assert!(fixture.by_label("Host Close").is_none(), "Escape closed the menu");
+
+        right_click(&mut fixture, bar);
+        assert!(fixture.by_label(HOST_ROW).is_none(), "the next opening hides the row again");
+        let close = fixture.by_label("Host Close").expect("the host's Close row");
+        fixture.click(&close).idle(3);
+        let open = workspace.borrow().layout().panels().contains(&&0);
+        assert_eq!(open, held, "the host's Close closes the first panel unless the host holds it");
     }
 }

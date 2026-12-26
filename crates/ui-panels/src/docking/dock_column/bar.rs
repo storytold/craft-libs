@@ -5,10 +5,11 @@ use crate::buttons::IconButton;
 use crate::buttons::icon_button::IconButtonStyleKey;
 use crate::contract::overlay::Trigger;
 use crate::contract::{Access, MemoProps, MemoView, Name, Outbox, PaintUi, Props as _, Role, Show as _, ShowContainer as _};
-use crate::docking::group::GroupGrip;
+use crate::docking::group::{GroupGrip, SHOW_HIDDEN, ShowHidden};
 use crate::docking::{ColumnArrow, DockWords, DragUnit, GroupDrag, PanelKey, PanelSpec};
 use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow};
 use crate::runtime::env::Label;
+use crate::runtime::memory::{sub, with_shown};
 use craft_behavior::PartKey;
 use craft_behavior::dock::{Column, DockEdge};
 use craft_theme::variant::Tone;
@@ -190,12 +191,22 @@ fn column_bar<P: Clone + Hash + Send + Sync + 'static>(props: &mut BarProps<'_, 
             .checked(props.auto_collapse),
     );
     let rows: Vec<_> = collapse.into_iter().chain([auto]).collect();
-    let picked = Menu::new(Label::from(words.panels.as_str().to_owned())).opened_by(&held.response, Trigger::Context).show(ui, |ui, _| {
+    let (ctx, owner) = (ui.ctx().clone(), held.response.id);
+    let hidden_id = sub(owner, SHOW_HIDDEN);
+    let show_hidden = with_shown(&ctx, owner, hidden_id, |shown: &mut ShowHidden| shown.0);
+    let menu = Menu::new(Label::from(words.panels.as_str().to_owned())).opened_by(&held.response, Trigger::Context).show(ui, |ui, _| {
         let mut rows = rows.clone();
         rows.extend(after.into_iter().flat_map(|after| after()));
-        PanelMenu::new(Vec::new(), rows).show(ui).picked
+        PanelMenu::new(Vec::new(), rows).show_hidden(show_hidden).show(ui)
     });
-    if let Some(item) = picked.inner.flatten() {
+    // Show All Menu Items keeps the menu open, with every row from the next pass on; a closed menu hides them again.
+    let open = menu.output.closed.is_none();
+    let show_all = menu.inner.is_some_and(|shown| open && (show_hidden || shown.show_all));
+    if show_all != show_hidden {
+        with_shown(&ctx, owner, hidden_id, |shown: &mut ShowHidden| shown.0 = show_all);
+        ctx.request_repaint();
+    }
+    if let Some(item) = menu.inner.and_then(|shown| shown.picked) {
         props.sent.send(BarEvent::Picked(item));
     }
     // The grip takes no room in flow; the run covers the band, so the pointer over it runs it again.
