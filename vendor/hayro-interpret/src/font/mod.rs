@@ -165,6 +165,11 @@ impl OutlineGlyph {
     ///
     /// Returns `None` for Type1 fonts. Craft patch (flatten): Type1C (`FontFile3`) fonts return
     /// their CFF bytes.
+    ///
+    /// Also returns `None` for a letter that a Type0 font composes from a base letter and an
+    /// accent (its [`glyph_id`](Self::glyph_id) is at or above `COMPOSITE_GLYPH_BASE`): the
+    /// substitute font has no glyph with that id, so callers such as `prepress::flatten` must
+    /// fall back to [`outline`](Self::outline).
     pub fn font_data(&self) -> Option<OutlineFontData> {
         // A composed letter has an outline but no glyph with this id in the substitute.
         if matches!(&self.font, OutlineFont::Type0(_)) && self.id.to_u32() >= standard_font::COMPOSITE_GLYPH_BASE {
