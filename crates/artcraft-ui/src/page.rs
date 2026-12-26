@@ -4,6 +4,7 @@ use std::fmt::Debug;
 use std::hash::Hash;
 
 use craft_behavior::IconId;
+use craft_i18n::base_direction;
 use craft_theme::ControlSize;
 use craft_theme::variant::{Tone, Variant};
 use craft_ui::buttons::{Button, IconButtonShape, Link};
@@ -17,7 +18,7 @@ use craft_ui::runtime::focus::{FocusRequest, focus_in_run};
 use craft_ui::style::{Ink, Span, TypeRole};
 use egui::Ui;
 
-use crate::account::{Account, AccountAction, Installation, SignedIn, WebPage};
+use crate::account::{Account, AccountAction, Installation, SignedIn, WebPage, in_own_direction};
 use crate::by_person;
 use crate::look::plate;
 use crate::notices::{AccountNotices, FocusIn, Kind, NoticePress};
@@ -113,7 +114,9 @@ fn identity(ui: &mut Ui, words: &ArtCraftWords, signed_in: &SignedIn) -> Option<
     let mut pressed = false;
     Row::new().fill_width().wrap(true).align(RowAlign::SpaceBetween).id_salt("identity").show(ui, |ui, _| {
         let name = signed_in.name.as_str();
-        Text::styled(strong_name(words.signed_in_as.fill(&[("name", name)]), name)).elide(Elide::End).show(ui);
+        let line = words.signed_in_as.fill(&[("name", name)]);
+        let drawn = in_own_direction(&Env::of(ui), line.clone());
+        Text::styled(strong_name(drawn, name)).label(line).elide(Elide::End).show(ui);
         pressed |= clicked(&Button::new(words.sign_out_open.clone()).id_salt("sign out").show(ui));
     });
     pressed.then_some(AccountAction::SignOut)
@@ -134,7 +137,16 @@ fn strong_name(line: String, name: &str) -> Vec<Span<'static>> {
 fn website(ui: &mut Ui, words: &ArtCraftWords, signed_in: &SignedIn) -> Option<AccountAction> {
     let mut action = None;
     Stack::new().id_salt("website").show(ui, |ui, _| {
-        note(ui, format!("{} {}", words.on_website.as_str(), check_website(words, signed_in)));
+        let env = Env::of(ui);
+        let (about, check) = (words.on_website.as_str(), check_website(words, signed_in));
+        // One of the two can be in another language, when only the other is translated. Each then has its own direction.
+        let line = format!("{about} {check}");
+        let drawn = if base_direction(about) == base_direction(&check) {
+            in_own_direction(&env, line.clone())
+        } else {
+            format!("{} {}", in_own_direction(&env, about.to_owned()), in_own_direction(&env, check))
+        };
+        Text::styled(vec![Span::new(drawn)]).label(line).role(TypeRole::Label).shade(Shade::Muted).show(ui);
         Row::new().wrap(true).gap(Gap::Section).id_salt("links").show(ui, |ui, _| {
             action = action.or(page_link(ui, words, words.website.clone(), WebPage::Website));
             action = action.or(page_link(ui, words, words.help.clone(), WebPage::Help));

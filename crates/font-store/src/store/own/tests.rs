@@ -467,8 +467,8 @@ fn what_takes_a_links_place_during_a_removal_is_never_deleted() {
         if taken_again {
             // Neither replaces the other, and the error tells where the first is.
             assert_eq!(read(a_folder, &folder), "second");
-            let kept = aside.join(&entries(&aside)[0]).join("removed");
-            assert_eq!(read(a_folder, &kept), "first");
+            let kept = aside.join(&entries(&aside)[0]);
+            assert_eq!(read(a_folder, &kept.join("removed")), "first");
             assert!(what.contains(kept.to_str().unwrap()), "{what}");
             std::fs::remove_dir_all(&aside).unwrap();
         } else {
@@ -477,6 +477,29 @@ fn what_takes_a_links_place_during_a_removal_is_never_deleted() {
         }
         let _ = std::fs::remove_file(&folder).or_else(|_| std::fs::remove_dir_all(&folder));
     }
+}
+
+/// Just before a removal moves the link, a folder takes its place and the folder of removals is renamed.
+#[cfg(unix)]
+#[test]
+fn what_takes_a_links_place_goes_back_from_a_folder_of_removals_that_moved() {
+    let f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Regular", 500)]);
+    let (folder, elsewhere) = (f.folder(&family), f.root.join("elsewhere"));
+    std::fs::rename(&folder, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
+    let swap = |from: &Path, _: &Path| {
+        if from == folder {
+            std::fs::rename(f.store.dir.join(super::super::REMOVING), f.root.join("moved")).unwrap();
+            std::fs::remove_file(&folder).unwrap();
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("Mine.ttf"), "mine").unwrap();
+        }
+        Ok(())
+    };
+    assert!(matches!(f.store.remove_files_with(SOURCE, "My Sans", None, &swap), Err(Error::Io { .. })));
+    assert_eq!(f.store.installed_family(SOURCE, "My Sans").as_ref(), Some(&family));
+    assert_eq!(std::fs::read_to_string(folder.join("Mine.ttf")).unwrap(), "mine");
 }
 
 /// The folder was checked, and a link to a folder with files of the same names is in its place when the files move.
@@ -519,6 +542,141 @@ fn a_link_that_takes_the_folders_place_meanwhile_is_not_followed() {
     f.store.remove_files_with(SOURCE, "My Sans", None, &swap).unwrap();
     assert_untouched();
     assert!(is_link(&folder) && entries(&moved).is_empty());
+}
+
+/// A link to a folder with the same files takes the folder's place just before the installed files
+/// are compared with the new ones.
+#[cfg(unix)]
+#[test]
+fn an_install_compares_the_files_of_the_folder_it_holds() {
+    for damaged in [true, false] {
+        let mut f = Fixture::new();
+        let regular = font("My Sans", "Regular", 500);
+        let family = f.install(&[&regular]);
+        let name = family.files[0].name.clone();
+        let (folder, elsewhere, moved) = (f.folder(&family), f.root.join("elsewhere"), f.root.join("moved"));
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join(&name), &regular).unwrap();
+        if damaged {
+            std::fs::write(folder.join(&name), b"damaged").unwrap();
+        }
+        let before = std::fs::read(folder.join(&name)).unwrap();
+        // The first check is before the given font is read, the second after the folder is held.
+        let checks = AtomicUsize::new(0);
+        f.store.own_file = Some(Box::new({
+            let (folder, elsewhere, moved) = (folder.clone(), elsewhere.clone(), moved.clone());
+            move || {
+                if checks.fetch_add(1, Ordering::Relaxed) == 1 {
+                    std::fs::rename(&folder, &moved).unwrap();
+                    std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
+                }
+            }
+        }));
+        let moves = AtomicUsize::new(0);
+        let count = |_: &Path, _: &Path| {
+            moves.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        };
+        assert_eq!(refusal(f.store.install_own_with(APP, &[&regular], &count)), OwnFontError::InTheWay(folder), "damaged: {damaged}");
+        // The damaged file is repaired, which a look at the linked folder's good file would not start.
+        assert_eq!(moves.load(Ordering::Relaxed), usize::from(damaged), "damaged: {damaged}");
+        assert_eq!(std::fs::read(moved.join(&name)).unwrap(), before);
+        assert_eq!(entries(&elsewhere), std::slice::from_ref(&name));
+        assert_eq!(std::fs::read(elsewhere.join(&name)).unwrap(), regular);
+    }
+}
+
+/// Neither an install nor the sweep of old temporary folders follows a link to one.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_place_of_the_temporary_folders_is_not_followed() {
+    let f = Fixture::new();
+    let (staging, elsewhere) = (f.store.dir.join(super::super::STAGING), f.root.join("elsewhere"));
+    let theirs = elsewhere.join("theirs");
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::write(theirs.join("Mine.ttf"), b"mine").unwrap();
+    let old = std::time::SystemTime::now() - 2 * super::super::STALE;
+    std::fs::File::open(&theirs).unwrap().set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &staging).unwrap();
+
+    f.store.sweep_staging();
+    assert_eq!(entries(&theirs), ["Mine.ttf"]);
+    let regular = font("My Sans", "Regular", 500);
+    assert!(matches!(f.store.install_own_family(APP, &[&regular]), Err(OwnInstallError::Store(Error::Io { .. }))));
+    assert_eq!(entries(&elsewhere), ["theirs"]);
+    assert!(f.store.installed().is_empty());
+
+    std::fs::remove_file(&staging).unwrap();
+    f.assert_holds(&f.install(&[&regular]), &[]);
+}
+
+/// A link takes the place of the temporary folders once one was made there.
+#[cfg(unix)]
+#[test]
+fn a_temporary_folder_is_not_reached_through_a_link() {
+    let f = Fixture::new();
+    let stage = Stage::new(&f.store.dir).unwrap();
+    let staged = stage.write("A.ttf", b"font").unwrap();
+    let (staging, elsewhere, moved) = (f.store.dir.join(super::super::STAGING), f.root.join("elsewhere"), f.root.join("moved"));
+    let same_name = elsewhere.join(stage.dir.file_name().unwrap());
+    std::fs::create_dir_all(&same_name).unwrap();
+    std::fs::write(same_name.join("A.ttf.part"), b"mine").unwrap();
+    std::fs::rename(&staging, &moved).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &staging).unwrap();
+
+    let family = f.store.dir.join("family");
+    assert!(Commit::apply(Folder::hold(&family).unwrap(), &stage.dir, &[("A.ttf".into(), staged)], &go_on).is_err());
+    assert!(stage.write("B.ttf", b"font").is_err());
+    drop(stage);
+    assert_eq!(entries(&same_name), ["A.ttf.part"]);
+    assert!(!family.exists());
+}
+
+/// The temporary folder is renamed once an install has moved a file out to it, and the next file
+/// can't be moved in.
+#[cfg(unix)]
+#[test]
+fn an_install_that_fails_puts_files_back_from_a_temporary_folder_that_moved() {
+    let f = Fixture::new();
+    let (regular, bold) = (font("My Sans", "Regular", 500), font("My Sans", "Bold", 500));
+    let family = f.install(&[&regular, &bold]);
+    let (folder, staging) = (f.folder(&family), f.store.dir.join(super::super::STAGING));
+    for name in names(&family) {
+        std::fs::write(folder.join(name), b"damaged").unwrap();
+    }
+    let moves = AtomicUsize::new(0);
+    let fail = |_: &Path, _: &Path| {
+        if moves.fetch_add(1, Ordering::Relaxed) == 0 {
+            return Ok(());
+        }
+        std::fs::rename(&staging, f.root.join("moved"))?;
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    };
+    let failed = f.store.install_own_with(APP, &[&regular, &bold], &fail);
+    assert!(matches!(failed, Err(OwnInstallError::Store(Error::Io { .. }))));
+    assert_eq!(entries(&folder), names(&family));
+    assert!(names(&family).iter().all(|n| std::fs::read(folder.join(n)).unwrap() == b"damaged"));
+}
+
+/// A folder has the name of a font file, in the folder of an index's family.
+#[test]
+fn an_install_that_is_undone_puts_back_a_folder_it_replaced() {
+    let f = Fixture::new();
+    let family = f.store.dir.join("family");
+    let replaced = family.join("A.ttf");
+    std::fs::create_dir_all(&replaced).unwrap();
+    std::fs::write(replaced.join("mine.txt"), b"mine").unwrap();
+    std::fs::write(family.join("B.ttf"), b"old").unwrap();
+
+    let stage = Stage::new(&f.store.dir).unwrap();
+    let staged = ["A.ttf", "B.ttf"].map(|name| (name.to_string(), stage.write(name, b"new").unwrap()));
+    let commit = Commit::apply(Folder::ByPath(family.clone()), &stage.dir, &staged, &go_on).unwrap();
+    assert!(staged.iter().all(|(name, _)| std::fs::read(family.join(name)).unwrap() == b"new"));
+    commit.undo();
+    drop(stage);
+    assert_eq!(entries(&family), ["A.ttf", "B.ttf"]);
+    assert_eq!(std::fs::read(replaced.join("mine.txt")).unwrap(), b"mine");
+    assert_eq!(std::fs::read(family.join("B.ttf")).unwrap(), b"old");
 }
 
 #[test]
@@ -807,6 +965,618 @@ fn copies_withdrawn_while_a_new_build_goes_in_stay_withdrawn() {
         assert!(f.store.available_files(SOURCE, "My Sans").is_empty() && !copy.exists(), "replace: {replace}");
         assert!(f.listed("Late-Regular").is_some(), "the fonts are scanned again after the withdrawal, replace: {replace}");
     }
+}
+
+/// The withdrawal deletes the copies, but can't save the ledger without them.
+#[test]
+fn a_withdrawal_whose_last_save_fails_stays_withdrawn() {
+    let [old, new] = [500, 600].map(|width| font("My Sans", "Regular", width));
+    let ledger_name = super::super::os_fonts::LEDGER;
+    for (replace, copy_left) in [(false, false), (true, false), (false, true)] {
+        let mut f = Fixture::new();
+        let read = f.install(&[&old]);
+        let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+        // A file the system has too: the ledger lists it, and there is no copy to delete.
+        let system = f.root.join("System.ttf");
+        std::fs::write(&system, &old).unwrap();
+        let ledger = f.store.dir.join(ledger_name);
+        let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+        let files = json["families"][0]["files"].as_array_mut().unwrap();
+        let mut present = files[0].clone();
+        present["mechanism"] = "present".into();
+        present["store_file"] = "Present.ttf".into();
+        present["path"] = system.to_str().unwrap().into();
+        files.push(present);
+        std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+
+        // A folder takes the ledger's place right before its second save.
+        let saves = AtomicUsize::new(0);
+        f.store.before_write = Some(Box::new(move |path| {
+            if path.ends_with(ledger_name) && saves.fetch_add(1, Ordering::Relaxed) == 1 {
+                std::fs::rename(path, path.with_extension("saved")).unwrap();
+                std::fs::create_dir(path).unwrap();
+            }
+        }));
+        assert!(f.store.withdraw(SOURCE, "My Sans").unwrap().is_empty());
+        f.store.before_write = None;
+        std::fs::remove_dir(&ledger).unwrap();
+        std::fs::rename(ledger.with_extension("saved"), &ledger).unwrap();
+        assert!(!copy.exists() && f.store.is_available(SOURCE, "My Sans"), "the ledger still lists the copy");
+        if copy_left {
+            // A crash before the copy was deleted leaves the same ledger.
+            std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+            std::fs::write(aside, &old).unwrap();
+        }
+
+        let updated = if replace {
+            f.store.replace_own_family(&read, &[&new], &Cancel::new()).unwrap()
+        } else {
+            f.store.install_own_family(APP, &[&new]).unwrap()
+        };
+        f.assert_holds(&updated, &[]);
+        let copies = f.store.available_files(SOURCE, "My Sans");
+        assert_eq!(contents(&copies), vec![new.clone(); usize::from(copy_left)], "replace: {replace}, copy left: {copy_left}");
+        assert_eq!(f.store.is_available(SOURCE, "My Sans"), copy_left, "replace: {replace}");
+
+        // The user can still make them.
+        let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+        assert_eq!(contents(&copies), std::slice::from_ref(&new));
+        assert!(!std::fs::read_to_string(&ledger).unwrap().contains("withdrawing"));
+    }
+}
+
+/// Makes "My Sans" available, then lists its only copy as a crash in a withdrawal does. Returns it.
+fn withdrawal_stopped(f: &Fixture) -> PathBuf {
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+    let ledger = f.store.dir.join(super::super::os_fonts::LEDGER);
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    let file = &mut json["families"][0]["files"][0];
+    file["state"] = "adding".into();
+    file["withdrawing"] = true.into();
+    std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+    copy
+}
+
+/// A crash left the copy aside, and a folder or another program's file is where it would go back.
+#[test]
+fn a_withdrawal_goes_through_when_its_copy_has_no_place_to_go_back_to() {
+    for folder in [true, false] {
+        let f = Fixture::new();
+        let copy = withdrawal_stopped(&f);
+        let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+        std::fs::rename(&copy, &aside).unwrap();
+        if folder {
+            std::fs::create_dir(&copy).unwrap();
+        } else {
+            std::fs::write(&copy, b"another program's").unwrap();
+        }
+
+        f.install(&[&font("My Sans", "Regular", 600)]);
+        assert!(!f.store.is_available(SOURCE, "My Sans"), "folder: {folder}");
+        assert!(!aside.exists(), "folder: {folder}");
+        if folder {
+            assert!(copy.is_dir());
+        } else {
+            assert_eq!(std::fs::read(&copy).unwrap(), b"another program's");
+        }
+    }
+}
+
+/// A folder is where the copy would go back, and the copy can't be read, or can't be deleted.
+#[cfg(unix)]
+#[test]
+fn a_copy_a_withdrawal_left_aside_stays_listed_until_it_is_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    let set_mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    for unreadable in [true, false] {
+        let f = Fixture::new();
+        let copy = withdrawal_stopped(&f);
+        let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+        std::fs::rename(&copy, &aside).unwrap();
+        std::fs::create_dir(&copy).unwrap();
+        let (held, mode, usual) = if unreadable { (aside.as_path(), 0o000, 0o644) } else { (aside.parent().unwrap(), 0o555, 0o755) };
+        set_mode(held, mode);
+        if unreadable && std::fs::read(&aside).is_ok() {
+            return; // Modes don't hold root back.
+        }
+        f.install(&[&font("My Sans", "Regular", 600)]);
+        let listed = f.store.available_files(SOURCE, "My Sans");
+        set_mode(held, usual);
+        assert_eq!(listed, std::slice::from_ref(&copy), "unreadable: {unreadable}");
+        assert!(aside.exists(), "unreadable: {unreadable}");
+
+        f.install(&[&font("My Sans", "Regular", 700)]);
+        assert!(!f.store.is_available(SOURCE, "My Sans"), "unreadable: {unreadable}");
+        assert!(!aside.exists() && copy.is_dir(), "unreadable: {unreadable}");
+    }
+}
+
+/// The user withdraws the family again while the copy a crash left aside can't be read, and a folder
+/// is in its place. Another program may have changed it, so it goes only once it can be checked.
+#[cfg(unix)]
+#[test]
+fn withdrawing_again_deletes_only_an_unchanged_copy_left_aside() {
+    use std::os::unix::fs::PermissionsExt;
+    for changed in [false, true] {
+        let f = Fixture::new();
+        let copy = withdrawal_stopped(&f);
+        let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+        std::fs::rename(&copy, &aside).unwrap();
+        std::fs::create_dir(&copy).unwrap();
+        if changed {
+            std::fs::write(&aside, b"another program's").unwrap();
+        }
+        let set_mode = |mode| std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(mode)).unwrap();
+        set_mode(0o000);
+        if std::fs::read(&aside).is_ok() {
+            return; // Modes don't hold root back.
+        }
+        assert!(matches!(f.store.withdraw(SOURCE, "My Sans"), Err(Error::Io { .. })), "changed: {changed}");
+        assert!(aside.exists() && f.store.is_available(SOURCE, "My Sans"), "changed: {changed}");
+
+        set_mode(0o644);
+        assert!(f.store.withdraw(SOURCE, "My Sans").unwrap().is_empty(), "changed: {changed}");
+        assert!(!f.store.is_available(SOURCE, "My Sans"), "changed: {changed}");
+        assert_eq!(std::fs::read(&aside).ok(), changed.then(|| b"another program's".to_vec()));
+        assert!(copy.is_dir(), "changed: {changed}");
+    }
+}
+
+/// A link to a file with the copy's bytes is where the copy would go back. The link and its file
+/// stay, and the copy a crash left aside goes once it can be read.
+#[cfg(unix)]
+#[test]
+fn a_copy_left_aside_goes_when_a_link_takes_its_place() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let copy = withdrawal_stopped(&f);
+    let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+    std::fs::rename(&copy, &aside).unwrap();
+    let elsewhere = f.root.join("Elsewhere.ttf");
+    let bytes = std::fs::read(&aside).unwrap();
+    std::fs::write(&elsewhere, &bytes).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &copy).unwrap();
+    let set_mode = |mode| std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o000);
+    if std::fs::read(&aside).is_ok() {
+        return; // Modes don't hold root back.
+    }
+    f.install(&[&font("My Sans", "Regular", 600)]);
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy));
+    assert!(matches!(f.store.withdraw(SOURCE, "My Sans"), Err(Error::Io { .. })));
+    assert!(aside.exists());
+    // No copy is in place that another family with the same PostScript name would conflict with.
+    f.install(&[&font("MySans", "Regular", 500)]);
+    assert_eq!(f.store.make_available(SOURCE, "MySans").unwrap().len(), 1);
+    f.store.withdraw(SOURCE, "MySans").unwrap();
+    // The link leads to a system font now, which does conflict.
+    let fonts = f.root.join("system/usr/share/fonts");
+    std::fs::create_dir_all(&fonts).unwrap();
+    let elsewhere = fonts.join("System.ttf");
+    std::fs::write(&elsewhere, &bytes).unwrap();
+    std::fs::remove_file(&copy).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &copy).unwrap();
+    let refused = f.store.make_available(SOURCE, "MySans");
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+
+    set_mode(0o644);
+    f.install(&[&font("My Sans", "Regular", 700)]);
+    assert!(!f.store.is_available(SOURCE, "My Sans") && !aside.exists());
+    assert!(copy.is_symlink());
+    assert_eq!(std::fs::read(&elsewhere).unwrap(), bytes);
+}
+
+/// A crash left the copy aside, and another program put the same file in its place.
+#[test]
+fn a_copy_left_aside_goes_when_the_same_file_takes_its_place() {
+    let f = Fixture::new();
+    let copy = withdrawal_stopped(&f);
+    let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+    std::fs::copy(&copy, &aside).unwrap();
+
+    // A change to another family settles this one too.
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    f.store.make_available(SOURCE, "Other Sans").unwrap();
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy));
+    assert!(copy.is_file() && !aside.exists());
+}
+
+/// The same, while the copy left aside can't be read, or can't be deleted.
+#[cfg(unix)]
+#[test]
+fn a_copy_left_aside_stays_listed_when_the_same_file_takes_its_place() {
+    use std::os::unix::fs::PermissionsExt;
+    let set_mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    for unreadable in [true, false] {
+        let f = Fixture::new();
+        let copy = withdrawal_stopped(&f);
+        let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+        std::fs::copy(&copy, &aside).unwrap();
+        let (held, mode, usual) = if unreadable { (aside.as_path(), 0o000, 0o644) } else { (aside.parent().unwrap(), 0o555, 0o755) };
+        set_mode(held, mode);
+        if unreadable && std::fs::read(&aside).is_ok() {
+            return; // Modes don't hold root back.
+        }
+        // Changes to another family settle this one too.
+        f.install(&[&font("Other Sans", "Regular", 500)]);
+        f.store.make_available(SOURCE, "Other Sans").unwrap();
+        let withdrawn = f.store.withdraw(SOURCE, "My Sans");
+        let left = aside.exists() && copy.is_file();
+        set_mode(held, usual);
+        assert!(matches!(withdrawn, Err(Error::Io { .. })), "unreadable: {unreadable}, {withdrawn:?}");
+        assert!(left, "unreadable: {unreadable}");
+        assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy), "unreadable: {unreadable}");
+
+        f.store.withdraw(SOURCE, "Other Sans").unwrap();
+        assert!(!aside.exists() && copy.is_file(), "unreadable: {unreadable}");
+        assert!(f.store.withdraw(SOURCE, "My Sans").unwrap().is_empty(), "unreadable: {unreadable}");
+        assert!(!copy.exists(), "unreadable: {unreadable}");
+    }
+}
+
+/// The same where the system lists fonts, which it doesn't do for this one: the file another program
+/// put in the copy's place is still that program's after the copy left aside is deleted.
+#[cfg(unix)]
+#[test]
+fn a_copy_left_aside_never_replaces_the_same_file_in_its_place() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let f = Fixture::like_windows();
+    let copy = withdrawal_stopped(&f);
+    let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+    std::fs::copy(&copy, &aside).unwrap();
+    let inode = || std::fs::metadata(&copy).unwrap().ino();
+    let before = inode();
+    let folder = copy.parent().unwrap();
+    let set_mode = |mode| std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o555);
+    if std::fs::write(folder.join("probe"), b"").is_ok() {
+        set_mode(0o755);
+        return; // Modes don't hold root back.
+    }
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    // Another thread has no font values: the withdrawal unregistered the copy.
+    std::thread::scope(|s| {
+        let run = s.spawn(|| {
+            // Changes to another family settle this one too.
+            f.store.make_available(SOURCE, "Other Sans").unwrap();
+            assert!(aside.exists());
+            set_mode(0o755);
+            f.store.withdraw(SOURCE, "Other Sans").unwrap();
+        });
+        run.join().unwrap();
+    });
+    assert!(!aside.exists());
+    assert_eq!(inode(), before);
+}
+
+/// The same, but the other program's file goes before the copy left aside can be read: the copy goes
+/// back and stays listed.
+#[cfg(unix)]
+#[test]
+fn a_copy_left_aside_stays_listed_when_the_same_file_goes_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::like_windows();
+    let copy = withdrawal_stopped(&f);
+    let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+    std::fs::copy(&copy, &aside).unwrap();
+    std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&aside).is_ok() {
+        return; // Modes don't hold root back.
+    }
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    // Another thread has no font values: the withdrawal unregistered the copy.
+    std::thread::scope(|s| {
+        let run = s.spawn(|| {
+            // Changes to another family settle this one too.
+            f.store.make_available(SOURCE, "Other Sans").unwrap();
+            assert!(aside.exists());
+            std::fs::remove_file(&copy).unwrap();
+            f.store.withdraw(SOURCE, "Other Sans").unwrap();
+        });
+        run.join().unwrap();
+    });
+    assert!(copy.is_file() && !aside.exists());
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), [copy]);
+}
+
+/// The same where the system needs no registration, so the copy is already listed as active.
+#[cfg(unix)]
+#[test]
+fn an_active_copy_left_aside_goes_back_when_the_same_file_goes_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let copy = withdrawal_stopped(&f);
+    let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+    std::fs::copy(&copy, &aside).unwrap();
+    let set_mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(&aside, 0o000);
+    if std::fs::read(&aside).is_ok() {
+        return; // Modes don't hold root back.
+    }
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    // Changes to another family settle this one too.
+    f.store.make_available(SOURCE, "Other Sans").unwrap();
+    assert!(aside.exists());
+    assert_eq!(f.store.pending_files(SOURCE, "My Sans"), [""; 0], "the copy is active");
+    std::fs::remove_file(&copy).unwrap();
+    f.store.withdraw(SOURCE, "Other Sans").unwrap();
+    assert!(copy.is_file() && !aside.exists());
+    // It still can't be read, so it isn't known to be unchanged: it stays, listed.
+    let withdrawn = f.store.withdraw(SOURCE, "My Sans");
+    assert!(matches!(withdrawn, Err(Error::Io { .. })), "{withdrawn:?}");
+    assert!(copy.is_file() && !aside.exists());
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy));
+
+    set_mode(&copy, 0o644);
+    assert!(f.store.withdraw(SOURCE, "My Sans").unwrap().is_empty());
+    assert!(!copy.exists() && !f.store.is_available(SOURCE, "My Sans"));
+}
+
+/// The ledger is about as large as one that is read may be. A withdrawal lists more in it before it
+/// deletes the copies.
+#[test]
+fn a_ledger_never_grows_too_large_to_be_read() {
+    let f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+    f.store.make_available(SOURCE, "Other Sans").unwrap();
+    let ledger = f.store.dir.join(super::super::os_fonts::LEDGER);
+    let max = usize::try_from(super::super::os_fonts::MAX_LEDGER_BYTES).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    // Writes the ledger, `len` bytes long.
+    let fill = |len: usize, to_vec: fn(&serde_json::Value) -> serde_json::Result<Vec<u8>>| {
+        let mut json = json.clone();
+        let size = to_vec(&json).unwrap().len();
+        let name = &mut json["families"][1]["files"][0]["postscript"][0];
+        *name = format!("{}{}", name.as_str().unwrap(), "x".repeat(len - size)).into();
+        let full = to_vec(&json).unwrap();
+        assert_eq!(full.len(), len);
+        std::fs::write(&ledger, &full).unwrap();
+        full
+    };
+
+    let full = fill(max, serde_json::to_vec);
+    assert!(matches!(f.store.withdraw(SOURCE, "My Sans"), Err(Error::Ledger(_))));
+    assert!(copy.is_file());
+    assert!(std::fs::read(&ledger).unwrap() == full, "the ledger changed");
+
+    // The store itself leaves room for a withdrawal.
+    let full = fill(max - 64, serde_json::to_vec);
+    assert!(matches!(f.store.make_available(SOURCE, "My Sans"), Err(Error::Ledger(_))));
+    assert!(std::fs::read(&ledger).unwrap() == full, "the ledger changed");
+
+    // So does the indent of one an earlier build filled.
+    fill(max, serde_json::to_vec_pretty);
+    assert!(f.store.withdraw(SOURCE, "My Sans").unwrap().is_empty());
+    assert!(!copy.exists() && !f.store.is_available(SOURCE, "My Sans"));
+}
+
+/// A withdrawal unregistered the copy, then left it aside or deleted it, and another program
+/// registered its own font at the copy's path.
+#[test]
+fn a_withdrawal_that_goes_through_keeps_another_programs_registration() {
+    for copy_left in [true, false] {
+        // Another thread has no font values from the case before.
+        std::thread::scope(|s| {
+            let run = s.spawn(|| {
+                let f = Fixture::like_windows();
+                let copy = withdrawal_stopped(&f);
+                let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+                if copy_left {
+                    std::fs::rename(&copy, &aside).unwrap();
+                }
+                std::fs::write(&copy, b"another program's").unwrap();
+                // The copy's registration stands in for the other program's, with the same name and path.
+                let others = registered(std::slice::from_ref(&copy));
+                assert_eq!(stand_in::fonts(), others);
+
+                f.install(&[&font("My Sans", "Regular", 600)]);
+                assert!(!f.store.is_available(SOURCE, "My Sans") && !aside.exists(), "copy left: {copy_left}");
+                assert_eq!(stand_in::fonts(), others, "copy left: {copy_left}");
+            });
+            run.join().unwrap();
+        });
+    }
+}
+
+/// The copy can't be read at one change and goes back at the next: the family's reference to a
+/// system file is still listed.
+#[cfg(unix)]
+#[test]
+fn a_withdrawal_that_waits_for_a_copy_keeps_the_references() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 500), &font("My Sans", "Bold", 500)]);
+    let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+    let [copy, second] = copies.as_slice() else { panic!("two copies: {copies:?}") };
+    let system = f.root.join("System.ttf");
+    std::fs::rename(second, &system).unwrap();
+    let ledger = f.store.dir.join(super::super::os_fonts::LEDGER);
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    let files = json["families"][0]["files"].as_array_mut().unwrap();
+    files[0]["state"] = "adding".into();
+    files[1]["mechanism"] = "present".into();
+    files[1]["path"] = system.to_str().unwrap().into();
+    for file in files {
+        file["withdrawing"] = true.into();
+    }
+    std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let set_mode = |mode| std::fs::set_permissions(copy, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o000);
+    if std::fs::read(copy).is_ok() {
+        return; // Modes don't hold root back.
+    }
+    // Changes to another family settle this one too.
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    f.store.make_available(SOURCE, "Other Sans").unwrap();
+    set_mode(0o644);
+    f.store.withdraw(SOURCE, "Other Sans").unwrap();
+
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(copy));
+    assert_eq!(f.store.pending_files(SOURCE, "My Sans"), [""; 0]);
+    assert!(!std::fs::read_to_string(&ledger).unwrap().contains("withdrawing"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_a_withdrawal_left_stays_listed_until_it_can_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let copy = withdrawal_stopped(&f);
+    let set_mode = |mode| std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o000);
+    if std::fs::read(&copy).is_ok() {
+        return; // Modes don't hold root back.
+    }
+    f.install(&[&font("My Sans", "Regular", 600)]);
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy));
+
+    set_mode(0o644);
+    let new = font("My Sans", "Regular", 700);
+    f.install(&[&new]);
+    assert_eq!(contents(&f.store.available_files(SOURCE, "My Sans")), [new]);
+    assert!(!copy.exists());
+}
+
+/// A share that stopped after its copy was made: no withdrawal marked the copy.
+#[cfg(unix)]
+#[test]
+fn a_copy_a_share_left_stays_listed_until_it_can_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+    let ledger = f.store.dir.join(super::super::os_fonts::LEDGER);
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    json["families"][0]["files"][0]["state"] = "adding".into();
+    std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+    let set_mode = |mode| std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o000);
+    if std::fs::read(&copy).is_ok() {
+        return; // Modes don't hold root back.
+    }
+
+    // Changes to another family settle this one too.
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    f.store.make_available(SOURCE, "Other Sans").unwrap();
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy));
+    let withdrawn = f.store.withdraw(SOURCE, "My Sans");
+    assert!(matches!(withdrawn, Err(Error::Io { .. })), "{withdrawn:?}");
+    assert!(copy.is_file());
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy));
+
+    set_mode(0o644);
+    assert!(f.store.withdraw(SOURCE, "My Sans").unwrap().is_empty());
+    assert!(!copy.exists() && !f.store.is_available(SOURCE, "My Sans"));
+}
+
+/// Closes `folder`, so that nothing can tell whether a file is in it. `false` for root, which modes
+/// don't hold back.
+#[cfg(unix)]
+fn close_folder(folder: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let closed = std::fs::read_dir(folder).is_err();
+    if !closed {
+        open_folder(folder);
+    }
+    closed
+}
+
+#[cfg(unix)]
+fn open_folder(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The folder of the copy can't be opened while the family is withdrawn: the copy is in its place,
+/// or a withdrawal that stopped left it there or aside.
+#[cfg(unix)]
+#[test]
+fn a_copy_in_a_folder_that_cant_be_opened_stays_listed() {
+    for (stopped, moved) in [(false, false), (true, false), (true, true)] {
+        let f = Fixture::new();
+        let copy = if stopped {
+            withdrawal_stopped(&f)
+        } else {
+            f.install(&[&font("My Sans", "Regular", 500)]);
+            f.store.make_available(SOURCE, "My Sans").unwrap().remove(0)
+        };
+        let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+        if moved {
+            std::fs::rename(&copy, &aside).unwrap();
+        }
+        f.install(&[&font("Other Sans", "Regular", 500)]);
+        let folder = copy.parent().unwrap();
+        if !close_folder(folder) {
+            return;
+        }
+        // Changes to another family settle this one too.
+        let other = f.store.make_available(SOURCE, "Other Sans");
+        let withdrawn = f.store.withdraw(SOURCE, "My Sans");
+        open_folder(folder);
+        other.unwrap();
+        assert!(matches!(withdrawn, Err(Error::Io { .. })), "stopped: {stopped}, moved: {moved}, {withdrawn:?}");
+        assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy), "stopped: {stopped}, moved: {moved}");
+
+        assert!(f.store.withdraw(SOURCE, "My Sans").unwrap().is_empty(), "stopped: {stopped}, moved: {moved}");
+        assert!(!copy.exists() && !aside.exists(), "stopped: {stopped}, moved: {moved}");
+        assert!(!f.store.is_available(SOURCE, "My Sans"), "stopped: {stopped}, moved: {moved}");
+    }
+}
+
+/// The system file that stands in for a copy is in a folder that can't be opened for now.
+#[cfg(unix)]
+#[test]
+fn a_reference_in_a_folder_that_cant_be_opened_stays_listed() {
+    let f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+    let folder = f.root.join("elsewhere");
+    std::fs::create_dir(&folder).unwrap();
+    let system = folder.join("System.ttf");
+    std::fs::rename(&copy, &system).unwrap();
+    let ledger = f.store.dir.join(super::super::os_fonts::LEDGER);
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    let file = &mut json["families"][0]["files"][0];
+    file["mechanism"] = "present".into();
+    file["path"] = system.to_str().unwrap().into();
+    std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    if !close_folder(&folder) {
+        return;
+    }
+
+    // Changes to another family settle this one too.
+    let other = f.store.make_available(SOURCE, "Other Sans");
+    open_folder(&folder);
+    other.unwrap();
+    assert!(f.store.is_available(SOURCE, "My Sans"));
+
+    std::fs::remove_file(&system).unwrap();
+    f.store.withdraw(SOURCE, "Other Sans").unwrap();
+    assert!(!f.store.is_available(SOURCE, "My Sans"), "a file that is gone leaves the ledger");
+}
+
+/// A share that stopped before its copy was made isn't a withdrawal: the next update makes it.
+#[test]
+fn an_update_makes_the_copies_of_a_share_that_stopped() {
+    let f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+    std::fs::remove_file(&copy).unwrap();
+    let ledger = f.store.dir.join(super::super::os_fonts::LEDGER);
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    json["families"][0]["files"][0]["state"] = "adding".into();
+    std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let new = font("My Sans", "Regular", 600);
+    f.install(&[&new]);
+    assert_eq!(contents(&f.store.available_files(SOURCE, "My Sans")), [new]);
 }
 
 /// Another program's removal takes the family out of the manifest, can't withdraw its copy, and is
@@ -1393,6 +2163,28 @@ fn an_earlier_copy_that_cant_be_deleted_goes_at_a_later_change() {
     assert!(left);
 
     f.store.make_available("google/fonts", "Taken Sans").unwrap();
+    assert!(!aside.exists());
+    assert_eq!(std::fs::read(copy).unwrap(), newer);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_earlier_copy_in_a_folder_that_cant_be_opened_goes_at_a_later_change() {
+    let f = Fixture::new();
+    let newer = font("Taken Sans", "Regular", 600);
+    let (copy, aside) = update_stopped(&f, &newer, "active");
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    let folder = copy.parent().unwrap();
+    if !close_folder(folder) {
+        return;
+    }
+    // Any change settles the ledger.
+    let other = f.store.make_available(SOURCE, "My Sans");
+    open_folder(folder);
+    other.unwrap();
+    assert!(aside.is_file());
+
+    f.store.withdraw(SOURCE, "My Sans").unwrap();
     assert!(!aside.exists());
     assert_eq!(std::fs::read(copy).unwrap(), newer);
 }

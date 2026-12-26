@@ -73,6 +73,9 @@ pub(crate) struct Index<'a> {
     cut: BTreeSet<(u32, u32)>,
     /// The lists that lost chunks to damage or a limit.
     lossy: BTreeSet<Owner>,
+    /// The lists that lost chunks to damage or a limit, objects perhaps among them, by source and
+    /// start. Those past the depth limit are in `cut` alone.
+    lost_lists: BTreeSet<(u32, u32)>,
 }
 
 /// The list that counts as having lost a chunk, by source and start, and whether the chunk was one
@@ -176,6 +179,7 @@ impl<'a> Index<'a> {
             vrsn: None,
             cut: BTreeSet::new(),
             lossy: BTreeSet::new(),
+            lost_lists: BTreeSet::new(),
         };
         ix.chunks.push(Chunk { id: *b"RIFF", form, src: 0, start: 12, len: 0, first: 0, count: 0 });
         let mut queue = vec![Pending { entry: 0, owner: ((0, 12), false), src: 0, start: 12, end, pool: None, depth: 0 }];
@@ -246,6 +250,13 @@ impl<'a> Index<'a> {
         self.lossy.contains(&((c.src, c.start), true))
     }
 
+    /// Whether list `c` lost chunks that may have been objects: a list in it, or the chunks from an
+    /// unreadable one to its end. A lost chunk that is not a list, such as its flags, is no object,
+    /// and what its `lgob` or `trfl` list lost is none either.
+    pub(crate) fn lost_objects(&self, c: &Chunk) -> bool {
+        self.lost_lists.contains(&(c.src, c.start))
+    }
+
     pub(crate) fn root(&self) -> Option<&Chunk> {
         self.chunks.first()
     }
@@ -281,6 +292,15 @@ impl<'a> Index<'a> {
         lost.bbox |= lost.list_at.is_none() && id == *b"bbox";
         if rest || id == LIST {
             lost.list_at.get_or_insert(held);
+            self.lose_objects(p.owner);
+        }
+    }
+
+    /// Records that the list `owner` names lost chunks that may have been objects, unless they were
+    /// among those it keeps for itself.
+    fn lose_objects(&mut self, (list, own): Owner) {
+        if !own {
+            self.lost_lists.insert(list);
         }
     }
 
@@ -321,6 +341,7 @@ impl<'a> Index<'a> {
                 // What came after it in this list reads as its own.
                 self.lose(&p, from, true, self.chunks.len() + 1, &mut lost);
                 self.lossy.insert(owner(&chunk));
+                self.lose_objects(owner(&chunk));
             }
             if p.entry == 0 && chunk.id == *b"vrsn" && self.vrsn.is_none() {
                 let at = chunk.start as usize;
@@ -375,6 +396,7 @@ impl<'a> Index<'a> {
                     Err(_) => {
                         push(warn, Warning::Damaged);
                         self.lossy.insert(owner(&c));
+                        self.lose_objects(owner(&c));
                     }
                 }
             } else {

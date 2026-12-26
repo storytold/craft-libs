@@ -9,7 +9,7 @@ use crate::style::{DataColor, LetterCase, StyleColor, TypeRole, UiTokens};
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_i18n::Direction;
 use craft_theme::variant::Tone;
-use egui::epaint::text::FontCacheRevision;
+use egui::epaint::text::{FontCacheRevision, PlacedRow};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, Context, Galley};
 use std::borrow::Cow;
@@ -186,20 +186,72 @@ pub(super) fn anchored_at_start(mut galley: Arc<Galley>) -> Arc<Galley> {
 
 /// The galley with each row placed within the widest one by `align`: at the left edge or the right, the centre, with
 /// Start and End swapping sides in a right-to-left paragraph. One rule for both directions, so a run measures the same
-/// by direction. The rect of the galley already spans its widest row, which stays where it is.
+/// by direction. The rect of the galley already spans its widest row. Rows that start at the right edge then
+/// move left by what they draw past it ([`pixels_past_edge`]), where their first letter would be cut. A turned run's rows
+/// move too: they move along the run, whose length is the room its caller gives it.
 pub(super) fn aligned_rows(mut galley: Arc<Galley>, align: HAlign, rtl: bool, pixels_per_point: f32) -> Arc<Galley> {
     let share = free_room_before(align, rtl);
     let width = galley.rect.width();
-    if share == 0.0 || galley.rows.iter().all(|placed| placed.size.x >= width) {
+    if share == 0.0 {
+        return galley;
+    }
+    let starts_right = rtl && align == HAlign::Start;
+    let at = |placed: &PlacedRow| {
+        let start = ((width - placed.size.x).max(0.0) * share * pixels_per_point).round();
+        let past = if starts_right { pixels_past_edge(placed, start, width * pixels_per_point, pixels_per_point) } else { 0.0 };
+        (start - past) / pixels_per_point
+    };
+    if galley.rows.iter().all(|placed| placed.pos.x == at(placed)) {
         return galley;
     }
     let galley_mut = Arc::make_mut(&mut galley);
     for placed in &mut galley_mut.rows {
-        let free = (width - placed.size.x).max(0.0);
-        placed.pos.x = (free * share * pixels_per_point).round() / pixels_per_point;
+        placed.pos.x = at(placed);
     }
+    galley_mut.mesh_bounds = rows_bounds(&galley_mut.rows);
     galley
 }
+
+/// What `rows` draw at their places, which a galley whose rows have moved keeps as its `mesh_bounds`.
+fn rows_bounds(rows: &[PlacedRow]) -> egui::Rect {
+    let bounds = |placed: &PlacedRow| placed.visuals.mesh_bounds.translate(placed.pos.to_vec2());
+    rows.iter().map(bounds).fold(egui::Rect::NOTHING, egui::Rect::union)
+}
+
+/// How many whole pixels a row of a right-to-left paragraph that starts at pixel `start` moves left so its first letter
+/// is whole in a text `width` pixels wide. Glyphs are drawn on whole pixels, so a row can reach a pixel or two past the
+/// width its advances add up to. A row without right-to-left letters reads from the left, so it moves only into the room
+/// before it. The result does not depend on where the text is painted or on its clip, so the edge counts as the whole
+/// pixels of `width`. The rest of a pixel shows only at some places. There `Draw` moves text that now starts before its
+/// rect back into that pixel.
+fn pixels_past_edge(placed: &PlacedRow, start: f32, width: f32, pixels_per_point: f32) -> f32 {
+    let glyphs = drawn(placed) * pixels_per_point;
+    let past = (start + glyphs.max - (width + PIXEL_ERROR).floor() - PIXEL_ERROR).ceil().max(0.0);
+    if past == 0.0 || placed.glyphs.iter().any(|glyph| glyph.is_rtl() && glyph.chr.is_alphabetic()) {
+        return past;
+    }
+    past.min((start + glyphs.min + PIXEL_ERROR).floor().max(0.0))
+}
+
+/// The width the glyphs of `galley` cover, from the galley's origin, without highlights and lines; `Rangef::NOTHING` for
+/// a galley that draws none.
+pub(super) fn drawn_range(galley: &Galley) -> egui::Rangef {
+    galley.rows.iter().fold(egui::Rangef::NOTHING, |range, placed| {
+        let row = drawn(placed);
+        egui::Rangef::new(range.min.min(placed.pos.x + row.min), range.max.max(placed.pos.x + row.max))
+    })
+}
+
+/// The width the glyphs of a row cover, from the row's left edge, without its highlights and lines; `Rangef::NOTHING`
+/// for a row that draws none.
+fn drawn(placed: &PlacedRow) -> egui::Rangef {
+    let visuals = &placed.visuals;
+    let glyphs = visuals.mesh.vertices.get(visuals.glyph_vertex_range.clone()).unwrap_or_default();
+    glyphs.iter().fold(egui::Rangef::NOTHING, |range, vertex| egui::Rangef::new(range.min.min(vertex.pos.x), range.max.max(vertex.pos.x)))
+}
+
+/// How far float error may leave a count of pixels from the whole number it stands for.
+const PIXEL_ERROR: f32 = 0.01;
 
 /// `galley` laid out again at `scale` times its sizes, for a layer that shows its points `scale` times larger (a zoomed
 /// canvas body): egui rasterises glyphs at the layout's size and the layer transform only stretches the mesh, so the
@@ -235,10 +287,11 @@ pub(crate) fn galley_at_scale(ctx: &Context, galley: &Galley, scale: f32) -> Opt
         }
     }
     let mut scaled = scaled?;
-    let rows = &mut Arc::make_mut(&mut scaled).rows;
-    for (row, first) in rows.iter_mut().zip(&galley.rows) {
+    let scaled_mut = Arc::make_mut(&mut scaled);
+    for (row, first) in scaled_mut.rows.iter_mut().zip(&galley.rows) {
         row.pos = egui::pos2(first.pos.x * scale, first.pos.y * scale);
     }
+    scaled_mut.mesh_bounds = rows_bounds(&scaled_mut.rows);
     Some(scaled)
 }
 
@@ -659,7 +712,7 @@ impl TextRun<'_> {
     /// The width of the run at its readable least, using the whole layout already found by `least`.
     fn compute_least_width(&self, ctx: &Context, env: &TextEnv<'_>, whole: f32) -> f32 {
         let full = self.full_text_cow();
-        let ends: Vec<usize> = full.char_indices().map(|(at, _)| at).chain([full.len()]).collect();
+        let ends = shown_ends(&full, 0..full.len());
         if ends.len() - 1 <= Self::READABLE_CHARACTERS + 1 {
             return whole;
         }
@@ -669,7 +722,7 @@ impl TextRun<'_> {
         // name whole after the ellipsis when the name is too short to cut.
         let least = if self.wrap == Wrap::ElidePath {
             let (name, separator) = path_name(&full);
-            let name_ends: Vec<usize> = full[name.clone()].char_indices().map(|(at, _)| name.start + at).chain([name.end]).collect();
+            let name_ends = shown_ends(&full, name.clone());
             match separator {
                 _ if name_ends.len() - 1 > Self::READABLE_CHARACTERS + 1 => {
                     width(&cut_pieces(&full, &name_ends, name, Wrap::Elide, Self::READABLE_CHARACTERS))
@@ -771,8 +824,7 @@ impl TextRun<'_> {
     /// The cut of `kept` (bytes of `full`) at `wrap`'s place that keeps the most characters within `max_width`, found
     /// by bisection over the character count; at least the ellipsis alone.
     fn fit(layout: &dyn Fn(&[Piece]) -> Cut, full: &str, kept: Range<usize>, wrap: Wrap, max_width: f32) -> Cut {
-        let text = full.get(kept.clone()).unwrap_or_default();
-        let ends: Vec<usize> = text.char_indices().map(|(at, _)| kept.start + at).chain([kept.end]).collect();
+        let ends = shown_ends(full, kept.clone());
         let total = ends.len() - 1;
         let cut = |count: usize| cut_pieces(full, &ends, kept.clone(), wrap, count);
         let (mut lo, mut hi) = (0, total.saturating_sub(1));
@@ -928,6 +980,16 @@ fn path_name(full: &str) -> (Range<usize>, Option<usize>) {
     (separator.map_or(0, |at| at + 1)..end, separator)
 }
 
+fn is_direction_mark(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// The start of each visible character in `kept`, followed by the end of `kept`.
+fn shown_ends(full: &str, kept: Range<usize>) -> Vec<usize> {
+    let text = full.get(kept.clone()).unwrap_or_default();
+    text.char_indices().filter(|(_, c)| !is_direction_mark(*c)).map(|(at, _)| kept.start + at).chain([kept.end]).collect()
+}
+
 /// The pieces of `kept` (bytes of `full`; `ends` holds where each of its characters starts, then its end) cut at
 /// `wrap`'s place to keep `count` characters and one ellipsis, less the white space before the ellipsis.
 fn cut_pieces(full: &str, ends: &[usize], kept: Range<usize>, wrap: Wrap, count: usize) -> Vec<Piece> {
@@ -937,8 +999,20 @@ fn cut_pieces(full: &str, ends: &[usize], kept: Range<usize>, wrap: Wrap, count:
         Wrap::ElideMiddle => (count - count / 4, count / 4),
         _ => (count, 0),
     };
-    let head_end = kept.start + full.get(kept.start..ends[head]).unwrap_or_default().trim_end().len();
-    let mut pieces = vec![Piece::Keep(kept.start..head_end), Piece::Ellipsis, Piece::Keep(ends[total - tail]..kept.end)];
+    let head_end = if head == 0 {
+        kept.start
+    } else {
+        let prefix = full.get(kept.start..ends[head]).unwrap_or_default();
+        let before_marks = prefix.trim_end_matches(|c| is_direction_mark(c) && !matches!(c, '\u{2069}' | '\u{202C}'));
+        let trimmed = before_marks.trim_end();
+        kept.start + if trimmed.len() < before_marks.len() { trimmed.len() } else { prefix.len() }
+    };
+    let tail_start = if tail == 0 {
+        kept.end
+    } else {
+        kept.start + full.get(kept.start..ends[total - tail]).unwrap_or_default().trim_end_matches(is_direction_mark).len()
+    };
+    let mut pieces = vec![Piece::Keep(kept.start..head_end), Piece::Ellipsis, Piece::Keep(tail_start..kept.end)];
     pieces.retain(|piece| !matches!(piece, Piece::Keep(range) if range.is_empty()));
     pieces
 }
@@ -1147,8 +1221,8 @@ impl ReadingMeasure {
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod memo_tests {
     use super::{
-        Arc, BUDGET_BYTES, Context, Cow, Direction, HAlign, Span, StackFacts, StyleColor, TextEnv, TextRun, TypeRole, UNUSED_PASSES, UiTokens, Wrap,
-        with_memo,
+        Arc, BUDGET_BYTES, Context, Cow, Direction, HAlign, Piece, Span, StackFacts, StyleColor, TextEnv, TextRun, TypeRole, UNUSED_PASSES, UiTokens,
+        Wrap, cut_pieces, shown_ends, with_memo,
     };
     use crate::testing::trial;
     use craft_theme::{Appearance, Contrast, Mode, Size, TextSize, builtins, resolve};
@@ -1189,6 +1263,66 @@ pub(crate) mod memo_tests {
         // This counter counts every text_layout::layout call, including an egui galley-cache hit.
         // One unbounded whole layout and one cut layout are required.
         assert_eq!(crate::runtime::measure::last_pass_text_layouts(&ctx), 2);
+    }
+
+    /// The marks that set a name's direction do not count as characters it keeps at its least.
+    #[trial]
+    fn direction_marks_do_not_narrow_the_readable_least() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let ctx = Context::default();
+        ctx.set_fonts(crate::fonts::deflated_default_definitions());
+        pass(&ctx, |ctx| {
+            // The run's least width and what it shows in it, without the marks.
+            let least = |text: &str, wrap: Wrap| {
+                let mut run = TextRun::new(text);
+                run.wrap = wrap;
+                let room = run.least(ctx, &env).width;
+                (room, craft_i18n::strip_isolates(run.layout(ctx, &env, room).galley.text()))
+            };
+            let pixel = 1.0 / ctx.pixels_per_point();
+            for (text, wrap) in [("@mira", Wrap::Elide), ("@mirabelle", Wrap::Elide), ("pictures/mirabelle", Wrap::ElidePath)] {
+                let ((plain, shown), (marked, marked_shown)) = (least(text, wrap), least(&format!("\u{2068}{text}\u{2069}"), wrap));
+                assert_eq!(marked_shown, shown, "{text}: with marks, and without");
+                assert!((plain - marked).abs() < pixel, "{text}: {marked} with marks, {plain} without");
+            }
+            let short = TextRun::new("\u{2068}@mira\u{2069}").elide().least(ctx, &env);
+            assert!(short.width >= short.whole.size().x, "a short name is never cut");
+            // The cut shown at that width counts the characters the same way: the narrow last one keeps its place.
+            assert_eq!(least("\u{2068}abcWWWWWi\u{2069}", Wrap::ElideMiddle).1, "abc\u{2026}i");
+        });
+    }
+
+    /// What each of `pieces`, cut from `full`, shows.
+    fn shown_pieces<'a>(full: &'a str, pieces: &[Piece]) -> Vec<&'a str> {
+        let shown = |piece: &Piece| match piece {
+            Piece::Keep(range) => &full[range.clone()],
+            Piece::Ellipsis => "\u{2026}",
+        };
+        pieces.iter().map(shown).collect()
+    }
+
+    #[trial]
+    fn start_elision_keeps_the_direction_marks_before_the_suffix() {
+        for (full, expected) in [("WWWW \u{2066}@abc\u{2069}", "\u{2066}@abc\u{2069}"), ("\u{202E}AAAA\u{202C} file", "file")] {
+            let kept = 0..full.len();
+            let ends = shown_ends(full, kept.clone());
+            let pieces = cut_pieces(full, &ends, kept, Wrap::ElideStart, 4);
+            assert_eq!(shown_pieces(full, &pieces), ["\u{2026}", expected]);
+        }
+    }
+
+    #[trial]
+    fn end_elision_trims_whitespace_before_direction_marks() {
+        for (full, count, expected) in [
+            ("abc \u{2068}filename\u{2069}", 4, "abc"),
+            ("abc \u{2067}\u{05D0}\u{05D1} \u{2069}filename", 7, "abc \u{2067}\u{05D0}\u{05D1} \u{2069}"),
+        ] {
+            let kept = 0..full.len();
+            let ends = shown_ends(full, kept.clone());
+            let pieces = cut_pieces(full, &ends, kept, Wrap::Elide, count);
+            assert_eq!(shown_pieces(full, &pieces), [expected, "\u{2026}"]);
+        }
     }
 
     #[trial]
