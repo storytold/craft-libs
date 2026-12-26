@@ -911,3 +911,45 @@ fn legacy_background_fallback_when_modern_bitmap_non_image() {
     assert_eq!(d.media.get(&pic.media).map(|b| b.as_slice()), Some(legacy_png.as_slice()));
     assert_eq!(pic.fill_type, "frame");
 }
+
+/// A page fill modelled as a gradient or a pattern still exports a background in ODT: the
+/// fallback colour a gradient's first stop or a pattern's background stands for, and a pattern's
+/// tile picture as the page's bitmap.
+#[test]
+fn a_gradient_or_pattern_page_background_keeps_its_fallback_in_odt() {
+    use craft_wordmodel::PagePattern;
+    use craft_wordmodel::fill::{Gradient, GradientFlip, GradientKind};
+    use craft_wordmodel::wordart::GradStop;
+
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(Gradient {
+        stops: vec![
+            GradStop { pos: 0.0, color: Rgb(0x12, 0x34, 0x56), transparency: 0.0 },
+            GradStop { pos: 100.0, color: Rgb(0xAA, 0xBB, 0xCC), transparency: 0.0 },
+        ],
+        kind: GradientKind::Linear { angle: 90.0, scaled: false },
+        tile: None,
+        rot_with_shape: false,
+        flip: GradientFlip::None,
+    });
+    let styles = crate::text::tests::entry(&export(&d).unwrap(), "styles.xml");
+    assert!(styles.contains(r##"fo:background-color="#123456""##), "a gradient page keeps a fallback colour: {styles}");
+
+    let png = {
+        let img = image::RgbImage::from_pixel(8, 4, image::Rgb([200, 30, 30]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let mut d = Document::new();
+    let media = d.add_media(png, "png");
+    d.settings.page_pattern =
+        Some(PagePattern { preset: "Fancy weave".into(), fore: Rgb(0x33, 0x66, 0x99), back: Rgb(0xEE, 0xE8, 0xD8), transparency: 0.0, media });
+    let saved = export(&d).unwrap();
+    let styles = crate::text::tests::entry(&saved, "styles.xml");
+    assert!(styles.contains(r##"fo:background-color="#eee8d8""##), "a pattern page keeps its background colour: {styles}");
+    assert!(
+        styles.contains(r#"draw:fill="bitmap""#) && styles.contains("<style:background-image "),
+        "a pattern's tile picture is written as the page's bitmap: {styles}"
+    );
+}

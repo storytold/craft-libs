@@ -159,8 +159,9 @@ fn gradient_background(w: &mut W, g: &Gradient, extra: &PageFillExtra) {
             let list: Vec<String> =
                 g.stops.iter().map(|s| format!("{}f #{}", (s.pos.clamp(0.0, 100.0) / 100.0 * 65_536.0).round() as i64, s.color.hex())).collect();
             fa.push(("colors", list.join(";")));
-            // A file's own `method` (kept in the fill's extras) wins over the crate's.
-            if !extra.attrs.iter().any(|(name, _)| name == "method") {
+            // A file's own `method` (kept in the fill's extras) wins over the crate's, when
+            // `write_fill` really writes it.
+            if !writes_extra(extra, "method") {
                 fa.push(("method", "none".to_string()));
             }
         }
@@ -205,6 +206,13 @@ enum Tile {
     Made(Vec<u8>),
     /// The file's own picture, kept in the document's media.
     Kept(String),
+}
+
+/// Whether `write_fill` writes the extra attribute `name`: it takes the first
+/// [`MAX_FILL_EXTRA_ATTRS`] of the fill's extras and skips a name it cannot write or an oversized
+/// value, so a `method` past that or too long is not the one written.
+fn writes_extra(extra: &PageFillExtra, name: &str) -> bool {
+    extra.attrs.iter().take(MAX_FILL_EXTRA_ATTRS).any(|(n, v)| n == name && PageFillExtra::writable_name(n) && v.len() <= MAX_FILL_EXTRA_VALUE)
 }
 
 /// Write `v:fill` with its modelled `attrs` and what the file said beyond them: its other

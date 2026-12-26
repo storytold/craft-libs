@@ -1391,10 +1391,20 @@ fn page_look(doc: &Document, sec: &SectionProps) -> String {
     if f != "1" {
         a.push_str(&format!(" style:num-format=\"{f}\""));
     }
-    if let Some(c) = doc.settings.page_color {
+    if let Some(c) = page_fallback_color(doc) {
         a.push_str(&format!(" fo:background-color=\"#{}\"", c.hex().to_ascii_lowercase()));
     }
     a
+}
+
+/// The colour a page layout's `fo:background-color` carries: the page's own, or the fallback a
+/// gradient or a pattern stands for — a gradient's first stop colour, a pattern's background
+/// colour, as `craft-docx` writes in `w:background/@w:color` for older readers.
+fn page_fallback_color(doc: &Document) -> Option<craft_wordmodel::props::Rgb> {
+    doc.settings
+        .page_color
+        .or_else(|| doc.settings.page_gradient.as_ref().and_then(|g| g.stops.first()).map(|s| s.color))
+        .or_else(|| doc.settings.page_pattern.as_ref().map(|p| p.back))
 }
 
 /// Page borders `b` as ODF writes them, and the margins (top, bottom, left, right) of the page
@@ -1534,8 +1544,14 @@ fn fill_image_name(name: &str) -> String {
 /// modern ODF 1.2/1.3 §16.42 `draw:fill="bitmap"` with `draw:fill-image`), the picture written
 /// into the package by `w`: tiled, stretched, or centred at its own size (§20.249 `style:repeat`).
 fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String {
-    let Some(pic) = doc.settings.page_picture.as_ref() else { return styles };
-    let Some(data) = doc.media.get(&pic.media) else { return styles };
+    // The picture the page shows: its own, or a pattern's tile (Word keeps a pattern as its 8x8
+    // tile picture, which the page layout carried as its bitmap before patterns were modelled).
+    let (media, fill_type, title) = match (doc.settings.page_picture.as_ref(), doc.settings.page_pattern.as_ref()) {
+        (Some(pic), _) => (pic.media.as_str(), pic.fill_type.as_str(), pic.title.as_str()),
+        (None, Some(pat)) if !pat.media.is_empty() => (pat.media.as_str(), "tile", pat.preset.as_str()),
+        _ => return styles,
+    };
+    let Some(data) = doc.media.get(media) else { return styles };
     let Some(ext) = model::sniff_image(data) else { return styles };
     let kept = doc.kept.of("odt");
     // A kept package file holding these bytes is this picture already: its path is reused, so
@@ -1547,7 +1563,7 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
         name = format!("Pictures/page-background-{pic_n}.{ext}");
         pic_n += 1;
     }
-    let repeat = match pic.fill_type.to_ascii_lowercase().as_str() {
+    let repeat = match fill_type.to_ascii_lowercase().as_str() {
         "tile" => "repeat",
         "center" => "no-repeat",
         _ => "stretch",
@@ -1565,7 +1581,7 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
             fill_images.insert(n, h);
         }
     }
-    let mut fill_name = if !pic.title.is_empty() { fill_image_name(&pic.title) } else { "PageBackground".to_string() };
+    let mut fill_name = if !title.is_empty() { fill_image_name(title) } else { "PageBackground".to_string() };
     let base_fill_name = fill_name.clone();
     // The definition under this name is this picture when its path is ours, or a kept file with
     // the same bytes: then the file's name is reused instead of a copy being added.

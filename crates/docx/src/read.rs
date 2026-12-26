@@ -30,8 +30,8 @@ use craft_wordmodel::section::NumFormat;
 use craft_wordmodel::styles::{PartFormat, Style, StyleKind, StyleSheet, TablePart, TableStyleParts};
 use craft_wordmodel::wordart::{GradStop, MAX_STOPS};
 use craft_wordmodel::{
-    Block, Blocks, Comment, Document, InlineObject, MAX_FILL_EXTRA_CHILDREN, MissingPicture, MissingPictureReason, PagePicture, Paragraph, PartKind,
-    Revision, RevisionKind, Zoom, ZoomFit, para_block,
+    Block, Blocks, Comment, Document, InlineObject, MAX_FILL_EXTRA_ATTRS, MAX_FILL_EXTRA_CHILDREN, MissingPicture, MissingPictureReason, PagePicture,
+    Paragraph, PartKind, Revision, RevisionKind, Zoom, ZoomFit, para_block,
 };
 
 use crate::DocxError;
@@ -501,16 +501,21 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
         return;
     };
     // What the fill says beyond this model goes back on a save: its other attributes and its
-    // child elements (Office's `o:fill` and a producer's own, [MS-ODRAWXML] §2.2).
+    // child elements (Office's `o:fill` and a producer's own, [MS-ODRAWXML] §2.2). A relationship
+    // attribute is not kept: its id names this file's relationships, and a save allocates its
+    // own, so an id kept verbatim would dangle or name another part.
     let extra = &mut r.doc.settings.page_fill_extra;
     for (name, value) in &fill.attrs {
-        if !crate::page_vml::MODELED_FILL_ATTRS.contains(&name.as_str()) {
+        if !crate::page_vml::MODELED_FILL_ATTRS.contains(&name.as_str()) && !crate::xml::is_rel_attr(&fill.name, name) {
             extra.push_attr(name, value);
         }
     }
-    // `push_child` takes only the attributes it can keep, within the child limit.
+    // `push_child` takes only the attributes it can keep, within the child limit; a child's
+    // relationship attributes go the way of the fill's own.
     for child in fill.els().take(MAX_FILL_EXTRA_CHILDREN) {
-        extra.push_child(&child.name, &child.attrs);
+        let attrs: Vec<(String, String)> =
+            child.attrs.iter().filter(|(k, _)| !crate::xml::is_rel_attr(&child.name, k)).take(MAX_FILL_EXTRA_ATTRS).cloned().collect();
+        extra.push_child(&child.name, &attrs);
     }
     let kind = fill.attr("type").unwrap_or("").trim();
     let is_gradient = kind.eq_ignore_ascii_case("gradient") || kind.eq_ignore_ascii_case("gradientradial");
@@ -589,21 +594,32 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
         .map(|list| {
             // A hostile list is cut before it is split.
             let list: String = list.chars().take(MAX_COLOR_LIST).collect();
-            split_color_list(&list)
-                .into_iter()
-                .take(MAX_STOPS)
-                .filter_map(|s| {
-                    let (pos, c) = s.trim().split_once(char::is_whitespace)?;
-                    Some(stop(shape_style::vml_fraction(pos)? * 100.0, (gradient_color(c, c1)?, t1)))
-                })
-                .collect()
+            let entries = split_color_list(&list);
+            let one = |s: &&str| {
+                let (pos, c) = s.trim().split_once(char::is_whitespace)?;
+                Some(stop(shape_style::vml_fraction(pos)? * 100.0, (gradient_color(c, c1)?, t1)))
+            };
+            let mut stops: Vec<GradStop> = entries.iter().take(MAX_STOPS).filter_map(one).collect();
+            // A 100% end that lies past the cap still ends the gradient: it is kept, and the
+            // room for it comes from the interior stops below.
+            if entries.len() > MAX_STOPS
+                && !stops.last().is_some_and(|s| s.pos >= 100.0)
+                && let Some(last) = entries.last().and_then(one)
+                && last.pos >= 100.0
+            {
+                stops.push(last);
+            }
+            stops
         })
         .unwrap_or_default();
     // VML's `colors` holds only the stops between `Color` (0%) and `Color2` (100%); this crate's
     // writer puts every stop there, so its list starts at the first stop's colour and ends at the
     // last's. A list that does neither is VML's, and its two ends are added below.
     let from_colors = !listed.is_empty();
-    let every_stop = listed.len() >= 2 && listed.first().is_some_and(|s| s.color == c1) && listed.last().is_some_and(|s| s.color == c2);
+    let every_stop = listed.len() >= 2
+        && listed.len() <= MAX_STOPS
+        && listed.first().is_some_and(|s| s.color == c1)
+        && listed.last().is_some_and(|s| s.color == c2);
     let mut stops = if every_stop {
         listed
     } else if from_colors {

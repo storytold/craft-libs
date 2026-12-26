@@ -412,6 +412,72 @@ fn vml_gradient_colors_keep_both_endpoints() {
     assert_eq!(g.stops.len(), craft_wordmodel::wordart::MAX_STOPS, "{:?}", g.stops);
     assert_eq!(g.stops.first().map(|s| s.pos), Some(0.0), "the 0% end is added: {:?}", g.stops);
     assert_eq!(g.stops.last().map(|s| (s.pos, s.color)), Some((100.0, Rgb(0x00, 0xFF, 0x00))), "the list's 100% end stays: {:?}", g.stops);
+
+    // A list past the cap keeps its own 100% end too: the room for it comes from an interior
+    // stop, not from replacing it with `color2`.
+    let mut colors: Vec<String> = (1..=10).map(|i| format!("{}% #00FF00", i * 10 - 5)).collect();
+    colors.push("100% #FFFF00".to_string());
+    let markup = format!(
+        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="{}"/></v:background></w:background>"#,
+        colors.join(";")
+    );
+    let g = read_markup(&markup).settings.page_gradient.expect("gradient");
+    assert_eq!(g.stops.len(), craft_wordmodel::wordart::MAX_STOPS, "{:?}", g.stops);
+    assert_eq!(g.stops.first().map(|s| (s.pos, s.color)), Some((0.0, Rgb(0xFF, 0x00, 0x00))), "{:?}", g.stops);
+    assert_eq!(g.stops.last().map(|s| (s.pos, s.color)), Some((100.0, Rgb(0xFF, 0xFF, 0x00))), "the listed 100% end is kept: {:?}", g.stops);
+}
+
+/// A relationship id a retained extra names belongs to the file's own relationships, which a save
+/// renumbers, so the extra's relationship attributes are not kept (on the fill or on its children):
+/// a kept id would dangle or name another part.
+#[test]
+fn a_retained_extra_does_not_keep_a_relationship_id() {
+    let markup = r#"<w:background><v:background><v:fill id="rIdImg" type="tile" o:title="Paper"><v:imagedata o:relid="rIdImg" v:ext="view"/></v:fill></v:background></w:background>"#;
+    let d = craft_docx::read(&package(markup, &[("rIdImg", "image", "media/paper.png")], &[("word/media/paper.png", &png())])).expect("read");
+    // The unqualified `id` is the fill's picture relationship; its children keep their own attrs.
+    assert_eq!(d.settings.page_picture.as_ref().map(|p| p.media.as_str()), Some("paper.png"));
+    let extra = &d.settings.page_fill_extra;
+    assert!(!extra.attrs.iter().any(|(n, _)| n == "id"), "the alias is not kept: {:?}", extra.attrs);
+    let child = extra.children.iter().find(|c| c.name == "v:imagedata").expect("the child is kept");
+    assert!(child.attrs.iter().any(|(n, _)| n == "v:ext"), "an ordinary child attribute stays: {:?}", child.attrs);
+    assert!(!child.attrs.iter().any(|(n, _)| n == "o:relid"), "the child's relationship id is not kept: {:?}", child.attrs);
+
+    let bytes = craft_docx::write(&d).expect("write");
+    let xml = document_xml(&bytes);
+    assert!(!xml.contains("rIdImg"), "no source relationship id survives a save: {xml}");
+    let r = craft_docx::read(&bytes).expect("read");
+    assert!(r.settings.page_picture.is_some(), "the picture still resolves through the new relationship");
+}
+
+/// The writer's own `method="none"` gives way only to a `method` extra `write_fill` really writes:
+/// one past the extras' attribute limit or with an oversized value is not written, so the
+/// generated default stays instead of the VML default `sigma` applying.
+#[test]
+fn a_method_extra_the_writer_does_not_write_keeps_the_generated_method() {
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(0.0, Rgb(0x10, 0x00, 0x00), 0.0), stop(50.0, Rgb(0x80, 0x20, 0x40), 0.0), stop(100.0, Rgb(0x00, 0x00, 0x10), 0.0)],
+        GradientKind::Linear { angle: 90.0, scaled: false },
+    ));
+    let fill = |d: &Document| {
+        let xml = document_xml(&craft_docx::write(d).expect("write"));
+        xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default().to_string()
+    };
+
+    d.settings.page_fill_extra.attrs = (0..craft_wordmodel::MAX_FILL_EXTRA_ATTRS)
+        .map(|i| (format!("o:k{i}"), "v".to_string()))
+        .chain(std::iter::once(("method".to_string(), "linear sigma".to_string())))
+        .collect();
+    let f = fill(&d);
+    assert!(f.contains(r#"method="none""#), "a `method` past the attribute limit does not suppress the default: {f}");
+
+    d.settings.page_fill_extra.attrs = vec![("method".to_string(), "x".repeat(craft_wordmodel::MAX_FILL_EXTRA_VALUE + 1))];
+    let f = fill(&d);
+    assert!(f.contains(r#"method="none""#), "an oversized `method` does not suppress the default: {f}");
+
+    d.settings.page_fill_extra.attrs = vec![("method".to_string(), "linear sigma".to_string())];
+    let f = fill(&d);
+    assert!(f.contains(r#"method="linear sigma""#) && !f.contains(r#"method="none""#), "a written `method` still wins: {f}");
 }
 
 /// A tiled page background's own `size`, `origin` and `position` — WordCraft #7281 — are beyond
