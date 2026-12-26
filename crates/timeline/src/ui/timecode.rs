@@ -4,13 +4,13 @@ pub(crate) mod readout;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::nav::LARGE_STEPS;
+use craft_behavior::nav::{LARGE_STEPS, ValueAxes, ValueSteps, WheelRule, wheel_notches};
 use craft_behavior::{Caret, Codec, IconId, NavMove, NotAValue, PartKey, Proposal, Sense, ValueDrag};
 use craft_theme::ControlSize;
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
-    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Held, Input, MeasureCx, NoValue, Outcome, PartsCx, Props, Role,
-    Scroll, Scrub, Show as _, ShowContainer as _, clicked,
+    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Held, Input, MeasureCx, NoValue, Outcome, PartsCx, Pointer as _,
+    Props, Role, Scroll, Scrub, Show as _, ShowContainer as _, clicked,
 };
 use craft_ui::display::Divider;
 use craft_ui::layout::RowAlign;
@@ -249,6 +249,11 @@ pub struct TimecodeField<'a> {
     look: FieldLook,
     /// The large readout ([`large`](Self::large)).
     large: bool,
+    /// The wheel over the field steps the time a frame a notch, a turn toward the user forward, as a video editor's
+    /// timecode does. Off by default. Like any value field, it takes the wheel only once focused or armed, unless the
+    /// host shows it in a `WheelScope::Free` scope.
+    #[prop]
+    wheel_steps: bool,
     options: TextOptions,
 }
 
@@ -262,8 +267,18 @@ impl<'a> TimecodeField<'a> {
         options.keeps_rejected = true;
         options.steps_value = true;
         options.arrows_from_end = true;
-        TimecodeField { common: Common::new(), value, format, min: Tick::ZERO, max: None, look: FieldLook::default(), large: false, options }
-            .label(label)
+        TimecodeField {
+            common: Common::new(),
+            value,
+            format,
+            min: Tick::ZERO,
+            max: None,
+            look: FieldLook::default(),
+            large: false,
+            wheel_steps: false,
+            options,
+        }
+        .label(label)
     }
 
     /// The large readout: the timecode face in the accent ink (the large body type with tabular figures under
@@ -317,7 +332,8 @@ impl Component for TimecodeField<'_> {
 
     /// A drag on the body scrubs a field that is not in edit.
     fn sense(&self) -> Sense {
-        Sense::CLICK | Sense::DRAG | Sense::FOCUS | Sense::TAKE_FOCUS
+        let sense = Sense::CLICK | Sense::DRAG | Sense::FOCUS | Sense::TAKE_FOCUS;
+        if self.wheel_steps { sense | Sense::WHEEL_Y } else { sense }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -354,8 +370,23 @@ impl Component for TimecodeField<'_> {
         Some(scrub.on_field().by_label())
     }
 
-    /// Up and Down step the time by a frame, with Shift by ten.
+    /// Up and Down step the time by a frame, with Shift by ten; with `wheel_steps`, each wheel notch by a frame.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // A time being typed is not stepped: a notch would drop the typed text. The notch is still taken, or it would
+        // step the time once the typing ends.
+        let typing = cx.text(&TextKey::<Tick>::new(TEXT)).is_some_and(|text| text.draft.is_some());
+        if self.wheel_steps
+            && let Some(wheel) = cx.take_value_wheel()
+            && !typing
+        {
+            let steps = ValueSteps::new(0.0, f64::MIN, f64::MAX, 1.0, LARGE_STEPS);
+            if let Some(turn) = wheel_notches(&steps, ValueAxes::Vertical, &wheel, false, WheelRule::Scaled) {
+                // Scroll up is a turn away from the user, which steps back.
+                let frames = -i64::from(turn.direction) * turn.count as i64;
+                let from = cx.value().copied().unwrap_or(Tick::ZERO);
+                cx.set(self.stepped(from, frames));
+            }
+        }
         while let Some((mv, mods)) = cx.intents().take_move() {
             let frames = STEP_FRAMES * if mods.extend { LARGE_STEPS as i64 } else { 1 };
             let from = cx.value().copied().unwrap_or(Tick::ZERO);
