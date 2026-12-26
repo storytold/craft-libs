@@ -3,7 +3,7 @@
 //! Every change the user makes comes out as a [`TimelineEdit`].
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -772,8 +772,8 @@ struct Panes<'p, 'a> {
     gap: Option<(TrackId, TimeRange)>,
     /// The In to Out range, when both are set.
     in_out: Option<TimeRange>,
-    /// The line of each shown clip that has one.
-    clip_lines: &'p HashMap<ClipId, ValueLineInfo<'p>>,
+    /// The line of a clip that has one.
+    clip_line: &'p dyn Fn(ClipId) -> Option<ValueLineInfo<'p>>,
     /// The track line of each track, by its place.
     track_lines: &'p [Option<ValueLineInfo<'p>>],
     /// The panel's key, which each track row is keyed under.
@@ -815,10 +815,10 @@ impl Panes<'_, '_> {
         if let Some(scroll) = scroll {
             stack = stack.scroll(Bind::bound(scroll));
         }
-        let clip_lines = self.clip_lines;
+        let line_of = self.clip_line;
         // The lane borrows the lookup for its own rows' lifetime, so the line is handed out at that lifetime.
         let clip_line = move |clip: ClipId| {
-            let line: Option<ValueLineInfo<'_>> = clip_lines.get(&clip).cloned();
+            let line: Option<ValueLineInfo<'_>> = line_of(clip);
             line
         };
         let source = Tracks::new(pane);
@@ -1261,6 +1261,10 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 let through_edits: Vec<Vec<ClipId>> = tracks.iter().map(|track| model.through_edits(track.id, visible)).collect();
                 let track_lines: Vec<Option<ValueLineInfo<'_>>> = tracks.iter().map(|track| model.track_line(track.id)).collect();
                 let clip_lines = index_clip_lines(clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))));
+                // A lane also asks for the line of a clip out of view while a drag of that line runs.
+                let shown: HashSet<ClipId> = clips.iter().flatten().map(|clip| clip.id).collect();
+                let line_of =
+                    |clip: ClipId| clip_lines.get(&clip).cloned().or_else(|| (!shown.contains(&clip)).then(|| model.clip_line(clip)).flatten());
                 // What the playhead snaps to: every target but itself, which it would stay on.
                 let scrub_targets = {
                     let mut targets = clip_targets(&clips);
@@ -1292,7 +1296,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     edit_points: &picked_points,
                     gap,
                     in_out,
-                    clip_lines: &clip_lines,
+                    clip_line: &line_of,
                     track_lines: &track_lines,
                     key: key.as_deref(),
                 };

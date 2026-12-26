@@ -471,7 +471,8 @@ pub trait TimelineModel {
         None
     }
 
-    /// The position line of `clip`.
+    /// The position line of `clip`. The panel asks for the clips in view, and while a drag of a clip's line runs also
+    /// for that clip when it has left the view.
     fn clip_line(&self, clip: ClipId) -> Option<ValueLineInfo<'_>> {
         let _ = clip;
         None

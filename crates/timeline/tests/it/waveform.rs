@@ -682,6 +682,63 @@ fn a_drag_on_a_strip_that_turns_read_only_ends_cancelled() {
     }
 }
 
+/// An envelope drag whose release the strip never reads, because the host changed its tool or took the envelope away,
+/// stays behind: a later click that wobbles does not go on with it. On the line it adds its key; on a key it does nothing.
+#[trial]
+fn a_click_after_a_lost_envelope_drag_does_not_go_on_with_it() {
+    use craft_timeline::ui::ValueLineEdit;
+    use craft_timeline::{ValueKey, ValueLineInfo};
+    // The envelope's key stands 4 s in, at 160 points; the line alone at 320.
+    for (on_key, x) in [(false, 320.0), (true, 160.0)] {
+        for tool_changes in [true, false] {
+            let seen: Rc<RefCell<Vec<EditEvent<ValueLineEdit>>>> = Rc::default();
+            let away = Rc::new(Cell::new(false));
+            let (captured, gone) = (seen.clone(), away.clone());
+            let peaks: Vec<(f32, f32)> = (0..1200).map(|_| (-0.5, 0.5)).collect();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut view = TimeView::new(Tick::ZERO, 40.0);
+                let points = [(Tick::ZERO, 0.8), (Tick::from_seconds_f64(4.0), 0.8), (Tick::from_seconds_f64(12.0), 0.8)];
+                let keys = [ValueKey::new(Tick::from_seconds_f64(4.0), 0.8)];
+                let time = TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), Tick::from_seconds_f64(12.0));
+                time.strip().show(ui, |ui, _| {
+                    let strip = WaveformStrip::new("Waveform", WaveData::buckets(&peaks, 1.0, Tick::ZERO));
+                    let strip = strip.tool(if gone.get() && tool_changes { WaveTool::View } else { WaveTool::Envelope });
+                    let envelope = ValueLineInfo::new(&points, &keys, "strip.envelope");
+                    let strip = if gone.get() && !tool_changes { strip } else { strip.envelope(envelope) };
+                    captured.borrow_mut().extend(strip.show(ui).envelope);
+                });
+            });
+            fixture.room(vec2(600.0, 120.0)).settle();
+            let rect = fixture.by_label("Waveform").expect("waveform").rect;
+            let from = pos2(rect.left() + x, rect.bottom() - 0.8 * rect.height());
+            let to = from + vec2(0.0, 20.0);
+            fixture.drag_hold_at(from, to - from);
+            assert!(matches!(seen.borrow().first(), Some(EditEvent::Begin { .. })), "premise: the drag runs: {:?}", seen.borrow());
+            away.set(true);
+            fixture.settle();
+            fixture.release_at(to).settle();
+            away.set(false);
+            fixture.settle();
+            seen.borrow_mut().clear();
+
+            let up = from + vec2(0.0, -1.0);
+            fixture.frame(vec![pointer::moved(from)]);
+            fixture.frame(vec![pointer::press(from)]);
+            fixture.frame(Vec::new());
+            fixture.frame(vec![pointer::moved(up)]);
+            fixture.frame(Vec::new());
+            fixture.release_at(up).settle();
+            let events = seen.borrow();
+            let case = format!("on a key: {on_key}, the tool changes: {tool_changes}: {events:?}");
+            if on_key {
+                assert!(events.is_empty(), "{case}");
+            } else {
+                assert!(matches!(events[..], [EditEvent::Set { after: ValueLineEdit::AddKey { .. }, .. }]), "{case}");
+            }
+        }
+    }
+}
+
 /// A read-only strip reports no edit: its grips take no drag, double click or key, the Draw tool begins no stroke and
 /// the Envelope tool changes no key. The same input edits a strip that is not read-only.
 #[trial]

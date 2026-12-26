@@ -30,7 +30,7 @@ use craft_ui::style::{ComponentStyle, DataColor, Stateful, States, StyleColor, S
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::transition::{TransitionContent, TransitionInfo, TransitionSpanEvents, TransitionSpans};
-use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook, ValueTool};
+use super::value_line::{self, ValueLine, ValueLineEdit, ValueLineLook, ValueTool};
 use super::view::{TimelineLook, TimelineWords, level_scale, time_axis, time_divisions};
 use super::{TimeAxis, label_palette};
 use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_floor, snap_time_except};
@@ -1489,14 +1489,11 @@ impl<'a> ClipLane<'a> {
     /// lane, which hides the clip lines, else each visible clip's line over its body. Either lies under the clips' name
     /// band, so a level stands at the same height on a track's line as on a clip's, as production drew both.
     fn value_lines(&self, geometry: &Lane<'_>) -> Vec<(LineOwner, ValueLineInfo<'a>, Rect)> {
-        // A line measures its times from its band's left, so a band is the lane's width over the height under the name
-        // band (the whole height where it is too short for both), so a press on a clip's name is the clip's.
-        let band = |body: Rect| {
-            let rect = Rect::from_min_max(pos2(geometry.lane.left(), body.top()), pos2(geometry.lane.right(), body.bottom()));
-            value_band(rect, geometry.name_band, geometry.least_picture, geometry.glyph, geometry.line_inset)
-        };
         if let Some(info) = &self.track_line {
-            return geometry.track.map(|track| vec![(LineOwner::Track(track), info.clone(), band(geometry.lane))]).unwrap_or_default();
+            return geometry
+                .track
+                .map(|track| vec![(LineOwner::Track(track), info.clone(), Self::line_band(geometry, geometry.lane))])
+                .unwrap_or_default();
         }
         let Some(line_of) = self.clip_line else { return Vec::new() };
         self.clips
@@ -1504,9 +1501,17 @@ impl<'a> ClipLane<'a> {
             .filter_map(|clip| {
                 // The host can sample the whole automation curve to answer this request.
                 let body = geometry.body(clip)?;
-                Some((LineOwner::Clip(clip.id), line_of(clip.id)?, band(body)))
+                Some((LineOwner::Clip(clip.id), line_of(clip.id)?, Self::line_band(geometry, body)))
             })
             .collect()
+    }
+
+    /// The band of a line over `body`. A line measures its times from its band's left, so a band is the lane's width over
+    /// the height under the name band (the whole height where it is too short for both), so a press on a clip's name is
+    /// the clip's.
+    fn line_band(geometry: &Lane<'_>, body: Rect) -> Rect {
+        let rect = Rect::from_min_max(pos2(geometry.lane.left(), body.top()), pos2(geometry.lane.right(), body.bottom()));
+        value_band(rect, geometry.name_band, geometry.least_picture, geometry.glyph, geometry.line_inset)
     }
 
     /// The transition spans, with the lane's snap targets.
@@ -1766,6 +1771,8 @@ impl<'a> ClipLane<'a> {
             events.handle = Some((drag.clip, EditEvent::cancel(drag.id, PressCancel::Disabled.into(), Some(Mixed::Same(drag.rest)))));
         }
         if !self.editing {
+            // The host took the lane's tool away: a change of tool.
+            events.line = value_line::cancel_lost_drag(cx, std::iter::empty(), false);
             let geometry = self.geometry(axis, lane, look);
             self.run_context(cx, &geometry, &mut events);
             events.context_at = context_time(&geometry, events.context.as_ref());
@@ -1800,11 +1807,13 @@ impl<'a> ClipLane<'a> {
             pressing = Some((None, result.press));
         }
         // A press takes the tool of the modifiers it went down with and keeps it to its end; with none, the tool follows
-        // the held modifiers.
+        // the held modifiers. A drag of a value line, whose parts are not the clips', keeps the latch `run_lines` set.
         if !self.modifier_tools.is_empty() {
+            let line_drag = value_line::dragged_line(cx).is_some();
             let slot = cx.press_slot::<LatchedTool>();
             match pressing {
-                None => *slot = None,
+                None if !line_drag => *slot = None,
+                None => {}
                 Some((_, press)) if slot.is_none() && press.phase.button_down() => *slot = Some(LatchedTool(self.tool_for(press.mods))),
                 Some(_) => {}
             }
@@ -1831,8 +1840,8 @@ impl<'a> ClipLane<'a> {
             events.transitions = self.spans().update(Self::transition_row(lane, look), axis, look, cx);
             // A span's own secondary click (`TransitionSpanEvents::context`) opens the transition's menu.
             events.context = events.transitions.context.map(|(id, rect, pointer)| (ContextTarget::Transition(id), rect, pointer));
-            self.run_lines(cx, axis, look, &geometry, &mut events);
         }
+        self.run_lines(cx, axis, look, &geometry, &mut events);
         if self.takes_handle_edits(cx) {
             self.run_handles(cx, &geometry, &mut events);
         }
@@ -1939,12 +1948,24 @@ impl<'a> ClipLane<'a> {
     /// The value lines' edits, picks, menus and passed clicks: a line's edit is the lane's `line` event with its owner,
     /// its picks the lane's `line_select`, a key's menu its [`ContextTarget::Key`] and a bend's its
     /// [`ContextTarget::Bend`], and a click the line did not use is the lane's own click pick on what lies under the
-    /// line. Each line takes the lane's [`line_tool`](Self::line_tool).
+    /// line. Each line takes the lane's [`line_tool`](Self::line_tool). A drag whose line is not worked any more (the lane
+    /// locked, the tool changed, the host gives no such line) ends as cancelled.
     fn run_lines<C: Component>(&self, cx: &mut Cx<'_, C>, axis: &TimeAxis, look: &ClipLook, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
-        if !self.tool.works_lines() {
-            return;
+        let worked = !self.locked && self.tool.works_lines();
+        let mut lines = if worked { self.value_lines(geometry) } else { Vec::new() };
+        // The dragged line's clip may scroll or page out of view, which takes it from the lane's clips: while the host
+        // still gives its line, its press still moves and ends the drag.
+        if worked
+            && self.track_line.is_none()
+            && let Some(owner @ LineOwner::Clip(clip)) = value_line::dragged_line(cx)
+            && lines.iter().all(|line| line.0 != owner)
+            && let Some(info) = self.clip_line.and_then(|line_of| line_of(clip))
+        {
+            lines.push((owner, info, Self::line_band(geometry, geometry.lane)));
         }
-        for (owner, info, band) in self.value_lines(geometry) {
+        // With a tool that works lines, a line that is gone was taken by a lock or by the host: the document moved.
+        events.line = value_line::cancel_lost_drag(cx, lines.iter().map(|line| line.0), self.tool.works_lines());
+        for (owner, info, band) in lines {
             let mut value_line = ValueLine::new(owner, info, band).tool(self.line_tool);
             let line = value_line.update(axis, &look.lines, self.tool.adds_keys(), cx);
             if events.line.is_none() {
@@ -2000,6 +2021,11 @@ impl<'a> ClipLane<'a> {
             {
                 events.context = Some((ContextTarget::Bend { line: owner, segment }, rect, pointer));
             }
+        }
+        value_line::drop_ended_drag(cx);
+        // A line drag keeps the tool it began under, as a press on a clip keeps its own.
+        if !self.modifier_tools.is_empty() && value_line::dragged_line(cx).is_some() {
+            cx.press_slot::<LatchedTool>().get_or_insert(LatchedTool(self.tool));
         }
     }
 

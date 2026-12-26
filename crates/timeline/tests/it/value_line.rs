@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::{CancelReason, EditEvent, Mixed, SelectionChange};
+use craft_keymap::Mods;
 use craft_timeline::ui::{ClipLane, ContextTarget, LineOwner, Timeline, TimelineEdit, TimelineTool, TimelineView, ValueLineEdit, ValueTool};
 use craft_timeline::{
     ClipId, ClipInfo, FrameRate, Tick, TimeFormat, TimeRange, TimeView, TimelineModel, TrackId, TrackInfo, TrackKind, ValueBend, ValueKey,
@@ -41,6 +42,9 @@ struct Model {
     over: Option<(f64, f64)>,
     /// A third clip, without a line, listed after the second, over this time.
     next: Option<(f64, f64)>,
+    locked: bool,
+    /// The host gives the clip no line.
+    no_line: bool,
 }
 
 impl Model {
@@ -79,7 +83,7 @@ impl TimelineModel for Model {
             height: self.height,
             depth: 0,
             label: None,
-            locked: Some(false),
+            locked: Some(self.locked),
             targeted: None,
             sync_lock: None,
             enabled: None,
@@ -108,7 +112,7 @@ impl TimelineModel for Model {
     }
 
     fn clip_line(&self, clip: ClipId) -> Option<ValueLineInfo<'_>> {
-        (clip == ALPHA && !self.on_track)
+        (clip == ALPHA && !self.on_track && !self.no_line)
             .then(|| ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume").bends(&self.bends))
     }
 
@@ -141,6 +145,8 @@ fn panel_at(view: TimeView) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) 
         bends: Vec::new(),
         over: None,
         next: None,
+        locked: false,
+        no_line: false,
     };
     model.redraw();
     let model = Rc::new(RefCell::new(model));
@@ -599,6 +605,8 @@ const LANE_END: f64 = 7.0;
 struct ToolSeen {
     inset: bool,
     tool: ValueTool,
+    /// The lane's tool is Hand, which works no lines.
+    hand: bool,
     selected: Vec<usize>,
     edits: Vec<EditEvent<ValueLineEdit>>,
     picks: Vec<SelectionChange<usize>>,
@@ -631,9 +639,10 @@ fn tool_lane() -> (Fixture, Rc<RefCell<ToolSeen>>) {
         let (tool, selected) = (seen.tool, seen.selected.clone());
         let line_of = |id: ClipId| (id == ALPHA).then(|| ValueLineInfo::new(&points, &keys, "lane.clip.1.volume").name("Volume").selected(&selected));
         let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
-        let out = TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
-            .strip()
-            .show(ui, |ui, _| ClipLane::new(std::slice::from_ref(&clip)).lines(&line_of, None).inset_lines(seen.inset).line_tool(tool).show(ui));
+        let out = TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0)).strip().show(ui, |ui, _| {
+            let lane_tool = if seen.hand { TimelineTool::Hand } else { TimelineTool::Selection };
+            ClipLane::new(std::slice::from_ref(&clip)).tool(lane_tool).lines(&line_of, None).inset_lines(seen.inset).line_tool(tool).show(ui)
+        });
         let Some(out) = out.inner else { return };
         seen.edits.extend(out.events.line.map(|(_, edit)| edit));
         if let Some((_, change)) = out.events.line_select {
@@ -680,6 +689,92 @@ fn a_value_line_inset_keeps_the_whole_scale_inside_the_lane() {
         })
         .expect("the line took the drag");
     assert!(stroke.first().is_some_and(|(_, start)| *start > 0.85) && stroke.last().is_some_and(|(_, end)| *end < 0.15));
+}
+
+/// A modified press that wobbles inside the click distance is still the click that adds a key, not a level drag.
+#[trial]
+fn a_modifier_click_that_wobbles_adds_a_key_and_leaves_the_level() {
+    for modifier in [Modifiers::ALT, Modifiers::COMMAND] {
+        let (mut fixture, model, seen) = panel();
+        let from = Place::of(&fixture).at(4.0);
+        fixture.hold(modifier).drag_hold_at(from, vec2(0.0, -3.0));
+        fixture.release_at(from + vec2(0.0, -3.0));
+        assert!(level(&seen.borrow()).is_none(), "{modifier:?}: the level is not touched: {:?}", line_events(&seen.borrow()));
+        assert!(matches!(sets(&seen.borrow())[..], [ValueLineEdit::AddKey { .. }]), "{modifier:?}: {:?}", sets(&seen.borrow()));
+        assert_eq!(model.borrow().keys.len(), 3);
+    }
+}
+
+/// Why a lost level drag ends tells the host what to do with what the drag changed. A track that locks or a line that
+/// goes away is the document changing under the drag: the host must not take that change back with the drag's own
+/// edits. A change of tool leaves the document alone, so its cancel is one the host reverts.
+#[trial]
+fn a_level_drag_lost_to_a_lock_or_a_gone_line_ends_as_the_document_having_moved() {
+    #[derive(Debug, Clone, Copy)]
+    enum Lost {
+        Locked,
+        LineGone,
+        Tool,
+    }
+    for (lost, moved) in [(Lost::Locked, true), (Lost::LineGone, true), (Lost::Tool, false)] {
+        let (mut fixture, model, seen) = panel();
+        let from = Place::of(&fixture).at(4.0);
+        let by = vec2(0.0, -12.0);
+        fixture.drag_hold_at(from, by);
+        assert!(level(&seen.borrow()).is_some(), "{lost:?}: premise, the drag runs");
+        seen.borrow_mut().edits.clear();
+        match lost {
+            Lost::Locked => model.borrow_mut().locked = true,
+            Lost::LineGone => model.borrow_mut().no_line = true,
+            Lost::Tool => seen.borrow_mut().tool = TimelineTool::Hand,
+        }
+        fixture.settle();
+        fixture.release_at(from + by);
+        let events = line_events(&seen.borrow());
+        match events.as_slice() {
+            [(_, EditEvent::Cancel { reason, .. })] => assert_eq!(reason.document_moved(), moved, "{lost:?}: {reason:?}"),
+            other => panic!("{lost:?}: the drag is cancelled once: {other:?}"),
+        }
+    }
+}
+
+/// A view that pages or scrolls the clip out of sight during a level drag is nothing the user did to end it: the drag
+/// goes on under the pointer and its release commits.
+#[trial]
+fn a_level_drag_goes_on_when_its_clip_leaves_the_view() {
+    for by in [vec2(0.0, -3.0), vec2(0.0, -12.0)] {
+        let (mut fixture, model, seen) = panel();
+        let from = Place::of(&fixture).at(4.0);
+        fixture.drag_hold_at(from, by);
+        assert!(level(&seen.borrow()).is_some_and(|position| position > LEVEL), "premise: the drag runs upwards");
+        seen.borrow_mut().edits.clear();
+        model.borrow_mut().view = TimeView::new(seconds(20.0), POINTS_PER_SECOND);
+        fixture.settle();
+        assert!(fixture.by_label("alpha").is_none(), "premise: the clip is out of view");
+        assert!(line_events(&seen.borrow()).is_empty(), "{by:?}: the view alone ends nothing: {:?}", line_events(&seen.borrow()));
+        fixture.frame(vec![pointer::moved(from - by)]);
+        fixture.release_at(from - by);
+        assert!(
+            matches!(committed(&seen.borrow()), Some(ValueLineEdit::Level { position, .. }) if position < LEVEL),
+            "{by:?}: {:?}",
+            line_events(&seen.borrow())
+        );
+    }
+}
+
+/// A select box edits nothing, so a change of tool during one reports no cancel.
+#[trial]
+fn a_select_box_lost_to_a_change_of_tool_reports_no_edit() {
+    let (mut fixture, seen) = tool_lane();
+    seen.borrow_mut().tool = ValueTool::Select;
+    fixture.settle();
+    let surface = fixture.by_label("Volume").expect("the line's surface is named as the line").rect;
+    let corner = on_surface(surface, 2.0, 0.9);
+    fixture.drag_hold_at(corner, on_surface(surface, 4.0, 0.1) - corner);
+    seen.borrow_mut().hand = true;
+    fixture.settle();
+    fixture.release_at(on_surface(surface, 4.0, 0.1));
+    assert!(seen.borrow().edits.is_empty(), "{:?}", seen.borrow().edits);
 }
 
 /// The Line tool's drag is one gesture whose every update and commit hold two points, the press point and the
@@ -894,6 +989,390 @@ fn a_key_at_a_covered_clips_end_shows_over_the_next_clip() {
     });
     assert!(key.is_some() && face.is_some(), "premise: the key and the next clip are painted: {key:?} {face:?}");
     assert!(key > face, "the key is painted after the clip it reaches over: {key:?} {face:?}");
+}
+
+/// The line position of the last level update or commit.
+fn level(seen: &Seen) -> Option<f32> {
+    line_events(seen).into_iter().rev().find_map(|(_, event)| match event {
+        EditEvent::Update { value: ValueLineEdit::Level { position, .. }, .. }
+        | EditEvent::Commit { after: ValueLineEdit::Level { position, .. }, .. } => Some(position),
+        _ => None,
+    })
+}
+
+#[trial]
+fn a_level_drag_follows_the_pointer_from_its_first_points() {
+    let (mut fixture, _, seen) = panel();
+    let from = Place::of(&fixture).at(4.0);
+    // Three points up: inside the distance that still counts as a click.
+    let by = vec2(0.0, -3.0);
+    fixture.drag_hold_at(from, by);
+    let early = level(&seen.borrow()).expect("the level moves before the pointer leaves the click distance");
+    assert!(early > LEVEL, "and upwards: {early}");
+    fixture.frame(vec![pointer::moved(from + by * 4.0)]);
+    let later = level(&seen.borrow()).expect("the drag goes on");
+    assert!(((later - LEVEL) - (early - LEVEL) * 4.0).abs() < 0.001, "the level stays under the pointer, no jump: {early} then {later}");
+    fixture.release_at(from + by * 4.0);
+    assert!(committed(&seen.borrow()).is_some(), "the release commits");
+}
+
+#[trial]
+fn a_short_level_drag_commits_and_a_still_or_sideways_press_changes_nothing() {
+    let (mut fixture, _, seen) = panel();
+    let from = Place::of(&fixture).at(4.0);
+    fixture.drag_hold_at(from, vec2(0.0, -3.0));
+    fixture.release_at(from + vec2(0.0, -3.0));
+    assert!(committed(&seen.borrow()).is_some(), "three points up is a change that stays");
+    for by in [vec2(0.0, 0.0), vec2(3.0, 0.0)] {
+        seen.borrow_mut().edits.clear();
+        fixture.drag_hold_at(from, by);
+        fixture.release_at(from + by);
+        assert!(line_events(&seen.borrow()).is_empty(), "moved by {by:?}: the level is not touched");
+    }
+}
+
+/// A level drag shorter than the click distance is still a click for the clip under the line, but with Shift or Cmd/Ctrl
+/// held, where that click would toggle the clip in the selection, only a press that moved no level is one. A track's line
+/// is where Cmd/Ctrl adds no key, so there its click reaches the selection.
+#[trial]
+fn a_short_level_drag_that_would_toggle_the_selection_leaves_it_alone() {
+    for (on_track, toggle) in [(false, Modifiers::SHIFT), (true, Modifiers::SHIFT), (true, Modifiers::COMMAND)] {
+        let (mut fixture, model, seen) = panel();
+        model.borrow_mut().on_track = on_track;
+        fixture.settle();
+        let clip = fixture.by_label("alpha").expect("the clip is in view").rect;
+        let line = fixture.by_label(if on_track { "Track volume" } else { "Volume" }).expect("the line is shown").rect;
+        let from = pos2(clip.center().x, line.center().y);
+        for (held, by, picks) in [(Modifiers::NONE, -3.0, true), (toggle, -3.0, false), (toggle, 0.0, true)] {
+            seen.borrow_mut().edits.clear();
+            fixture.hold(held);
+            fixture.drag_hold_at(from, vec2(0.0, by));
+            fixture.release_at(from + vec2(0.0, by));
+            fixture.hold(Modifiers::NONE);
+            fixture.settle();
+            let picked = seen.borrow().edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { .. }));
+            assert_eq!(picked, picks, "{held:?} on a track's line {on_track}, moved by {by}");
+        }
+    }
+}
+
+/// A level drag that runs when the tool changes to one that adds keys still ends as a level drag.
+#[trial]
+fn a_level_drag_ends_as_one_when_the_tool_changes_during_it() {
+    let (mut fixture, _, seen) = panel();
+    let from = Place::of(&fixture).at(4.0);
+    fixture.drag_hold_at(from, vec2(0.0, -3.0));
+    assert!(level(&seen.borrow()).is_some(), "premise: the drag runs");
+    seen.borrow_mut().tool = TimelineTool::Pen;
+    fixture.release_at(from + vec2(0.0, -3.0));
+    assert!(committed(&seen.borrow()).is_some(), "the level is committed");
+    assert!(sets(&seen.borrow()).is_empty(), "and no key is added");
+}
+
+/// A tool that works no lines (Hand) ends a level drag that runs when it is picked: the level goes back, and a later
+/// click on the line doesn't go on with it.
+#[trial]
+fn a_level_drag_is_cancelled_when_the_tool_changes_to_one_that_works_no_lines() {
+    for by in [vec2(0.0, -3.0), vec2(0.0, -12.0)] {
+        let (mut fixture, _, seen) = panel();
+        let from = Place::of(&fixture).at(4.0);
+        fixture.drag_hold_at(from, by);
+        assert!(level(&seen.borrow()).is_some(), "premise: the drag by {by:?} runs");
+        seen.borrow_mut().edits.clear();
+        seen.borrow_mut().tool = TimelineTool::Hand;
+        fixture.settle();
+        fixture.release_at(from + by);
+        let cancels = line_events(&seen.borrow()).iter().filter(|(_, event)| matches!(event, EditEvent::Cancel { .. })).count();
+        assert_eq!(cancels, 1, "the drag by {by:?} is cancelled once");
+        assert!(committed(&seen.borrow()).is_none(), "and commits nothing");
+        seen.borrow_mut().edits.clear();
+        seen.borrow_mut().tool = TimelineTool::Selection;
+        fixture.settle();
+        fixture.click_at(from);
+        assert!(line_events(&seen.borrow()).is_empty(), "a still click after the drag by {by:?} changes no level");
+    }
+}
+
+/// The press whose drag a change of tool cancelled does nothing more, also when a tool that works the lines is back
+/// before its release; the next press drags as ever.
+#[trial]
+fn a_press_whose_level_drag_was_cancelled_changes_nothing_when_the_tool_comes_back() {
+    for back in [TimelineTool::Selection, TimelineTool::Pen] {
+        for by in [vec2(0.0, -3.0), vec2(0.0, -12.0)] {
+            let (mut fixture, _, seen) = panel();
+            let from = Place::of(&fixture).at(4.0);
+            fixture.drag_hold_at(from, by);
+            seen.borrow_mut().tool = TimelineTool::Hand;
+            fixture.settle();
+            seen.borrow_mut().edits.clear();
+            seen.borrow_mut().tool = back;
+            fixture.settle();
+            fixture.frame(vec![pointer::moved(from + by * 1.2)]);
+            fixture.release_at(from + by * 1.2);
+            assert!(seen.borrow().edits.is_empty(), "{back:?}, {by:?}: {:?}", seen.borrow().edits);
+            seen.borrow_mut().tool = TimelineTool::Selection;
+            fixture.settle();
+            fixture.drag_hold_at(from, by);
+            fixture.release_at(from + by);
+            assert!(committed(&seen.borrow()).is_some(), "{back:?}, {by:?}: the next press drags the level");
+        }
+    }
+}
+
+#[trial]
+fn a_level_drag_is_cancelled_when_its_track_locks() {
+    for by in [vec2(0.0, -3.0), vec2(0.0, -12.0)] {
+        let (mut fixture, model, seen) = panel();
+        let from = Place::of(&fixture).at(4.0);
+        fixture.drag_hold_at(from, by);
+        assert!(level(&seen.borrow()).is_some(), "premise: the drag by {by:?} runs");
+        seen.borrow_mut().edits.clear();
+        model.borrow_mut().locked = true;
+        fixture.settle();
+        fixture.release_at(from + by);
+        let cancels = line_events(&seen.borrow()).iter().filter(|(_, event)| matches!(event, EditEvent::Cancel { .. })).count();
+        assert_eq!(cancels, 1, "the drag by {by:?} is cancelled once");
+        assert!(committed(&seen.borrow()).is_none(), "and commits nothing");
+        seen.borrow_mut().edits.clear();
+        model.borrow_mut().locked = false;
+        fixture.settle();
+        fixture.click_at(from);
+        assert!(line_events(&seen.borrow()).is_empty(), "a still click after the drag by {by:?} changes no level");
+    }
+}
+
+#[trial]
+fn a_level_drag_is_cancelled_when_its_line_goes_away() {
+    for by in [vec2(0.0, -3.0), vec2(0.0, -12.0)] {
+        let (mut fixture, model, seen) = panel();
+        let from = Place::of(&fixture).at(4.0);
+        fixture.drag_hold_at(from, by);
+        assert!(level(&seen.borrow()).is_some(), "premise: the drag by {by:?} runs");
+        seen.borrow_mut().edits.clear();
+        model.borrow_mut().no_line = true;
+        fixture.settle();
+        fixture.release_at(from + by);
+        let cancels = line_events(&seen.borrow()).iter().filter(|(_, event)| matches!(event, EditEvent::Cancel { .. })).count();
+        assert_eq!(cancels, 1, "the drag by {by:?} is cancelled once");
+        assert!(committed(&seen.borrow()).is_none(), "and commits nothing");
+        seen.borrow_mut().edits.clear();
+        model.borrow_mut().no_line = false;
+        fixture.settle();
+        fixture.click_at(from);
+        assert!(line_events(&seen.borrow()).is_empty(), "a still click after the drag by {by:?} changes no level");
+    }
+}
+
+/// A lane on its own whose host takes its tool away (`tool(None)`, editing off) during a level drag.
+#[trial]
+fn a_level_drag_is_cancelled_when_the_lane_stops_editing() {
+    use craft_timeline::ui::{ClipLane, TimelineView};
+    use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+
+    for by in [vec2(0.0, -3.0), vec2(0.0, -12.0)] {
+        let tool = Rc::new(RefCell::new(Some(TimelineTool::Selection)));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (shown_tool, shown_seen) = (tool.clone(), seen.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let range = TimeRange::from_bounds(seconds(CLIP_START), seconds(CLIP_END));
+            let clip = ClipInfo { id: ALPHA, track: A1, range, name: "alpha", label: None, enabled: true, source: None, ..Default::default() };
+            let points = [(seconds(CLIP_START), LEVEL), (seconds(CLIP_END), LEVEL)];
+            let line = |_: ClipId| Some(ValueLineInfo::new(&points, &[], "timeline.clip.1.volume").name("Volume"));
+            let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+            TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0)).strip().show(ui, |ui, _| {
+                let out = ClipLane::new(std::slice::from_ref(&clip)).tool(*shown_tool.borrow()).lines(&line, None).show(ui);
+                shown_seen.borrow_mut().extend(out.events.line.map(|(_, edit)| edit));
+            });
+        });
+        fixture.room(vec2(900.0, 160.0)).settle();
+        let from = Place::of(&fixture).at(4.0);
+        fixture.drag_hold_at(from, by);
+        assert!(matches!(seen.borrow()[..], [EditEvent::Begin { .. }, ..]), "premise: the drag by {by:?} runs: {:?}", seen.borrow());
+        seen.borrow_mut().clear();
+        *tool.borrow_mut() = None;
+        fixture.settle();
+        fixture.release_at(from + by);
+        assert!(matches!(seen.borrow()[..], [EditEvent::Cancel { .. }]), "the drag by {by:?} is cancelled once: {:?}", seen.borrow());
+        seen.borrow_mut().clear();
+        *tool.borrow_mut() = Some(TimelineTool::Selection);
+        fixture.settle();
+        fixture.click_at(from);
+        assert!(seen.borrow().is_empty(), "a still click after the drag by {by:?} changes no level: {:?}", seen.borrow());
+    }
+}
+
+/// A bend's handle that leaves the view during its drag, with its clip or alone, is still followed: the release commits.
+#[trial]
+fn a_bend_drag_goes_on_when_its_handle_leaves_the_view() {
+    // The first view holds no part of the clip, the second its last second but not the handle at 4 s.
+    for start in [20.0, 5.0] {
+        let (mut fixture, model, seen) = panel();
+        model.borrow_mut().bends = vec![ValueBend::new(1, seconds(4.0), BENT)];
+        fixture.settle();
+        let handle = fixture.by_label(BEND_NAME).expect("the bend's handle is shown").rect.center();
+        let by = vec2(0.0, -8.0);
+        fixture.drag_hold_at(handle, by);
+        model.borrow_mut().view = TimeView::new(seconds(start), POINTS_PER_SECOND);
+        fixture.settle();
+        assert!(fixture.by_label(BEND_NAME).is_none(), "premise: the handle is out of view from {start} s");
+        seen.borrow_mut().edits.clear();
+        fixture.frame(vec![pointer::moved(handle - by)]);
+        fixture.release_at(handle - by);
+        assert!(
+            matches!(committed(&seen.borrow()), Some(ValueLineEdit::Bend { position, .. }) if position < BENT),
+            "from {start} s: {:?}",
+            line_events(&seen.borrow())
+        );
+    }
+}
+
+/// A release the line never reads, because the host changed the line's tool before it, leaves no drag behind: a later
+/// change of the lane's tool cancels nothing, which would have a host revert the edits made since, and the next press
+/// begins a gesture of its own.
+#[trial]
+fn a_drag_whose_release_was_lost_is_not_cancelled_later() {
+    for (first, then) in [(ValueTool::Edit, ValueTool::Draw), (ValueTool::Draw, ValueTool::Edit)] {
+        let (mut fixture, seen) = tool_lane();
+        seen.borrow_mut().tool = first;
+        fixture.settle();
+        let line = fixture.by_label("Volume").expect("the line is shown").rect;
+        // The level's line is at the middle of its band; a stroke starts anywhere on the surface.
+        let from = if first == ValueTool::Edit { line.center() } else { on_surface(line, 2.0, 0.5) };
+        let by = vec2(12.0, -12.0);
+        fixture.drag_hold_at(from, by);
+        assert!(matches!(seen.borrow().edits[..], [EditEvent::Begin { .. }, ..]), "premise: the {first:?} drag runs");
+        seen.borrow_mut().tool = then;
+        fixture.settle();
+        fixture.release_at(from + by);
+        seen.borrow_mut().edits.clear();
+        seen.borrow_mut().hand = true;
+        fixture.settle();
+        assert!(seen.borrow().edits.is_empty(), "after the {first:?} drag: {:?}", seen.borrow().edits);
+        seen.borrow_mut().hand = false;
+        seen.borrow_mut().tool = first;
+        fixture.settle();
+        fixture.drag_hold_at(from, by);
+        assert!(matches!(seen.borrow().edits[..], [EditEvent::Begin { .. }, ..]), "the next {first:?} press: {:?}", seen.borrow().edits);
+    }
+}
+
+/// A press already down, then the pointer's move to `to` and its release in one frame, as after a slow frame.
+fn move_and_release(fixture: &mut Fixture, to: Pos2) {
+    fixture.frame(vec![pointer::moved(to), pointer::release(to)]);
+    fixture.settle();
+}
+
+fn press_at(fixture: &mut Fixture, at: Pos2) {
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::press(at)]);
+    fixture.frame(Vec::new());
+}
+
+/// The one gesture `events` holds began and committed; what it committed.
+fn begun_and_committed<'a>(events: impl IntoIterator<Item = &'a EditEvent<ValueLineEdit>>) -> ValueLineEdit {
+    let events: Vec<_> = events.into_iter().collect();
+    assert!(matches!(events.first(), Some(EditEvent::Begin { .. })), "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "{events:?}");
+    match events.last() {
+        Some(EditEvent::Commit { after, .. }) => after.clone(),
+        _ => panic!("the drag commits: {events:?}"),
+    }
+}
+
+/// A drag that leaves the click distance in the frame of its release is reported over two passes, the button up in both:
+/// it commits, also a level drag already running from its first points.
+#[trial]
+fn a_drag_released_in_the_frame_of_its_move_commits() {
+    for what in ["level", "running level", "key", "bend"] {
+        let (mut fixture, model, seen) = panel();
+        model.borrow_mut().bends = vec![ValueBend::new(1, seconds(4.0), BENT)];
+        fixture.settle();
+        let place = Place::of(&fixture);
+        let from = match what {
+            "key" => place.at(3.0),
+            "bend" => fixture.by_label(BEND_NAME).expect("the bend's handle is shown").rect.center(),
+            _ => place.at(2.5),
+        };
+        seen.borrow_mut().edits.clear();
+        press_at(&mut fixture, from);
+        if what == "running level" {
+            fixture.frame(vec![pointer::moved(from + vec2(0.0, -3.0))]);
+            fixture.frame(Vec::new());
+            assert!(level(&seen.borrow()).is_some(), "premise: the level drag runs");
+        }
+        move_and_release(&mut fixture, from + vec2(10.0, -12.0));
+        let events = line_events(&seen.borrow());
+        let after = begun_and_committed(events.iter().map(|(_, event)| event));
+        // A level drag already running has followed the pointer to where it came up.
+        if what == "running level" {
+            assert!(matches!(after, ValueLineEdit::Level { position, .. } if position > LEVEL), "{after:?}");
+        }
+    }
+    for tool in [ValueTool::Draw, ValueTool::Line] {
+        let (mut fixture, seen) = tool_lane();
+        seen.borrow_mut().tool = tool;
+        fixture.settle();
+        let surface = fixture.by_label("Volume").expect("the line is shown").rect;
+        let from = on_surface(surface, 2.0, 0.5);
+        press_at(&mut fixture, from);
+        move_and_release(&mut fixture, from + vec2(60.0, -12.0));
+        match begun_and_committed(&seen.borrow().edits) {
+            ValueLineEdit::Stroke { points } => assert_eq!(points.len(), 2, "{tool:?}: {points:?}"),
+            other => panic!("{tool:?}: {other:?}"),
+        }
+    }
+}
+
+/// A still press held past the click's time starts its drag in the pass that reads its release, and still ends it.
+#[trial]
+fn a_long_still_press_on_the_line_ends_its_drag() {
+    let (mut fixture, _, seen) = panel();
+    let from = Place::of(&fixture).at(4.0);
+    press_at(&mut fixture, from);
+    fixture.advance(1.0);
+    fixture.frame(vec![pointer::release(from)]);
+    fixture.settle();
+    let events = line_events(&seen.borrow());
+    begun_and_committed(events.iter().map(|(_, event)| event));
+}
+
+/// A modifier that picks a tool is latched by the press, so one pressed for a moment during a level drag, or still held
+/// at its release, leaves the drag alone.
+#[trial]
+fn a_level_drag_keeps_its_tool_while_a_modifier_tool_is_held() {
+    for by in [vec2(0.0, -3.0), vec2(0.0, -12.0)] {
+        for held_at_release in [false, true] {
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let shown = seen.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let range = TimeRange::from_bounds(seconds(CLIP_START), seconds(CLIP_END));
+                let clip = ClipInfo { id: ALPHA, track: A1, range, name: "alpha", label: None, enabled: true, source: None, ..Default::default() };
+                let points = [(seconds(CLIP_START), LEVEL), (seconds(CLIP_END), LEVEL)];
+                let line = |_: ClipId| Some(ValueLineInfo::new(&points, &[], "timeline.clip.1.volume").name("Volume"));
+                let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+                TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0)).strip().show(ui, |ui, _| {
+                    let lane = ClipLane::new(std::slice::from_ref(&clip)).modifier_tool(Mods::SHIFT, TimelineTool::RateStretch);
+                    let out = lane.lines(&line, None).show(ui);
+                    shown.borrow_mut().extend(out.events.line.map(|(_, edit)| edit));
+                });
+            });
+            fixture.room(vec2(900.0, 160.0)).settle();
+            let from = Place::of(&fixture).at(4.0);
+            fixture.drag_hold_at(from, by);
+            fixture.hold(Modifiers::SHIFT).settle();
+            if !held_at_release {
+                fixture.hold(Modifiers::NONE).settle();
+            }
+            fixture.frame(vec![pointer::moved(from - by)]);
+            fixture.release_at(from - by);
+            let events = seen.borrow();
+            assert!(!events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "{by:?}, {held_at_release}: {events:?}");
+            assert!(
+                matches!(events.last(), Some(EditEvent::Commit { after: ValueLineEdit::Level { position, .. }, .. }) if *position < LEVEL),
+                "{by:?}, {held_at_release}: {events:?}"
+            );
+        }
+    }
 }
 
 #[trial]
