@@ -13,6 +13,7 @@ pub(crate) mod panels;
 
 pub(crate) mod preferences;
 pub(crate) mod presets;
+pub(crate) mod whats_new;
 
 craft_ui::registry!();
 

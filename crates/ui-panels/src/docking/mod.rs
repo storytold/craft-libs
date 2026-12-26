@@ -60,11 +60,16 @@ mod flyout;
 pub(crate) mod iconic;
 
 pub use dock_column::{
-    ColumnArrow, ColumnBar, DockColumn, DockColumnOutput, DockColumnStyle, GroupSize, GroupView, column_cells, fit_widths, group_heights,
-    group_rects, scale_widths, stacked, stacked_height, width_bounds,
+    ColumnArrow, ColumnBar, DockColumn, DockColumnOutput, DockColumnStyle, GroupSize, GroupView, column_cells, column_scrolls, fit_widths,
+    group_heights, group_rects, scale_widths, stacked, stacked_height, stacked_saved_height, width_bounds,
 };
 pub use flyout::{Flyout, FlyoutOutput, FlyoutShown, FlyoutStyle, GroupAt};
-pub use iconic::{FlyoutResize, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicColumnStyle, IconicMode, IconicSizes};
+#[doc(hidden)]
+pub use iconic::place_flyouts;
+pub use iconic::{
+    FlyoutResize, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicColumnStyle, IconicMode, IconicSizes, forget_column_flyouts,
+    forget_flyouts,
+};
 pub use window_menu::{WindowMenuRows, WindowMenuRowsOutput};
 
 use crate::contract::{
@@ -263,6 +268,9 @@ pub struct PanelDrag {
     pub from: PanelKey,
     /// The size of that group where the drag started: a float of the panel takes it.
     pub source: Option<Vec2>,
+    /// The size under its chrome of the window a float of a toolbar opens ([`FloatSpace::fitted`]), which it takes
+    /// instead of `source` and of the panel's own float size; `None` for a panel whose window takes the size it is given.
+    pub fitted: Option<Vec2>,
     /// The arrangement the drag started on, when it started in a dock area.
     pub(crate) started: Option<drop::Arrangement>,
 }
@@ -764,6 +772,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     /// nothing.
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
         cx.part_activated(FOLD).is_some()
+    }
+
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == FOLD)
     }
 
     /// The handles: edge parts above the groups, each its own Tab stop that the arrow keys move. A pair with a fold

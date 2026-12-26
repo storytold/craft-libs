@@ -20,7 +20,7 @@ use craft_ui::runtime::pointer;
 use egui::{Pos2, Rect, Ui};
 
 use super::options::{CropFill, CropRatio, CropSettings, CropTarget};
-use super::session::{CropDocKey, CropDocument, CropKept, CropSession, LeaveFrame, default_box, fitted_ratio};
+use super::session::{CropDocKey, CropDocument, CropKept, CropSession, LeaveFrame, default_box, fitted_ratio, width_kept_ratio};
 use super::words::CropWords;
 
 /// The key of the Crop To... command form.
@@ -449,7 +449,8 @@ impl CropTool {
 
     /// The bar changed the ratio or W x H x Resolution ([`CropBarOutput::ratio`](super::CropBarOutput::ratio)):
     /// the frame refits to [`CropSettings::ratio_value`] about its centre, from the frame the field edit
-    /// began with while `editing`, as one box step. Choosing a ratio or size starts the crop: the untouched default
+    /// began with while `editing`, as one box step. A ratio keeps the frame's width and changes its height;
+    /// W x H x Resolution fits inside the frame. Choosing a ratio or size starts the crop: the untouched default
     /// frame is pending from here on, also when it already fits. Returns the frame's `Set` for the host's mirror, or
     /// `None` when nothing changed. In image mode the next pass turns the view with the frame.
     pub fn refit(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units, editing: bool) -> Option<CropEvent> {
@@ -460,11 +461,11 @@ impl CropTool {
             return None;
         }
         let (current, base) = (self.session.frame()?, base?);
-        let rect = fitted_ratio(base.rect, settings.ratio_value(document, units)?)?;
-        let next = CropBox::new(rect, base.angle);
+        let ratio = settings.ratio_value(document, units)?;
         // W x H x Resolution can change the output size even when the frame already fits, so it
         // makes the frame a pending crop.
         let sized = settings.target(document, units).is_some();
+        let next = if sized { CropBox::new(fitted_ratio(base.rect, ratio)?, base.angle) } else { width_kept_ratio(base, ratio, document.canvas())? };
         // The untouched selection frame leaves its state with the first refit, even when it already fits.
         let selection = self.session.from_selection();
         // The untouched default frame never returns early: a typed ratio that already fits it starts the crop too.

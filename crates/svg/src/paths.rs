@@ -1489,21 +1489,21 @@ pub(crate) fn parse_stylesheets(
                 let name: String =
                     at_rule.chars().take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '-').take(64).collect::<String>().to_ascii_lowercase();
                 let quiet = QUIET_AT_RULES.contains(&name.as_str());
-                match (rest.find('{'), rest.find(';')) {
-                    (Some(open), semi) if semi.is_none_or(|semi| open < semi) => {
+                match at_rule_head(rest.bytes()) {
+                    Some((open, b'{')) => {
                         let close = matching_brace(rest, open).ok_or_else(|| svg_error(path_name, "malformed CSS at-rule"))?;
                         if !quiet {
                             warn(format!("CSS @{name} block ignored; its rules are not applied"));
                         }
                         rest = rest.get(close + 1..).unwrap_or("");
                     }
-                    (_, Some(semi)) => {
+                    Some((semi, _)) => {
                         if !quiet {
                             warn(format!("CSS @{name} ignored (external stylesheets are not loaded)"));
                         }
                         rest = rest.get(semi + 1..).unwrap_or("");
                     }
-                    _ => return Err(svg_error(path_name, "malformed CSS at-rule")),
+                    None => return Err(svg_error(path_name, "malformed CSS at-rule")),
                 }
                 continue;
             }
@@ -1536,6 +1536,12 @@ pub(crate) fn parse_stylesheets(
         warnings.push(format!("…and {dropped} more CSS warnings"));
     }
     Ok(rules)
+}
+
+/// Byte index of the `{` or `;` that ends the head of the at-rule `css` starts with, and which of
+/// the two it is. Reads no further, so a sheet of many at-rules is read once.
+fn at_rule_head(css: impl Iterator<Item = u8>) -> Option<(usize, u8)> {
+    css.enumerate().find(|(_, byte)| matches!(byte, b'{' | b';'))
 }
 
 /// Byte index of the `}` closing the `{` at `open`, counting nested blocks.
@@ -2547,6 +2553,23 @@ mod tests {
         assert_eq!(bounds(&got, 0).x0, 3.0);
         // A property the kind doesn't list is not followed: `()` ignores `data-kind` entirely.
         assert_eq!(import::<()>(r#"<svg><path style="data-kind:engrave" d="M0 0L1 1"/></svg>"#, "p.svg").unwrap().shapes.len(), 1);
+    }
+
+    #[test]
+    fn the_head_of_an_at_rule_is_read_no_further_than_its_end() {
+        for (css, head) in [("@a;@b;@c {}", Some((2, b';'))), ("@a {} @b; @c {}", Some((3, b'{'))), ("@a", None)] {
+            let mut read = 0;
+            assert_eq!(at_rule_head(css.bytes().inspect(|_| read += 1)), head, "{css}");
+            assert_eq!(read, head.map_or(css.len(), |(end, _)| end + 1), "{css}");
+        }
+        let got = read(
+            r#"<svg xmlns="http://www.w3.org/2000/svg">
+              <style>@import "a.css"; @media print { rect { stroke: blue; } } rect { stroke: red; }</style>
+              <rect width="1" height="1"/></svg>"#,
+        );
+        assert_eq!(got.shapes[0].stroke.as_deref(), Some("red"));
+        assert_eq!(got.warnings.len(), 2, "{:?}", got.warnings);
+        fails("<svg xmlns='http://www.w3.org/2000/svg'><style>@import 'a.css'</style></svg>", "malformed CSS at-rule");
     }
 
     #[test]

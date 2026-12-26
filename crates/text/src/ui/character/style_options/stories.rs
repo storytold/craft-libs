@@ -104,3 +104,19 @@ fn page_with_kerning_case_position_and_roman_alignment(ui: &mut Ui, _: &mut Stor
     let (families, styles) = (families(), styles());
     TextStyleOptions::new("Character Style Options", &values, &rows, &families, &styles).page("Basic Character Formats").show(ui).into()
 }
+
+#[story(TextStyleOptions<'static>, covers = [], drive = Drive::Never)]
+fn page_with_the_scales_baseline_shift_and_language(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let rows = [StyleAttribute::VerticalScale, StyleAttribute::HorizontalScale, StyleAttribute::BaselineShift, StyleAttribute::Language];
+    let mut character = character_values();
+    character.vertical_scale = Some(120.0);
+    let mut values = StyleOptionValues::new("Emphasis", character);
+    values.included = vec![StyleAttribute::VerticalScale];
+    let languages = [("ar", "Arabic"), ("en-US", "English: USA")].map(|(tag, name)| (tag.to_owned(), name.to_owned()));
+    let (families, styles) = (families(), styles());
+    TextStyleOptions::new("Character Style Options", &values, &rows, &families, &styles)
+        .page("Advanced Character Formats")
+        .languages(&languages)
+        .show(ui)
+        .into()
+}

@@ -34,7 +34,8 @@ pub struct NavigationOptions {
     pub birds_eye_below_fit: bool,
     /// Enhanced Controls, Zoom with Trackpad Pinch. On.
     pub pinch_zooms: bool,
-    /// Enhanced Controls, Rotate View with Trackpad. Off.
+    /// Enhanced Controls, Rotate View with Trackpad: a trackpad rotation turns the view about the pointer, and with
+    /// `touch_gestures` a twist of touch fingers about their middle, once the gesture has turned 5°. Off.
     pub trackpad_rotate: bool,
     /// Enhanced Controls, Enable Gestures: a touch screen's two-finger pinch and twist. On.
     pub touch_gestures: bool,

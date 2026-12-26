@@ -606,10 +606,8 @@ fn fraction(toks: &[Tok], v: f64, sep: char) -> Option<(String, bool)> {
         let (ip, _) = round_dec(f * f64::from(d), 0);
         (ip.parse::<f64>().unwrap_or(0.0), f64::from(d))
     } else {
-        let max = 10f64.powi(den_digits as i32) - 1.0;
         let (mut best, mut best_err) = ((0.0, 1.0), f64::INFINITY);
-        let mut d = 1.0;
-        while d <= max {
+        for d in (1..10u32.pow(den_digits as u32)).map(f64::from) {
             let (ip, _) = round_dec(f * d, 0);
             let n = ip.parse::<f64>().unwrap_or(0.0);
             let err = (f - n / d).abs();
@@ -619,7 +617,6 @@ fn fraction(toks: &[Tok], v: f64, sep: char) -> Option<(String, bool)> {
             if err < 1e-12 {
                 break;
             }
-            d += 1.0;
         }
         best
     };
