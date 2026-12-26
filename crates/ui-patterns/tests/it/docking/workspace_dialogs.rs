@@ -184,7 +184,9 @@ fn the_hosted_delete_workspace_tells_a_click_with_alt_from_enter() {
             fixture.key(Key::Enter, Modifiers::NONE);
         }
         fixture.hold(Modifiers::NONE).idle(10);
-        let answer = (Hosted::take_alt_click(&mut host.borrow_mut()), host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok));
+        let mut closed = host.borrow_mut();
+        let answer = (Hosted::take_alt_click(&mut closed), closed.take::<Hosted>().and_then(DialogResult::ok));
+        drop(closed);
         assert_eq!(answer, (alt_click, Some("review".to_owned())), "{held:?}, click: {click}");
     }
 }
