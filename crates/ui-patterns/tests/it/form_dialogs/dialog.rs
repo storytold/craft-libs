@@ -2879,6 +2879,7 @@ fn the_current_preset_follows_the_rows_decimals() {
     assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!("near")), Ok(()));
     fixture.idle(4);
     assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("radius")).flatten(), Some(7.0), "near applies as the row shows it");
+    assert_eq!(current(&host, id), Some(json!("near")), "the applied preset is current, though seven saved the 7 now held");
     assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!("seven")), Ok(()));
     fixture.idle(4);
     assert_eq!(current(&host, id), Some(json!("seven")));
@@ -2891,6 +2892,51 @@ fn the_current_preset_follows_the_rows_decimals() {
     on_dialog(&host, |dialog| dialog.set_presets(rows, values, Vec::new()));
     fixture.idle(6);
     assert_eq!(current(&host, id), Some(json!(null)), "a bound 6.6 is not a 6.8 preset, though both show as 7");
+}
+
+// Presets that differ only in digits their rows drop hold the same values once applied: the one applied, by a pick or by
+// automation, is current, also under a new name, and no other one takes its place once it is deleted. Values that
+// only round to several of them, and that no apply wrote, are no preset's.
+#[trial]
+fn presets_that_round_alike_are_told_apart_by_the_one_applied() {
+    let library = |presets: &[(&str, f64)]| {
+        let rows = presets.iter().map(|(name, _)| PresetRow::item((*name).to_owned(), *name, 0)).collect::<Vec<_>>();
+        let values = presets.iter().map(|(name, radius)| ((*name).to_owned(), DialogFields::from_pairs([("radius", *radius)]))).collect();
+        (rows, values)
+    };
+    for picked in [true, false] {
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        let ctx = fixture.ctx().clone();
+        let bound = DialogFields::from_pairs([("radius", 7.0)]);
+        let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "radius", bound, |fields| radius_dialog(fields, true)));
+        let current = |host: &Rc<RefCell<DialogHost>>| {
+            host.borrow().open_dialogs().into_iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.fields).map(|f| f["preset"].clone())
+        };
+        let set = |presets: &[(&str, f64)]| {
+            let (rows, values) = library(presets);
+            on_dialog(&host, |dialog| dialog.set_presets(rows, values, Vec::new()));
+        };
+        set(&[("First", 6.687), ("Second", 7.2)]);
+        fixture.idle(6);
+        assert_eq!(current(&host), Some(json!(null)), "picked: {picked}: both presets round to the 7 held");
+        if picked {
+            let picker = fixture.by_label("Preset").expect("the dialog has a presets row");
+            fixture.click(&picker).idle(4);
+            let second = fixture.by_label("Second").expect("the picker lists the preset");
+            fixture.click(&second).idle(6);
+        } else {
+            assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!("Second")), Ok(()));
+            fixture.idle(4);
+        }
+        assert_eq!(current(&host), Some(json!("Second")), "picked: {picked}");
+        set(&[("First", 6.687), ("Renamed", 7.2)]);
+        fixture.idle(4);
+        assert_eq!(current(&host), Some(json!("Renamed")), "picked: {picked}: the applied preset keeps its place");
+        set(&[("First", 6.687)]);
+        fixture.idle(4);
+        assert_eq!(current(&host), Some(json!(null)), "picked: {picked}: the applied preset is deleted");
+    }
 }
 
 // A remembered number stored at its row's decimals is read as a preset's before the dialog's first pass.
