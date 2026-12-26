@@ -1,4 +1,4 @@
-use super::css::{OwnBackground, ParentStyle, apply_style, css_len_pt, strip_important};
+use super::css::{OwnBackground, ParentStyle, WhiteSpace, apply_style, css_len_pt, strip_important};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
@@ -43,7 +43,7 @@ struct El {
     /// automatic spacing.
     auto_margins: bool,
     align: Option<Align>,
-    preserve: bool,
+    white_space: WhiteSpace,
     page_break: bool,
     page_break_after: bool,
     /// Li: a paragraph of this item was already emitted.
@@ -101,7 +101,7 @@ struct ElementStyle {
     fmt: Fmt,
     block_background: Option<Rgb>,
     align: Option<Align>,
-    preserve: bool,
+    white_space: WhiteSpace,
     page_break: bool,
     page_break_after: bool,
 }
@@ -182,10 +182,9 @@ pub(super) struct Builder<'r> {
     para_cont: bool,
     /// Pending page break from preceding elements with page-break-after or unconsumed break.
     pending_page_break: bool,
-    /// Whether the current paragraph's first / last text was read with preserved white space
-    /// (CSS `white-space: pre…`): those edge spaces are kept when the paragraph ends.
-    pre_lead: Option<bool>,
-    pre_tail: bool,
+    /// White space modes of the first and last text, even if the spans have closed.
+    pre_lead: WhiteSpace,
+    pre_tail: WhiteSpace,
     meta: Meta,
     title: Option<String>,
     /// Rules of the page's `style` elements.
@@ -194,6 +193,19 @@ pub(super) struct Builder<'r> {
     page: bool,
     /// What is left of [`MAX_CSS_WORK`].
     css_work: usize,
+}
+
+/// Only the final collapsed space belongs to the break. A preceding `pre-wrap` span
+/// may have contributed more spaces to the very same text run.
+fn trim_collapsed_space(p: &mut Para) {
+    if let Some(Inline::Text(text, _)) = p.inlines.last_mut()
+        && text.ends_with(' ')
+    {
+        text.pop();
+        if text.is_empty() {
+            p.inlines.pop();
+        }
+    }
 }
 
 fn is_void(n: &str) -> bool {
@@ -591,8 +603,8 @@ impl<'r> Builder<'r> {
             para: None,
             para_cont: false,
             pending_page_break: false,
-            pre_lead: None,
-            pre_tail: false,
+            pre_lead: WhiteSpace::Normal,
+            pre_tail: WhiteSpace::Normal,
             meta: Meta::default(),
             title: None,
             sheet: Sheet::default(),
@@ -610,8 +622,8 @@ impl<'r> Builder<'r> {
         }
     }
 
-    fn preserve(&self) -> bool {
-        self.stack.last().is_some_and(|e| e.preserve)
+    fn white_space(&self) -> WhiteSpace {
+        self.stack.last().map_or(WhiteSpace::Normal, |e| e.white_space)
     }
 
     pub(super) fn in_head(&self) -> bool {
@@ -725,13 +737,29 @@ impl<'r> Builder<'r> {
 
     fn flush(&mut self) {
         let Some(mut p) = self.para.take() else { return };
-        let (pre_lead, pre_tail) = (self.pre_lead.take().unwrap_or(false), std::mem::take(&mut self.pre_tail));
+        let (lead, tail) = (std::mem::take(&mut self.pre_lead), std::mem::take(&mut self.pre_tail));
         if p.kind != Kind::Code {
-            // Preserved white space keeps its spaces and tabs at the edges; line breaks there
-            // (source formatting) still go.
-            const ALL: &[char] = &[' ', '\t', '\r', '\n'];
-            const BREAKS: &[char] = &['\r', '\n'];
-            p.trim_with(if pre_lead { BREAKS } else { ALL }, if pre_tail { BREAKS } else { ALL });
+            // Pre-line has already handled its line starts. Remove just the final collapsed
+            // space of the last line and then one final break, which adds no line in CSS.
+            let trim = |mode| -> &'static [char] {
+                match mode {
+                    WhiteSpace::Normal => &[' ', '\t', '\r', '\n'],
+                    WhiteSpace::Preserve => &['\r', '\n'],
+                    WhiteSpace::PreLine => &[],
+                }
+            };
+            if tail == WhiteSpace::PreLine {
+                trim_collapsed_space(&mut p);
+                if let Some(Inline::Text(text, _)) = p.inlines.last_mut()
+                    && text.ends_with('\n')
+                {
+                    text.pop();
+                    if text.is_empty() {
+                        p.inlines.pop();
+                    }
+                }
+            }
+            p.trim_with(trim(lead), trim(tail));
             if p.text().trim().is_empty() {
                 // Only white space (indentation between blocks): nothing to keep.
                 p.trim();
@@ -836,20 +864,34 @@ impl<'r> Builder<'r> {
             }
             return;
         }
-        if self.preserve() {
-            self.note_edge(true);
+        let mode = self.white_space();
+        if mode == WhiteSpace::Preserve {
+            if t.starts_with('\n') && self.pre_tail == WhiteSpace::PreLine {
+                self.trim_before_break();
+            }
+            self.note_edge(mode, t);
             self.start_para().push_text(t, &f);
             return;
         }
         // Collapse whitespace.
         let mut s = String::with_capacity(t.len());
         let mut prev_space = self.para.as_ref().is_none_or(|p| match p.inlines.last() {
-            Some(Inline::Text(x, _)) => x.ends_with([' ', '\n']),
+            Some(Inline::Text(x, _)) => {
+                x.ends_with('\n') || (x.ends_with(' ') && (mode == WhiteSpace::Normal || self.pre_tail != WhiteSpace::Preserve))
+            }
             Some(_) => false,
             None => true,
         });
         for c in t.chars() {
-            if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{000C}') {
+            if c == '\n' && mode == WhiteSpace::PreLine {
+                if s.ends_with(' ') {
+                    s.pop();
+                } else if s.is_empty() {
+                    self.trim_before_break();
+                }
+                s.push('\n');
+                prev_space = true;
+            } else if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{000C}') {
                 if !prev_space {
                     s.push(' ');
                     prev_space = true;
@@ -862,28 +904,50 @@ impl<'r> Builder<'r> {
         if s.is_empty() {
             return;
         }
-        self.note_edge(false);
+        self.note_edge(mode, &s);
         self.start_para().push_text(&s, &f);
     }
 
-    /// Record whether text about to be added keeps its white space (see `pre_lead`).
-    fn note_edge(&mut self, preserved: bool) {
-        if self.para.as_ref().is_none_or(|p| p.inlines.is_empty()) {
-            self.pre_lead = Some(preserved);
+    /// A break in a new span can trim a collapsed space in the preceding one.
+    fn trim_before_break(&mut self) {
+        if self.pre_tail != WhiteSpace::Preserve
+            && let Some(p) = &mut self.para
+        {
+            trim_collapsed_space(p);
         }
-        self.pre_tail = preserved;
+    }
+
+    /// Record the mode of text about to be added. Preserved line breaks alone leave the end of the
+    /// paragraph to pre-line text before them, so that only the final break goes.
+    fn note_edge(&mut self, mode: WhiteSpace, text: &str) {
+        if self.para.as_ref().is_none_or(|p| p.inlines.is_empty()) {
+            self.pre_lead = mode;
+        }
+        let only_breaks = mode == WhiteSpace::Preserve && text.trim_matches('\n').is_empty();
+        if self.pre_tail != WhiteSpace::PreLine || !only_breaks {
+            self.pre_tail = mode;
+        }
     }
 
     /// Add a `<ruby>` element's base text and reading as one inline (#1681). Half-marked ruby (no
     /// base, or no reading) is plain text instead: a guide that annotates nothing is no guide, and
     /// the text it held is never lost.
     pub(super) fn push_ruby(&mut self, base: &str, ruby: &str) {
-        let preserve = self.preserve();
-        let text = |s: &str| if preserve { s.to_string() } else { collapse_ws(s) };
+        let white_space = self.white_space();
+        let text = |s: &str| match white_space {
+            WhiteSpace::Preserve => s.to_string(),
+            WhiteSpace::PreLine => s.split('\n').map(collapse_ws).collect::<Vec<_>>().join("\n"),
+            WhiteSpace::Normal => collapse_ws(s),
+        };
         let (base, ruby) = (text(base), text(ruby));
         let f = self.fmt();
         if base.is_empty() || ruby.is_empty() {
-            self.start_para().push_text(if base.is_empty() { &ruby } else { &base }, &f);
+            let plain = if base.is_empty() { &ruby } else { &base };
+            // Only preserved text still has spaces at its edges.
+            if white_space == WhiteSpace::Preserve && !plain.is_empty() {
+                self.note_edge(white_space, plain);
+            }
+            self.start_para().push_text(plain, &f);
             return;
         }
         self.start_para().inlines.push(Inline::Ruby { base, ruby, fmt: f });
@@ -1111,6 +1175,11 @@ impl<'r> Builder<'r> {
                     self.flush();
                 } else {
                     let fmt = self.fmt();
+                    let mode = self.white_space();
+                    if mode == WhiteSpace::PreLine || self.pre_tail == WhiteSpace::PreLine {
+                        self.trim_before_break();
+                        self.note_edge(mode, "\n");
+                    }
                     self.start_para().push_text("\n", &fmt);
                 }
             }
@@ -1172,7 +1241,14 @@ impl<'r> Builder<'r> {
                 let fmt = self.fmt();
                 match image {
                     Some(image) => self.start_para().inlines.push(Inline::Image(image)),
-                    None if !alt.is_empty() => self.start_para().push_text(&alt, &fmt),
+                    None if !alt.is_empty() => {
+                        // After pre-line text, a space at the end of preserved alt text is not pre-line's to trim.
+                        let mode = self.white_space();
+                        if mode == WhiteSpace::Preserve && self.pre_tail == WhiteSpace::PreLine && alt.ends_with(' ') {
+                            self.note_edge(mode, &alt);
+                        }
+                        self.start_para().push_text(&alt, &fmt);
+                    }
                     None => {}
                 }
             }
@@ -1186,7 +1262,7 @@ impl<'r> Builder<'r> {
         let mut fmt = self.fmt();
         let inherited_font_size = fmt.size;
         let mut align = None;
-        let mut preserve = self.preserve();
+        let mut white_space = self.white_space();
         let mut page_break = false;
         let mut page_break_after = false;
         match name {
@@ -1248,7 +1324,7 @@ impl<'r> Builder<'r> {
         });
         let parent = ParentStyle { font_size: inherited_font_size, background: parent_bg };
         let inherited_shading = fmt.background;
-        let own = apply_style(css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent);
+        let own = apply_style(css, &mut fmt, &mut align, &mut white_space, &mut page_break, &mut page_break_after, parent);
         if kind != ElKind::Inline {
             // A background does not inherit from an inline ancestor into a block (#1786), and
             // neither does a `<mark>`'s default highlight.
@@ -1275,7 +1351,7 @@ impl<'r> Builder<'r> {
             }
         }
         if kind == ElKind::Pre {
-            preserve = true;
+            white_space = WhiteSpace::Preserve;
         }
         // CSS background-color does not inherit to child text runs; container elements (div, p,
         // pre, table, row groups, cells, etc.) do not set character shading (#1786). Container
@@ -1290,7 +1366,7 @@ impl<'r> Builder<'r> {
             // background, so drop it too rather than painting light text on the page default.
             fmt.color = None;
         }
-        ElementStyle { fmt, block_background, align, preserve, page_break, page_break_after }
+        ElementStyle { fmt, block_background, align, white_space, page_break, page_break_after }
     }
 
     pub(super) fn start(&mut self, name: &str, attrs: &[(String, String)], self_close: bool) {
@@ -1326,7 +1402,8 @@ impl<'r> Builder<'r> {
             self.flush();
         }
         let css = self.css_of(name, attrs);
-        let ElementStyle { mut fmt, block_background, align, preserve, page_break, page_break_after } = self.element_style(name, attrs, kind, &css);
+        let ElementStyle { mut fmt, block_background, align, white_space, page_break, page_break_after } =
+            self.element_style(name, attrs, kind, &css);
         match kind {
             ElKind::Table => self.tables.push(TableB {
                 rows: Vec::new(),
@@ -1427,7 +1504,7 @@ impl<'r> Builder<'r> {
             spacing,
             auto_margins,
             align,
-            preserve,
+            white_space,
             page_break,
             page_break_after,
             used: false,

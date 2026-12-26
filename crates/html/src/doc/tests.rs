@@ -2771,3 +2771,112 @@ fn a_start_override_sets_the_ol_start() {
     assert_eq!(html.matches("<ol").count(), 2, "{html}");
     assert!(html.contains("<ol start=\"5\">"), "{html}");
 }
+
+#[test]
+fn css_pre_line_collapses_spaces_preserves_newlines_and_trims_lines() {
+    let f = parse("<p style='white-space:pre-line'>  Alpha    Beta  \n  Gamma\t\tDelta  \n\n  Epsilon  </p>");
+    assert_eq!(texts(&f), ["NormalNone:Alpha Beta\nGamma Delta\n\nEpsilon"]);
+
+    let f = parse("<p style='white-space:pre-line'>A   <span>  </span>  B   <b>  C  </b>  \n  <i>  D</i>  E</p>");
+    assert_eq!(texts(&f), ["NormalNone:A B C\nD E"]);
+
+    let f = parse("<div style='white-space:pre-line'>  X   Y\n  <span style='white-space:normal'>Z    W</span></div>");
+    assert_eq!(texts(&f), ["NormalNone:X Y\nZ W"]);
+
+    let f = parse("<p style='white-space:pre-line'>A   <br>   B</p>");
+    assert_eq!(texts(&f), ["NormalNone:A\nB"]);
+
+    let f = parse("<p><span style='white-space:pre-line'>A    </span><br>B</p>");
+    assert_eq!(texts(&f), ["NormalNone:A\nB"]);
+
+    // A preserved run can share its formatting (and thus its text buffer) with the
+    // following collapsible space. Only the latter belongs to the line-edge trim.
+    let f =
+        parse("<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'>  </span>  \nB<span style='white-space:pre'>  </span><br>C</p>");
+    assert_eq!(texts(&f), ["NormalNone:A  \nB  \nC"]);
+
+    let f = parse("<div style='white-space:pre-line'><p style='white-space:pre-wrap; white-space:inherit'>\n   A    B\n   C</p></div>");
+    assert_eq!(texts(&f), ["NormalNone:\nA B\nC"]);
+
+    let f = parse("<p style='white-space:pre-wrap'>  A   B\n  C  </p><p style='white-space:pre-line'>  A   B\n  C  </p><p>  A   B\n  C  </p>");
+    assert_eq!(texts(&f), ["NormalNone:  A   B\n  C  ", "NormalNone:A B\nC", "NormalNone:A B C"]);
+}
+
+#[test]
+fn css_pre_line_drops_only_the_final_line_break_of_a_block() {
+    let f = parse("<div style='white-space:pre-line'>Alpha  \n  </div>");
+    assert_eq!(texts(&f), ["NormalNone:Alpha"]);
+
+    let f = parse("<p style='white-space:pre-line'>Alpha  <br></p>");
+    assert_eq!(texts(&f), ["NormalNone:Alpha"]);
+
+    let f = parse("<p style='white-space:pre-line'>Alpha<b><br></b></p>");
+    assert_eq!(texts(&f), ["NormalNone:Alpha"]);
+
+    let f = parse("<p style='white-space:pre-line'>\nA\n\n</p>");
+    assert_eq!(texts(&f), ["NormalNone:\nA\n"]);
+}
+
+#[test]
+fn half_marked_ruby_keeps_its_preserved_spaces() {
+    // Before a break, at the end of the paragraph and at its start. Without text it changes
+    // nothing, and line breaks at the edges of its collapsed text are source formatting.
+    let cases = [
+        (
+            "<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'><ruby>x </ruby></span>\nB<span style='white-space:pre-wrap'><ruby><rt>y </rt></ruby></span></p>",
+            "NormalNone:Ax \nBy ",
+        ),
+        ("<p style='white-space:pre-wrap'><ruby>  x  </ruby></p>", "NormalNone:  x  "),
+        ("<p style='white-space:pre-line'>A <span style='white-space:pre-wrap'><ruby></ruby></span>\nB</p>", "NormalNone:A\nB"),
+        ("<p style='white-space:pre-line'><ruby>\nx\n</ruby></p>", "NormalNone:x"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(texts(&parse(src)), [want], "{src}");
+    }
+}
+
+#[test]
+fn css_pre_line_keeps_its_breaks_before_preserved_ones() {
+    let cases = [
+        // Only the final break of the paragraph goes, in half-marked ruby too.
+        ("<p style='white-space:pre-line'>A\n<span style='white-space:pre-wrap'>\n</span></p>", "NormalNone:A\n"),
+        ("<p style='white-space:pre-line'>A\n<span style='white-space:pre-wrap'><ruby>\n</ruby></span></p>", "NormalNone:A\n"),
+        // At the start, a preserved break still keeps the spaces after it.
+        ("<p style='white-space:pre-wrap'>\n<b>  A</b></p>", "NormalNone:  A"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(texts(&parse(src)), [want], "{src}");
+    }
+}
+
+#[test]
+fn css_pre_line_drops_its_space_before_a_preserved_break() {
+    let cases = [
+        ("<p style='white-space:pre-line'>A <span style='white-space:pre-wrap'>\nB</span></p>", "NormalNone:A\nB"),
+        // Only that one space goes, not the preserved ones before it.
+        (
+            "<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'>  </span> <span style='white-space:pre-wrap'>\nB</span></p>",
+            "NormalNone:A  \nB",
+        ),
+        // Browsers do not end the line at a break in ruby, so they show the space before it.
+        ("<p style='white-space:pre-line'>A <span style='white-space:pre-wrap'><ruby>\nB</ruby></span></p>", "NormalNone:A \nB"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(texts(&parse(src)), [want], "{src}");
+    }
+}
+
+#[test]
+fn preserved_alt_text_keeps_its_space_after_pre_line_text() {
+    let cases = [
+        // Before a break, beside a space of the pre-line text, and at the end of the paragraph.
+        ("<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'><img alt='x '>\nB</span></p>", "NormalNone:Ax \nB"),
+        ("<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'><img alt='x '></span> B</p>", "NormalNone:Ax  B"),
+        ("<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'><img alt='x '></span></p>", "NormalNone:Ax "),
+        // Alt text without such a space leaves the end to the pre-line text: only the final break goes.
+        ("<p style='white-space:pre-line'>A<span style='white-space:pre-wrap'><img alt='x'>\n\n</span></p>", "NormalNone:Ax\n"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(texts(&parse(src)), [want], "{src}");
+    }
+}
