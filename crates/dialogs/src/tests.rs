@@ -66,7 +66,7 @@ fn answered(dialogs: &mut Dialogs<Rc<str>>) -> Vec<(String, Answer)> {
 
 #[cfg(target_os = "macos")]
 #[trial]
-fn a_forgotten_document_sheet_cannot_be_bypassed_by_another_pick() {
+fn the_queue_waits_for_a_simulated_sheet_but_sets_a_standalone_picker_aside() {
     let mut dialogs = Dialogs::<Rc<str>>::new(Wake::none());
     let shown: Shown = Rc::default();
     let log = shown.clone();
