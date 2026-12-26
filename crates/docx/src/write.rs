@@ -220,6 +220,9 @@ pub(crate) struct Writer<'d> {
     endnotes: Vec<u32>,
     /// Notes (is footnote, part id) cited at least once by their automatic number.
     numbered_notes: std::collections::HashSet<(bool, u32)>,
+    /// Writing the footnotes or endnotes part, where nothing may cite a note (ECMA-376 Part 1
+    /// §17.11.7, §17.11.14).
+    in_notes: bool,
     /// Header/footer part id → (file name, is footer).
     hf: Vec<(u32, String, bool)>,
     /// The headers each slot has so far in body order, with sections' empty slots linked to the

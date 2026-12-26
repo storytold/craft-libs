@@ -261,6 +261,102 @@ fn story_shared_by_many_shapes_is_written_once() {
     assert_eq!(xml.matches(text.as_str()).count(), 2);
 }
 
+fn note_ref(id: u32, custom: &str) -> InlineObject {
+    InlineObject::NoteRef { kind: craft_wordmodel::para::NoteKind::Footnote, id, custom: custom.into() }
+}
+
+/// One paragraph: `text`, then `objects`.
+fn story(text: &str, objects: &[InlineObject]) -> craft_wordmodel::Blocks {
+    let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+    for o in objects {
+        p.insert_object(p.len(), o.clone(), &Default::default()).unwrap();
+    }
+    vec![para_block(p)]
+}
+
+/// A text box with `text`, then `object`.
+fn text_box_holding(d: &mut Document, text: &str, object: InlineObject) -> InlineObject {
+    let shape = text_box(d, text, TextBody::default());
+    d.parts.get_mut(&shape.text_box().unwrap()).unwrap().blocks = story(text, &[object]);
+    shape
+}
+
+/// A footnote and a comment that show the same text box, whose text cites the footnote by its
+/// number. Also returns the footnote's part.
+fn box_in_a_note_and_a_comment() -> (Document, u32) {
+    let mut d = Document::from_text("Text");
+    let note = d.add_part(PartKind::Footnote, Vec::new());
+    let shape = text_box_holding(&mut d, "Boxed", note_ref(note, ""));
+    d.parts.get_mut(&note).unwrap().blocks = story("", std::slice::from_ref(&shape));
+    let part = d.add_part(PartKind::Comment, story("", &[shape]));
+    d.comments.insert(0, craft_wordmodel::Comment { part, ..Default::default() });
+    (d, note)
+}
+
+/// The only footnote and the only comment of the saved file, opened again: a text box as its text in
+/// brackets, the footnote's own number as `#`.
+fn saved_note_and_comment(d: &Document) -> [String; 2] {
+    let r = craft_docx::read(&craft_docx::write(d).unwrap()).unwrap();
+    [PartKind::Footnote, PartKind::Comment].map(|kind| {
+        let parts: Vec<_> = r.parts.values().filter(|p| p.kind == kind).collect();
+        assert_eq!(parts.len(), 1, "saved {kind:?} parts");
+        let shown = |o: &InlineObject| match o {
+            InlineObject::NoteRef { .. } => "#".to_string(),
+            o => format!("[{}]", r.plain_text(craft_wordmodel::StoryRef::Part(o.text_box().unwrap()))),
+        };
+        parts[0].blocks[0].as_para().unwrap().objects.iter().map(shown).collect()
+    })
+}
+
+/// A story that a footnote's box and a comment's box both show is written once: in the footnote,
+/// when the body cites it. The footnote is saved as if there were no comment. Cited in the body with
+/// a custom mark, it has no number (ECMA-376 Part 1 §17.11.14, `customMarkFollows`), although the
+/// story and the comment cite it by number.
+#[test]
+fn a_note_keeps_the_text_of_a_box_that_a_comment_shows_too() {
+    for (mark, note) in [("", "#[Boxed]"), ("*", "[Boxed]")] {
+        let (mut d, id) = box_in_a_note_and_a_comment();
+        d.insert_object(&craft_wordmodel::Pos::body(0, 4), note_ref(id, mark), &Default::default()).unwrap();
+        let comment = d.comments[&0].part;
+        d.parts.get_mut(&comment).unwrap().blocks.extend(story("", &[note_ref(id, "")]));
+        assert_eq!(saved_note_and_comment(&d), [note, "[]"]);
+    }
+}
+
+/// A footnote that only a comment cites is in the file for the comment's sake, so it takes nothing
+/// from it: a story that both show stays in the comment.
+#[test]
+fn a_comment_keeps_the_text_of_a_box_that_a_note_only_it_cites_shows_too() {
+    let (d, _) = box_in_a_note_and_a_comment();
+    assert_eq!(saved_note_and_comment(&d), ["#[]", "[Boxed]"]);
+}
+
+/// A save writes the notes that the saved comments cite, and no others: here one cited in a text box
+/// in a table, not the ones cited only in the unused text of a linked box or in boxes nested too
+/// deep to be written.
+#[test]
+fn only_notes_that_a_saved_comment_cites_are_saved() {
+    use craft_wordmodel::{Block, Comment, MAX_TEXT_BOX_DEPTH, StoryRef, Table};
+
+    let mut d = Document::from_text("Text");
+    let [in_table, linked, too_deep] = ["In a table.", "In a linked box.", "Too deep."].map(|text| {
+        let id = d.add_part(PartKind::Footnote, story(text, &[]));
+        text_box_holding(&mut d, "", note_ref(id, ""))
+    });
+    let first = text_box(&mut d, "", TextBody { next: linked.text_box(), ..Default::default() });
+    let deep = (0..MAX_TEXT_BOX_DEPTH).fold(too_deep, |inner, _| text_box_holding(&mut d, "", inner));
+    let mut t = Table::new(1, 1, 200.0);
+    t.rows[0].cells[0].blocks = story("", &[in_table]);
+    let mut blocks = story("", &[first, linked, deep]);
+    blocks.push(Block::Table(t).into());
+    let part = d.add_part(PartKind::Comment, blocks);
+    d.comments.insert(0, Comment { part, ..Default::default() });
+
+    let r = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    let notes = r.parts.iter().filter(|(_, p)| p.kind == PartKind::Footnote);
+    assert_eq!(notes.map(|(id, _)| r.plain_text(StoryRef::Part(*id))).collect::<Vec<_>>(), ["In a table."]);
+}
+
 #[test]
 fn left_to_right_vertical_text_is_kept_apart_from_right_to_left() {
     // ECMA-376 Part 1 `ST_TextDirection` `tbLrV` (strict `lrV`) and §21.1.10.83 `mongolianVert`: vertical
