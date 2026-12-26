@@ -178,6 +178,21 @@ fn keyboard_pane_above(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     )
 }
 
+/// The live keyboard without Assign to Selected ([`Options::keyboard_live`]).
+#[story(ShortcutsDialog<'static>, covers = [], drive = Drive::Never)]
+fn keyboard_pane_live(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    scene(
+        ui,
+        &Options::default().with(|o| {
+            o.keyboard = true;
+            o.keyboard_live = true;
+            o.keyboard_assign = false;
+        }),
+        Setup::default(),
+        |_, _| {},
+    )
+}
+
 #[story(ShortcutsDialog<'static>, covers = [], drive = Drive::Never)]
 fn read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     scene(ui, &Options::default().with(|o| o.editable = false), Setup::default(), |_, _| {})

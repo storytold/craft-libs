@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-menu: the Keyboard Shortcuts keyboard can answer the real keys and clicks
+
+- `Options::keyboard_live` (off by default) makes the drawn keyboard follow the real one. Modifiers held on the keyboard
+  count together with the pane's toggles. A key clicked, or pressed while a drawn key has the focus, also selects the
+  command it runs and brings it into view. While a shortcut is being recorded, a click on a drawn key presses it with the
+  modifiers shown.
+- `Options::keyboard_assign` (on by default) set to false leaves Assign to Selected out of the pane.
+- With the defaults, apps see no change.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
