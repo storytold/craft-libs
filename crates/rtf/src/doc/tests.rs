@@ -1649,6 +1649,32 @@ fn oldcprops_are_written_as_the_differences() {
     );
 }
 
+/// Word reads a tracked character formatting change only when the run itself names who made it
+/// (storytold/wordcraft#7205): `\crauth`/`\crdate` inside `\oldcprops` alone leave plain formatting.
+#[test]
+fn a_tracked_format_change_names_its_author_on_the_run() {
+    use craft_wordmodel::props::{CharProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+    let old = CharProps { bold: Some(true), size: Some(14.0), ..Default::default() };
+    let cp = CharProps { italic: Some(true), size: Some(18.0), fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let rev = vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")];
+    let rtf = export(&doc_with(vec![craft_wordmodel::Paragraph::with_text("Changed", cp)], rev));
+    let start = rtf.find("{\\*\\oldcprops").expect("old properties");
+    let end = start + rtf[start..].find('}').expect("group end");
+    let (group, run) = (&rtf[start..end], format!("{}{}", &rtf[..start], &rtf[end..]));
+    let words = "\\crauth1\\crdate-1480361314";
+    assert!(group.contains(words), "the group names the change, as Word writes it: {rtf}");
+    assert!(run.contains(words), "the run names the change too: {rtf}");
+    // Read back, it is one change by one author, with the old formatting.
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    let cp = paras.first().unwrap().props_of_char(0);
+    let c = cp.fmt_change.as_deref().expect("change read back");
+    assert_eq!(rev_of(&back, Some(c.rev)), Some((RevisionKind::Format, "Alice".into(), "2024-03-15T10:30:00Z".into())));
+    assert_eq!((c.old.bold, c.old.size), (Some(true), Some(14.0)), "{rtf}");
+    assert_eq!((cp.italic, cp.size), (Some(true), Some(18.0)), "{rtf}");
+}
+
 #[test]
 fn old_formatting_in_styled_paragraphs_is_the_styles() {
     use model::{FmtChange, Kind};
