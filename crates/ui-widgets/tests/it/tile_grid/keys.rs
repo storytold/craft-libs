@@ -35,6 +35,40 @@ fn keyboard_selects_a_selectable_group_header() {
     assert_eq!(selected.borrow().items, [0, 1], "a range includes the selectable header");
 }
 
+/// In one column Up and Down go past a tile that can't take the lead.
+#[trial]
+fn arrows_in_one_column_skip_a_disabled_tile() {
+    struct Tiles;
+    impl craft_behavior::DisplayOrder<usize> for Tiles {
+        fn len(&self) -> usize {
+            3
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn enabled(&self, at: usize) -> bool {
+            at != 1
+        }
+    }
+    impl craft_behavior::ItemSource<usize> for Tiles {}
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TileGrid::new("Library")
+            .column_rule(craft_ui::tile_grid::ColumnRule::Exactly(1))
+            .show_items(ui, &Tiles, &mut |&at, _| Tile::new(NAMES[at]));
+        held.borrow_mut().extend(out.response.events);
+    });
+    fixture.room(Vec2::new(300.0, 1200.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    for (key, to) in [(Key::Home, 0), (Key::ArrowDown, 2), (Key::ArrowUp, 0)] {
+        seen.borrow_mut().clear();
+        fixture.key(key, Modifiers::NONE).idle(2);
+        let moved = seen.borrow().iter().any(|event| matches!(event, CollectionEvent::LeadMoved { key, .. } if *key == to));
+        assert!(moved || key == Key::Home, "{key:?} goes to tile {to}: {:?}", seen.borrow());
+    }
+}
+
 #[trial]
 fn keyboard_lead_on_a_group_header_is_reported() {
     let seen = Rc::new(RefCell::new(Vec::new()));

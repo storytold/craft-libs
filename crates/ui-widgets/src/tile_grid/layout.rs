@@ -274,6 +274,8 @@ pub struct TileArrangement {
     pub height: f32,
     /// Whether a header pins at the top while its group scrolls.
     pub header_scroll: HeaderScroll,
+    /// Whether the cards lie in one column.
+    one_column: bool,
 }
 
 /// How a group header scrolls.
@@ -520,6 +522,7 @@ pub fn arrange<K>(aspects: &[f32], groups: &[TileGroup<K>], width: f32, tiling: 
                 let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 };
                 let card = side + around.width();
                 let columns = columns.unwrap_or_else(|| columns_in(content, card, gap));
+                out.one_column = columns == 1;
                 let picture = vec2(side, side / aspect);
                 let height = picture.y + around.height();
                 let mut i = range.start;
@@ -745,6 +748,13 @@ impl ItemLayout for GridLayout {
         match &self.kind {
             Kind::Equal { tiles, .. } => tiles.nav(),
             Kind::Arranged { .. } => NavShape::RaggedGrid,
+        }
+    }
+
+    fn inserts_across(&self) -> bool {
+        match &self.kind {
+            Kind::Equal { tiles, .. } => tiles.inserts_across(),
+            Kind::Arranged { arrangement, .. } => !arrangement.one_column,
         }
     }
 

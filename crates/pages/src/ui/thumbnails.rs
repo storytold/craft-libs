@@ -36,8 +36,8 @@ use craft_ui::runtime::drag::OsFile;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::DataColor;
 use craft_ui::tile_grid::{
-    CaptionPlace, GridEvent, GridZoom, PictureEdge, TailRow, ThumbnailSlider, Tile, TileActionPlace, TileGrid, TileGroup, TileMark, TilePartEvent,
-    TileZoom, card_picture_side,
+    CaptionPlace, ColumnRule, GridEvent, GridZoom, PictureEdge, TailRow, ThumbnailSlider, Tile, TileActionPlace, TileGrid, TileGroup, TileMark,
+    TilePartEvent, TileZoom, card_picture_side,
 };
 use egui::{Id, Pos2, Response, Ui};
 
@@ -246,6 +246,7 @@ pub struct PageThumbnails<'a> {
     id: IdSource,
     reveal: Option<usize>,
     picks_beside_current: bool,
+    fill_width: bool,
 }
 
 impl<'a> PageThumbnails<'a> {
@@ -274,7 +275,17 @@ impl<'a> PageThumbnails<'a> {
             id: IdSource::Auto,
             reveal: None,
             picks_beside_current: false,
+            fill_width: false,
         }
+    }
+
+    /// Lets the side strip fill its width: as many pages across as fit at the size set, widened to its far edge, so a
+    /// wide panel or a small size shows several columns. Off, the strip is one column of cards at the size set. The
+    /// Organize grid takes no notice.
+    #[must_use]
+    pub fn fill_width(mut self, on: bool) -> Self {
+        self.fill_width = on;
+        self
     }
 
     /// Keeps the picked pages beside the current page (Acrobat's Pages panel): a plain click goes to its page and
@@ -432,6 +443,7 @@ impl<'a> PageThumbnails<'a> {
             id,
             reveal,
             picks_beside_current,
+            fill_width,
         } = self;
         let organize = arrangement == ThumbnailArrangement::Organize;
         let env = Env::of(ui);
@@ -449,7 +461,7 @@ impl<'a> PageThumbnails<'a> {
         let factor = zoom.as_deref().copied().filter(|zoom| zoom.is_finite() && *zoom > 0.0).unwrap_or(1.0) as f32;
         let card = card_picture_side(ui);
         let side = card * if organize { 1.0 } else { factor };
-        let limit = ratio_limit(side);
+        let limit = ratio_limit(widest_picture(side, fill_width, organize, ui.available_width()));
         let range = if organize { ORGANIZE_ZOOM } else { THUMBNAIL_ZOOM };
         let grid_zoom = match zoom {
             Some(zoom) => GridZoom::Bound(Bind::bound(zoom), range),
@@ -485,7 +497,8 @@ impl<'a> PageThumbnails<'a> {
             .groups(&groups)
             .tail(&tail);
         if !organize {
-            grid = grid.card_columns(1).sizing(Sizing::Content);
+            grid = grid.card_columns(1);
+            grid = if fill_width { grid.column_rule(ColumnRule::FillRow) } else { grid.sizing(Sizing::Content) };
         }
         if let Some(page) = reveal {
             grid = grid.reveal(page);
@@ -646,6 +659,12 @@ const MAX_TILE_RATIO: f64 = 128.0;
 /// The share of `MAX_EXTENT` a tile's picture may take; the rest is for the caption and padding around it (the
 /// caption is a few lines of text, well under an eighth of 32768 pt).
 const PICTURE_SHARE: f64 = 0.875;
+
+/// The widest a strip card of `side` is drawn in `room`: a column that fills the strip widens its card, up to the strip
+/// and to where a second column fits. Organize's tiles keep theirs.
+fn widest_picture(side: f32, fill_width: bool, organize: bool, room: f32) -> f32 {
+    if fill_width && !organize { side.max(room.min(2.0 * side)) } else { side }
+}
 
 /// The most a tile may be tall over wide when its picture is `side` points wide (the width it is measured and drawn at:
 /// the card thumbnail, times the zoom for the strip, whose cell is the card times the zoom): [`MAX_TILE_RATIO`], or
