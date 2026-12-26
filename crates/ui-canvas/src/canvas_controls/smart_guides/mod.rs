@@ -355,26 +355,48 @@ pub(crate) fn paint_measures(
                 }
                 painter.painter.extend(arrowheads(&line, a, b, heads, style.end_head, ppp));
             } else if along != Vec2::ZERO {
-                painter.painter.extend(arrowheads(&line, a, b, [true; 2], style.head * std::f32::consts::FRAC_1_SQRT_2, ppp));
+                let (tip_a, tip_b) = gap_arrow_tips(a, b, ppp);
+                let reach = (style.head * std::f32::consts::FRAC_1_SQRT_2).min((tip_b - tip_a).length() / 2.0);
+                painter.painter.extend(arrowheads(&line, tip_a, tip_b, [true; 2], reach, ppp));
             }
             let text = measure.text(&rulers, numbers);
             let run = TextRun::spans(vec![Span::new(text.as_str()).tabular()]).role(TypeRole::Caption).size_scale(style.text_scale).color(ink);
             let layout = draw.layout(&run, f32::INFINITY);
             let size = layout.size() + Vec2::new(style.pad_start + style.pad_end, 2.0 * style.pad_y);
             let middle = a.lerp(b, 0.5);
-            let pill = if !measure.gap {
-                label_rect(middle, size, style, ppp)
-            } else if (b.x - a.x).abs() >= (b.y - a.y).abs() {
-                egui::Rect::from_center_size(middle + Vec2::new(0.0, style.beside + size.y / 2.0), size).round_to_pixels(ppp)
-            } else {
-                egui::Rect::from_center_size(middle - Vec2::new(style.beside + size.x / 2.0, 0.0), size).round_to_pixels(ppp)
-            };
+            let pill = if !measure.gap { label_rect(middle, size, style, ppp) } else { gap_pill(a, b, size, style.beside, ppp) };
             for part in notched(pill, style.notch, ppp) {
                 painter.painter.rect_filled(part, 0.0, fill);
             }
             draw.galley(Pos2::new(pill.min.x + style.pad_start, pill.center().y - layout.size().y / 2.0), &layout);
         }
     });
+}
+
+/// The least height of a label beside a vertical equal gap, in points.
+const GAP_LABEL_HEIGHT: f32 = 19.0;
+
+/// Where the tips of an equal gap's arrowheads go for a gap from `a` to `b`: half a physical pixel inside each end, so
+/// the tips and the stroke's corners stay on the gap's own rows or columns and no arrow pixel lands on the objects. A gap
+/// shorter than a pixel gets less, a quarter of its length at most, so the tips stay apart and keep the gap's direction.
+/// The caller caps the heads' reach at half the distance between the tips, so the legs end inside the gap too.
+fn gap_arrow_tips(a: Pos2, b: Pos2, ppp: f32) -> (Pos2, Pos2) {
+    let along = (b - a).normalized();
+    let inset = (0.5 / ppp.max(f32::EPSILON)).min((b - a).length() / 4.0);
+    (a + along * inset, b - along * inset)
+}
+
+/// The label of an equal gap from `a` to `b`, `size` points large: beside the line, `beside` away from it, centred on
+/// the gap's middle. Beside a vertical gap it is at least [`GAP_LABEL_HEIGHT`] tall; beside a horizontal one it keeps
+/// its size.
+fn gap_pill(a: Pos2, b: Pos2, size: Vec2, beside: f32, ppp: f32) -> egui::Rect {
+    let middle = a.lerp(b, 0.5);
+    if (b.x - a.x).abs() >= (b.y - a.y).abs() {
+        egui::Rect::from_center_size(middle + Vec2::new(0.0, beside + size.y / 2.0), size).round_to_pixels(ppp)
+    } else {
+        let size = Vec2::new(size.x, size.y.max(GAP_LABEL_HEIGHT));
+        egui::Rect::from_center_size(middle - Vec2::new(beside + size.x / 2.0, 0.0), size).round_to_pixels(ppp)
+    }
 }
 
 /// The open heads of an arrow from `a` to `b` drawn as `line`, at the ends `ends` marks (`a`, `b`): two legs at 45
