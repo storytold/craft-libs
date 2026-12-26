@@ -8,7 +8,7 @@ mod mail_merge;
 pub(crate) use mail_merge::keep_rels as mail_merge_rels;
 mod settings_merge;
 pub(crate) use settings_merge::has_unowned as settings_has_unowned;
-pub(crate) mod math;
+mod math;
 mod props;
 #[cfg(test)]
 mod save_cost;
@@ -241,6 +241,9 @@ pub(crate) struct Writer<'d> {
     /// The notes (is footnote, part id) the last equation written refers to from inside, whose
     /// hidden references after it are not written.
     equation_notes: Vec<(bool, u32)>,
+    /// The last thing written is an equation without its source: hidden references right after it
+    /// stood for ones that were inside, and are the only ones left.
+    after_edited_equation: bool,
     /// Writing a TOC heading: its TOC field is held back so the entries become the field's result.
     toc_hold_end: bool,
     /// The held TOC field and its run props, opened in the first entry as Word does.
@@ -365,18 +368,22 @@ impl Writer<'_> {
     /// refers to any. Its hidden references (see `equation_notes`) come right after it.
     fn equation_note_ids(&mut self, m: &craft_wordmodel::math::Math) -> Option<craft_wordmodel::math::Math> {
         self.equation_notes.clear();
-        if !math::has_notes(&m.omml) {
+        if !craft_math::omml::has_notes(&m.omml) {
             return None;
         }
         let mut notes = Vec::new();
-        let omml = math::map_note_ids(&m.omml, &mut |foot, id| {
-            let part: u32 = id.parse().ok()?;
+        let omml = craft_math::omml::map_notes(&m.omml, &mut |note| {
+            let foot = note.foot;
+            let part: u32 = note.id.parse().ok()?;
             let kind = if foot { PartKind::Footnote } else { PartKind::Endnote };
             if self.doc.parts.get(&part)?.kind != kind {
                 return None;
             }
             notes.push((foot, part));
-            Some(self.note_id(part, foot))
+            if note.mark.is_none() {
+                self.numbered_notes.insert((foot, part));
+            }
+            Some((foot, self.note_id(part, foot)))
         });
         self.equation_notes = notes;
         Some(craft_wordmodel::math::Math { omml, ..m.clone() })

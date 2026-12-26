@@ -448,20 +448,21 @@ impl Reader<'_> {
         self.emit_obj(sc, pb, InlineObject::Equation { linear, display, math }, &props);
         // The equation's nodes have no place for a note, so hidden references right after it stand
         // for the ones inside: they number, place and keep the notes.
-        for (kind, id) in notes {
+        for (kind, id, custom) in notes {
             let hidden = CharProps { hidden: Some(true), ..props.clone() };
-            self.emit_obj(sc, pb, InlineObject::NoteRef { kind, id, custom: String::new() }, &hidden);
+            self.emit_obj(sc, pb, InlineObject::NoteRef { kind, id, custom }, &hidden);
         }
     }
 
     /// The notes an equation's kept source refers to, whose ids there become the notes' part ids.
-    fn equation_notes(&self, math: &mut craft_wordmodel::math::Math) -> Vec<(NoteKind, u32)> {
+    fn equation_notes(&self, math: &mut craft_wordmodel::math::Math) -> Vec<(NoteKind, u32, String)> {
         let mut notes = Vec::new();
-        if crate::write::math::has_notes(&math.omml) {
-            math.omml = crate::write::math::map_note_ids(&math.omml, &mut |foot, id| {
-                let part = if foot { &self.footnotes } else { &self.endnotes }.get(&int(id)?).copied()?;
-                notes.push((if foot { NoteKind::Footnote } else { NoteKind::Endnote }, part));
-                Some(part.to_string())
+        if craft_math::omml::has_notes(&math.omml) {
+            math.omml = craft_math::omml::map_notes(&math.omml, &mut |note| {
+                let foot = note.foot;
+                let part = if foot { &self.footnotes } else { &self.endnotes }.get(&int(note.id)?).copied()?;
+                notes.push((if foot { NoteKind::Footnote } else { NoteKind::Endnote }, part, clean_text(&note.mark.unwrap_or_default())));
+                Some((foot, part.to_string()))
             });
         }
         notes

@@ -6,6 +6,8 @@ use super::{Anchor, CharProps, Fill, Float, InlineObject, MAX_DEPTH, NoteKind, P
 impl Writer<'_> {
     /// Write an inline object (`Bookmark`, `Comment`, `Equation`, `Field`, `Shape`, etc.).
     pub(super) fn object(&mut self, w: &mut W, o: &InlineObject, props: &CharProps, rels: &mut PartRels, depth: usize) {
+        let after_edited_equation =
+            std::mem::take(&mut self.after_edited_equation) && props.hidden == Some(true) && matches!(o, InlineObject::NoteRef { .. });
         match o {
             // Written by `para_content` (inline) or `blocks` (around paragraphs).
             InlineObject::ControlStart { .. } | InlineObject::ControlEnd => {}
@@ -58,6 +60,7 @@ impl Writer<'_> {
                 let numbered = crate::write::math::resolve_numbers(math, *display, &mut self.eq_number);
                 if !crate::write::math::write_equation(w, linear, *display, numbered.as_ref().unwrap_or(math), color) {
                     self.equation_notes.clear();
+                    self.after_edited_equation = math.omml.is_empty() || craft_math::omml::has_notes(&math.omml);
                 }
                 self.rev_close(w, props);
             }
@@ -102,11 +105,14 @@ impl Writer<'_> {
                     && let Some(k) = self.equation_notes.iter().position(|n| *n == (foot, *id))
                 {
                     self.equation_notes.remove(k);
-                    self.numbered_notes.insert((foot, *id));
                     return;
                 }
                 let nid = self.note_id(*id, foot);
                 let mut p = props.clone();
+                if after_edited_equation {
+                    p.hidden = None;
+                    self.after_edited_equation = true;
+                }
                 if p.style.is_none() && p.vert_align.is_none() {
                     p.vert_align = Some(craft_wordmodel::props::VertAlign::Superscript);
                 }

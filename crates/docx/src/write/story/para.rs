@@ -179,6 +179,7 @@ impl Writer<'_> {
 
         let mut open_link = None;
         let mut i = 0;
+        self.after_edited_equation = false;
         while i < pieces.len() {
             let Some((piece, props)) = pieces.get(i) else { break };
             let props: &CharProps = props;
@@ -259,6 +260,7 @@ impl Writer<'_> {
                     i += 1;
                 }
                 _ => {
+                    self.after_edited_equation = false;
                     // Gather simple pieces sharing these props into one run.
                     let mut j = i;
                     while let Some((pc, pr)) = pieces.get(j) {

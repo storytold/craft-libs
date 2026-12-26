@@ -2,7 +2,7 @@
 //! of WordprocessingML, ECMA-376 §22.1.2.87) is read, and its reference and text still belong
 //! together in the saved file. All markup here is synthetic.
 
-use craft_wordmodel::{Block, Document, InlineObject};
+use craft_wordmodel::{Block, Document, InlineObject, PartKind};
 
 use crate::fixtures::zip;
 
@@ -14,10 +14,17 @@ const DOC_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.or
 /// A paragraph citing footnote "first", an equation citing footnote "inside" and endnote "end",
 /// and a paragraph citing footnote "last".
 fn sample() -> Document {
+    with_reference(r#"<w:footnoteReference w:id="8"/>"#)
+}
+
+/// [`sample`] with `inside` as the reference to footnote "inside".
+fn with_reference(inside: &str) -> Document {
     let note =
         |tag: &str, id: u32, text: &str| format!(r#"<w:{tag} w:id="{id}"><w:p><w:r><w:{tag}Ref/></w:r><w:r><w:t>{text}</w:t></w:r></w:p></w:{tag}>"#);
     let cite = |tag: &str, id: u32| format!(r#"<w:p><w:r><w:{tag}Reference w:id="{id}"/></w:r></w:p>"#);
-    let equation = r#"<w:p><m:oMath><m:r><m:t>x</m:t></m:r><m:r><w:footnoteReference w:id="8"/></m:r><m:r><m:t>y</m:t></m:r><m:r><w:endnoteReference w:id="4"/></m:r></m:oMath></w:p>"#;
+    let equation = format!(
+        r#"<w:p><m:oMath><m:r><m:t>x</m:t></m:r><m:r>{inside}</m:r><m:r><m:t>y</m:t></m:r><m:r><w:endnoteReference w:id="4"/></m:r></m:oMath></w:p>"#
+    );
     let doc = format!("<w:document {W_NS}><w:body>{}{equation}{}</w:body></w:document>", cite("footnote", 5), cite("footnote", 9));
     let footnotes =
         format!("<w:footnotes {W_NS}>{}{}{}</w:footnotes>", note("footnote", 5, "first"), note("footnote", 8, "inside"), note("footnote", 9, "last"));
@@ -86,4 +93,55 @@ fn a_note_outlives_its_equations_kept_source() {
     }
     let out = craft_docx::write(&d).unwrap();
     assert_eq!(cited(&craft_docx::read(&out).unwrap()), ["first", "inside", "end", "last"]);
+    // Its own reference is the only one left, so it shows.
+    assert!(!document_xml(&out).contains("<w:vanish"), "{}", document_xml(&out));
+}
+
+/// The notes the equations of `d`, saved, refer to from inside, by their text.
+fn cited_inside(d: &Document) -> Vec<String> {
+    let d = craft_docx::read(&craft_docx::write(d).unwrap()).unwrap();
+    let mut out = Vec::new();
+    for o in d.body.iter().filter_map(|b| b.as_para()).flat_map(|p| &p.objects) {
+        if let InlineObject::Equation { math, .. } = o {
+            craft_math::omml::map_notes(&math.omml, &mut |note| {
+                let part = &d.parts[&note.id.parse().unwrap()];
+                assert_eq!(note.foot, part.kind == PartKind::Footnote);
+                out.push(part.blocks[0].as_para().unwrap().plain_text().trim().to_string());
+                None
+            });
+        }
+    }
+    out
+}
+
+#[test]
+fn an_equations_references_follow_its_notes_into_another_document() {
+    let mut d = sample();
+    // The ids of the copy's notes are taken here.
+    d.body = d.adopt(sample()).blocks.into_iter().map(std::sync::Arc::new).collect();
+    assert_eq!(cited(&d), ["first", "inside", "end", "last"]);
+    assert_eq!(cited_inside(&d), ["inside", "end"]);
+}
+
+#[test]
+fn an_equations_references_are_converted_with_its_notes() {
+    for (foot, end) in [(true, false), (false, true), (true, true)] {
+        let mut d = sample();
+        d.convert_notes(foot, end);
+        assert_eq!(cited_inside(&d), ["inside", "end"], "footnotes {foot}, endnotes {end}");
+        assert_eq!(cited(&craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap()), ["first", "inside", "end", "last"]);
+    }
+}
+
+#[test]
+fn an_equations_reference_keeps_its_own_mark() {
+    let d = with_reference(r#"<w:footnoteReference w:customMarkFollows="1" w:id="8"/><m:t>*</m:t>"#);
+    let marks = |d: &Document| -> Vec<String> {
+        let objects = d.body.iter().filter_map(|b| b.as_para()).flat_map(|p| &p.objects);
+        objects.filter_map(|o| if let InlineObject::NoteRef { custom, .. } = o { Some(custom.clone()) } else { None }).collect()
+    };
+    assert_eq!(marks(&d), ["", "*", "", ""]);
+    let out = craft_docx::write(&d).unwrap();
+    assert_eq!(document_xml(&out).matches("w:customMarkFollows").count(), 1);
+    assert_eq!(marks(&craft_docx::read(&out).unwrap()), ["", "*", "", ""]);
 }
