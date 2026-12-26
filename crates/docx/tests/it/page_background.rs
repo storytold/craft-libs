@@ -449,6 +449,24 @@ fn a_retained_extra_does_not_keep_a_relationship_id() {
     assert!(r.settings.page_picture.is_some(), "the picture still resolves through the new relationship");
 }
 
+/// A direct resource reference a retained extra names (`src`, `href` on the fill or a child) is
+/// not kept nor written: a save never forwards an external image source to the recipient's
+/// viewer, while an ordinary child attribute still survives.
+#[test]
+fn a_retained_extra_does_not_keep_a_resource_reference() {
+    let markup = r#"<w:background><v:background><v:fill src="http://example.invalid/bg.png" type="tile" o:title="Paper" o:detectmouseclick="t"><v:imagedata src="file:///etc/passwd" href="http://example.invalid/bg.png" v:ext="view"/></v:fill></v:background></w:background>"#;
+    let d = read_markup(markup);
+    let extra = &d.settings.page_fill_extra;
+    assert!(extra.attrs.iter().any(|(n, _)| n == "o:detectmouseclick"), "an ordinary extra attribute stays: {:?}", extra.attrs);
+    assert!(!extra.attrs.iter().any(|(n, _)| n == "src"), "the fill's direct source is not kept: {:?}", extra.attrs);
+    let child = extra.children.iter().find(|c| c.name == "v:imagedata").expect("the child is kept");
+    assert!(child.attrs.iter().any(|(n, _)| n == "v:ext"), "an ordinary child attribute stays: {:?}", child.attrs);
+    assert!(!child.attrs.iter().any(|(n, _)| n == "src" || n == "href"), "the child's direct resource references are not kept: {:?}", child.attrs);
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(!xml.contains("example.invalid") && !xml.contains("/etc/passwd"), "no direct resource reference survives a save: {xml}");
+    assert!(xml.contains(r#"o:detectmouseclick="t""#) && xml.contains(r#"v:ext="view""#), "the ordinary extras are written: {xml}");
+}
+
 /// A child attribute `push_child` would refuse — an oversized value or a name it cannot write —
 /// does not use up the extras' attribute limit: the valid attributes after it are still kept.
 #[test]
@@ -485,15 +503,26 @@ fn a_hand_built_extra_writes_no_relationship_attribute() {
     let mut d = Document::new();
     d.settings.page_color = Some(Rgb(0x12, 0x34, 0x56));
     d.settings.page_fill_extra = PageFillExtra {
-        attrs: vec![("id".into(), "rId7".into()), ("xmlns".into(), "urn:evil".into()), ("aspect".into(), "atmost".into())],
+        attrs: vec![
+            ("id".into(), "rId7".into()),
+            ("xmlns".into(), "urn:evil".into()),
+            ("src".into(), "http://x.invalid/a.png".into()),
+            ("aspect".into(), "atmost".into()),
+        ],
         children: vec![VmlElement {
             name: "v:imagedata".into(),
-            attrs: vec![("o:relid".into(), "rId7".into()), ("xmlns".into(), "urn:evil".into()), ("v:ext".into(), "view".into())],
+            attrs: vec![
+                ("o:relid".into(), "rId7".into()),
+                ("xmlns".into(), "urn:evil".into()),
+                ("href".into(), "http://x.invalid/a.png".into()),
+                ("v:ext".into(), "view".into()),
+            ],
         }],
     };
     let xml = document_xml(&craft_docx::write(&d).expect("write"));
     assert!(!xml.contains("rId7"), "no relationship id a hand-built extra names is written: {xml}");
     assert!(!xml.contains("urn:evil"), "no namespace declaration a hand-built extra names is written: {xml}");
+    assert!(!xml.contains("x.invalid"), "no direct resource reference a hand-built extra names is written: {xml}");
     assert!(xml.contains(r#"aspect="atmost""#) && xml.contains(r#"v:ext="view""#), "the other extras are written: {xml}");
 }
 
