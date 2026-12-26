@@ -406,9 +406,22 @@ enum End {
     PressElsewhere,
 }
 
-/// Types `typed` over a 50 pt size in a bar in `unit` and ends the edit with `end`: whether the field still shows the
-/// typed text, and the invalid-entry reports. No case makes a size edit or a range report.
-fn letters_typed(typed: &str, unit: DocUnit, end: End) -> (bool, usize) {
+/// What the size field shows and reports after a trial ends the edit of letters typed over it.
+#[derive(Debug, PartialEq)]
+struct Left {
+    /// The field still shows the typed text.
+    text_stays: bool,
+    /// The field shows the 50 pt size it had.
+    size_back: bool,
+    /// The invalid-entry reports of the bar.
+    reports: usize,
+    /// The field reads invalid to the access tree.
+    invalid: bool,
+}
+
+/// Types `typed` over a 50 pt size in a bar in `unit` and ends the edit with `end`: what the field shows and reports.
+/// No case makes a size edit or a range report.
+fn letters_typed(typed: &str, unit: DocUnit, end: End) -> Left {
     let edits = Rc::new(RefCell::new(vec![]));
     let invalids = Rc::new(RefCell::new(Vec::<RangeAlert>::new()));
     let character = CharacterValues { size: Some(50.0), ..Default::default() };
@@ -423,19 +436,20 @@ fn letters_typed(typed: &str, unit: DocUnit, end: End) -> (bool, usize) {
     });
     fixture.room(vec2(1200.0, 200.0));
     fixture.idle(10);
-    let shows = |fixture: &Fixture| fixture.texts().iter().any(|painted| painted.text.contains(typed));
+    let shows = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|painted| painted.text.contains(text));
     let field = fixture.by_label("Set font size").expect("the bar's size field");
     fixture.click(&field).idle(2);
     fixture.key(Key::A, Modifiers::COMMAND);
     fixture.type_text(typed).idle(2);
-    assert!(shows(&fixture), "{typed}: the field shows the typed text");
+    let (id, _) = fixture.focused_stop().expect("the size field has the focus while it takes text");
+    assert!(shows(&fixture, typed), "{typed}: the field shows the typed text");
     match end {
         End::Key(key) => fixture.key(key, Modifiers::NONE).idle(4),
         End::PressElsewhere => fixture.click_at(field.center() + vec2(0.0, 120.0)).idle(4),
     };
     assert!(bar_sizes(&edits).is_empty(), "{typed}, {end:?}: no size edit: {:?}", bar_sizes(&edits));
     let reports = invalids.borrow().len();
-    (shows(&fixture), reports)
+    Left { text_stays: shows(&fixture, typed), size_back: shows(&fixture, "50"), reports, invalid: fixture.tree().invalid(id) }
 }
 
 /// photocraft#28396: Enter over text that is no number puts the size back in the field and reports the entry once,
@@ -448,16 +462,19 @@ fn enter_over_letters_in_the_size_puts_it_back_and_reports_an_invalid_entry() {
     let (pixels, millimetres) = (DocUnit::new(UnitKind::Pixels, 72.0), DocUnit::new(UnitKind::Millimetres, 72.0));
     // Pixels with no resolution fall back to showing points, so Enter puts the size back as it does in points.
     let no_resolution = DocUnit::new(UnitKind::Pixels, 0.0);
+    // The size comes back in the field, or the letters stay and the field reads invalid.
+    let back = |reports| Left { text_stays: false, size_back: true, reports, invalid: false };
+    let stays = || Left { text_stays: true, size_back: false, reports: 0, invalid: true };
     let cases = [
-        ("abc", points, End::Key(Key::Enter), (false, 1)),
-        ("a7b", points, End::Key(Key::Enter), (false, 1)),
-        ("abc", points, End::Key(Key::Tab), (false, 0)),
-        ("abc", points, End::PressElsewhere, (false, 0)),
-        ("abc", pixels, End::Key(Key::Enter), (true, 0)),
-        ("abc", millimetres, End::Key(Key::Enter), (true, 0)),
-        ("abc", no_resolution, End::Key(Key::Enter), (false, 1)),
+        ("abc", points, End::Key(Key::Enter), back(1)),
+        ("a7b", points, End::Key(Key::Enter), back(1)),
+        ("abc", points, End::Key(Key::Tab), back(0)),
+        ("abc", points, End::PressElsewhere, back(0)),
+        ("abc", pixels, End::Key(Key::Enter), stays()),
+        ("abc", millimetres, End::Key(Key::Enter), stays()),
+        ("abc", no_resolution, End::Key(Key::Enter), back(1)),
     ];
     for (typed, unit, end, expected) in cases {
-        assert_eq!(letters_typed(typed, unit, end), expected, "{typed}, {end:?}: whether the text stays, and the reports");
+        assert_eq!(letters_typed(typed, unit, end), expected, "{typed}, {end:?}: what the field shows and reports");
     }
 }
