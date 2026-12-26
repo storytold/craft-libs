@@ -7,6 +7,12 @@
 //! that is not loopback. It never spawns the server, never downloads at startup, and never
 //! ships weights.
 //!
+//! The loopback endpoint is trusted but not authenticated: the adapter sends no token and cannot
+//! tell the `llama-server` the app launched from another local process that binds the same
+//! address and port after that server exits. The app owns the server's lifecycle and must stop
+//! submitting requests when its server exits; the model files being Ready says nothing about who
+//! is listening.
+//!
 //! The `local` feature gates this module; [`crate::OpenAiVision`] is the same transport for a
 //! remote BYO endpoint.
 
@@ -46,6 +52,10 @@ fn loopback_bind_host(endpoint: &str) -> String {
 }
 
 /// A local Qwen3-VL runtime on loopback, pinned to one manifest and one folder.
+///
+/// The endpoint is trusted but not authenticated: requests carry no token, so any local process
+/// that binds the same address and port would receive the image. The app owns the server's
+/// lifecycle and must stop submitting requests when the server it launched exits.
 pub struct LocalVlm {
     manifest: ModelManifest,
     dir: PathBuf,

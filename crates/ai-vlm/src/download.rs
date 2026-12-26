@@ -12,6 +12,9 @@
 //! left by an earlier revision does not establish readiness. Readiness is
 //! [`crate::manifest::check_dir`], which re-hashes every file against one manifest; an installer
 //! that replaces an installed revision in place is expected to be re-run until both files verify.
+//! The next install reclaims every hidden `.{name}.{pid}.{attempt}.part` temporary file in the
+//! folder, including one an abandoned earlier revision left, because the lock guarantees no live
+//! install owns any of them.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -25,6 +28,7 @@ use crate::manifest::{ManifestError, ModelFile, ModelManifest, VerifyError, sha2
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransportError {
     message: String,
+    oversized: bool,
 }
 
 impl TransportError {
@@ -33,7 +37,18 @@ impl TransportError {
         if message.chars().count() > 400 {
             message = message.chars().take(400).collect();
         }
-        Self { message }
+        Self { message, oversized: false }
+    }
+
+    /// The source had more bytes than the manifest entry allows.
+    pub fn oversized(limit: u64) -> Self {
+        Self { message: format!("the file is larger than the {limit} bytes its manifest entry declares"), oversized: true }
+    }
+
+    /// True when the failure is a body past the manifest entry's byte limit, so an installer can
+    /// report [`DownloadError::Oversized`] rather than a generic transport failure.
+    pub fn is_oversized(&self) -> bool {
+        self.oversized
     }
 
     pub fn message(&self) -> &str {
@@ -104,14 +119,18 @@ impl From<std::io::Error> for DownloadError {
 
 /// A writer that refuses a byte past `remaining`: the bound [`Transport::fetch`] applies even
 /// when a caller does not wrap the sink itself.
+#[cfg(any(test, all(not(target_arch = "wasm32"), feature = "download")))]
 struct BoundedWriter<'a> {
     inner: &'a mut dyn Write,
     remaining: u64,
+    exceeded: bool,
 }
 
+#[cfg(any(test, all(not(target_arch = "wasm32"), feature = "download")))]
 impl Write for BoundedWriter<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if buf.len() as u64 > self.remaining {
+            self.exceeded = true;
             return Err(std::io::Error::other("body larger than the manifest's size"));
         }
         let written = self.inner.write(buf)?;
@@ -252,31 +271,21 @@ fn create_temp(dir: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::Fil
     Err(last)
 }
 
-/// Remove temporary files an interrupted install left behind for this manifest's files and its
-/// sidecar. Called with the directory lock held, so no live install owns them: a process killed
-/// mid-transfer releases the lock but leaves its `.{name}.{pid}.{attempt}.part` file, and the
-/// next install would otherwise write a fresh one beside it and never reclaim the space.
-fn remove_stale_parts(dir: &Path, manifest: &ModelManifest) {
-    let prefixes: Vec<String> = manifest
-        .files
-        .iter()
-        .filter_map(|file| file.safe_name())
-        .chain(std::iter::once(crate::manifest::SIDECAR))
-        .map(|name| format!(".{name}."))
-        .collect();
+/// Remove temporary files an install left behind, whatever manifest entry they belonged to.
+/// Called with the directory lock held, so no live install owns any of them: a process killed
+/// mid-transfer releases the lock but leaves its `.{name}.{pid}.{attempt}.part` file, and an app
+/// that abandons an interrupted revision for another one would otherwise strand that space.
+/// Only the exact shape `create_temp` produces is selected — hidden, `.part`-suffixed, with a
+/// numeric pid and attempt — so a file such as `.m.gguf.backup.part` or `.manifest.json.notes.part`
+/// is left alone.
+fn remove_stale_parts(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        // Only `.{name}.{pid}.{attempt}.part`, the exact shape `create_temp` produces: a file
-        // like `.m.gguf.backup.part` or `.manifest.json.notes.part` is not ours to delete.
-        let Some(rest) = name.strip_suffix(".part") else { continue };
-        let is_ours = prefixes.iter().any(|prefix| {
-            rest.strip_prefix(prefix.as_str()).is_some_and(|tail| {
-                let mut parts = tail.split('.');
-                matches!((parts.next(), parts.next(), parts.next()), (Some(pid), Some(attempt), None) if is_number(pid) && is_number(attempt))
-            })
-        });
+        let Some(rest) = name.strip_prefix('.').and_then(|rest| rest.strip_suffix(".part")) else { continue };
+        let parts: Vec<&str> = rest.split('.').collect();
+        let is_ours = parts.len() >= 3 && is_number(parts[parts.len() - 1]) && is_number(parts[parts.len() - 2]);
         if is_ours {
             let _ = std::fs::remove_file(entry.path());
         }
@@ -308,7 +317,7 @@ pub fn download_with<T: Transport>(
     // successful return leaves the directory consistent with the sidecar it published. The binding
     // has to live to the end of the function, not be dropped here.
     let _lock = DirectoryLock::acquire(dir)?;
-    remove_stale_parts(dir, manifest);
+    remove_stale_parts(dir);
     let total = manifest.total_bytes();
     let mut done = 0u64;
     for file in &manifest.files {
@@ -352,7 +361,13 @@ fn fetch_one<T: Transport>(transport: &T, file: &ModelFile, part: &Path, handle:
     if exceeded {
         return Err(DownloadError::Oversized { file: file.name.clone(), expected: file.bytes });
     }
-    fetched.map_err(|problem| DownloadError::Transport { file: file.name.clone(), problem })?;
+    if let Err(problem) = fetched {
+        return Err(if problem.is_oversized() {
+            DownloadError::Oversized { file: file.name.clone(), expected: file.bytes }
+        } else {
+            DownloadError::Transport { file: file.name.clone(), problem }
+        });
+    }
     flushed?;
     let got = std::fs::metadata(part).map(|meta| meta.len()).unwrap_or(0);
     if got != file.bytes {
@@ -496,8 +511,10 @@ impl Transport for HttpTransport {
                 current = Self::redirect_target(&current, location)?;
                 continue;
             }
-            let mut limited = BoundedWriter { inner: &mut *sink, remaining: file.bytes };
-            std::io::copy(&mut response.body_mut().as_reader(), &mut limited).map_err(|error| TransportError::new(error.to_string()))?;
+            let mut limited = BoundedWriter { inner: &mut *sink, remaining: file.bytes, exceeded: false };
+            if let Err(error) = std::io::copy(&mut response.body_mut().as_reader(), &mut limited) {
+                return Err(if limited.exceeded { TransportError::oversized(file.bytes) } else { TransportError::new(error.to_string()) });
+            }
             return Ok(());
         }
         Err(TransportError::new("too many redirects"))
@@ -647,10 +664,36 @@ mod tests {
     #[test]
     fn a_body_past_the_manifest_size_is_refused_by_the_bounded_writer() {
         let mut sink = Vec::new();
-        let mut bounded = BoundedWriter { inner: &mut sink, remaining: 4 };
+        let mut bounded = BoundedWriter { inner: &mut sink, remaining: 4, exceeded: false };
         assert!(std::io::Write::write_all(&mut bounded, b"1234").is_ok());
+        assert!(!bounded.exceeded);
         assert!(std::io::Write::write_all(&mut bounded, b"5").is_err(), "a byte past the declared size is refused");
+        assert!(bounded.exceeded, "the bound error is distinguishable from a transport failure");
         assert_eq!(sink, b"1234");
+    }
+
+    #[test]
+    fn an_oversized_transport_failure_is_reported_as_oversized_and_cleans_its_part_file() {
+        // The built-in transport refuses a body past `file.bytes` itself; the installer must
+        // still report `DownloadError::Oversized` (not a generic transport error) and remove
+        // the temporary file.
+        struct Oversized;
+        impl Transport for Oversized {
+            fn fetch(&self, file: &ModelFile, sink: &mut dyn Write) -> Result<(), TransportError> {
+                sink.write_all(&b"1234"[..file.bytes as usize]).expect("within the bound");
+                Err(TransportError::oversized(file.bytes))
+            }
+        }
+        let manifest = manifest(b"1234");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let model = dir.path().join("model");
+        let mut consent = Consent::new();
+        consent.accept(&manifest).expect("accept");
+        let error = download_with(&consent, &manifest, &model, &Oversized, &mut |_, _| {}).expect_err("refused");
+        assert!(matches!(error, DownloadError::Oversized { .. }), "{error}");
+        let leftovers: Vec<_> =
+            std::fs::read_dir(&model).expect("model dir").flatten().filter(|entry| entry.file_name().to_string_lossy().ends_with(".part")).collect();
+        assert!(leftovers.is_empty(), "the temporary file was removed");
     }
 
     #[cfg(unix)]
@@ -723,17 +766,19 @@ mod tests {
         std::fs::create_dir_all(&model).expect("mkdir");
         let stale = model.join(".m.gguf.99999.0.part");
         let stale_sidecar = model.join(".manifest.json.99999.0.part");
-        let unrelated = model.join(".other.1.0.part");
+        let abandoned_revision = model.join(".old-model.gguf.4242.0.part");
         let prefix_sharing = model.join(".m.gguf.backup.part");
         let sidecar_prefix_sharing = model.join(".manifest.json.notes.part");
         let non_numeric = model.join(".m.gguf.x.0.part");
+        let visible = model.join("m.gguf.99999.0.part");
         for (path, bytes) in [
             (&stale, b"half a model".as_slice()),
             (&stale_sidecar, b"{}".as_slice()),
-            (&unrelated, b"not ours".as_slice()),
+            (&abandoned_revision, b"old".as_slice()),
             (&prefix_sharing, b"keep".as_slice()),
             (&sidecar_prefix_sharing, b"keep".as_slice()),
             (&non_numeric, b"keep".as_slice()),
+            (&visible, b"keep".as_slice()),
         ] {
             std::fs::write(path, bytes).expect("seed");
         }
@@ -742,7 +787,8 @@ mod tests {
         download_with(&consent, &manifest, &model, &transport, &mut |_, _| {}).expect("install");
         assert!(!stale.exists(), "the stale part file was not reclaimed");
         assert!(!stale_sidecar.exists(), "the stale sidecar part file was not reclaimed");
-        for kept in [&unrelated, &prefix_sharing, &sidecar_prefix_sharing, &non_numeric] {
+        assert!(!abandoned_revision.exists(), "an abandoned earlier revision's part file was not reclaimed");
+        for kept in [&prefix_sharing, &sidecar_prefix_sharing, &non_numeric, &visible] {
             assert!(kept.is_file(), "a file that is not a temporary part file was removed: {}", kept.display());
         }
         assert_eq!(std::fs::read(model.join("m.gguf")).expect("installed"), body);

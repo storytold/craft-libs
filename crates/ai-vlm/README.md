@@ -42,7 +42,9 @@ assert!(answer.contains("Pens"));
   safe portable file names, HTTPS on the model host only (and every redirect hop), a disclosure
   pinned to the accepted manifest, and a download loop that refuses without consent, holds one
   install lock per model folder, writes an exclusively created temporary file, bounds the body,
-  verifies size and digest, then renames. No weights are committed.
+  verifies size and digest, then renames. The next install reclaims any hidden
+  `.{name}.{pid}.{attempt}.part` left by an interrupted transfer, including from an abandoned
+  earlier revision. No weights are committed.
 - `TABLE_PROMPT` asks for one JSON object (`headerDetected`, rectangular `rows`); `MATH_PROMPT`
   asks for one LaTeX expression. Both instruct "no prose, no markdown".
 
@@ -62,7 +64,10 @@ llama-server -m Qwen3VL-2B-Instruct-Q4_K_M.gguf --mmproj mmproj-Qwen3VL-2B-Instr
 
 The app decides when (and whether) to run that process. `LocalVlm` refuses a non-loopback
 endpoint, and reports a missing or corrupt model as an error naming the folder before sending a
-request.
+request. The loopback endpoint is trusted but not authenticated: requests carry no token, so the
+app must stop submitting when the server it launched exits — another local process binding the
+same address and port would otherwise receive the image; the files being verified says nothing
+about who is listening.
 
 ## Features
 
