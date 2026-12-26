@@ -462,6 +462,37 @@ mod tests {
         assert!(sent.is_empty(), "{sent:?}");
     }
 
+    #[cfg(feature = "generate")]
+    #[test]
+    fn the_last_look_is_not_asked_when_the_tls_handshake_fails() {
+        use std::{
+            net::{TcpListener, TcpStream},
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            },
+        };
+        let service = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = service.local_addr().unwrap();
+        let config = AccountConfig::new(format!("https://{address}"));
+        let first_byte = std::thread::spawn(move || {
+            let (mut connection, _) = service.accept().unwrap();
+            let mut byte = [0];
+            connection.read_exact(&mut byte).ok().map(|()| byte[0])
+        });
+        let asked = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&asked);
+        let look = move || {
+            seen.store(true, Ordering::Relaxed);
+            Err(Error::new(ErrorKind::Cancelled, "not any more"))
+        };
+        let session = Session::read("session").unwrap();
+        let _ = Http::new(&config, true).post_once("/paid", &Value::Null, &session, look);
+        drop(TcpStream::connect(address));
+        assert_eq!(first_byte.join().unwrap(), Some(22), "the client began a TLS handshake");
+        assert!(!asked.load(Ordering::Relaxed));
+    }
+
     #[test]
     fn only_a_call_that_never_connected_counts_as_not_sent() {
         use std::io::{Error, ErrorKind};
