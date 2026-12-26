@@ -41,8 +41,12 @@ Prepress for the Craft apps: separations, ink limits and the ink manager.
   the source's output intent, page boxes, title, author, creation date and modification date; a
   font used on several pages is embedded once. The caller sets the PDF version and the PDF/X
   version and conformance keys (for PDF/X-1a:2003, 1.4, `PDF/X-1:2003` and `PDF/X-1a:2003`);
-  krilla has no PDF/X validator, so the app keeps its own PDF/X checks. `flatten_page` is its
+  krilla has no PDF/X validator, so `pdfx1a` and `pdfx3` check the result. `flatten_page` is its
   one-page case.
+- `pdfx1a` and `pdfx3` (feature `flatten`): a PDF/X-4 print file as PDF/X-1a:2003 or PDF/X-3:2002,
+  flattened, identified and checked in one step (`flatten_x1a`, `flatten_x3`), and the checks for a
+  finished file (`check_pdfx1a`, `check_pdfx3`). PDF/X-3 here is the PDF/X-1a page content in PDF
+  1.3: color with an ICC profile, which the standard allows, is not written.
 
 ## Plates from an exported PDF
 

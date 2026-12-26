@@ -15,6 +15,8 @@ pub mod marks;
 pub mod output;
 #[cfg(feature = "flatten")]
 pub mod pdfx1a;
+#[cfg(feature = "flatten")]
+pub mod pdfx3;
 pub mod plates;
 
 pub use cms::{CmsConversion, ProfileError};
