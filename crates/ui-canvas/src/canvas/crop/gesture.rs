@@ -46,6 +46,10 @@ pub(super) struct Drag {
     pub changed: bool,
     /// The pointer of the last step, in screen points.
     pub pointer: Pos2,
+    /// The pointer has moved past the drag slop from where the press went down, by move events only: a press held
+    /// past the click time starts its drag within slop, and a release that jumps far with no move never leaves it,
+    /// so a drawn frame or a Straighten line that never leaves it is no drag the user meant.
+    pub left_slop: bool,
 }
 
 impl Drag {

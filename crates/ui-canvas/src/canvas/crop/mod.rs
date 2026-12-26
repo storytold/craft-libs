@@ -21,8 +21,8 @@ use crate::style::{ComponentStyle, StyleColor, StyleCx};
 use craft_behavior::geometry::{BoxPart, CropBox, CropGuide, GuideShow, SnapLine};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
-    Axis, CancelReason, CanvasView, Cursor, CursorIcon, CursorPriority, HitLevel, HitPriority, HitShape, IconId, Intent, Metrics, NavShape,
-    PaintedCursor, PartKey, PointerButton, PointerGlyph, PressPhase, Roving, Sense, resize_cursor,
+    Axis, CancelReason, CanvasView, Cursor, CursorIcon, CursorPriority, DRAG_SLOP, HitLevel, HitPriority, HitShape, IconId, Intent, Metrics,
+    NavShape, PaintedCursor, PartKey, PointerButton, PointerGlyph, PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Pos2, Rect, Response, Vec2};
@@ -76,6 +76,8 @@ pub struct CropStyle {
     focus: StyleColor,
     /// Reach of the corners and edges, in screen points.
     reach: f32,
+    /// How far a press may move and still be a click, in screen points.
+    slop: f32,
     /// A corner bracket's arm, in screen points.
     arm: f32,
     /// How far the focus line sits outside the frame.
@@ -132,7 +134,8 @@ struct Live {
 ///   [`NewFrame`](CropOutside::NewFrame) draws a new frame, kept inside the bounds. Inside the
 ///   [default frame](CropOverlay::default_frame) a drag draws a new frame (Shift square, Alt from the centre, Space
 ///   moves it while it is drawn). A [ratio](CropOverlay::ratio) is held by every gesture. A drag begins on the first
-///   move; a press released without moving changes nothing. A resize stops before a side goes under the
+///   move; a press released without moving changes nothing, and a drawn frame or a Straighten line whose press
+///   never leaves the drag slop is cancelled, however long the press was held. A resize stops before a side goes under the
 ///   [minimum side](CropOverlay::min_side) (the floor of one document unit always applies), and a drag released with a side under it
 ///   is cancelled. An [upright](CropOverlay::upright) frame never turns: no Straighten line, and with `Turn` a drag
 ///   outside moves the frame (in image mode the image) as a drag inside does. The canvas's snapping ([`canvas_snap`]) applies to draws, moves, resizes and the Straighten line.
@@ -461,14 +464,17 @@ impl CropOverlay<'_> {
             last: *frame,
             changed: false,
             pointer: origin,
+            left_slop: false,
         })
     }
 
-    /// One step of the drag with the pointer at screen point `pos`.
-    fn step(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, drag: &mut Drag, pos: Pos2, mods: Mods) {
+    /// One step of the drag with the pointer at screen point `pos`; `moved` is how far the press has moved from
+    /// where it went down, by move events only, so moves batched into one pass count and a release jump does not.
+    fn step(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, drag: &mut Drag, pos: Pos2, moved: f32, mods: Mods) {
         let view = space.view;
         let rules = self.rules(&cx.env);
         drag.pointer = pos;
+        drag.left_slop |= moved > cx.style.slop.max(DRAG_SLOP);
         if let Kind::Line { from, to } = &mut drag.kind {
             *to = rules.snap_screen(&view, pos, mods);
             self.report.dragging = true;
@@ -485,8 +491,9 @@ impl CropOverlay<'_> {
             drag.last = next;
             drag.changed |= next != drag.at_press;
             // A frame with no extent on screen declares no parts, which would end the press with the edit still open: it
-            // is remembered (the release cancels the edit) but not proposed.
-            if !degenerate(&screen_corners(&view, &next)) {
+            // is remembered (the release cancels the edit) but not proposed. A drawn frame whose press has not left
+            // slop yet is not proposed either: a slow press that drifts a point or two draws nothing.
+            if !degenerate(&screen_corners(&view, &next)) && (drag.left_slop || !matches!(drag.kind, Kind::Draw { .. })) {
                 cx.propose(next);
                 if let Some(moved) = gesture::followed(drag, self.auto_center, &next) {
                     self.report.view = Some(moved);
@@ -512,12 +519,16 @@ impl CropOverlay<'_> {
     /// The button released after a drag.
     fn finish(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, drag: Drag) {
         if let Kind::Line { from, to } = drag.kind {
-            if f64::from((to - from).length()) >= STRAIGHTEN_MIN {
+            if drag.left_slop && f64::from((to - from).length()) >= STRAIGHTEN_MIN {
                 self.report.straightened = CropBox::level_angle(space.view.to_doc(from), space.view.to_doc(to));
             }
             return;
         }
-        if drag.last.is_finite() && drag.last.size_ok(self.min_side) && !unsized_draw(&drag, &space.view) {
+        if drag.last.is_finite()
+            && drag.last.size_ok(self.min_side)
+            && !unsized_draw(&drag, &space.view)
+            && (drag.left_slop || !matches!(drag.kind, Kind::Draw { .. }))
+        {
             if let Some(view) = gesture::centred(&drag, self.auto_center, &space.view, &drag.last) {
                 self.report.view = Some(view);
             }
@@ -673,6 +684,7 @@ impl Component for CropOverlay<'_> {
             invalid: cx.tone(craft_theme::variant::Tone::Bad),
             focus: cx.color(tokens.color.line.focus),
             reach,
+            slop: tokens.size.hit.slop,
             arm: tokens.size.icon.sm,
             focus_gap: tokens.stroke.thick,
             grid_step: tokens.size.handle.md * 6.0,
@@ -826,13 +838,13 @@ impl Component for CropOverlay<'_> {
                             (*anchor, drag.draw_start_lines) = self.rules(&cx.env).snap_draw_start(*anchor, press_mods);
                             *cur = *anchor;
                         }
-                        self.step(cx, &space, &mut drag, pos, mods);
+                        self.step(cx, &space, &mut drag, pos, press.moved(), mods);
                         live.drag = Some(drag);
                     }
                 }
                 PressPhase::Drag { pos, .. } => {
                     if let Some(mut drag) = live.drag.take() {
-                        self.step(cx, &space, &mut drag, pos, mods);
+                        self.step(cx, &space, &mut drag, pos, press.moved(), mods);
                         live.drag = Some(drag);
                     }
                 }
@@ -851,7 +863,11 @@ impl Component for CropOverlay<'_> {
                     // The press must have found the frame hidden too: the release of one that began on the shown frame,
                     // which the host then hid under the held button, must not bring it back.
                     self.report.reveal |= click && pressed_hidden && self.hidden && grab == Grab::Part(BoxPart::Inside);
-                    if !click && let Some(drag) = live.drag.take() {
+                    if !click && let Some(mut drag) = live.drag.take() {
+                        // Judged by where the drag moved, not where the button came up: moves batched into the
+                        // release pass count, and a release that jumps far with no move before it does not turn a
+                        // within-slop drag into a drawn frame.
+                        drag.left_slop |= press.moved() > cx.style.slop.max(DRAG_SLOP);
                         self.finish(cx, &space, drag);
                     }
                 }
