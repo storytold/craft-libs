@@ -1,5 +1,6 @@
 use super::css::{OwnBackground, ParentStyle, apply_style, css_len_pt, strip_important};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
+use super::list_marker::{self, List, Marker, MsoList};
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
     parse_color,
@@ -48,11 +49,19 @@ struct El {
     page_break_after: bool,
     /// Li: a paragraph of this item was already emitted.
     used: bool,
+    mso_list: Option<MsoList>,
 }
 
 struct TableB {
     rows: Vec<Vec<Cell>>,
     row: Option<Vec<Cell>>,
+    /// How many merged cells of the rows above reach the row being read.
+    merged: usize,
+    /// How many of them end right above each later row, and at `usize::MAX` with their row group.
+    merged_ends: std::collections::HashMap<usize, usize>,
+    /// The grid column and the end of each, from the left, while the source writes out all cells that
+    /// they cover (`mso-yfti-vmerge`); else none.
+    continued: Vec<(usize, usize)>,
     group_start: usize,
     /// The table or one of its cells asks for borders.
     bordered: bool,
@@ -63,10 +72,64 @@ struct TableB {
 }
 
 impl TableB {
-    fn finish_row_group(&mut self) {
-        if let Some(row) = self.row.take() {
-            self.rows.push(row);
+    /// Whether a document's table is sure to have room for the cell being read. Besides the cells read
+    /// before it in its row, one for each merged cell that reaches the row from above may come before
+    /// it: `insert_covered` puts those in when the table ends, unless the source has written them out.
+    fn has_room(&self) -> bool {
+        use craft_wordmodel::table::{MAX_COLS, MAX_ROWS};
+        let before = self.row.as_deref().unwrap_or_default();
+        self.rows.len() < MAX_ROWS && before.len() < MAX_COLS && before.len() + self.merged - self.continued_in(before) < MAX_COLS
+    }
+
+    /// How many of the merged cells above go on in `cells`, the first ones of the row being read. The
+    /// count stops at one that does not: a cell is put in there, which moves those behind it.
+    fn continued_in(&self, cells: &[Cell]) -> usize {
+        let (mut column, mut found) = (0, 0);
+        for cell in cells {
+            if cell.covered && self.continued.get(found).is_some_and(|merged| merged.0 == column) {
+                found += 1;
+            }
+            column += cell.colspan as usize;
         }
+        found
+    }
+
+    /// Ends the row being read, if there is one.
+    fn end_row(&mut self) {
+        let Some(row) = self.row.take() else { return };
+        // Nothing is put into a complete row, so its cells stay in the columns that they are read in.
+        let complete = self.continued_in(&row) == self.merged;
+        let mut column = 0;
+        for cell in &row {
+            if cell.rowspan != 1 {
+                // A span of 0 goes on to the end of its row group: `finish_row_group` ends it.
+                let end = if cell.rowspan == 0 { usize::MAX } else { self.rows.len() + cell.rowspan as usize };
+                self.merged += 1;
+                *self.merged_ends.entry(end).or_default() += 1;
+                if cell.vmerge_restart {
+                    self.continued.push((column, end));
+                }
+            }
+            column += cell.colspan as usize;
+        }
+        self.rows.push(row);
+        self.end_merged(self.rows.len());
+        // The columns are of use only while they are right, and those of all merged cells are known.
+        if !complete || self.continued.len() < self.merged {
+            self.continued.clear();
+        }
+        self.continued.sort_unstable();
+    }
+
+    /// The merged cells that end at `end` reach no further.
+    fn end_merged(&mut self, end: usize) {
+        self.merged -= self.merged_ends.remove(&end).unwrap_or_default();
+        self.continued.retain(|merged| merged.1 != end);
+    }
+
+    fn finish_row_group(&mut self) {
+        self.end_row();
+        self.end_merged(usize::MAX);
         let end = self.rows.len().min(craft_wordmodel::table::MAX_ROWS);
         if let Some(rows) = self.rows.get_mut(self.group_start..end) {
             let mut remaining = 0u32;
@@ -186,6 +249,13 @@ pub(super) struct Builder<'r> {
     /// (CSS `white-space: pre…`): those edge spaces are kept when the paragraph ends.
     pre_lead: Option<bool>,
     pre_tail: bool,
+    /// The written-out bullet or number of a list item, while it is read.
+    marker: Option<Marker>,
+    /// The last number given to a list ([`ListInfo::list`]).
+    last_list: u32,
+    /// The list last read for each that `mso-list` named, as numbered by one `lfo`, and (`None`)
+    /// for items that named none.
+    mso_lists: std::collections::HashMap<Option<(u32, u32)>, List>,
     meta: Meta,
     title: Option<String>,
     /// Rules of the page's `style` elements.
@@ -593,6 +663,9 @@ impl<'r> Builder<'r> {
             pending_page_break: false,
             pre_lead: None,
             pre_tail: false,
+            marker: None,
+            last_list: 0,
+            mso_lists: std::collections::HashMap::new(),
             meta: Meta::default(),
             title: None,
             sheet: Sheet::default(),
@@ -723,7 +796,61 @@ impl<'r> Builder<'r> {
         &mut self.containers[n]
     }
 
+    /// The comments that bound a list item's written-out bullet or number; others say nothing here.
+    pub(super) fn comment(&mut self, text: &str) {
+        match text {
+            "[if !supportLists]" => self.open_marker(),
+            "[endif]" => self.close_marker(),
+            _ => {}
+        }
+    }
+
+    fn open_marker(&mut self) {
+        let (before, label) = self.para.as_ref().map_or((&[][..], None), |p| (p.inlines.as_slice(), p.list.and_then(|item| item.label)));
+        // A marker comes before its item's text, and an item has one. An item in a cell that a
+        // document has no room for would be counted without being there.
+        let late = label.is_some() || matches!(before.last(), Some(Inline::Text(..)));
+        if self.marker.is_none() && !late && self.tables.iter().all(TableB::has_room) {
+            self.marker = Some(Marker { from: before.len(), pictures: Vec::new() });
+        }
+    }
+
+    /// The marker is read: its paragraph is an item of the list `mso-list` names, else of the one
+    /// the items right before it make, on the level its indent suggests.
+    fn close_marker(&mut self) {
+        let Some(marker) = self.marker.take() else { return };
+        let own = self.stack.iter().rev().find(|e| e.kind != ElKind::Inline);
+        let (name, level) = match own.and_then(|e| e.mso_list) {
+            Some(MsoList::Item { list, numbering, level }) => (Some((list, numbering)), level),
+            _ => (None, list_marker::level_at(own.and_then(|e| e.spacing.left).unwrap_or(0.0))),
+        };
+        let written = self.para.as_ref().and_then(|p| p.inlines.get(marker.from..)).unwrap_or_default();
+        let before = self.containers.last().and_then(|blocks| if let FBlock::Para(p) = blocks.last()? { p.list } else { None });
+        let list = self.mso_lists.get_mut(&name).filter(|list| name.is_some() || before.is_some_and(|before| before.list == list.number));
+        let item = match list.and_then(|list| marker.item(written, level, list)) {
+            Some(item) => item,
+            None => {
+                // The list would show something else for this item, so it begins another. A marker
+                // that no label reads like stays as it is.
+                let mut list = List::new(self.last_list.saturating_add(1));
+                let Some(item) = marker.item(written, level, &mut list) else { return };
+                self.last_list = list.number;
+                self.mso_lists.insert(name, list);
+                item
+            }
+        };
+        let p = self.start_para();
+        p.list = Some(item);
+        // The label stands for its text or picture; anything else in it (a bookmark) stays.
+        let written = p.inlines.split_off(marker.from.min(p.inlines.len()));
+        p.inlines.extend(written.into_iter().filter(|i| !matches!(i, Inline::Text(..) | Inline::Image(_))));
+        // It is an item of its own, also after another paragraph of the same `li`.
+        self.para_cont = false;
+    }
+
     fn flush(&mut self) {
+        // A marker that is still open at the end of its paragraph is none.
+        self.marker = None;
         let Some(mut p) = self.para.take() else { return };
         let (pre_lead, pre_tail) = (self.pre_lead.take().unwrap_or(false), std::mem::take(&mut self.pre_tail));
         if p.kind != Kind::Code {
@@ -920,6 +1047,9 @@ impl<'r> Builder<'r> {
         if e.page_break_after || e.page_break {
             self.pending_page_break = true;
         }
+        if e.mso_list == Some(MsoList::Marker) {
+            self.close_marker();
+        }
         if e.kind != ElKind::Inline {
             self.flush();
         }
@@ -936,9 +1066,7 @@ impl<'r> Builder<'r> {
             ElKind::Tr => {
                 if let Some(t) = self.tables.last_mut() {
                     t.commit_pending_colgroup();
-                    if let Some(r) = t.row.take() {
-                        t.rows.push(r);
-                    }
+                    t.end_row();
                 }
             }
             ElKind::Table => {
@@ -1169,6 +1297,9 @@ impl<'r> Builder<'r> {
                 let image = attr(attrs, "src")
                     .and_then(|src| if src.trim_start().starts_with("data:") { data_uri(src).map(Arc::new) } else { (self.images)(src.trim()) })
                     .and_then(|data| make_img(data, width, height, &alt));
+                if let Some(marker) = &mut self.marker {
+                    marker.pictures.push(if image.is_some() { String::new() } else { alt.clone() });
+                }
                 let fmt = self.fmt();
                 match image {
                     Some(image) => self.start_para().inlines.push(Inline::Image(image)),
@@ -1331,6 +1462,9 @@ impl<'r> Builder<'r> {
             ElKind::Table => self.tables.push(TableB {
                 rows: Vec::new(),
                 row: None,
+                merged: 0,
+                merged_ends: std::collections::HashMap::new(),
+                continued: Vec::new(),
                 group_start: 0,
                 bordered: declares_border(attrs, &css, true),
                 col_widths: Vec::new(),
@@ -1339,9 +1473,7 @@ impl<'r> Builder<'r> {
             ElKind::Tr => {
                 if let Some(t) = self.tables.last_mut() {
                     t.commit_pending_colgroup();
-                    if let Some(r) = t.row.take() {
-                        t.rows.push(r);
-                    }
+                    t.end_row();
                     t.row = Some(Vec::new());
                 }
             }
@@ -1354,9 +1486,7 @@ impl<'r> Builder<'r> {
                 }
                 if tb && let Some(t) = self.tables.last_mut() {
                     // A cell without a row: start one.
-                    if let Some(r) = t.row.take() {
-                        t.rows.push(r);
-                    }
+                    t.end_row();
                     t.row = Some(Vec::new());
                 }
                 let num = |k: &str| attr(attrs, k).and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.clamp(1, 63));
@@ -1419,6 +1549,10 @@ impl<'r> Builder<'r> {
         let spacing =
             if (kind != ElKind::Inline || self.page) && !matches!(name, "body" | "html") { block_spacing(&css) } else { Spacing::default() };
         let auto_margins = self.page && (name == "p" || matches!(kind, ElKind::Heading(_)));
+        let mso_list = MsoList::of(&css);
+        if mso_list == Some(MsoList::Marker) {
+            self.open_marker();
+        }
         self.stack.push(El {
             name: name.to_string(),
             kind,
@@ -1431,6 +1565,7 @@ impl<'r> Builder<'r> {
             page_break,
             page_break_after,
             used: false,
+            mso_list,
         });
     }
 

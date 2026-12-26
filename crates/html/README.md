@@ -58,8 +58,9 @@ values in double quotes.
 model and a craft-wordmodel `Document`, and writes one as clean HTML. The reader is a tolerant
 tag-soup builder on this crate's tokenizer (a stack of open elements with HTML's implicit closes),
 with a CSS subset from `style` attributes and `<style>` rules with simple selectors in cascade
-order, tables with spans, lists, pictures (`data:` URIs, others through the caller's
-`ImageLoader`), ruby and MathML equations ([craft-math](../math/README.md)). `import_page` opens a
+order, tables with spans, lists (also those a word processor writes as paragraphs, `mso-list`),
+pictures (`data:` URIs, others through the caller's `ImageLoader`), ruby and MathML equations
+([craft-math](../math/README.md)). `import_page` opens a
 web page as Word does (Times New Roman 12 pt, HTML's default spacing); `import` reads a fragment in
 the document's own formatting. `decode` / `decode_as` turn a page's bytes into text (BOM, declared
 charset, else detection). The writer gives semantic HTML with inline CSS, pictures as `data:`
