@@ -147,29 +147,30 @@ impl Plan {
 /// does not sit flush against the card's edge. The returned level list has one entry per planned
 /// group: at most [`MAX_GROUPS`], and a longer tab is reported as overflowing.
 pub fn plan(groups: &[Group], avail: f32, edge: f32, collapse: Collapse) -> Plan {
-    let budget = f64::from(extent(avail) - extent(edge).min(extent(avail)));
-    let preferred: Vec<Level> = groups.iter().map(Group::widest).collect();
-    match collapse {
-        Collapse::FirstMisfit => plan_first_misfit(groups, budget),
-        Collapse::FromEnd => plan_from_end(groups, budget, &preferred),
-    }
+    plan_preferred(groups, avail, edge, &[], collapse)
 }
 
-/// Plan a tab whose caller chose each group's form at this width, folding from the last group
-/// backwards while the row is too wide.
+/// Plan a tab whose caller chose each group's form at this width, using `collapse` to fold the
+/// groups that no longer fit once the preferred forms are in place.
 ///
 /// `preferred` is what the caller measured for this width (a group's stacked form, for example);
 /// an index past its end, or a level the group was not measured at, keeps the group's widest
-/// measured form. A group whose compact form is not narrower than its current form is left alone:
-/// folding it could never make the row fit, and the groups to its left still can.
-pub fn plan_preferred(groups: &[Group], avail: f32, edge: f32, preferred: &[Level]) -> Plan {
+/// measured form. An empty `preferred` plans every group in its widest measured form, as
+/// [`plan`] does. Under [`Collapse::FirstMisfit`] the first group that does not fit and every group
+/// after it fold to one row; under [`Collapse::FromEnd`] the last groups fold first. A group whose
+/// compact form is not narrower than its current form is left alone: folding it could never make
+/// the row fit, and the groups to its left still can.
+pub fn plan_preferred(groups: &[Group], avail: f32, edge: f32, preferred: &[Level], collapse: Collapse) -> Plan {
     let budget = f64::from(extent(avail) - extent(edge).min(extent(avail)));
     let wanted: Vec<Level> = groups
         .iter()
         .enumerate()
         .map(|(i, group)| preferred.get(i).copied().filter(|level| group.width(*level).is_some()).unwrap_or_else(|| group.widest()))
         .collect();
-    plan_from_end(groups, budget, &wanted)
+    match collapse {
+        Collapse::FirstMisfit => plan_first_misfit(groups, budget, &wanted),
+        Collapse::FromEnd => plan_from_end(groups, budget, &wanted),
+    }
 }
 
 /// The planned slice and whether the caller offered more groups than one plan covers.
@@ -185,12 +186,13 @@ fn used_width(groups: &[Group], levels: &[Level]) -> f64 {
     groups.iter().zip(levels).map(|(group, level)| f64::from(group.width_at(*level))).sum()
 }
 
-fn plan_first_misfit(groups: &[Group], budget: f64) -> Plan {
+fn plan_first_misfit(groups: &[Group], budget: f64, preferred: &[Level]) -> Plan {
     let (groups, longer) = bounded(groups);
+    let start = |i: usize, group: &Group| preferred.get(i).copied().filter(|level| group.width(*level).is_some()).unwrap_or_else(|| group.widest());
     let mut used = 0.0f64;
     let mut break_at = groups.len();
     for (i, group) in groups.iter().enumerate() {
-        let level = group.widest();
+        let level = start(i, group);
         let width = f64::from(group.width_at(level));
         if used + width > budget {
             break_at = i;
@@ -198,7 +200,7 @@ fn plan_first_misfit(groups: &[Group], budget: f64) -> Plan {
         }
         used += width;
     }
-    let mut levels: Vec<Level> = groups.iter().enumerate().map(|(i, group)| if i < break_at { group.widest() } else { Level::Compact }).collect();
+    let mut levels: Vec<Level> = groups.iter().enumerate().map(|(i, group)| if i < break_at { start(i, group) } else { Level::Compact }).collect();
     // The folded suffix costs room too: the natural prefix plus the groups folded after it can be
     // wider than the budget even though every group folds. Extend the folded run leftward, from the
     // end of the prefix, until the row fits; a row that already fits keeps the selection above.

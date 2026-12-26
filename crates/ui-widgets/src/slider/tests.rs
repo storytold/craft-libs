@@ -392,6 +392,10 @@ fn typed_values_drop_the_suffix_even_when_it_holds_a_digit() {
     // A suffix that holds a digit is recognised while it is half typed too.
     assert_eq!(parse_typed("30 f/1", "f/1s"), Some(30.0));
     assert_eq!(parse_typed("30 f/1x", "f/1s"), None);
+    // A signed value is still a number.
+    assert_eq!(parse_typed("-12 pt", " pt"), Some(-12.0));
+    assert_eq!(parse_typed("+12", ""), Some(12.0));
+    assert_eq!(parse_typed("-12 pt", "%"), None);
 }
 
 #[test]

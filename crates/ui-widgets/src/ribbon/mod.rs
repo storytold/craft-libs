@@ -147,8 +147,9 @@ impl<'a> Ribbon<'a> {
 
     /// The form the caller prefers for each group at this width, by position in [`Ribbon::groups`]:
     /// a group whose preferred form fits keeps it (for example a measured stacked form), and the
-    /// row folds from the end when the preferred row is too wide. A level the group was not
-    /// measured at falls back to its widest measured form.
+    /// row folds from the preferred forms when they are too wide, following [`Ribbon::collapse`]
+    /// (first-misfit or from-the-end). A level the group was not measured at falls back to its
+    /// widest measured form.
     pub fn preferred(mut self, preferred: &'a [fit::Level]) -> Self {
         self.preferred = Some(preferred);
         self
@@ -199,7 +200,7 @@ impl<'a> Ribbon<'a> {
         // The row folds the groups that no longer fit. Groups are planned in drawing order, so a
         // group reads its level by its position on the row.
         let plan = self.groups.map(|groups| match self.preferred {
-            Some(preferred) => fit::plan_preferred(groups, inner_rect.width(), 0.0, preferred),
+            Some(preferred) => fit::plan_preferred(groups, inner_rect.width(), 0.0, preferred, self.collapse),
             None => fit::plan(groups, inner_rect.width(), 0.0, self.collapse),
         });
         let levels = plan.as_ref().map(|plan| plan.levels.clone()).unwrap_or_default();

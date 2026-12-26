@@ -189,15 +189,23 @@ fn folding_from_the_end_keeps_the_groups_before_it() {
 fn a_measured_stacked_form_is_kept_where_the_caller_prefers_it() {
     let groups = [fit::Group::measured(300.0, Some(200.0), 60.0), fit::Group::measured(300.0, Some(200.0), 60.0)];
     let preferred = [Level::Stacked, Level::Stacked];
-    let roomy = fit::plan_preferred(&groups, 420.0, 0.0, &preferred);
+    let roomy = fit::plan_preferred(&groups, 420.0, 0.0, &preferred, fit::Collapse::FromEnd);
     assert_eq!(roomy.levels, vec![Level::Stacked, Level::Stacked]);
     assert!(!roomy.overflow);
-    let tight = fit::plan_preferred(&groups, 380.0, 0.0, &preferred);
+    let tight = fit::plan_preferred(&groups, 380.0, 0.0, &preferred, fit::Collapse::FromEnd);
     assert_eq!(tight.levels, vec![Level::Stacked, Level::Compact]);
     // A preferred level the group was never measured at keeps its widest measured form.
     let unmeasured_stack = [fit::Group::measured(300.0, None, 60.0)];
-    let plan = fit::plan_preferred(&unmeasured_stack, 400.0, 0.0, &[Level::Stacked]);
+    let plan = fit::plan_preferred(&unmeasured_stack, 400.0, 0.0, &[Level::Stacked], fit::Collapse::FromEnd);
     assert_eq!(plan.levels, vec![Level::Natural]);
+    // The chosen collapse order still applies when preferred levels are named: with the widest
+    // forms as preferred, first-misfit plans the same row as `plan`, and differently from end-first.
+    let row = [fit::Group::measured(100.0, None, 20.0), fit::Group::measured(150.0, None, 150.0), fit::Group::measured(60.0, None, 20.0)];
+    let widest = [Level::Natural, Level::Natural, Level::Natural];
+    let first = fit::plan_preferred(&row, 200.0, 0.0, &widest, fit::Collapse::FirstMisfit);
+    assert_eq!(first.levels, fit::plan(&row, 200.0, 0.0, fit::Collapse::FirstMisfit).levels);
+    let end = fit::plan_preferred(&row, 200.0, 0.0, &widest, fit::Collapse::FromEnd);
+    assert_ne!(first.levels, end.levels, "the two orders differ: {first:?} {end:?}");
 }
 
 #[test]
@@ -210,7 +218,7 @@ fn an_unmeasured_group_takes_no_room_and_hostile_widths_do_not_panic() {
     for plan in [
         fit::plan(&hostile, f32::NAN, f32::INFINITY, fit::Collapse::FromEnd),
         fit::plan(&hostile, -500.0, 0.0, fit::Collapse::FirstMisfit),
-        fit::plan_preferred(&hostile, f32::NAN, f32::NAN, &[Level::Compact; 9]),
+        fit::plan_preferred(&hostile, f32::NAN, f32::NAN, &[Level::Compact; 9], fit::Collapse::FromEnd),
     ] {
         assert_eq!(plan.levels.len(), 2);
         assert!(plan.used.is_finite(), "{plan:?}");

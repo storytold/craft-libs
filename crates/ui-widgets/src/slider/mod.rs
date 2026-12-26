@@ -35,7 +35,9 @@ fn parse_typed(text: &str, suffix: &str) -> Option<f64> {
     // The number is the leading run of digits and a separator; the rest is the suffix being typed.
     // The boundary cannot be the last digit, because a suffix may hold digits ("f/1s": "30 f/1" is
     // on its way to "30 f/1s").
-    let end = t.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ',')).unwrap_or(t.len());
+    let sign = usize::from(t.starts_with(['-', '+']));
+    let body = t.get(sign..).unwrap_or("");
+    let end = sign + body.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ',')).unwrap_or(body.len());
     let number = t.get(..end).unwrap_or("");
     let rest = t.get(end..).unwrap_or("").trim();
     let half_typed = !suffix.is_empty() && suffix.starts_with(rest);
