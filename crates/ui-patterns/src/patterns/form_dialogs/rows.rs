@@ -1342,6 +1342,7 @@ impl<'p> Pass<'p> {
                 .popup_slider_place(if option.popup_slider_under_thumb { PopupSliderPlace::UnderThumb } else { PopupSliderPlace::FieldAligned })
                 .popup_slider_close_on_enter(option.popup_slider_close_on_enter)
                 .snap_popup_slider(snaps)
+                .refuse_typed_period_and_letters(option.refuse_typed_period_and_letters)
                 .scrub_by_label();
                 if whole {
                     field = field.whole_only(true);

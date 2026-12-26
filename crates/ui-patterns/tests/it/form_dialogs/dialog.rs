@@ -2273,6 +2273,45 @@ fn a_whole_only_row_that_refuses_a_typed_decimal_ignores_it_and_rounds_a_paste()
     assert_eq!(opacity_of(&answered), Some(21.0), "and the next Enter answers it rounded");
 }
 
+#[trial]
+fn a_whole_popup_row_can_ignore_typed_periods_and_letters_without_losing_the_decimal_comma() {
+    let row = Param::new("opacity", "Opacity", ParamKind::range(1.0, 1000.0, 100.0, Default::default()))
+        .decimals(0)
+        .step(1.0)
+        .popup_slider()
+        .whole_only()
+        .refuse_typed_period_and_letters();
+    let value = |answered: &Answered| answered.borrow().as_ref().and_then(|fields| fields.number("opacity"));
+    for (locale, input, paste, expected, warns) in [
+        ("en", "33.6", false, 336.0, false),
+        ("en", "3z4", false, 34.0, false),
+        ("de", "33,6", false, 34.0, true),
+        ("en", "33.6", true, 34.0, true),
+        ("en", "1001", false, 1000.0, true),
+    ] {
+        let (mut fixture, answered, alerts) = opacity_row(row.clone(), locale);
+        fixture.settle();
+        let field = fixture.by_label("Opacity").expect("the popup field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        if paste {
+            fixture.frame(vec![egui::Event::Paste(input.into())]);
+        } else {
+            for key in input.chars() {
+                fixture.type_text(&key.to_string()).settle();
+            }
+        }
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(alerts.get(), usize::from(warns), "{locale} {input:?}, paste={paste}");
+        if warns {
+            assert!(answered.borrow().is_none(), "Enter raises the alert without answering the dialog");
+            assert!(fixture.by_label("OK").is_some(), "the dialog stays open after the reported entry");
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+        }
+        assert_eq!(value(&answered), Some(expected), "{locale} {input:?}, paste={paste}");
+    }
+}
+
 // Shift+Enter in a row's field confirms the dialog with the typed value.
 #[trial]
 fn shift_enter_in_a_row_answers_ok() {

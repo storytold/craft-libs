@@ -776,6 +776,8 @@ pub(crate) struct RowOptions {
     whole_only: bool,
     /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
     refuse_typed_decimal: bool,
+    /// A popup slider row refuses periods and letters entered as keystrokes.
+    pub(crate) refuse_typed_period_and_letters: bool,
     numeric_only: bool,
     refuse_letters: bool,
     clamp_display: bool,
@@ -1545,6 +1547,15 @@ impl Param {
     #[must_use]
     pub fn refuse_typed_decimal(mut self) -> Self {
         self.options.get_or_insert_default().refuse_typed_decimal = true;
+        self
+    }
+
+    /// A range row with a popup slider ignores typed periods and letters. It still reads the locale's decimal comma,
+    /// and pasted or composed text uses the ordinary parser. Combine with [`Self::whole_only`] to report rounded
+    /// fractions on commit.
+    #[must_use]
+    pub fn refuse_typed_period_and_letters(mut self) -> Self {
+        self.options.get_or_insert_default().refuse_typed_period_and_letters = true;
         self
     }
 
