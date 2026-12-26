@@ -89,6 +89,11 @@ scheme, contrast, reduced motion) are read beside each other, so `wait_first` re
 and a change runs the same wake callback. `None` means no answer yet or no such key; where the
 portal has none, the desktop's settings files are read (`appearance/files.rs`); the `gsettings`
 fallback doesn't read them.
+On Cinnamon and GNOME the desktop's own schemas answer contrast where the portal says no preference or
+nothing, and reduced motion beside the portal. `gsettings` reads them, and the text size the portal has no
+value for, off the UI thread: at the start, on each `set_active(true)`, and after the portal changed one
+of them. A read that fails keeps the last answer, unless the portal's contrast changed since: then
+the portal's answer counts, and the contrast is `None` when the portal has none.
 On macOS and Windows a worker polls the system's contrast and reduced-motion settings once a second
 (`NSWorkspace`; `AccessibilitySettings` and `UISettings`) and runs the wake callback when it changes. On the web, `browser_contrast()` and `browser_reduced_motion()` evaluate the
 `prefers-contrast: more` and `prefers-reduced-motion: reduce` media queries on each call, with
@@ -104,6 +109,7 @@ hides, or a steady caret where the user turned blinking off.
   `NSTextInsertionPointBlinkPeriodOn` and `NSTextInsertionPointBlinkPeriodOff`, once a second.
 - GNOME: `org.gnome.desktop.interface` `cursor-blink` and `cursor-blink-time`, through the portal with its change
   signal. For a key the portal has no value for, `gsettings`, at the start and on each `set_active(true)`.
+- Cinnamon: the same two keys of `org.cinnamon.desktop.interface`, read and followed the same way.
 - Other Linux desktops and the BSDs: `gtk-cursor-blink` and `gtk-cursor-blink-time` in the user's
   `gtk-4.0/settings.ini` and `gtk-3.0/settings.ini`, at the start and on each `set_active(true)`. A file that
   can't be read keeps the values it last had; a removed file or key clears them.

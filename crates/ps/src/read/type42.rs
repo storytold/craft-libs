@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use craft_font_instructions::{FaceOutlines, FontPrograms};
 use skrifa::instance::{Location, LocationRef, Size};
@@ -13,7 +13,7 @@ use skrifa::{GlyphId, MetadataProvider};
 
 use crate::read::gstate::Seg;
 use crate::read::interp::Interp;
-use crate::read::obj::{Key, Obj, PArr, PDict, PStr, name};
+use crate::read::obj::{Key, Obj, PArr, PDict, PStr, Storage, name};
 use crate::read::type1::Glyph;
 
 /// The array of a Type 42 font's TrueType data and the strings in it. Each one is a step of work.
@@ -115,6 +115,8 @@ pub struct Faces {
     /// The length of the data last read from an `sfnts` array, by the address of its storage and its start and length in
     /// it. The font read from it keeps the storage.
     by_array: HashMap<(usize, usize, usize), usize>,
+    /// The font that each `sfnts` array was last found to hold, by the same key.
+    found: HashMap<(usize, usize, usize), Found>,
     /// The program points left ([`FaceOutlines::program_points`]). One takes about a millisecond at most, which its
     /// steps can't show: a glyph of a few points may run a million instructions.
     points: usize,
@@ -126,20 +128,51 @@ impl Faces {
     /// 200,000 program points at the default step limit, and in proportion at another.
     pub fn new(steps: u64) -> Self {
         let points = usize::try_from(steps / 250).unwrap_or(usize::MAX);
-        Self { read: HashMap::new(), by_fid: HashMap::new(), by_array: HashMap::new(), points, started: Vec::new() }
+        Self { read: HashMap::new(), by_fid: HashMap::new(), by_array: HashMap::new(), found: HashMap::new(), points, started: Vec::new() }
     }
+
+    /// Remember that `array` holds the data of `face` until it or one of its strings is written.
+    fn remember(&mut self, array: &PArr, writes: (u64, u64), face: &Rc<Face>) {
+        let key = array_key(array);
+        // An array that is forgotten here is compared once more when it is used again.
+        if self.found.len() >= MAX_FOUND && !self.found.contains_key(&key) {
+            self.found.clear();
+        }
+        self.found.insert(key, Found { _array: Rc::downgrade(&array.buf), writes, face: Rc::downgrade(face) });
+    }
+}
+
+/// The font an `sfnts` array held when its strings were last read.
+struct Found {
+    /// Keeps the address of the storage from another array, but not the strings in it.
+    _array: Weak<Storage<Obj>>,
+    writes: (u64, u64),
+    face: Weak<Face>,
+}
+
+/// An `sfnts` array by the address of its storage and its start and length in it.
+fn array_key(array: &PArr) -> (usize, usize, usize) {
+    (Rc::as_ptr(&array.buf).addr(), array.off, array.len)
+}
+
+/// How often the array and its strings were written. While neither number changes, the array holds the same data: the
+/// first one covers which strings are in it, and the count of a string only grows.
+fn writes(array: &PArr, strings: &[PStr]) -> (u64, u64) {
+    (array.buf.writes(), strings.iter().fold(0, |sum, s| s.buf.writes().wrapping_add(sum)))
 }
 
 /// Memory a kept font takes besides its data.
 const KEPT_FACE_BYTES: usize = 256;
 /// Memory a kept FID takes. A file can make any number of sizes of one font, each with its own.
 pub(crate) const KEPT_FID_BYTES: usize = 64;
+/// How many `sfnts` arrays are remembered with the font they hold. They don't count against the memory limit.
+const MAX_FOUND: usize = 1024;
 /// Memory a kept glyph takes besides its path.
 const KEPT_GLYPH_BYTES: usize = 128;
 /// Work of finding out whether a glyph is over the limits of one glyph, which reads some hundreds of its parts.
 const OVER_LIMIT_STEPS: u64 = 512;
 /// Bytes of font data joined or compared per step of work, rounded up. Both are plain copies of memory, and a CIDFont
-/// of many megabytes takes them for each character.
+/// of many megabytes takes them each time the file has written to it.
 const DATA_BYTES_PER_STEP: usize = 4096;
 
 /// The program points of a font's own two programs, which can reach 256 points and count as 16 more each.
@@ -175,9 +208,13 @@ pub fn face_by_fid(ip: &mut Interp, font: &PDict, fid: usize) -> Option<Rc<Face>
 
 /// The TrueType data that `font`, a Type 42 font or a CIDFont, holds now. Fonts with the same data share it: a scaled
 /// copy of a font has an FID of its own. A file can also write more glyphs into the strings of a CIDFont between runs of
-/// text, and the data read before is then dropped.
+/// text, and the data read before is then dropped. Data that was not written to is not read again.
 pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
     let (array, strings) = sfnts(ip, font)?;
+    let writes = writes(&array, &strings);
+    if let Some(face) = ip.faces.found.get(&array_key(&array)).filter(|found| found.writes == writes).and_then(|found| found.face.upgrade()) {
+        return Some(face);
+    }
     let len = strings.iter().fold(0usize, |len, s| len.saturating_add(s.len & !1));
     let steps = len.div_ceil(DATA_BYTES_PER_STEP) as u64;
     // A kept font is compared with the strings as they are, so finding it again takes no memory.
@@ -186,6 +223,7 @@ pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
         // Each comparison reads the list of strings again.
         ip.charge(steps + strings.len() as u64).ok()?;
         if is_joined(&face.data, &strings) {
+            ip.faces.remember(&array, writes, &face);
             return Some(face);
         }
     }
@@ -206,18 +244,18 @@ pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
         }
     }
     let face = Rc::new(Face { data, array, programs, glyphs: RefCell::default() });
+    ip.faces.remember(&face.array, writes, &face);
     ip.faces.read.entry(len).or_default().push(face.clone());
     Some(face)
 }
 
 /// Forget the data that was read from `array` before the file changed it. `len` is the length of its data now.
 fn drop_changed(ip: &mut Interp, array: &PArr, len: usize) -> Option<()> {
-    let key = |array: &PArr| (Rc::as_ptr(&array.buf).addr(), array.off, array.len);
-    let Some(old) = ip.faces.by_array.insert(key(array), len) else { return Some(()) };
+    let Some(old) = ip.faces.by_array.insert(array_key(array), len) else { return Some(()) };
     // The search for the font is work too.
     ip.charge(ip.faces.read.get(&old).map_or(0, Vec::len) as u64 / 16).ok()?;
     let Some(faces) = ip.faces.read.get_mut(&old) else { return Some(()) };
-    let Some(at) = faces.iter().position(|face| key(&face.array) == key(array)) else { return Some(()) };
+    let Some(at) = faces.iter().position(|face| array_key(&face.array) == array_key(array)) else { return Some(()) };
     let face = faces.remove(at);
     if faces.is_empty() {
         ip.faces.read.remove(&old);
@@ -353,6 +391,85 @@ mod tests {
         font.put_name(b"sfnts", Obj::Array(PArr::new(vec![Obj::Str(PStr::new(stroke_font(INSTRUCTED_FAMILY)), false)]), false));
         assert_ne!(starts(&moved_glyph(&mut ip, &font)), STORED);
         assert!(ip.memory > memory);
+    }
+
+    /// Each new pair of a size and a CID asks for the font's data.
+    #[test]
+    fn a_large_cidfont_is_read_once_for_all_its_characters() {
+        let mut data = stroke_font("Ordinary");
+        data.resize(100 * DATA_BYTES_PER_STEP, 0);
+        let font = with_data(data);
+        font.put_name(b"CIDFontType", Obj::Int(2));
+        let mut ip = interp();
+        let mut draw = |cid| {
+            let before = ip.steps;
+            assert!(crate::read::composite::cid_glyph(&mut ip, &font, cid).is_some());
+            ip.steps - before
+        };
+        assert!(draw(1) > 100, "the data is copied");
+        for cid in [2, 3, 1] {
+            assert!(draw(cid) < 100, "the data is not read again for CID {cid}");
+        }
+    }
+
+    /// `makefont` copies a font's dictionary but not its `sfnts` array. A second copy of the data has an array of its own.
+    #[test]
+    fn unchanged_data_is_compared_once_for_each_array() {
+        let mut ip = interp();
+        let data = vec![1; 10 * DATA_BYTES_PER_STEP];
+        let fonts = [with_data(data.clone()), with_data(data)];
+        let mut read = |font: &PDict| {
+            let before = ip.steps;
+            let face = face(&mut ip, font).expect("the font has data");
+            (face, ip.steps - before)
+        };
+        let (first, steps) = read(&fonts[0]);
+        assert!(steps >= 10, "the first read includes a copy");
+        assert!(read(&fonts[1]).1 >= 10, "the first read of the second array includes a comparison");
+        for font in [&fonts[0], &fonts[1], &fonts[0]] {
+            let (again, steps) = read(font);
+            assert!(Rc::ptr_eq(&first, &again));
+            assert!(steps < 10, "later reads reuse the face");
+        }
+        let Some(Obj::Array(second, _)) = fonts[1].get_name(b"sfnts") else { panic!("the font has the array") };
+        assert_eq!(Rc::strong_count(&second.buf), 2, "only the font and this test keep the second copy");
+    }
+
+    /// `put` and `putinterval` can write through any part of a string or an array, and `put` can replace a string.
+    #[test]
+    fn every_write_to_font_data_is_noticed() {
+        let mut ip = interp();
+        let string = PStr::new(vec![0; 100]);
+        let array = PArr::new(vec![Obj::Str(string.clone(), false)]);
+        let font = PDict::new(1);
+        font.put_name(b"sfnts", Obj::Array(array.clone(), false));
+        let mut first_byte = || face(&mut ip, &font).expect("the font has data").data[0];
+        assert_eq!(first_byte(), 0);
+        assert!(string.set(0, 1));
+        assert_eq!(first_byte(), 1);
+        assert!(string.interval(0, 10).is_some_and(|part| part.put_bytes(0, &[2]).is_some()));
+        assert_eq!(first_byte(), 2);
+        // The new string has been written as often as the one it replaces.
+        let other = PStr::new(vec![3; 100]);
+        for _ in 0..2 {
+            assert!(other.set(1, 3));
+        }
+        assert_eq!(other.buf.writes(), string.buf.writes());
+        assert!(array.interval(0, 1).is_some_and(|part| part.set(0, Obj::Str(other, false))));
+        assert_eq!(first_byte(), 3);
+    }
+
+    #[test]
+    fn the_last_array_is_remembered_after_any_number_of_others() {
+        let mut ip = interp();
+        for _ in 0..=MAX_FOUND {
+            let font = with_data(vec![1; 10 * DATA_BYTES_PER_STEP]);
+            assert!(face(&mut ip, &font).is_some());
+            let steps = ip.steps;
+            assert!(face(&mut ip, &font).is_some());
+            assert!(ip.steps - steps < 10, "the second read reuses the face");
+        }
+        assert!(ip.faces.found.len() <= MAX_FOUND);
     }
 
     #[test]
