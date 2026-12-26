@@ -32,7 +32,8 @@ pub(super) const BRUSH_THUMBS: TileZoom =
 /// action.
 ///
 /// The selection starts at the preset the host names ([`selected`](Self::selected)) and is the panel's own: Ctrl or Cmd
-/// clicks and Shift clicks select several presets and load none. Delete reports each selected preset.
+/// clicks and Shift clicks select several presets and load none. Delete reports each selected preset; on a group, the
+/// Delete keys and the row menu's Delete Group report that group alone.
 #[must_use = "show the panel with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 #[pattern(probe(BrushesPanel<'static, u32>))]

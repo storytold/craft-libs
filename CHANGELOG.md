@@ -1689,8 +1689,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - With `PresetBrowser::view_selection`, the Delete keys on a selected preset, Delete in the row menu of a selected preset
   and the footer's Delete report one `PresetEvent::Delete` for each selected preset that is shown, in display order; a
   selected preset in a closed group is left out. The Delete keys on a preset that is not selected (one the arrow keys
-  moved to, or one a Ctrl or Cmd click took out) report that preset alone, as the row menu does. The footer still reports
-  `PresetFooterEvent::Delete` while no preset that can be deleted is selected.
+  moved to, or one a Ctrl or Cmd click took out) report that preset alone, as the row menu does. The Delete keys on a
+  group and the row menu's Delete Group report that group alone. The footer still reports `PresetFooterEvent::Delete`
+  while no preset that can be deleted is selected.
 - With `view_selection`, a pick of a group's row leaves the selection. In the Brushes panel's list a click on a group's
   title removed the loaded brush's outline.
 - In the list of a `PresetBrowser` a Ctrl, Cmd or Shift click on a preset's thumbnail selects as it does on the name.

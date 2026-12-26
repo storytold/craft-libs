@@ -313,6 +313,65 @@ fn modified_clicks_in_the_brushes_panel_select_several_brushes_that_delete_repor
     }
 }
 
+/// Delete on a group, by its row menu or the keys, reports that group alone, though brushes of other groups are
+/// selected with it.
+#[trial]
+fn delete_on_a_selected_group_in_the_brushes_panel_reports_the_group_alone() {
+    for view in [PresetView::Grid, PresetView::List] {
+        let mut state = PresetState::new();
+        state.view = view;
+        let mut diameter = 12.0;
+        let picks = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&picks);
+        let mut fixture = Fixture::new(move |ui| {
+            let source = PresetSource::new(true, PresetFns::new(panel_rows));
+            let panel = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0);
+            seen.borrow_mut().extend(panel.selected(HARD).select_groups(true).show(ui).picks);
+        });
+        fixture.room(Vec2::new(480.0, 480.0)).settle();
+        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+        click_with(&mut fixture, "General Brushes", Modifiers::COMMAND);
+        for name in ["Soft Round", "General Brushes", "Hard Round"] {
+            assert!(brush_is_outlined(&fixture, name), "{view:?}: {name} is selected");
+        }
+        let deletes = || {
+            let found: Vec<u32> = picks
+                .borrow()
+                .iter()
+                .filter_map(|pick| if let BrushPick::List(PresetEvent::Delete(key)) = pick { Some(*key) } else { None })
+                .collect();
+            picks.borrow_mut().clear();
+            found
+        };
+
+        fixture.key(Key::Delete, Modifiers::NONE).settle();
+        assert_eq!(deletes(), [3], "{view:?}: the Delete key on the group");
+
+        let at = fixture.by_label("General Brushes").expect("the group's row").center();
+        for pressed in [true, false] {
+            fixture.frame(vec![
+                Event::PointerMoved(at),
+                Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE },
+            ]);
+        }
+        fixture.settle();
+        let item = fixture
+            .by_role(Role::MENU_ITEM)
+            .into_iter()
+            .find(|target| name(fixture.tree(), target.node) == Some("Delete Group"))
+            .expect("the row menu's Delete Group");
+        fixture.click(&item).settle();
+        assert_eq!(deletes(), [3], "{view:?}: the row menu's Delete Group");
+
+        // With the focus back on a selected brush, the keys act on the selection, the group among it.
+        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+        deletes();
+        fixture.key(Key::Delete, Modifiers::NONE).settle();
+        assert_eq!(deletes(), [1, 3, HARD], "{view:?}: the Delete key on a selected brush");
+    }
+}
+
 /// With `select_groups` a click on a group outlines it instead of the loaded brush, loads no brush, and in the grid
 /// still closes the group (storytold/photocraft#28236).
 #[trial]

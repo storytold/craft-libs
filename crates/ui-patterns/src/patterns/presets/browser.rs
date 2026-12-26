@@ -470,9 +470,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// A pick that holds no preset (a group's row) leaves the selection. The host does not hold it, so the
     /// Delete keys on a selected preset, the row menu's Delete on a selected preset and the footer's Delete report
     /// `PresetEvent::Delete` for each selected preset that is shown (not in a closed group). The Delete keys on a preset
-    /// that is not selected, such as one the arrow keys moved to, report that preset alone. Space on the focused preset
-    /// picks it alone (Ctrl+Space toggles it), and Escape leaves the selection and stays with the commands around the
-    /// browser.
+    /// that is not selected, such as one the arrow keys moved to, report that preset alone. The Delete keys on a group
+    /// and the row menu's Delete Group report that group alone. Space on the focused preset picks it alone (Ctrl+Space
+    /// toggles it), and Escape leaves the selection and stays with the commands around the browser.
     #[prop]
     view_selection: bool,
     /// The host's controls at the reading end of the toolbar.
@@ -2126,16 +2126,21 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 Seen::Delete(keys) => {
                     // The keys name the lead alone when it is not selected, such as a preset the arrow keys moved to or one
                     // just toggled off, and the selected rows when the lead is selected. The view's own selection is what
-                    // the user sees outlined, so Delete follows the row menu's rule: it acts on that selection when it
-                    // holds the lead, else on the lead alone; on a group it acts on the group.
-                    let on_group = keys.iter().filter_map(BrowserKey::app::<K>).any(|key| row_of(&key).is_some_and(|at| rows[at].is_group()));
+                    // the user sees outlined, so Delete follows the row menu's rule: on a group it acts on that group
+                    // alone; on a preset it acts on that selection when it holds the preset, else on the preset alone.
+                    let lead_group = crate::contract::lead_position(ui.ctx(), list_id)
+                        .and_then(|at| map.displayed.get(at))
+                        .and_then(|&at| rows.get(at))
+                        .filter(|row| row.is_group())
+                        .map(|row| &row.key);
                     let lead_held = keys.iter().filter_map(BrowserKey::app::<K>).any(|key| held.contains(&key));
-                    if props.view_selection && !on_group && lead_held {
+                    if props.view_selection && lead_group.is_none() && lead_held {
                         events.extend(selected_deletes(&held, rows, source, &shown_keys));
                         continue;
                     }
                     for key in keys {
                         if let Some(key) = key.app::<K>()
+                            && (!props.view_selection || lead_group.is_none_or(|group| *group == key))
                             && source.can_delete(&key)
                         {
                             events.push(PresetEvent::Delete(key));
@@ -2197,7 +2202,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 });
             }
             if standard && MenuItem::command(delete).enabled(deletable).show(ui).ran {
-                if props.view_selection && held.contains(&target) {
+                // Delete Group names its group alone, whatever else is selected with it.
+                if props.view_selection && !group && held.contains(&target) {
                     ran.extend(selected_deletes(&held, rows, source, &shown_keys));
                 } else {
                     ran.push(PresetEvent::Delete(target.clone()));
