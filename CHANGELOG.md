@@ -4,17 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-timeline: a value line's keys hide when zoomed far out
-
-- Zoomed out until one key's glyph is wider than a second of time, a value line shows without its keys (it still
-  draws their levels), and they come back when the view zooms in. Before, keys stood on one another and over clips
-  narrower than they are. The Select tool's box picks no hidden key, and bend handles stay as they were.
-- The one second is the default of every value line, a clip's, a track's and the waveform strip's, so an app gets it
-  when it moves to this version.
-- New `ValueLineInfo::keys_hide_past` and the `key_cover` field let a host choose that time: more seconds keep the
-  keys longer on the way out, fewer hide them sooner, and `None` shows them at every zoom. `ValueLineInfo` is
-  `#[non_exhaustive]`, so the new field breaks no consumer.
-
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
@@ -2493,6 +2482,17 @@ even when the embedding binary disables defaults.
   one description (`Track::has_mixed_descriptions`) needs the entry per sample: `decoded_entry` describes only the
   samples that name it, and another sample's is the entry its `Sample::description_index` names in
   `Track::entries` (storytold/craft-libs#7216).
+
+### craft-timeline: a value line's keys hide when zoomed far out
+
+- Zoomed out until one key's glyph is wider than a second of time, a value line shows without its keys (it still
+  draws their levels), and they come back when the view zooms in. Before, keys stood on one another and over clips
+  narrower than they are. The Select tool's box picks no hidden key, and bend handles stay as they were.
+- The one second is the default of every value line, a clip's, a track's and the waveform strip's, so an app gets it
+  when it moves to this version.
+- New `ValueLineInfo::keys_hide_past` and the `key_cover` field let a host choose that time: more seconds keep the
+  keys longer on the way out, fewer hide them sooner, and `None` shows them at every zoom. `ValueLineInfo` is
+  `#[non_exhaustive]`, so the new field breaks no consumer.
 
 ### craft-media: Matroska block addition mappings
 
