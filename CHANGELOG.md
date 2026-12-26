@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ps: a large CIDFont no longer runs an EPS into the step limit
+
+- The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
+  without comparing it each time. With a 15 MB font, the conversion used to stop with "the program runs too long" after
+  about 13,000 new characters and sizes, or 5,000 on wasm32. No call changes.
+
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
 - The columns of a `TileGrid` with `ColumnRule::Exactly` or `ColumnRule::FillRow` share the width the scroll bar leaves
