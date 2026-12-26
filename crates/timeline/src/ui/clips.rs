@@ -3301,8 +3301,10 @@ impl Lane<'_> {
                     // near the end would pull the clips off it.
                     let by_end = end_hit.is_some() && start_hit.is_none() && start == first + raw;
                     let (offset, hit) = if by_end { (end - last, end_hit) } else { (start - first, start_hit) };
+                    // A move stops at zero: a target it then does not reach is no snap.
+                    let stopped = offset.max(-first);
                     // Shift moves to another track only: the clips keep their time, and nothing snaps.
-                    let (delta, hit) = if mods.shift { (Tick::ZERO, None) } else { (offset.max(-first), hit) };
+                    let (delta, hit) = if mods.shift { (Tick::ZERO, None) } else { (stopped, hit.filter(|_| stopped == offset)) };
                     let edit = ClipEdit::Move {
                         clips: pressed.moving.clone(),
                         delta,
