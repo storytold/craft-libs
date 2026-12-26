@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a disabled canvas control leaves presses to what lies under it
+
+- A disabled canvas control whose root takes no press while enabled no longer takes one over its whole rect. The margin
+  handles of disabled `PageRulers` span the canvas, so the page and its scroll bar got no press (wordcraft#11957). A
+  disabled canvas control whose root does take presses still keeps them. No call changes.
+
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
