@@ -2434,6 +2434,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+- `TextStylesPanel::renamable` lets the user rename the selected style in its row. `TextStyleCommand::Rename` opens the
+  field, `TextStylesPanel::renamable_panel_rows` adds it to the panel menu, and the new name comes back as
+  `TextStylesPanelOutput::renamed`. It is off by default.
 - `TextStylesPanel::four_button_footer` gives a styles panel a footer of Clear Override, Redefine, New and Delete. Clear
   Override has a circular arrow and New a square plus, and in a Character Styles panel the last three name the character
   style. Style Options and Duplicate stay in the panel menu and the row menu. It is off by default.
