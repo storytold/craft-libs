@@ -2420,6 +2420,35 @@ fn a_compact_clip_face_gives_the_picture_the_whole_body_and_a_tall_one_the_part_
     assert!(face.picture.height() > 0.0, "a tall picture has room: {face:?}");
 }
 
+/// A clip's face places a time where the lane does, also far into a long clip at the closest zoom, where the clip's head
+/// is millions of points off the lane.
+#[trial]
+fn a_clip_face_places_times_exactly_far_into_a_long_clip() {
+    let faces: Faces = Rc::default();
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.faces = Some(faces.clone());
+        sequence.view = TimeView::new(secs(3000.0), TimeView::MAX_ZOOM);
+        // tall rows: the picture then ends where the clip does, with no inset
+        sequence.height = Some(80.0);
+    });
+    panel.fixture.advance(2.0).settle();
+    let latest = |id| faces.borrow().iter().rev().find(|(clip, _)| *clip == id).map(|(_, face)| face.clone()).expect("the clip's face");
+    // the panel keeps the view inside its content, so the start is the one it shows and not the one asked for
+    let start = panel.sequence.borrow().axis.expect("the panel ran its body").view.start;
+    // a clip from zero that ends a few samples into the view, so that the lane draws an edge of it there
+    let end = start + Tick::from_seconds_f64(0.005);
+    panel.set(|sequence| sequence.clips = vec![(ClipId(1), V1, TimeRange::from_bounds(Tick::ZERO, end))]);
+    panel.fixture.advance(2.0).settle();
+    let face = latest(ClipId(1));
+    let row = panel.shown_row(V1);
+    assert!(face.picture.left() < -1e6, "premise: the clip's head is far off the lane: {face:?}");
+    assert_eq!(face.lane_left, row.lane_left, "the face's lane begins where the row's does");
+    let x = face.view.x_of(end, face.lane_left);
+    assert!(x > row.lane_left && x < row.rect.right(), "premise: the clip's end is in view: {x} in {row:?}");
+    assert_eq!(x, face.picture.right(), "the clip's end is where the lane drew it: {face:?}");
+}
+
 /// While a zoom eases, a clip's face reports the picture's width at the zoom the view settled at before the ease, so
 /// thumbnails laid out there stretch with the clip; once the zoom settles it is the picture's own width again.
 #[trial]

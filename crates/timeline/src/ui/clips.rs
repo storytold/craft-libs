@@ -36,7 +36,7 @@ use super::{TimeAxis, label_palette};
 use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_floor, snap_time_except};
 use crate::markers::MarkerColor;
 use crate::model::{ClipHandles, ClipId, ClipInfo, EditPointInfo, TrackId, ValueLineInfo};
-use crate::time::{Tick, TimeRange};
+use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::append_time;
 
 /// The locked hatch's line spacing, as a share of the control height.
@@ -404,6 +404,12 @@ pub struct ClipFace {
     /// The picture's width at the zoom the view settled at before the ease that runs ([`TimeAxis::settled_scale`]): its
     /// width now while no zoom eases. [`eased_thumbnail_tiles`] lays tiles out at it.
     pub settled_width: f32,
+    /// The time view the lane is laid out at. Content placed by time (a waveform) maps through it and
+    /// [`lane_left`](Self::lane_left) and not through the rects: far into a long clip at a close zoom the body's left
+    /// edge lies so far off the lane that an `f32` from it no longer tells one point from the next.
+    pub view: TimeView,
+    /// The x of the view's start, the lane's left edge.
+    pub lane_left: f32,
     /// The squares of the gain handle, the fade-in handle and the fade-out handle, in that order, for a clip with
     /// [`ClipInfo::handles`] whose picture has room for them: the host's painter draws the gain line and the fade ramps
     /// through them (the gain square's centre is the gain's height, the fade-in square's start edge and the fade-out
@@ -3077,16 +3083,17 @@ impl Lane<'_> {
     fn face(&self, clip: &ClipInfo<'_>, fill: DataColor, hairline: f32) -> ClipFace {
         let whole = self.whole(clip);
         let scale = self.axis.settled_scale();
+        let (view, lane_left) = (self.axis.view, self.lane.left());
         let band = self.name_band;
         let top_band = |of: Rect| Rect::from_min_max(of.min, pos2(of.max.x, (of.top() + band).min(of.bottom())));
         let handles = self.handle_rects(clip);
         if self.splits(whole.height()) {
             let name_band = top_band(whole);
             let picture = Rect::from_min_max(pos2(whole.left(), name_band.bottom()), whole.max);
-            ClipFace { fill, name_band, picture, settled_width: picture.width() * scale, handles }
+            ClipFace { fill, name_band, picture, settled_width: picture.width() * scale, view, lane_left, handles }
         } else {
             let picture = whole.shrink(hairline);
-            ClipFace { fill, name_band: top_band(picture), picture, settled_width: picture.width() * scale, handles }
+            ClipFace { fill, name_band: top_band(picture), picture, settled_width: picture.width() * scale, view, lane_left, handles }
         }
     }
 
