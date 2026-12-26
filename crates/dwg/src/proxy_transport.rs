@@ -339,6 +339,7 @@ fn source_class(groups: &[(i32, String)], number: i16) -> Option<DxfClass> {
     class.is_an_entity = integer(281)? != 0;
     class.item_class_id = if class.is_an_entity { 498 } else { 499 };
     class.class_number = number;
+    class.from_source = true;
     Some(class)
 }
 
@@ -346,17 +347,17 @@ fn source_class(groups: &[(i32, String)], number: i16) -> Option<DxfClass> {
 /// their places, with their metadata and duplicate names, so each proxy's DXF class number names
 /// its own class; the decoder's default classes the source lacks follow them. A proxy whose number
 /// names no source class is left out, as `proxy_classes` leaves it out. Returns how many proxy objects and
-/// entities were left out; nothing changes when the drawing has no proxies. `None`, with nothing
+/// entities were left out. With no proxies the source classes still replace the decoder's defaults:
+/// a class whose instances were dropped on read (an AEC application class) is the file's
+/// registration, and the DWG must carry it even at an instance count of zero. `None`, with nothing
 /// changed, when the classes would be more than the class numbers allow.
 pub(super) fn restore_classes(doc: &mut CadDocument, classes: Vec<DxfClass>) -> Option<(usize, usize)> {
     let fits = |number: i32| number.checked_sub(500).and_then(|n| usize::try_from(n).ok()).is_some_and(|i| i < classes.len());
-    let mut any = false;
     let mut entities = Vec::new();
     for entity in doc.entities() {
         if let EntityType::Extended(e) = entity
             && let ExtendedEntityData::Proxy(p) = &e.data
         {
-            any = true;
             if !fits(p.class_id) {
                 entities.push(e.common.handle);
             }
@@ -365,14 +366,10 @@ pub(super) fn restore_classes(doc: &mut CadDocument, classes: Vec<DxfClass>) -> 
     let mut objects = Vec::new();
     for (handle, object) in &doc.objects {
         if let ObjectType::ProxyObject(p) = object {
-            any = true;
             if !fits(p.class_id) {
                 objects.push(*handle);
             }
         }
-    }
-    if !any {
-        return Some((0, 0));
     }
     let mut names: HashSet<_> = classes.iter().map(|c| c.dxf_name.to_uppercase()).collect();
     let defaults: Vec<_> = doc.classes.iter().filter(|c| names.insert(c.dxf_name.to_uppercase())).cloned().collect();
@@ -515,11 +512,12 @@ mod tests {
         assert_eq!(restore_classes(&mut doc, vec![DxfClass::new("A", "A"), DxfClass::new_entity("B", "B")]), Some((0, 0)));
         assert_eq!(doc.entities().count(), 1);
         assert_eq!(doc.classes.iter().nth(1).map(|c| (c.dxf_name.clone(), c.class_number)), Some(("B".to_string(), 501)));
-        // Without proxies the classes stay the decoder's.
+        // Without proxies the source classes still replace the decoder's defaults: a class
+        // whose instances were dropped on read is the file's registration and must reach
+        // the DWG even at an instance count of zero.
         let mut doc = CadDocument::new();
-        let before: Vec<_> = doc.classes.iter().cloned().collect();
         assert_eq!(restore_classes(&mut doc, vec![DxfClass::new("A", "A")]), Some((0, 0)));
-        assert_eq!(doc.classes.iter().cloned().collect::<Vec<_>>(), before);
+        assert_eq!(doc.classes.iter().next().map(|c| (c.dxf_name.clone(), c.class_number)), Some(("A".to_string(), 500)));
     }
 
     #[test]
