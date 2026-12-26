@@ -271,6 +271,12 @@ const MENU_AT: &str = "menu_at";
 #[derive(Clone, Copy, Default)]
 struct MenuAt(Option<Pos2>);
 
+/// The tab behind the shown one whose menu is open ([`DockGroup::behind_menu`]), else none.
+const MENU_BEHIND: &str = "menu_behind";
+
+#[derive(Clone, Copy, Default)]
+struct MenuBehind(Option<PanelKey>);
+
 /// Whether the open group menu shows the rows the user hid: its Show All Menu Items ran. The menu's next opening hides
 /// them again.
 const SHOW_HIDDEN: &str = "menu_show_hidden";
@@ -279,14 +285,15 @@ const SHOW_HIDDEN: &str = "menu_show_hidden";
 struct ShowHidden(bool);
 
 /// The point of a request to open the group menu, a shown slot of the group read once by its next `update`: a context
-/// request on a tab in the last pass, or a host's request ([`ask_menu`]).
+/// request on a tab in the last pass, with the tab when it is one behind the shown one whose own menu opens, or a
+/// host's request ([`ask_menu`]).
 #[derive(Clone, Copy, Default)]
-struct MenuAsked(Option<Pos2>);
+struct MenuAsked(Option<Pos2>, Option<PanelKey>);
 
 /// Asks the group `group` (its component id, from the dock's group registry) to open its panel menu at `at`: the group
 /// reads it in this pass if it has not run yet, else in the next (`open_panel_menu`).
 pub(super) fn ask_menu(ctx: &egui::Context, group: Id, at: Pos2) {
-    crate::runtime::memory::hand_to(ctx, group, MenuAsked(Some(at)));
+    crate::runtime::memory::hand_to(ctx, group, MenuAsked(Some(at), None));
 }
 
 type HeaderHookFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
@@ -297,6 +304,9 @@ type SourceKeyFn<'a, P> = &'a dyn Fn(&super::sources::SourceKind<P>) -> Option<A
 /// The rows of a group's menu, built while the menu is open: the panel menu button and a context request on a tab open
 /// it.
 pub struct MenuRows<'a>(MenuRowsFn<'a>);
+
+/// Builds the rows of the menu of a tab behind the shown one: [`DockGroup::behind_menu`].
+type BehindRowsFn<'a> = Box<dyn FnMut(PanelKey) -> Vec<PanelRow> + 'a>;
 
 impl<'a> MenuRows<'a> {
     /// Rows that `rows` builds each pass the menu shows.
@@ -336,7 +346,7 @@ pub struct DockGroupOutput {
     /// The group's response.
     pub response: Response,
     /// The panel whose tab was picked this pass (a click, the overflow menu, or a context request that opens the tab
-    /// menu on it); the app makes it the group's active panel.
+    /// menu on it, but not one that opens [`behind_menu`](DockGroup::behind_menu)); the app makes it the group's active panel.
     pub picked: Option<PanelKey>,
     /// The panels whose close button or middle click closed their tab this pass.
     pub closed: Vec<PanelKey>,
@@ -349,9 +359,12 @@ pub struct DockGroupOutput {
     pub moved_documents: Vec<(PanelKey, u64, usize)>,
     /// A context request on a tab (right click, the Menu key, Shift+F10): the group menu opened at the pointer.
     pub menu: Option<ContextMenuRequest<PanelKey>>,
-    /// The dock row of the group menu that ran this pass: a Move Panel To target. The menu's command rows fire their
+    /// The dock's item row of the group's open menu that ran this pass, such as a Move Panel To target. The menu's command rows fire their
     /// commands, which come back in `commands`.
     pub item: Option<GroupItem>,
+    /// The panel `item` runs on when its menu was that of a tab behind the shown one
+    /// ([`behind_menu`](DockGroup::behind_menu)); `None` for the shown panel.
+    pub item_panel: Option<PanelKey>,
     /// The panel commands that reached the group's scope this pass, from a menu row, a key or the palette.
     pub commands: Vec<DockCommands>,
     /// The collapse arrow, or a double click on the band or the strip's empty room, asked to minimize or expand the
@@ -408,7 +421,10 @@ struct Reported {
     closed_documents: Vec<(PanelKey, u64)>,
     moved_documents: Vec<(PanelKey, u64, usize)>,
     menu: Option<ContextMenuRequest<PanelKey>>,
+    /// `menu` asks for the menu of a tab behind the shown one, which stays there.
+    menu_behind: bool,
     item: Option<GroupItem>,
+    item_panel: Option<PanelKey>,
     commands: Vec<DockCommands>,
     toggle_minimized: bool,
     title_double_pressed: bool,
@@ -486,6 +502,8 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// `DockConfig::tab_context_menu` at the dock. The panel menu button still opens the group menu.
     #[prop]
     tab_menu: Vec<PanelRow>,
+    /// The rows of the menu of a tab behind the shown one: [`behind_menu`](DockGroup::behind_menu).
+    behind_menu: Option<BehindRowsFn<'a>>,
     /// Whether the panel menu button shows beside the tabs; a context request on a tab opens the menu either way.
     #[prop]
     panel_menu_shown: bool,
@@ -572,6 +590,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             host_body: false,
             menu: None,
             tab_menu: Vec::new(),
+            behind_menu: None,
             panel_menu_shown: true,
             menu_at_start: false,
             panel_menu_icon: IconId::new("more"),
@@ -616,6 +635,17 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
     #[must_use]
     pub fn headless(mut self) -> Self {
         self.props.header = None;
+        self
+    }
+
+    /// With a tab menu, a right click on the tab of a panel behind the shown one opens the rows `rows` gives for that
+    /// panel and leaves the shown panel in front. Its command rows still reach the shown panel's scope, so the rows
+    /// that act on the panel are item rows, which come back with [`DockGroupOutput::item_panel`]. Without this, for a
+    /// request without a pointer (the keyboard, assistive technology) and on a document's tab, the request shows the
+    /// panel first and opens its tab menu.
+    #[must_use]
+    pub fn behind_menu(mut self, rows: impl FnMut(PanelKey) -> Vec<PanelRow> + 'a) -> Self {
+        self.behind_menu = Some(Box::new(rows));
         self
     }
 
@@ -934,8 +964,10 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let popup = cx.popup("panel_menu");
         let at_id = sub(cx.core.id, MENU_AT);
         let hidden_id = sub(cx.core.id, SHOW_HIDDEN);
+        let behind_id = sub(cx.core.id, MENU_BEHIND);
         if !popup.is_open(cx) {
             cx.core.memory.shown::<MenuAt>(at_id).0 = None;
+            cx.core.memory.shown::<MenuBehind>(behind_id).0 = None;
             cx.core.memory.shown::<ShowHidden>(hidden_id).0 = false;
             return;
         }
@@ -947,8 +979,17 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             None => Anchor::Pointer,
         };
         let name = cx.words::<DockWords>().panel_menu.clone();
-        let rows = match at {
-            Some(_) if !self.tab_menu.is_empty() => self.tab_menu.clone(),
+        let behind = at.and(cx.core.memory.shown::<MenuBehind>(behind_id).0);
+        // The panel came to the front, left the group or lost its rows while its menu was open: no other panel's rows
+        // take its place under the pointer.
+        if behind.is_some_and(|key| self.behind_menu.is_none() || key == self.active || !self.panels.as_slice().iter().any(|panel| panel.key == key))
+        {
+            popup.close(cx);
+            return;
+        }
+        let rows = match (at, behind, self.behind_menu.as_mut()) {
+            (Some(_), Some(key), Some(rows)) => rows(key),
+            (Some(_), ..) if !self.tab_menu.is_empty() => self.tab_menu.clone(),
             _ => self.menu.as_mut().map_or_else(Vec::new, |menu| menu.rows()),
         };
         // The rows are keyed under the host's rows key, else the panel-menu button's (`<key>.<row part>`); the menu's own
@@ -961,7 +1002,10 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
                 .show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show_hidden(show_hidden).show(ui))
                 .inner
         }) {
-            self.reported.item = shown.picked.or(self.reported.item);
+            if shown.picked.is_some() {
+                self.reported.item = shown.picked;
+                self.reported.item_panel = behind;
+            }
             if shown.show_all {
                 // The menu stays open and shows every row from the next pass, without Show All Menu Items.
                 cx.core.memory.shown::<ShowHidden>(hidden_id).0 = true;
@@ -1007,11 +1051,12 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         // A context request on a tab in the last pass, or a host's request, opens the group or tab menu at its point.
         // The slot moves out, so a later pass of the frame opens nothing again, and a host's request made while the
         // header or body runs stays for the next pass.
-        let asked = cx.take::<MenuAsked>().and_then(|asked| asked.0);
+        let MenuAsked(asked, behind) = cx.take::<MenuAsked>().unwrap_or_default();
         if self.menu.is_some() || !self.tab_menu.is_empty() {
             let popup = cx.popup("panel_menu");
             if let Some(at) = asked {
                 cx.core.memory.shown::<MenuAt>(sub(cx.core.id, MENU_AT)).0 = Some(at);
+                cx.core.memory.shown::<MenuBehind>(sub(cx.core.id, MENU_BEHIND)).0 = behind;
                 popup.open(cx);
             }
         }
@@ -1047,7 +1092,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             self.start_drag(&mut cx);
         }
         if let Some(request) = &self.reported.menu {
-            cx.memory::<MenuAsked>().0 = Some(request.at);
+            *cx.memory::<MenuAsked>() = MenuAsked(Some(request.at), self.reported.menu_behind.then_some(request.key));
             // The next pass must run the group, so its `update` opens the menu: a host whose columns are memoized on
             // their panels' versions would otherwise replay the group and keep the request unread.
             crate::runtime::frame::request_repaint(&cx.core.ctx);
@@ -1061,6 +1106,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             moved_documents,
             menu,
             item,
+            item_panel,
             commands,
             toggle_minimized,
             title_double_pressed,
@@ -1080,6 +1126,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             moved_documents,
             menu,
             item,
+            item_panel,
             commands,
             toggle_minimized,
             title_double_pressed,
@@ -1490,8 +1537,9 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         }
         let size = self.size;
         // The tab menu is the shown panel's, as its rows reach the group's command scope: a context request on a tab
-        // the group does not show (the Menu key or Shift+F10 on a tab the arrows moved to) shows that tab first, as a
-        // right click on it does.
+        // the group does not show (the Menu key or Shift+F10 on a tab the arrows moved to) shows that tab first. A
+        // right click on a panel's tab does not where the dock gave the rows of such a tab (`behind_menu`).
+        let (active, behind_opens) = (self.active, self.behind_menu.is_some() && !self.tab_menu.is_empty());
         let shown = (!self.tab_menu.is_empty()).then(|| shown_tab(self.panels.as_slice(), self.active));
         let (titles, reported) = (&self.panels, &mut self.reported);
         let pick = |reported: &mut Reported, key: PanelKey| match titles.document_of(key) {
@@ -1511,7 +1559,9 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     }
                 }
                 TabEvent::Menu(request) => {
-                    if shown.is_some_and(|shown| shown != request.key) {
+                    reported.menu_behind =
+                        behind_opens && request.pointer.is_some() && request.key != active && titles.document_of(request.key).is_none();
+                    if !reported.menu_behind && shown.is_some_and(|shown| shown != request.key) {
                         pick(reported, request.key);
                     }
                     reported.menu = Some(request);

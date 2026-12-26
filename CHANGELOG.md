@@ -24,6 +24,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
 
+### craft-ui: a right click on a dock tab behind the shown one keeps the shown panel
+
+- With `DockConfig::tab_context_menu`, a right click on a docked tab that is not the shown one opens that panel's menu,
+  without Minimize, and no longer brings the panel to the front or expands a minimized group. The dock's rows act
+  on the clicked panel. The Menu key, Shift+F10 and a locked workspace keep the menu they had.
+- `DockGroup::behind_menu` gives the rows, and `DockGroupOutput::item_panel` names the panel a picked row acts on.
+
 ### craft-host: background jobs have a larger stack
 
 - `ThreadJobs` gives each job's thread an explicit stack size, larger than the platform default, so a job that reads a

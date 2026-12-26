@@ -176,18 +176,38 @@ fn a_tab_menu_close_row_closes_the_panel() {
     assert!(fixture.by_label(HOST_ROW).is_none(), "the menu closed with the row");
 }
 
-/// The tab menu of a tab that is not the shown one is that tab's: its Close row closes the right-clicked panel, and
-/// the group's shown panel stays.
+/// A right click on the tab of a panel behind the shown one opens that panel's menu, without Minimize, and changes
+/// nothing: the shown panel stays in front and a minimized group stays minimized. Its Close row closes the
+/// right-clicked panel only (storytold/photocraft#27813).
 #[trial]
-fn an_inactive_tab_s_close_row_closes_that_tab() {
-    let (mut fixture, workspace, _flyout, _events) = bed(option_on(), Specs::default(), false, false);
-    let tab = fixture.by_label("Panel 1").expect("the group's second tab");
-    right_click(&mut fixture, tab.center());
-    let close = fixture.by_label("Close").expect("the tab menu's Close row");
-    fixture.click(&close).idle(3);
-    let mut panels: Vec<usize> = workspace.borrow().layout().panels().into_iter().copied().collect();
-    panels.sort_unstable();
-    assert_eq!(panels, vec![0, 2], "Close closes the right-clicked panel and keeps the one that was shown");
+fn a_right_click_on_a_tab_behind_keeps_the_shown_panel() {
+    for minimized in [false, true] {
+        let mut group = Group::new(vec![0, 1, 3], 0);
+        group.minimized = minimized;
+        let dock = Node::dock(DockEdge::Start, vec![Column::new(vec![group])]);
+        let root = Node::split(Axis::X, SplitSize::FixedFirst(EXPANDED_COLUMN), dock, Node::tabs(vec![2], 0));
+        let (mut fixture, workspace, _flyout, _events) = bed_over(option_on(), Specs::default(), Layout::new(Some(root), Vec::new()), false);
+        let group = || {
+            let held = workspace.borrow();
+            let place = held.layout().place(&0).expect("the shown panel stays docked");
+            held.layout().group(&place).expect("its group").clone()
+        };
+        let before = group();
+        let tab = fixture.by_label("Panel 1").expect("the group's second tab");
+        right_click(&mut fixture, tab.center());
+        let names = ["Close", "Close Tab Group", "Collapse to Icons", "Auto-Collapse Iconic Panels", HOST_ROW];
+        assert_top_to_bottom(&menu_order(&fixture, &names), &names);
+        assert!(fixture.by_label("Minimize").is_none(), "only the shown panel's tab offers Minimize");
+        assert_eq!(group(), before, "the right click leaves the group as it was, minimized: {minimized}");
+        let close = fixture.by_label("Close").expect("the tab menu's Close row");
+        fixture.click(&close).idle(3);
+        let after = group();
+        assert_eq!(
+            (after.panels.as_slice(), after.active, after.minimized),
+            ([0, 3].as_slice(), 0, minimized),
+            "Close closes the clicked panel only"
+        );
+    }
 }
 
 /// The tab menu Shift+F10 opens on the focused tab is that tab's, though the arrows moved the keyboard to it without
