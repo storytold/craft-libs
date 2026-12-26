@@ -243,30 +243,142 @@ fn ifd0_without_dimensions_but_with_a_jpeg_is_a_preview_container() {
     assert_eq!(probe(&g), None);
 }
 
-/// A GoPro GPR (a DNG with VC-5 coded raw data, Compression 9) is refused by the full decode with
-/// a reason that names the format, whatever its tile bytes hold; the header probe still
-/// describes it (so it imports).
-#[test]
-fn gopro_vc5_dng_is_unsupported_with_a_clear_reason() {
+/// A 64 × 48 GoPro GPR: a DNG whose one tile is `tile` (Compression 9).
+fn gpr_planes(tile: Vec<u8>, pattern: [u8; 4], planes: Option<[u8; 3]>) -> Vec<u8> {
+    let planes = planes.map(|p| (t::CFA_PLANE_COLOR, Value::Byte(p.to_vec())));
+    write(&[gpr_ifd(tile, pattern, planes.as_slice())])
+}
+
+/// The raw IFD of a [`gpr_planes`] file, with `tags` set over its own.
+fn gpr_ifd(tile: Vec<u8>, pattern: [u8; 4], tags: &[(u16, Value)]) -> IfdBuilder {
     let mut ifd = IfdBuilder::new();
     ifd.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![0]));
-    ifd.set(t::IMAGE_WIDTH, Value::Long(vec![32]));
-    ifd.set(t::IMAGE_LENGTH, Value::Long(vec![16]));
+    ifd.set(t::IMAGE_WIDTH, Value::Long(vec![64]));
+    ifd.set(t::IMAGE_LENGTH, Value::Long(vec![48]));
     ifd.set(t::BITS_PER_SAMPLE, Value::Short(vec![16]));
     ifd.set(t::SAMPLES_PER_PIXEL, Value::Short(vec![1]));
     ifd.set(t::PHOTOMETRIC, Value::Short(vec![32803]));
     ifd.set(t::COMPRESSION, Value::Short(vec![9]));
     ifd.set(t::DNG_VERSION, Value::Byte(vec![1, 4, 0, 0]));
     ifd.set(t::CFA_REPEAT_PATTERN_DIM, Value::Short(vec![2, 2]));
-    ifd.set(t::CFA_PATTERN_EP, Value::Byte(vec![0, 1, 1, 2]));
-    ifd.set_image(ImageData::Tiles { tile_width: 32, tile_height: 16, tiles: vec![vec![0x5au8; 400]] });
-    let bytes = write(&[ifd]);
+    ifd.set(t::CFA_PATTERN_EP, Value::Byte(pattern.to_vec()));
+    ifd.set(t::WHITE_LEVEL, Value::Short(vec![16383]));
+    for (tag, v) in tags {
+        ifd.set(*tag, v.clone());
+    }
+    ifd.set_image(ImageData::Tiles { tile_width: 64, tile_height: 48, tiles: vec![tile] });
+    ifd
+}
+
+/// A GoPro GPR: a DNG whose one tile is a VC-5 stream (Compression 9). The full decode reads it and agrees with
+/// the header probe; a tile that isn't VC-5 fails with a reason that names the format.
+#[test]
+fn gopro_vc5_dng_decodes() {
+    let gpr = |tile: Vec<u8>, pattern: [u8; 4]| gpr_planes(tile, pattern, None);
+    let bytes = gpr(crate::vc5::synthetic_stream(64, 48, [4000, 8192, 8192, 8192], 0), [0, 1, 1, 2]);
     assert_eq!(probe(&bytes), Some(RawFormat::Dng));
-    let want = "DNG compression 9 (GoPro VC-5) is not decoded yet";
-    let Err(RawError::Unsupported(why)) = decode(&bytes) else { panic!("expected Unsupported from decode") };
-    assert_eq!(why, want);
-    let info = probe_info(&bytes).expect("header probe describes the file");
-    assert_eq!((info.width, info.height), (32, 16));
+    let img = decode(&bytes).unwrap();
+    let RawData::U16(samples) = &img.data else { panic!("integer samples expected") };
+    assert_eq!((img.width, img.height, samples.len()), (64, 48, 64 * 48));
+    assert!(samples.iter().all(|&v| v == samples[0] && v > 0));
+    assert_eq!(img.info(), probe_info(&bytes).unwrap());
+    let Err(RawError::Corrupt(why)) = decode(&gpr(vec![0x5a; 400], [0, 1, 1, 2])) else { panic!("expected Corrupt") };
+    assert!(why.contains("VC-5"), "{why}");
+    // a layout GoPro's SDK doesn't write
+    let bytes = gpr(crate::vc5::synthetic_stream(64, 48, [4000, 8192, 8192, 8192], 0), [2, 1, 1, 0]);
+    assert!(matches!(decode(&bytes), Err(RawError::Unsupported(why)) if why.contains("GoPro VC-5")));
+    assert!(probe_info(&bytes).is_ok(), "the header probe still describes it");
+    // the stream's layout follows the physical colours whatever the plane order; RawImage::cfa is in plane indices
+    let planes = [2, 1, 0];
+    let bytes = gpr_planes(crate::vc5::synthetic_stream(64, 48, [4000, 8192, 8192, 8192], 0), [0, 1, 1, 2], Some(planes));
+    let img = decode(&bytes).unwrap();
+    assert_eq!(img.data, decode(&gpr(crate::vc5::synthetic_stream(64, 48, [4000, 8192, 8192, 8192], 0), [0, 1, 1, 2])).unwrap().data);
+    assert_eq!(img.cfa.map(|c| c.pattern), Some(vec![2, 1, 1, 0]));
+}
+
+/// The codec makes one 12- or 14-bit Bayer mosaic whatever the IFD says: the depth is the codec's, and an IFD
+/// that declares another raster is refused. The header probe still describes a sound one, so it can be catalogued.
+#[test]
+fn gpr_results_describe_the_decoded_mosaic() {
+    let stream = || crate::vc5::synthetic_stream(64, 48, [4000, 8192, 8192, 8192], 0);
+    for (pattern, bits) in [([0, 1, 1, 2], 14), ([1, 2, 0, 1], 12)] {
+        let bytes = write(&[gpr_ifd(stream(), pattern, &[])]);
+        let img = decode(&bytes).unwrap();
+        assert_eq!(img.bits, bits, "{pattern:?}");
+        assert_eq!(img.info(), probe_info(&bytes).unwrap(), "{pattern:?}");
+    }
+    let short = |v: &[u16]| Value::Short(v.to_vec());
+    let refused = [
+        ("LinearRaw", vec![(t::PHOTOMETRIC, short(&[t::photometric::LINEAR_RAW]))]),
+        ("three samples", vec![(t::SAMPLES_PER_PIXEL, short(&[3])), (t::BITS_PER_SAMPLE, short(&[16; 3]))]),
+        ("32-bit", vec![(t::BITS_PER_SAMPLE, short(&[32]))]),
+        ("8-bit", vec![(t::BITS_PER_SAMPLE, short(&[8]))]),
+        ("float", vec![(t::SAMPLE_FORMAT, short(&[3]))]),
+        ("interleaved", vec![(t::ROW_INTERLEAVE_FACTOR, short(&[2]))]),
+    ];
+    for (what, tags) in refused {
+        let bytes = write(&[gpr_ifd(stream(), [0, 1, 1, 2], &tags)]);
+        assert!(matches!(decode(&bytes), Err(RawError::Unsupported(_))), "{what}: {:?}", decode(&bytes).map(|i| i.info()));
+        // (several samples behind a CFA and 32-bit integers are refused in any DNG)
+        let described = probe_info(&bytes).is_ok_and(|info| (info.width, info.height) == (64, 48));
+        assert_eq!(described, !matches!(what, "three samples" | "32-bit"), "{what}: header");
+    }
+    // a pattern that isn't the 2 × 2 cell the stream is laid out by is damage, to the header probe too
+    // (also beside a declaration that alone would only be unsupported)
+    let one_by_four = (t::CFA_REPEAT_PATTERN_DIM, short(&[1, 4]));
+    for tags in [vec![one_by_four.clone()], vec![one_by_four, (t::BITS_PER_SAMPLE, short(&[8]))]] {
+        let bytes = write(&[gpr_ifd(stream(), [0, 1, 1, 2], &tags)]);
+        assert!(matches!(decode(&bytes), Err(RawError::Corrupt(_))), "{tags:?}");
+        assert!(matches!(probe_info(&bytes), Err(RawError::Corrupt(_))), "{tags:?}: header");
+    }
+    // nor as the reduced copy of a LinearRaw image
+    let mut main = gpr_ifd(stream(), [0, 1, 1, 2], &[(t::PHOTOMETRIC, short(&[t::photometric::LINEAR_RAW]))]);
+    main.set(t::IMAGE_WIDTH, Value::Long(vec![128]));
+    main.set(t::IMAGE_LENGTH, Value::Long(vec![96]));
+    let tags = [(t::PHOTOMETRIC, short(&[t::photometric::LINEAR_RAW])), (t::NEW_SUBFILE_TYPE, Value::Long(vec![1]))];
+    let bytes = write(&[main, gpr_ifd(stream(), [0, 1, 1, 2], &tags)]);
+    let reduced = decode_reduced(&bytes, 32, &Limits::default());
+    assert!(matches!(reduced, Err(RawError::Unsupported(_))), "{:?}", reduced.map(|r| r.map(|i| i.info())));
+}
+
+/// The sample budget counts every declared sample and is checked before the stream is decoded: the junk tile
+/// would be `Corrupt` had the codec seen it.
+#[test]
+fn gpr_sample_budget_holds_before_the_codec() {
+    let junk = || vec![0x5a; 400];
+    let within = Limits { max_samples: 64 * 48, ..Limits::default() };
+    let tags = [(t::SAMPLES_PER_PIXEL, Value::Short(vec![3])), (t::BITS_PER_SAMPLE, Value::Short(vec![16; 3]))];
+    let three = write(&[gpr_ifd(junk(), [0, 1, 1, 2], &tags)]);
+    let one = write(&[gpr_ifd(junk(), [0, 1, 1, 2], &[])]);
+    let small = Limits { max_samples: 64 * 48 - 1, ..Limits::default() };
+    for (bytes, limits) in [(&three, &within), (&one, &small)] {
+        assert!(matches!(decode_with(bytes, limits), Err(RawError::Limit(_))), "{:?}", decode_with(bytes, limits).map(|i| i.info()));
+        assert!(matches!(probe_info_with(bytes, limits), Err(RawError::Limit(_))));
+    }
+    assert!(matches!(decode_with(&one, &within), Err(RawError::Corrupt(_))), "in budget, the codec reads it");
+}
+
+/// A GPR cut short or with any byte corrupted, container or stream, ends in `Ok` or `Err`, never a panic; whatever
+/// decodes is consistent.
+#[test]
+fn malformed_gprs_never_panic() {
+    let good = gpr_planes(crate::vc5::synthetic_stream(64, 48, [4000, 8192, 8192, 8192], 7), [0, 1, 1, 2], None);
+    assert!(decode(&good).is_ok());
+    let exercise = |bytes: &[u8]| {
+        let info = probe_info(bytes);
+        if let Ok(img) = decode(bytes) {
+            img.validate().unwrap();
+            assert_eq!(info.ok(), Some(img.info()));
+        }
+    };
+    for n in (0..good.len()).step_by(3) {
+        exercise(&good[..n]);
+    }
+    for i in 0..good.len() {
+        let mut bad = good.clone();
+        bad[i] ^= 0xa5;
+        exercise(&bad);
+    }
 }
 
 /// A LinearRaw DNG in the layout of Lightroom's merges: a `w` × `h` main image (samples 1000) with a default
