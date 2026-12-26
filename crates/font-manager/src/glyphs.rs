@@ -445,7 +445,8 @@ fn cell_tile<'s>(
 ///   only the current category; a cell the source returns no image for stays empty.
 /// - A cell the source says has alternates shows a corner action that opens a popup of them; a pick is reported
 ///   as [`GlyphsPanelOutput::alternate`].
-/// - Where the app cannot insert, the cells still show, Enter and double-click do nothing and the footer says so.
+/// - Where the app cannot insert, the cells still show, Enter and double-click only make the glyph
+///   recent and the footer says so.
 /// - While the source is not [ready](GlyphSource::ready) the panel shows a spinner and "Loading fonts…" only.
 /// - The font and style lists come from the app ([`families`](GlyphsPanel::families),
 ///   [`styles`](GlyphsPanel::styles)); without a list the name is shown as text.

@@ -161,10 +161,11 @@ fn a_double_click_without_a_place_to_insert_only_makes_the_glyph_recent() {
         *activated = out.activated.or(*activated);
     });
     fx.in_room(Room::Window).settle();
-    let cell = fx.by_label(&name(FIRST)).expect("the first cell");
+    // A cell without alternates: their corner action would cover the middle of the cell.
+    let cell = fx.by_label(&name('ā')).expect("a cell without alternates");
     fx.click(&cell).click(&cell).settle();
     let (settings, activated) = &*seen.borrow();
-    assert_eq!(settings.recent, [FIRST.to_string(), "x".to_owned()], "the glyph goes to the front of the recent row");
+    assert_eq!(settings.recent, ["ā", "x"], "the glyph goes to the front of the recent row");
     assert_eq!(*activated, None, "the host is asked to insert nothing");
 }
 
