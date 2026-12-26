@@ -14,6 +14,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
   The circle left after its half under a rectangle was erased had two anchors 0.007 pt apart there.
 
+### craft-ui-widgets, craft-ui-patterns: a stacked range row shows its icon, access key and help button
+
+- In a `ParamLayout::Stacked` dialog, and with `ParamRows::sliders(SliderFieldLayout::Stacked)`, a range row shows its
+  `Param::caption_icon` and its help button, and underlines its `Param::access_key` while Alt is held. It showed them
+  only with inline sliders. Apps change nothing.
+- `SliderField::caption_icon` and `SliderField::caption_access_key` do the same for a stacked field of your own. The
+  caption of an inline field still belongs to the `Field` around it.
+
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
 - The columns of a `TileGrid` with `ColumnRule::Exactly` or `ColumnRule::FillRow` share the width the scroll bar leaves

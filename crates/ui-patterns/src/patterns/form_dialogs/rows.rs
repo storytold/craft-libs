@@ -1259,6 +1259,13 @@ impl<'p> Pass<'p> {
                 if let Some(tip) = line.param.tooltip_text() {
                     slider = slider.tooltip(tip.clone());
                 }
+                // A bare row takes none of these, as an inline one does not.
+                if let Some(icon) = option.caption_icon.as_ref().filter(|_| !line.bare) {
+                    slider = slider.caption_icon(icon.clone());
+                }
+                if let Some((letter, at)) = line.param.access().filter(|_| !line.bare) {
+                    slider = slider.caption_access_key(letter, at);
+                }
             }
             let shown = slider.show(ui);
             let value = shown.edit.events.landed().copied();
@@ -1270,6 +1277,14 @@ impl<'p> Pass<'p> {
             }
         };
         match layout {
+            SliderFieldLayout::Stacked if option.help_link().is_some() && !line.bare => {
+                let row = Row::new().id_salt(line.key).enabled(line.enabled);
+                let row = if line.compact { row } else { row.fill_width() };
+                row.show(ui, |ui, _| {
+                    show(ui);
+                    line.help_button(ui);
+                });
+            }
             SliderFieldLayout::Stacked => show(ui),
             // A short row is as wide as its content, as a row in a shared line is.
             _ if short => {
