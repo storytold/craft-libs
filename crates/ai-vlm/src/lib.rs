@@ -4,8 +4,8 @@
 //!
 //! - [`provider`]: the [`Recognizer`] protocol (image bytes + media type + instruction → text),
 //!   built-in table-OCR and handwriting-math prompts, and a deterministic [`FakeRecognizer`].
-//! - [`request`]: bounded image input. Length, magic and declared media type must agree before
-//!   any backend encodes or sends a byte.
+//! - [`request`]: bounded image input. Length, magic, declared media type and the header's
+//!   dimensions must agree before any backend encodes or sends a byte.
 //! - [`openai`]: an OpenAI-compatible vision endpoint (OpenAI, Azure, Ollama, LM Studio,
 //!   llama.cpp's server). The image travels as a `data:` URL; nothing is fetched at startup.
 //! - [`local`] (feature `local`): the local Qwen3-VL GGUF policy — a pinned manifest, a model
@@ -38,15 +38,18 @@ pub mod local;
 pub use consent::{Acceptance, Consent, Decision, Disclosure, FileDisclosure, fingerprint};
 pub use download::{DownloadError, Transport, TransportError, download_with};
 pub use error::VlmError;
+#[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
+pub use http::{HttpClient, HttpError, UreqClient};
+#[cfg(all(not(target_arch = "wasm32"), feature = "local"))]
+pub use local::LocalVlm;
 pub use manifest::{
-    MAX_FIELD_CHARS, MAX_FILE_BYTES, MAX_FILES, ModelFile, ModelManifest, ModelState, ModelStatus, QWEN3_VL_2B_ID, QWEN3_VL_2B_REVISION,
-    SIDECAR, VerifyError, check_dir, model_dir, model_url_allowed, qwen3_vl_2b, sha256_file, sha256_hex, verify_file, verify_path,
+    MAX_FIELD_CHARS, MAX_FILE_BYTES, MAX_FILES, MAX_ID_BYTES, ModelFile, ModelManifest, ModelState, ModelStatus, QWEN3_VL_2B_ID,
+    QWEN3_VL_2B_REVISION, SIDECAR, VerifyError, check_dir, model_dir, model_url_allowed, qwen3_vl_2b, sha256_file, sha256_hex, verify_file,
+    verify_path,
 };
 #[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
 pub use openai::{MAX_RESPONSE_BYTES, OpenAiVision, data_url, is_loopback, parse_completion};
-#[cfg(all(not(target_arch = "wasm32"), feature = "local"))]
-pub use local::LocalVlm;
 pub use provider::{FakeRecognizer, MATH_PROMPT, Recognizer, TABLE_PROMPT};
-pub use request::{MAX_ANSWER_CHARS, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, MAX_PROMPT_CHARS, MediaType, ValidatedImage, VisionRequest, clean_text};
-#[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
-pub use http::{HttpClient, HttpError, UreqClient};
+pub use request::{
+    MAX_ANSWER_CHARS, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, MAX_PROMPT_CHARS, MediaType, ValidatedImage, VisionRequest, clean_text,
+};

@@ -27,6 +27,9 @@ pub const MAX_FILE_BYTES: u64 = 8 << 30;
 pub const MAX_FILES: usize = 32;
 /// The longest id, name, repo, revision or licence string a manifest may carry.
 pub const MAX_FIELD_CHARS: usize = 256;
+/// The longest model id a manifest may carry: the id is one directory name, and common
+/// filesystems cap a single name at 255 bytes. The id is ASCII-only, so bytes equal characters.
+pub const MAX_ID_BYTES: usize = 255;
 /// The hosts a model file may come from.
 pub const ALLOWED_MODEL_HOSTS: &[&str] = &["huggingface.co", "hf.co"];
 
@@ -141,8 +144,8 @@ impl ModelManifest {
         if self.id.is_empty() || !self.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return Err(ManifestError::InvalidId(self.id.clone()));
         }
-        if self.id.chars().count() > MAX_FIELD_CHARS {
-            return Err(ManifestError::FieldTooLong { field: "id", max: MAX_FIELD_CHARS });
+        if self.id.len() > MAX_ID_BYTES {
+            return Err(ManifestError::FieldTooLong { field: "id", max: MAX_ID_BYTES });
         }
         for (field, value) in
             [("name", self.name.as_str()), ("repo", self.repo.as_str()), ("revision", self.revision.as_str()), ("license", self.license.as_str())]
@@ -192,12 +195,8 @@ impl ModelManifest {
 /// revision. llama.cpp's server loads the pair; the app owns that process.
 pub fn qwen3_vl_2b() -> ModelManifest {
     let base = format!("https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/{QWEN3_VL_2B_REVISION}");
-    let file = |name: &str, bytes: u64, sha256: &str| ModelFile {
-        name: name.to_string(),
-        bytes,
-        sha256: sha256.to_string(),
-        url: format!("{base}/{name}"),
-    };
+    let file =
+        |name: &str, bytes: u64, sha256: &str| ModelFile { name: name.to_string(), bytes, sha256: sha256.to_string(), url: format!("{base}/{name}") };
     ModelManifest {
         id: QWEN3_VL_2B_ID.to_string(),
         name: "Qwen3-VL 2B Instruct (Q4_K_M)".to_string(),
@@ -260,7 +259,9 @@ impl ModelStatus {
     /// A message naming the model folder, suitable for a command error or a panel.
     pub fn actionable(&self) -> String {
         match (&self.dir, &self.problem) {
-            (Some(dir), Some(problem)) => format!("The vision model in '{}' is not ready: {problem}. Open the model panel to repair or download it.", dir.display()),
+            (Some(dir), Some(problem)) => {
+                format!("The vision model in '{}' is not ready: {problem}. Open the model panel to repair or download it.", dir.display())
+            }
             (Some(dir), None) => format!("The vision model is not installed in '{}'. Open the model panel to download it.", dir.display()),
             (None, Some(problem)) => format!("The vision model is not ready: {problem}. Open the model panel."),
             (None, None) => "The vision model is not installed. Open the model panel to download it.".to_string(),
@@ -405,6 +406,15 @@ mod tests {
         manifest.validate().expect("valid");
         assert_eq!(manifest.total_bytes(), 1_107_409_952 + 445_053_216);
         assert_eq!(manifest.files.len(), 2);
+    }
+
+    #[test]
+    fn an_id_that_cannot_be_a_directory_name_is_refused() {
+        let mut manifest = manifest();
+        manifest.id = "a".repeat(MAX_ID_BYTES);
+        manifest.validate().expect("an id of 255 bytes fits a directory name");
+        manifest.id = "a".repeat(MAX_ID_BYTES + 1);
+        assert!(matches!(manifest.validate(), Err(ManifestError::FieldTooLong { field: "id", max: MAX_ID_BYTES })));
     }
 
     #[test]

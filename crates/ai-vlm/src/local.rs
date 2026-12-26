@@ -115,11 +115,14 @@ impl Recognizer for LocalVlm {
     }
 
     fn recognize(&self, request: &VisionRequest<'_>) -> Result<String, VlmError> {
-        match self.status().state {
+        // Cheap validation first: an invalid request must not pay for re-hashing the model.
+        request.validate()?;
+        let status = self.status();
+        match status.state {
             ModelState::Ready => {}
             ModelState::Absent => return Err(VlmError::ModelMissing { dir: self.dir.display().to_string() }),
             ModelState::Incomplete | ModelState::Corrupt => {
-                return Err(VlmError::ModelCorrupt { file: self.dir.display().to_string(), problem: self.status().problem.unwrap_or_default() });
+                return Err(VlmError::ModelCorrupt { file: self.dir.display().to_string(), problem: status.problem.unwrap_or_default() });
             }
         }
         self.vision.recognize(request)
@@ -129,7 +132,7 @@ impl Recognizer for LocalVlm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::{HttpError, HttpClient};
+    use crate::http::{HttpClient, HttpError};
 
     struct Never;
 
@@ -139,7 +142,7 @@ mod tests {
         }
     }
 
-    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1];
 
     #[test]
     fn a_remote_endpoint_is_refused_even_when_it_is_named_localhost() {
@@ -168,6 +171,14 @@ mod tests {
         std::fs::write(local.dir().join("Qwen3VL-2B-Instruct-Q4_K_M.gguf"), b"not the model").expect("write");
         let request = VisionRequest { image: PNG, media_type: "image/png", prompt: "read" };
         assert!(matches!(local.recognize(&request), Err(VlmError::ModelCorrupt { .. })));
+    }
+
+    #[test]
+    fn an_invalid_request_is_refused_before_hashing_the_model() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let local = LocalVlm::qwen3_vl_2b(dir.path(), "http://127.0.0.1:8080/v1", Arc::new(Never)).expect("local");
+        let invalid = VisionRequest { image: PNG, media_type: "image/png", prompt: "   " };
+        assert!(matches!(local.recognize(&invalid), Err(VlmError::InvalidRequest(_))));
     }
 
     #[test]
