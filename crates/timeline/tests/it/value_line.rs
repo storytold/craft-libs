@@ -1093,7 +1093,7 @@ fn shift_pressed_during_a_key_drag_picks_the_axis_from_the_press() {
     fixture.hold(Modifiers::SHIFT);
     fixture.drag_hold_at(from, vec2(30.0, -2.0));
     fixture.hold(Modifiers::NONE);
-    let end = from + vec2(30.0, -40.0);
+    let end = from + vec2(2.0, -12.0);
     fixture.frame(vec![pointer::moved(end)]);
     fixture.hold(Modifiers::SHIFT);
     fixture.frame(Vec::new());
