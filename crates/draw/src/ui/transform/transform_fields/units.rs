@@ -306,7 +306,11 @@ impl Conversion {
         let typed = field.axis().filter(|axis| self.has_side(&row.state, row.skew_v, *axis));
         let one_length = typed.is_some() && self.one_length(&row.state, row.skew_v);
         let tells = |axis: usize| typed == Some(axis) || (self.side(axis) >= NO_SCALE && !one_length);
-        let half_turn_scales = row.half_turn_scales
+        // Beyond a quarter turn a mirrored W reads as a mirrored H half a turn on, and the other way round. The sign stays
+        // on the side that has it, and the angle with it, whether the sign or the angle was typed.
+        let one_mirrored = wanted_w * wanted_h < 0.0 && tells(0) && tells(1) && !self.one_length(&row.state, row.skew_v);
+        let other_mirrored = one_mirrored && wanted_w * raw.w < 0.0 && wanted_h * raw.h < 0.0;
+        let half_turn_scales = (row.half_turn_scales || other_mirrored)
             && if tells(0) && wanted_w != 0.0 && raw.w != 0.0 {
                 wanted_w.is_sign_negative() != raw.w.is_sign_negative()
             } else if tells(1) && wanted_h != 0.0 && raw.h != 0.0 {

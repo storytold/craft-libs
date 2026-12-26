@@ -175,19 +175,24 @@ impl TransformRow {
     }
 }
 
+/// The most flat rows the fields keep for an undo back to one.
+const EARLIER_ROWS: usize = 32;
+/// The shortest line, in document units, that shows how the app turned or scaled a flat box.
+const LEAST_LINE: f64 = 1e-6;
+
 /// What each field's running gesture began from, so every value it reports is made from one row and is read against
-/// the start box of that moment; and the box behind one that W or H collapsed.
+/// the start box of that moment; and the boxes behind the ones that W or H collapsed.
 #[derive(Clone, Debug, Default)]
 struct Bases {
     /// The running gesture of each field.
     running: [Option<Base>; 7],
-    /// The last row with a flat side that an edit left. It stays after the box opens, for an undo back to it.
-    flat: Option<OpenRow>,
-    /// Whether the fields still show `flat`: only then, and with the same start box, is a flat box elsewhere the same one,
-    /// moved by the app.
-    showing: bool,
-    /// The flat row that a gesture left when the app ended it without restoring a row. The next pass keeps it when the app
-    /// still holds it, and `flat` when the app holds that one, as after an undo.
+    /// The rows with a flat side that edits left, the last one at the end, at most [`EARLIER_ROWS`]. They stay after the
+    /// box opens, for an undo back to one of them. A row that a gesture only passes through is not among them.
+    earlier: Vec<OpenRow>,
+    /// The flat row the fields show: only that one, and only with the same start box, can the app move, turn or scale.
+    shown: Option<OpenRow>,
+    /// The flat row that a gesture left when the app ended it without restoring a row. The next pass takes it when the app
+    /// still holds it, but an earlier one first, as after an undo.
     left: Option<OpenRow>,
     /// The start box of the last pass.
     start: Option<Rect>,
@@ -236,21 +241,63 @@ impl OpenRow {
         Self { held: if self.is_flat() { self.fold.scaled_about_pivot(w, h) } else { self.open.state }, ..self }
     }
 
-    /// The row with its boxes moved so that the app holds `held`, when `held` is this row or, with `anywhere`, this row
-    /// moved.
+    /// Whether the app holds this row in `held`.
+    fn is(&self, held: &TransformRow) -> bool {
+        self.open.skew_v == held.skew_v && self.held == held.state
+    }
+
+    /// The row as the app holds it in `held`, when that is this row or, with `anywhere`, this row with its flat box moved,
+    /// turned or scaled or with its reference point moved: the open box then follows.
+    ///
+    /// The line that a flat box leaves shows its direction and its length. A turn turns the open box too, and a turn by a
+    /// half cannot be told from a flip along the line, so it counts as a turn. A longer or shorter line scales the open box
+    /// along the line only: how far the app scaled a side of no length does not show. A box flat both ways leaves a point,
+    /// which can only move. A reference point off the line is one that no flat box has.
     fn moved_to(&self, held: &TransformRow, anywhere: bool) -> Option<Self> {
         let (from, to) = (&self.held, &held.state);
-        if self.open.skew_v != held.skew_v || (from != to && !anywhere) {
+        if self.is(held) {
+            return Some(*self);
+        }
+        if self.open.skew_v != held.skew_v || !anywhere {
             return None;
         }
+        let largest = |of: &[&BoxState]| {
+            let points = of.iter().flat_map(|state| state.quad.into_iter().chain([state.pivot]));
+            points.flat_map(|at| [at.x, at.y]).fold(0.0f64, |most, at| most.max(at.abs()))
+        };
+        let near = |a: &BoxState, b: &BoxState, rounding: f64| a.quad.iter().zip(&b.quad).all(|(a, b)| (*a - *b).hypot() <= rounding);
         let by = to.pivot - from.pivot;
         // How far a moved corner can round, so that a side of any size of its own is no moved flat one.
-        let points = [from, to].into_iter().flat_map(|state| state.quad.into_iter().chain([state.pivot]));
-        let largest = points.flat_map(|at| [at.x, at.y]).fold(0.0f64, |most, at| most.max(at.abs()));
-        let rounding = largest * 16.0 * f64::EPSILON;
-        let same = from.quad.iter().zip(&to.quad).all(|(from, to)| (*to - (*from + by)).hypot() <= rounding);
-        let open = TransformRow { state: self.open.state.moved(by), ..self.open };
-        same.then(|| Self { open, fold: self.fold.moved(by), held: *to, ..*self })
+        if near(&from.moved(by), to, largest(&[from, to]) * 16.0 * f64::EPSILON) {
+            let open = TransformRow { state: self.open.state.moved(by), ..self.open };
+            return Some(Self { open, fold: self.fold.moved(by), held: *to, ..*self });
+        }
+        // The turn, the scale and the way through the open box round more, and as much as the largest box does.
+        let rounding = largest(&[from, to, &self.fold]) * 1024.0 * f64::EPSILON;
+        // The two corners farthest apart show the turn and the scale best.
+        let along = self.flat.iter().position(Option::is_none)?;
+        let pairs = (0..4usize).flat_map(|a| (a + 1..4).map(move |b| (a, b)));
+        let (a, b) = pairs.max_by(|x, y| from.quad[x.0].distance(from.quad[x.1]).total_cmp(&from.quad[y.0].distance(from.quad[y.1])))?;
+        let (was, is) = (from.quad[b] - from.quad[a], to.quad[b] - to.quad[a]);
+        let shortest = rounding.max(LEAST_LINE);
+        if !(was.hypot() > shortest && is.hypot() > shortest && is.is_finite()) {
+            return None;
+        }
+        let turn = was.cross(is).atan2(was.dot(is));
+        let scale = is.hypot() / was.hypot();
+        // A length that differs by rounding is the same one.
+        let scale = if (is.hypot() - was.hypot()).abs() <= 2.0 * rounding { 1.0 } else { scale };
+        // A box in perspective scaled along one side only does not keep the proportions of its line: it follows an even scale.
+        let followed = |across: f64| {
+            let factors = if along == 0 { (scale, across) } else { (across, scale) };
+            let follow = |state: &BoxState| state.scaled_about_pivot(factors.0, factors.1).turned_about_pivot(turn);
+            let by = to.quad[a] - follow(from).quad[a];
+            let state = |state: &BoxState| BoxState::new(follow(state).moved(by).quad, to.pivot);
+            let open = TransformRow { state: state(&self.open.state), ..self.open };
+            let row = Self { open, fold: state(&self.fold), ..*self }.folded();
+            near(&row.held, to, rounding).then_some(Self { held: *to, ..row })
+        };
+        followed(1.0).or_else(|| followed(scale))
     }
 }
 
@@ -268,8 +315,6 @@ struct Base {
     given: OpenRow,
     /// The start box.
     rect: Rect,
-    /// The flat row kept when the gesture began: one that the gesture only passes through does not replace it.
-    kept: Option<OpenRow>,
 }
 
 impl Bases {
@@ -278,18 +323,30 @@ impl Bases {
         self.running[field as usize].filter(|base| base.id == id)
     }
 
-    /// The app's row `held` as the fields edit it: with the open box while it is the last flat row an edit left, also
-    /// where the app moves that row. An undo can show another row, and a redo or a later undo this one again. `start` is
-    /// the box before the transform.
+    /// The app's row `held` as the fields edit it: with the open box while it is a flat row that an edit left, the one
+    /// shown first and then the latest, or the one shown as the app moved, turned or scaled it. An undo can show another
+    /// row, and a redo or a later undo that one again. `start` is the box before the transform.
     fn open(&mut self, held: TransformRow, start: Rect) -> OpenRow {
         let same_start = self.start == Some(start);
         self.start = Some(start);
         let left = self.left.take();
-        let kept = self.flat.and_then(|flat| flat.moved_to(&held, self.showing && same_start));
-        let kept = kept.or_else(|| left.and_then(|left| left.moved_to(&held, same_start)));
-        self.showing = kept.is_some();
-        self.flat = kept.or(self.flat);
-        kept.unwrap_or(OpenRow::new(held))
+        let known = self.shown.iter().chain(self.earlier.iter().rev()).chain(&left).find(|row| row.is(&held)).copied();
+        if left.is_some_and(|left| left.is(&held)) {
+            // The app keeps what the gesture left, so a later undo can come back to it.
+            self.remember(known);
+        }
+        self.shown = known.or_else(|| self.shown.or(left).and_then(|row| row.moved_to(&held, same_start)));
+        self.shown.unwrap_or(OpenRow::new(held))
+    }
+
+    /// Keeps `row` when it has a flat side, in place of an earlier one that gave the app the same box.
+    fn remember(&mut self, row: Option<OpenRow>) {
+        let Some(row) = row.filter(OpenRow::is_flat) else { return };
+        self.earlier.retain(|earlier| !earlier.is(&row.row()));
+        if self.earlier.len() >= EARLIER_ROWS {
+            self.earlier.remove(0);
+        }
+        self.earlier.push(row);
     }
 
     /// Ends the gesture `id` of `field` and gives its record. `restores` is false for a cancel that restores nothing: the
@@ -297,21 +354,18 @@ impl Bases {
     fn end(&mut self, field: TransformField, id: GestureId, restores: bool) -> Option<Base> {
         let base = self.of(field, id);
         self.running[field as usize] = None;
-        if let Some(base) = &base {
-            if !restores && self.showing {
-                self.left = self.flat;
-                self.showing = false;
-            }
-            self.flat = base.kept;
+        if base.is_some() && !restores {
+            self.left = self.shown.take();
         }
         base
     }
 
-    /// Takes `left`, the row an edit left, and keeps it when it has a flat side.
-    fn keep(&mut self, left: OpenRow) {
-        self.showing = left.is_flat();
-        if self.showing {
-            self.flat = Some(left);
+    /// Takes `left`, the row an edit left. When the edit is `settled`, and not a value that a gesture passes through, a row
+    /// with a flat side is kept for an undo.
+    fn keep(&mut self, left: OpenRow, settled: bool) {
+        self.shown = Some(left).filter(OpenRow::is_flat);
+        if settled {
+            self.remember(self.shown);
         }
     }
 }
@@ -925,8 +979,9 @@ impl Cells<'_> {
             }
             let Some((lifted, left)) = lift(&mut pass.bases, &row, &pass.open, &given, conversion, field, event) else { continue };
             if let Some(left) = left {
-                pass.bases.keep(left);
-                if !matches!(lifted, EditEvent::Update { .. }) {
+                let settled = !matches!(lifted, EditEvent::Update { .. });
+                pass.bases.keep(left, settled);
+                if settled {
                     row = left;
                 }
             }
@@ -954,7 +1009,8 @@ impl Cells<'_> {
         let aside = [0, 1].map(|axis| before.aside[axis] || before.flat[axis].is_some());
         let held = BoxState::new(shown.quad, pivot);
         let left = OpenRow { open: TransformRow { state, ..before.open }, fold, held, aside, ..before };
-        pass.bases.keep(left);
+        pass.bases.remember(Some(before));
+        pass.bases.keep(left, true);
         let event = EditEvent::set(Mixed::Same(before.row()), left.row(), self.name.clone(), None);
         self.report(cx, event, TransformSource::Reference);
     }
@@ -1210,7 +1266,9 @@ fn lift(
 ) -> Option<(EditEvent<TransformRow>, Option<OpenRow>)> {
     match event {
         EditEvent::Begin { id, label, doc_key, .. } => {
-            bases.running[field as usize] = Some(Base { id, began: *before, from: *from, given: *given, rect: conversion.rect, kept: bases.flat });
+            // The app may have moved, turned or scaled the row since an edit left it, and an undo comes back to it here.
+            bases.remember(Some(*before));
+            bases.running[field as usize] = Some(Base { id, began: *before, from: *from, given: *given, rect: conversion.rect });
             Some((EditEvent::begin(id, Mixed::Same(before.row()), label, doc_key), None))
         }
         EditEvent::Update { id, value: Some(value), .. } => {
@@ -1228,6 +1286,7 @@ fn lift(
             Some((EditEvent::cancel(id, reason, began.map(|began| Mixed::Same(began.row()))), began))
         }
         EditEvent::Set { after: Some(value), label, doc_key, .. } => {
+            bases.remember(Some(*before));
             let left = conversion.edit_open(from, field, value);
             Some((EditEvent::set(Mixed::Same(before.row()), left.row(), label, doc_key), Some(left)))
         }
