@@ -533,32 +533,101 @@ impl File {
     }
 }
 
+/// The box of a property.
+fn property(p: &Prop) -> Vec<u8> {
+    match p {
+        Prop::Icc(icc) => bx(b"colr", &[b"prof".as_slice(), icc].concat()),
+        Prop::Nclx(pr, tc, mc, full) => {
+            let mut c = b"nclx".to_vec();
+            for v in [pr, tc, mc] {
+                c.extend_from_slice(&v.to_be_bytes());
+            }
+            c.push(if *full { 0x80 } else { 0 });
+            bx(b"colr", &c)
+        }
+        Prop::Irot(a) => bx(b"irot", &[a & 3]),
+        Prop::Imir(a) => bx(b"imir", &[a & 1]),
+        Prop::Clap(w, h, ho, vo) => {
+            let mut c = Vec::new();
+            for v in [*w as i32, 1, *h as i32, 1, *ho, 1, *vo, 1] {
+                c.extend_from_slice(&v.to_be_bytes());
+            }
+            bx(b"clap", &c)
+        }
+    }
+}
+
+/// One image of an [`OverlaySpec`].
+pub struct Layer<'a> {
+    pub width: u32,
+    pub height: u32,
+    /// Where its top-left corner goes on the canvas.
+    pub at: (i32, i32),
+    pub sample: Sampler<'a>,
+    /// An alpha auxiliary image.
+    pub alpha: Option<&'a dyn Fn(u32, u32) -> u16>,
+    pub props: Vec<Prop>,
+}
+
+/// What [`build_overlay`] writes: a primary image of type `iovl` (ISO/IEC 23008-12, 6.6.2.2).
+pub struct OverlaySpec<'a> {
+    pub width: u32,
+    pub height: u32,
+    /// RGBA of the canvas where no image lies.
+    pub fill: [u16; 4],
+    /// Write sizes and offsets in 32 bits instead of 16.
+    pub wide: bool,
+    /// Bottom first.
+    pub layers: Vec<Layer<'a>>,
+    /// Properties of the overlay itself, in association order.
+    pub props: Vec<Prop>,
+}
+
+/// Writes the HEIF file `spec` describes, 8 bits per sample.
+pub fn build_overlay(spec: &OverlaySpec<'_>) -> Vec<u8> {
+    let mut f = File::default();
+    let mut data = vec![0u8, u8::from(spec.wide)];
+    data.extend(spec.fill.iter().flat_map(|v| v.to_be_bytes()));
+    let mut field = |v: i32| match spec.wide {
+        true => data.extend_from_slice(&v.to_be_bytes()),
+        false => data.extend_from_slice(&(v as i16).to_be_bytes()),
+    };
+    field(spec.width as i32);
+    field(spec.height as i32);
+    let mut layers = Vec::new();
+    for l in &spec.layers {
+        field(l.at.0);
+        field(l.at.1);
+        let id = f.image(l.width, l.height, 8, false, l.sample);
+        let props: Vec<_> = l.props.iter().map(|p| (f.prop(property(p)), true)).collect();
+        if let Some(it) = f.items.iter_mut().find(|i| i.id == id) {
+            it.props.extend(props);
+        }
+        if let Some(alpha) = l.alpha {
+            let aux = f.image(l.width, l.height, 8, true, &|x, y| [alpha(x, y), 0, 0]);
+            let auxc = f.prop(full_box(b"auxC", 0, b"urn:mpeg:hevc:2015:auxid:1\0"));
+            if let Some(it) = f.items.iter_mut().find(|i| i.id == aux) {
+                it.props.push((auxc, true));
+            }
+            f.refs.push((b"auxl", aux, vec![id]));
+        }
+        layers.push(id);
+    }
+    let ispe = full_box(b"ispe", 0, &[spec.width.to_be_bytes(), spec.height.to_be_bytes()].concat());
+    let mut props = vec![(f.prop(ispe), false)];
+    props.extend(spec.props.iter().map(|p| (f.prop(property(p)), true)));
+    let id = f.add(b"iovl", data, props);
+    f.refs.push((b"dimg", id, layers));
+    f.write(id)
+}
+
 /// Writes the HEIF file `spec` describes.
 pub fn build(spec: &Spec<'_>) -> Vec<u8> {
     let mut f = File { hvcc_padding: spec.hvcc_padding, ..File::default() };
     let primary = f.image(spec.width, spec.height, spec.bit_depth, false, spec.sample);
     let mut assoc = Vec::new();
     for p in &spec.props {
-        let b = match p {
-            Prop::Icc(icc) => bx(b"colr", &[b"prof".as_slice(), icc].concat()),
-            Prop::Nclx(pr, tc, mc, full) => {
-                let mut c = b"nclx".to_vec();
-                for v in [pr, tc, mc] {
-                    c.extend_from_slice(&v.to_be_bytes());
-                }
-                c.push(if *full { 0x80 } else { 0 });
-                bx(b"colr", &c)
-            }
-            Prop::Irot(a) => bx(b"irot", &[a & 3]),
-            Prop::Imir(a) => bx(b"imir", &[a & 1]),
-            Prop::Clap(w, h, ho, vo) => {
-                let mut c = Vec::new();
-                for v in [*w as i32, 1, *h as i32, 1, *ho, 1, *vo, 1] {
-                    c.extend_from_slice(&v.to_be_bytes());
-                }
-                bx(b"clap", &c)
-            }
-        };
+        let b = property(p);
         assoc.push((f.prop(b), true, matches!(p, Prop::Clap(..))));
     }
     if let Some(it) = f.items.iter_mut().find(|i| i.id == primary) {

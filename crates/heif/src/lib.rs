@@ -26,6 +26,8 @@ mod census;
 pub mod items;
 #[cfg(feature = "decode")]
 mod orient;
+#[cfg(feature = "decode")]
+mod overlay;
 /// Lossless synthetic HEIF files for tests, here and in the crates above (feature `test-support`,
 /// or its former name `testdata`).
 #[cfg(any(test, feature = "test-support"))]
@@ -124,7 +126,7 @@ pub struct Decoded {
 /// Why a file could not be decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// A valid file using something this decoder does not handle (image sequences, overlays…).
+    /// A valid file using something this decoder does not handle (image sequences, identity derivations…).
     Unsupported(&'static str),
     /// The image is larger than [`Options::max_pixels`] or holds an oversized box.
     Limit(String),
@@ -164,7 +166,7 @@ pub(crate) fn err(e: heic_rs::Error) -> Error {
     match e {
         heic_rs::Error::Unsupported(what) => Error::Unsupported(what),
         // The primary item is neither an HEVC picture nor a grid of them.
-        heic_rs::Error::MissingBox("hvcC") => Error::Unsupported("the image is an overlay, an identity derivation or not HEVC-coded"),
+        heic_rs::Error::MissingBox("hvcC") => Error::Unsupported("the image is an identity derivation or not HEVC-coded"),
         heic_rs::Error::PixelLimit { .. } | heic_rs::Error::BoxTooLarge { .. } => Error::Limit(e.to_string()),
         e => Error::Malformed(e.to_string()),
     }
@@ -199,14 +201,38 @@ fn probe_unguarded(bytes: &[u8]) -> Result<Info, Error> {
     // Counts the properties of every item that decoding reads, each time before heic-rs reads them.
     let mut reads = PropertyReads::within(&ctx);
     let id = ctx.meta.primary;
+    if let Some(overlay) = overlay::Overlay::read(&ctx, id)? {
+        return overlay.probe(&ctx, &mut reads);
+    }
+    let (info, _) = check_image(&ctx, id, &mut reads, &mut 0, || heic_rs::probe(bytes).map_err(open_error))?;
+    Ok(Info {
+        width: info.width,
+        height: info.height,
+        coded_width: info.coded_width,
+        coded_height: info.coded_height,
+        has_alpha: info.has_alpha,
+        bit_depth: info.bit_depth,
+    })
+}
+
+#[cfg(feature = "decode")]
+/// Refuses the image `id` (a coded picture or a grid of them) and its alpha image when reading them
+/// would cost more than a real file's, or when their coded bytes are not in the file. `describe` reads
+/// what the image declares, once that is known to be cheap. Returns that and the alpha image.
+fn check_image<T>(
+    ctx: &Context<'_>,
+    id: u32,
+    reads: &mut PropertyReads<'_, '_>,
+    visits: &mut usize,
+    describe: impl FnOnce() -> Result<T, Error>,
+) -> Result<(T, Option<u32>), Error> {
     // heic-rs 0.1.4 caps the size of what it assembles, not the work: an item built from other
     // items (`iloc` construction method 2) is rebuilt once per extent, so a chain of such items
     // multiplies at every level while each result stays small. Count those visits from the
     // `iloc` table before reconstructing anything: the primary item first (`heic_rs::probe` and
     // `Context::grid` both rebuild its descriptor), then its alpha plane and, when that is a grid,
     // its tiles, then every tile reference, repeats included.
-    let mut visits = 0_usize;
-    item_visits(&ctx, id, 0, &mut visits)?;
+    item_visits(ctx, id, 0, visits)?;
     reads.item(id)?;
     // `heic_rs::probe` reads an item without `ispe` from its parameter sets
     check_item_parameter_sets(&ctx.props(id).map_err(err)?)?;
@@ -218,20 +244,20 @@ fn probe_unguarded(bytes: &[u8]) -> Result<Info, Error> {
         None => vec![id],
     };
     reads.alpha_search(id)?;
-    let info = heic_rs::probe(bytes).map_err(open_error)?;
+    let described = describe()?;
     let alpha = ctx.alpha_item(id).map_err(err)?;
     if let Some(alpha) = alpha {
-        item_visits(&ctx, alpha, 0, &mut visits)?;
+        item_visits(ctx, alpha, 0, visits)?;
         // an alpha plane may be a grid too: its tiles are rebuilt when it is decoded
         if let Some((_, tiles)) = ctx.grid(alpha).map_err(err)? {
             for &tile in tiles.iter().filter(|&&tile| tile != alpha) {
-                item_visits(&ctx, tile, 0, &mut visits)?;
+                item_visits(ctx, tile, 0, visits)?;
             }
             reads.items(&tiles)?;
         }
     }
     for &item in coded.iter().filter(|&&item| item != id) {
-        item_visits(&ctx, item, 0, &mut visits)?;
+        item_visits(ctx, item, 0, visits)?;
     }
     // A `dimg` listing may name the same tile more than once, or tiles that are stored once, and
     // reconstructable items are moreover rebuilt for every extent that references them in heic-rs
@@ -239,27 +265,20 @@ fn probe_unguarded(bytes: &[u8]) -> Result<Info, Error> {
     // `bytes` by heic-rs) is held below one copy of the file, above which a repeat or chain
     // wants more bytes than exist. Order doesn't matter here: this only checks that every
     // tile's bytes lie in the file.
-    coded = first_with_coding(&ctx, &coded)?;
+    coded = first_with_coding(ctx, &coded)?;
     coded.sort_unstable();
     coded.dedup();
     let mut reconstructed = 0_usize;
     for item in coded {
         reconstructed = reconstructed.saturating_add(ctx.item_data(item).map_err(err)?.len());
-        if reconstructed > bytes.len() {
+        if reconstructed > ctx.file.len() {
             return Err(Error::Limit(format!(
                 "the container holds {reconstructed} bytes of item data, over the {} bytes of the file itself",
-                bytes.len()
+                ctx.file.len()
             )));
         }
     }
-    Ok(Info {
-        width: info.width,
-        height: info.height,
-        coded_width: info.coded_width,
-        coded_height: info.coded_height,
-        has_alpha: info.has_alpha,
-        bit_depth: info.bit_depth,
-    })
+    Ok((described, alpha))
 }
 
 #[cfg(feature = "decode")]
@@ -440,9 +459,12 @@ fn item_icc(reads: &mut PropertyReads<'_, '_>, id: u32) -> Option<Vec<u8>> {
 #[cfg(feature = "decode")]
 fn decode_unguarded(bytes: &[u8], options: &Options) -> Result<Decoded, Error> {
     // Refuses sequences with a clear message before anything else is read.
-    probe_unguarded(bytes)?;
+    let info = probe_unguarded(bytes)?;
     let ctx = Context::open(bytes).map_err(err)?;
-    let mut decoded = decode_item(&ctx, ctx.meta.primary, options, true)?;
+    let mut decoded = match overlay::Overlay::read(&ctx, ctx.meta.primary)? {
+        Some(overlay) => overlay.decode(&ctx, &info, options)?,
+        None => decode_item(&ctx, ctx.meta.primary, options, true)?,
+    };
     let (exif, xmp) = metadata(&ctx);
     decoded.exif = exif;
     decoded.xmp = xmp;
@@ -450,10 +472,8 @@ fn decode_unguarded(bytes: &[u8], options: &Options) -> Result<Decoded, Error> {
 }
 
 #[cfg(feature = "decode")]
-/// Decodes one image item (a coded picture or a grid of them) to RGB(A), alpha included when
-/// `with_alpha` and the item has an alpha auxiliary image.
-fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) -> Result<Decoded, Error> {
-    let p = ctx.props(id).map_err(err)?;
+/// Refuses an item with more transforms than a real one has.
+fn check_transforms(p: &ItemProps<'_>) -> Result<(), Error> {
     // heic-rs 0.1.4 keeps every associated transform and its [`orient::apply`] allocates the
     // full picture again for each: a file could chain the repetition and multiply decode CPU
     // without changing any checked size. Real files carry at most one `clap`, `irot` and
@@ -461,6 +481,15 @@ fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) 
     if p.transforms.len() > MAX_TRANSFORMS {
         return Err(Error::Limit(format!("the image carries {} transform properties, over the {MAX_TRANSFORMS}-property cap", p.transforms.len())));
     }
+    Ok(())
+}
+
+#[cfg(feature = "decode")]
+/// Decodes one image item (a coded picture or a grid of them) to RGB(A), alpha included when
+/// `with_alpha` and the item has an alpha auxiliary image.
+fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) -> Result<Decoded, Error> {
+    let p = ctx.props(id).map_err(err)?;
+    check_transforms(&p)?;
     let limit = options.max_pixels;
     // The declared sizes are refused before anything is decoded or allocated (an item without
     // `ispe` takes its size from its parameter sets, checked first).
@@ -995,6 +1024,9 @@ fn metadata(ctx: &Context<'_>) -> (Option<Vec<u8>>, Option<String>) {
 #[cfg(test)]
 #[cfg(feature = "decode")]
 mod tests_icc;
+#[cfg(test)]
+#[cfg(feature = "decode")]
+mod tests_overlay;
 #[cfg(test)]
 #[cfg(feature = "decode")]
 mod tests_synthetic;
