@@ -3,7 +3,7 @@
 
 use std::ops::RangeInclusive;
 
-use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed};
+use craft_behavior::{ColumnWidth, EditEvent, EditEvents, IconId, Mixed};
 use craft_theme::Srgba;
 use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Checkbox, Swatch};
@@ -21,8 +21,8 @@ use egui::{Response, Ui};
 
 use super::paragraph::{INDENT_RANGE, SPACE_RANGE};
 use super::rows::{
-    LeadingField, LengthRow, Lengths, PlainRow, RowLook, RowMode, Toggle, at_decimals, family_field, hidden_side, leading_menu, leading_row, mark,
-    mixed, named_leading_row, number_change, number_presets, plain, select_row, size_menu, string_entries, toggle_row,
+    LeadingField, LengthRow, Lengths, PlainRow, RowAlerts, RowLook, RowMode, Toggle, at_decimals, family_field, hidden_side, leading_menu,
+    leading_row, mark, mixed, named_leading_row, number_change, number_presets, plain, select_row, size_menu, string_entries, toggle_row,
 };
 use super::{
     AUTO_LEADING, BaselinePosition, Caps, CharacterChange, CharacterValues, CharacterWords, FINE_LEADING_RANGE, FINE_SIZE_RANGE, Kerning,
@@ -202,12 +202,15 @@ pub struct TextStyleOptionsOutput {
     /// The editor asks to close.
     pub closed: bool,
     /// With [`checked_entries`](TextStyleOptions::checked_entries), a number typed into the size, leading, kerning,
-    /// tracking or baseline shift field outside its range was clamped to the nearest limit, in the pass it committed.
+    /// tracking, baseline shift, indent or space field outside its range was clamped to the nearest limit, in the pass it committed.
     /// The edit in [`Self::edits`] carries the kept value; the host words the report as its out-of-range alert.
     pub out_of_range: Option<RangeAlert>,
     /// With [`checked_entries`](TextStyleOptions::checked_entries), the size field let go of text that is no number, in
     /// that pass. The size stays as it was; the host words the report as its invalid-entry alert over the range.
     pub invalid_size: Option<RangeAlert>,
+    /// With [`checked_entries`](TextStyleOptions::checked_entries), an indent field let go of text that is no number, in
+    /// that pass. The indent stays as it was; the host words the report as its invalid-entry alert over the range.
+    pub invalid_indent: Option<RangeAlert>,
 }
 
 impl Outcome for TextStyleOptionsOutput {
@@ -259,17 +262,36 @@ pub struct TextStyleOptions<'a> {
     /// Under the app's [`NumberEnter::Commits`] the number fields keep every Enter.
     #[prop(into)]
     page: Option<Label>,
-    /// The number fields take values as a character style's options do in the reference application (photocraft#28054):
-    /// a size and a leading shown in points go down to 0.01 pt, automatic leading reads "(Auto)" and can be typed, a
-    /// typed tracking is rounded to a whole number, and Shift+Up and Shift+Down add ten to a size in points as it is. A
-    /// typed number outside its range is reported in [`TextStyleOptionsOutput::out_of_range`], and text that is no
-    /// number in the size field in [`TextStyleOptionsOutput::invalid_size`]. The paragraph rows are unchanged.
+    /// The number fields take values as a style's options do in the reference application (photocraft#28054, #29178): a
+    /// size and a leading shown in points go down to 0.01 pt, automatic leading reads "(Auto)" and can be typed, and a
+    /// typed tracking is rounded to a whole number. A typed number outside its range is reported in
+    /// [`TextStyleOptionsOutput::out_of_range`].
+    ///
+    /// For a character style, Shift+Up and Shift+Down add ten to a size in points as it is, and text that is no number
+    /// in the size field is reported in [`TextStyleOptionsOutput::invalid_size`]. For a paragraph style (the values have
+    /// a [`paragraph`](StyleOptionValues::paragraph)), Up and Down add 0.05 to a start indent in points as it is and
+    /// 0.5 with Shift, and such text in an indent is reported in [`TextStyleOptionsOutput::invalid_indent`].
     #[prop(flag)]
     checked_entries: bool,
     /// The family field is craft-font-manager's font picker over `source`.
     #[cfg(feature = "font-picker")]
     #[prop(name = "font_picker")]
     picker: Option<FontPickerSource<'a>>,
+}
+
+/// What Up and Down add to the start indent of a paragraph style, in points, and the decimals that show it.
+const INDENT_ARROW_STEP: f64 = 0.05;
+const INDENT_DECIMALS: usize = 2;
+
+/// An indent row. With `checked` it reports a clamped number and text that is no number; with `fine_step` Up and Down
+/// add [`INDENT_ARROW_STEP`] to the value as it is.
+fn indent_row(lengths: &Lengths<'_>, ui: &mut Ui, row: LengthRow<'_>, checked: bool, fine_step: bool) -> (EditEvents<Option<f64>>, RowAlerts) {
+    let look = RowLook { reports_text: checked, arrow_step: fine_step.then_some(INDENT_ARROW_STEP), ..RowLook::default() };
+    let Some(out) = lengths.row_output(ui, row, None, fine_step.then_some(INDENT_DECIMALS), RowMode::Panel, look) else {
+        return Default::default();
+    };
+    let alerts = if checked { RowAlerts { out_of_range: out.out_of_range, invalid_entry: out.invalid_entry } } else { RowAlerts::default() };
+    (out.edit.events, alerts)
 }
 
 impl<'a> TextStyleOptions<'a> {
@@ -317,7 +339,7 @@ impl<'a> TextStyleOptions<'a> {
         let painted = |range: &RangeInclusive<f64>, held: Option<f32>| {
             if fine { fraction_decimals(&units, unit, range.clone(), held.map(f64::from)) } else { None }
         };
-        let (mut out_of_range, mut invalid_size) = (None, None);
+        let (mut out_of_range, mut invalid_size, mut invalid_indent) = (None, None, None);
 
         let size_presets = size_menu(&units, unit);
         let leading_presets = leading_menu(&cw, values.character.leading, &size_presets);
@@ -413,7 +435,9 @@ impl<'a> TextStyleOptions<'a> {
                             presets: &size_presets,
                             disabled: None,
                         };
-                        let look = RowLook { reports_text: checked, shift_adds_ten: fine, ..RowLook::default() };
+                        // In a paragraph style's options the size keeps its steps, and text that is no number goes unreported.
+                        let of_character = values.paragraph.is_none();
+                        let look = RowLook { reports_text: checked && of_character, shift_adds_ten: fine && of_character, ..RowLook::default() };
                         let Some(out) = lengths.row_output(ui, row, None, painted(&size_range, c.size), RowMode::Panel, look) else {
                             return Vec::new();
                         };
@@ -515,7 +539,9 @@ impl<'a> TextStyleOptions<'a> {
                             presets: &[],
                             disabled: None,
                         };
-                        let (event, _) = lengths.row(ui, row);
+                        let (event, alerts) = indent_row(&lengths, ui, row, checked, false);
+                        out_of_range = out_of_range.take().or(alerts.out_of_range);
+                        invalid_indent = invalid_indent.take().or(alerts.invalid_entry);
                         paragraph_changes(number_change(event, ParagraphChange::FirstLineIndent))
                     }),
                     StyleAttribute::StartIndent => include_row(ui, &words, columns, attribute, on, |ui| {
@@ -527,7 +553,9 @@ impl<'a> TextStyleOptions<'a> {
                             presets: &[],
                             disabled: None,
                         };
-                        let (event, _) = lengths.row(ui, row);
+                        let (event, alerts) = indent_row(&lengths, ui, row, checked, fine);
+                        out_of_range = out_of_range.take().or(alerts.out_of_range);
+                        invalid_indent = invalid_indent.take().or(alerts.invalid_entry);
                         paragraph_changes(number_change(event, ParagraphChange::StartIndent))
                     }),
                     StyleAttribute::EndIndent => include_row(ui, &words, columns, attribute, on, |ui| {
@@ -539,7 +567,9 @@ impl<'a> TextStyleOptions<'a> {
                             presets: &[],
                             disabled: None,
                         };
-                        let (event, _) = lengths.row(ui, row);
+                        let (event, alerts) = indent_row(&lengths, ui, row, checked, false);
+                        out_of_range = out_of_range.take().or(alerts.out_of_range);
+                        invalid_indent = invalid_indent.take().or(alerts.invalid_entry);
                         paragraph_changes(number_change(event, ParagraphChange::EndIndent))
                     }),
                     StyleAttribute::SpaceBefore => include_row(ui, &words, columns, attribute, on, |ui| {
@@ -551,7 +581,8 @@ impl<'a> TextStyleOptions<'a> {
                             presets: &[],
                             disabled: None,
                         };
-                        let (event, _) = lengths.row(ui, row);
+                        let (event, _, alerts) = lengths.panel_row(ui, row, None, None, None, false);
+                        out_of_range = out_of_range.take().or(alerts.out_of_range.filter(|_| checked));
                         paragraph_changes(number_change(event, ParagraphChange::SpaceBefore))
                     }),
                     StyleAttribute::SpaceAfter => include_row(ui, &words, columns, attribute, on, |ui| {
@@ -563,7 +594,8 @@ impl<'a> TextStyleOptions<'a> {
                             presets: &[],
                             disabled: None,
                         };
-                        let (event, _) = lengths.row(ui, row);
+                        let (event, _, alerts) = lengths.panel_row(ui, row, None, None, None, false);
+                        out_of_range = out_of_range.take().or(alerts.out_of_range.filter(|_| checked));
                         paragraph_changes(number_change(event, ParagraphChange::SpaceAfter))
                     }),
                     StyleAttribute::Hyphenate => include_row(ui, &words, columns, attribute, on, |ui| {
@@ -632,7 +664,7 @@ impl<'a> TextStyleOptions<'a> {
                 body(ui);
             }
         });
-        TextStyleOptionsOutput { response: shown.output, edits, requests, closed, out_of_range, invalid_size }
+        TextStyleOptionsOutput { response: shown.output, edits, requests, closed, out_of_range, invalid_size, invalid_indent }
     }
 }
 
