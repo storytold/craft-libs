@@ -1,7 +1,13 @@
-//! FilmCraft `.fcproj` JSON envelope, version detection and historical migrations.
+//! FilmCraft `.fcproj` JSON envelope, version detection, historical migrations, and project thumbnails.
 //! Project and editor-view types are supplied by the caller.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 pub mod records;
+pub mod thumbnail;
+
+pub use thumbnail::{
+    MAX_THUMBNAIL_BYTES, MAX_THUMBNAIL_SIDE, READ_LIMIT, THUMBNAIL_KEY, THUMBNAIL_SIDE, Thumbnail, ThumbnailError, ThumbnailFormat, ThumbnailImage,
+    find_thumbnail, read_thumbnail, scan_thumbnail,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -50,14 +56,136 @@ pub struct EnvelopeOut<'a, P, V> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<&'a V>,
 }
-/// Parsed envelope. View parsing remains optional to preserve forward compatibility.
-#[derive(Deserialize)]
+
+/// Serialized current-schema envelope with an optional thumbnail placed before `generator` and `project`.
+#[derive(Serialize)]
+struct EnvelopeWithThumbnail<'a, P, V> {
+    format: &'static str,
+    schema_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thumbnail: Option<thumbnail::ThumbnailJson>,
+    generator: String,
+    project: &'a P,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    view: Option<&'a V>,
+}
+
+/// Parsed envelope. View and thumbnail parsing remain optional to preserve forward compatibility;
+/// an unreadable or out-of-limits thumbnail is dropped (`None`) rather than failing a load.
 pub struct EnvelopeIn<P> {
-    #[serde(default)]
     pub generator: Option<String>,
     pub project: P,
-    #[serde(default)]
     pub view: Option<Value>,
+    pub thumbnail: Option<Thumbnail>,
+}
+
+impl<'de, P: Deserialize<'de>> Deserialize<'de> for EnvelopeIn<P> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        enum Field {
+            Generator,
+            Project,
+            View,
+            Thumbnail,
+            Unknown,
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct FieldVisitor;
+                impl serde::de::Visitor<'_> for FieldVisitor {
+                    type Value = Field;
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str("an envelope field name")
+                    }
+                    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(match v {
+                            "generator" => Field::Generator,
+                            "project" => Field::Project,
+                            "view" => Field::View,
+                            THUMBNAIL_KEY => Field::Thumbnail,
+                            _ => Field::Unknown,
+                        })
+                    }
+                    fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E> {
+                        Ok(match v {
+                            b"generator" => Field::Generator,
+                            b"project" => Field::Project,
+                            b"view" => Field::View,
+                            b"thumbnail" => Field::Thumbnail,
+                            _ => Field::Unknown,
+                        })
+                    }
+                }
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct EnvelopeVisitor<P>(std::marker::PhantomData<P>);
+        impl<'de, P: Deserialize<'de>> serde::de::Visitor<'de> for EnvelopeVisitor<P> {
+            type Value = EnvelopeIn<P>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a FilmCraft project envelope")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut generator: Option<Option<String>> = None;
+                let mut project: Option<P> = None;
+                let mut view: Option<Option<Value>> = None;
+                let mut thumbnail: Option<Thumbnail> = None;
+                let mut thumbnail_seen = false;
+
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::Generator => {
+                            if generator.is_some() {
+                                return Err(serde::de::Error::duplicate_field("generator"));
+                            }
+                            generator = Some(map.next_value()?);
+                        }
+                        Field::Project => {
+                            if project.is_some() {
+                                return Err(serde::de::Error::duplicate_field("project"));
+                            }
+                            project = Some(map.next_value()?);
+                        }
+                        Field::View => {
+                            if view.is_some() {
+                                return Err(serde::de::Error::duplicate_field("view"));
+                            }
+                            view = Some(map.next_value()?);
+                        }
+                        Field::Thumbnail => {
+                            if thumbnail_seen {
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                thumbnail = None;
+                            } else {
+                                thumbnail_seen = true;
+                                thumbnail = map.next_value_seed(thumbnail::OptionalThumbnailSeed)?;
+                            }
+                        }
+                        Field::Unknown => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+
+                let project = project.ok_or_else(|| serde::de::Error::missing_field("project"))?;
+                Ok(EnvelopeIn { generator: generator.flatten(), project, view: view.flatten(), thumbnail })
+            }
+        }
+
+        deserializer.deserialize_map(EnvelopeVisitor(std::marker::PhantomData))
+    }
+}
+
+/// Fallback current-schema envelope that ignores `thumbnail` via `IgnoredAny`, preserving
+/// duplicate-key checks on `generator`, `project`, and `view`.
+#[derive(Deserialize)]
+struct EnvelopeIgnoringThumbnail<P> {
+    #[serde(default)]
+    generator: Option<String>,
+    project: P,
+    #[serde(default)]
+    view: Option<Value>,
 }
 /// Serialize the current envelope, with optional editor view and caller-provided generator.
 pub fn encode<P: Serialize, V: Serialize>(project: &P, view: Option<&V>, generator: String, pretty: bool) -> Vec<u8> {
@@ -66,12 +194,46 @@ pub fn encode<P: Serialize, V: Serialize>(project: &P, view: Option<&V>, generat
     result.unwrap_or_default()
 }
 
+/// Serialize the current envelope with optional editor view and optional thumbnail.
+///
+/// When a thumbnail is present it is written under [`THUMBNAIL_KEY`] before `generator` and
+/// `project`, so [`read_thumbnail`] and [`scan_thumbnail`] find it by reading only the start of the
+/// file. When `thumbnail` is `None`, the output matches [`encode`].
+pub fn encode_with_thumbnail<P: Serialize, V: Serialize>(
+    project: &P,
+    view: Option<&V>,
+    thumbnail: Option<&Thumbnail>,
+    generator: String,
+    pretty: bool,
+) -> Vec<u8> {
+    let envelope = EnvelopeWithThumbnail {
+        format: FORMAT_ID,
+        schema_version: SCHEMA_VERSION,
+        thumbnail: thumbnail.map(Thumbnail::to_json),
+        generator,
+        project,
+        view,
+    };
+    let result = if pretty { serde_json::to_vec_pretty(&envelope) } else { serde_json::to_vec(&envelope) };
+    result.unwrap_or_default()
+}
+
 /// Decode an envelope, migrating older documents while retaining the current-version fast path.
 pub fn decode<P: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<(EnvelopeIn<P>, u32), FormatError> {
     let found = detect_bytes(bytes)?;
     if found == SCHEMA_VERSION {
-        let env = serde_json::from_slice(bytes).map_err(|e| FormatError::Corrupt(e.to_string()))?;
-        return Ok((env, found));
+        match serde_json::from_slice::<EnvelopeIn<P>>(bytes) {
+            Ok(env) => return Ok((env, found)),
+            Err(first_err) => {
+                // If parsing failed only because `thumbnail` held a token (such as an out-of-range
+                // number like `1e400`) that `deserialize_any` rejects before the visitor runs,
+                // re-parse while skipping `thumbnail` via `IgnoredAny` and drop the thumbnail.
+                if let Ok(env) = serde_json::from_slice::<EnvelopeIgnoringThumbnail<P>>(bytes) {
+                    return Ok((EnvelopeIn { generator: env.generator, project: env.project, view: env.view, thumbnail: None }, found));
+                }
+                return Err(FormatError::Corrupt(first_err.to_string()));
+            }
+        }
     }
     let doc: Value = serde_json::from_slice(bytes).map_err(|e| FormatError::Corrupt(e.to_string()))?;
     let doc = migrate_with(MIGRATIONS, doc, found)?;
@@ -426,5 +588,216 @@ mod tests {
         assert!(matches!(detect_bytes(br#"{"schema_version":0}"#), Err(FormatError::TooOld { found: 0, oldest: 1 })));
         assert!(matches!(detect_bytes(b"{"), Err(FormatError::Corrupt(_))));
         assert!(matches!(migrate_with(MIGRATIONS, json!([]), 1), Err(FormatError::Migration { from: 1, .. })));
+    }
+
+    #[test]
+    fn thumbnail_round_trips_beside_project_and_bad_thumbnails_never_block_decode() {
+        let project = json!({"items": {}, "root": {}, "name": "Thumb"});
+        let view = json!({"active": 1});
+        let px: Vec<u8> = (0..640 * 360).flat_map(|i| [(i % 251) as u8, 40, 200, 255]).collect();
+        let thumb = Thumbnail::from_rgba8(640, 360, &px).unwrap();
+        for pretty in [false, true] {
+            let plain = encode(&project, Some(&view), "FilmCraft test".into(), pretty);
+            assert_eq!(encode_with_thumbnail(&project, Some(&view), None, "FilmCraft test".into(), pretty), plain);
+            let (plain_env, _): (EnvelopeIn<Value>, _) = decode(&plain).unwrap();
+            assert_eq!(plain_env.thumbnail, None);
+            assert_eq!(scan_thumbnail(&plain), None);
+
+            let bytes = encode_with_thumbnail(&project, Some(&view), Some(&thumb), "FilmCraft test".into(), pretty);
+            let (env, version): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            assert_eq!(env.project, project);
+            assert_eq!(env.view, Some(view.clone()));
+            assert_eq!(env.thumbnail.as_ref(), Some(&thumb));
+
+            // Written before `project` so streaming scan works from a prefix alone.
+            let text = String::from_utf8(bytes.clone()).unwrap();
+            let cut = text.find("\"project\"").unwrap();
+            assert_eq!(scan_thumbnail(&bytes[..cut + 12]).as_ref(), Some(&thumb));
+        }
+
+        let mut doc: Value =
+            serde_json::from_slice(&encode_with_thumbnail(&project, None::<&Value>, Some(&thumb), "FilmCraft test".into(), false)).unwrap();
+        let data = doc[THUMBNAIL_KEY]["data"].clone();
+        let huge = "A".repeat(4 * 1024 * 1024);
+        for junk in [
+            json!(7),
+            Value::Null,
+            json!([1, 2, 3]),
+            json!({"format": "jpeg", "width": 320, "height": 180, "data": "%%%"}),
+            json!({"format": "jpeg", "width": -1, "height": 180, "data": data}),
+            json!({"format": "jpeg", "width": 99999, "height": 99999, "data": data}),
+            json!({"format": "jpeg", "width": 320, "height": 180, "data": huge}),
+            json!({"format": "webp", "width": 320, "height": 180, "data": data}),
+        ] {
+            doc[THUMBNAIL_KEY] = junk.clone();
+            let bytes = serde_json::to_vec(&doc).unwrap();
+            let (env, _): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap_or_else(|e| panic!("{junk}: a bad thumbnail stopped decode: {e}"));
+            assert_eq!((env.thumbnail, &env.project), (None, &project), "{junk}");
+            assert_eq!(scan_thumbnail(&bytes), None);
+        }
+
+        // Older schema with a thumbnail beside it migrates and preserves the thumbnail.
+        doc[THUMBNAIL_KEY] = thumb.to_value();
+        doc["schema_version"] = Value::from(SCHEMA_VERSION - 1);
+        let (env, version): (EnvelopeIn<Value>, _) = decode(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert_eq!(version, SCHEMA_VERSION - 1);
+        assert_eq!(env.thumbnail, Some(thumb));
+    }
+
+    #[test]
+    fn long_generator_does_not_push_thumbnail_past_read_limit() {
+        let project = json!({"items": {}, "root": {}});
+        let px = vec![128u8; 4 * 4 * 4];
+        let thumb = Thumbnail::from_rgba8(4, 4, &px).unwrap();
+        let long_generator = "g".repeat(READ_LIMIT as usize);
+        for pretty in [false, true] {
+            let plain = encode(&project, None::<&Value>, long_generator.clone(), pretty);
+            assert_eq!(encode_with_thumbnail(&project, None::<&Value>, None, long_generator.clone(), pretty), plain);
+
+            let bytes = encode_with_thumbnail(&project, None::<&Value>, Some(&thumb), long_generator.clone(), pretty);
+            let prefix = &bytes[..bytes.len().min(READ_LIMIT as usize)];
+            assert_eq!(scan_thumbnail(prefix).as_ref(), Some(&thumb));
+        }
+    }
+
+    #[test]
+    fn mismatched_thumbnail_dimensions_and_deeply_nested_thumbnail_drop_to_none() {
+        let project = json!({"items": {}, "root": {}});
+        let thumb_2x2 = Thumbnail::from_rgba8(2, 2, &[200u8; 2 * 2 * 4]).unwrap();
+        let mut wrong_width = thumb_2x2.to_value();
+        wrong_width["width"] = json!(1);
+        assert_eq!(Thumbnail::from_value(wrong_width.clone()), None);
+
+        let mismatched = json!({
+            "format": FORMAT_ID,
+            "schema_version": SCHEMA_VERSION,
+            "thumbnail": wrong_width,
+            "project": project,
+        });
+        let mismatched_bytes = serde_json::to_vec(&mismatched).unwrap();
+        let (env, version): (EnvelopeIn<Value>, _) = decode(&mismatched_bytes).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(env.thumbnail, None);
+        assert_eq!(env.project, project);
+        assert_eq!(scan_thumbnail(&mismatched_bytes), None);
+        assert_eq!(find_thumbnail(&mismatched_bytes), None);
+
+        let nested = format!("{}null{}", "[".repeat(130), "]".repeat(130));
+        let nested_obj = format!("{}null{}", r#"{"a":"#.repeat(130), "}".repeat(130));
+        let thumb_b64 = thumb_2x2.to_value()["data"].as_str().unwrap().to_owned();
+        for bad_thumb in [
+            nested.clone(),
+            format!(r#"{{"format":"jpeg","width":{nested},"height":2,"data":"{thumb_b64}"}}"#),
+            format!(r#"{{"format":"jpeg","width":{nested_obj},"height":2,"data":"{thumb_b64}"}}"#),
+            format!(r#"{{"format":"jpeg","width":2,"height":2,"data":{nested}}}"#),
+            format!(r#"{{"format":{nested},"width":2,"height":2,"data":"{thumb_b64}"}}"#),
+            format!(r#"{{"format":"jpeg","format":"jpeg","width":2,"height":2,"data":"{thumb_b64}"}}"#),
+        ] {
+            let deep_bytes = format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"thumbnail":{bad_thumb},"project":{{"items":{{}},"root":{{}}}}}}"#
+            )
+            .into_bytes();
+            assert_eq!(detect_bytes(&deep_bytes).unwrap(), SCHEMA_VERSION);
+            let (env, version): (EnvelopeIn<Value>, _) = decode(&deep_bytes).unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            assert_eq!(env.thumbnail, None);
+            assert_eq!(env.project, project);
+            assert_eq!(scan_thumbnail(&deep_bytes), None);
+        }
+
+        // Unknown keys (even deeply nested) beside valid thumbnail fields are ignored cleanly.
+        let with_deep_extra = format!(
+            r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"thumbnail":{{"format":"jpeg","width":2,"height":2,"extra":{nested},"data":"{thumb_b64}"}},"project":{{"items":{{}},"root":{{}}}}}}"#
+        )
+        .into_bytes();
+        let (env, version): (EnvelopeIn<Value>, _) = decode(&with_deep_extra).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(env.thumbnail, Some(thumb_2x2));
+        assert_eq!(env.project, project);
+    }
+
+    #[test]
+    fn raw_value_sentinel_object_survives_decode_unchanged() {
+        let sentinel = json!({"$serde_json::private::RawValue": "null"});
+        let project = json!({
+            "items": {"1": {"id": 1, "meta": sentinel.clone()}},
+            "root": {"id": 0, "children": [{"Item": 1}]},
+            "sentinel": sentinel.clone(),
+        });
+        let bytes = encode(&project, None::<&Value>, "FilmCraft test".into(), false);
+        let (env, version): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(env.project, project);
+        assert!(env.project["sentinel"].is_object());
+        assert_eq!(env.project["sentinel"], sentinel);
+        assert_eq!(env.project["items"]["1"]["meta"], sentinel);
+
+        // Older schema path (parsed through serde_json::Value + migrations) also preserves it.
+        let legacy = json!({
+            "format": FORMAT_ID,
+            "schema_version": SCHEMA_VERSION - 1,
+            "project": project,
+        });
+        let (env, version): (EnvelopeIn<Value>, _) = decode(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(version, SCHEMA_VERSION - 1);
+        assert_eq!(env.project["sentinel"], sentinel);
+        assert_eq!(env.project["items"]["1"]["meta"], sentinel);
+    }
+
+    #[test]
+    fn duplicate_envelope_thumbnail_keys_and_out_of_range_thumbnail_numbers_drop_to_none() {
+        let project = json!({"items": {}, "root": {}});
+        let thumb = Thumbnail::from_rgba8(2, 2, &[200u8; 2 * 2 * 4]).unwrap();
+        let thumb_json = serde_json::to_string(&thumb.to_json()).unwrap();
+        let thumb_b64 = thumb.to_value()["data"].as_str().unwrap().to_owned();
+
+        // Repeated envelope-level `thumbnail` keys discard the thumbnail without failing decode.
+        for dup_doc in [
+            format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"thumbnail":null,"thumbnail":null,"project":{{"items":{{}},"root":{{}}}}}}"#
+            ),
+            format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"thumbnail":{thumb_json},"thumbnail":{thumb_json},"project":{{"items":{{}},"root":{{}}}}}}"#
+            ),
+            format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"thumbnail":{thumb_json},"thumbnail":null,"project":{{"items":{{}},"root":{{}}}}}}"#
+            ),
+        ] {
+            let (env, version): (EnvelopeIn<Value>, _) = decode(dup_doc.as_bytes()).unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            assert_eq!(env.thumbnail, None, "{dup_doc}");
+            assert_eq!(env.project, project);
+        }
+
+        // Duplicate `project`, `generator`, and `view` keys remain rejected.
+        for bad_dup in [
+            format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"project":{{"items":{{}},"root":{{}}}},"project":{{"items":{{}},"root":{{}}}}}}"#
+            ),
+            format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"generator":"a","generator":"b","project":{{"items":{{}},"root":{{}}}}}}"#
+            ),
+            format!(r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"view":null,"view":null,"project":{{"items":{{}},"root":{{}}}}}}"#),
+        ] {
+            assert!(matches!(decode::<Value>(bad_dup.as_bytes()), Err(FormatError::Corrupt(_))), "{bad_dup}");
+        }
+
+        // Out-of-range numbers as the whole thumbnail or a recognized field are dropped without failing decode.
+        for overflow_thumb in ["1e400".to_owned(), format!(r#"{{"format":"jpeg","width":1e400,"height":2,"data":"{thumb_b64}"}}"#)] {
+            let doc = format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"thumbnail":{overflow_thumb},"project":{{"items":{{}},"root":{{}}}}}}"#
+            );
+            let (env, version): (EnvelopeIn<Value>, _) = decode(doc.as_bytes()).unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            assert_eq!(env.thumbnail, None, "{overflow_thumb}");
+            assert_eq!(env.project, project);
+            assert_eq!(scan_thumbnail(doc.as_bytes()), None);
+        }
+
+        // Out-of-range numbers in `project` still fail decode.
+        let overflow_project =
+            format!(r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"project":{{"items":{{}},"root":{{}},"bad":1e400}}}}"#);
+        assert!(matches!(decode::<Value>(overflow_project.as_bytes()), Err(FormatError::Corrupt(_))));
     }
 }
