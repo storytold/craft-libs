@@ -1133,10 +1133,10 @@ impl<'a> BezierOverlay<'a> {
 
     /// Whether an ⌥ drag from a part of `path` moves a copy of the part's subpath instead of the subpath itself.
     fn copies(&self, mods: Mods, paths: &[EditPath], path: u64) -> bool {
-        // pc: crates/ui-egui/src/tools/direct_select.rs `alt_duplicates` (#13211): the reference application was not
-        // measured with ⌘, Ctrl or ⇧ held too; those move the subpath. Under DirectConvert the ⌘ is the one that made
-        // the pointer Direct Selection, and the reference application's shortcut tables have ⌘⌥ drags of the Pen, Path
-        // Selection and Direct Selection on a path copy it.
+        // PhotoCraft #13211 (segments), #33524 (anchors): the reference application was not measured with ⌘, Ctrl or ⇧
+        // held too; those move the subpath. Under DirectConvert the ⌘ is the one that made the pointer Direct Selection,
+        // and the reference application's shortcut tables have ⌘⌥ drags of the Pen, Path Selection and Direct Selection
+        // on a path copy it.
         matches!(self.tool, BezierTool::Direct | BezierTool::AddAnchor | BezierTool::DirectConvert)
             && (!mods.cmd || self.tool == BezierTool::DirectConvert)
             && !mods.ctrl
