@@ -1161,6 +1161,13 @@ fn a_fill_stroke_panels_spectrum_stops_growing_in_a_tall_panel() {
     assert!((tall.1.top() - tall.0.bottom() - (short.1.top() - short.0.bottom())).abs() < 0.5, "the chip stays next to it: {tall:?}");
 }
 
+/// The Color Wheel warns about an unprintable colour as the sliders and cubes do (photocraft#27634).
+#[trial]
+fn the_color_wheel_shows_the_out_of_gamut_chip() {
+    let shown = shown_fields(ColorPanelLayout::ForegroundBackground, ColorPanelMode::ColorWheel, RED, Some(PickedColor::rgb(RED)));
+    assert!(shown.gamut_chip, "pure red is outside the CMYK gamut");
+}
+
 /// The out-of-gamut and web-color chips a panel shows, by their tips.
 fn shown_chips(fixture: &Fixture) -> (bool, bool) {
     let gamut = fixture.by_label("Out of gamut for printing: click for the nearest printable color").is_some();
