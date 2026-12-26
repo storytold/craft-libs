@@ -174,8 +174,9 @@ pub struct DockConfig {
     pub flyout_float_button: bool,
     /// The header of a docked iconic column's flyout shows a double arrow before the panel menu button, pointing to the
     /// column; a press closes the flyout and focuses the icon of the panel it showed. The layout does not change, so it
-    /// works while the dock is locked. Off: the flyout's header has no such button. A floating window's flyouts never
-    /// show it.
+    /// works while the dock is locked. With the panel menu at the header's start, the arrow stands at its end. Off: the
+    /// flyout's header has no such button. A floating window's flyouts and a group the host draws
+    /// ([`DockPanels::group_view`](super::DockPanels::group_view)) never show it.
     pub flyout_collapse_button: bool,
     /// Where a panel menu lists the dock's own rows: after the host's rows ([`DockMenuOrder::HostFirst`]), or before
     /// them, closing first ([`DockMenuOrder::DockFirst`]).

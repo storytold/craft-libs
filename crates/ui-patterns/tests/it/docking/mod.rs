@@ -8,7 +8,7 @@ pub(crate) mod render;
 
 pub(crate) mod body_drag;
 pub(crate) mod current_outline;
-mod flyout_collapse;
+pub(crate) mod flyout_collapse;
 pub(crate) mod flyout_content;
 pub(crate) mod flyout_float;
 pub(crate) mod flyout_focus;

@@ -49,6 +49,8 @@ const ICON_MENU_AT: &str = "icon_menu_at";
 const ICON_MENU_ASKED: &str = "icon_menu_asked";
 /// The panel whose flyout `overlay::end_popups` closed and which a read-only or disabled column's value still names.
 const ENDED_FLYOUT: &str = "ended_flyout";
+/// The panel whose icon opened the flyout, which the flyout's scope gives the focus back to.
+const OPENED_FROM: &str = "opened_from";
 
 #[derive(Clone, Copy, Default)]
 struct IconMenuAt(Option<(PanelKey, Pos2)>);
@@ -58,6 +60,9 @@ struct IconMenuAsked(Option<(PanelKey, Pos2)>);
 
 #[derive(Clone, Copy, Default)]
 struct EndedFlyout(Option<PanelKey>);
+
+#[derive(Clone, Copy, Default)]
+struct OpenedFrom(Option<PanelKey>);
 
 /// The rows a host adds to the top of an icon's menu, for the icon's panel.
 type IconRowsFn<'a, P> = &'a dyn Fn(&P) -> Vec<PanelRow>;
@@ -861,12 +866,19 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         } else {
             None
         };
+        if toggled {
+            let opened = chosen.as_ref().and_then(Option::as_ref).map(PanelKey::of);
+            cx.core.memory.shown::<OpenedFrom>(sub(cx.core.id, OPENED_FROM)).0 = opened;
+        }
         if let Some(chosen) = chosen
             && cx.value() != Some(&chosen)
         {
             cx.set(chosen);
         }
         let at = open_at(&cx.value().cloned().flatten()).filter(|at| !(bound_ended && bound_at == Some(*at)));
+        if at.is_none() {
+            cx.core.memory.shown::<OpenedFrom>(sub(cx.core.id, OPENED_FROM)).0 = None;
+        }
         for (index, handle) in handles.iter().enumerate() {
             let want = at == Some(index);
             if opens[index] != want {
@@ -1007,10 +1019,11 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             let shown = flyout.show_popup(ui, popup.at(at), Anchor::Point(top_left), |ui, body, place| view(&group, place, ui, body));
             let Some(shown) = shown else { continue };
             dismissed |= shown.dismissed;
-            if shown.collapsed {
-                // The scope would give the focus back to the icon that opened the flyout, which is another one once the
-                // user picked a tab in it.
-                focus::request(&cx.core.ctx, FocusTarget::Part(cx.core.id, CELL.at(at as u64).into()));
+            // The flyout's scope gives the focus back to the icon that opened it, as after Escape. Once the user picked
+            // another tab in it, the shown panel's icon is another one.
+            let opened = cx.core.memory.shown::<OpenedFrom>(sub(cx.core.id, OPENED_FROM)).0;
+            if shown.collapsed && opened != group.active_panel().map(PanelKey::of) {
+                focus::request(&cx.core.ctx, FocusTarget::Part(cx.core.id, CELL.at(at as u64)));
             }
             if let Some(change) = shown.placed
                 && let Some(panel) = group.panels.first()

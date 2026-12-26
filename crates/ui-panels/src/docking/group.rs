@@ -922,33 +922,24 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         // A trailing panel menu button takes the end, past the gap before it (none where the band takes that gap); the
         // double arrow the room before it, and the Float button the room before that.
         let (menu, rest) = rest.take_end((menu_room - self.menu_gap(cx.tokens)).max(0.0));
-        if self.shows_menu_button() {
-            let button = if edge == HeaderEdge::Start {
-                let Some(mut start) = cx.header_slot(edge) else { return };
-                start.max.y = start.max.y.min(start.min.y + line);
-                Rect::from_center_size(start.center(), Vec2::new(start.width(), start.width().min(start.height())))
-            } else {
-                square(menu)
-            };
+        let shows_menu = self.shows_menu_button();
+        let menu_part = |cx: &mut PartsCx<'_, Self>, rect: Rect| {
             let _ = cx
-                .header_part(edge, MENU, button)
+                .header_part(edge, MENU, rect)
                 .sense(Sense::CLICK | Sense::FOCUS)
                 .focusable()
                 .toggles("panel_menu")
                 .tooltip(words.panel_menu.clone());
-        }
-        let rest = if self.shows_menu_button() && edge == HeaderEdge::End { rest.take_end(gap).1 } else { rest };
-        let rest = if self.collapse_button.is_some() {
-            let (collapse, rest) = rest.take_end((collapse_room - gap).max(0.0));
-            let _ = cx
-                .header_part(HeaderEdge::End, COLLAPSE, square(collapse))
-                .sense(Sense::CLICK | Sense::FOCUS)
-                .focusable()
-                .tooltip(words.collapse_panel.clone());
-            rest.take_end(gap).1
-        } else {
-            rest
         };
+        if shows_menu && edge == HeaderEdge::Start {
+            let Some(mut start) = cx.header_slot(edge) else { return };
+            start.max.y = start.max.y.min(start.min.y + line);
+            menu_part(cx, Rect::from_center_size(start.center(), Vec2::new(start.width(), start.width().min(start.height()))));
+        }
+        let rest = if shows_menu && edge == HeaderEdge::End { rest.take_end(gap).1 } else { rest };
+        let (collapse, rest) = rest.take_end((collapse_room - gap).max(0.0));
+        let rest = if self.collapse_button.is_some() { rest.take_end(gap).1 } else { rest };
+        // Tab visits the parts in the order of these calls, which is their order on screen.
         if self.float_button {
             let float = rest.take_end((float_room - gap).max(0.0)).0;
             let _ = cx
@@ -956,6 +947,16 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
                 .sense(Sense::CLICK | Sense::FOCUS)
                 .focusable()
                 .tooltip(words.float_panel.clone());
+        }
+        if self.collapse_button.is_some() {
+            let _ = cx
+                .header_part(HeaderEdge::End, COLLAPSE, square(collapse))
+                .sense(Sense::CLICK | Sense::FOCUS)
+                .focusable()
+                .tooltip(words.collapse_panel.clone());
+        }
+        if shows_menu && edge == HeaderEdge::End {
+            menu_part(cx, square(menu));
         }
         if let Some(panel) = self.centered_close() {
             let width = (close_room - gap).max(0.0);

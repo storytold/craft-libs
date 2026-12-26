@@ -258,6 +258,6 @@ pub struct FlyoutShown {
     pub placed: Option<PlacementChange>,
     /// The layer closed in this pass: by Escape, a press outside, the focus leaving it or a close its body asked for.
     pub dismissed: bool,
-    /// The body asked for that close from a button in it ([`CloseReason::Activated`]): the group's double arrow.
+    /// The body asked for that close from a button in it ([`CloseReason::Activated`]), as the group's double arrow does.
     pub collapsed: bool,
 }
