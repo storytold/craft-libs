@@ -1504,6 +1504,22 @@ fn samples_on_white_also_put_a_host_rows_sample_on_a_white_paper() {
     assert_eq!(white_papers(false, host()), 0, "without the setting no sample paper is white");
 }
 
+/// The preview size None takes the format badges out of the rows along with the samples; a size shows both
+/// (storytold/photocraft#32324).
+#[trial]
+fn preview_size_none_hides_the_format_badges_with_the_samples() {
+    for (preview, shown) in [(FontPreviewSize::None, false), (FontPreviewSize::Small, true)] {
+        let mut settings = FontPickerSettings::default();
+        settings.preview = preview;
+        let (mut fx, _) = rig_with(catalog_of(&[INTER_REGULAR]), vec![], settings, None);
+        open(&mut fx);
+        assert!(fx.by_label("Inter").is_some(), "{preview:?}: the family's row");
+        assert_eq!(fx.by_label("Inter: Sample").is_some(), shown, "{preview:?}: the sample");
+        let badge = fx.texts().iter().any(|painted| matches!(painted.text.as_str(), "O" | "TT" | "VAR"));
+        assert_eq!(badge, shown, "{preview:?}: the format badge");
+    }
+}
+
 /// A Small preview row is at least the caption line high, so the band where a sample shows its "Unavailable" note lies
 /// whole inside the row in sizes whose caption line is taller than the row. Where the caption line fits, the row keeps
 /// its height.
