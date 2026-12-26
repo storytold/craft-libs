@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior, craft-draw: a negative W or H mirrors a turned transform box in place
+
+- A negative W or H set on a box turned by more than a quarter turn mirrors it where it stands. `BoxState::with_parts`
+  turned it by a half as well. `TransformFields` keeps showing the sign and the angle as typed while the app keeps the
+  `TransformRow`; one made anew with `TransformRow::new` reads the same box as the other side mirrored, half a turn on.
+- A box that `TransformFields` left at a W or H of 0 also opens again after the app turned or scaled it, or moved its
+  reference point along it. It used to stay flat.
+- After an undo or a redo to any of the last 32 boxes left flat, the box opens with its own size and angle. The fields
+  remembered the last one only.
+
 ### craft-pathops: a merged face has one anchor where a curve is cut at its top
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
