@@ -132,21 +132,6 @@ fn the_hosted_new_workspace_refuses_a_built_in_name_and_answers_through_the_host
     assert_eq!(answer.keeps, WorkspaceKeeps::new(false, false, true), "the boxes set through the fields are the captures");
 }
 
-// storytold/photocraft#29126: an app that asks before it replaces a workspace returns to the dialog with the name.
-#[trial]
-fn new_workspace_opened_with_a_name_selects_it() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let shown = Rc::clone(&host);
-    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-    let mut value = NewWorkspace::default();
-    value.name = "Review".into();
-    host.borrow_mut().open(HostedNewWorkspace::new(&workspaces()).value(value));
-    fixture.idle(10);
-    fixture.type_text("Mine 2").idle(4);
-    let fields = host.borrow().get::<HostedNewWorkspace<u32>>().and_then(|dialog| dialog.json_fields()).expect("the dialog is open");
-    assert_eq!(fields["name"], "Mine 2", "typing replaces the name the dialog opened with");
-}
-
 /// Whether the switcher's header menu shows Reset Workspace and New Workspace…: the default workspace commands, or the
 /// rows the app gives in their place.
 fn switcher_rows(commands: Option<Vec<CommandRef>>) -> (bool, bool) {

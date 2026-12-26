@@ -961,8 +961,7 @@ fn prepare(
         .any(|(&(key, _), result)| decl.options.step_parts.contains(&key) && matches!(result.press.phase, craft_behavior::PressPhase::Down { .. }))
         // A scrub that starts in this pass steps from the applied value, so a draft applies first (`commit_before_step`).
         || super::steps::scrub_drag_started(scrub, core);
-    let caret_at =
-        (takes_press && arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
+    let caret_at = (arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
     let by_pointer = by_pointer || caret_at.is_some();
     // The press that may select keeps the line unscrolled, so the characters stay under the pointer.
     let may_drag = drag_select.is_some() && !select_all;
@@ -1152,10 +1151,10 @@ fn select_all_after_pointer(
     }
 }
 
-/// Where a click that brought the focus to a `pointer_caret_on_focus` part of a scrubbing field puts its caret: the
-/// pointer, inside the part's `visible` rect. Such a field takes the focus when the click is released, a pass after the
-/// press, so the press is gone; the caret goes where the pointer is, as a press on the text of a field that does not
-/// scrub puts it.
+/// Where a click that brought the focus to a `pointer_caret_on_focus` part before this pass puts its caret: the pointer,
+/// inside the part's `visible` rect. A scrubbing field takes the focus when the click is released, and a press in the
+/// room around the text focuses the field a pass after it, so the press is gone; the caret goes where the pointer is, as
+/// a press on the text itself puts it.
 fn clicked_caret(ctx: &egui::Context, decl: &TextPart, pointer: Option<egui::Pos2>, visible: egui::Rect) -> Option<egui::Pos2> {
     pointer.filter(|at| decl.options.pointer_caret_on_focus && focus_by_press(ctx) && visible.contains(*at))
 }

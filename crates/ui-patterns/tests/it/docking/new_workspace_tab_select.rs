@@ -47,12 +47,16 @@ fn reaching_the_name_by_key_selects_it() {
 
 #[trial]
 fn a_click_into_the_name_places_the_caret() {
-    let (mut fixture, value) = dialog();
-    fixture.key(Key::Tab, Modifiers::NONE).idle(4);
-    // Well after the first click, so the two make no double click.
-    fixture.advance(1.0);
-    let field = fixture.by_label("Name").expect("the name field").rect;
-    fixture.click_at(Pos2::new(field.left() + 2.0, field.center().y)).idle(4);
-    fixture.type_text("Y").idle(4);
-    assert_eq!(value.borrow().name, "Yabc", "the click put the caret before the name");
+    // In the room before the text, which focuses the field a pass later, and on the text's own line after the name.
+    for (before, typed) in [(true, "Yabc"), (false, "abcY")] {
+        let (mut fixture, value) = dialog();
+        fixture.key(Key::Tab, Modifiers::NONE).idle(4);
+        // Well after the first click, so the two make no double click.
+        fixture.advance(1.0);
+        let field = fixture.by_label("Name").expect("the name field").rect;
+        let x = if before { field.left() + 2.0 } else { field.center().x };
+        fixture.click_at(Pos2::new(x, field.center().y)).idle(4);
+        fixture.type_text("Y").idle(4);
+        assert_eq!(value.borrow().name, typed, "the click put the caret where it landed");
+    }
 }
