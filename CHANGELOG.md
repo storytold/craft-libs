@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: page keys scroll a dialog from its buttons
+
+- Page Up, Page Down, Home and End scroll the body of a dialog or another layer while a control of its header, end
+  region or footer has the focus. A dialog opens with the focus on its default button, so the keys did nothing in a
+  long list until the user pressed Tab into it. A control that uses the keys itself keeps them. Apps change nothing.
+- Home and End in a text field, and Page Up and Page Down in one of several lines, move its caret only. They no longer
+  scroll the body around the field.
+
+### craft-ui-contract: Tab enters a flyout that holds only text fields
+
+- A flyout whose panel holds only text fields opens with the focus on its icon, and the next Tab now goes to the first
+  field, or to a control the panel has put before it since. It went to the next panel's icon and passed the open flyout
+  by. The same holds for each layer that opens with `Initial::Control`, and for a floating window opened from a control
+  that has the keyboard. A flyout in an OS window of its own is not covered, and with `RootEnv::tab_toggles_chrome` Tab
+  after a click on the icon still hides the panels. Apps change nothing.
+
 ### craft-ui-canvas, craft-imaging: a tool switch ends a momentary Zoom or Hand drag in a full-window workspace
 
 - In Adaptive Wide Angle, Content-Aware Fill, Liquify, RAW Develop, Select and Mask and Vanishing Point, a tool switch or
@@ -194,6 +210,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
   The circle left after its half under a rectangle was erased had two anchors 0.007 pt apart there.
+
+### craft-behavior: a number field over a range of large numbers holds their fractions
+
+- `NumberCodec::range_numbers`, and `range_samples` and `widest` with it, give a number with a fraction beside a range end
+  that is too large to hold one place of the last decimal. A content-sized field over 100000 to 200000 at twelve decimals
+  was sized for whole numbers only and cut 123456.125. Codecs with `round_trip_f32` had the same fault from 32768 at three
+  decimals. No call changes.
 
 ### craft-ui-widgets, craft-ui-patterns: a stacked range row shows its icon, access key and help button
 
@@ -388,6 +411,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A window that closes in a discarded pass counts as closed at the end of the pass that takes its place. Apps change
   nothing.
 
+### craft-behavior, craft-ui-contract: an app can draw its own pointers
+
+- `PaintedCursor::drawn` shows an app icon as the whole pointer: its dark parts in the mark color, its white parts in the
+  halo's color and nothing added round it, in a box of the size the app names, from 8 to 256 points wide.
+  `PaintedCursor::drawn_beside` draws the library's own crosshair or arrow on top of an icon's marks.
+- `PointerGlyph::HollowArrow` is the hollow arrow for those marks and for `PaintedCursor::pointer_tool`.
+- `HandPointers` in `RootEnv::values` replaces the library's open and closed hand with two app icons, in the view tools
+  too. Apps that set none keep the library's hand.
+
 ### craft-ui-contract: a held key toggles something in a list once
 
 - The key of a toggle column (`ToggleColumn::key`, and so `LayersPanel::lock_key` and `visibility_key`) flips its column
@@ -561,6 +593,26 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   was one byte over the limit.
 - These calls return `FontFileError::Io` when the fork changes while they read it, as they do for other font files. An
   app can load the face again.
+
+### craft-gpu, craft-flags, craft-window, craft-stencilcraft-document, craft-pcraft-bundle and craft-xtask: a file in place counts as saved when only its folder could not be flushed
+
+- `flags::set`, `restore::write_pending`, `save_to` and `RecentFiles::save` no longer return an error for a file that is
+  already in place. The log says that it may not survive a power loss. The graphics start-up ladder removes the attempt
+  file of such a start, so it no longer counts as a failed start.
+- `DirectoryBundleWriter::save_directory` succeeds when only the folder of the manifest or of a preview could not be
+  flushed. The new `DirectoryBundleWriter::unflushed` then returns `true`, and an app can warn that the save may not
+  survive a power loss. The log says so too. After an unflushed manifest, the previous objects stay, and the next save
+  collects them and the previews that the bundle no longer has. An object that could not be flushed still fails the
+  save before the manifest is replaced, and the next save flushes the folder of an object it finds in place. A new
+  `tiles` or `blobs` folder is flushed into the bundle folder before the manifest is written, and the save fails when it
+  can't be.
+- `fetch::extract` and `fetch_pinned` go on to the next file, and `report::write` no longer fails a passing gate. Each
+  prints a warning.
+
+### craft-design-lint: `atomic/unflushed` reports atomic writes that take a failed folder flush for a failed write
+
+- `test-lint` reports a call of a `craft_atomic` write outside test code when its function does not consider
+  `written_but_not_flushed`. `// atomic/unflushed: allow(<reason>)` exempts a caller that needs the flush.
 
 ### craft-ui-patterns and craft-ui-widgets: a range row without a unit kind shows the decimals it keeps
 
@@ -756,6 +808,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - A CMap with a `<~ ~>` string whose `~` and `>` have a line end or other white space between them is read whole. The
   string was a syntax error that lost its mapping and the ones after it. Apps change nothing.
+
+### craft-draw: Convert Point's ⌥ on a segment selects or copies its subpath
+
+- `BezierOverlay::alt_takes_subpath`: under `BezierTool::Convert` a click on a segment with only ⌥ held selects its
+  subpath and shows only its anchors, and a drag moves a copy of it (`PathEdit::DuplicateSubpath`). Off by default; a
+  host turns it on for its Convert Point tool, not for the Pen, whose ⌥ gives the same overlay tool.
 
 ### craft-pdf: a font's own glyphs for Indic conjuncts can be found by text
 
@@ -1361,6 +1419,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
   a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
 
+### craft-ui-shell: a thin dock band for the options bar
+
+- `AppShell::options_dock_band` sets how many points in from an edge a drop still docks the options bar. A thin line along
+  the edge marks it, in place of the area the docked bar takes. Without the call the band stays as high as the bar.
+
 ### craft-ui-patterns, craft-behavior: a divider drag in a dock column is one undo step
 
 - `DockAreaOutput::edit` reports a drag of the divider between two groups of a column, of a column's or flyout's edge, or
@@ -1606,6 +1669,18 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
 
+### craft-behavior, craft-ui-patterns: a closed row below the canvas gives its height to the canvas
+
+- Closing a panel that is alone in a row below the canvas of a `DockArea` makes the canvas taller by that row. The other
+  rows keep their heights. Before, the row in the same split grew over the closed one, or a row above it grew with the
+  canvas. Reopening the panel brings the row back at its old place and height, and the canvas gives the room.
+- `Location::row_height` saves that height with the closed panel, and `Location::grown` the rows that took its room when
+  its group closed. Rows come back at their heights in any order. A file without the fields loads as before.
+- Rows that do not fit below the canvas when one reopens are all lowered by the same share. The canvas keeps its least
+  height, and the rows above it keep theirs.
+- Closing a whole group still gives its room to the neighbouring row. A row with several panels side by side and a
+  layout no `DockArea` has drawn work as before.
+
 ### craft-layers, craft-ui-contract, craft-ui-widgets: Tab in the layer name field can select the layer it moves to
 
 - `LayersPanel::rename_tab_selects(true)`: Tab and Shift+Tab in a layer's name field commit, select the next layer below
@@ -1637,9 +1712,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 ### craft-ui-contract: a shortcut on an arrow with Cmd, Ctrl or Alt runs with the document canvas focused
 
-- An arrow with Cmd, Ctrl or Alt that the keymap binds to an enabled command runs it while the document canvas has the
-  focus, as it does with nothing focused. Before, the focused canvas took every arrow as a nudge. An unbound arrow, a
-  plain one and one with Shift alone nudge as before, and a text editor keeps its caret keys.
+- An arrow with Cmd, Ctrl or Alt that the keymap binds runs its command while the document canvas has the focus, as it
+  does with nothing focused, when the binding applies to the canvas: an application one, or one in a scope around the
+  canvas or of the canvas itself. While that command is disabled the canvas does not nudge. Before, the focused canvas took
+  every arrow as a nudge. An unbound arrow, one only another panel binds, a plain one and one with Shift alone nudge as
+  before, and a text editor keeps its caret keys.
 
 ### craft-ui-contract: a right-click in a rename field opens its edit menu
 
@@ -2200,6 +2277,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   A status line that changes while the page is open is announced to screen readers.
 - `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
 
+### craft-behavior, craft-ui-panels: a panel dropped beside the canvas can take a dock column
+
+- `Permissions::side_edge_columns`: a panel dropped at the start or end edge of the docked area becomes the innermost
+  column of that edge's dock, or a new dock, instead of a frame of the docked tree, so it collapses to icons and keeps
+  its own width. Off by default: nothing changes until an app turns it on. A frame that already stands between the
+  canvas and the dock keeps the frame drop, and saved layouts load as they are.
+
 ### New Document: print and screen presets show their resolution in pixels per inch or per centimetre
 
 - `NewDocumentDialog::print_resolution_unit` and `screen_resolution_unit` set the unit the preset cards read
@@ -2208,6 +2292,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A recent document or saved preset reads its resolution in the unit it was made in.
 - For an app with its own settings type, `DocumentSettings::set_resolution_units` hands the units to its setup; it does
   nothing by default.
+
+### craft-layers, craft-ui-contract, craft-ui-widgets: a rename can keep only the first line of entered text
+
+- `LineBreaks::FirstLine` is new: a single-line field takes only the first line of typed, pasted, composed or dictated
+  text, so no line break gets in. Vertical tab, form feed and the Unicode line ends count as breaks too. Text that
+  starts with a line break gets spaces for its breaks.
+- `LayersPanel::rename_first_line(true)` switches it on for the name field, and `rename_first_line` does so for the rename
+  editor of a `List`, a `Table` or a `TileGrid`. Without the call nothing changes.
 
 ### craft-draw, craft-ui-contract, craft-ui-patterns: several brushes can be selected in the Brushes panel
 
@@ -2448,7 +2540,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   so for the rename editor of a `List`, a `Table` or a `TileGrid`. Longer text is cut at a whole character, without a
   message. A name that is longer already opens and commits whole. Without the call there is no limit, as before.
 - A text field with a UTF-16 limit keeps the selected text, selected, when nothing of the text entered over it fits.
-  A value set through assistive technology none of which fits leaves the field as it was.
+  A value set through assistive technology none of which fits leaves the field as it was, and a replacement of the
+  selection none of which fits leaves the edit open.
 
 ### craft-layers: Tab in the filter bar's dropdowns moves the focus
 
@@ -3696,6 +3789,17 @@ even when the embedding binary disables defaults.
   its reader.
 - Breaking, on wasm32 only: `egui::Tablet` is no longer `Send` or `Sync` there, as it holds the page's listeners. On macOS
   and Windows it already stays on its thread.
+
+### craft-ui-panels, craft-ui-patterns: docks can lie over the canvas in a normal window
+
+- `DockConfig::docks_over_canvas` lays the start and end docks over the canvas, which keeps the whole room, as they lie
+  in body-only mode: for a full-screen mode that keeps its panels. Off by default.
+- A panel dropped on a dock that lies over the canvas, in body-only mode too, no longer lands in the canvas group under
+  the dock.
+- The wheel, a pinch included, over a dock that lies over the canvas, in body-only mode too, no longer moves the canvas
+  under the dock (`WheelTaker::covers`, which `runtime::pointer::hold_ground` registers).
+- When `docks_over_canvas` changes during a press, the docks move once the press is over, so a click or a drag in one
+  ends there (`runtime::pointer::press_running`).
 
 ### craft-tablet: the Wayland pen shows the UI's cursor image (breaking)
 

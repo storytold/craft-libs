@@ -206,6 +206,10 @@ fn draw_form_xobject_once<'a, 'b>(
         context.end_nested_interpretation();
         return;
     }
+    // Craft patch (XObject groups): tell the device a form with a group of its own begins.
+    if has_oc {
+        device.begin_xobject_optional_content(&x_object.dict);
+    }
 
     context.path_mut().truncate(0);
     context.save_state();
@@ -277,6 +281,7 @@ fn draw_form_xobject_once<'a, 'b>(
         context.restore_state(device);
         if has_oc {
             context.ocg_state.end_marked_content();
+            device.end_xobject_optional_content();
         }
         context.end_nested_interpretation();
         return;
@@ -339,6 +344,7 @@ fn draw_form_xobject_once<'a, 'b>(
 
     if has_oc {
         context.ocg_state.end_marked_content();
+        device.end_xobject_optional_content();
     }
 
     context.end_nested_interpretation();
@@ -482,6 +488,10 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
         on_plate = Some(x_object.for_plate(plate));
     }
     let x_object = on_plate.as_ref().unwrap_or(x_object);
+    // Craft patch (XObject groups): tell the device an image with a group of its own begins.
+    if has_oc {
+        device.begin_xobject_optional_content(x_object.stream.dict());
+    }
 
     let width = x_object.width as f64;
     let height = x_object.height as f64;
@@ -556,6 +566,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
 
     if has_oc {
         context.ocg_state.end_marked_content();
+        device.end_xobject_optional_content();
     }
 }
 

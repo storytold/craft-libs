@@ -175,6 +175,13 @@ impl WindowHost {
         viewports::reported(&self.ctx).iter().any(|(id, _)| *id == viewport)
     }
 
+    /// The number of the frame that the window whose viewport id has the value `viewport` is in, or runs next; `None`
+    /// when it is not open. Only for a window that ran a pass.
+    #[doc(hidden)]
+    pub fn frame_of(&self, viewport: u64) -> Option<u64> {
+        pass::live_viewports(&self.ctx).into_iter().find(|id| id.0.value() == viewport).map(|id| pass::frame_nr(&self.ctx, id))
+    }
+
     /// What a screenshot of `viewport` measures this pass; `None` when the viewport is not running.
     pub fn screenshot_facts(&self, viewport: ViewportId) -> Option<ScreenshotFacts> {
         screenshot::facts(&self.ctx, viewport)
