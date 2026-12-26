@@ -55,6 +55,12 @@ crates.io `bzip2-rs` 0.1.2, by Paolo Barbolini, licensed MIT OR Apache-2.0.
 The source hashes, scope and local borrowed-slice adapter are recorded in
 `vendor/bzip2-rs/upstream-source.json` and `vendor/bzip2-rs/README.craft.md`.
 
+## NewIcons tests
+
+The tests in `crates/image-codecs/src/newicons.rs` assemble original
+DiskObjects from synthetic plane, palette and index values at runtime.
+Craft-Libs test material, MIT OR Apache-2.0. No external icon artwork.
+
 ## Vendored bzip2 test inputs
 
 `vendor/bzip2-rs/tests/fixtures/` contains original deterministic text, periodic

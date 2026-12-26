@@ -387,6 +387,19 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
 * **Colour conversions** (CMYK↔RGB, RGB→gray) are naive. Colour-managed conversion belongs in
   `photocraft-color`.
 
+### NewIcons
+
+`newicons::decode(bytes, limits)` extracts the enhanced normal image and
+optional selection image from version-one .info files. Each retains its
+own RGB palette, pixel indices, size and transparency flag. The combined
+buffers count against the allocation limit. The classic bitmap can have
+a different size or state count and is never returned as enhanced artwork.
+
+This separate API handles 2–256 colors, up to 93 × 93 pixels per state,
+and image lines up to 128 bytes before the terminating zero. Inputs with
+chained fallback images or trailing extensions are unsupported. It does
+not write icons, interpret tool settings or change flat raster detection.
+
 ## Limits (decompression bombs)
 
 `DecodeOptions { limits: Limits { max_width, max_height, max_pixels, max_alloc }, .. }` guards
