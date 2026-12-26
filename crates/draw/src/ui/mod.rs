@@ -116,7 +116,7 @@ pub use shape::{
 pub use shape::{BoxConstraintsOutput, BoxConstraintsPopover, STAR_PATH_OPTIONS_COLOR_KEY, StarGearOptions, StarGearOutput, StarGearPopover};
 pub use shape::{
     ChipSetup, LiveShape, ShapeAppearance, ShapeBar, ShapeBarOutput, ShapeChange, ShapePaint, ShapePanel, ShapePanelOutput, ShapeToolSettings,
-    ShapeWords,
+    ShapeWords, StarProperties,
 };
 pub use shape_drag::{
     BoxConstraint, BoxConstraints, CreateShapeDialog, CreateShapeOptions, CreatedShape, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind,

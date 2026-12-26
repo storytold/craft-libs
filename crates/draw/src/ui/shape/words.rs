@@ -35,6 +35,11 @@ craft_ui::words! {
         bottom_left: "shape.bottomLeft" = "Bottom Left";
         sides: "shape.sides" = "Sides";
         star_ratio: "shape.starRatio" = "Star ratio";
+        star: "shape.star" = "Star";
+        star_link_corners: "shape.starLinkCorners" = "Link corner radii";
+        star_outer_corner: "shape.starOuterCorner" = "Outer corner radius";
+        star_inner_corner: "shape.starInnerCorner" = "Inner corner radius";
+        star_points: "shape.starPoints" = "Number of points";
         weight: "shape.weight" = "Weight";
         /// The options bar's corner radius cell.
         radius: "shape.radius" = "Radius";

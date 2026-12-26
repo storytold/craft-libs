@@ -68,7 +68,8 @@ pub struct ShapePanelOutput {
 /// - Shape (a collapsible section), by the [`LiveShape`]: W and H (1 to 300,000 px, whole pixels) for a rect,
 ///   ellipse, polygon or triangle; a rect's "Corner radius" (0 to 150,000, sets all four) then Top Left, Top Right,
 ///   Bottom Left, Bottom Right rows (PhotoCraft's row order, mapped to the radii order TL, TR, BR, BL); a polygon's
-///   Corner radius, Sides (3 to 100) and Star ratio (1 to 100 %, stored 0.01 to 1); a triangle's Corner radius; a
+///   Corner radius, Sides (3 to 100) and Star ratio (1 to 100 %, stored 0.01 to 1); a star's corner radii,
+///   geometric radii and Number of points (3 to 20); a triangle's Corner radius; a
 ///   line's Weight (0 to 1,000), and with arrowheads its Start and End check boxes, Width (0.1 to 10,000), Length
 ///   (0.1 to 50,000) and Concavity (-50 to 50 %, whole), then the "Set as default" check box ([`arrow_default`](Self::arrow_default)).
 /// - A value typed past its field's range is clamped and reported once in [`ShapePanelOutput::out_of_range`].
@@ -166,7 +167,8 @@ impl<'a> ShapePanel<'a> {
                     });
                 }
                 if sections.1 {
-                    Section::new(words.shape.clone()).id_salt("liveShape").show(ui, |ui, _| pass.shape_rows(ui, shape, arrow_default.as_mut()));
+                    let title = if matches!(shape, LiveShape::Star(_)) { &words.star } else { &words.shape };
+                    Section::new(title.clone()).id_salt("liveShape").show(ui, |ui, _| pass.shape_rows(ui, shape, arrow_default.as_mut()));
                 }
             });
         };
@@ -447,10 +449,10 @@ const PERCENT_DECIMALS: usize = 1;
 
 /// The cells of the Appearance and Shape sections, and the events they raise in one pass.
 pub(super) struct Cells<'p, 'a> {
-    words: &'p ShapeWords,
-    units: &'p Units,
+    pub(super) words: &'p ShapeWords,
+    pub(super) units: &'p Units,
     /// Pixels per inch of the document, for lengths typed in other units.
-    pixels_per_inch: f64,
+    pub(super) pixels_per_inch: f64,
     appearance: &'p ShapeAppearance,
     fallbacks: (Srgba, Srgba),
     sampled: Option<(ShapePaint, Srgba)>,
@@ -575,7 +577,7 @@ impl<'p, 'a> Cells<'p, 'a> {
     }
 
     /// A labelled row with `cell`; its edit goes out through `change`.
-    fn number_row(&mut self, ui: &mut Ui, cell: NumberCell, change: impl Fn(f64) -> ShapeChange) {
+    pub(super) fn number_row(&mut self, ui: &mut Ui, cell: NumberCell, change: impl Fn(f64) -> ShapeChange) {
         let (events, alert) = cell.labelled(ui);
         self.events.extend(events.map(&change));
         self.alert(alert);
@@ -644,6 +646,7 @@ impl<'p, 'a> Cells<'p, 'a> {
                 let ratio = NumberCell::percent(units, "star-ratio", &words.star_ratio, star_ratio * 100.0, RATIO_PERCENT);
                 self.number_row(ui, ratio, |percent| ShapeChange::StarRatio(percent / 100.0));
             }
+            LiveShape::Star(star) => self.star_rows(ui, *star),
             LiveShape::Triangle { width, height, corner_radius } => {
                 self.size_row(ui, (*width, *height));
                 let radius = NumberCell::pixels(units, ppi, "corner-radius", &words.corner_radius, *corner_radius, RADIUS_RANGE);

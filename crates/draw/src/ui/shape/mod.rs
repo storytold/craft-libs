@@ -16,6 +16,7 @@ pub(crate) mod gear;
 pub(crate) mod mode_select;
 pub(crate) mod panel;
 pub(crate) mod star_gear;
+mod star_properties;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 pub(crate) mod stroke_cells;
@@ -27,6 +28,7 @@ pub use gear::{BoxConstraintsOutput, BoxConstraintsPopover};
 pub use mode_select::VectorModeSelect;
 pub use panel::{ChipSetup, ShapePaint, ShapePanel, ShapePanelOutput};
 pub use star_gear::{STAR_PATH_OPTIONS_COLOR_KEY, StarGearOptions, StarGearOutput, StarGearPopover};
+pub use star_properties::StarProperties;
 pub use stroke_cells::{StrokeCells, StrokeCellsOutput};
 pub use words::ShapeWords;
 
@@ -130,6 +132,8 @@ pub enum LiveShape {
         /// Inner radius over outer radius; 1 for a plain polygon.
         star_ratio: f64,
     },
+    /// A star with its own Properties geometry and corner controls.
+    Star(StarProperties),
     /// A triangle: one corner radius for every corner.
     #[non_exhaustive]
     Triangle {
@@ -268,6 +272,22 @@ pub enum ShapeChange {
     Sides(u32),
     /// A star's inner over outer radius.
     StarRatio(f64),
+    /// The Star properties' outer geometric radius, in document pixels.
+    StarOuterRadius(f64),
+    /// The Star properties' inner geometric radius, in document pixels.
+    StarInnerRadius(f64),
+    /// The Star properties' point count.
+    StarPoints(u32),
+    /// Both Star corner radii in one event, so a linked edit can be one document command.
+    #[non_exhaustive]
+    StarCornerRadii {
+        /// The outer corner radius in document pixels.
+        outer: f64,
+        /// The inner corner radius in document pixels.
+        inner: f64,
+    },
+    /// Whether later edits change the two corner radii together.
+    StarCornersLinked(bool),
     /// A line's weight.
     Weight(f64),
     /// A line's arrowheads.
