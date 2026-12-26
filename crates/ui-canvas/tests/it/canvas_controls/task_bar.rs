@@ -5,6 +5,7 @@
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{Point, Vec2 as DocVec};
 use craft_behavior::overlay::{Align, Side};
+use craft_ui::bars::BarEdge;
 use craft_ui::buttons::Button;
 use craft_ui::canvas_controls::{TaskBar, TaskBarDismiss, TaskBarGrip, TaskBarHang, TaskBarPlace};
 use craft_ui::contract::{Bind, Show as _};
@@ -31,6 +32,9 @@ struct Scene {
     area: Rect,
     /// The bar's rect.
     rect: Rect,
+    /// How many times the host's leading action was selected.
+    leading_actions: usize,
+    leading_action_indices: Vec<usize>,
 }
 
 /// A scene with the frame at its start and no place.
@@ -41,6 +45,8 @@ fn scene() -> Rc<RefCell<Scene>> {
         bounds: Rect::NOTHING,
         area: Rect::NOTHING,
         rect: Rect::NOTHING,
+        leading_actions: 0,
+        leading_action_indices: Vec::new(),
     }))
 }
 
@@ -91,6 +97,8 @@ fn fixture_inner(scene: &Rc<RefCell<Scene>>, fixed: bool, configure: impl for<'a
                 let _ = Button::new("Done").show(ui);
             });
             scene.rect = shown.output.rect;
+            scene.leading_actions += usize::from(shown.output.leading_action);
+            scene.leading_action_indices.extend(shown.output.leading_action_index);
             shown.output
         });
     });
@@ -170,6 +178,36 @@ fn centred_under_anchor(scene: &Scene) -> bool {
 
 fn inside_area(scene: &Scene) -> bool {
     scene.area.expand(SLACK).contains_rect(scene.rect)
+}
+
+#[trial]
+fn a_wrapped_task_bar_hides_when_the_canvas_is_too_short() {
+    let height = Rc::new(Cell::new(280.0));
+    let canvas_height = Rc::clone(&height);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = on_canvas(ui, |ui, mut area, _| {
+            area.set_width(160.0);
+            area.set_height(canvas_height.get());
+            TaskBar::at_edge("Test tools", Align::Start).show(ui, area, |ui, _| {
+                for label in ["Rotate", "Horizontal flip", "Show overlay", "Finish"] {
+                    let _ = Button::new(label).show(ui);
+                }
+            })
+        });
+    });
+    fixture.room(Vec2::new(1120.0, 720.0));
+    fixture.settle();
+    let first = fixture.by_label("Rotate").expect("the first action shows");
+    let last = fixture.by_label("Finish").expect("the last action shows");
+    assert!(last.rect.top() > first.rect.bottom(), "the actions wrap onto another row");
+
+    height.set((last.rect.bottom() - first.rect.top()) / 2.0);
+    fixture.settle();
+    assert!(fixture.by_label("Finish").is_none(), "the wrapped bar keeps the area below the canvas clear");
+
+    height.set(280.0);
+    fixture.settle();
+    assert!(fixture.by_label("Finish").is_some(), "the bar returns when its rows fit");
 }
 
 /// Opens the More menu and runs its row `row`.
@@ -298,7 +336,7 @@ fn the_task_bar_follows_its_anchor_until_moved_and_stays_inside_the_area() {
     assert!(inside_area(&far), "a place far outside comes back inside {:?}: {:?}", far.area, far.rect);
 }
 
-/// The More menu lists Hide, Pin and Reset, then the host's rows in the order given; a submenu opens.
+/// The More menu lists Hide, Reset and Pin, then the host's rows in the order given; a submenu opens.
 #[trial]
 fn the_more_menu_lists_the_hosts_rows_after_its_own_and_runs_them() {
     let scene = scene();
@@ -311,7 +349,7 @@ fn the_more_menu_lists_the_hosts_rows_after_its_own_and_runs_them() {
     fixture.settle();
     let more = fixture.by_label("More options").expect("the bar has its More button");
     fixture.click(&more).settle();
-    let tops: Vec<f32> = ["Hide bar", "Pin bar position", "Reset bar position", "Undo", "Arrange"]
+    let tops: Vec<f32> = ["Hide bar", "Reset bar position", "Pin bar position", "Undo", "Arrange"]
         .into_iter()
         .map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("the More menu lists {label}")).rect.top())
         .collect();
@@ -320,6 +358,48 @@ fn the_more_menu_lists_the_hosts_rows_after_its_own_and_runs_them() {
     let arrange = fixture.by_label("Arrange").expect("the submenu row");
     fixture.click(&arrange).settle();
     assert!(fixture.by_label("Cut").is_some(), "the submenu opens");
+}
+
+#[trial]
+fn a_leading_more_action_precedes_the_bar_actions_and_reports_the_pick() {
+    let scene = scene();
+    let mut fixture = fixture_with(&scene, |bar| bar.leading_more_action("More Properties"));
+    fixture.settle();
+    let more = fixture.by_label("More options").expect("the bar has its More button");
+    fixture.click(&more).settle();
+
+    let rows = ["More Properties", "Hide bar", "Reset bar position", "Pin bar position"]
+        .map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("the More menu lists {name}")));
+    assert!(rows.windows(2).all(|pair| pair[0].rect.top() < pair[1].rect.top()));
+    assert_eq!(seen(&scene).leading_actions, 0);
+    fixture.click(&rows[0]).settle();
+    assert_eq!(seen(&scene).leading_actions, 1);
+    assert_eq!(seen(&scene).leading_action_indices, [0]);
+    assert!(fixture.by_label("More Properties").is_none(), "the menu has closed");
+}
+
+#[trial]
+fn leading_more_actions_report_the_selected_index_and_do_not_pick_on_escape() {
+    let scene = scene();
+    let mut fixture = fixture_with(&scene, |bar| bar.leading_more_actions(vec!["Apply Cutout".into(), "Preview Mask".into()]));
+    fixture.settle();
+
+    let more = fixture.by_label("More options").expect("the bar has its More button");
+    fixture.click(&more).settle();
+    let rows = ["Apply Cutout", "Preview Mask", "Hide bar", "Reset bar position", "Pin bar position"]
+        .map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("the More menu lists {name}")));
+    assert!(rows.windows(2).all(|pair| pair[0].rect.top() < pair[1].rect.top()));
+
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("Apply Cutout").is_none(), "Escape dismisses the menu");
+    assert!(seen(&scene).leading_action_indices.is_empty());
+    assert_eq!(seen(&scene).leading_actions, 0);
+
+    pick(&mut fixture, "Preview Mask");
+    assert!(fixture.by_label("Preview Mask").is_none(), "picking an action dismisses the menu");
+    pick(&mut fixture, "Apply Cutout");
+    assert_eq!(seen(&scene).leading_action_indices, [1, 0]);
+    assert_eq!(seen(&scene).leading_actions, 2);
 }
 
 /// Beside the anchor near the canvas's right edge the bar flips to the anchor's other side, and a moved bar whose
@@ -379,6 +459,8 @@ fn a_fixed_task_bar_ignores_a_drag_shows_no_more_menu_and_opens_above_with_no_ro
         bounds: Rect::NOTHING,
         area: Rect::NOTHING,
         rect: Rect::NOTHING,
+        leading_actions: 0,
+        leading_action_indices: Vec::new(),
     }));
     let mut fixture = fixture(&scene, true);
     fixture.settle();
@@ -441,6 +523,8 @@ fn a_bar_whose_anchor_fills_the_area_keeps_its_members_at_the_bottom_edge() {
             bounds: Rect::NOTHING,
             area: Rect::NOTHING,
             rect: Rect::NOTHING,
+            leading_actions: 0,
+            leading_action_indices: Vec::new(),
         }));
         let mut fixture = fixture(&scene, fixed);
         fixture.settle();
@@ -495,6 +579,8 @@ fn a_dragged_task_bar_stands_under_the_pointer_in_each_frame_and_writes_its_plac
         bounds: Rect::NOTHING,
         area: Rect::NOTHING,
         rect: Rect::NOTHING,
+        leading_actions: 0,
+        leading_action_indices: Vec::new(),
     }));
     let mut fixture = fixture(&scene, false);
     fixture.settle();
@@ -604,6 +690,68 @@ fn a_bar_clear_of_the_handles_hangs_farther_below_its_anchor() {
     let (default, clear) = (below(|bar| bar), below(|bar| bar.hang_gap(TaskBarHang::ClearOfHandles)));
     assert!(default > 0.0, "the bar hangs below its anchor: {default}");
     assert!(clear > default + 2.0 * SLACK, "the bar clear of the handles hangs farther below: {clear} against {default}");
+}
+
+/// storytold/photocraft#16756: a task bar without its More menu (Photoshop's Free Transform bar) shows no More button,
+/// even where the body places it, and keeps its grip and its move. The default bar keeps the menu.
+#[trial]
+fn a_task_bar_without_its_more_menu_keeps_its_grip_and_move() {
+    let bare = scene();
+    let mut fixture = fixture_with(&bare, |bar| bar.more_menu(false));
+    fixture.settle();
+    let shown = seen(&bare);
+    assert!(shown.rect.is_positive(), "the bar shows: {:?}", shown.rect);
+    assert!(fixture.by_label("More options").is_none(), "no More menu");
+    assert!(fixture.by_label("Done").is_some(), "the members show");
+    let grip = fixture.by_label("Move bar").expect("the grip stays");
+    fixture.drag(&grip, Vec2::new(-120.0, 60.0)).settle();
+    assert!(seen(&bare).place.offset.is_some(), "the bar still moves: {:?}", seen(&bare).place);
+
+    let mut fixture = fixture_with(&scene(), |bar| bar);
+    fixture.settle();
+    assert!(fixture.by_label("More options").is_some(), "the default bar has its More menu");
+}
+
+/// The outlines painted around `rect` among `shapes`: each one's colour and corners.
+fn outlines(shapes: &[egui::Shape], rect: Rect) -> Vec<(egui::Color32, egui::CornerRadius)> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(drawn)
+                if drawn.stroke.width > 0.0 && drawn.rect.expand(SLACK).contains_rect(rect) && rect.expand(SLACK).contains_rect(drawn.rect) =>
+            {
+                Some((drawn.stroke.color, drawn.corner_radius))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A task bar with the accent edge is outlined in `accent.border` on the floating surface's rounded corners, in place of
+/// the surface's own line border; the default bar shows no accent outline.
+#[trial]
+fn an_accent_edged_task_bar_is_outlined_in_the_accent_on_its_rounded_corners() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::testing::style::tokens;
+
+    let [r, g, b, a] = tokens(Mode::Dark, Contrast::Standard).color.accent.border.0;
+    let accent = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+    let outlined = |configure: fn(TaskBar<'_>) -> TaskBar<'_>| {
+        let scene = scene();
+        let mut fixture = fixture_with(&scene, configure);
+        fixture.theme(Mode::Dark, Contrast::Standard).settle();
+        let shapes = fixture.frame_shapes();
+        outlines(&shapes, seen(&scene).rect)
+    };
+    let plain = outlined(|bar| bar);
+    assert!(!plain.is_empty(), "the default bar keeps its surface's border: {plain:?}");
+    assert!(plain.iter().all(|(color, _)| *color != accent), "the default bar shows no accent outline: {plain:?}");
+
+    let edged = outlined(|bar| bar.edge(BarEdge::Accent));
+    assert!(edged.iter().any(|(color, _)| *color == accent), "the edged bar is outlined in the accent: {edged:?}");
+    assert!(edged.iter().all(|(color, _)| *color == accent), "the accent replaces the surface's border: {edged:?}");
+    let (_, corners) = plain[0];
+    assert!(edged.iter().all(|(_, radius)| *radius == corners && radius.nw > 0), "the outline keeps the surface's corners: {edged:?}");
 }
 
 /// What a task bar of three buttons and a select showing its short entry beside a long one shows in an area cut to

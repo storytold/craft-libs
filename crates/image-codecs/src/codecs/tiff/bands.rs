@@ -96,8 +96,7 @@ fn extend_zeros(v: &mut Vec<u8>, len: usize) {
 /// touch of every page, which dominates on a fresh multi-hundred-megabyte buffer) is spread over
 /// all cores.
 pub(super) fn zeroed(len: usize) -> Result<Vec<u8>, CodecError> {
-    let mut v = Vec::new();
-    v.try_reserve_exact(len).map_err(|_| CodecError::LimitExceeded(format!("cannot allocate {len} bytes for the image")))?;
+    let mut v = crate::options::alloc_empty(len)?;
     // The capacity is already there: this only writes the zeros.
     #[cfg(not(target_arch = "wasm32"))]
     extend_zeros(&mut v, len);
@@ -355,8 +354,14 @@ fn convert_row(lay: &Layout, src: &[u8], dst: &mut [u8], n: usize, plane: usize)
     if let Some(map) = &lay.palette {
         let ob = lay.out.bytes();
         for (i, d) in dst.chunks_exact_mut(och * ob).take(n).enumerate() {
-            let index = sample_index(lay.src, src, i);
+            let index = sample_index(lay.src, src, i * lay.chunk_spp);
             let Some(rgb) = map.get(index) else { continue };
+            if och == 4 {
+                // The alpha byte follows the index.
+                if let Some(a) = d.get_mut(3) {
+                    *a = src.get(i * lay.chunk_spp + 1).copied().unwrap_or(255);
+                }
+            }
             for (c, v) in d.chunks_exact_mut(ob).zip(rgb) {
                 if ob == 1 {
                     c.copy_from_slice(&[(v >> 8) as u8]);

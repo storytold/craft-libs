@@ -2,14 +2,17 @@
 
 use crate::contract::cx::CxCore;
 use crate::runtime::egui::repaint;
+use crate::runtime::frame::{self, PassFacts, PerViewport, Stamped, Stored};
 use crate::runtime::pass_state;
 use craft_behavior::{MoveMods, NavMove};
-use egui::{Context, Id, Rect, Vec2};
+use egui::{Context, Id, IdSet, Rect, Vec2};
+
+use crate::runtime::egui::LayerId;
 
 /// What the component left untaken that a scroll region serves: page and end moves go to the innermost scroll
 /// owner around the component, and an AccessKit request to show the component, or one of its parts, reveals the
-/// component's rect, or the part's, there, as focus on it does. Both are applied at the owner's step 4 of the next
-/// pass.
+/// bounds of its strip row on axes where the row fits, and its own bounds elsewhere. The owner applies both
+/// kinds of request at step 4 of the next pass.
 pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     let scrolls = |mv: NavMove, _| matches!(mv, NavMove::PageUp | NavMove::PageDown | NavMove::Start | NavMove::End);
     let mut moves = Vec::new();
@@ -17,10 +20,11 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
         while let Some(mv) = core.intents.take_move() {
             moves.push(mv);
         }
-        if !moves.is_empty() {
+        if !moves.is_empty() && !reset_in_pass(&core.ctx, collection) {
             pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.drain(..).map(|(mv, mods)| (collection, mv, mods, true))));
             repaint::request(&core.ctx);
         }
+        moves.clear();
     }
     while let Some(mv) = core.intents.take_move_where(scrolls) {
         moves.push(mv);
@@ -44,12 +48,25 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     if moves.is_empty() && reveal.is_none() {
         return;
     }
-    let Some(owner) = core.env.scroll_owner() else { return };
+    let Some(owner) = core.env.scroll_owner().filter(|owner| !reset_in_pass(&core.ctx, *owner)) else { return };
     pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (owner, mv, mods, false))));
     if let Some(rect) = reveal {
-        pass_state::with::<Reveals, _>(&core.ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect) }));
+        let (rect, layer) = strip_reveal_target(core, rect);
+        pass_state::with::<Reveals, _>(&core.ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: Some(layer) }));
     }
     repaint::request(&core.ctx);
+}
+
+/// Reveal the enclosing strip row even inside a nested layout room. When the row is too wide, use the requested
+/// horizontal bounds, so a control at its far end can still scroll into view.
+pub(super) fn strip_reveal_target(core: &CxCore<'_>, target: Rect) -> (Rect, LayerId) {
+    let from = core.response.layer_id;
+    let Some(crate::runtime::lazy::StripRow { rect: mut row, layer, fits_width, .. }) = core.strip_row else { return (target, from) };
+    if !fits_width {
+        let target = if from == layer { target } else { crate::runtime::egui::areas::between_layers(&core.ctx, from, layer, target) };
+        (row.min.x, row.max.x) = (target.min.x, target.max.x);
+    }
+    (row, layer)
 }
 
 /// A request to bring something into view, read by the scroll owner that step 4 of its next pass names.
@@ -57,6 +74,9 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
 pub(crate) struct Reveal {
     pub owner: Id,
     pub to: RevealTo,
+    /// The layer the rect is in, when it is not the owner's: a component in a transformed body (a zoomed canvas) lays
+    /// out in its layer's points, which the owner maps into its own before it moves its view.
+    pub from: Option<LayerId>,
 }
 
 /// What a reveal brings into view.
@@ -71,15 +91,52 @@ pub(crate) enum RevealTo {
 #[derive(Default)]
 pub(crate) struct Reveals(pub(super) Vec<Reveal>);
 
-/// The rect reveal addressed to `owner`, once.
-pub(crate) fn take_reveal(ctx: &Context, owner: Id) -> Option<Rect> {
-    pass_state::with::<Reveals, _>(ctx, |reveals| {
+/// The rect reveal addressed to `owner`, once, in the points of the owner's layer `into` (`None`: as it was queued).
+pub(crate) fn take_reveal(ctx: &Context, owner: Id, into: Option<LayerId>) -> Option<Rect> {
+    let reveal = pass_state::with::<Reveals, _>(ctx, |reveals| {
         let at = reveals.0.iter().position(|reveal| reveal.owner == owner && matches!(reveal.to, RevealTo::Rect(_)))?;
-        match reveals.0.remove(at).to {
-            RevealTo::Rect(rect) => Some(rect),
-            RevealTo::Child(_) => None,
-        }
+        Some(reveals.0.remove(at))
+    })?;
+    in_layer(ctx, reveal, into)
+}
+
+/// How many rect reveals are queued for `owner`. An owner that shows a body of its own reads it before the body runs,
+/// so that it can take the reveals the body's controls asked for (`take_rect_reveals_from`).
+pub(crate) fn rect_reveal_count(ctx: &Context, owner: Id) -> usize {
+    pass_state::with::<Reveals, _>(ctx, |reveals| {
+        reveals.0.iter().filter(|reveal| reveal.owner == owner && matches!(reveal.to, RevealTo::Rect(_))).count()
     })
+}
+
+/// The rect reveals queued for `owner` past the first `from` of them, taken, in the order they came, as they were
+/// queued (in their own layer's points).
+pub(crate) fn take_rect_reveals_from(ctx: &Context, owner: Id, from: usize) -> Vec<Rect> {
+    pass_state::with::<Reveals, _>(ctx, |reveals| {
+        let (mut seen, mut taken) = (0, Vec::new());
+        reveals.0.retain(|reveal| {
+            let RevealTo::Rect(rect) = reveal.to else { return true };
+            if reveal.owner != owner {
+                return true;
+            }
+            seen += 1;
+            if seen <= from {
+                return true;
+            }
+            taken.push(rect);
+            false
+        });
+        taken
+    })
+}
+
+/// The rect of `reveal` in the points of the layer `into`: a rect from another layer goes through both layers'
+/// transforms, so a row in a zoomed body reveals where it shows, not where it was laid out.
+fn in_layer(ctx: &Context, reveal: Reveal, into: Option<LayerId>) -> Option<Rect> {
+    let RevealTo::Rect(rect) = reveal.to else { return None };
+    match (reveal.from, into) {
+        (Some(from), Some(into)) if from != into => Some(crate::runtime::egui::areas::between_layers(ctx, from, into, rect)),
+        _ => Some(rect),
+    }
 }
 
 /// Steps the scrolling body `owner` by one of its units: toward the right of the screen (`right`) or the left. `view`
@@ -95,34 +152,46 @@ pub fn scroll_step(ctx: &Context, owner: Id, view: Rect, units: &[Rect], right: 
         units.iter().filter(past).max_by(|a, b| a.max.x.total_cmp(&b.max.x))
     };
     let Some(unit) = nearest else { return false };
-    pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(*unit) }));
+    pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(*unit), from: None }));
     repaint::request(ctx);
     true
+}
+
+/// Queues a native widget rect in the points of its own layer.
+pub(crate) fn queue_native_reveal(ctx: &Context, owner: Id, response: &egui::Response) {
+    if !reset_in_pass(ctx, owner) {
+        pass_state::with::<Reveals, _>(ctx, |reveals| {
+            reveals.0.push(Reveal { owner, to: RevealTo::Rect(response.rect), from: Some(response.layer_id) });
+        });
+    }
 }
 
 /// Queues a reveal request for `owner`.
 #[cfg(feature = "testing")]
 pub(crate) fn queue_reveal(ctx: &Context, owner: Id, rect: Rect) {
-    pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect) }));
+    pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: None }));
 }
 
-/// The rect reveal addressed to `owner`, left queued.
-pub(crate) fn peek_reveal(ctx: &Context, owner: Id) -> Option<Rect> {
-    pass_state::with::<Reveals, _>(ctx, |reveals| {
-        reveals.0.iter().find_map(|reveal| match reveal.to {
-            RevealTo::Rect(rect) if reveal.owner == owner => Some(rect),
-            _ => None,
-        })
-    })
+/// The rect reveal addressed to `owner`, left queued, in the points of the owner's layer `into`.
+pub(crate) fn peek_reveal(ctx: &Context, owner: Id, into: Option<LayerId>) -> Option<Rect> {
+    let reveal = pass_state::with::<Reveals, _>(ctx, |reveals| {
+        reveals.0.iter().find(|reveal| reveal.owner == owner && matches!(reveal.to, RevealTo::Rect(_))).copied()
+    })?;
+    in_layer(ctx, reveal, into)
 }
 
 /// Asks the scroll body `owner` to bring its `Lazy` child `child` to the view's start; a later request replaces it.
 pub(crate) fn queue_child_reveal(ctx: &Context, owner: Id, child: Id) {
     pass_state::with::<Reveals, _>(ctx, |reveals| {
         reveals.0.retain(|reveal| !(reveal.owner == owner && matches!(reveal.to, RevealTo::Child(_))));
-        reveals.0.push(Reveal { owner, to: RevealTo::Child(child) });
+        reveals.0.push(Reveal { owner, to: RevealTo::Child(child), from: None });
     });
     repaint::request(ctx);
+}
+
+/// Whether a child reveal addressed to `owner` waits for its next pass.
+pub(crate) fn child_reveal_queued(ctx: &Context, owner: Id) -> bool {
+    pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.iter().any(|reveal| reveal.owner == owner && matches!(reveal.to, RevealTo::Child(_))))
 }
 
 /// The child reveal addressed to `owner`: taken, or left queued when `quiet`.
@@ -142,6 +211,68 @@ pub(crate) fn child_reveal(ctx: &Context, owner: Id, quiet: bool) -> Option<Id> 
 #[derive(Default)]
 /// Each move carries whether it came through a region's fallback collection (`ContainerProps::fallback_collection`).
 pub(crate) struct ScrollMoves(Vec<(Id, NavMove, MoveMods, bool)>);
+
+/// Scroll bodies reset during the current pass. Children can still forward input from the start of that pass.
+#[derive(Default)]
+struct ResetOwners(IdSet);
+
+impl Stored for ResetOwners {}
+
+fn with_reset_owners<R>(ctx: &Context, pass: PassFacts, f: impl FnOnce(&mut ResetOwners) -> R) -> R {
+    PerViewport::<Stamped<ResetOwners>>::with_pass(ctx, pass.viewport, pass.pass_nr, |owners, _| owners.0.clear(), f)
+}
+
+pub(super) fn reset_in_pass(ctx: &Context, owner: Id) -> bool {
+    with_reset_owners(ctx, frame::facts(ctx), |owners| owners.0.contains(&owner))
+}
+
+/// Cancels the input and reveals queued for a resetting scroll body.
+pub(crate) fn clear_scroll_requests(ctx: &Context, owner: Id) {
+    for pass in pass_state::active_passes(ctx) {
+        with_reset_owners(ctx, pass, |owners| owners.0.insert(owner));
+    }
+    crate::runtime::wheel::reset_scroll_owner(ctx, owner);
+    crate::runtime::keys::discard_scroll_access(ctx, owner);
+    pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.retain(|reveal| reveal.owner != owner));
+    pass_state::with::<ScrollMoves, _>(ctx, |moves| moves.0.retain(|(id, ..)| *id != owner));
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod reset_tests {
+    use super::{ScrollMoves, scroll_and_fallback_moves, scroll_moves};
+    use crate::contract::reset_scroll;
+    use crate::runtime::{memory::unique, pass_state};
+    use crate::testing::trial;
+    use craft_behavior::{MoveMods, NavMove};
+    use egui::Context;
+
+    #[trial]
+    fn resetting_a_scroll_body_cancels_queued_keyboard_and_fallback_moves() {
+        let ctx = Context::default();
+        let owner = unique("reset keyboard queue");
+        let other = unique("keep keyboard queue");
+        let moves = [(NavMove::PageDown, MoveMods::PLAIN), (NavMove::End, MoveMods::PLAIN)];
+        pass_state::with::<ScrollMoves, _>(&ctx, |queue| {
+            for id in [owner, other] {
+                for fallback in [false, true] {
+                    queue.0.extend(moves.map(|(mv, mods)| (id, mv, mods, fallback)));
+                }
+            }
+        });
+        reset_scroll(&ctx, unique("unshown keyboard queue"));
+        assert_eq!(scroll_and_fallback_moves(&ctx, owner, true), (moves.to_vec(), moves.to_vec()), "an unrelated reset preserves pending moves");
+        reset_scroll(&ctx, owner);
+        let (scrolls, fallback) = scroll_and_fallback_moves(&ctx, owner, false);
+        assert!(scrolls.is_empty() && fallback.is_empty(), "the reset cancels every queued keyboard and fallback move");
+        assert_eq!(
+            scroll_and_fallback_moves(&ctx, other, false),
+            (moves.to_vec(), moves.to_vec()),
+            "another owner's moves keep their order and routing"
+        );
+        pass_state::with::<ScrollMoves, _>(&ctx, |queue| queue.0.push((owner, NavMove::PageDown, MoveMods::PLAIN, false)));
+        assert_eq!(scroll_moves(&ctx, owner, false), vec![moves[0]], "new keyboard moves still arrive after the reset");
+    }
+}
 
 /// The scroll moves addressed to `owner`, in the order they arrived: taken, or left queued when `quiet`.
 pub(crate) fn scroll_moves(ctx: &Context, owner: Id, quiet: bool) -> Vec<(NavMove, MoveMods)> {

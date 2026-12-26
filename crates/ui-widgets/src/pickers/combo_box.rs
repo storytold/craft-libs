@@ -16,7 +16,7 @@ use crate::contract::{
     Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, ShowCollection as _, WordSetCx as _,
     step_stop, step_stops,
 };
-use crate::list::{List, ListRow};
+use crate::list::{List, ListRow, TreeLeaves};
 use crate::primitives::{TextKey, TextOptions, TextRun};
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
@@ -38,6 +38,7 @@ fn text_key() -> TextKey<String> {
 /// list put in, and the option text the open list previews.
 #[derive(Clone, Default)]
 struct Typing {
+    edit_target: Option<egui::IdSalt>,
     draft: Option<String>,
     keyed: Option<Keyed>,
     /// The option text the preview shows; a pass reports a preview only when this changes.
@@ -92,7 +93,8 @@ pub struct ComboBox<'a> {
     /// Shown while the text is empty.
     #[prop(into)]
     placeholder: Option<Label>,
-    /// Adds the host's content to each option's row.
+    edit_target: Option<egui::IdSalt>,
+    /// Adds the host's content to each option's row. `ListRow::depth` nests an option: each level is one indent step.
     #[prop(func = "Fn(&String, ListRow<'a>) -> ListRow<'a>")]
     decorate: Option<RowDress<'a, String>>,
     empty: String,
@@ -113,12 +115,23 @@ impl<'a> ComboBox<'a> {
             value,
             options,
             placeholder: None,
+            edit_target: None,
             decorate: None,
             empty: String::new(),
             preview: Preview::Unchanged,
             compact: false,
         }
         .label(label)
+    }
+
+    /// Identifies the target of this field's edit, for a control reused across drawings or selections.
+    /// Changing the key discards the previous draft, editor Undo/Redo and input-method composition even when the
+    /// two bound values are equal, and closes the list with the option it previews, so a later Enter does not
+    /// commit either to the new target. The field keeps its identity and focus.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
     }
 
     /// Previews `text`, led by the pointer or by the keys. The pass reports it only when the previewed text changes,
@@ -144,6 +157,7 @@ impl<'a> ComboBox<'a> {
     fn text_options(&self) -> TextOptions {
         let mut options = TextOptions::new();
         options.placeholder = self.placeholder.clone();
+        options.edit_target = self.edit_target;
         options
     }
 
@@ -237,13 +251,16 @@ impl Component for ComboBox<'_> {
         let list = cx.popup("options");
         let draft = cx.text(&text_key()).and_then(|outcome| outcome.draft.clone());
         let typing = cx.memory::<Typing>();
+        let target_changed = typing.edit_target != self.edit_target;
+        typing.edit_target = self.edit_target;
         let by_keys = typing.keyed.as_ref().is_some_and(|keyed| draft.as_ref() == Some(&keyed.shown));
-        let changed = !by_keys && typing.draft != draft;
-        if changed {
+        if target_changed || (!by_keys && typing.draft != draft) {
             typing.keyed = None;
             typing.draft.clone_from(&draft);
-        }
-        if changed {
+            if target_changed {
+                // A list opened directly can have an option preview without a typed filter.
+                self.end_preview(cx);
+            }
             match &draft {
                 Some(text) if self.matches_any(cx, text) => list.open(cx),
                 _ => list.close(cx),
@@ -285,17 +302,20 @@ impl Component for ComboBox<'_> {
         let options = self.options;
         let query = cx.memory::<Typing>().draft.clone().unwrap_or_default();
         let labels: Vec<Label> = options.iter().map(|option| cx.env.resolve(option.label())).collect();
+        let shortcuts = super::rows::shortcuts(options, |text| cx.env.resolve(text));
         let current = cx.value().and_then(|text| options.iter().position(|option| option.value() == Some(text)));
         let name = cx.label();
         let decorate = self.decorate.as_ref();
-        let rows = EntryRows::new(options, &labels);
+        let rows = EntryRows::new(options, &labels, &shortcuts, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>());
         let mut over_rows = false;
         let mut under_pointer: Option<usize> = None;
         let list = cx.id.with("options");
-        let events = ui.show(popup, Overlay::dropdown().list(list), |ui, _| {
+        let overlay = cx.env.get::<super::PickListWidth>().apply(Overlay::dropdown().list(list));
+        let events = ui.show(popup, overlay, |ui, _| {
             let selection = current.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, Selection::single);
             let shown = List::<usize>::options(name.clone())
                 .id(list)
+                .tree_leaves(TreeLeaves::NoDisclosure)
                 .selection(Bind::given(selection))
                 .filter(&query, |key| vec![labels[*key].clone()])
                 .ranked(true)

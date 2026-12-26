@@ -26,6 +26,12 @@ impl<'a> Budget<'a> {
         Budget { limits, control: Some(control), left: limits.max_total }
     }
 
+    /// This budget with the `left` bytes that earlier calls sharing it have not used.
+    #[cfg(feature = "pcraft-pixels")]
+    pub(super) fn resumed(self, left: u64) -> Self {
+        Budget { left, ..self }
+    }
+
     pub(crate) fn check_cancelled(&self) -> Result<(), Error> {
         if let Some(control) = self.control {
             control.check()?;

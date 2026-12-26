@@ -46,8 +46,8 @@ use craft_theme::Srgba;
 use craft_ui::canvas::{NavigationOptions, PixelRect, ViewCommands};
 use craft_ui::contract::{Bind, Commands as _, Pattern, Pending, Remember as _, ShowContainer as _};
 use craft_ui::dialog::{
-    FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView, FullWindowWorkspace,
-    FullWindowZoomBar, SideFooter, WorkspaceCx, WorkspacePass,
+    DrawnColors, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
+    FullWindowWorkspace, FullWindowZoomBar, SideFooter, WorkspaceCx, WorkspacePass,
 };
 use craft_ui::patterns::form_dialogs::FieldValue;
 use craft_ui::primitives::Checker;
@@ -107,7 +107,8 @@ pub enum FilterGalleryEvent {
     Stack(EffectChange),
     /// Another effect layer selected.
     Select(usize),
-    /// A colour parameter's swatch was pressed: the app opens its picker and answers with `set_color`.
+    /// A colour parameter's swatch was pressed: the app opens its picker and answers with `set_color`, passing
+    /// the request's reply key unchanged.
     PickColor(ColorRequest),
     /// A Browse button was pressed on the layer `layer`: the app opens its file picker and answers with
     /// `set_layer_fields`, which follows the layer if it moved meanwhile.
@@ -149,6 +150,7 @@ pub struct FilterGalleryWorkspace {
     /// The user's navigation options and transparency grid.
     navigation: NavigationOptions,
     checkerboard: Option<Checker>,
+    drawn_colors: Option<DrawnColors>,
     /// Counts the changes of the stack: part of the preview job's key.
     revision: u64,
     /// The canvas view of the last pass: what `visible` reads.
@@ -164,6 +166,10 @@ pub struct FilterGalleryWorkspace {
     queued: Vec<FilterGalleryEvent>,
 }
 
+/// A picker reply key carries the layer's identity as well as the parameter key. Two layers can request the same
+/// parameter independently; a canceled request needs no outstanding workspace state.
+const COLOR_REPLY_PREFIX: &str = "filterGallery.color/";
+
 impl FilterGalleryWorkspace {
     /// A workspace on the stack and layer that `open` describes.
     pub fn new(open: FilterGalleryOpen) -> Self {
@@ -174,6 +180,7 @@ impl FilterGalleryWorkspace {
             reported: selected,
             navigation: open.navigation,
             checkerboard: open.checkerboard,
+            drawn_colors: None,
             session: open.session,
             subject: open.subject,
             size: open.size,
@@ -205,20 +212,19 @@ impl FilterGalleryWorkspace {
         (PixelRect::new(part.x0 as i32, part.y0 as i32, part.x1 as i32, part.y1 as i32), self.zoom)
     }
 
-    /// The color the app picked for a [`FilterGalleryEvent::PickColor`] request: written into the request's
-    /// `key` of the selected effect (one undo step).
+    /// The color the app picked for a [`FilterGalleryEvent::PickColor`] request. Pass the request's reply key
+    /// unchanged: it identifies the parameter and the effect that made the request, even if the selection changed
+    /// (one undo step). An answer for a deleted layer does nothing. A plain parameter key edits the selected effect.
     pub fn set_color(&mut self, key: &str, color: Srgba) {
-        let index = self.selected.min(self.session.effects.len().saturating_sub(1));
-        let before = self.session.clone();
-        let Some(effect) = self.session.effects.get_mut(index) else { return };
-        let mut fields = effect.fields.clone();
-        fields.set(key, FieldValue::Color(color.to_rgb_array()));
-        if fields == effect.fields {
-            return;
-        }
-        effect.fields = fields.clone();
-        self.record(before, &Arc::from(key));
-        self.queued.push(FilterGalleryEvent::Stack(EffectChange::with_fields(index, fields)));
+        let (layer, field) = if let Some(reply) = key.strip_prefix(COLOR_REPLY_PREFIX) {
+            let Some((id, field)) = reply.split_once('/') else { return };
+            let Ok(id) = id.parse() else { return };
+            (LayerId(id), field)
+        } else {
+            let Some(effect) = self.session.effects.get(self.clamped_selection()) else { return };
+            (effect.id, key)
+        };
+        self.set_layer_fields(layer, [(field.to_owned(), FieldValue::Color(color.to_rgb_array()))]);
     }
 
     /// The answer to a [`FilterGalleryEvent::PickPath`]: writes `entries` into the fields of the layer `layer` as one
@@ -344,7 +350,12 @@ impl FullWindowWorkspace for FilterGalleryWorkspace {
                 let mut pick_path = None;
                 FullWindowSide::new(words.settings.clone()).headerless().show(ui, |ui, _| {
                     if let Some(effect) = workspace.session.effects.get(current) {
-                        let parameters = EffectParameters::new(current, effect, &index).show(ui);
+                        let parameters = EffectParameters::new(current, effect, &index);
+                        let parameters = match &workspace.drawn_colors {
+                            Some(drawn) => parameters.drawn_colors(drawn),
+                            None => parameters,
+                        }
+                        .show(ui);
                         changes.extend(parameters.change);
                         pick_color = parameters.pick_color;
                         pick_path = parameters.path;
@@ -354,7 +365,10 @@ impl FullWindowWorkspace for FilterGalleryWorkspace {
                     changes.extend(stack.change);
                     FullWindowStatus::of(&workspace.status).show(ui);
                 });
-                if let Some(request) = pick_color {
+                if let Some(mut request) = pick_color
+                    && let Some(layer) = workspace.session.effects.get(current).map(|effect| effect.id)
+                {
+                    request.key = format!("{COLOR_REPLY_PREFIX}{}/{}", layer.0, request.key);
                     workspace.queued.push(FilterGalleryEvent::PickColor(request));
                 }
                 if let Some(request) = pick_path
@@ -430,6 +444,10 @@ impl FullWindowWorkspace for FilterGalleryWorkspace {
         WorkspacePass::new(dialog.output.response, events).result(result).canvas(canvas)
     }
 
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        self.drawn_colors = drawn;
+    }
+
     fn json_fields(&self, _source: &Self::Source) -> Option<Value> {
         let zoom = if self.view.is_fit() { json!("fit") } else { json!(self.view.device_zoom()) };
         let mut fields = self.session.json_fields(self.clamped_selection());
@@ -442,6 +460,21 @@ impl FullWindowWorkspace for FilterGalleryWorkspace {
     fn set_json_field(&mut self, ctx: &Context, source: &Self::Source, field: &str, value: Value) -> Result<(), String> {
         let name = history_name(&Env::of_root(ctx).words::<FilterGalleryWords>());
         self.set_field(source.catalog(), &name, field, value)
+    }
+
+    /// Sets the fields in turn, each over the stack the ones before it left. A refusal puts back the stack, its undo and
+    /// redo steps, the selected layer and the zoom as they were before the first, and drops the events of the list.
+    fn set_json_fields(&mut self, ctx: &Context, source: &Self::Source, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.session.clone(), self.history.clone(), self.selected, self.revision, self.view);
+        let queued = self.queued.len();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                (self.session, self.history, self.selected, self.revision, self.view) = before;
+                self.queued.truncate(queued);
+                return Err(refusal);
+            }
+        }
+        Ok(())
     }
 
     fn confirm(&mut self, _: &Context, _: &Self::Source) -> Option<FilterGallerySession> {

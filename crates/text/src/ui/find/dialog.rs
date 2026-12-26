@@ -15,9 +15,9 @@ use craft_ui::form::{Field as FormField, Help};
 use craft_ui::menu::Menu;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::runtime::focus;
+use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::sections::{DialogRole, FooterButton};
-use craft_ui::tabs::{Tab, TabKind, TabStrip};
+use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
 use craft_ui::text::TextField;
 use egui::{Context, Ui};
 use serde::{Deserialize, Serialize};
@@ -262,6 +262,7 @@ struct FindFields {
 ///   ("All done. We made 3 replacements.").
 #[derive(Debug, craft_ui::contract::Pattern)]
 pub struct FindReplaceDialog {
+    key: Option<String>,
     query: String,
     with: String,
     options: FindOptions,
@@ -278,6 +279,8 @@ pub struct FindReplaceDialog {
     insert: Option<(Field, String)>,
     go_to_kind: usize,
     go_to_target: String,
+    focus_inputs: bool,
+    focus_input_pending: bool,
     /// The host's check boxes, drawn after the layout's own options.
     checks: Vec<FindCheck>,
     /// The arrangement of the Replace buttons.
@@ -287,9 +290,17 @@ pub struct FindReplaceDialog {
 }
 
 impl FindReplaceDialog {
+    /// Associates the host's result, including cancellation, with this command key.
+    #[must_use]
+    pub fn key(mut self, key: String) -> Self {
+        self.key = Some(key);
+        self
+    }
+
     /// A dialog opened on `tab` with `query` in Find what.
     pub fn new(query: impl Into<String>, tab: FindTab) -> Self {
         FindReplaceDialog {
+            key: None,
             query: query.into(),
             with: String::new(),
             options: FindOptions::default(),
@@ -304,6 +315,8 @@ impl FindReplaceDialog {
             insert: None,
             go_to_kind: 0,
             go_to_target: String::new(),
+            focus_inputs: false,
+            focus_input_pending: false,
             checks: Vec::new(),
             replace_buttons: ReplaceButtons::default(),
             matched: true,
@@ -315,6 +328,16 @@ impl FindReplaceDialog {
     #[must_use]
     pub fn word(mut self, on: bool) -> Self {
         self.word = on;
+        self
+    }
+
+    /// Requests the first input's focus once on opening and when showing another tab. Off by default.
+    /// After that request, Tab and other controls keep the keyboard without a request each pass.
+    /// [`show_tab`](Self::show_tab) also requests the input when asking for the current tab again.
+    #[must_use]
+    pub fn focus_inputs(mut self, on: bool) -> Self {
+        self.focus_input_pending = on && (self.focus_input_pending || !self.focus_inputs);
+        self.focus_inputs = on;
         self
     }
 
@@ -331,6 +354,7 @@ impl FindReplaceDialog {
     /// Shows `tab` in the open dialog, and puts `query` in Find what when given (Find or Replace asked again with a
     /// selection). Replace with, the options, Search Options and the Go To target stay as they are.
     pub fn show_tab(&mut self, tab: FindTab, query: Option<String>) {
+        self.focus_input_pending |= self.focus_inputs;
         self.tab = tab;
         if tab != FindTab::Replace {
             self.last_field = Field::Find;
@@ -420,6 +444,12 @@ impl FindReplaceDialog {
 
     /// Takes every value of `fields` but the message, which only the app sets.
     fn apply(&mut self, fields: FindFields) {
+        // On the Go To tab a request the old kind's field could not take does not carry over to the new kind's; the Find
+        // and Replace tabs' requests do not depend on the kind.
+        if fields.tab == FindTab::GoTo && self.go_to_kind != fields.go_to_kind {
+            self.focus_input_pending = false;
+        }
+        self.focus_input_pending |= self.focus_inputs && self.tab != fields.tab;
         self.tab = fields.tab;
         self.query = fields.find;
         self.with = fields.replace;
@@ -436,6 +466,10 @@ impl FindReplaceDialog {
 
 impl StackDialog for FindReplaceDialog {
     type Result = ();
+
+    fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
 
     fn id(&self) -> DialogId {
         dialog_id("find-replace")
@@ -470,6 +504,22 @@ impl StackDialog for FindReplaceDialog {
         Ok(())
     }
 
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values, the
+    /// search options, the checks and whether the first input waits for the keyboard as they were before the first:
+    /// going back to the tab that was shown is no change of tab.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.fields(), self.options, self.checks.clone(), self.focus_input_pending);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                let (values, options, checks, focus_input_pending) = before;
+                self.apply(values);
+                (self.options, self.checks, self.focus_input_pending) = (options, checks, focus_input_pending);
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn show(&mut self, ui: &mut Ui, _stack: &DialogStack) -> Option<DialogResult<()>> {
         let words = Env::of(ui).words::<FindLabels>();
         let (word, tab) = (self.word, self.tab);
@@ -482,6 +532,7 @@ impl StackDialog for FindReplaceDialog {
         let mut next_tab = tab;
         let mut picked_code: Option<(Field, String)> = None;
         let mut submitted = false;
+        let mut focus_input = self.focus_input_pending;
         let pending = self.insert.take();
         let kinds = self.go_to_kinds.clone();
         let message = self.message.clone();
@@ -552,7 +603,7 @@ impl StackDialog for FindReplaceDialog {
                         (FindTab::GoTo, words.go_to_tab.as_str().to_owned()),
                     ];
                     let source = keyed(&tabs[..], |tab: &(FindTab, String)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
-                    let strip = TabStrip::new(words.title.clone()).kind(TabKind::Text).shown(tab).natural_height(true);
+                    let strip = TabStrip::new(words.title.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(tab).natural_height(true);
                     let out = strip.show_items(ui, &source, &mut |key, _| {
                         Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(String::new, |tab| tab.1.clone()))
                     });
@@ -580,6 +631,9 @@ impl StackDialog for FindReplaceDialog {
                                 }
                                 field.show(ui, |ui, _| {
                                     let edit = TextField::new(Label::from(kind.label.clone()), Bind::given(target.clone())).show(ui);
+                                    if focus_input && go_kind == kind_at {
+                                        focus_input = !focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
+                                    }
                                     if let Some(value) = edit.events.value() {
                                         target.clone_from(value);
                                     }
@@ -600,6 +654,9 @@ impl StackDialog for FindReplaceDialog {
                                     let entries: Vec<Entry<usize>> =
                                         names.iter().enumerate().map(|(at, name)| Entry::new(at, name.clone())).collect();
                                     let edit = Select::new(Label::from(kind.label.clone()), Bind::given(at), &entries).show(ui);
+                                    if focus_input && go_kind == kind_at {
+                                        focus_input = !focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
+                                    }
                                     if let Some(&picked) = edit.events.value()
                                         && let Some(name) = names.get(picked)
                                     {
@@ -621,6 +678,9 @@ impl StackDialog for FindReplaceDialog {
                     field = field.replace_selection(code.clone());
                 }
                 let edit = field.show(ui);
+                if focus_input {
+                    focus_input = !focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
+                }
                 if focus::is_focused(ui.ctx(), edit.response.id) {
                     last_field = Field::Find;
                 }
@@ -650,7 +710,7 @@ impl StackDialog for FindReplaceDialog {
                 'options: {
                     if !word {
                         check(ui, &words.match_case.clone(), &mut options.match_case, true);
-                        check(ui, &words.whole_words.clone(), &mut options.whole_word, true);
+                        check(ui, &words.find_whole_words_only.clone(), &mut options.whole_word, true);
                         break 'options;
                     }
                     if clicked(&Button::new(words.search_options.clone()).show(ui)) {
@@ -693,11 +753,15 @@ impl StackDialog for FindReplaceDialog {
         self.more = more;
         self.last_field = if next_tab == FindTab::Replace { last_field } else { Field::Find };
         if go_kind != kind_at {
+            // Choosing a kind leaves focus on the kind selector, so a request the old kind's field could not take
+            // (a disabled field never does) must not carry over to the new kind's field.
+            focus_input = false;
             target.clear();
             self.message.clear();
         }
         self.go_to_kind = go_kind;
         self.go_to_target = target;
+        self.focus_input_pending = focus_input || (self.focus_inputs && tab != next_tab);
         self.tab = next_tab;
         self.insert = picked_code;
         self.checks = checks;
@@ -719,7 +783,7 @@ impl StackDialog for FindReplaceDialog {
         {
             let (query, with, options) = (self.query.clone(), self.with.clone(), self.options);
             match which {
-                Press::ShowReplace => self.tab = FindTab::Replace,
+                Press::ShowReplace => self.show_tab(FindTab::Replace, None),
                 Press::Highlight(on) => {
                     self.highlighted = *on;
                     self.request = Some(FindRequest::Highlight { query, options, on: *on });

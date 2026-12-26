@@ -1,15 +1,22 @@
-//! New Workspace and Delete Workspace answer what `WorkspaceAsk` asks, with the set's refusals.
+//! New Workspace, Delete Workspace and Edit Workspaces answer what `WorkspaceAsk` asks, with the set's refusals; the
+//! workspace switcher in both its kinds.
 
-use craft_behavior::dock::{NamedWorkspace, Workspace, WorkspaceChrome, WorkspaceKeeps, WorkspaceSet};
+use craft_behavior::dock::{NamedWorkspace, Workspace, WorkspaceChrome, WorkspaceDeletes, WorkspaceKeeps, WorkspaceSet};
+use craft_host::{AppInfo, Host};
+use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::docking::WorkspaceCommands;
-use craft_ui::patterns::dock::{DeleteWorkspaceDialog, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, WorkspaceSwitcher};
+use craft_ui::patterns::dock::{
+    DeleteWorkspaceDialog, EditWorkspacesAction, EditWorkspacesDialog, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, SwitcherActions,
+    SwitcherKind, WorkspaceSwitcher,
+};
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::testing::{Fixture, trial};
-use egui::Vec2;
+use egui::{Key, Modifiers, Vec2};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Essentials built in; Review and Mine saved, Mine current.
 fn workspaces() -> WorkspaceSet<u32> {
@@ -71,6 +78,31 @@ fn delete_workspace_answers_the_picked_saved_workspace_and_refuses_the_current_o
     assert_eq!(*answers.borrow(), ["review"], "the pick starts on the first saved workspace that is not current");
 }
 
+/// What Delete Workspace over a set that deletes its current workspace answers when `pick` is picked and OK pressed.
+fn delete_answers(pick: &str) -> Vec<String> {
+    let answers: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = answers.clone();
+    let set = workspaces().deletes(WorkspaceDeletes::Current);
+    let mut fixture = Fixture::new(move |ui| seen.borrow_mut().extend(DeleteWorkspaceDialog::new(&set).show(ui).accepted));
+    fixture.idle(30);
+    let list = fixture.by_label("Workspace").expect("the dialog lists the saved workspaces");
+    fixture.click(&list).idle(10);
+    assert!(!disabled(&fixture, pick), "{pick} can be picked");
+    let row = fixture.by_label(pick).unwrap_or_else(|| panic!("{pick} is listed"));
+    fixture.click(&row).idle(10);
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).idle(10);
+    answers.take()
+}
+
+// Under `WorkspaceDeletes::Current` OK answers the id of the picked saved workspace, the current one too:
+// `WorkspaceSet::delete_live` switches away from it.
+#[trial]
+fn delete_workspace_answers_the_current_one_where_the_set_deletes_it() {
+    assert_eq!(delete_answers("Review"), ["review"], "a saved workspace");
+    assert_eq!(delete_answers("Mine"), ["mine"], "the current workspace");
+}
+
 #[trial]
 fn the_hosted_new_workspace_refuses_a_built_in_name_and_answers_through_the_host() {
     type Hosted = HostedNewWorkspace<u32>;
@@ -127,8 +159,224 @@ fn the_switcher_lists_the_apps_command_rows_in_place_of_the_default_ones() {
     assert_eq!(switcher_rows(Some(vec![WorkspaceCommands::New.into()])), (false, true), "only the app's rows");
 }
 
+// With inline actions the open list shows the command rows under the names, with no More options button, and running
+// one closes the list as a pick does.
+#[trial]
+fn inline_switcher_actions_sit_under_the_names_and_close_the_list_when_run() {
+    let set = workspaces();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = WorkspaceSwitcher::new(&set).actions(SwitcherActions::Inline).show(ui);
+    });
+    fixture.settle();
+    let select = fixture.by_label("Choose a workspace").expect("the switcher");
+    fixture.click(&select).settle();
+    assert!(fixture.by_label("More options").is_none(), "no header menu button");
+    let reset = fixture.by_label("Reset Workspace").expect("the rows are in the list");
+    let name = fixture.by_label("Review").expect("the list shows the names");
+    assert!(reset.rect.top() > name.rect.top(), "the rows sit under the names");
+    fixture.click(&reset).settle();
+    assert!(fixture.by_label("Review").is_none(), "running a row closes the list");
+}
+
+// With inline actions wider than the names, each name's row spans the list as the command rows do, so the current
+// workspace's pick fills its row.
+#[trial]
+fn inline_switcher_names_span_the_list_as_its_command_rows_do() {
+    let set = workspaces();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = WorkspaceSwitcher::new(&set).actions(SwitcherActions::Inline).show(ui);
+    });
+    fixture.settle();
+    let select = fixture.by_label("Choose a workspace").expect("the switcher");
+    fixture.click(&select).settle();
+    let reset = fixture.by_label("Reset Workspace").expect("the command rows").rect;
+    let current = fixture.by_label("Mine").expect("the current workspace's row").rect;
+    assert!(
+        (current.left() - reset.left()).abs() <= 1.0 && (current.right() - reset.right()).abs() <= 1.0,
+        "the name's row spans the list: {current:?} against {reset:?}"
+    );
+}
+
+/// Whether the buttons Rename, Delete and Restore Original are enabled.
+fn offered(fixture: &Fixture) -> [bool; 3] {
+    ["Rename", "Delete", "Restore Original"].map(|label| !disabled(fixture, label))
+}
+
+// Edit Workspaces: a saved row offers Rename and Delete, the current one too; a built-in row offers neither, and
+// Restore Original only with an override. Each action is reported and the dialog stays open.
+#[trial]
+fn edit_workspaces_stays_open_and_reports_rename_delete_and_restore() {
+    let mut set = workspaces().deletes(WorkspaceDeletes::Current);
+    set.builtin.push(NamedWorkspace::new("painting", "Painting", Workspace::default()));
+    set.overrides.insert("painting".to_owned(), Workspace::default());
+    let actions: Rc<RefCell<Vec<EditWorkspacesAction>>> = Rc::default();
+    let open = Rc::new(RefCell::new(true));
+    let (seen, shown_open) = (Rc::clone(&actions), Rc::clone(&open));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = shown_open.borrow_mut();
+        let shown = EditWorkspacesDialog::new(&set).opened(Bind::bound(&mut *open)).show(ui);
+        seen.borrow_mut().extend(shown.action);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let pick = |fixture: &mut Fixture, label: &str| {
+        let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        fixture.click(&target).idle(6);
+    };
+
+    pick(&mut fixture, "Essentials");
+    assert_eq!(offered(&fixture), [false, false, false], "a built-in without an override offers no action");
+
+    pick(&mut fixture, "Painting");
+    assert_eq!(offered(&fixture), [false, false, true], "a built-in with an override offers Restore Original only");
+    pick(&mut fixture, "Restore Original");
+
+    pick(&mut fixture, "Review");
+    assert_eq!(offered(&fixture), [true, true, false], "a saved workspace offers Rename and Delete");
+    pick(&mut fixture, "Delete");
+
+    pick(&mut fixture, "Mine");
+    assert_eq!(offered(&fixture), [true, true, false], "the current saved workspace too");
+    pick(&mut fixture, "Delete");
+    assert!(*open.borrow(), "the dialog stays open after each action");
+
+    // The name box still names Mine: Delete leaves it.
+    pick(&mut fixture, "Rename");
+    assert_eq!(actions.borrow().len(), 3, "the Rename press reports nothing until its commit");
+    fixture.key(Key::A, Modifiers::COMMAND).idle(2);
+    fixture.type_text("Mine 2").idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+    assert!(*open.borrow(), "the dialog stays open after the rename");
+
+    let expected = [
+        EditWorkspacesAction::RestoreOriginal("painting".to_owned()),
+        EditWorkspacesAction::Delete("review".to_owned()),
+        EditWorkspacesAction::Delete("mine".to_owned()),
+        EditWorkspacesAction::rename("mine", "Mine 2"),
+    ];
+    assert_eq!(*actions.borrow(), expected, "each action is reported once, with its workspace");
+}
+
+// FilmCraft's Edit Workspaces (`WorkspaceRemoval::Switching`): one button that reads Restore Original on a changed
+// built-in workspace and Delete otherwise, and runs the action it names; the two never stand side by side.
+#[trial]
+fn a_switching_removal_button_names_and_runs_restore_or_delete_by_the_picked_workspace() {
+    use craft_ui::patterns::dock::WorkspaceRemoval;
+    let mut set = workspaces();
+    set.builtin.push(NamedWorkspace::new("painting", "Painting", Workspace::default()));
+    set.overrides.insert("painting".to_owned(), Workspace::default());
+    let actions: Rc<RefCell<Vec<EditWorkspacesAction>>> = Rc::default();
+    let seen = Rc::clone(&actions);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = EditWorkspacesDialog::new(&set).opened(Bind::given(true)).removal(WorkspaceRemoval::Switching).show(ui);
+        seen.borrow_mut().extend(shown.action);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let pick = |fixture: &mut Fixture, label: &str| {
+        let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        fixture.click(&target).idle(6);
+    };
+
+    pick(&mut fixture, "Essentials");
+    assert!(fixture.by_label("Restore Original").is_none(), "a built-in without an override shows Delete alone");
+    assert!(disabled(&fixture, "Delete"), "and Delete waits");
+
+    pick(&mut fixture, "Painting");
+    assert!(fixture.by_label("Delete").is_none(), "a changed built-in shows Restore Original in Delete's place");
+    assert!(!disabled(&fixture, "Restore Original"), "and offers it");
+    pick(&mut fixture, "Restore Original");
+
+    pick(&mut fixture, "Review");
+    assert!(fixture.by_label("Restore Original").is_none(), "a saved workspace shows Delete alone");
+    pick(&mut fixture, "Delete");
+
+    let expected = [EditWorkspacesAction::RestoreOriginal("painting".to_owned()), EditWorkspacesAction::Delete("review".to_owned())];
+    assert_eq!(*actions.borrow(), expected, "the button runs the action it names");
+}
+
+// The caps switcher shows the current name upper-cased for the interface language (a Turkish i keeps its dot), and a
+// click opens the same list as the select: the names as they are, the header rows, and a pick reported as switched.
+#[trial]
+fn the_caps_switcher_shows_the_current_name_in_capitals_and_opens_the_same_list() {
+    let (i18n, _) = craft_i18n::I18n::from_owned([("tr".to_owned(), String::new(), String::new())], &["tr"]);
+    let lang = i18n.from_code("tr").expect("tr is offered");
+    let host = Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).lang(lang).build());
+    let set = WorkspaceSet::new(vec![
+        NamedWorkspace::new("editing", "Editing", Workspace::<u32>::default()),
+        NamedWorkspace::new("color", "Color", Workspace::default()),
+    ]);
+    let switched: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = Rc::clone(&switched);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.borrow_mut().extend(WorkspaceSwitcher::new(&set).kind(SwitcherKind::Caps).show(ui).switched);
+    });
+    fixture.host(host);
+    fixture.settle();
+    let upper = craft_i18n::Folder::new("tr").to_upper("Editing");
+    assert!(shows(&fixture, &upper), "the face shows the current name upper-cased by the interface language's folder");
+
+    let switcher = fixture.by_label("Choose a workspace").expect("the switcher");
+    fixture.click(&switcher).settle();
+    assert!(shows(&fixture, "Editing"), "the open list shows the current name as it is");
+    let color = fixture.by_label("Color").expect("the list offers Color");
+    fixture.click(&color).settle();
+    assert_eq!(*switched.borrow(), ["color"], "the pick is reported as switched");
+
+    let switcher = fixture.by_label("Choose a workspace").expect("the switcher");
+    fixture.click(&switcher).settle();
+    let more = fixture.by_label("More options").expect("the list's header menu button");
+    fixture.click(&more).settle();
+    assert!(shows(&fixture, "Reset Workspace"), "the header menu has the workspace commands");
+}
+
+/// A titled built-in (its name in the interface language) shows its title on the face and in the list, and a pick of it
+/// is reported by its id; a saved workspace shows its name.
+#[trial]
+fn the_switcher_shows_a_built_ins_title_and_reports_its_id() {
+    let set = WorkspaceSet::new(vec![
+        NamedWorkspace::new("editing", "Editing", Workspace::<u32>::default()).titled("編集"),
+        NamedWorkspace::new("color", "Color", Workspace::default()).titled("カラー"),
+    ]);
+    let switched: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = Rc::clone(&switched);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.borrow_mut().extend(WorkspaceSwitcher::new(&set).kind(SwitcherKind::Caps).show(ui).switched);
+    });
+    fixture.settle();
+    assert!(shows(&fixture, "編集") && !shows(&fixture, "EDITING"), "the face shows the current workspace's title");
+    let switcher = fixture.by_label("Choose a workspace").expect("the switcher");
+    fixture.click(&switcher).settle();
+    assert!(fixture.by_label("Color").is_none(), "the list shows titles, not names");
+    let color = fixture.by_label("カラー").expect("the list offers Color by its title");
+    fixture.click(&color).settle();
+    assert_eq!(*switched.borrow(), ["color"], "the pick is reported by its id");
+}
+
 /// A switcher over more workspaces than its list has room for ends its list on a whole row and scrolls the rest,
 /// and its header menu button still opens the workspace commands.
+/// A set ordered by name (`WorkspaceOrder::ByName`) lists its workspaces by name in the switcher too, saved and built-in
+/// together, as its other lists do.
+#[trial]
+fn the_switcher_lists_the_workspaces_in_the_sets_order() {
+    use craft_behavior::dock::WorkspaceOrder;
+    use craft_ui::contract::Role;
+    let set = workspaces().order(WorkspaceOrder::ByName);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = WorkspaceSwitcher::new(&set).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    let select = fixture.by_label("Choose a workspace").expect("the switcher");
+    fixture.click(&select).settle();
+    let tree = fixture.tree();
+    let mut rows: Vec<(f32, String)> = fixture
+        .by_role(Role::LIST_BOX_OPTION)
+        .into_iter()
+        .filter_map(|row| tree.name_of(row.node).map(|name| (row.rect.top(), name.to_owned())))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let names: Vec<&str> = rows.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, ["Essentials", "Mine", "Review"], "the list takes the set's order by name");
+}
+
 #[trial]
 fn a_long_switcher_list_ends_on_a_whole_row_and_keeps_its_commands() {
     use craft_ui::contract::Role;

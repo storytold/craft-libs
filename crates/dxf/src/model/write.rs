@@ -22,7 +22,7 @@ use super::mleader::{MLeader, MLeaderStyle};
 use super::table::{Table, TableStyle};
 use super::tables::{DimStyle, Layer, Linetype, TextStyle};
 use super::text::{MText, encode_contents, encode_line};
-use super::{Color, Lineweight, Point, Transparency, aci};
+use super::{Color, Lineweight, Point, TRUE_COLOR, Transparency, aci};
 use crate::{Tag, Version, string_groups};
 
 /// A DXF version to write, R12 to 2018.
@@ -1168,14 +1168,8 @@ impl W {
     }
 
     /// A TABLESTYLE object, as CADCraft's writer orders it (`dxf_write/objects.rs`
-    /// `table_style_obj`, `dxf_table.rs` `cell_type_tags`).
+    /// `table_style_obj`, `dxf_table.rs` `cell_type_tags`), with each true color after its index.
     fn table_style(&mut self, s: &TableStyle, h: u64, dict: u64) {
-        let color = |c: Color| match c {
-            Color::ByLayer => 256,
-            Color::ByBlock => 0,
-            Color::Index(i) => i64::from(i),
-            Color::Rgb(rgb) => i64::from(aci::nearest(rgb, 1..=255)),
-        };
         self.owned_object("TABLESTYLE", h, dict, "AcDbTableStyle");
         self.s(3, s.description.as_str());
         self.i(70, s.flow);
@@ -1188,10 +1182,10 @@ impl W {
             self.s(7, ct.text_style.as_str());
             self.opt_f(140, ct.text_height);
             self.opt_i(170, ct.alignment);
-            self.opt_i(62, ct.text_color.map(color));
+            self.opt_color(62, ct.text_color);
             match ct.fill {
                 Some(f) => {
-                    self.i(63, color(f));
+                    self.opt_color(63, Some(f));
                     self.i(283, 1);
                 }
                 None => self.i(283, 0),
@@ -1203,7 +1197,23 @@ impl W {
                 self.opt_i(284 + k, b.visible.map(i64::from));
             }
             for (k, b) in (0..).zip(&ct.borders) {
-                self.opt_i(64 + k, b.color.map(color));
+                self.opt_color(64 + k, b.color);
+            }
+        }
+    }
+
+    /// The color of a table style at its index group. A true color is written as the nearest index
+    /// and then as itself, [`TRUE_COLOR`] codes after it: every version with table styles has true
+    /// color.
+    fn opt_color(&mut self, index: i32, color: Option<Color>) {
+        let Some(color) = color else { return };
+        match color {
+            Color::ByLayer => self.i(index, 256),
+            Color::ByBlock => self.i(index, 0),
+            Color::Index(i) => self.i(index, i64::from(i)),
+            Color::Rgb(rgb) => {
+                self.i(index, i64::from(aci::nearest(rgb, 1..=255)));
+                self.i(index + TRUE_COLOR, i64::from(u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]])));
             }
         }
     }

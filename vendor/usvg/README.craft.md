@@ -1,0 +1,49 @@
+# Local usvg 0.48.1 copy
+
+This is the crates.io usvg 0.48.1 package (Apache-2.0 OR MIT) with the local patch listed below.
+`.cargo_vcs_info.json` names the commit it was packaged from,
+`68b14c4c3bccdb60344c777406486b54c36ec1a4`, in
+[linebender/resvg](https://github.com/linebender/resvg/tree/68b14c4c3bccdb60344c777406486b54c36ec1a4/crates/usvg).
+
+The patched files are `src/lib.rs`, `src/parser/converter.rs` and `src/tree/mod.rs`.
+`src/tree/unique.rs` and `src/craft_tests.rs` are new. The second holds the tests of the patch.
+
+Every file here except this one, `SOURCE.json`, the patched files and the new ones is byte for byte
+the file in the `.crate` archive. `SOURCE.json` records the hash of the `.crate` download
+(`source_archive_sha256`) and, for every file of the package, the hash in the package
+(`source_sha256`) and the hash here (`sha256`). `local_patches` describes each local change. No file
+of the package is left out.
+
+## Local changes
+
+| File | Change |
+|---|---|
+| `src/tree/mod.rs`, `src/tree/unique.rs`, `src/parser/converter.rs` | The lists behind `Tree::linear_gradients`, `radial_gradients`, `patterns`, `clip_paths`, `masks` and `filters` are built through a hash set of addresses, where each resource was compared with every one listed before it. The content of a pattern, clip path, mask or filter that many shapes share is read once for each list, where it was read again for every shape. The lists and their order are the same. Code comments label the change `Craft patch (lists of resources)`. |
+
+Every change here updates this table and `SOURCE.json` in the same commit.
+
+## Using it
+
+The directory is excluded from the workspace. With the root manifest's `[patch.crates-io]` entry,
+every crate here that depends on usvg 0.48, directly or through `resvg`, builds against this copy.
+Cargo ignores a dependency's patches, so a consuming workspace adds its own entry:
+
+```toml
+[patch.crates-io]
+usvg = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }
+```
+
+The entry applies to usvg 0.48 only. A dependency on another usvg version, such as the 0.47 that
+`krilla-svg` uses, still resolves to crates.io.
+
+## Tests
+
+The package leaves out upstream's `tests` directory, so `src/craft_tests.rs` holds the only tests
+here. No workflow runs them or clippy on this copy. Run them from this directory:
+
+```sh
+cargo test --locked
+cargo check --locked --no-default-features
+```
+
+Cargo writes to `target/` in this directory, which the root `.gitignore` excludes.

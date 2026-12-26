@@ -195,6 +195,9 @@ fn probe_unguarded(bytes: &[u8]) -> Result<Info, Error> {
         e => err(e),
     };
     let ctx = Context::open(bytes).map_err(open_error)?;
+    check_lookups(&ctx)?;
+    // Counts the properties of every item that decoding reads, each time before heic-rs reads them.
+    let mut reads = PropertyReads::within(&ctx);
     let id = ctx.meta.primary;
     // heic-rs 0.1.4 caps the size of what it assembles, not the work: an item built from other
     // items (`iloc` construction method 2) is rebuilt once per extent, so a chain of such items
@@ -204,8 +207,17 @@ fn probe_unguarded(bytes: &[u8]) -> Result<Info, Error> {
     // its tiles, then every tile reference, repeats included.
     let mut visits = 0_usize;
     item_visits(&ctx, id, 0, &mut visits)?;
+    reads.item(id)?;
     // `heic_rs::probe` reads an item without `ispe` from its parameter sets
     check_item_parameter_sets(&ctx.props(id).map_err(err)?)?;
+    let mut coded = match ctx.grid(id).map_err(err)? {
+        Some((_, tiles)) => {
+            reads.items(&tiles)?;
+            tiles
+        }
+        None => vec![id],
+    };
+    reads.alpha_search(id)?;
     let info = heic_rs::probe(bytes).map_err(open_error)?;
     let alpha = ctx.alpha_item(id).map_err(err)?;
     if let Some(alpha) = alpha {
@@ -215,21 +227,19 @@ fn probe_unguarded(bytes: &[u8]) -> Result<Info, Error> {
             for &tile in tiles.iter().filter(|&&tile| tile != alpha) {
                 item_visits(&ctx, tile, 0, &mut visits)?;
             }
+            reads.items(&tiles)?;
         }
     }
-    let mut coded = match ctx.grid(id).map_err(err)? {
-        Some((_, tiles)) => tiles,
-        None => vec![id],
-    };
     for &item in coded.iter().filter(|&&item| item != id) {
         item_visits(&ctx, item, 0, &mut visits)?;
     }
-    // A `dimg` listing may name the same tile more than once, and reconstructable items are
-    // moreover rebuilt for every extent that references them in heic-rs 0.1.4. For the size
-    // check each unique item counts once: the total reconstruction (all of it assembled from
+    // A `dimg` listing may name the same tile more than once, or tiles that are stored once, and
+    // reconstructable items are moreover rebuilt for every extent that references them in heic-rs
+    // 0.1.4. For the size check each stored picture counts once, as it is decoded: the total reconstruction (all of it assembled from
     // `bytes` by heic-rs) is held below one copy of the file, above which a repeat or chain
     // wants more bytes than exist. Order doesn't matter here: this only checks that every
     // tile's bytes lie in the file.
+    coded = first_with_coding(&ctx, &coded)?;
     coded.sort_unstable();
     coded.dedup();
     let mut reconstructed = 0_usize;
@@ -296,6 +306,7 @@ pub fn read_metadata(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>), 
             heic_rs::Error::MissingBox("meta") => Error::Unsupported(SEQUENCE),
             e => err(e),
         })?;
+        check_lookups(&ctx)?;
         Ok(metadata(&ctx))
     })
 }
@@ -308,24 +319,39 @@ pub fn decode(bytes: &[u8], options: &Options) -> Result<Decoded, Error> {
 
 #[cfg(feature = "decode")]
 /// Decodes the smallest thumbnail image the file carries whose long edge is at least
-/// `min_edge`, if any (iPhones store one of about 320 × 240). Transforms are applied as for the
-/// primary image; the metadata (and, when the thumbnail has no profile of its own, the ICC
-/// profile) are the primary image's.
+/// `min_edge`, if any (iPhones store one of about 320 × 240). One whose coded data can't be read is
+/// passed over for a larger one; when that is so for the eight smallest, the smallest one's error is
+/// returned. One whose items or properties are over a limit is left out before its size is known, as if
+/// the file didn't have it. Transforms are applied as for the primary image; the metadata (and, when the thumbnail
+/// has no profile of its own, the ICC profile) are the primary image's.
 pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Result<Option<Decoded>, Error> {
     guarded(|| {
         census::cap(bytes)?;
         let ctx = Context::open(bytes).map_err(err)?;
+        check_lookups(&ctx)?;
         let primary = ctx.meta.primary;
-        let mut best: Option<(u32, u32)> = None;
+        // (long edge, item)
+        let mut candidates: Vec<(u32, u32)> = Vec::new();
+        let mut listed = std::collections::HashSet::new();
         // A thumbnail whose own reconstruction would cost too much is not a candidate; the visits
-        // of all the candidates share one budget.
+        // of all the candidates share one budget. Their properties and configurations are limited one
+        // candidate at a time, so that one over the limit doesn't hide those listed after it, and all
+        // together.
+        let mut reads = PropertyReads::within(&ctx);
+        let mut configs = Configurations::within(&ctx);
         let mut candidate_visits = 0_usize;
         for r in ctx.meta.refs.iter().filter(|r| r.kind == heic_rs::meta::iref::RefKind::Thmb && r.to.contains(&primary)) {
-            if item_visits(&ctx, r.from, 0, &mut candidate_visits).is_err() {
+            if !listed.insert(r.from) {
+                continue;
+            }
+            if !reads.budget.next_image() || !configs.budget.next_image() {
+                break;
+            }
+            if item_visits(&ctx, r.from, 0, &mut candidate_visits).is_err() || reads.item(r.from).is_err() {
                 continue;
             }
             let Ok(p) = ctx.props(r.from) else { continue };
-            if check_item_parameter_sets(&p).is_err() {
+            if configs.of_item(&p).is_err() {
                 continue;
             }
             // A grid whose tile would fail the same check must not win and then fail in
@@ -336,12 +362,12 @@ pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Resul
                 Err(_) => continue,
             };
             if let Some((_, tiles)) = grid {
-                // every reference is rebuilt and decoded, repeats included, so each is charged;
-                // the properties are checked once per distinct tile
+                // every reference is charged, repeats included, as `probe` charges the primary
+                // image's; the properties are checked once per distinct tile
                 let mut checked = std::collections::HashSet::new();
                 let tiles_ok = tiles.iter().all(|&t| {
                     item_visits(&ctx, t, 0, &mut candidate_visits).is_ok()
-                        && (!checked.insert(t) || ctx.props(t).is_ok_and(|tp| check_item_parameter_sets(&tp).is_ok()))
+                        && (!checked.insert(t) || (reads.item(t).is_ok() && ctx.props(t).is_ok_and(|tp| configs.of_item(&tp).is_ok())))
                 });
                 if !tiles_ok {
                     continue;
@@ -349,11 +375,16 @@ pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Resul
             }
             let Ok((w, h)) = ctx.coded_size(r.from, &p) else { continue };
             let edge = w.max(h);
-            if edge >= min_edge && best.is_none_or(|(_, e)| edge < e) {
-                best = Some((r.from, edge));
+            if edge >= min_edge {
+                candidates.push((edge, r.from));
             }
         }
-        let Some((id, _)) = best else { return Ok(None) };
+        let readable = |id| match ctx.grid(id) {
+            Ok(Some((_, tiles))) => first_with_coding(&ctx, &tiles).and_then(|tiles| check_coded_bytes(&ctx, &tiles)).is_ok(),
+            Ok(None) => check_coded_bytes(&ctx, &[id]).is_ok(),
+            Err(_) => false,
+        };
+        let Some(id) = smallest_readable(candidates, readable) else { return Ok(None) };
         // The same pre-scan as `probe`: the thumbnail's own descriptor and every tile reference
         // are counted before heic-rs rebuilds any of them.
         let mut visits = 0_usize;
@@ -364,10 +395,11 @@ pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Resul
             }
         }
         let mut decoded = decode_item(&ctx, id, options, false)?;
-        // `item_icc` rebuilds the primary grid's descriptor: only when that is within the visit
-        // budget (the thumbnail path never counted it).
+        // `item_icc` rebuilds the primary grid's descriptor and reads properties: only when those are
+        // within budgets of their own (the thumbnail path never counted them).
         if decoded.icc.is_none() && item_visits(&ctx, primary, 0, &mut 0).is_ok() {
-            decoded.icc = item_icc(&ctx, primary);
+            reads.budget = ReadBudget::within(&ctx);
+            decoded.icc = item_icc(&mut reads, primary);
         }
         (decoded.exif, decoded.xmp) = metadata(&ctx);
         Ok(Some(decoded))
@@ -375,13 +407,32 @@ pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Resul
 }
 
 #[cfg(feature = "decode")]
+/// Most thumbnails whose coded data [`decode_thumbnail`] reads to choose one; a real file has one
+/// or two.
+const MAX_THUMBNAIL_READS: usize = 8;
+
+#[cfg(feature = "decode")]
+/// The first of the [`MAX_THUMBNAIL_READS`] smallest `candidates` (long edge, item) that is
+/// `readable`. When none is, the smallest of all, so that decoding it reports what is wrong with it.
+fn smallest_readable(mut candidates: Vec<(u32, u32)>, readable: impl Fn(u32) -> bool) -> Option<u32> {
+    // Stable: of two with the same edge, the one listed first comes first.
+    candidates.sort_by_key(|&(edge, _)| edge);
+    let mut ids = candidates.iter().map(|&(_, id)| id).take(MAX_THUMBNAIL_READS);
+    ids.find(|&id| readable(id)).or_else(|| candidates.first().map(|&(_, id)| id))
+}
+
+#[cfg(feature = "decode")]
 /// An item's ICC profile; a grid whose own properties carry none takes its first tile's (as on
-/// some iPhones).
-fn item_icc(ctx: &Context<'_>, id: u32) -> Option<Vec<u8>> {
+/// some iPhones). None when `reads` has no room for the properties.
+fn item_icc(reads: &mut PropertyReads<'_, '_>, id: u32) -> Option<Vec<u8>> {
+    let ctx = reads.ctx;
+    reads.item(id).ok()?;
     let p = ctx.props(id).ok()?;
     let icc = p.icc.or_else(|| {
         let (_, tiles) = ctx.grid(id).ok()??;
-        ctx.props(*tiles.first()?).ok()?.icc
+        let first = *tiles.first()?;
+        reads.item(first).ok()?;
+        ctx.props(first).ok()?.icc
     });
     icc.map(<[u8]>::to_vec)
 }
@@ -454,6 +505,8 @@ fn decode_item(ctx: &Context<'_>, id: u32, options: &Options, with_alpha: bool) 
     img = orient::to_declared(img, dw, dh)?;
     if let Some(aux) = alpha_id {
         let ap = ctx.props(aux).map_err(err)?;
+        // Without `ispe` the size comes from the parameter sets, as for the picture.
+        check_item_parameter_sets(&ap)?;
         // The alpha is a coded item of its own: it declares its own size and may pad it to whole
         // coding blocks differently from the picture. What has to agree is what the two declare,
         // not how either is coded; the padding comes off both the same way. Checked before the
@@ -538,6 +591,297 @@ fn check_item_parameter_sets(p: &ItemProps<'_>) -> Result<(), Error> {
 }
 
 #[cfg(feature = "decode")]
+/// What a coded item's picture is decoded from: items with equal codings hold the same picture.
+#[derive(PartialEq, Eq, Hash)]
+struct Coding {
+    /// The construction method's number, and what it adds to every offset.
+    method: u8,
+    base: u64,
+    /// Index, offset and length of each run of bytes.
+    extents: Vec<(u64, u64, u64)>,
+    /// The number [`Configurations`] gives the `hvcC`.
+    config: Option<usize>,
+}
+
+#[cfg(feature = "decode")]
+/// Bytes of one reading of an item's `hvcC`, and of its other properties, that don't count against a
+/// [`ReadBudget`]: tiles share theirs, and real ones hold a few hundred bytes.
+const ITEM_ALLOWANCE: usize = 4096;
+
+#[cfg(feature = "decode")]
+/// Most steps along the file's lists that looking up everything its references name may take. A grid of
+/// 4000 tiles, about what the `iloc` limit leaves room for, takes some 48 million.
+const MAX_LOOKUP_STEPS: usize = 1 << 28;
+
+#[cfg(feature = "decode")]
+/// Refuses a file whose items would take too long to look up: for every tile that a grid names,
+/// repeats included, and every other reference, heic-rs may go over the lists of items, of references,
+/// of locations and of the items that have properties.
+fn check_lookups(ctx: &Context<'_>) -> Result<(), Error> {
+    use heic_rs::meta::iref::RefKind;
+    let named = |r: &heic_rs::meta::iref::ItemReference| if r.kind == RefKind::Dimg { r.to.len().max(1) } else { 1 };
+    let lookups = ctx.meta.refs.iter().map(named).fold(0, usize::saturating_add);
+    let meta = &ctx.meta;
+    let listed = [meta.items.len(), meta.refs.len(), meta.locations.len(), meta.props.assoc.len()].into_iter().fold(0, usize::saturating_add);
+    if lookups.saturating_mul(listed) > MAX_LOOKUP_STEPS {
+        return Err(Error::Limit(format!("the references name {lookups} items in lists of {listed}, over {MAX_LOOKUP_STEPS} steps to look them up")));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "decode")]
+/// How many bytes of the file reading an image's items may go over, when items share properties and
+/// each reads them again.
+#[derive(Default)]
+struct ReadBudget {
+    /// What the image's items count for so far, over [`ITEM_ALLOWANCE`] each, and the most they may.
+    bytes: usize,
+    limit: usize,
+    /// What the images before this one counted for ([`ReadBudget::next_image`]).
+    earlier: usize,
+}
+
+#[cfg(feature = "decode")]
+impl ReadBudget {
+    /// An image's items together may count for no more bytes than the file `ctx` reads.
+    fn within(ctx: &Context<'_>) -> ReadBudget {
+        ReadBudget { limit: ctx.file.len(), ..ReadBudget::default() }
+    }
+
+    /// Starts another image, whose items have the whole limit again. False once the images before it
+    /// counted for over [`MAX_THUMBNAIL_READS`] times the limit together.
+    fn next_image(&mut self) -> bool {
+        self.earlier = self.earlier.saturating_add(std::mem::take(&mut self.bytes));
+        self.earlier <= self.limit.saturating_mul(MAX_THUMBNAIL_READS)
+    }
+
+    /// Counts one reading of an item, of `read` bytes. False when the image is over its limit.
+    fn count(&mut self, read: usize) -> bool {
+        self.bytes = self.bytes.saturating_add(read.saturating_sub(ITEM_ALLOWANCE));
+        self.bytes <= self.limit
+    }
+}
+
+#[cfg(feature = "decode")]
+/// Counts what heic-rs goes over to gather the properties of each item, before it does. It goes over
+/// a property again every time an item lists it: the string of an `auxC`, the bit depths of a `pixi`
+/// and every `hvcC`, of which it keeps the last.
+struct PropertyReads<'c, 'a> {
+    ctx: &'c Context<'a>,
+    /// Length of the string in each `auxC` of the file's property list, 0 for other properties.
+    strings: Vec<usize>,
+    budget: ReadBudget,
+}
+
+#[cfg(feature = "decode")]
+impl<'c, 'a> PropertyReads<'c, 'a> {
+    fn within(ctx: &'c Context<'a>) -> PropertyReads<'c, 'a> {
+        let string = |b: &heic_rs::boxes::BoxHeader<'_>| {
+            // After the version and flags, up to its NUL.
+            let s = if b.is(b"auxC") { b.payload.get(4..).unwrap_or_default() } else { &[] };
+            s.iter().position(|&c| c == 0).unwrap_or(s.len())
+        };
+        PropertyReads { ctx, strings: ctx.meta.props.boxes.iter().map(string).collect(), budget: ReadBudget::within(ctx) }
+    }
+
+    /// One reading of `id`'s properties. Its last `hvcC` is left to [`Configurations`], which counts
+    /// what is read of its contents too.
+    fn item(&mut self, id: u32) -> Result<(), Error> {
+        self.read(id, false)
+    }
+
+    /// One reading of the properties of each distinct item of `ids`.
+    fn items(&mut self, ids: &[u32]) -> Result<(), Error> {
+        let mut seen = std::collections::HashSet::new();
+        ids.iter().filter(|&&id| seen.insert(id)).try_for_each(|&id| self.item(id))
+    }
+
+    /// The readings that finding the alpha image of `id` takes: heic-rs reads the properties of an
+    /// auxiliary image for every `auxl` reference to `id`, up to the first alpha image.
+    fn alpha_search(&mut self, id: u32) -> Result<(), Error> {
+        let ctx = self.ctx;
+        for r in ctx.meta.refs.iter().filter(|r| r.kind == heic_rs::meta::iref::RefKind::Auxl && r.to.contains(&id)) {
+            self.read(r.from, true)?;
+            // The search also stops at properties that can't be read, and reports them.
+            let other = ctx.props(r.from).is_ok_and(|p| p.auxc.is_none_or(|a| a.kind != heic_rs::props::simple::AuxKind::Alpha));
+            if !other {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, id: u32, last_config: bool) -> Result<(), Error> {
+        /// The most bytes read of a `pixi`: version and flags, a count and that many depths.
+        const MAX_PIXI: usize = 4 + 1 + 255;
+        let props = &self.ctx.meta.props;
+        let mut config_counts = last_config;
+        let mut read = 0_usize;
+        for &a in props.associations(id).iter().rev() {
+            let Some(b) = props.resolve(a) else { continue };
+            let contents = match &b.boxtype {
+                b"hvcC" if std::mem::replace(&mut config_counts, true) => b.payload.len(),
+                b"auxC" => self.strings.get(usize::from(a.index) - 1).copied().unwrap_or(0),
+                b"pixi" => b.payload.len().min(MAX_PIXI),
+                // Of fixed size, found without being read (a profile), or skipped.
+                _ => 0,
+            };
+            // Each one has a header of eight bytes.
+            read = read.saturating_add(contents).saturating_add(8);
+        }
+        let before = self.budget.bytes;
+        if self.budget.count(read) {
+            return Ok(());
+        }
+        // Refused, so it is not read: it takes nothing from the images after this one.
+        self.budget.bytes = before;
+        Err(Error::Limit(format!("the properties that the image's items list hold over the {} bytes of the file itself", self.budget.limit)))
+    }
+}
+
+#[cfg(feature = "decode")]
+/// Numbers `hvcC` configurations (NAL length size and parameter sets): equal ones get one number.
+#[derive(Default)]
+struct Configurations<'a> {
+    /// By the address and length of each set, so that an `hvcC` many items share is checked and its
+    /// bytes hashed once.
+    of_place: std::collections::HashMap<(u8, Vec<(usize, usize)>), usize>,
+    of_content: std::collections::HashMap<(u8, Vec<&'a [u8]>), usize>,
+    budget: ReadBudget,
+}
+
+#[cfg(feature = "decode")]
+impl<'a> Configurations<'a> {
+    /// For images whose items together may hold no more configuration bytes than the file `ctx` reads.
+    fn within(ctx: &Context<'_>) -> Configurations<'a> {
+        Configurations { budget: ReadBudget::within(ctx), ..Configurations::default() }
+    }
+
+    /// The number of the item's `hvcC`, if it has one, refused as [`check_parameter_sets`] does.
+    /// heic-rs goes over it again for every item, so each item's counts against the limit: the
+    /// parameter sets, which the decoder reads, and the two bytes of every NAL unit's length. The
+    /// contents of other NAL units are not read and don't count.
+    fn of_item(&mut self, p: &ItemProps<'a>) -> Result<Option<usize>, Error> {
+        use heic_rs::props::hvcc::{NAL_PPS, NAL_SPS, NAL_VPS};
+        let Some(h) = &p.hvcc else { return Ok(None) };
+        let len: usize = h
+            .arrays
+            .iter()
+            .map(|a| {
+                let read = matches!(a.nal_type, NAL_VPS | NAL_SPS | NAL_PPS);
+                a.nals.iter().map(|n| 2 + if read { n.len() } else { 0 }).sum::<usize>()
+            })
+            .sum();
+        if !self.budget.count(len) {
+            return Err(Error::Limit(format!("the coded pictures' configurations hold over the {} bytes of the file itself", self.budget.limit)));
+        }
+        self.number(h.length_size, h.parameter_sets()).map(Some)
+    }
+
+    fn number(&mut self, length_size: u8, sets: Vec<&'a [u8]>) -> Result<usize, Error> {
+        let place = (length_size, sets.iter().map(|s| (s.as_ptr().addr(), s.len())).collect());
+        if let Some(&n) = self.of_place.get(&place) {
+            return Ok(n);
+        }
+        check_parameter_sets(&sets)?;
+        let next = self.of_content.len();
+        let n = *self.of_content.entry((length_size, sets)).or_insert(next);
+        self.of_place.insert(place, n);
+        Ok(n)
+    }
+}
+
+#[cfg(feature = "decode")]
+/// `ids` with every item replaced by the first one that has the same [`Coding`]: writers may store a
+/// repeated tile once and give each cell of the grid an item of its own. Refuses items whose
+/// configurations together are over the limit of [`Configurations::within`].
+fn first_with_coding(ctx: &Context<'_>, ids: &[u32]) -> Result<Vec<u32>, Error> {
+    use heic_rs::meta::iloc::Construction;
+    let mut of_item: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    let mut of_coding: std::collections::HashMap<Coding, u32> = std::collections::HashMap::new();
+    let mut configs = Configurations::within(ctx);
+    let mut firsts = Vec::with_capacity(ids.len());
+    for &id in ids {
+        if let Some(&first) = of_item.get(&id) {
+            firsts.push(first);
+            continue;
+        }
+        let config = configs.of_item(&ctx.props(id).map_err(err)?)?;
+        let first = match ctx.meta.location(id) {
+            Some(loc) => {
+                let coding = Coding {
+                    method: match loc.construction {
+                        Construction::File => 0,
+                        Construction::Idat => 1,
+                        Construction::Item => 2,
+                    },
+                    base: loc.base_offset,
+                    extents: loc.extents.iter().map(|e| (e.index, e.offset, e.length)).collect(),
+                    config,
+                };
+                *of_coding.entry(coding).or_insert(id)
+            }
+            None => id,
+        };
+        of_item.insert(id, first);
+        firsts.push(first);
+    }
+    Ok(firsts)
+}
+
+#[cfg(feature = "decode")]
+/// Refuses the coded items `ids` when the distinct ones together hold more bytes than the file:
+/// items may name overlapping bytes of it.
+fn check_coded_bytes(ctx: &Context<'_>, ids: &[u32]) -> Result<(), Error> {
+    let mut seen = std::collections::HashSet::new();
+    let mut coded = 0_usize;
+    for &id in ids.iter().filter(|&&id| seen.insert(id)) {
+        coded = coded.saturating_add(ctx.item_data(id).map_err(err)?.len());
+        if coded > ctx.file.len() {
+            return Err(Error::Limit(format!("the coded pictures hold {coded} bytes, over the {} bytes of the file itself", ctx.file.len())));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "decode")]
+/// `decode_one` of every item of `ids`, in order, calling it once per distinct item (in parallel on
+/// native targets) and cloning its result for the repeats.
+fn each_once<T: Clone + Send>(ids: &[u32], decode_one: impl Fn(u32) -> Result<T, Error> + Sync) -> Result<Vec<T>, Error> {
+    let mut distinct: Vec<u32> = Vec::new();
+    // How many of `ids` still need each distinct item's result.
+    let mut uses: Vec<usize> = Vec::new();
+    let mut of_item: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+    let mut order: Vec<usize> = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let n = *of_item.entry(id).or_insert(distinct.len());
+        if n == distinct.len() {
+            distinct.push(id);
+            uses.push(0);
+        }
+        uses[n] += 1;
+        order.push(n);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let results: Result<Vec<Option<T>>, Error> = {
+        use rayon::prelude::*;
+        distinct.par_iter().map(|&id| decode_one(id).map(Some)).collect()
+    };
+    #[cfg(target_arch = "wasm32")]
+    let results: Result<Vec<Option<T>>, Error> = distinct.iter().map(|&id| decode_one(id).map(Some)).collect();
+    let mut results = results?;
+    let missing = || Error::Malformed("a decoded picture is missing".into());
+    order
+        .into_iter()
+        .map(|n| {
+            uses[n] -= 1;
+            // The last use takes the result, so a grid without repeats copies nothing.
+            if uses[n] == 0 { results[n].take() } else { results[n].clone() }.ok_or_else(missing)
+        })
+        .collect()
+}
+
+#[cfg(feature = "decode")]
 /// The decoded pictures of an item: one, or a grid's tiles in `dimg` order.
 struct Coded<'a> {
     frames: Vec<Frame>,
@@ -559,6 +903,7 @@ impl<'a> Coded<'a> {
         let first = *ids.first().ok_or_else(|| Error::Malformed("grid lists no tiles".into()))?;
         let first_props = if first == id { p.clone() } else { ctx.props(first).map_err(err)? };
         let chroma_format = first_props.hvcc.as_ref().map_or(1, |c| c.chroma_format);
+        let ids = first_with_coding(ctx, &ids)?;
         // #1518: the decoder allocates each picture at its SPS's uncropped size, which a
         // conformance window (or a slice picking another SPS) can make far larger than the
         // declared one, and a grid holds all its tiles at once. Both are refused before decoding.
@@ -586,10 +931,13 @@ impl<'a> Coded<'a> {
         if total > limit.saturating_mul(GRID_BUDGET) {
             return Err(Error::Limit(format!("the coded pictures hold {total} pixels, over the {limit}-pixel limit")));
         }
-        let decode_one = |t: &u32| -> Result<Frame, Error> {
-            let tp = ctx.props(*t).map_err(err)?;
+        // After the properties: an item that isn't HEVC-coded may have no data and is unsupported,
+        // not malformed.
+        check_coded_bytes(ctx, &ids)?;
+        let decode_one = |t: u32| -> Result<Frame, Error> {
+            let tp = ctx.props(t).map_err(err)?;
             let hvcc = tp.hvcc.as_ref().ok_or(heic_rs::Error::MissingBox("hvcC")).map_err(err)?;
-            let data = ctx.item_data(*t).map_err(err)?;
+            let data = ctx.item_data(t).map_err(err)?;
             let nals = hvcc.split_nals(&data).map_err(err)?;
             let params = hvcc.parameter_sets();
             if params.is_empty() {
@@ -600,14 +948,7 @@ impl<'a> Coded<'a> {
             heic_rs::image::check_pixels(frame.width, frame.height, limit).map_err(err)?;
             Ok(frame)
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        let frames: Result<Vec<Frame>, Error> = {
-            use rayon::prelude::*;
-            ids.par_iter().map(decode_one).collect()
-        };
-        #[cfg(target_arch = "wasm32")]
-        let frames: Result<Vec<Frame>, Error> = ids.iter().map(decode_one).collect();
-        let frames = frames.map_err(|e| match e {
+        let frames = each_once(&ids, decode_one).map_err(|e| match e {
             Error::Malformed(_) if chroma_format >= 2 => Error::Unsupported(CHROMA_422_444),
             e => e,
         })?;

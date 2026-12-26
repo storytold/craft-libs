@@ -2,7 +2,9 @@
 //! BITMAPCOREHEADER DIBs at 1/4/8/24 bpp, and BI_JPEG and BI_PNG DIBs decode to RGBA8 rows, top-down.
 //! RLE compression and V4/V5-only features are not decoded.
 
-use crate::{MAX_BITMAP_SIDE, MAX_PIXELS, bytes::Bytes};
+use std::borrow::Cow;
+
+use crate::{MAX_BITMAP_SIDE, MAX_PIXELS, bytes::Bytes, rop};
 
 const BI_RGB: u32 = 0;
 const BI_BITFIELDS: u32 = 3;
@@ -13,10 +15,6 @@ const BI_PNG: u32 = 5;
 const CORE_HEADER: usize = 12;
 /// Most palette entries a DIB can carry (the colour table never exceeds 2^8).
 const MAX_PALETTE: usize = 256;
-const ROP_SRCCOPY: u32 = 0x00CC_0020;
-const ROP_SRCAND: u32 = 0x0088_00C6;
-const ROP_SRCPAINT: u32 = 0x00EE_0086;
-const ROP_SRCINVERT: u32 = 0x0066_0046;
 
 /// A decoded picture, rows top-down.
 pub(crate) struct Rgba {
@@ -33,6 +31,8 @@ pub(crate) enum Blend {
     /// EMR_ALPHABLEND: a constant alpha (0..=255), times the per-pixel alpha when `per_pixel` is set
     /// (AC_SRC_ALPHA: the source colours are premultiplied by it).
     Alpha { constant: u8, per_pixel: bool },
+    /// EMR_TRANSPARENTBLT: a copy that leaves out the pixels of this color.
+    Key([u8; 3]),
 }
 
 impl Blend {
@@ -108,9 +108,43 @@ fn compression(info: Bytes) -> Option<u32> {
     (info.u32(0)? >= 40).then(|| info.u32(16)).flatten().filter(|c| matches!(*c, BI_JPEG | BI_PNG))
 }
 
+/// The image file to decode: JPEG, PNG, GIF, TIFF or BMP. None for another format, some of which an
+/// app's build of the `image` crate can also read, and for a TIFF that [`tiff_cost`] refuses.
+pub(crate) fn image_file(bytes: &[u8]) -> Option<Cow<'_, [u8]>> {
+    match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Png => return Some(without_profile(bytes)),
+        image::ImageFormat::Tiff => tiff_cost(bytes, 1, 1).map(|_| ())?,
+        image::ImageFormat::Jpeg | image::ImageFormat::Gif | image::ImageFormat::Bmp => {}
+        _ => return None,
+    }
+    Some(bytes.into())
+}
+
+/// A PNG without its color profile, which the decoder would inflate with the header, to any size.
+/// The profile is not used.
+fn without_profile(bytes: &[u8]) -> Cow<'_, [u8]> {
+    let mut out: Option<Vec<u8>> = None;
+    let mut at = 8;
+    // A chunk is the length of its data, its type, the data and a checksum.
+    while let Some(&[a, b, c, d, ref kind @ ..]) = bytes.get(at..).and_then(|b| b.first_chunk::<8>()) {
+        let end = at.saturating_add(u32::from_be_bytes([a, b, c, d]) as usize).saturating_add(12).min(bytes.len());
+        match (kind, &mut out) {
+            (b"IDAT", _) => break,
+            (b"iCCP", None) => out = Some(bytes.get(..at).unwrap_or_default().to_vec()),
+            (b"iCCP", _) | (_, None) => {}
+            (_, Some(kept)) => kept.extend(bytes.get(at..end).unwrap_or_default()),
+        }
+        at = end;
+    }
+    let Some(mut kept) = out else { return bytes.into() };
+    kept.extend(bytes.get(at..).unwrap_or_default());
+    kept.into()
+}
+
 /// The width and height a JPEG or PNG file's header gives, without decoding any pixel. Unlike
 /// [`decode_compressed`] it takes any side, with the same cap on what the decoder allocates.
 pub(crate) fn compressed_size(bytes: &[u8]) -> Option<(usize, usize)> {
+    let bytes = image_file(bytes)?;
     let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some((MAX_PIXELS * 4) as u64);
@@ -123,8 +157,11 @@ pub(crate) fn compressed_size(bytes: &[u8]) -> Option<(usize, usize)> {
 /// RGBA. The size comes from the file's header first, so an image over the side or pixel cap is
 /// refused before any pixel is decoded, and the decoder's own allocations are capped too.
 pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
-    let reader = || {
-        let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let file = image_file(bytes)?;
+    let bytes = file.as_ref();
+    let reader = |left| {
+        let data = Metered { data: std::io::Cursor::new(bytes), left };
+        let mut r = image::ImageReader::new(data).with_guessed_format().ok()?;
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(MAX_COMPRESSED_SIDE);
         limits.max_image_height = Some(MAX_COMPRESSED_SIDE);
@@ -132,20 +169,212 @@ pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
         r.limits(limits);
         Some(r)
     };
-    let (w, h) = reader()?.into_dimensions().ok()?;
+    let (w, h) = reader(u64::MAX)?.into_dimensions().ok()?;
     let (w, h) = (w as usize, h as usize);
     if w == 0 || h == 0 || w.checked_mul(h)? > MAX_PIXELS {
         return None;
     }
     // A few bytes of JPEG or PNG decode to millions of pixels, so the pixels of one file are
     // budgeted as a whole: an image past the budget is left out before it is decoded.
-    let left = DECODE_LEFT.with(std::cell::Cell::get).checked_sub((w * h) as u64)?;
-    DECODE_LEFT.with(|d| d.set(left));
-    let img = reader()?.decode().ok()?.to_rgba8();
+    let (cost, read) = decode_work(bytes, w, h)?;
+    charge_decode(cost)?;
+    let img = reader(read)?.decode().ok()?.to_rgba8();
     Some(Rgba { w, h, px: img.into_raw() })
 }
 
-/// Pixels that the JPEG and PNG images of one file (nested metafiles included) may decode to.
+/// An image file that stops its decoder with an error once it has read `left` bytes. The strips or
+/// tiles of a TIFF can all name the same bytes, so a decoder can read a file many times over. It
+/// gives [`READ_AHEAD`] bytes at a time, so a decoder reads little past the end of a strip.
+struct Metered<'a> {
+    data: std::io::Cursor<&'a [u8]>,
+    left: u64,
+}
+
+impl std::io::Read for Metered<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.left == 0 && !buf.is_empty() {
+            return Err(std::io::Error::other("the image reads too much of its file"));
+        }
+        let len = buf.len().min(READ_AHEAD);
+        let n = self.data.read(buf.get_mut(..len).unwrap_or_default())?;
+        self.left = self.left.saturating_sub(n as u64);
+        Ok(n)
+    }
+}
+
+impl std::io::BufRead for Metered<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.left == 0 {
+            return Err(std::io::Error::other("the image reads too much of its file"));
+        }
+        self.data.fill_buf()
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.data.consume(n);
+        self.left = self.left.saturating_sub(n as u64);
+    }
+}
+
+impl std::io::Seek for Metered<'_> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.data.seek(to)
+    }
+}
+
+/// The pixels a decoder goes through for an image file of `w` by `h` pixels: those, a GIF's first
+/// frame when it does not fit in them, and the rest of the rows of a TIFF's tiles; the pixels again
+/// for every [`JPEG_SCANS`] after a JPEG's first scan; and what [`tiff_cost`] says of a TIFF's
+/// packed bytes. None for a file that is refused: more than [`MAX_PIXELS`] in the image and that GIF
+/// frame (the decoder keeps both), more than [`MAX_DECODE_PIXELS`] in all, or a header that is cut
+/// short or that [`tiff_cost`] refuses.
+pub(crate) fn decode_cost(bytes: &[u8], w: usize, h: usize) -> Option<u64> {
+    decode_work(bytes, w, h).map(|(cost, _)| cost)
+}
+
+/// [`decode_cost`], and the bytes the decoder may read. That is several times a TIFF's length, for
+/// its fields as well as its pixels, and what the decoder reads past the end of its parts.
+fn decode_work(bytes: &[u8], w: usize, h: usize) -> Option<(u64, u64)> {
+    let image = (w as u64).checked_mul(h as u64)?;
+    let (kept, more, read) = match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Jpeg) => {
+            let scans = bytes.windows(2).filter(|m| **m == [0xFF, 0xDA]).count() as u64;
+            (image, image.saturating_mul(scans.saturating_sub(1) / JPEG_SCANS), u64::MAX)
+        }
+        Ok(image::ImageFormat::Gif) => {
+            let (fw, fh) = gif_frame(bytes)?;
+            let frame = if fw <= w && fh <= h { 0 } else { (fw as u64).checked_mul(fh as u64)? };
+            (image.checked_add(frame)?, 0, u64::MAX)
+        }
+        Ok(image::ImageFormat::Tiff) => {
+            let (more, parts) = tiff_cost(bytes, w as u64, h as u64)?;
+            (image, more, 4 * bytes.len() as u64 + (1 << 16) + parts * READ_AHEAD as u64)
+        }
+        _ => (image, 0, u64::MAX),
+    };
+    let cost = kept.saturating_add(more);
+    (kept <= MAX_PIXELS as u64 && cost <= MAX_DECODE_PIXELS).then_some((cost, read))
+}
+
+/// The scans of a JPEG that cost as much as decoding its pixels once.
+const JPEG_SCANS: u64 = 8;
+
+/// Most bytes [`Metered`] gives at a time.
+const READ_AHEAD: usize = 512;
+
+/// The pixels that setting up the decoder of an LZW or deflated strip or tile costs.
+const PART_COST: u64 = 4096;
+
+/// Most samples a TIFF's pixel can have. The decoder inflates them all to use the first few.
+const MAX_SAMPLES: u64 = 8;
+
+/// The size of a GIF's first frame.
+fn gif_frame(bytes: &[u8]) -> Option<(usize, usize)> {
+    let table = |flags: u8| if flags & 0x80 != 0 { 6usize << (flags & 7) } else { 0 };
+    let mut at = 13 + table(*bytes.get(10)?);
+    let data = Bytes(bytes);
+    // An extension is its label and blocks that begin with their length, up to an empty one.
+    while *bytes.get(at)? == 0x21 {
+        at += 2;
+        while let n @ 1.. = *bytes.get(at)? {
+            at += 1 + usize::from(n);
+        }
+        at += 1;
+    }
+    (*bytes.get(at)? == 0x2C).then_some(())?;
+    Some((data.u16(at + 5)?.into(), data.u16(at + 7)?.into()))
+}
+
+/// What decoding a TIFF of `w` by `h` costs on top of its pixels, and the number of its strips or
+/// tiles. The cost is the pixels of its tiles to the right of the image, in the image's rows (the
+/// decoder stops at the last one), and for LZW or deflated strips or tiles a pixel for each byte of
+/// the file and [`PART_COST`] for each part. None for JPEG compression (a JPEG inside has a size of
+/// its own), fax compression (a row's codes are not held to its width, and each one searches the row
+/// above), more than [`MAX_SAMPLES`], tiles with samples that are neither color nor alpha (the
+/// decoder goes over the image's whole row for each row of each tile), a tile side over
+/// [`MAX_COMPRESSED_SIDE`], strips or tiles that hold more bytes together than the file, one of these
+/// fields given twice or with a count that is not its own, and 64-bit offsets.
+fn tiff_cost(bytes: &[u8], w: u64, h: u64) -> Option<(u64, u64)> {
+    let big = bytes.starts_with(b"MM");
+    let short = |at: usize| bytes.get(at..)?.first_chunk().map(|b| if big { u16::from_be_bytes(*b) } else { u16::from_le_bytes(*b) });
+    let long = |at: usize| bytes.get(at..)?.first_chunk().map(|b| if big { u32::from_be_bytes(*b) } else { u32::from_le_bytes(*b) });
+    // The sum of an entry's SHORT or LONG values. They are in the entry when they fit in it. The
+    // entries that are read have no more bytes of values together than the file has.
+    let mut left = bytes.len();
+    let mut sum = |entry: usize| -> Option<u64> {
+        let size = match short(entry + 2)? {
+            3 => 2,
+            4 => 4,
+            _ => return None,
+        };
+        let len = (long(entry + 4)? as usize).checked_mul(size)?;
+        left = left.checked_sub(len)?;
+        let at = if len <= 4 { entry + 8 } else { long(entry + 8)? as usize };
+        let values = at..at.checked_add(len)?;
+        bytes.get(values.clone())?;
+        values.step_by(size).map(|at| if size == 2 { short(at).map(u64::from) } else { long(at).map(u64::from) }).sum()
+    };
+    if short(2)? != 42 {
+        return None;
+    }
+    let dir = long(4)? as usize;
+    let file = bytes.len() as u64;
+    // Compression, samples, the width and height of a tile, the bytes of the strips and of the tiles,
+    // and the kinds of the extra samples, their formats and their bits.
+    let mut fields = [259, 277, 322, 323, 279, 325, 338, 339, 258].map(|tag| (tag, None));
+    let (mut parts, mut extras) = (0, 0);
+    for i in 0..usize::from(short(dir)?) {
+        let entry = dir.checked_add(2 + i * 12)?;
+        let tag = short(entry)?;
+        let Some((_, value)) = fields.iter_mut().find(|(t, _)| *t == tag) else { continue };
+        let count = long(entry + 4)?;
+        let most = match tag {
+            279 | 325 => u32::MAX,
+            258 | 338 | 339 => MAX_SAMPLES as u32,
+            _ => 1,
+        };
+        if value.is_some() || count == 0 || count > most {
+            return None;
+        }
+        *value = Some(sum(entry)?);
+        match tag {
+            279 | 325 => parts = u64::from(count).max(parts),
+            338 => extras = count,
+            _ => {}
+        }
+    }
+    let [compression, samples, across, down, strips, tiles, extra, ..] = fields.map(|(_, value)| value);
+    // One extra sample that is alpha, after three of color.
+    let alpha = extras == 1 && matches!(extra, Some(1 | 2)) && samples == Some(4);
+    if extras > 0 && !alpha && (across.is_some() || tiles.is_some()) {
+        return None;
+    }
+    let (across, down) = (across.unwrap_or(1).max(1), down.unwrap_or(1).max(1));
+    if matches!(compression, Some(3 | 4 | 7)) || samples > Some(MAX_SAMPLES) {
+        return None;
+    }
+    if across.max(down) > MAX_COMPRESSED_SIDE.into() || strips.max(tiles) > Some(file) {
+        return None;
+    }
+    let packed = matches!(compression, Some(5 | 8 | 0x80B2));
+    let cost = if packed { file + parts * PART_COST } else { 0 };
+    let right = w.checked_next_multiple_of(across)? - w;
+    Some((right.checked_mul(h)?.checked_add(cost)?, parts))
+}
+
+/// Takes `pixels` from the file's decode budget. None, taking nothing, when too few are left.
+pub(crate) fn charge_decode(pixels: u64) -> Option<()> {
+    let left = decode_left().checked_sub(pixels)?;
+    DECODE_LEFT.with(|d| d.set(left));
+    Some(())
+}
+
+/// The pixels left in the file's decode budget.
+pub(crate) fn decode_left() -> u64 {
+    DECODE_LEFT.with(std::cell::Cell::get)
+}
+
+/// Pixels that the compressed images of one file (nested metafiles included) may decode to.
 pub(crate) const MAX_DECODE_PIXELS: u64 = 1 << 28;
 
 thread_local! {
@@ -206,7 +435,7 @@ pub(crate) fn decode_clip(info: Bytes, bits: Bytes, keep_alpha: bool, src: [i64;
 /// The width, height and row order (true for bottom-up) a DIB's header gives, whatever its depth or
 /// compression. A BI_JPEG or BI_PNG bitmap is measured by the image file in `bits`, as
 /// [`decode_clip`] crops it, counted from the top. None when the header is not readable.
-fn header_size(info: Bytes, bits: Option<Bytes>) -> Option<(usize, usize, bool)> {
+pub(crate) fn header_size(info: Bytes, bits: Option<Bytes>) -> Option<(usize, usize, bool)> {
     match info.u32(0)? {
         n if n as usize == CORE_HEADER => info.u16(4).zip(info.u16(6)).map(|(w, h)| (usize::from(w), usize::from(h), true)),
         _ if compression(info).is_some() => bits.and_then(|b| compressed_size(b.0)).map(|(w, h)| (w, h, false)),
@@ -234,18 +463,27 @@ pub(crate) fn src_misses(w: usize, h: usize, src: [i64; 4]) -> bool {
     w == 0 || h == 0 || clip_rect(w, h, false, src, [0.0, 0.0, 1.0, 1.0]).is_none()
 }
 
-/// Whether a ternary raster operation reads the source bitmap. Its index byte (bits 16 to 23) is the
-/// operation's truth table over pattern, source and destination bits; the source does not matter
-/// when the table is the same with the source bit set and clear.
-pub(crate) fn uses_source(rop: u32) -> bool {
-    let table = (rop >> 16) & 0xFF;
-    ((table >> 2) ^ table) & 0x33 != 0
+/// How many pixels of a `w` x `h` top-down image the source rectangle `src` (as [`clip_blit`] takes
+/// it) covers.
+pub(crate) fn src_pixels(w: usize, h: usize, src: [i64; 4]) -> usize {
+    clip_rect(w, h, false, src, [0.0, 0.0, 1.0, 1.0]).map_or(0, |(c, _)| (c.x1 - c.x0).saturating_mul(c.r1 - c.r0))
 }
 
-/// Whether a bitmap drawn with raster operation `rop` is drawn as a plain copy without being one:
-/// [`prepare`] plays SRCCOPY, SRCAND, SRCPAINT and SRCINVERT, and copies the source for every other.
-pub(crate) fn copies_for(rop: u32) -> bool {
-    !matches!(rop, ROP_SRCCOPY | ROP_SRCAND | ROP_SRCPAINT | ROP_SRCINVERT)
+/// Decodes a one-bit mask DIB: white where it is set. The colors of its palette do not matter. None
+/// for other depths, and once the file has used up its work budget.
+pub(crate) fn decode_mask(info: Bytes, bits: Bytes) -> Option<Rgba> {
+    let hd = Header::read(info).filter(|h| h.bpp == 1)?;
+    if !crate::budget::spend(hd.w.checked_mul(hd.h).filter(|n| *n <= MAX_PIXELS)?) {
+        return None;
+    }
+    let mut own = vec![0u8; 40];
+    let height = i32::try_from(hd.h).ok()? * if hd.top_down { -1 } else { 1 };
+    own.get_mut(..4)?.copy_from_slice(&40u32.to_le_bytes());
+    own.get_mut(4..8)?.copy_from_slice(&i32::try_from(hd.w).ok()?.to_le_bytes());
+    own.get_mut(8..12)?.copy_from_slice(&height.to_le_bytes());
+    own.get_mut(12..16)?.copy_from_slice(&[1, 0, 1, 0]);
+    own.extend([0, 0, 0, 0, 255, 255, 255, 0]);
+    decode(Bytes(&own), bits, false)
 }
 
 /// Decodes a whole DIB (rows top-down); see [`decode_clip`].
@@ -424,14 +662,18 @@ fn clip_rect(w: usize, h: usize, bottom_up: bool, src: [i64; 4], dst: [f64; 4]) 
 
 /// Applies a blend to decoded pixels before they are drawn. The picture has no destination pixels, so
 /// raster operations are drawn as they look over white paper: SRCAND (destination AND source) leaves
-/// white source pixels out and draws the rest; SRCPAINT and SRCINVERT leave black ones out. Other
-/// operations draw the source as copied. Constant alpha scales every pixel's alpha, after a
-/// per-pixel (premultiplied) source is made straight.
+/// white source pixels out and draws the rest; SRCPAINT and SRCINVERT leave black ones out. The other
+/// operations are left to [`crate::canvas::Canvas::bitmap_rop`], which has the brush they may read.
+/// Constant alpha scales every pixel's alpha, after a per-pixel (premultiplied) source is made
+/// straight.
 pub(crate) fn prepare(img: &mut Rgba, blend: Blend) {
     match blend {
-        Blend::Rop(ROP_SRCAND) => clear_where(img, [255, 255, 255]),
-        Blend::Rop(ROP_SRCPAINT | ROP_SRCINVERT) => clear_where(img, [0, 0, 0]),
-        Blend::Rop(_) => {}
+        Blend::Rop(op) => match rop::table(op) {
+            rop::SRCAND => clear_where(img, [255, 255, 255]),
+            rop::SRCPAINT | rop::SRCINVERT => clear_where(img, [0, 0, 0]),
+            _ => {}
+        },
+        Blend::Key(rgb) => clear_where(img, rgb),
         Blend::Alpha { constant, per_pixel } => {
             for p in img.px.as_chunks_mut::<4>().0 {
                 if per_pixel {

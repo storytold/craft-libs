@@ -199,9 +199,18 @@ pub fn import(bytes: &[u8]) -> Result<Imported, Error> {
     let records = glyph_records(body, &root)?;
     let (texts, owners) = build_texts(body, &records);
     for (shape, &(from, at)) in shapes.iter_mut().zip(&text_starts) {
-        // The letter's record comes just before its outline.
-        shape.text =
-            records.partition_point(|r| r.at < at).checked_sub(1).filter(|&i| records[i].at >= from && records[i].code != 0).and_then(|i| owners[i]);
+        // The letter's record comes just before its outline. A space, tab or line break has a
+        // record but no outline, so its record never claims the outline after it. Other
+        // whitespace characters (U+1680 OGHAM SPACE MARK, a font's drawn no-break space) can
+        // have outlines and keep them.
+        shape.text = records
+            .partition_point(|r| r.at < at)
+            .checked_sub(1)
+            .filter(|&i| {
+                let code = records[i].code;
+                records[i].at >= from && code != 0 && !char::from_u32(code).is_some_and(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+            })
+            .and_then(|i| owners[i]);
     }
     Ok(Imported { version, page_mm: page_size(body, &root), shapes, group_parents, texts, warnings })
 }
@@ -744,6 +753,45 @@ mod tests {
         assert_eq!(owners, [Some(0); 4]);
     }
 
+    #[test]
+    fn a_path_after_a_trailing_space_is_not_part_of_the_text() {
+        let mut letter = glyph(0, 25.4, 10.0, 20.0);
+        letter.extend(glyph('A' as u32, 25.4, 10.0, 20.0));
+        letter.extend(path_record(&[(true, &[(10.0, 10.0), (20.0, 10.0), (15.0, 20.0)])]));
+        let mut rect = glyph(' ' as u32, 25.4, 30.0, 20.0);
+        rect.extend(path_record(&[(true, RECT)]));
+        let got = import(&v2_records((304.8, 304.8), &[letter, rect])).unwrap();
+        assert_eq!(got.texts.len(), 1);
+        assert_eq!(got.texts[0].text, "A ");
+        let owners: Vec<_> = got.shapes.iter().map(|s| s.text).collect();
+        assert_eq!(owners, [Some(0), None], "a space has no outline, so the rectangle after it is not a letter");
+    }
+
+    fn owners_after_trailing(c: char) -> Vec<Option<usize>> {
+        let mut letter = glyph(0, 25.4, 10.0, 20.0);
+        letter.extend(glyph('A' as u32, 25.4, 10.0, 20.0));
+        letter.extend(path_record(&[(true, &[(10.0, 10.0), (20.0, 10.0), (15.0, 20.0)])]));
+        let mut rect = glyph(c as u32, 25.4, 30.0, 20.0);
+        rect.extend(path_record(&[(true, RECT)]));
+        let got = import(&v2_records((304.8, 304.8), &[letter, rect])).unwrap();
+        got.shapes.iter().map(|s| s.text).collect()
+    }
+
+    #[test]
+    fn a_path_after_a_trailing_line_break_is_not_part_of_the_text() {
+        assert_eq!(owners_after_trailing('\n'), [Some(0), None]);
+    }
+
+    #[test]
+    fn a_path_after_a_trailing_tab_is_not_part_of_the_text() {
+        assert_eq!(owners_after_trailing('\t'), [Some(0), None]);
+    }
+
+    #[test]
+    fn an_ogham_space_mark_keeps_its_outline() {
+        assert_eq!(owners_after_trailing('\u{1680}'), [Some(0), Some(0)]);
+    }
+
     /// The tail of a style record as `.studio3` files store it: the cap and join names, then
     /// the fill flag and, with a fill, R, G, B, A as f32.
     fn style_tail(fill: Option<[f32; 4]>) -> Vec<u8> {
@@ -767,8 +815,8 @@ mod tests {
 
     #[test]
     fn fill_colours_come_from_the_style_records_tail() {
-        // The floats a blue fill (#1B7CB8) was saved with.
-        let blue = style_tail(Some([0.105_882_354, 0.486_274_5, 0.721_568_64, 1.0]));
+        // The floats a blue fill (#1B7CB8) was saved with: each channel over 255.
+        let blue = style_tail(Some([27.0 / 255.0, 124.0 / 255.0, 184.0 / 255.0, 1.0]));
         assert_eq!(fill_color_before(&blue, 0, blue.len()), Some([0x1B, 0x7C, 0xB8]));
         let none = style_tail(None);
         assert_eq!(fill_color_before(&none, 0, none.len()), None);

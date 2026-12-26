@@ -8,7 +8,8 @@
 //! feature, the files the platform's font service knows ([`system`]): CoreText on macOS,
 //! DirectWrite on Windows, fontconfig on Linux and FreeBSD. On Windows it also reads the
 //! registry's font list. The scan reads each file's table directory and its `name`, `OS/2` and
-//! `fvar` tables, never whole files, and a rescan reads only files that changed.
+//! `fvar` tables, never whole files, and a rescan reads only files that changed. With a saved font list
+//! ([`Catalog::set_saved_list_dir`]), so does the first scan of a later launch.
 //!
 //! ```no_run
 //! use craft_font_catalog::{Catalog, Match};
@@ -22,6 +23,7 @@
 
 pub mod app;
 mod catalog;
+mod confined;
 mod embedding;
 mod env;
 mod face_data;
@@ -30,19 +32,25 @@ mod fontconfig;
 mod generic;
 mod ligature;
 mod line_break;
+mod metric;
 mod outline;
 mod plan_cache;
 mod registry;
+mod saved;
 mod scan;
 mod segments;
 /// Bounded SFNT face metadata discovery over caller-provided random-access readers.
 pub mod sfnt;
 mod shape;
+mod single_face;
 mod suitcase;
 pub mod system;
 mod visual_order;
 
-pub use catalog::{Catalog, Changes, FontData, FontFileError, Limits, Lister, LoadedFace, Match, Watch, is_private_family, read_faces};
+pub use catalog::{
+    Catalog, Changes, FontData, FontFileError, Limits, Lister, LoadedFace, Match, Watch, is_private_family, open_font_file, read_faces,
+    read_single_face, read_suitcase_fonts,
+};
 pub use embedding::{SubsetEmbedding, subset_embedding};
 pub use env::{FontEnv, Os, font_dirs, font_store_dir, office_font_dirs};
 pub use face_data::FaceData;
@@ -51,12 +59,25 @@ pub use fontconfig::fontconfig_dirs;
 pub use generic::Generic;
 pub use ligature::ligature_caret_stops;
 pub use line_break::settle_line_break;
+pub use metric::metric_family_candidates;
 pub use outline::{FontOutline, GlyphPen, OutlineError};
 pub use plan_cache::ShapePlanCache;
 pub use scan::{FaceInfo, LocalizedName, Outlines, Source, is_font_file, style_italic, style_weight, style_width};
 pub use segments::SegmentBoundary;
 pub use shape::{RunGlyph, RunInput, ShapeRunError, shape_run};
 pub use visual_order::{VisualGlyph, visual_order};
+
+/// The font files the platform lists outside its font folders ([`font_dirs`]): the font service's
+/// (with the `system` feature) and, on Windows, the full paths the registry lists. Sorted, without
+/// repeats. For an app that scans the folders with its own catalog; a [`Catalog`] reads these
+/// itself. `refresh` asks the font service again instead of reusing its last list.
+pub fn listed_font_files(refresh: bool) -> Vec<std::path::PathBuf> {
+    let mut files = system::font_files(refresh);
+    files.extend(registry::registered_font_files());
+    files.sort();
+    files.dedup();
+    files
+}
 
 #[cfg(test)]
 mod tests;

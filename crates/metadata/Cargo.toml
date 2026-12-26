@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 craft-tiff = { workspace = true }
+craft-xml = { workspace = true }
 serde = { workspace = true }
 quick-xml = "0.41"
 chrono = { workspace = true }

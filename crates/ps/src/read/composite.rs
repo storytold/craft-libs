@@ -473,10 +473,10 @@ fn font_matrix(d: &PDict) -> M {
 }
 
 /// A CID's glyph in a CIDFont: CFF (CIDFontType 0) or TrueType (CIDFontType 2, through CIDMap).
-pub fn cid_glyph(ip: &mut Interp, cidfont: &PDict, cid: u32) -> Option<Glyph> {
+pub fn cid_glyph(ip: &mut Interp, cidfont: &PDict, cid: u32) -> Option<Rc<Glyph>> {
     if let Some((set, k)) = cff_of(ip, cidfont) {
         let gid = set.gid_of_cid(k, cid).unwrap_or(0);
-        return set.glyph(k, gid);
+        return Some(ip.made(set.glyph(k, gid)?));
     }
     if cidfont.get_name(b"CIDFontType").and_then(|o| o.num()) == Some(2.0) {
         let gid = match cidfont.get_name(b"CIDMap") {
@@ -484,13 +484,14 @@ pub fn cid_glyph(ip: &mut Interp, cidfont: &PDict, cid: u32) -> Option<Glyph> {
             Some(Obj::Dict(m)) => m.get(&Key::Int(i64::from(cid))).and_then(|o| o.num()).map_or(0, |v| v as u32),
             Some(Obj::Str(s, _)) => gid_from(&[&s], cidfont, cid),
             Some(Obj::Array(a, _)) => {
+                ip.charge(a.len as u64).ok()?;
                 let strs: Vec<PStr> = a.items().into_iter().filter_map(|o| if let Obj::Str(s, _) = o { Some(s) } else { None }).collect();
                 gid_from(&strs.iter().collect::<Vec<_>>(), cidfont, cid)
             }
             _ => cid,
         };
-        let data = crate::read::type42::sfnts(cidfont)?;
-        return crate::read::type42::glyph(&data, gid);
+        let face = crate::read::type42::face(ip, cidfont)?;
+        return crate::read::type42::glyph(ip, &face, gid);
     }
     None
 }

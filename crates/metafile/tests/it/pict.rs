@@ -1,10 +1,10 @@
 //! QuickDraw pictures read from hand-built opcodes: versions 1 and 2, with and without the file's
-//! application data; shapes, lines, regions, patterns, text, bitmaps, pixel maps and QuickTime
-//! JPEG images; and pictures that are cut short, damaged or never end.
+//! application data; shapes, lines, regions, patterns, text, bitmaps, pixel maps, transfer modes
+//! and QuickTime images; and pictures that are cut short, damaged or never end.
 
 use kurbo::{Rect, Shape};
 
-use craft_metafile::{Item, TruncationReason, bez_path, parse_pict};
+use craft_metafile::{Blend, Item, TruncationReason, bez_path, parse_pict, parse_pict_blended};
 
 /// Big-endian words.
 fn be(v: &[i16]) -> Vec<u8> {
@@ -346,6 +346,384 @@ fn quicktime_jpeg_images_are_placed_by_their_matrix() {
 fn a_flattened_image_adds_no_image_data() {
     let p = parse_pict(&v2([0, 0, 50, 50], &[(0x8200, quicktime(b"jpeg", [0.0; 6], 4, 2, &red_jpeg()))])).unwrap();
     assert!(p.items.is_empty());
+}
+
+/// An opcode that sets a color.
+fn color(op: u16, rgb: [i16; 3]) -> (u16, Vec<u8>) {
+    (op, be(&rgb))
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const WHITE: [u8; 4] = [255; 4];
+
+fn fill(item: &Item) -> Option<[u8; 4]> {
+    match item {
+        Item::Path { fill, .. } => *fill,
+        _ => None,
+    }
+}
+
+/// What painting a rectangle in pen mode `mode` with red on blue draws: fills and blends.
+fn painted(mode: i16, more: &[(u16, Vec<u8>)]) -> Vec<(Option<[u8; 4]>, Option<Blend>)> {
+    let mut ops = vec![color(0x1A, [-1, 0, 0]), color(0x1B, [0, 0, -1]), (0x08, be(&[mode]))];
+    ops.extend(more.iter().cloned());
+    ops.push((0x31, rect(0, 0, 10, 10)));
+    let p = parse_pict_blended(&v2([0, 0, 50, 50], &ops)).unwrap();
+    assert_eq!(p.picture.items.len(), p.blends.len());
+    p.picture.items.iter().map(fill).zip(p.blends).collect()
+}
+
+#[test]
+fn inverted_shapes_take_the_difference_with_white_over_paper() {
+    let square = rect(0, 0, 10, 10);
+    let region = [be(&[10]), square.clone()].concat();
+    let poly = [be(&[22]), square.clone(), be(&[0, 0, 10, 10, 0, 10])].concat();
+    let file = v2([0, 0, 50, 50], &[color(0x1A, [-1, 0, 0]), (0x31, square.clone()), (0x33, square), (0x83, region), (0x73, poly)]);
+    let p = parse_pict_blended(&file).unwrap();
+    let fills: Vec<_> = p.picture.items.iter().map(|i| fill(i).unwrap()).collect();
+    assert_eq!(fills, [WHITE, WHITE, WHITE, RED, WHITE, WHITE, WHITE]);
+    let invert = Some(Blend::Difference);
+    assert_eq!(p.blends, [None, None, None, None, invert, invert, invert]);
+    assert_eq!((p.picture.skipped_records, p.picture.unplayed_raster_ops), (0, 0));
+
+    // Without blends the shapes are left out and counted.
+    let p = parse_pict(&file).unwrap();
+    assert_eq!((p.items.len(), p.skipped_records), (1, 3));
+}
+
+#[test]
+fn boolean_pen_modes_paint_what_their_black_pixels_say() {
+    let one = |mode| painted(mode, &[]);
+    assert_eq!(one(8), [(Some(RED), None)]);
+    assert_eq!(one(9), [(Some(RED), None)], "patOr");
+    assert_eq!(one(10), [(Some(WHITE), None), (Some(WHITE), Some(Blend::Difference))], "patXor");
+    assert_eq!(one(11), [(Some(BLUE), None)], "patBic");
+    assert_eq!(one(12), [(Some(BLUE), None)], "notPatCopy");
+    for mode in 13..=15 {
+        assert!(one(mode).is_empty(), "mode {mode} leaves what is below black pixels");
+    }
+}
+
+#[test]
+fn a_pattern_leaves_its_clear_bits_in_the_modes_that_add_to_what_is_below() {
+    let ops = [color(0x1A, [-1, 0, 0]), (0x08, be(&[9])), (0x09, vec![0x80; 8]), (0x31, rect(0, 0, 10, 10)), (0x30, rect(0, 0, 30, 30))];
+    let p = parse_pict(&v2([0, 0, 50, 50], &ops)).unwrap();
+    let Item::Pattern { tile, .. } = &p.items[0] else { panic!("expected a pattern") };
+    assert_eq!(tile.rgba[..4], RED);
+    assert_eq!(tile.rgba[7], 0);
+    // A frame has the pattern's average: an eighth of the foreground color.
+    let Item::Path { stroke: Some((c, _)), .. } = &p.items[1] else { panic!("expected a stroke") };
+    assert_eq!((c[..3].to_vec(), c[3]), (vec![255, 0, 0], 32));
+    assert_eq!(p.unplayed_raster_ops, 0);
+}
+
+#[test]
+fn arithmetic_modes_become_alpha_and_blends() {
+    let half = color(0x1F, [0x4000; 3]);
+    assert_eq!(painted(40, std::slice::from_ref(&half)), [(Some([255, 0, 0, 0x40]), None)], "blend takes its weight from OpColor");
+    assert_eq!(painted(41, &[]), [(Some(WHITE), None), (Some(RED), Some(Blend::Screen))], "addPin");
+    assert_eq!(
+        painted(41, std::slice::from_ref(&half)),
+        [(Some(WHITE), None), (Some(RED), Some(Blend::Screen)), (Some([0x40, 0x40, 0x40, 255]), Some(Blend::Darken))],
+        "addPin holds the sum to OpColor"
+    );
+    assert_eq!(painted(43, &[]), [(Some([0, 255, 255, 255]), Some(Blend::Multiply))], "subPin");
+    assert_eq!(painted(45, &[]), [(Some(WHITE), None), (Some(RED), Some(Blend::Lighten))], "addMax");
+    assert_eq!(painted(47, &[]), [(Some(RED), Some(Blend::Darken))], "adMin");
+    assert!(painted(44, &[(0x09, vec![0; 8])]).is_empty(), "transparent leaves the background color");
+}
+
+#[test]
+fn highlighting_multiplies_the_next_inversion_only() {
+    let shape = rect(0, 0, 10, 10);
+    let ops = [color(0x1D, [-1, -1, 0]), (0x1C, vec![]), (0x33, shape.clone()), (0x33, shape)];
+    let p = parse_pict_blended(&v2([0, 0, 50, 50], &ops)).unwrap();
+    assert_eq!(p.blends, [None, Some(Blend::Multiply), Some(Blend::Difference)]);
+    assert_eq!(fill(&p.picture.items[1]), Some([255, 255, 0, 255]));
+}
+
+#[test]
+fn a_mode_that_needs_a_blend_is_counted_without_one() {
+    let p = parse_pict(&v2([0, 0, 50, 50], &[(0x08, be(&[10])), (0x31, rect(0, 0, 10, 10))])).unwrap();
+    assert_eq!((p.items.len(), p.unplayed_raster_ops), (1, 1));
+    // 20 is no mode QuickDraw has.
+    let p = parse_pict(&v2([0, 0, 50, 50], &[(0x08, be(&[20])), (0x31, rect(0, 0, 10, 10))])).unwrap();
+    assert_eq!((p.items.len(), p.unplayed_raster_ops), (1, 1));
+}
+
+/// A black, a mid gray and a white pixel in transfer mode `mode`, with a red foreground.
+fn three_pixels(mode: i16) -> (Vec<u8>, Option<Blend>) {
+    let row = [0, 0, 0, 0, 0, 128, 128, 128, 0, 255, 255, 255];
+    let map = [be(&[0, 0xFF, 0x800Cu16 as i16]), rect(0, 0, 1, 3), pixmap_fields(1, 32, 3)].concat();
+    let data = [map, rect(0, 0, 1, 3), rect(0, 0, 1, 3), be(&[mode]), row.to_vec()].concat();
+    let p = parse_pict_blended(&v2([0, 0, 10, 10], &[color(0x1A, [-1, 0, 0]), (0x9A, data)])).unwrap();
+    let last = p.picture.items.last().unwrap();
+    let Item::Bitmap { rgba, .. } = last else { panic!("expected a bitmap") };
+    (rgba.clone(), *p.blends.last().unwrap())
+}
+
+#[test]
+fn transfer_modes_recolor_the_pixels_of_an_image() {
+    let (px, _) = three_pixels(0);
+    assert_eq!(px, [0, 0, 0, 255, 128, 128, 128, 255, 255, 255, 255, 255]);
+    let (px, blend) = three_pixels(1);
+    assert_eq!((&px[..4], px[11], blend), (&RED[..], 0, None), "srcOr: black is red, white is left");
+    assert_eq!(px[4..8], [255, 0, 0, 127], "a gray is partly red");
+    let (px, _) = three_pixels(5);
+    assert_eq!((px[3], &px[8..]), (0, &RED[..]), "notSrcOr");
+    let (px, blend) = three_pixels(2);
+    assert_eq!((&px[..4], px[7], px[11], blend), (&WHITE[..], 0, 0, Some(Blend::Difference)), "srcXor inverts under black");
+    let (px, _) = three_pixels(4);
+    assert_eq!((&px[..4], &px[8..]), (&WHITE[..], &RED[..]), "notSrcCopy");
+    let (px, _) = three_pixels(36);
+    assert_eq!((px[3], px[7], px[11]), (255, 255, 0), "transparent leaves the background color");
+    // ditherCopy changes how a color screen shows the copy.
+    assert_eq!(three_pixels(64), three_pixels(0));
+}
+
+#[test]
+fn text_is_drawn_in_its_own_mode() {
+    let text = |mode: i16| {
+        let string = [be(&[20, 10]), vec![1], b"A".to_vec()].concat();
+        let p = parse_pict_blended(&v2([0, 0, 50, 50], &[color(0x1A, [-1, 0, 0]), (0x05, be(&[mode])), (0x28, string)])).unwrap();
+        let Item::Text(t) = p.picture.items.last().unwrap() else { panic!("expected text") };
+        (t.color, t.background, *p.blends.last().unwrap(), p.picture.items.len())
+    };
+    assert_eq!(text(1), (RED, None, None, 1));
+    assert_eq!(text(0), (RED, Some(WHITE), None, 1), "a copy paints the cells behind the glyphs");
+    assert_eq!(text(2), (WHITE, None, Some(Blend::Difference), 2), "over the same text in white");
+    assert_eq!(text(3), (WHITE, None, None, 1));
+    assert_eq!(text(49).0, [255, 0, 0, 128]);
+}
+
+#[test]
+fn text_that_only_paints_its_cells_is_counted() {
+    let string = [be(&[20, 10]), vec![1], b"A".to_vec()].concat();
+    let p = parse_pict(&v2([0, 0, 50, 50], &[color(0x1A, [-1, 0, 0]), (0x05, be(&[5])), (0x28, string)])).unwrap();
+    assert_eq!((p.items.len(), p.unplayed_raster_ops), (0, 1));
+}
+
+#[test]
+fn spaces_are_kept_where_they_show() {
+    let spaces = |mode: i16, face: u8| {
+        let string = [be(&[20, 10]), vec![2], b"  ".to_vec()].concat();
+        let ops = [color(0x1A, [-1, 0, 0]), color(0x1B, [0, -1, 0]), (0x05, be(&[mode])), (0x04, vec![face]), (0x28, string)];
+        let p = parse_pict(&v2([0, 0, 50, 50], &ops)).unwrap();
+        let drawn: Vec<_> = p
+            .items
+            .iter()
+            .map(|i| {
+                let Item::Text(t) = i else { panic!("expected text") };
+                (t.text.clone(), t.color, t.background)
+            })
+            .collect();
+        (drawn, p.unplayed_raster_ops)
+    };
+    let text = |color, cell| vec![("  ".to_string(), color, cell)];
+    assert_eq!(spaces(0, 0), (text(RED, Some([0, 255, 0, 255])), 0), "a copy paints the cells");
+    assert_eq!(spaces(4, 0), (text([0, 255, 0, 255], Some(RED)), 0), "the inverse copy paints them in the foreground color");
+    assert_eq!(spaces(1, 0), (vec![], 0), "nothing shows");
+    assert_eq!(spaces(1, 4), (text(RED, None), 0), "the underline shows");
+    assert_eq!(spaces(5, 0), (vec![], 1), "cells that are not drawn are counted");
+    assert_eq!(spaces(20, 0), (vec![], 1), "and so is a mode QuickDraw does not have");
+}
+
+#[test]
+fn lines_that_invert_stay_apart() {
+    let lines = [(0x20, be(&[10, 10, 10, 40])), (0x20, be(&[10, 40, 10, 10]))];
+    let count = |mode: i16| {
+        let ops = [vec![(0x08, be(&[mode]))], lines.to_vec()].concat();
+        parse_pict_blended(&v2([0, 0, 50, 50], &ops)).unwrap().blends
+    };
+    assert_eq!(count(8), [None], "one stroke");
+    let invert = Some(Blend::Difference);
+    assert_eq!(count(10), [None, None, invert, invert], "drawn twice, a line is gone again");
+}
+
+#[test]
+fn an_image_that_cannot_be_read_leaves_the_pixel_budget_alone() {
+    // 4 bits a pixel in the system's colors, 1 bit in a format that has no such depth, and a side
+    // no renderer draws; then more pixels than any of them would leave.
+    let unread = [image(b"raw ", 4, 8_000, 4_500, &[]), image(b"rle ", 1, 8_000, 4_500, &[]), image(b"rpza", 16, 30_001, 1_200, &[])];
+    let read = image(b"rpza", 16, 4_000, 1_001, &[0xE1, 0, 0, 0, 0xA0, 0x7C, 0]);
+    let ops: Vec<_> = unread.into_iter().chain([read]).map(|q| (0x8200, q)).collect();
+    let p = parse_pict(&v2([0, 0, 50, 50], &ops)).unwrap();
+    assert_eq!((p.items.len(), p.dropped_images), (1, 3));
+}
+
+/// An unplaced QuickTime image of `depth` bits a pixel in the system's colors.
+fn image(ctype: &[u8; 4], depth: i16, w: i16, h: i16, data: &[u8]) -> Vec<u8> {
+    let mut q = quicktime(ctype, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], w, h, data);
+    q[154..158].copy_from_slice(&be(&[depth, -1]));
+    q
+}
+
+/// The pixels of a picture that holds one QuickTime image. None when it was left out.
+fn decoded(op: Vec<u8>) -> Option<Vec<[u8; 4]>> {
+    let p = parse_pict(&v2([0, 0, 50, 50], &[(0x8200, op)])).unwrap();
+    assert_eq!(p.items.len() + p.dropped_images as usize, 1);
+    p.items.first().map(|i| {
+        let Item::Bitmap { rgba, .. } = i else { panic!("expected a bitmap") };
+        rgba.as_chunks::<4>().0.to_vec()
+    })
+}
+
+const CLEAR: [u8; 4] = [0; 4];
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+
+#[test]
+fn uncompressed_quicktime_images_are_read_at_each_depth() {
+    assert_eq!(decoded(image(b"raw ", 24, 2, 1, &[255, 0, 0, 0, 0, 255])).unwrap(), [RED, BLUE]);
+    assert_eq!(decoded(image(b"raw ", 16, 2, 1, &[0x7C, 0, 0, 0x1F])).unwrap(), [RED, BLUE]);
+    assert_eq!(decoded(image(b"raw ", 32, 2, 1, &[0, 255, 0, 0, 0, 0, 0, 255])).unwrap(), [RED, BLUE]);
+    assert_eq!(decoded(image(b"raw ", 1, 2, 1, &[0x40, 0])).unwrap(), [WHITE, BLACK]);
+    // Rows of one byte are padded to two.
+    assert_eq!(decoded(image(b"raw ", 8, 1, 2, &[0, 9, 255, 9])).unwrap(), [WHITE, BLACK]);
+    assert_eq!(decoded(image(b"raw ", 40, 2, 1, &[0, 255])).unwrap(), [WHITE, BLACK], "gray scales start at white");
+    assert_eq!(decoded(image(b"raw ", 24, 2, 1, &[255, 0, 0, 0])), None, "too few bytes");
+}
+
+#[test]
+fn an_indexed_image_reads_the_color_table_in_its_description() {
+    let mut q = image(b"raw ", 8, 2, 1, &[]);
+    q[156..158].copy_from_slice(&[0, 0]);
+    let table = be(&[0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1]);
+    q[72..76].copy_from_slice(&(86 + table.len() as u32).to_be_bytes());
+    q[72 + 44..72 + 48].copy_from_slice(&2u32.to_be_bytes());
+    q.extend(table);
+    q.extend([1, 0]);
+    let size = q.len() as u32 - 4;
+    q[..4].copy_from_slice(&size.to_be_bytes());
+    assert_eq!(decoded(q).unwrap(), [BLUE, RED]);
+}
+
+#[test]
+fn animation_images_play_literals_skips_and_runs() {
+    let frame = |line: &[u8]| [vec![0, 0, 0, 0, 0, 0], line.to_vec()].concat();
+    let line = [1, 1, 0x7C, 0, 0, 2, 0xFE, 0, 0x1F, 0xFF];
+    assert_eq!(decoded(image(b"rle ", 16, 4, 1, &frame(&line))).unwrap(), [RED, CLEAR, BLUE, BLUE]);
+    // Only the second line changes.
+    let second = [&[0, 0, 0, 0, 0, 8, 0, 1, 0, 0, 0, 1, 0, 0][..], &[1, 1, 255, 0, 0, 0xFF]].concat();
+    assert_eq!(decoded(image(b"rle ", 24, 1, 2, &second)).unwrap(), [CLEAR, RED]);
+    // Eight bits: a unit is four pixels.
+    assert_eq!(decoded(image(b"rle ", 8, 4, 1, &frame(&[1, 1, 0, 255, 255, 0, 0xFF]))).unwrap(), [WHITE, BLACK, BLACK, WHITE]);
+    assert_eq!(decoded(image(b"rle ", 16, 4, 1, &frame(&[1, 0x81, 0, 0x1F, 0xFF]))), None, "a run past the end of its line");
+}
+
+#[test]
+fn an_animation_skip_past_the_end_of_its_line_refuses_the_image() {
+    let read = |line: &[u8]| decoded(image(b"rle ", 16, 4, 1, &[&[0; 6], line].concat()));
+    // To the end of the line, from its start and after a pixel.
+    assert_eq!(read(&[5, 0xFF]).unwrap(), [CLEAR; 4]);
+    assert_eq!(read(&[1, 1, 0x7C, 0, 0, 4, 0xFF]).unwrap(), [RED, CLEAR, CLEAR, CLEAR]);
+    // One pixel further, and by many skips.
+    let far = [&[1][..], &[0, 255].repeat(40), &[0xFF]].concat();
+    let past: [&[u8]; 3] = [&[6, 0xFF], &[1, 1, 0x7C, 0, 0, 5, 0xFF], &far];
+    assert_eq!(past.map(|line| read(line).is_some()), [false; 3]);
+}
+
+#[test]
+fn video_images_play_blocks_of_one_four_and_sixteen_colors() {
+    let px = decoded(image(b"rpza", 16, 12, 4, &[0xE1, 0, 0, 0, 0x80, 0xA0, 0, 0x1F, 0xC0, 0x7C, 0, 0, 0x1F, 0x1B, 0x1B, 0x1B, 0x1B])).unwrap();
+    assert_eq!((px[0], px[4], px[8], px[11]), (CLEAR, BLUE, BLUE, RED));
+    assert!(px[9][2] > px[9][0] && px[10][0] > px[10][2], "the colors between go from blue to red: {px:?}");
+    // The same four colors in a block without an opcode, then sixteen colors.
+    let px = decoded(image(b"rpza", 16, 4, 4, &[0xE1, 0, 0, 0, 0x7C, 0, 0x80, 0x1F, 0x1B, 0x1B, 0x1B, 0x1B])).unwrap();
+    assert_eq!((px[0], px[3]), (BLUE, RED));
+    let sixteen = [vec![0xE1, 0, 0, 0, 0x7C, 0], [0, 0x1F].repeat(15)].concat();
+    let px = decoded(image(b"rpza", 16, 4, 4, &sixteen)).unwrap();
+    assert_eq!((px[0], &px[1..]), (RED, &[BLUE; 15][..]));
+}
+
+#[test]
+fn graphics_images_play_repeated_and_indexed_blocks() {
+    let chunk = |ops: &[u8]| [&[0xE1, 0, 0, 0], ops].concat();
+    // One color, two colors, the last block again, and a pair the image named before.
+    let px = decoded(image(b"smc ", 8, 16, 4, &chunk(&[0x60, 255, 0x80, 0, 255, 0x80, 0, 0x20, 0x90, 0, 0x40, 0]))).unwrap();
+    assert_eq!((px[0], px[4], px[5]), (BLACK, BLACK, WHITE));
+    assert_eq!((px[8], px[9]), (BLACK, WHITE));
+    assert_eq!((px[12], px[13]), (WHITE, BLACK));
+    // The low nibble of the first word holds the colors of the last row.
+    let px = decoded(image(b"smc ", 8, 4, 4, &chunk(&[0xC0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 1, 0, 0, 0, 0]))).unwrap();
+    let dark: Vec<usize> = (0..16).filter(|i| px[*i] == BLACK).collect();
+    assert_eq!(dark, [13]);
+}
+
+#[test]
+fn image_files_other_than_jpeg_are_read() {
+    let img = image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255]));
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+    assert_eq!(decoded(image(b"png ", 32, 1, 1, &buf.into_inner())).unwrap(), [RED]);
+}
+
+#[test]
+fn quicktime_images_keep_their_transfer_mode_and_mask() {
+    let mut q = image(b"raw ", 24, 2, 1, &[255; 6]);
+    q[54..56].copy_from_slice(&be(&[36]));
+    assert_eq!(decoded(q).unwrap().iter().map(|p| p[3]).collect::<Vec<_>>(), [0, 0], "transparent leaves the background color");
+
+    let mut q = image(b"raw ", 24, 2, 1, &[0; 6]);
+    let mask = [be(&[10]), rect(0, 0, 1, 1)].concat();
+    q[68..72].copy_from_slice(&(mask.len() as u32).to_be_bytes());
+    q.splice(72..72, mask);
+    let size = q.len() as u32 - 4;
+    q[..4].copy_from_slice(&size.to_be_bytes());
+    let p = parse_pict(&v2([0, 0, 50, 50], &[(0x8200, q)])).unwrap();
+    let Item::Bitmap { region: Some(r), .. } = &p.items[0] else { panic!("expected a masked bitmap") };
+    assert_eq!(r, &vec![[0.0, 0.0, 1.0, 1.0]]);
+}
+
+#[test]
+fn an_uncompressed_quicktime_image_is_placed_by_its_matrix() {
+    let row = vec![0, 255, 0, 0, 0, 0, 0, 255];
+    let map = [be(&[0, 0xFF, 0x8008u16 as i16]), rect(0, 0, 1, 2), pixmap_fields(1, 32, 3)].concat();
+    let bits = [be(&[0x9A]), map, rect(0, 0, 1, 2), rect(0, 0, 1, 2), be(&[0]), row].concat();
+    let matrix = &quicktime(b"none", [2.0, 0.0, 0.0, 2.0, 10.0, 5.0], 2, 1, &[])[4..42];
+    let body = [matrix, &[0; 12], &bits].concat();
+    let op = [(body.len() as u32).to_be_bytes().to_vec(), body].concat();
+    let p = parse_pict(&v2([0, 0, 50, 50], &[(0x8201, op), (0x31, rect(0, 0, 5, 5))])).unwrap();
+    assert_eq!((p.items.len(), p.skipped_records), (2, 0));
+    let Item::Bitmap { rect, rgba, .. } = &p.items[0] else { panic!("expected a bitmap") };
+    assert!(near_box(*rect, [10.0, 5.0, 4.0, 2.0], 1e-5), "{rect:?}");
+    assert_eq!(rgba[..4], RED);
+}
+
+#[test]
+fn a_quicktime_image_declared_too_large_is_refused_before_it_is_decoded() {
+    let ops = [(0x8200, image(b"rpza", 16, 8_000, 5_001, &[0xE1, 0, 0, 0, 0x80])), (0x31, rect(0, 0, 5, 5))];
+    let p = parse_pict(&v2([0, 0, 50, 50], &ops)).unwrap();
+    assert_eq!((p.items.len(), p.dropped_images, p.truncated), (1, 1, false));
+}
+
+#[test]
+fn damaged_quicktime_images_never_panic() {
+    let samples: [(&[u8; 4], i16, &[u8]); 5] = [
+        (b"raw ", 8, &[1, 2, 3, 4]),
+        (b"rle ", 8, &[0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 2, 0, 0, 1, 2, 1, 2, 3, 4, 5, 6, 7, 8, 0xFF]),
+        (b"rle ", 32, &[0, 0, 0, 0, 0, 0, 1, 0xFE, 0, 1, 2, 3, 0xFF, 0]),
+        (b"rpza", 16, &[0xE1, 0, 0, 0, 0xC1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0xBF, 0, 0]),
+        (b"smc ", 8, &[0xE1, 0, 0, 0, 0x80, 1, 2, 3, 4, 0x50, 0xFF, 0xC1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 9, 9, 9]),
+    ];
+    for (ctype, depth, data) in samples {
+        let whole = image(ctype, depth, 9, 5, data);
+        let mut op = whole.clone();
+        // The image's own bytes, each cut off and each replaced.
+        for at in 158..=whole.len() {
+            op.truncate(at);
+            op.resize(whole.len(), 0xFF);
+            decoded(op.clone());
+            op.copy_from_slice(&whole);
+            for v in [0, 0x7F, 0x80, 0xFF] {
+                if let Some(b) = op.get_mut(at) {
+                    *b = v;
+                    decoded(op.clone());
+                }
+            }
+            op.copy_from_slice(&whole);
+        }
+    }
 }
 
 #[test]

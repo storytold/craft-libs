@@ -16,13 +16,15 @@ use zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
 use crate::Format;
+use crate::codecs::jpeg::{DecoderBytes, decode_samples, scan_too_short};
 use crate::error::CodecError;
 use crate::image::{ChannelLayout, Image, SampleType};
 use crate::options::Limits;
 
-/// A decoder of `bytes` whose headers have been read, with the default options (16384 pixels a
-/// side at most); `None` when they aren't a JPEG or its headers can't be read.
-fn headers(bytes: &[u8]) -> Option<JpegDecoder<ZCursor<&[u8]>>> {
+/// A decoder of `file` whose headers have been read, with the default options (16384 pixels a
+/// side at most); `None` when it isn't a JPEG or its headers can't be read.
+fn headers<'a>(file: &'a DecoderBytes) -> Option<JpegDecoder<ZCursor<&'a [u8]>>> {
+    let bytes: &[u8] = file;
     if !bytes.starts_with(&[0xFF, 0xD8]) {
         return None;
     }
@@ -34,20 +36,23 @@ fn headers(bytes: &[u8]) -> Option<JpegDecoder<ZCursor<&[u8]>>> {
 /// The number of colour components the frame header of JPEG `bytes` declares, whatever it is;
 /// `None` when they aren't a JPEG whose headers can be read.
 pub fn jpeg_components(bytes: &[u8]) -> Option<usize> {
-    Some(usize::from(headers(bytes)?.info()?.components))
+    let file = DecoderBytes::headers(bytes).ok()?;
+    Some(usize::from(headers(&file)?.info()?.components))
 }
 
 /// The width and height the frame header of JPEG `bytes` declares, for any colour type; `None`
 /// when they aren't a JPEG whose headers can be read (which includes sides past 16384 pixels).
 pub fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    let (w, h) = headers(bytes)?.dimensions()?;
+    let file = DecoderBytes::headers(bytes).ok()?;
+    let (w, h) = headers(&file)?.dimensions()?;
     Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?))
 }
 
 /// The ICC profile of JPEG `bytes`, put together from all its numbered `ICC_PROFILE` APP2
 /// segments; `None` without one, when it is empty, and when the headers can't be read.
 pub fn jpeg_icc_profile(bytes: &[u8]) -> Option<Vec<u8>> {
-    headers(bytes)?.icc_profile().filter(|icc| !icc.is_empty())
+    let file = DecoderBytes::headers(bytes).ok()?;
+    headers(&file)?.icc_profile().filter(|icc| !icc.is_empty())
 }
 
 /// The ink amounts of a four-component (CMYK or YCCK) JPEG: C, M, Y and K bytes a pixel, 0 for
@@ -58,12 +63,16 @@ pub fn jpeg_icc_profile(bytes: &[u8]) -> Option<Vec<u8>> {
 /// Errors: bytes that aren't a JPEG with readable headers ([`CodecError::InvalidImage`]); one of
 /// other than four components, or a frame `zune-jpeg` doesn't decode, such as an arithmetic-coded
 /// or 12-bit one ([`CodecError::Unsupported`]); a size past `limits`; scan data too short for the
-/// frame (under a byte for every 2048 pixels, refused before anything is allocated); and data that
-/// doesn't decode,
-/// including frames `zune-jpeg` panics on, which are caught.
+/// frame (under a byte for every 2048 pixels, refused before the picture's memory is allocated);
+/// memory the system refuses for the picture or the copy below ([`CodecError::LimitExceeded`]);
+/// and data that doesn't decode, including frames `zune-jpeg` panics on, which are caught.
+///
+/// A file with Extended XMP is copied before any of these checks, so the caller bounds the size of
+/// `bytes`.
 pub fn decode_jpeg_inks(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let bad = |m: &str| CodecError::InvalidImage(format!("JPEG inks: {m}"));
-    let mut d = headers(bytes).ok_or_else(|| bad("not a JPEG with readable headers"))?;
+    let file = DecoderBytes::exact(bytes)?;
+    let mut d = headers(&file).ok_or_else(|| bad("not a JPEG with readable headers"))?;
     let space = d.input_colorspace().ok_or_else(|| bad("no colour space"))?;
     let components = d.info().map_or(0, |i| i.components);
     if components != 4 || !matches!(space, ColorSpace::CMYK | ColorSpace::YCCK) {
@@ -72,16 +81,14 @@ pub fn decode_jpeg_inks(bytes: &[u8], limits: &Limits) -> Result<Image, CodecErr
     let (w, h) = d.dimensions().ok_or_else(|| bad("no size"))?;
     let (w, h) = (u32::try_from(w).map_err(|_| bad("width"))?, u32::try_from(h).map_err(|_| bad("height"))?);
     limits.check(w, h, ChannelLayout::Cmyk, SampleType::U8)?;
-    if crate::codecs::jpeg::scan_too_short(bytes, w, h) {
+    if scan_too_short(bytes, w, h) {
         return Err(bad("the scan data is too short for the frame it declares"));
     }
     d.set_options(DecoderOptions::default().jpeg_set_out_colorspace(space));
     // zune-jpeg 0.5 asserts on some subsampled four-component frames whose first component isn't
     // the largest (a scratch row too short for its upsampler): that is an error here, not a panic.
-    let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.decode()));
-    let mut data = decoded
-        .map_err(|_| CodecError::unsupported(Format::Jpeg, "inks: zune-jpeg failed on this file"))?
-        .map_err(|e| CodecError::unsupported(Format::Jpeg, format!("inks: {e}")))?;
+    let mut data = decode_samples(&mut d, &file, |e| CodecError::unsupported(Format::Jpeg, format!("inks: {e}")))?
+        .ok_or_else(|| CodecError::unsupported(Format::Jpeg, "inks: zune-jpeg failed on this file"))?;
     for p in data.as_chunks_mut::<4>().0 {
         if space == ColorSpace::YCCK {
             let [y, cb, cr] = [p[0], p[1], p[2]].map(f32::from);

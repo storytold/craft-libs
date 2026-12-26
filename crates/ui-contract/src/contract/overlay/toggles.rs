@@ -1,6 +1,6 @@
 //! Parts that open and close a popup of their component: declaration, step 9's toggles and their sub-nodes.
 
-use super::popups::{OpenOp, PopupHandle, queue};
+use super::popups::{OpenOp, PopupHandle, note_pointed, queue};
 use crate::contract::PartBuilder;
 use crate::contract::cx::CxCore;
 use crate::runtime::focus::{self};
@@ -53,13 +53,13 @@ impl PartBuilder<'_> {
     }
 }
 
-/// Step 9, before `update`: what the component's parts declared with `PartBuilder::toggles`. A press on the part
-/// (the release of a click, for a part that declared `on_click`) or Enter or Space on it when focused toggles its
-/// popup; a release over a row of a popup a press opened picks that row. AccessKit Expand and Collapse
-/// on its sub-node open and close it, Alt+Down opens the popup of the focused toggling part (else the first one that
-/// is closed), and Alt+Up closes the open ones. Opening one popup of the component closes the others. Each toggle
-/// keeps the popup's open state for the part's `expanded`. A click a toggling part took is not left as the root's
-/// activation.
+/// Step 9, before `update`: what the component's parts declared with `PartBuilder::toggles`. A primary press on the
+/// part (the release of a click, for a part that declared `on_click`) or Enter or Space on it when focused toggles its
+/// popup, and another button's press does not; a release over a row of a popup a press opened picks that row. AccessKit
+/// Expand and Collapse on its sub-node open and close it, Alt+Down opens the popup of the focused toggling part (else
+/// the first one that is closed), and Alt+Up closes the open ones. Opening one popup of the component closes the others.
+/// Each toggle keeps the popup's open state for the part's `expanded`. A click a toggling part took is not left as the
+/// root's activation.
 pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
     if core.toggles.is_empty() {
         return;
@@ -82,15 +82,20 @@ pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
         while let Some(request) = core.intents.take_access_where(named) {
             if request.action == craft_behavior::AccessAction::Expand {
                 popup.open_in(core);
+                note_pointed(&core.ctx, popup.id, false);
                 opened = Some(at);
             } else {
                 popup.close_in(core);
             }
             handled = true;
         }
-        let phase = core.results.get(&(part.key, part.index)).map(|result| result.press.phase);
+        let result = core.results.get(&(part.key, part.index));
+        let blocked = result.is_some_and(|result| crate::contract::steps::scrub_press_blocked(core, result.press));
+        let phase = result.map(|result| result.press.phase);
         let on_press = toggle.decl.on_press;
-        let by_pointer = match phase {
+        // A part that senses another button (`Sense::CONTEXT_CLICK`) has that press's phases too.
+        let primary = |phase: &craft_behavior::PressPhase| phase.start().is_some_and(|start| start.button == craft_behavior::PointerButton::Primary);
+        let by_pointer = match phase.filter(|phase| !blocked && primary(phase)) {
             Some(phase) if on_press => matches!(phase, craft_behavior::PressPhase::Down { .. }),
             Some(phase) => phase.is_click(),
             None => false,
@@ -100,15 +105,22 @@ pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
         let toggled = by_pointer || by_access || key_activated(core, active, part);
         if toggled {
             popup.registered(core);
-            if !popup.is_open_in(core) {
+            let opens = !popup.is_open_in(core);
+            if opens {
                 opened = Some(at);
             }
+            note_pointed(&core.ctx, popup.id, opens && by_pointer);
             queue(&core.ctx, popup.id, OpenOp::Toggle);
             handled = true;
         }
         // The toggling part took the click, or took its press: the root's pointer activation is not a second toggle.
-        if (toggled || (on_press && phase.is_some_and(|phase| phase.is_click()))) && core.activation.is_some_and(|activation| !activation.by_key) {
+        if (toggled || ((on_press || blocked) && phase.is_some_and(|phase| phase.is_click())))
+            && core.activation.is_some_and(|activation| !activation.by_key)
+        {
             core.activation = None;
+        }
+        if blocked && phase.is_some_and(|phase| phase.is_click()) {
+            core.response.flags.remove(egui::response::Flags::CLICKED);
         }
     }
     let mut open = Vec::with_capacity(toggles.len());
@@ -138,10 +150,17 @@ pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
         let target = active.and_then(|part| toggles.iter().find(|toggle| toggle.part == part)).or(toggles.first());
         if let Some(toggle) = target {
             toggle.handle(owner).open_in(core);
+            note_pointed(&core.ctx, toggle.handle(owner).id, false);
         }
     }
     for toggle in &mut toggles {
         toggle.open = toggle.handle(owner).is_open_in(core);
+        // The part shows its popup open (`Flags::OPEN`, drawn pressed), whether it paints itself or as a face.
+        if toggle.open
+            && let Some(result) = core.results.get_mut(&(toggle.part.key, toggle.part.index))
+        {
+            result.flags |= crate::style::Flags::OPEN;
+        }
     }
     core.toggles = toggles;
 }

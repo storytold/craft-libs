@@ -79,7 +79,7 @@ impl Default for Make {
 
 /// A secret key for `user_id` (an `example.org` identity).
 pub(crate) fn secret(user_id: &str, make: Make) -> SignedSecretKey {
-    let rng = StdRng::seed_from_u64(make.seed);
+    let mut rng = StdRng::seed_from_u64(make.seed);
     let version = if make.v6 { KeyVersion::V6 } else { KeyVersion::V4 };
     let key_type = match (make.rsa, make.v6) {
         (Some(bits), _) => KeyType::Rsa(bits as u32),
@@ -105,7 +105,7 @@ pub(crate) fn secret(user_id: &str, make: Make) -> SignedSecretKey {
     if !subkeys.is_empty() {
         params.subkeys(subkeys);
     }
-    params.build().unwrap().generate(rng).unwrap()
+    params.build().unwrap().generate(&mut rng).unwrap()
 }
 
 /// The public half of `secret`, read back as the crate reads keys.
@@ -130,12 +130,12 @@ pub(crate) fn signer(secret: &SignedSecretKey) -> Box<&dyn SigningKey> {
 
 /// An armoured detached signature over `data` by `secret` (its signing subkey when it has one).
 pub(crate) fn detached(secret: &SignedSecretKey, data: &[u8], hash: HashAlgorithm, text: bool) -> String {
-    let rng = StdRng::seed_from_u64(7);
+    let mut rng = StdRng::seed_from_u64(7);
     let key = signer(secret);
     let sig = if text {
-        DetachedSignature::sign_text_data(rng, &key, &Password::empty(), hash, data).unwrap()
+        DetachedSignature::sign_text_data(&mut rng, &key, &Password::empty(), hash, data).unwrap()
     } else {
-        DetachedSignature::sign_binary_data(rng, &key, &Password::empty(), hash, data).unwrap()
+        DetachedSignature::sign_binary_data(&mut rng, &key, &Password::empty(), hash, data).unwrap()
     };
     sig.to_armored_string(ArmorOptions::default()).unwrap()
 }
@@ -148,7 +148,7 @@ pub(crate) fn made(secret: &SignedSecretKey) -> u32 {
 /// A signature of `typ` by `key` made at `at`, its issuer's fingerprint and `extra` in its
 /// hashed area: to be signed.
 pub(crate) fn config(key: &impl SigningKey, typ: SignatureType, at: u32, extra: Vec<SubpacketData>) -> SignatureConfig {
-    let mut config = SignatureConfig::from_key(StdRng::seed_from_u64(11), key, typ).unwrap();
+    let mut config = SignatureConfig::from_key(&mut StdRng::seed_from_u64(11), key, typ).unwrap();
     config.hashed_subpackets = [SubpacketData::SignatureCreationTime(Timestamp::from_secs(at)), SubpacketData::IssuerFingerprint(key.fingerprint())]
         .into_iter()
         .chain(extra)
@@ -172,9 +172,9 @@ pub(crate) fn ring_of(key: &SignedPublicKey) -> crate::KeyRing {
 
 /// A cleartext-signed `text` by `secret`.
 pub(crate) fn cleartext(secret: &SignedSecretKey, text: &str) -> String {
-    let rng = StdRng::seed_from_u64(9);
+    let mut rng = StdRng::seed_from_u64(9);
     let key = signer(secret);
-    CleartextSignedMessage::sign(rng, text, &key, &Password::empty()).unwrap().to_armored_string(ArmorOptions::default()).unwrap()
+    CleartextSignedMessage::sign(&mut rng, text, &key, &Password::empty()).unwrap().to_armored_string(ArmorOptions::default()).unwrap()
 }
 
 /// The part a PGP/MIME message signs, CR LF throughout.

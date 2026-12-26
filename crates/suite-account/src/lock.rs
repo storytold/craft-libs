@@ -55,8 +55,35 @@ impl Wait {
             self.since = now;
             return false;
         }
-        now.saturating_duration_since(self.since) > LOCK_TIMEOUT
+        now.saturating_duration_since(self.since) > timeout()
     }
+}
+
+#[cfg(not(test))]
+fn timeout() -> Duration {
+    LOCK_TIMEOUT
+}
+
+#[cfg(test)]
+fn timeout() -> Duration {
+    if IMPATIENT.get() { Duration::ZERO } else { LOCK_TIMEOUT }
+}
+
+#[cfg(test)]
+thread_local! {
+    static IMPATIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` while another process holds the lock on `path`. A wait for it on this thread gives up
+/// without waiting for [`LOCK_TIMEOUT`].
+#[cfg(test)]
+pub(crate) fn while_held_elsewhere<T>(path: &Path, f: impl FnOnce() -> T) -> T {
+    let other = open_lock_file(path).unwrap();
+    other.lock().unwrap();
+    IMPATIENT.set(true);
+    let result = f();
+    IMPATIENT.set(false);
+    result
 }
 
 fn hold_mark(lock: &File) -> Option<HoldMark> {
@@ -85,14 +112,26 @@ fn open_lock_file(path: &Path) -> io::Result<File> {
 
 /// Runs `f` while holding an exclusive, OS-level lock on `path`'s sibling `.lock` file.
 ///
-/// `f` reads, changes and writes the accounts file; `with_lock` only ever wraps that, never a
-/// keychain call. A keychain is its own atomic resource per entry; serialising it behind this file
-/// lock would mean the two apps this guards could never run a keychain operation while either held
-/// the lock, which is exactly the deadlock a same-process caller (two `Store`s sharing one folder,
-/// as two applications in one process would be) could hit. Acquiring the lock itself fails only as
-/// [`Error::Io`]; `f` may return any [`Error`].
+/// `f` reads, changes and writes the accounts file, and changes the keychain entry that belongs with
+/// that change. `f` must not start another call that takes this lock, on this thread or on one it
+/// waits for: that call would wait for `f` until it times out. Acquiring the lock itself fails only
+/// as [`Error::Io`]; `f` may return any [`Error`].
 pub(crate) fn with_lock<T>(path: &Path, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
-    let lock = open_lock_file(path).map_err(|e| Error::Io(format!("couldn't open the lock beside {} ({e})", path.display())))?;
+    with_lock_or(path, f, Err)
+}
+
+/// [`with_lock`], with `unlockable` called in place of `f` when the lock file can't be opened or
+/// locked at all. A wait that times out is an [`Error::Io`] here too, and calls neither: another
+/// process holds the lock then and may be making a change.
+pub(crate) fn with_lock_or<T>(
+    path: &Path,
+    f: impl FnOnce() -> Result<T, Error>,
+    unlockable: impl FnOnce(Error) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let lock = match open_lock_file(path) {
+        Ok(lock) => lock,
+        Err(e) => return unlockable(Error::Io(format!("couldn't open the lock beside {} ({e})", path.display()))),
+    };
     #[cfg(windows)]
     let _prepared = crate::accounts::prepare(path);
     let mut wait = Wait::new(Instant::now(), hold_mark(&lock));
@@ -106,7 +145,7 @@ pub(crate) fn with_lock<T>(path: &Path, f: impl FnOnce() -> Result<T, Error>) ->
                 std::thread::sleep(POLL_INTERVAL);
             }
             Err(fs::TryLockError::Error(e)) => {
-                return Err(Error::Io(format!("couldn't lock {} ({e})", path.display())));
+                return unlockable(Error::Io(format!("couldn't lock {} ({e})", path.display())));
             }
         }
     }

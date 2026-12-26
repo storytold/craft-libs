@@ -1,4 +1,6 @@
-use crate::function::{Clamper, Function, StitchingBounds, TupleVec, Values, interpolate};
+use crate::function::{
+    Clamper, Function, StitchingBounds, StitchingLimits, TupleVec, Values, interpolate,
+};
 use hayro_syntax::object::Array;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Object;
@@ -45,12 +47,11 @@ impl Type3 {
             return None;
         }
         let domain = *clamper.domain.first()?;
-        let mut bounds = vec![domain.0 - 0.0001];
+        let mut bounds = vec![domain.0];
         if let Some(a) = dict.get::<Array<'_>>(BOUNDS) {
             bounds.extend(a.iter::<f32>());
         }
-        // Add a small delta so that the interval is considered to be closed on the right.
-        bounds.push(domain.1 + 0.0001);
+        bounds.push(domain.1);
 
         let encode = dict.get::<TupleVec>(ENCODE)?;
 
@@ -72,16 +73,26 @@ impl Type3 {
         let bounds_i = *self.bounds.get(index + 1)?;
         let bounds_i_minus_1 = *self.bounds.get(index)?;
 
-        // - 1 because we inserted a dummy bound in the constructor.
         let encoding = self.encode.get(index)?;
         let function = self.functions.get(index)?;
-        let encoded = interpolate(input[0], bounds_i_minus_1, bounds_i, encoding.0, encoding.1);
+        let encoded = if input[0] == bounds_i {
+            encoding.1
+        } else {
+            interpolate(input[0], bounds_i_minus_1, bounds_i, encoding.0, encoding.1)
+        };
 
         let mut evaluated = function.eval(smallvec![encoded])?;
 
         self.clamper.clamp_output(&mut evaluated);
 
         Some(evaluated)
+    }
+
+    pub(super) fn limits(&self) -> Option<StitchingLimits<'_>> {
+        Some(StitchingLimits {
+            domain: *self.clamper.domain.first()?,
+            ranges: self.clamper.range.as_deref(),
+        })
     }
 
     // PdfCraft patch (backport of hayro 0.8).
@@ -131,20 +142,12 @@ impl Type3 {
 }
 
 fn find_interval(bounds: &[f32], x: f32) -> Option<usize> {
-    if x < *bounds.first()? || x >= *bounds.last()? {
+    if !(*bounds.first()?..=*bounds.last()?).contains(&x) {
         return None;
     }
 
-    match bounds.binary_search_by(|val| {
-        if *val <= x {
-            std::cmp::Ordering::Less
-        } else {
-            std::cmp::Ordering::Greater
-        }
-    }) {
-        Ok(i) => Some(i - 1),
-        Err(i) => Some(i - 1),
-    }
+    // Each interval excludes its upper bound except the last interval.
+    Some(bounds.get(1..bounds.len().checked_sub(1)?)?.partition_point(|bound| *bound <= x))
 }
 
 #[cfg(test)]
@@ -215,7 +218,8 @@ mod tests {
         // Each enclosing function contributes a dictionary and /Functions array;
         // the leaf contributes a dictionary and its /Domain (or /C0, /C1) array.
         // Thus 32 function levels reach exactly 64 direct containers, while 33
-        // reach 66 and are rejected by syntax before function construction.
+        // reach 66. Syntax omits the outer dictionary's whole /Functions value
+        // past its cap (#5320); function construction must still refuse it.
         let data = function_limits_stitching(32);
         let object = Object::from_bytes(data.as_bytes()).unwrap();
         assert_eq!(
@@ -223,7 +227,12 @@ mod tests {
             Some(smallvec![0.5])
         );
         let data = function_limits_stitching(33);
-        assert!(Object::from_bytes(data.as_bytes()).is_none());
+        let object = Object::from_bytes(data.as_bytes()).expect("the outer dictionary survives");
+        let Object::Dict(dict) = &object else {
+            panic!("a function dictionary");
+        };
+        assert!(!dict.contains_key(FUNCTIONS), "no partially parsed child functions");
+        assert!(Function::new(&object).is_none(), "an omitted /Functions must not become a usable function");
     }
 
     fn function_limits_indirect_stitching(levels: usize) -> hayro_syntax::Pdf {

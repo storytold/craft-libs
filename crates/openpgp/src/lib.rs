@@ -40,6 +40,8 @@ mod fixtures;
 #[cfg(test)]
 mod keys_tests;
 #[cfg(test)]
+mod limits_tests;
+#[cfg(test)]
 mod mime_tests;
 #[cfg(test)]
 mod prop_tests;

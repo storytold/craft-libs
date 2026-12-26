@@ -1,19 +1,20 @@
 //! The header: Show (a select, or tabs with `Options::area_tabs`), Filter, Search with Search by key, the
 //! keyboard pane's toggle, and Hold Shortcuts when the app gives its hold setting.
 
-use craft_ui::buttons::{IconButton, ToggleButton};
-use craft_ui::choice::Switch;
+use craft_ui::buttons::{Button, IconButton, ToggleButton};
+use craft_ui::choice::{Checkbox, Switch};
 use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::IconSpec;
+use craft_ui::runtime::env::Label;
 use craft_ui::text::{NumberField, TextField};
 use egui::Ui;
 
 use crate::shortcuts::recorder::ChordRecorder;
-use crate::shortcuts::rows::{AreaId, Filter};
+use crate::shortcuts::rows::{self, AreaId, Filter};
 use crate::shortcuts::state::{DialogState, Env, Target};
 use crate::shortcuts::view::{recording_text, tab_strip};
 
@@ -70,7 +71,7 @@ fn holds(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
 fn area_tabs(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let titles: Vec<String> = state.areas.iter().map(|area| area.label.clone()).collect();
     let shown = state.areas.iter().position(|area| area.id == state.area).unwrap_or(0);
-    if let Some(i) = tab_strip(ui, "shortcuts.area", env.text.words().show.clone(), &titles, shown)
+    if let Some(i) = tab_strip(ui, "shortcuts.area", area_label(env), &titles, shown)
         && let Some(area) = state.areas.get(i)
     {
         let id = area.id.clone();
@@ -78,12 +79,28 @@ fn area_tabs(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     }
 }
 
+/// The Show label: [`Options::area_label`](crate::shortcuts::Options::area_label) when the app gives one, else the
+/// dialog's word.
+fn area_label(env: &Env<'_>) -> Label {
+    match &env.options.area_label {
+        Some(text) => Label::from(text.clone()),
+        None => env.text.words().show.clone(),
+    }
+}
+
 fn area_select(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
-    let label = env.text.words().show.clone();
-    let entries: Vec<Entry<AreaId>> = state.areas.iter().map(|area| Entry::new(area.id.clone(), area.label.clone())).collect();
+    let label = area_label(env);
+    let entries: Vec<Entry<AreaId>> =
+        state.areas.iter().map(|area| Entry::new(area.id.clone(), area.label.clone()).key(area.id.key_tail())).collect();
     let mut area = state.area.clone();
+    // `<dialog>.context` names the select and `<dialog>.context.<area>` its rows.
+    let key = env.part_key("context");
     Field::new(label.clone()).id_salt("shortcuts.area").sizing(Sizing::Content).show(ui, |ui, _| {
-        Select::new(label.clone(), Bind::bound(&mut area), &entries).id_salt("area").show(ui);
+        let select = Select::new(label.clone(), Bind::bound(&mut area), &entries).id_salt("area");
+        match &key {
+            Some(key) => select.automation_key(key.clone()).show(ui),
+            None => select.show(ui),
+        };
     });
     if area != state.area {
         state.set_area(area);
@@ -102,15 +119,31 @@ fn filter_select(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     }
 }
 
+/// The search field's placeholder for the shown entry, when it has one.
+pub(super) fn search_hint(env: &Env<'_>, state: &DialogState) -> Option<String> {
+    rows::app_area(env.options, &state.area).and_then(|area| area.search_hint).map(|hint| env.text.segment(hint).into_owned())
+}
+
 /// Search, and Search by key: while it is on, the chord pressed becomes the query.
-fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
+pub(in crate::shortcuts) fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     let label = words.search.clone();
     let mut query = state.query.clone();
+    let key = env.part_key("search");
+    let mut edited = false;
     Field::new(label.clone()).id_salt("shortcuts.search").sizing(Sizing::Content).show(ui, |ui, _| {
-        TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search").show(ui);
+        let mut field = TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search").tooltip(words.search_hint.clone());
+        if let Some(hint) = search_hint(env, state) {
+            field = field.placeholder(hint);
+        }
+        let out = match key.clone() {
+            Some(key) => field.automation_key(key).show(ui),
+            None => field.show(ui),
+        };
+        edited = !out.events.is_empty();
     });
-    if query != state.query {
+    // Typing over a recorded chord makes the query typed, even when the text comes out the same.
+    if edited || query != state.query {
         state.set_query(query);
     }
     let searching = matches!(state.recording.as_ref().map(|recording| &recording.target), Some(Target::Search));
@@ -139,6 +172,27 @@ fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
         } else if out.response.lost_focus() {
             state.stop_recording();
         }
+    }
+    if env.options.match_case {
+        let mut on = state.match_case;
+        Checkbox::new(Bind::bound(&mut on)).label(words.match_case.clone()).id_salt("matchCase").show(ui);
+        if on != state.match_case {
+            state.set_match_case(on);
+        }
+    }
+}
+
+/// Reset All in the shortcuts page's header band, keyed `<key>.resetAll`: it asks nothing first, since the page
+/// reports the reset and the host applies it. It can be pressed while an editable keymap has an override to reset.
+pub(in crate::shortcuts) fn reset_all(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
+    let enabled = env.options.editable && !env.keymap.overrides().is_empty();
+    let button = Button::new(env.text.words().reset_all.clone()).id_salt("resetAll").enabled(enabled);
+    let button = match env.part_key("resetAll") {
+        Some(key) => button.automation_key(key),
+        None => button,
+    };
+    if clicked(&button.show(ui)) {
+        state.reset_all(env);
     }
 }
 

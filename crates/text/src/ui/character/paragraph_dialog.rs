@@ -35,7 +35,7 @@ use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton, GroupBox};
 use craft_ui::style::{ComponentStyle, Corners, StyleColor, StyleCx, SurfaceKind, TypeRole};
-use craft_ui::tabs::{Tab, TabKind, TabStrip};
+use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
 use craft_ui::text::NumberField;
 use egui::{Rect, Response, Ui, Vec2, pos2, vec2};
 
@@ -307,6 +307,7 @@ pub struct ParagraphAnswer {
 /// - Keys: Enter is OK, Esc Cancel.
 #[derive(craft_ui::contract::Pattern)]
 pub struct ParagraphDialog {
+    key: Option<String>,
     format: ParagraphFormat,
     unit: DocUnit,
     word: bool,
@@ -319,9 +320,17 @@ pub struct ParagraphDialog {
 }
 
 impl ParagraphDialog {
+    /// Associates the host's result, including cancellation, with this command key.
+    #[must_use]
+    pub fn key(mut self, key: String) -> Self {
+        self.key = Some(key);
+        self
+    }
+
     /// A dialog editing `format`, with lengths in inches.
     pub fn new(format: ParagraphFormat) -> Self {
         ParagraphDialog {
+            key: None,
             opened: format.clone(),
             format,
             unit: DocUnit::new(UnitKind::Inches, UnitKind::POINTS_PER_INCH),
@@ -497,17 +506,25 @@ impl ParagraphDialog {
         let f = &self.format;
         match row {
             Row::BeforeText | Row::AfterText | Row::By => Count::Length(self.unit),
-            Row::SpaceBefore => Self::spacing_count(f.space_before_kind),
-            Row::SpaceAfter => Self::spacing_count(f.space_after_kind),
+            Row::SpaceBefore => self.spacing_count(f.space_before_kind),
+            Row::SpaceAfter => self.spacing_count(f.space_after_kind),
             Row::At if matches!(f.line_spacing, Some(LineSpacing::Multiple(_))) => Count::Lines,
-            Row::At => Count::Length(DocUnit::points()),
+            Row::At => Count::Length(self.points()),
         }
     }
 
-    fn spacing_count(kind: SpacingKind) -> Count {
+    fn spacing_count(&self, kind: SpacingKind) -> Count {
         match kind {
-            SpacingKind::Points => Count::Length(DocUnit::points()),
+            SpacingKind::Points => Count::Length(self.points()),
             SpacingKind::Lines => Count::Lines,
+        }
+    }
+
+    /// Points for the fields that always show points, with the size of the stored points the dialog's unit has.
+    fn points(&self) -> DocUnit {
+        match self.unit.stored_points_per_inch {
+            Some(points_per_inch) => DocUnit::points().stored_points(points_per_inch),
+            None => DocUnit::points(),
         }
     }
 
@@ -679,7 +696,7 @@ impl ParagraphDialog {
             (ParagraphTab::AsianTypography, words.asian_typography.as_str().to_owned()),
         ];
         let source = keyed(&tabs[..], |tab: &(ParagraphTab, String)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
-        let strip = TabStrip::new(words.title.clone()).kind(TabKind::Text).shown(self.tab).natural_height(true);
+        let strip = TabStrip::new(words.title.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(self.tab).natural_height(true);
         let out = strip
             .show_items(ui, &source, &mut |key, _| Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(String::new, |tab| tab.1.clone())));
         for event in out.response.events {
@@ -903,6 +920,10 @@ impl ParagraphDialog {
 impl StackDialog for ParagraphDialog {
     type Result = ParagraphAnswer;
 
+    fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+
     fn id(&self) -> DialogId {
         dialog_id("paragraph")
     }
@@ -975,6 +996,10 @@ impl StackDialog for ParagraphDialog {
         self.settle(answer)
     }
 
+    fn confirms_accepted(&self) -> bool {
+        true
+    }
+
     fn held_state(&self) -> Option<HeldOk> {
         self.held.state()
     }
@@ -989,6 +1014,19 @@ impl StackDialog for ParagraphDialog {
         self.format = fields.format;
         self.tab = fields.tab;
         self.held.clear_refusal();
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the format and the
+    /// page as they were before the first, and with them the app's reason for refusing the held OK, when it shows one.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.format.clone(), self.tab, self.held.clone());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.format, self.tab, self.held) = before;
+                return Err(refusal);
+            }
+        }
         Ok(())
     }
 }

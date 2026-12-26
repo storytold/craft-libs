@@ -139,6 +139,26 @@ fn system_tags_match_languages_in_order() {
 }
 
 #[test]
+fn withdrawn_language_codes_match_their_replacements() {
+    let i = all(&[("he", "", ""), ("yi", "", ""), ("id", "", "")]).0;
+    for (tag, want) in [
+        ("iw", Some("he")),
+        ("iw_IL.UTF-8", Some("he")),
+        ("iw-Hebr-IL", Some("he")),
+        ("ji", Some("yi")),
+        ("in-ID", Some("id")),
+        ("he-IL", Some("he")),
+        ("iwx", None),
+    ] {
+        assert_eq!(i.match_tag(tag).map(|l| i.code(l)), want, "{tag}");
+    }
+    let legacy = all(&[("iw", "", ""), ("he-il", "", "")]).0;
+    assert_eq!(legacy.match_tag("iw_IL").map(|l| legacy.code(l)), Some("iw"), "the code as written comes first");
+    assert_eq!(legacy.match_tag("iw-US").map(|l| legacy.code(l)), Some("iw"));
+    assert_eq!(legacy.match_tag("he-IL").map(|l| legacy.code(l)), Some("he-il"));
+}
+
+#[test]
 fn lookup_falls_back_to_english_and_context_never_borrows_the_plain_row() {
     let (i, _) = all(E);
     let fr = lang(&i, "fr");
@@ -219,6 +239,68 @@ fn lookup_parses_only_what_it_reaches() {
     assert_eq!(i.t(Lang::EN, "Undo"), "Undo");
     assert_eq!(i.t(Lang::PSEUDO, "Undo"), "⟦Undo⟧");
     assert_eq!(i.parsed(), ["pt", "pt-br"]);
+}
+
+#[test]
+fn a_catalog_source_runs_only_when_its_locale_is_first_needed() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RUNS: [AtomicUsize; 4] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
+    fn source(n: usize, text: &'static str) -> CatalogSource {
+        Box::new(move || {
+            RUNS[n].fetch_add(1, Ordering::SeqCst);
+            if text.is_empty() { Err("damaged".to_string()) } else { Ok(text.to_string()) }
+        })
+    }
+    let runs = || RUNS.iter().map(|r| r.load(Ordering::SeqCst)).collect::<Vec<_>>();
+    let (i, problems) = I18n::from_sources(
+        [
+            ("pt".to_string(), Some("Português".to_string()), source(0, "@id\tlanguage.name\tPortuguês\n\tUndo\tDesfazer\n")),
+            ("pt-br".to_string(), Some("Português (Brasil)".to_string()), source(1, "\tSave\tSalvar\n")),
+            ("de".to_string(), None, source(2, "@id\tlanguage.name\tDeutsch\n\tUndo\tRückgängig\n")),
+            ("fr".to_string(), Some("Français".to_string()), source(3, "")),
+            ("es".to_string(), Some(" ".to_string()), Box::new(|| panic!("a source that panics"))),
+        ],
+        &["pt", "pt-br", "de", "fr", "es"],
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    fn unwind_safe<T: std::panic::RefUnwindSafe + std::panic::UnwindSafe + Send + Sync>(_: &T) {}
+    unwind_safe(&i);
+    assert_eq!(runs(), [0, 0, 0, 0], "building runs no source");
+    assert_eq!(i.languages().len(), 6);
+    assert_eq!(i.from_code("pt-BR"), Some(lang(&i, "pt-br")));
+    assert_eq!(i.match_tag("de_DE.UTF-8"), Some(lang(&i, "de")));
+    assert_eq!(i.name(lang(&i, "pt-br")), "Português (Brasil)");
+    assert_eq!(i.name(lang(&i, "fr")), "Français");
+    assert_eq!(i.t(Lang::EN, "Undo"), "Undo");
+    assert_eq!(runs(), [0, 0, 0, 0], "names given, codes, tags and English run no source");
+    assert_eq!(i.name(lang(&i, "de")), "Deutsch", "a name not given is read from the catalog");
+    assert_eq!(runs(), [0, 0, 1, 0]);
+    assert_eq!(i.t(lang(&i, "pt-br"), "Save"), "Salvar");
+    assert_eq!(runs(), [0, 1, 1, 0]);
+    assert_eq!(i.t(lang(&i, "pt-br"), "Undo"), "Desfazer", "the region falls back to its parent's catalog");
+    assert_eq!(i.t(lang(&i, "de"), "Undo"), "Rückgängig");
+    assert_eq!(runs(), [1, 1, 1, 0], "each source runs once");
+    assert_eq!(i.t(lang(&i, "fr"), "Undo"), "Undo", "a failed source shows English");
+    assert_eq!(i.name(lang(&i, "es")), "es", "an empty name is no name, and a source that panics gives none");
+    assert_eq!(i.t(lang(&i, "es"), "Undo"), "Undo", "a source that panics shows English");
+    let found = i.check_all();
+    assert_eq!(found, ["fr/app: the catalog can't be read (damaged)", "es/app: the catalog can't be read (its source panicked)"]);
+    assert_eq!(runs(), [1, 1, 1, 1]);
+}
+
+#[test]
+fn a_source_whose_panic_payload_panics_when_dropped_still_gives_no_catalog() {
+    struct Bomb;
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            panic!("the payload's destructor panics");
+        }
+    }
+    let source: CatalogSource = Box::new(|| -> Result<String, String> { std::panic::panic_any(Bomb) });
+    let (i, problems) = I18n::from_sources([("es".to_string(), Some("Español".to_string()), source)], &["es"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(i.t(lang(&i, "es"), "Undo"), "Undo", "the second panic is caught as well, and English shows");
+    assert_eq!(i.check_all(), ["es/app: the catalog can't be read (its source panicked)"]);
 }
 
 #[test]
@@ -334,5 +416,39 @@ fn extensions_and_private_use_do_not_set_script_or_region() {
     ] {
         assert_eq!(scripts(tag), want, "{tag}");
         assert_eq!(direction(tag), dir, "{tag}");
+    }
+}
+
+/// Build the example separately so a workspace build cannot supply browser features.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "requires the wasm32-unknown-unknown target"]
+fn standalone_wasm_locale_defaults() {
+    let target = craft_testkit::TempDir::new("standalone-locale").unwrap();
+    let status = std::process::Command::new(env!("CARGO"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", "--locked", "-p", "craft-i18n", "--no-default-features", "--example", "standalone_locale"])
+        .args(["--target", "wasm32-unknown-unknown", "--target-dir"])
+        .arg(target.path())
+        .env("CARGO_PROFILE_DEV_DEBUG", "0")
+        .status()
+        .unwrap();
+    assert!(status.success(), "building the standalone locale example failed");
+
+    let bytes = std::fs::read(target.path().join("wasm32-unknown-unknown/debug/examples/standalone_locale.wasm")).unwrap();
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &bytes[..]).unwrap();
+    let imports: Vec<_> = module.imports().map(|i| (i.module(), i.name())).collect();
+    assert!(imports.is_empty(), "unexpected host imports: {imports:?}");
+    let mut store = wasmi::Store::new(&engine, ());
+    let instance = wasmi::Linker::new(&engine).instantiate_and_start(&mut store, &module).unwrap();
+    let main = instance.get_typed_func::<(i32, i32), i32>(&store, "main").unwrap();
+    match main.call(&mut store, (0, 0)).unwrap() {
+        0 => {}
+        1 => panic!("the test catalog must offer French"),
+        2 => panic!("the system language should default to English"),
+        3 => panic!("the system region should match the empty locale tag"),
+        4 => panic!("local time should be UTC"),
+        code => panic!("unexpected exit code {code}"),
     }
 }

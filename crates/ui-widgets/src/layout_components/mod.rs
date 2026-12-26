@@ -3,7 +3,7 @@
 
 use crate::contract::{
     Access, BodyCx, Bracket, Common, Component, Container, ContainerProps, Cx, EndRegion, FooterPlace, FooterRegion, Gap, HeaderRegion, LabelScheme,
-    LeastWidth, Pad, PadEdges, Role, Scroll, Sizing, ThemeScope, WrapWidth,
+    LeastWidth, MostHeight, Pad, PadEdges, Role, Scroll, Sizing, ThemeScope, WrapWidth,
 };
 use crate::layout::{BodyLayout, CellAlign, GridFit, RowAlign};
 use crate::style::{ComponentStyle, StyleCx};
@@ -139,10 +139,25 @@ macro_rules! layout_component {
                 self
             }
 
+            /// One drag sets every check box under the container it crosses, across the nested stacks and columns too
+            /// ([`ContainerProps::toggle_sweep`]). A nested container with its own `toggle_sweep`, a container with a header,
+            /// a collection's row and a popup, dialog or window opened inside keep their own check boxes apart.
+            pub fn toggle_sweep(mut self) -> Self {
+                self.props = self.props.toggle_sweep(true);
+                self
+            }
+
             /// The container, everything it shows and every layer opened from inside it resolve their tokens through
             /// `theme`.
             pub fn theme(mut self, theme: ThemeScope) -> Self {
                 self.props = self.props.theme(theme);
+                self
+            }
+
+            /// Shows the children through `transform` on a layer of their own: a picture of an interface shown
+            /// zoomed. They lay out in the container's rect and are scaled about its top start.
+            pub fn transform(mut self, transform: craft_behavior::CanvasTransform) -> Self {
+                self.props = self.props.transform(transform);
                 self
             }
 
@@ -207,14 +222,14 @@ layout_component!(
     /// a collection that fills it.
     Stack,
     StackStyleKey,
-    [command_scope, surface, fallback_collection],
+    [command_scope, surface, framed_surface, fallback_collection],
     <'a> { header: Option<RegionFn<'a>>, footer: Option<RegionFn<'a>> }
 );
 layout_component!(
     /// Children side by side.
     Row,
     RowStyleKey,
-    [fit_rank, fallback_collection]
+    [fit_rank, command_scope, surface, framed_surface, fallback_collection]
 );
 layout_component!(
     /// Children row-major over a column list: a child in flow takes the next cell.
@@ -297,6 +312,14 @@ impl<'a> Stack<'a> {
         self
     }
 
+    /// The width of the stack's content from the size role `width`, neither more nor less: a stack sized from its
+    /// content beside a picture (a scene browser, `LeastWidth::SideMenu`) keeps that width whatever its rows hold.
+    #[must_use]
+    pub fn width(mut self, width: LeastWidth) -> Self {
+        self.props = self.props.least_width(width).most_width(width);
+        self
+    }
+
     /// The line length `wrap` of the paragraphs in a stack sized from its content: a wrapping text breaks its lines
     /// there instead of widening the stack (a Print page's settings column, `WrapWidth::Column`).
     #[must_use]
@@ -334,9 +357,34 @@ impl Row {
         }
     }
 
+    /// The line length `wrap` a wrapping row breaks at: [`WrapWidth::Room`] keeps a line of controls together up to the
+    /// room it is offered, where a row in a dialog otherwise breaks at the dialog's paragraph length.
+    #[must_use]
+    pub fn wrap_width(mut self, wrap: WrapWidth) -> Self {
+        self.props = self.props.wrap_width(wrap);
+        self
+    }
+
     /// Whether children continue on a new line.
     pub fn wrap(mut self, on: bool) -> Self {
         self.props.layout = std::mem::replace(&mut self.props.layout, BodyLayout::Stack).wrap(on);
+        self
+    }
+
+    /// Makes the children one roving group: one Tab entry whose members the arrows move between. With
+    /// `Roving::grid_row` the row is one row of a grid of controls, and Up and Down go to the rows beside it.
+    #[must_use]
+    pub fn roving(mut self, roving: craft_behavior::Roving) -> Self {
+        self.props = self.props.roving(roving);
+        self
+    }
+
+    /// Centre the line vertically when the row is given a height, including when it fills the
+    /// height of a taller sibling, and in its [`least_height`](Row::least_height). The line keeps its inline padding.
+    /// Wrapping rows and rows that scroll vertically keep their usual placement.
+    #[must_use]
+    pub fn center_line(mut self) -> Self {
+        self.props.center_line = true;
         self
     }
 
@@ -346,11 +394,26 @@ impl Row {
         self
     }
 
-    /// The row's line is at least `points` high, as a child of more than one line that high would make it: the
+    /// The row is at least `width` points wide, for a width that comes from content, such as a column rows share:
+    /// [`align`](Row::align) places the children in the room they leave.
+    pub fn least_points(mut self, width: f32) -> Self {
+        self.props = self.props.least_points(width);
+        self
+    }
+
+    /// The row's line is at least `least` high, as a child of more than one line that high would make it: the
     /// children that fill the line's height take at least it. A row of command groups keeps the height of its
-    /// rows of controls while its groups are shorter. Ignored by a row that wraps.
-    pub fn least_height(mut self, points: f32) -> Self {
-        self.props = self.props.least_height(points);
+    /// rows of controls while its groups are shorter; a view's row of panels (`LeastHeight::ViewPanels`) keeps a
+    /// plot's height in every size set. Ignored by a row that wraps.
+    pub fn least_height(mut self, least: crate::contract::LeastHeight) -> Self {
+        self.props = self.props.least_height(least);
+        self
+    }
+
+    /// The row offers its children at most `most` of the room its flow offers, and takes their content height up to
+    /// it: a row of panels under a picture (`MostHeight::Share(0.5)`) leaves a short view the rest for the picture.
+    pub fn most_height(mut self, most: MostHeight) -> Self {
+        self.props = self.props.most_height(most);
         self
     }
 
@@ -372,6 +435,16 @@ impl Default for Row {
 impl Grid {
     /// A grid over `columns` that takes the size of its cells.
     pub fn new(columns: &'static [ColumnWidth]) -> Self {
+        Self::built(columns.into())
+    }
+
+    /// A grid over columns built in the pass (a column whose least comes from the theme), that takes the size of its
+    /// cells.
+    pub fn of_columns(columns: Vec<ColumnWidth>) -> Self {
+        Self::built(columns.into())
+    }
+
+    fn built(columns: std::borrow::Cow<'static, [ColumnWidth]>) -> Self {
         Grid {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::Content).layout(BodyLayout::grid(columns)),

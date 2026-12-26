@@ -1,7 +1,7 @@
 //! The section layout of an accordion (`Node::Stack`): every section shows its title row, and only open sections
 //! take height for their body. `StackSections` hosts the sections and the dividers between the open ones.
 
-use super::divider::{self, Divider, Drag};
+use super::divider::{self, Divider};
 use super::{DockSizes, DockWords, Splitter};
 use crate::contract::{
     Access, Common, Component, Container, ContainerProps, Cx, NoValue, Outcome, Pad, PaintUi, PartsCx, Role, Sizing, WordSetCx as _,
@@ -210,7 +210,7 @@ impl Component for StackSections {
         let sizes = cx.style.sizes;
         let Plan { open, row, dividers } = self.plan(cx.rect, &sizes);
         for (key, index, divider) in &dividers {
-            if let Some(coord) = divider::pointer(cx, DIVIDER, *key, divider).and_then(Drag::coord) {
+            if let Some(coord) = divider::pointer_coord(cx, DIVIDER, *key, divider) {
                 self.move_divider(&open, &row, *index, coord - divider.at, sizes.strip);
             }
         }

@@ -19,6 +19,7 @@
 //!
 //! [`edges`] decodes native shape-edge attributes into neutral points and line/quadratic
 //! segments for consumers to map into their own geometry models.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::cell::Cell;
 use std::collections::HashMap;

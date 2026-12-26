@@ -454,7 +454,7 @@ impl<'f, 'a> EffectParam<'f, 'a> {
             ParamKind::FloatSlider | ParamKind::FixedSlider | ParamKind::Angle | ParamKind::IntSlider => v.first().copied().map(ParamValue::Number),
             ParamKind::Checkbox => v.first().map(|x| ParamValue::Bool(*x != 0.0)),
             ParamKind::Point => {
-                let [x, y] = *v.as_slice().first_chunk::<2>()?;
+                let [x, y] = *v.first_chunk::<2>()?;
                 Some(ParamValue::Point([x, y]))
             }
             ParamKind::Popup => {
@@ -462,7 +462,7 @@ impl<'f, 'a> EffectParam<'f, 'a> {
                 (0.0..=f64::from(u32::MAX)).contains(&index).then(|| ParamValue::Index(index.round() as u32))
             }
             ParamKind::Color => {
-                let [a, r, g, b] = *v.as_slice().first_chunk::<4>()?;
+                let [a, r, g, b] = *v.first_chunk::<4>()?;
                 Some(ParamValue::Argb([a / 255.0, r / 255.0, g / 255.0, b / 255.0]))
             }
             _ => None,

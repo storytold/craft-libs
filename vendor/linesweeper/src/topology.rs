@@ -2216,6 +2216,22 @@ impl<W: WindingNumber> Topology<W> {
         }
     }
 
+    /// Craft patch (positions of some segments): computes paths for the output
+    /// segments that `wanted` accepts.
+    ///
+    /// With [`Correctness::GoodEnough`], the other segments keep an empty path.
+    /// With [`Correctness::ReallyCorrect`], every segment gets a path, because
+    /// the perturbation of one segment depends on its neighbors.
+    pub fn compute_positions_where(
+        &self,
+        wanted: impl Fn(OutputSegIdx) -> bool,
+    ) -> OutputSegVec<PositionedOutputSeg> {
+        match self.correctness {
+            Correctness::GoodEnough => self.compute_positions_good_enough_where(wanted),
+            Correctness::ReallyCorrect => self.compute_positions_correct(),
+        }
+    }
+
     /// Computes paths for all the output segments.
     fn compute_positions_good_enough(&self) -> OutputSegVec<PositionedOutputSeg> {
         self.compute_positions_good_enough_where(|_| true)
@@ -3730,6 +3746,28 @@ mod tests {
                 .unwrap();
             assert!(!expected.contours.is_empty());
             assert_eq!(top.contours(inside), expected);
+        }
+    }
+
+    // Craft patch (positions of some segments) test.
+    #[test]
+    fn positions_of_wanted_segments_match_all_positions() {
+        let shapes = contour_position_shapes();
+        for correctness in [Correctness::GoodEnough, Correctness::ReallyCorrect] {
+            let paths = shapes.iter().map(|s| (s, ()));
+            let top = Topology::<i32>::from_paths_with_correctness(paths, 1e-6, correctness).unwrap();
+            let wanted: Vec<OutputSegIdx> = top.segment_indices().step_by(2).collect();
+            let (all, some) = (
+                top.compute_positions(),
+                top.compute_positions_where(|idx| wanted.contains(&idx)),
+            );
+            for idx in top.segment_indices() {
+                if wanted.contains(&idx) || correctness == Correctness::ReallyCorrect {
+                    assert_eq!(some[idx].path, all[idx].path, "{idx:?}");
+                } else {
+                    assert!(some[idx].path.elements().is_empty(), "{idx:?}");
+                }
+            }
         }
     }
 

@@ -538,13 +538,11 @@ mod tests {
 
     fn harmonic_voice(n: usize, f0: f64, amp: f64) -> Vec<f32> {
         let mut v = vec![0.0f32; n];
-        let mut k = 1;
-        while f0 * k as f64 <= 1500.0 {
-            let s = sine(f0 * k as f64, amp / k as f64, SR as f64, n, k as f64 * 0.7);
+        for k in (1..).map(f64::from).take_while(|k| f0 * k <= 1500.0) {
+            let s = sine(f0 * k, amp / k, SR as f64, n, k * 0.7);
             for (o, x) in v.iter_mut().zip(&s) {
                 *o += x;
             }
-            k += 1;
         }
         v
     }

@@ -406,17 +406,38 @@ fn a_composer_with_fixed_rows_keeps_post_inside_its_card_near_the_bottom() {
 /// palette's control edge: a blue note's Reply has a blue edge.
 #[trial]
 fn a_flat_reply_edge_takes_the_notes_colour() {
+    let around = flat_reply_edges([10, 20, 200], craft_theme::Contrast::Standard);
+    let edge = egui::Color32::from_rgb(83, 90, 216);
+    assert!(around.contains(&edge), "the Reply is edged in the note's colour {edge:?}: {around:?}");
+}
+
+/// At high contrast the edge on top around the flat Reply shows on the note's tint, a pale note's too.
+#[trial]
+fn a_flat_reply_edge_shows_on_the_notes_tint_at_high_contrast() {
+    use craft_theme::{Contrast, Rgba, contrast_ratio, non_text_contrast_min};
+    for [r, g, b] in [[255, 220, 60], [10, 20, 200]] {
+        let around = flat_reply_edges([r, g, b], Contrast::High);
+        let edge = *around.last().expect("the Reply has an edge");
+        // The tint is the note's colour thinned with white to a third.
+        let pale = |channel: u8| ((u16::from(channel) + 2 * 255) / 3) as u8;
+        let ratio = contrast_ratio(Rgba::from(edge), Rgba::rgb(pale(r), pale(g), pale(b)));
+        assert!(ratio >= non_text_contrast_min(Contrast::High), "{edge:?} on the tint: {ratio}");
+    }
+}
+
+/// The colours of the lines around the flat Reply of a note in `color`, in paint order.
+fn flat_reply_edges(color: [u8; 3], contrast: craft_theme::Contrast) -> Vec<egui::Color32> {
     let mut drafts = NoteDrafts::default();
     let mut fixture = Fixture::new(move |ui| {
         let rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(320.0, 200.0));
-        let _ = NotePopup::new(1, "Note", rect, &NOTE, &mut drafts).color(Some([10, 20, 200])).show(ui);
+        let _ = NotePopup::new(1, "Note", rect, &NOTE, &mut drafts).color(Some(color)).show(ui);
     });
     fixture.root_value(craft_review::ui::NoteReplyLook::Flat);
-    fixture.room(vec2(1000.0, 800.0)).settle();
+    fixture.theme(craft_theme::Mode::Light, contrast).room(vec2(1000.0, 800.0)).settle();
     let reply = fixture.by_label("Reply").expect("the pop-up shows Reply").rect;
     fn strokes(shape: &egui::Shape, out: &mut Vec<(Rect, egui::Color32)>) {
         match shape {
-            egui::Shape::Rect(rect) if rect.stroke.width > 0.0 => out.push((rect.rect, rect.stroke.color)),
+            egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 => out.push((rect.rect, rect.stroke.color)),
             egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| strokes(shape, out)),
             _ => {}
         }
@@ -425,7 +446,5 @@ fn a_flat_reply_edge_takes_the_notes_colour() {
     for shape in fixture.frame_shapes() {
         strokes(&shape, &mut seen);
     }
-    let edge = egui::Color32::from_rgb(83, 90, 216);
-    let around = seen.iter().filter(|(rect, _)| (rect.center() - reply.center()).length() < 2.0).collect::<Vec<_>>();
-    assert!(around.iter().any(|(_, color)| *color == edge), "the Reply {reply:?} is edged in the note's colour {edge:?}: {around:?}");
+    seen.into_iter().filter(|(rect, _)| (rect.center() - reply.center()).length() < 2.0).map(|(_, color)| color).collect()
 }

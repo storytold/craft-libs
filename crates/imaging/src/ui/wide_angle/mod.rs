@@ -567,6 +567,21 @@ impl FullWindowWorkspace for WideAngleWorkspace {
         Ok(())
     }
 
+    /// Sets the fields in turn, each over the session the ones before it left. A refusal puts back the session, its undo
+    /// and redo steps and the Preview check as they were before the first, and drops the events of the list.
+    fn set_json_fields(&mut self, ctx: &egui::Context, source: &Self::Source, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.session.clone(), self.history.clone(), self.preview_on);
+        let queued = self.queued.len();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                (self.session, self.history, self.preview_on) = before;
+                self.queued.truncate(queued);
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn confirm(&mut self, _ctx: &egui::Context, _source: &Self::Source) -> Option<WideAngleSession> {
         Some(self.session.clone())
     }
@@ -597,11 +612,22 @@ fn pick(command: WideAngleCommands, fired: &Fired, body: &Body) -> Option<WideAn
 /// the history steps.
 fn end_gesture(ctx: &egui::Context, body: &mut Body, reason: CancelReason) {
     let Some(canvas) = body.canvas else { return };
+    // These tools request no URLs, so the cancel response has nothing to open.
     match body.tool {
-        WideAngleTool::Constraint => ToolHost::new().cancel(ctx, canvas, &mut body.constraint, reason),
-        WideAngleTool::Hand => body.hand.as_mut().is_some_and(|hand| ToolHost::new().cancel(ctx, canvas, hand, reason)),
-        WideAngleTool::Zoom => body.zoom.as_mut().is_some_and(|zoom| ToolHost::new().cancel(ctx, canvas, zoom, reason)),
-    };
+        WideAngleTool::Constraint => {
+            let _ = ToolHost::new().cancel(ctx, canvas, &mut body.constraint, reason);
+        }
+        WideAngleTool::Hand => {
+            if let Some(hand) = body.hand.as_mut() {
+                let _ = ToolHost::new().cancel(ctx, canvas, hand, reason);
+            }
+        }
+        WideAngleTool::Zoom => {
+            if let Some(zoom) = body.zoom.as_mut() {
+                let _ = ToolHost::new().cancel(ctx, canvas, zoom, reason);
+            }
+        }
+    }
 }
 
 /// The rows of the Add Constraint form: the two end points (percent of the image) and the orientation.

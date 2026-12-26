@@ -591,6 +591,19 @@ impl StackDialog for HostedFormatOptions {
         set_param_field(&self.params(), &mut self.fields, field, value)
     }
 
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values as they
+    /// were before the first, those of rows that are hidden or take no input included.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = self.fields.clone();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                self.fields = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }

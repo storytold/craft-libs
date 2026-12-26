@@ -69,7 +69,7 @@ impl SelectionStats {
 
     /// `None` without numbers.
     pub fn average(&self) -> Option<f64> {
-        (self.numeric > 0).then(|| self.sum / self.numeric as f64)
+        (self.numeric > 0).then_some(self.sum / self.numeric as f64)
     }
 }
 

@@ -10,10 +10,11 @@ use craft_behavior::PixelSize;
 use craft_behavior::kurbo::Point;
 use craft_host::{AppInfo, Host, ManualJobs};
 use craft_imaging::ui::wide_angle::{
-    ConstraintOrientation, PreviewDone, WideAngleConstraint, WideAngleGeometry, WideAngleOpen, WideAngleSession, WideAngleSource, WideAngleWorkspace,
+    ConstraintOrientation, PreviewDone, WideAngleConstraint, WideAngleConstraintEdit, WideAngleEvent, WideAngleGeometry, WideAngleOpen,
+    WideAngleSession, WideAngleSource, WideAngleWorkspace,
 };
 use craft_ui::canvas::{PixelRect, RasterSource};
-use craft_ui::dialog::{DialogHost, HostedWorkspace};
+use craft_ui::dialog::{DialogHost, HostedWorkspace, StackDialog as _};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::pending::Job;
 use craft_ui::testing::{Fixture, trial};
@@ -138,6 +139,31 @@ fn drag(fixture: &mut Fixture, from: Pos2, by: Vec2, modifiers: Modifiers) {
 
 fn constraints(app: &App) -> Vec<WideAngleConstraint> {
     with_workspace(app, |workspace| workspace.session().constraints.clone())
+}
+
+/// A refused list leaves the constraints, the Preview check, the step Redo goes to and the queued event.
+#[trial]
+fn a_refused_list_leaves_the_constraints_and_the_history() {
+    let constraint = |y: f64| WideAngleConstraint::from_drag(Point::new(10.0, y), Point::new(90.0, y), true);
+    let (mut fixture, app) = fixture(vec![constraint(20.0)]);
+    let ctx = fixture.ctx().clone();
+    let set = |list: &[(&str, serde_json::Value)]| {
+        let list: Vec<_> = list.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect();
+        app.borrow_mut().get_mut::<HostedWorkspace<WideAngleWorkspace>>().expect("the workspace is open").set_json_fields(&ctx, &list)
+    };
+    let fields = || app.borrow().get::<HostedWorkspace<WideAngleWorkspace>>().expect("the workspace is open").json_fields();
+    let events = || app.borrow_mut().get_mut::<HostedWorkspace<WideAngleWorkspace>>().expect("the workspace is open").take_events();
+    let add = |y: f64| ("add", serde_json::to_value(constraint(y)).expect("a constraint is JSON"));
+    let yes = serde_json::json!(true);
+    assert_eq!(set(&[add(40.0), ("undo", yes.clone())]), Ok(()));
+    let before = fields();
+    let refused = set(&[("preview", serde_json::json!(false)), add(60.0), ("remove", serde_json::json!(0)), ("noSuchField", yes.clone())]);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(fields(), before);
+    fixture.settle();
+    assert_eq!(events(), [WideAngleEvent::Constraints(WideAngleConstraintEdit::Add(constraint(40.0)))]);
+    assert_eq!(set(&[("redo", yes)]), Ok(()));
+    assert_eq!(constraints(&app), [constraint(20.0), constraint(40.0)], "Redo still brings back the undone constraint");
 }
 
 #[trial]

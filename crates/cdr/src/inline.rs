@@ -67,10 +67,11 @@ pub(crate) fn fill(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<Opt
 
 /// The outline argument (R35): a flags byte whose bit 0 is set when the object is outlined, the
 /// width, the stretch, the nib angle, the color, 7 bytes, the dash count and 10 bytes that hold the
-/// dashes, the join and the caps (u16 each), then the two arrowhead ids. An argument that ends
-/// after its color gives a solid line with butt caps and miter joins. The outer `None` is an
-/// argument that can't be read.
-pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<Option<Outline>> {
+/// dashes, the join and the caps (u16 each), then the ids of the start and end arrowheads, 0 for
+/// none, which the outline is returned with. An argument that ends after its color gives a solid
+/// line with butt caps, miter joins and no arrowheads. The outer `None` is an argument that can't
+/// be read.
+pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<Option<(Outline, [u32; 2])>> {
     let mut r = Rd::new(b);
     if r.u8()? & 1 == 0 {
         return Some(None);
@@ -80,8 +81,8 @@ pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<
     let _nib = angle(&mut r, p)?;
     let color = records::color(&mut r, p, warn)?;
     let mut out = Outline { width, color, cap: Cap::Butt, join: Join::Miter, dashes: Vec::new(), behind_fill: false, scale_with: false };
-    let Some(stored) = r.skip(7).and_then(|()| r.u8()).map(usize::from) else { return Some(Some(out)) };
-    let Some(area) = r.bytes(DASH_AREA) else { return Some(Some(out)) };
+    let Some(stored) = r.skip(7).and_then(|()| r.u8()).map(usize::from) else { return Some(Some((out, [0, 0]))) };
+    let Some(area) = r.bytes(DASH_AREA) else { return Some(Some((out, [0, 0]))) };
     if stored > DASH_AREA {
         push(warn, Warning::Damaged);
     }
@@ -99,10 +100,8 @@ pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<
         Some(2) => Cap::Square,
         _ => Cap::Butt,
     };
-    if matches!((r.u32(), r.u32()), (Some(s), Some(e)) if s != 0 || e != 0) {
-        push(warn, Warning::Arrowheads);
-    }
-    Some(Some(out))
+    let heads = r.u32().zip(r.u32()).map_or([0, 0], |(start, end)| [start, end]);
+    Some(Some((out, heads)))
 }
 
 #[cfg(test)]
@@ -183,31 +182,34 @@ mod tests {
     }
 
     #[test]
-    fn an_outline_reads_its_width_color_dashes_join_and_caps() {
+    fn an_outline_reads_its_width_color_dashes_join_caps_and_arrowheads() {
         let mut w = vec![];
-        let o = outline(&outline_arg(1, 2, &[3, 1], 1, 2, [0, 0]), &p3(), &mut w).unwrap().unwrap();
+        let (o, heads) = outline(&outline_arg(1, 2, &[3, 1], 1, 2, [0, 9]), &p3(), &mut w).unwrap().unwrap();
         assert!((o.width - 2.016).abs() < 1e-9, "{}", o.width);
+        assert_eq!(heads, [0, 9]);
         assert_eq!((o.color, o.join, o.cap, o.dashes), (Color::Cmyk([0.0, 0.0, 0.0, 1.0]), Join::Round, Cap::Square, vec![3.0, 1.0]));
         assert!(w.is_empty());
         // Bit 0 clear: no outline, whatever follows.
         assert_eq!(outline(&outline_arg(0, 2, &[3, 1], 1, 2, [7, 0]), &p3(), &mut w), Some(None));
         assert_eq!(outline(&[0], &p3(), &mut w), Some(None));
+        // An argument that ends inside the ids names no arrowhead.
+        let full = outline_arg(1, 0, &[], 0, 0, [7, 9]);
+        assert_eq!(outline(&full, &p3(), &mut w).unwrap().unwrap().1, [7, 9]);
+        assert_eq!(outline(&full[..full.len() - 1], &p3(), &mut w).unwrap().unwrap().1, [0, 0]);
         assert!(w.is_empty());
-        outline(&outline_arg(1, 0, &[], 0, 0, [0, 9]), &p3(), &mut w).unwrap().unwrap();
-        assert_eq!(w, vec![Warning::Arrowheads]);
     }
 
     #[test]
     fn a_dash_count_past_the_dash_bytes_is_held_to_them() {
         let mut w = vec![];
-        let o = outline(&outline_arg(1, 255, &[2; 10], 0, 0, [0, 0]), &p3(), &mut w).unwrap().unwrap();
+        let (o, _) = outline(&outline_arg(1, 255, &[2; 10], 0, 0, [0, 0]), &p3(), &mut w).unwrap().unwrap();
         assert_eq!(o.dashes.len(), DASH_AREA);
         assert_eq!(w, vec![Warning::Damaged]);
         // An argument that ends inside the dashes keeps a solid line; one cut before the color is
         // unreadable.
         let full = outline_arg(1, 255, &[2; 10], 0, 0, [0, 0]);
-        assert_eq!(outline(&full[..25], &p3(), &mut vec![]).unwrap().unwrap().dashes, Vec::<f64>::new());
-        assert_eq!(outline(&full[..12], &p3(), &mut vec![]).unwrap().unwrap().cap, Cap::Butt);
+        assert_eq!(outline(&full[..25], &p3(), &mut vec![]).unwrap().unwrap().0.dashes, Vec::<f64>::new());
+        assert_eq!(outline(&full[..12], &p3(), &mut vec![]).unwrap().unwrap().0.cap, Cap::Butt);
         for len in 0..12 {
             assert!(outline(&full[..len], &p3(), &mut vec![]).is_none(), "{len}");
         }

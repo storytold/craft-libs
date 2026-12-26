@@ -230,6 +230,15 @@ pub fn move_actions<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, unit: &DragU
     let moved = moving_panels(layout, unit);
     let one = |action: Action<P>| Ok(vec![action]);
     match to {
+        // A panel docked as a tab of the group it is already in, at no tab in particular, keeps its place there.
+        DockTo::Tabs { ref anchor, before: None }
+            if matches!(unit, DragUnit::Panel(_))
+                && anchor != panel
+                && layout.place(panel).is_some()
+                && layout.place(panel) == layout.place(anchor) =>
+        {
+            Ok(Vec::new())
+        }
         DockTo::Tabs { anchor, before } => one(beside(unit, anchor, DockPlacement::tab(before))),
         DockTo::Beside { anchor, side } => {
             let placement = DockPlacement::for_zone(layout, &anchor, side)?;
@@ -292,10 +301,55 @@ fn collapses<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, column: &Column<P>)
     column.panels().all(|panel| scene.policy(panel).collapses)
 }
 
-/// The state of each panel command for `panel`: enabled as its permissions and place allow. Collapse to Icons applies
-/// to every column, docked or floating, checked while it is iconic, and is off for a column that holds a panel that
-/// does not collapse. Maximize Frame applies to a frame of the docked layout, never to a floating one. `DockArea`
-/// publishes them in the panel's group scope.
+/// How the panel commands name themselves in a panel's menu. An app sets it once at its root (`RootEnv::values`);
+/// `DockArea` reads it when it publishes the commands' states ([`DockCommandNames::retitle`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DockCommandNames {
+    /// The commands' own labels: Float, Float Tab Group, Close and Close Tab Group.
+    #[default]
+    Short,
+    /// Each names what it acts on: Undock Panel, Undock Panel Group, Close Panel and Close Panel Group, so a panel
+    /// menu that also closes a document never shows two bare Close rows. FilmCraft's.
+    Panel,
+}
+
+craft_ui::words! {
+    /// The panel commands' names under [`DockCommandNames::Panel`].
+    pub struct DockCommandWords {
+        undock_panel: "dockCommands.undockPanel" = "Undock Panel";
+        undock_group: "dockCommands.undockGroup" = "Undock Panel Group";
+        close_panel: "dockCommands.closePanel" = "Close Panel";
+        close_group: "dockCommands.closeGroup" = "Close Panel Group";
+    }
+}
+
+impl DockCommandNames {
+    /// Titles the states of [`dock_states`] as this naming reads: `Short` leaves them as they are, so the commands
+    /// show their own labels; `Panel` gives Float, Float Tab Group, Close and Close Tab Group the names in `words`.
+    pub fn retitle(self, states: &mut [(DockCommands, CommandState)], words: &DockCommandWords) {
+        if self == DockCommandNames::Short {
+            return;
+        }
+        for (command, state) in states.iter_mut() {
+            let title = match command {
+                DockCommands::FloatPanel => &words.undock_panel,
+                DockCommands::FloatGroup => &words.undock_group,
+                DockCommands::ClosePanel => &words.close_panel,
+                DockCommands::CloseGroup => &words.close_group,
+                _ => continue,
+            };
+            *state = std::mem::take(state).title(title.as_str());
+        }
+    }
+}
+
+/// The state of each panel command for `panel`: enabled as its permissions and place allow. Float and Float Tab Group
+/// are off for a panel or group that already floats alone in its window. Collapse to Icons applies to every column,
+/// docked or floating, checked while it is iconic, and is off for a column that holds a panel that does not collapse.
+/// Minimize applies to a group of a column and to an accordion section, not to a tab group of the split tree.
+/// Maximize Frame applies to a frame of the docked layout, never to a floating one. `DockArea` publishes them in the
+/// panel's group scope.
 pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) -> Vec<(DockCommands, CommandState)> {
     let layout = scene.layout;
     let policy = |p: &P| scene.policy(p);
@@ -307,11 +361,13 @@ pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) ->
     let collapsible = column.is_some_and(|column| column.iconic || collapses(scene, column));
     let enabled = |on: bool| CommandState::new().enabled(on);
     let shown = place.is_some();
+    // Only a group of a column and an accordion section have a minimized state (`Action::SetMinimized`).
+    let minimizes = place.as_ref().is_some_and(|place| layout.group(place).is_some() || matches!(layout.node_of(place), Some(Node::Stack { .. })));
     let floating = matches!(place, Some(PanelPlace::Floating { .. }));
     let movable = allowed.movable && !layout.move_targets(panel, policy).is_empty();
     vec![
-        (DockCommands::FloatPanel, enabled(floatable)),
-        (DockCommands::FloatGroup, enabled(floatable)),
+        (DockCommands::FloatPanel, enabled(floatable && floats_alone(layout, &DragUnit::Panel(panel.clone())).is_none())),
+        (DockCommands::FloatGroup, enabled(floatable && floats_alone(layout, &DragUnit::Group(panel.clone())).is_none())),
         (
             DockCommands::DockPanel,
             enabled(
@@ -325,35 +381,43 @@ pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) ->
         (DockCommands::CloseGroup, enabled(shown && allowed.closable)),
         (DockCommands::StepGroupUp, enabled(layout.can_step_group(panel, true, policy))),
         (DockCommands::StepGroupDown, enabled(layout.can_step_group(panel, false, policy))),
-        (DockCommands::ToggleMinimized, enabled(shown)),
+        (DockCommands::ToggleMinimized, enabled(minimizes)),
         (DockCommands::CollapseToIcons, CommandState::new().enabled(collapsible).checked(iconic.unwrap_or(false))),
         (DockCommands::ToggleMaximize, enabled(shown && !floating)),
         (DockCommands::AutoCollapse, enabled(true)),
     ]
 }
 
-/// The actions that float `unit` at the rect a drag would float it at, or keep its window where it is: a window's
-/// only panel, and a window's only group, already float alone.
+/// The actions that float `unit` at the rect a drag would float it at, or keep its window where it is when it
+/// already floats alone there.
 fn float_actions<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, unit: &DragUnit<P>) -> Vec<Action<P>> {
-    let layout = scene.layout;
     let panel = unit.lead();
-    let window = layout.floating.iter().find(|window| window.contains(panel));
-    let lone = window.is_some_and(|window| window.panels().count() == 1);
-    let whole = window.is_some_and(|window| window.groups().len() == 1);
-    let kept = window.map(|window| window.rect);
-    let action = match (unit, kept) {
-        (DragUnit::Panel(_), Some(rect)) if lone => Action::move_floating(panel.clone(), rect),
-        (DragUnit::Group(_), Some(rect)) if whole => to_target(unit, Target::float(rect)),
-        (DragUnit::Panel(_), _) => Action::float(panel.clone(), placed(scene, unit)),
+    let action = match (unit, floats_alone(scene.layout, unit)) {
+        (DragUnit::Panel(_), Some(rect)) => Action::move_floating(panel.clone(), rect),
+        (_, Some(rect)) => to_target(unit, Target::float(rect)),
+        (DragUnit::Panel(_), None) => Action::float(panel.clone(), placed(scene, unit)),
         _ => to_target(unit, Target::float(placed(scene, unit))),
     };
     vec![action]
 }
 
+/// The rect of the floating window a panel or group fills alone, as the window's only panel or only group; `None`
+/// for a unit that shares its window or is docked.
+fn floats_alone<P: Clone + Eq + Hash>(layout: &Layout<P>, unit: &DragUnit<P>) -> Option<Rect> {
+    let window = layout.floating.iter().find(|window| window.contains(unit.lead()))?;
+    let alone = match unit {
+        DragUnit::Panel(_) => window.panels().count() == 1,
+        DragUnit::Group(_) => window.groups().len() == 1,
+        DragUnit::Window(_) | DragUnit::Column(_) => false,
+    };
+    alone.then_some(window.rect)
+}
+
 /// The rect a command floats `unit` at, inside the float area: the size [`FloatSpace::size_of`] gives it, from the
-/// size of the group the command runs from.
+/// size of the group the command runs from, under the chrome of the window that holds it.
 fn placed<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, unit: &DragUnit<P>) -> Rect {
-    scene.space.place(scene.space.size_of(unit, scene.source))
+    let chrome = scene.space.chrome_of(&moving_panels(scene.layout, unit));
+    scene.space.place(scene.space.size_under(chrome, unit, scene.source))
 }
 
 /// The panels of the last column of the dock on `edge`.

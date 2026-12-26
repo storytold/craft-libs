@@ -1024,7 +1024,12 @@ fn negative_shadow_diffusion_is_rejected() {
     try_shadow_maps(&mut s, false, &Limits::default()).unwrap();
     assert!(try_render(&s, &Limits::default()).is_ok());
     let e = EnvInfo { sun: [0.0, -1.0, 0.0], ..s.env.unwrap() };
-    assert_eq!(try_env_shadow_map(e, [0.0; 3], 100.0, 512).map(|m| m.radius), Ok(8.0));
+    let base = try_env_shadow_map(e, [0.0; 3], 100.0, 512).map(|m| m.radius);
+    assert_eq!(base, Ok(8.0));
+    // A positive diffusion widens the penumbra past that minimum.
+    let wide = EnvInfo { shadow_diffusion: 4.0, ..e };
+    let widened = try_env_shadow_map(wide, [0.0; 3], 100.0, 512).map(|m| m.radius);
+    assert!(widened.as_ref().is_ok_and(|&r| r > 8.0), "{widened:?}");
 }
 
 #[test]

@@ -219,7 +219,8 @@ pub(crate) fn check(packets: &[u8], data: &[u8], cx: &Context<'_>) -> Outcome {
     let Some(Ok(signatures)) = parsed else { return Outcome::cant(CantCheck::Unreadable) };
     let mut bases: Bases = Vec::new();
     let mut best: Option<Outcome> = None;
-    for signature in signatures.into_iter().filter_map(Result::ok) {
+    // A malformed signature says nothing, so it doesn't stand before what another one says.
+    for signature in signatures.into_iter().filter_map(Result::ok).filter(|s| !keys::malformed(&s.signature)) {
         let outcome = crate::guard(|| one(&signature.signature, data, cx, &mut bases)).unwrap_or_else(|| Outcome::cant(CantCheck::Unreadable));
         if best.as_ref().is_none_or(|b| outcome.rank() > b.rank()) {
             best = Some(outcome);
@@ -413,9 +414,9 @@ fn judged(sig: &Signature, key: &PublicKey, signing: &Signing, signer: Signer, c
     if signing.expired_at(when) || primary.is_some_and(|p| p.expired_at(when)) {
         return Err(CantCheck::KeyExpired);
     }
-    if let Some(after) = sig.signature_expiration_time().map(|d| u64::from(d.as_secs()))
-        && after > 0
-        && cx.now >= when.saturating_add(after)
+    // (No seconds: it says that it never expires.)
+    if let Some(after) = sig.signature_expiration_time().and_then(|d| d.as_secs())
+        && cx.now >= when.saturating_add(u64::from(after))
     {
         return Err(CantCheck::SignatureExpired);
     }

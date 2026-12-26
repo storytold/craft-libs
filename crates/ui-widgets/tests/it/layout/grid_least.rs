@@ -63,6 +63,33 @@ fn a_column_that_takes_its_room_leaves_the_next_column_its_least() {
     }
 }
 
+/// A fill column that gives way takes less than its content asks for, so the grid stays on one row where the same grid
+/// with a plain fill column stacks its cells.
+#[trial]
+fn a_giving_way_column_does_not_stack_the_grid() {
+    const PLAIN: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::Content];
+    const GIVING: &[ColumnWidth] = &[ColumnWidth::fill(1.0).giving_way(), ColumnWidth::Content];
+    const UNBREAKABLE: &str = "Incomprehensibilities";
+    let room = word_width() * 1.5;
+    let (wide, word, _) = cells(PLAIN, room, UNBREAKABLE);
+    assert!(word.top() >= wide.bottom() - SNAP, "the two leasts do not fit the room: {wide:?} {word:?}");
+    let (wide, word, _) = cells(GIVING, room, UNBREAKABLE);
+    assert!(word.top() < wide.bottom() && word.left() > wide.left(), "the cells are on one row: {wide:?} {word:?}");
+    assert!(word.right() <= room + SNAP, "the other column keeps its place in the room: {word:?}");
+}
+
+#[trial]
+fn a_fill_column_with_a_least_keeps_it_where_its_share_is_less() {
+    const SIDEBAR: f32 = 200.0;
+    const SIDEBAR_AND_PAGE: &[ColumnWidth] = &[ColumnWidth::fill_at_least(1.0, SIDEBAR), ColumnWidth::fill(4.0)];
+    // The page column's word starts where the sidebar column ends.
+    let (side, page, _) = cells(SIDEBAR_AND_PAGE, 600.0, "Start");
+    assert!(page.left() - side.left() >= SIDEBAR - SNAP, "the sidebar keeps its least where its share by weight is narrower");
+    assert!(page.right() <= 600.0 + SNAP, "the other fill column takes what is left, inside the room");
+    let (wide_side, wide_page, _) = cells(SIDEBAR_AND_PAGE, 1500.0, "Start");
+    assert!(wide_page.left() - wide_side.left() > SIDEBAR + SNAP, "in a wide room the sidebar takes its share by weight");
+}
+
 #[trial]
 fn a_grid_that_fits_asks_no_column_for_its_least() {
     let (_, _, frames) = cells(HALVES, 400.0, "Exposure");

@@ -6,7 +6,7 @@ use craft_keymap::Chord;
 use craft_ui::contract::{Role, Show as _};
 use craft_ui::runtime::focus::{EditSet, KeyUse};
 use craft_ui::runtime::keys::{claim_alt_tap, escape_mods, take_alt_tap};
-use craft_ui::testing::focus::{intents_of, take_claimed};
+use craft_ui::testing::focus::{intents_of, settle, take_claimed};
 use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::{Frames, trial};
 use egui::{Event, Key, Modifiers};
@@ -24,6 +24,8 @@ fn the_first_arrow_and_escape_after_a_focus_change_act_as_intents() {
         let mut intents = intents_of(ui.ctx(), Some(id("a")), false);
         moves.borrow_mut().extend(intents.take_move().map(|(mv, _)| mv));
         cancels.set(cancels.get() + usize::from(intents.take(Intent::Cancel)));
+        // A component writes back what it took, so the Escape it took lets no focus go (L-245).
+        settle(ui.ctx(), Some(id("a")), &intents);
     };
     frames.idle(2, &mut show);
     focus(&mut frames, "a", &mut show);
@@ -45,7 +47,10 @@ fn a_held_escape_cancels_once() {
         let cancels = Cell::new(0);
         let mut show = |ui: &mut egui::Ui| {
             control(ui, "a");
-            cancels.set(cancels.get() + usize::from(intents_of(ui.ctx(), target, false).take(Intent::Cancel)));
+            let mut intents = intents_of(ui.ctx(), target, false);
+            cancels.set(cancels.get() + usize::from(intents.take(Intent::Cancel)));
+            // The focused component took the Escape, so it keeps the keyboard (L-245).
+            settle(ui.ctx(), target, &intents);
         };
         frames.idle(2, &mut show);
         if target.is_some() {
@@ -362,4 +367,39 @@ fn a_field_that_drives_a_list_hands_it_its_list_keys_inline_and_in_a_modal() {
         fixture.idle(4);
         assert_eq!(*activated.borrow(), [2], "Enter picks the second match (modal: {in_modal})");
     }
+}
+
+thread_local! {
+    /// The query and the picks of the settled search: a memoized view's content captures nothing.
+    static SETTLED_SEARCH: RefCell<(String, Vec<&'static str>)> = const { RefCell::new((String::new(), Vec::new())) };
+}
+
+fn settled_search(_: &mut (), ui: &mut egui::Ui) {
+    use craft_ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, ShowCollection as _};
+    let list_id = ui.scope_id().with("names");
+    SETTLED_SEARCH.with_borrow_mut(|(text, picked)| {
+        craft_ui::text::TextField::search("Search", Bind::bound(text)).drives(list_id).show(ui);
+        let out = craft_ui::list::List::new("Names").id(list_id).select(SelectMode::Single).show_items(
+            ui,
+            &craft_behavior::keyed(&["Burn", "Blur"], |name| *name),
+            &mut |key, _| craft_ui::list::ListRow::new(*key),
+        );
+        picked.extend(out.events.iter().filter_map(|event| if let CollectionEvent::Activate(key) = event { Some(*key) } else { None }));
+    });
+}
+
+/// The list keys still reach the list after the memoized view around the field and the list settled and only replays.
+#[trial]
+fn a_field_that_drives_a_list_hands_it_its_keys_from_a_settled_view() {
+    let mut fixture = craft_ui::testing::Fixture::new(|ui| _ = craft_ui::contract::MemoView::new("search", (), settled_search).show(ui));
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT).pop().expect("the search field shows");
+    fixture.click(&field);
+    // Between two blinks of the caret, which each run the view again.
+    fixture.idle(10);
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    fixture.idle(10);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(4);
+    assert_eq!(SETTLED_SEARCH.with_borrow(|(_, picked)| picked.len()), 1, "Enter picked the row the arrow reached");
 }

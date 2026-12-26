@@ -6,11 +6,12 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::layer_room;
 use craft_ui::contract::{Bind, CommandSet, LeastWidth, Overlay, Role, Show as _, ShowContainer as _, clicked};
 use craft_ui::menu::search::{HelpEntry, SearchIndex, SearchWords, Synonyms};
-use craft_ui::patterns::panels::{CommandPalette, PaletteFace};
+use craft_ui::patterns::panels::{CommandPalette, PaletteFace, PaletteState, PaletteView, SeeAll};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{self, CommandRef, CommandState, EditCommands, FireSource};
 use craft_ui::runtime::env::{Label, WordTemplate};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::testing::focus::egui_focused;
 use craft_ui::testing::{Fixture, Registry, trial};
 use egui::{Key, Modifiers, Pos2, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -249,6 +250,220 @@ fn trial_entries() -> Vec<HelpEntry> {
 
 fn find_template() -> WordTemplate {
     WordTemplate::new("Find “{text}” in the document")
+}
+
+struct BoundRig {
+    fixture: Fixture,
+    open: Rc<Cell<bool>>,
+    state: Rc<RefCell<PaletteState>>,
+    picked: Rc<RefCell<Option<CommandRef>>>,
+    refused: Rc<RefCell<Option<CommandRef>>>,
+    handed: Rc<RefCell<Option<String>>>,
+    rerun: Rc<Cell<bool>>,
+}
+
+/// Host writes and field/list edits share the same binding in the real palette fixture.
+fn bound_rig(face: PaletteFace, fallback: bool) -> BoundRig {
+    let open = Rc::new(Cell::new(true));
+    let state = Rc::new(RefCell::new(PaletteState::default()));
+    let picked = Rc::new(RefCell::new(None));
+    let refused = Rc::new(RefCell::new(None));
+    let handed = Rc::new(RefCell::new(None));
+    let rerun = Rc::new(Cell::new(false));
+    let (shown_open, shown_state, shown_picked, shown_refused, shown_handed, shown_rerun) =
+        (open.clone(), state.clone(), picked.clone(), refused.clone(), handed.clone(), rerun.clone());
+    let entries = vec![
+        HelpEntry::new(TrialCommand::Rotate, "Action Alpha"),
+        HelpEntry::new(TrialCommand::Flip, "Action Bravo"),
+        HelpEntry::new(TrialCommand::Crop, "Action Gamma"),
+    ];
+    let fixture = Fixture::new(move |ui| {
+        let mut is_open = shown_open.get();
+        let mut state = shown_state.borrow().clone();
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
+        let mut palette = CommandPalette::new("Commands", &entries, &index, Bind::bound(&mut is_open))
+            .face(face)
+            .state(Bind::bound(&mut state))
+            .suggested((Label::from("Suggested"), vec![TrialCommand::Crop.into(), TrialCommand::Flip.into()]));
+        if fallback {
+            palette = palette.fallback(find_template());
+        }
+        let out = palette.show(ui);
+        *shown_state.borrow_mut() = state;
+        shown_open.set(is_open);
+        if out.picked.is_some() {
+            *shown_picked.borrow_mut() = out.picked;
+        }
+        if out.refused.is_some() {
+            *shown_refused.borrow_mut() = out.refused;
+        }
+        if out.fallback.is_some() {
+            *shown_handed.borrow_mut() = out.fallback;
+        }
+        if shown_rerun.replace(false) {
+            ui.ctx().request_discard("check the palette in a second pass of this frame");
+        }
+    });
+    BoundRig { fixture, open, state, picked, refused, handed, rerun }
+}
+
+#[trial]
+fn bound_host_indices_count_disabled_entries_and_fallback_but_skip_headings_and_dividers() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let mut rig = bound_rig(face, true);
+        rig.fixture.command_state(TrialCommand::Flip, CommandState::new().enabled(false));
+        // [Heading, Crop, Flip(disabled)] maps host ordinals 0 and 1 to Crop and Flip, whose entry indices are 2 and 1.
+        rig.state.borrow_mut().selected = Some(1);
+        rig.fixture.settle();
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.refused.borrow(), Some(TrialCommand::Flip.into()));
+        assert!(rig.picked.borrow().is_none());
+        assert!(rig.open.get());
+
+        // [Rotate, Flip(disabled), Crop, Divider, Fallback] maps 0..=3 to the navigable rows.
+        let query = "Action".to_owned();
+        rig.state.borrow_mut().query = query.clone();
+        rig.state.borrow_mut().selected = Some(usize::MAX);
+        rig.fixture.settle();
+        let listed = rig.fixture.by_role(Role::LIST_BOX_OPTION);
+        assert_eq!(rig.state.borrow().selected, listed.len().checked_sub(1));
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.handed.borrow(), Some(query));
+        assert!(rig.picked.borrow().is_none());
+        assert!(!rig.open.get());
+
+        rig.open.set(true);
+        rig.state.borrow_mut().selected = None;
+        rig.fixture.settle();
+        assert_eq!(rig.state.borrow().selected, Some(0));
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Rotate.into()));
+    }
+}
+
+#[trial]
+fn bound_query_and_selection_edits_apply_once_across_two_passes_and_survive_reopening() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let mut rig = bound_rig(face, false);
+        rig.fixture.settle();
+        let first = rig.state.borrow().selected.expect("the first suggested command");
+        rig.rerun.set(true);
+        rig.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(rig.state.borrow().selected, Some(first + 1));
+
+        rig.rerun.set(true);
+        let typed = "Action".to_owned();
+        rig.fixture.type_text(&typed).settle();
+        assert_eq!(rig.state.borrow().query, typed);
+        assert_eq!(rig.state.borrow().selected, Some(first));
+        rig.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        let retained = rig.state.borrow().clone();
+        rig.open.set(false);
+        rig.fixture.settle();
+        rig.open.set(true);
+        rig.fixture.settle();
+        assert_eq!(*rig.state.borrow(), retained);
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Flip.into()));
+    }
+}
+
+#[trial]
+fn a_bound_empty_result_has_no_selection_and_a_new_host_query_normalizes_it() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let mut rig = bound_rig(face, false);
+        rig.state.borrow_mut().query = "no matching operation".into();
+        rig.state.borrow_mut().selected = Some(usize::MAX);
+        rig.fixture.settle();
+        assert!(rig.fixture.by_role(Role::LIST_BOX_OPTION).is_empty());
+        assert!(rig.state.borrow().selected.is_none());
+        rig.state.borrow_mut().query.clear();
+        rig.fixture.settle();
+        assert!(!rig.fixture.by_role(Role::LIST_BOX_OPTION).is_empty());
+        assert!(rig.state.borrow().selected.is_some());
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Crop.into()));
+    }
+}
+
+#[trial]
+fn changing_the_bound_host_ordinal_without_a_query_edit_moves_the_enter_target() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let mut rig = bound_rig(face, false);
+        rig.fixture.settle();
+        let before = rig.state.borrow().selected.expect("a suggested row");
+        rig.state.borrow_mut().selected = Some(before + 1);
+        rig.fixture.settle();
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Flip.into()));
+
+        *rig.picked.borrow_mut() = None;
+        rig.open.set(true);
+        rig.fixture.settle();
+        rig.state.borrow_mut().selected = Some(before);
+        rig.fixture.settle();
+        rig.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(rig.state.borrow().selected, Some(before + 1));
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Flip.into()));
+    }
+}
+
+#[trial]
+fn unbound_faces_keep_the_active_match_when_only_surrounding_query_whitespace_changes() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let entries = vec![
+            HelpEntry::new(TrialCommand::Rotate, "Action Alpha"),
+            HelpEntry::new(TrialCommand::Flip, "Action Bravo"),
+            HelpEntry::new(TrialCommand::Crop, "Action Gamma"),
+        ];
+        let (mut fixture, _, picked, _) = faced(face, entries, None, None, true);
+        fixture.settle();
+        fixture.type_text("Action").settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        let before = names(&fixture);
+        fixture.type_text(" ").settle();
+        assert_eq!(names(&fixture), before);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*picked.borrow(), Some(TrialCommand::Flip.into()));
+    }
+}
+
+#[trial]
+fn unbound_faces_reset_the_query_and_selected_row_on_an_ordinary_opening() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let (mut fixture, open, picked, _) = faced(face, trial_entries(), None, None, true);
+        fixture.settle();
+        let all = names(&fixture);
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        fixture.type_text("Crop").settle();
+        assert!(names(&fixture).len() < all.len());
+        open.set(false);
+        fixture.settle();
+        open.set(true);
+        fixture.settle();
+        assert_eq!(names(&fixture), all);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*picked.borrow(), Some(TrialCommand::Rotate.into()));
+    }
+}
+
+#[trial]
+fn clicking_the_closed_field_opens_search_and_runs_the_typed_match() {
+    for inside_text in [false, true] {
+        let (mut fixture, open, picked, _) = faced(PaletteFace::InPlace, trial_entries(), None, None, false);
+        fixture.settle();
+        let field = fixture.by_role(Role::TEXT_INPUT).pop().expect("the closed search field").rect;
+        let at = if inside_text { field.center() } else { field.left_center() + Vec2::X };
+        fixture.click_at(at).settle();
+        assert!(open.get(), "a click at {at:?} in {field:?} opens the palette");
+        fixture.type_text("flip").settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*picked.borrow(), Some(CommandRef::from(TrialCommand::Flip)));
+        assert!(!open.get());
+    }
 }
 
 #[trial]
@@ -659,4 +874,229 @@ fn the_dialog_face_keeps_its_top_and_field_in_place_while_the_query_changes_its_
     assert!(typed.height() < opened.height() - 1.0, "one row makes a shorter box: {typed:?} against {opened:?}");
     assert!((typed.top() - opened.top()).abs() <= 0.5, "the box's top stays put: {typed:?} against {opened:?}");
     assert!((typed_field.top() - opened_field.top()).abs() <= 0.5, "the field stays put: {typed_field:?} against {opened_field:?}");
+}
+
+/// The palette's box takes its width from its own size, `size.palette.width`: an app that shortens its dialogs'
+/// paragraph line (`size.dialog.wrap`, FilmCraft's 300) keeps its palette as wide as it was. Guards against the box
+/// reading the paragraph line, which narrowed the palette with every app that shortened its paragraphs.
+#[trial]
+fn the_palette_width_follows_its_own_size_not_the_paragraph_line() {
+    let width = |overrides: &[(&str, f32)]| {
+        let mut sizes = craft_theme::AppSizes::default();
+        for (path, value) in overrides {
+            sizes.all.insert((*path).to_owned(), craft_theme::SizeValue::Number(*value));
+        }
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = Arc::new(sizes);
+        let Rig { mut fixture, .. } = rig(vec![entry("cut", "Cut"), entry("copy", "Copy")], None, false, |_| ());
+        fixture.root(root).room(Vec2::new(1600.0, 900.0)).settle();
+        fixture.by_role(Role::DIALOG).first().expect("the palette's box shows").rect.width()
+    };
+    let standard = width(&[]);
+    let short_paragraphs = width(&[("size.dialog.wrap", 300.0)]);
+    let wider = width(&[("size.palette.width", 640.0)]);
+    assert!((short_paragraphs - standard).abs() <= 0.5, "a shorter paragraph line leaves the palette's width: {standard} then {short_paragraphs}");
+    assert!(wider > standard + 100.0, "a wider palette size widens the box: {standard} then {wider}");
+}
+
+/// The docked face leaves the focus with the window and lists nothing until the user types; a pick closes it, takes the
+/// focus off the field and runs the command, and the query is there again at the next opening.
+#[trial]
+fn the_docked_face_takes_no_focus_lists_only_matches_and_keeps_its_query() {
+    let (mut fixture, open, picked, _) = faced(PaletteFace::Docked, trial_entries(), None, None, true);
+    fixture.settle();
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "no layer opens");
+    assert_eq!(egui_focused(fixture.ctx()), None, "opening leaves the focus where it was");
+    assert!(rows(&fixture).is_empty(), "an empty query lists nothing");
+
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("Flip").settle();
+    assert!(rows(&fixture)[0].0.starts_with("Flip"));
+    let _ = take_output(fixture.ctx());
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*picked.borrow(), Some(CommandRef::from(TrialCommand::Flip)));
+    assert!(!open.get(), "the pick closed the panel");
+    assert_eq!(egui_focused(fixture.ctx()), None, "the field gave the focus up");
+    let fired = take_output(fixture.ctx()).fired;
+    assert_eq!(fired.iter().filter(|fired| fired.command == CommandRef::from(TrialCommand::Flip)).count(), 1, "it ran once: {fired:?}");
+
+    open.set(true);
+    fixture.settle();
+    assert!(rows(&fixture)[0].0.starts_with("Flip"), "the query came back with its match");
+}
+
+/// Escape in the docked face's field hides the results, then clears the query, then does nothing; the field keeps the
+/// focus and each step is announced. Hidden results cannot be run, and Down shows them again (storytold/photocraft#26539).
+#[trial]
+fn escape_in_the_docked_face_hides_the_results_then_clears_the_query() {
+    let BoundRig { mut fixture, open, state, picked, .. } = bound_rig(PaletteFace::Docked, false);
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    let focused = egui_focused(fixture.ctx());
+    assert!(focused.is_some());
+    let start = rows(&fixture).len();
+    fixture.type_text("Bravo").settle();
+    let _ = take_output(fixture.ctx());
+    // Presses `key` and returns how many rows are listed after it, the query and what was announced.
+    let mut press = |key: Key| {
+        fixture.key(key, Modifiers::NONE).settle();
+        assert_eq!(egui_focused(fixture.ctx()), focused, "{key:?} leaves the focus in the field");
+        (rows(&fixture).len(), state.borrow().query.clone(), take_output(fixture.ctx()).announcements)
+    };
+    let said = |announced: &[String], text: &str| announced.iter().any(|said| said.contains(text));
+
+    let (listed, query, announced) = press(Key::Escape);
+    assert_eq!((listed, query.as_str()), (0, "Bravo"));
+    assert!(said(&announced, "Results hidden"), "{announced:?}");
+    press(Key::Enter);
+    assert!(picked.borrow().is_none(), "Enter runs no hidden row");
+    let (listed, query, announced) = press(Key::ArrowDown);
+    assert_eq!((listed, query.as_str()), (1, "Bravo"));
+    assert!(said(&announced, "1 result"), "{announced:?}");
+
+    press(Key::Escape);
+    let (listed, query, announced) = press(Key::Escape);
+    assert_eq!((listed, query.as_str()), (start, ""), "the start view is back");
+    assert!(said(&announced, "Search cleared"), "{announced:?}");
+    let (listed, query, announced) = press(Key::Escape);
+    assert_eq!((listed, query.as_str(), announced.len()), (start, "", 0), "a further Escape does nothing");
+    assert!(open.get(), "Escape never closes the panel");
+}
+
+/// Compact rows: at most as many matches as asked for, each with its innermost menu after the label and no chord; the
+/// active row alone ends in its action word, and the pointer over another row does not make that one active.
+#[trial]
+fn compact_rows_name_the_innermost_menu_and_only_the_active_one_its_action() {
+    let entries: Vec<HelpEntry> = (0..6)
+        .map(|n| entry(&format!("levels{n}"), &format!("Levels {n}")).with_path(["Image", "Adjustments"]).with_action("Open"))
+        .chain([entry("levelsTool", "Levels Tool").with_path(["Tool"]).with_home("").with_action("Select").with_tie_order(1)])
+        .collect();
+    let index = |ui: &Ui, entries: &[HelpEntry]| {
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        SearchIndex::new(&view, entries, &Synonyms::of(&view.words::<SearchWords>()))
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        let index = index(ui, &entries);
+        CommandPalette::new("Commands", &entries, &index, Bind::given(true)).compact_rows(4).show(ui);
+    });
+    fixture.settle();
+    fixture.type_text("levels").settle();
+    let listed = names(&fixture);
+    assert_eq!(listed.len(), 4, "{listed:?}");
+    assert_eq!(listed[0], "Levels 0 Adjustments");
+    let opens = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        fixture.by_role(Role::LIST_BOX_OPTION).iter().map(|row| tree.description_of(row.node).map(str::to_owned)).collect::<Vec<_>>()
+    };
+    let open = Some("Open".to_owned());
+    assert_eq!(opens(&fixture), [open.clone(), None, None, None]);
+    assert_eq!(painted(&fixture, "Open"), 1);
+
+    let third = fixture.by_role(Role::LIST_BOX_OPTION)[2].rect.center();
+    fixture.frame(vec![craft_ui::testing::pointer::moved(third)]).settle();
+    assert_eq!(opens(&fixture), [open.clone(), None, None, None], "the pointer leaves the active row");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(opens(&fixture), [None, open, None, None]);
+
+    fixture.type_text(" tool").settle();
+    assert_eq!(names(&fixture), ["Levels Tool"], "an empty home shows no place");
+    assert_eq!(painted(&fixture, "Select"), 1);
+}
+
+type Shared<T> = Rc<RefCell<T>>;
+
+/// The docked face over five entries, with the "see all results" row at `place`.
+fn see_all_rig(place: SeeAll) -> (Fixture, Shared<PaletteState>, Shared<Option<CommandRef>>) {
+    let state = Rc::new(RefCell::new(PaletteState::default()));
+    let picked = Rc::new(RefCell::new(None));
+    let (shown_state, shown_picked) = (state.clone(), picked.clone());
+    let entries: Vec<HelpEntry> = (1..=5).map(|n| entry(&format!("level{n}"), &format!("Level {n}")).with_path(["Image", "Adjustments"])).collect();
+    let fixture = Fixture::new(move |ui| {
+        let mut state = shown_state.borrow().clone();
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
+        let palette = CommandPalette::new("Commands", &entries, &index, Bind::given(true)).face(PaletteFace::Docked).compact_rows(4);
+        let out = palette.see_all(place).state(Bind::bound(&mut state)).show(ui);
+        *shown_state.borrow_mut() = state;
+        if out.picked.is_some() {
+            *shown_picked.borrow_mut() = out.picked;
+        }
+    });
+    (fixture, state, picked)
+}
+
+/// Enter runs the first row: the results view with the row first, the best match with it last. The view shows three
+/// matches, then all of them, and Back goes one step at a time to the kept query without a list.
+#[trial]
+fn see_all_results_opens_a_view_that_back_leaves_step_by_step() {
+    let (mut fixture, state, picked) = see_all_rig(SeeAll::First);
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("level").settle();
+    let focused = egui_focused(fixture.ctx());
+    let listed = names(&fixture);
+    assert_eq!((listed.len(), listed[0].as_str()), (5, "level - see all results"), "{listed:?}");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(picked.borrow().is_none(), "the row runs nothing");
+    assert_eq!(state.borrow().view, PaletteView::Results);
+    let cards = |fixture: &Fixture| fixture.by_role(Role::LIST_ITEM).len();
+    assert_eq!(cards(&fixture), 3);
+
+    let press = |fixture: &mut Fixture, role: Role, name: &str| {
+        let tree = fixture.tree();
+        let at = fixture.by_role(role).iter().find(|node| tree.name_of(node.node) == Some(name)).unwrap_or_else(|| panic!("no {name}")).rect.center();
+        fixture.click_at(at).settle();
+    };
+    press(&mut fixture, Role::LINK, "View all (5)");
+    assert_eq!((state.borrow().view, cards(&fixture)), (PaletteView::AllResults, 5));
+    assert!(egui_focused(fixture.ctx()).is_some(), "the focus did not go with the link");
+    press(&mut fixture, Role::BUTTON, "Back");
+    assert_eq!((state.borrow().view, cards(&fixture)), (PaletteView::Results, 3));
+    press(&mut fixture, Role::BUTTON, "Back");
+    assert_eq!((state.borrow().query.as_str(), rows(&fixture).len(), cards(&fixture)), ("level", 0, 0));
+    assert_eq!(egui_focused(fixture.ctx()), focused, "the field has the focus again");
+
+    let (mut fixture, state, picked) = see_all_rig(SeeAll::Last);
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("level").settle();
+    assert_eq!(names(&fixture).last().map(String::as_str), Some("level - see all results"));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(state.borrow().view, PaletteView::Suggestions);
+    assert!(picked.borrow().is_some(), "the best match ran");
+}
+
+/// The palette names the command under the pointer, a disabled one too, for a host that shows where it lives
+/// (storytold/photocraft#26896).
+#[trial]
+fn the_output_names_the_command_under_the_pointer() {
+    let hovered = Rc::new(RefCell::new(None));
+    let seen = hovered.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [HelpEntry::new(TrialCommand::Flip, "Turn over"), HelpEntry::new(EditCommands::Undo, "Turn back")];
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
+        let palette = CommandPalette::new("Commands", &entries, &index, Bind::given(true)).face(PaletteFace::Docked);
+        *seen.borrow_mut() = palette.show(ui).hovered;
+    });
+    fixture.command_state(EditCommands::Undo, CommandState::new().enabled(false));
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("turn").settle();
+    assert_eq!(*hovered.borrow(), None);
+    for (label, command) in [("Turn over", CommandRef::from(TrialCommand::Flip)), ("Turn back", EditCommands::Undo.into())] {
+        let tree = fixture.tree();
+        let row = fixture.by_role(Role::LIST_BOX_OPTION).into_iter().find(|row| tree.name_of(row.node).is_some_and(|name| name.starts_with(label)));
+        let at = row.unwrap_or_else(|| panic!("no row {label}")).rect.center();
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]).settle();
+        assert_eq!(*hovered.borrow(), Some(command));
+    }
 }

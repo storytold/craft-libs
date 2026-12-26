@@ -23,15 +23,19 @@ jobs:
       os: '["ubuntu-latest"]'
       timeout-minutes: 120
       tools: cargo-nextest@0.9.150
-      packages: mesa-vulkan-drivers libvulkan1
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       linux-env: WGPU_BACKEND=vulkan
       env: |
         CRAFT_PRINT_REQUIRE_QUEUE=0
         CRAFT_HOSTILE_DIVISOR=1
       setup-command: bash scripts/ci-test-inputs.sh
-      cache-paths: .test-inputs/photocraft/corpus
+      cache-paths: |
+        .test-inputs/photocraft/corpus
+        .test-inputs/pdf-test-fonts
       cache-key: photocraft-corpus
-      cache-key-files: scripts/ci-test-inputs.sh
+      cache-key-files: |
+        scripts/ci-test-inputs.sh
+        crates/pdf/tests/fonts.json
       # The gate's build (the same targets and profile overrides), with every test at its full count.
       command: bash scripts/ci-workspace-tests.sh full

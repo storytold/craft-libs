@@ -13,7 +13,7 @@ workspace = true
 
 [features]
 default = []
-# `pcraft_layer_rgba`: a PhotoCraft layer's pixels and its layer mask.
+# `pcraft_layer_rgba` and `PcraftLayers`: a PhotoCraft layer's pixels and its layer mask.
 pcraft-pixels = ["dep:blake3", "dep:ruzstd"]
 
 [dependencies]

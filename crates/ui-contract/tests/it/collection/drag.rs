@@ -1,16 +1,19 @@
 //! Drags in a collection: the marquee from empty space, the scroll at an edge while a drag is held, and which button
 //! drags rows.
 
-use super::kit::{Count, Dismissed, ROW_H, Row};
+use super::kit::{Count, Dismissed, ROW_H, Row, Words};
+use super::review::PolicyList;
 use super::table::Table;
 use craft_behavior::{ItemSource, Selection, SelectionModel};
 use craft_ui::contract::{
-    CollectionEvent, CollectionProps, ContainerProps, Props as _, ReorderRule, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Bind, CollectionEvent, CollectionProps, ContainerProps, DragScope, Lazy, PendingDrop, Props as _, ReorderRule, Scroll, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, scroll_position,
 };
+use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::testing::layout::{Block, in_region};
-use craft_ui::testing::{Frames, pointer, trial};
+use craft_ui::testing::{Frames, input, is_measuring, pointer, trial};
 use craft_ui_test_kit::body::Slab;
-use egui::{Event, Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 
 const ORIGIN: Pos2 = Pos2::new(10.0, 10.0);
@@ -98,6 +101,16 @@ fn pull(frames: &mut Frames, from: Pos2, to: Pos2, show: &mut impl FnMut(&mut Ui
     frames.idle(2, &mut *show);
 }
 
+/// How far `body` has scrolled sideways, now and after each of `n` frames in which the pointer rests.
+fn resting(frames: &mut Frames, body: Id, n: usize, show: &mut impl FnMut(&mut Ui)) -> Vec<f64> {
+    let mut offsets = vec![scroll_position(&frames.ctx, body).x];
+    for _ in 0..n {
+        frames.idle(1, &mut *show);
+        offsets.push(scroll_position(&frames.ctx, body).x);
+    }
+    offsets
+}
+
 /// Releases at `at`, then a frame with no input.
 fn let_go(frames: &mut Frames, at: Pos2, show: &mut impl FnMut(&mut Ui)) {
     frames.frame(vec![pointer::release(at)], &mut *show);
@@ -120,6 +133,127 @@ fn a_marquee_from_empty_space_selects_the_rows_it_touches() {
     frames.hold(Modifiers::SHIFT);
     sweep_up(&mut frames, &scene, &mut show);
     assert_eq!(scene.selected(), vec![0, 2, 3, 4]);
+}
+
+/// Escape cancels a marquee and restores the selection held at its start.
+#[trial]
+fn escape_during_a_marquee_restores_the_selection() {
+    let (scene, source) = (Scene::default(), Count(5));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| show_table(ui, CollectionProps::new().select(SelectMode::Multi).marquee(true), &source, &scene);
+    frames.idle(3, &mut show);
+    pointer::click(&mut frames, scene.row(0).center(), &mut show);
+    let from = Pos2::new(ORIGIN.x + COL / 2.0, scene.row(4).max.y + 40.0);
+    let to = scene.row(2).center();
+    pull(&mut frames, from, to, &mut show);
+    frames.frame(vec![input::key_press(Key::Escape, Modifiers::NONE)], &mut show);
+    let_go(&mut frames, to, &mut show);
+    assert_eq!(scene.selected(), vec![0]);
+}
+
+/// Non-primary drags from empty space do not draw a selection marquee.
+#[trial]
+fn only_the_primary_button_draws_a_marquee() {
+    let (scene, source) = (Scene::default(), Count(5));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| show_table(ui, CollectionProps::new().select(SelectMode::Multi).marquee(true), &source, &scene);
+    frames.idle(3, &mut show);
+    pointer::click(&mut frames, scene.row(0).center(), &mut show);
+    let from = Pos2::new(ORIGIN.x + COL / 2.0, scene.row(4).max.y + 40.0);
+    let to = scene.row(2).center();
+    for button in [pointer::secondary as fn(Pos2, bool) -> Event, pointer::middle] {
+        frames.frame(vec![pointer::moved(from)], &mut show);
+        frames.frame(vec![button(from, true)], &mut show);
+        frames.frame(vec![pointer::moved(to)], &mut show);
+        frames.frame(vec![button(to, false)], &mut show);
+        assert_eq!(scene.selected(), vec![0]);
+    }
+    sweep_up(&mut frames, &scene, &mut show);
+    assert_eq!(scene.selected(), vec![2, 3, 4]);
+}
+
+/// A spatial collection for exercising free moves and their conversion to row drags.
+#[derive(craft_ui::contract::Component)]
+#[component(collection)]
+pub struct FreeTable {
+    #[common]
+    common: craft_ui::contract::Common,
+    #[container]
+    props: ContainerProps,
+    items: CollectionProps,
+}
+
+impl craft_ui::contract::Component for FreeTable {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::LIST;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = craft_ui::contract::CollectionResponse<usize, Dismissed>;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: FreeTableStyleKey) -> Self::Style {
+        Self::Style::default()
+    }
+
+    fn finish(self, mut cx: craft_ui::contract::Cx<'_, Self>) -> Self::Output {
+        cx.collection_response()
+    }
+}
+
+impl craft_ui::contract::Collection for FreeTable {
+    type Key = usize;
+    type ItemLayout = craft_behavior::FreeLayout;
+    type Selection = Selection<usize>;
+    type Item<'r> = Row;
+    type ItemEvent = Dismissed;
+
+    fn items(&self) -> &CollectionProps {
+        &self.items
+    }
+
+    fn item_layout(&self, _: &dyn ItemSource<usize>, _: f32, _: &craft_ui::style::StyleCx<'_>) -> Self::ItemLayout {
+        craft_behavior::FreeLayout::new(vec![Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(80.0, 40.0))])
+    }
+}
+
+/// Leaving a spatial collection cancels the free move and starts a drag carrying the selected keys.
+#[trial]
+fn a_free_move_leaving_the_collection_becomes_a_payload_drag() {
+    use craft_behavior::{CancelReason, EditEvent, Mixed};
+    use craft_ui::contract::ListDrag;
+    use craft_ui::runtime::drag;
+    for carry in [Some(true), Some(false), None] {
+        let scene = Scene::default();
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            let mut items = CollectionProps::new().select(SelectMode::Multi);
+            if let Some(accept) = carry {
+                items = items.drag_payload(move |drag: &ListDrag<usize>| accept.then(|| drag.keys.clone()));
+            }
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let table = FreeTable {
+                    common: craft_ui::contract::Common::new(),
+                    props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill),
+                    items,
+                };
+                let out = table.id_salt("free").show_items(ui, &Count(1), &mut |key, cx| {
+                    scene.rows.borrow_mut().push((*key, cx.rect));
+                    Row::new()
+                });
+                scene.events.borrow_mut().extend(out.events);
+            });
+        };
+        frames.idle(3, &mut show);
+        let from = scene.row(0).center();
+        let inside = from + Vec2::new(20.0, 0.0);
+        frames.frame(vec![pointer::moved(from)], &mut show);
+        frames.frame(vec![pointer::press(from)], &mut show);
+        frames.frame(vec![pointer::moved(inside)], &mut show);
+        assert!(scene.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Move(EditEvent::Update { .. }))));
+        let outside = Pos2::new(ORIGIN.x + VIEW.x + 20.0, inside.y);
+        frames.frame(vec![pointer::moved(outside)], &mut show);
+        let cancelled = scene.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Move(EditEvent::Cancel { reason: CancelReason::Blur, before: Some(Mixed::Same(value)), .. }) if *value == Vec2::ZERO));
+        assert_eq!(cancelled, carry == Some(true));
+        assert_eq!(drag::active::<Vec<usize>>(&frames.ctx).as_deref(), (carry == Some(true)).then_some(&vec![0]));
+        frames.frame(vec![pointer::release(outside)], &mut show);
+    }
 }
 
 /// A drag held past the end of a scroll body scrolls it by the frame's time, however many passes the frame runs; a
@@ -179,6 +313,88 @@ fn a_drag_held_at_a_scroll_bodys_edge_scrolls_it_once_per_frame() {
     assert!((lines[1].get() - rest.0).abs() < 0.5, "the panel around the table does not step too: {} -> {}", rest.0, lines[1].get());
 }
 
+/// An edge drag moves a lazy child's place in the view. Holding the old place would undo every step
+/// and ask for another layout on every frame.
+#[trial]
+fn a_drag_at_a_lazy_bodys_edge_keeps_scrolling_its_children() {
+    let source = Scene::default();
+    let side = ORIGIN + Vec2::new(320.0, 0.0);
+    let child = Cell::new(None);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, PANEL), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("target").show(ui, |ui, _| {
+                for i in 0..40 {
+                    Lazy::new(i, ROW_H).show(ui, |ui| {
+                        // Match the target to the panel. The drag enters at the centre of its bottom edge.
+                        let row = Block::new(Vec2::new(PANEL.x, ROW_H)).show(ui);
+                        if i == 2 && !is_measuring(ui.ctx()) {
+                            child.set(Some(row.rect));
+                        }
+                    });
+                }
+            });
+        });
+        in_region(ui, Rect::from_min_size(side, Vec2::new(150.0, PANEL.y)), |ui| table_in(ui, "source", reorderable(), &Count(40), &source));
+    };
+    frames.idle(3, &mut show);
+    let idle = frames.frame(vec![], &mut show);
+    let edge = Pos2::new(ORIGIN.x + PANEL.x / 2.0, ORIGIN.y + PANEL.y - 5.0);
+    pull(&mut frames, source.row(2).center(), edge, &mut show);
+    let row = child.take().expect("a lazy row in the view");
+    assert!(row.x_range().contains(edge.x), "the drag is over the scrolling rows");
+    let before = row.top();
+    let passes: usize = (0..HELD).map(|_| frames.frame(vec![], &mut show)).sum();
+    let after = child.take().expect("the row remains in view during the drag").top();
+    assert!(after < before, "the drag keeps moving the row up: {before} to {after}");
+    assert!(passes < HELD * (idle + 1), "edge scrolling asked for another pass every frame");
+    let_go(&mut frames, edge, &mut show);
+    assert!(child.get().expect("the row stays in view on release").top() <= after, "releasing the drag keeps the scroll");
+}
+
+/// A drag held at the side edge of a body that scrolls sideways brings in the content hidden past that edge: past the
+/// right one when the body flows left to right, by the interface or by an axis that keeps that order (`ltr_axis`), and
+/// past the left one when it flows right to left.
+#[trial]
+fn a_drag_held_at_the_side_edge_of_a_horizontal_body_scrolls_on_past_that_edge() {
+    for (direction, kept, edge_on_right) in [(Direction::Ltr, false, true), (Direction::Rtl, true, true), (Direction::Rtl, false, false)] {
+        let (scene, source) = (Scene::default(), Count(5));
+        let body = Id::unique("sideways body");
+        // Beside the table: the table scrolls its own rows for a drag held below them.
+        let panel = Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), PANEL);
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            show_table(ui, reorderable(), &source, &scene);
+            in_region(ui, panel, |ui| {
+                with_env(
+                    ui,
+                    |o| o.direction = Some(direction),
+                    |ui| {
+                        let slab = Slab::new(ContainerProps::new().scroll(Scroll::horizontal())).id(body);
+                        let slab = if kept { slab.ltr_axis() } else { slab };
+                        slab.show(ui, |ui, _| {
+                            // Taller than half the panel, so the drag is held over the body's view.
+                            Block::new(Vec2::new(1000.0, 160.0)).show(ui);
+                        });
+                    },
+                );
+            });
+        };
+        frames.idle(3, &mut show);
+        let at = |x: f32| Pos2::new(x, panel.center().y);
+        let (on, back) =
+            if edge_on_right { (at(panel.right() - 5.0), at(panel.left() + 5.0)) } else { (at(panel.left() + 5.0), at(panel.right() - 5.0)) };
+        pull(&mut frames, scene.row(2).center(), on, &mut show);
+        let on_offsets = resting(&mut frames, body, HELD, &mut show);
+        assert!(on_offsets.is_sorted_by(|a, b| a < b), "{direction:?}, kept {kept}: a drag held at the edge scrolls on: {on_offsets:?}");
+        frames.frame(vec![pointer::moved(back)], &mut show);
+        let back_offsets = resting(&mut frames, body, HELD / 2, &mut show);
+        assert!(back_offsets.is_sorted_by(|a, b| a > b), "{direction:?}, kept {kept}: one held at the other edge scrolls back: {back_offsets:?}");
+        assert!(back_offsets.last() < on_offsets.last(), "{direction:?}, kept {kept}: the turn scrolls back: {on_offsets:?}, {back_offsets:?}");
+        let_go(&mut frames, back, &mut show);
+    }
+}
+
 /// A press-drag with the secondary or the middle button on a row moves nothing; the primary one reorders.
 #[trial]
 fn only_the_primary_button_drags_rows() {
@@ -221,4 +437,73 @@ fn a_row_held_beside_the_list_scrolls_nothing() {
     assert!(over > EDGE_STEP * HELD as f32 * 0.8, "held over the columns the rows scroll: {over}");
     let beside = held_below_at(ORIGIN.x + VIEW.x + 30.0);
     assert!(beside.abs() < 0.5, "held beside the columns the rows stay: {beside}");
+}
+
+/// Sibling clamping uses actual parents and whole subtrees for the mark, preview and release, including a pointer
+/// far above or below the sibling run. A plain click with no drag never reorders anything.
+#[trial]
+fn sibling_only_drops_clamp_to_complete_subtrees_and_preview_the_committed_gap() {
+    let mut words = Words::flat(&["front", "G", "g-child", "nested", "n-child", "n-last", "H", "h-child", "h-last", "back"]);
+    words.tree = vec![(0, false), (0, true), (1, false), (1, true), (2, false), (2, false), (0, true), (1, false), (1, false), (0, false)];
+    *words.open.borrow_mut() = vec![true; words.words.len()];
+    for (grabbed, target, below, parent) in [(8, 0, false, Some(6)), (2, 9, true, Some(1)), (9, 3, false, None), (0, 9, true, None)] {
+        let scene = Scene::default();
+        let pending = RefCell::new(None);
+        let selection = RefCell::new(Selection::default());
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let props =
+                    CollectionProps::new().select(SelectMode::Multi).reorder(ReorderRule::new().siblings_only()).drag_scope(DragScope::Grabbed);
+                let mut selected = selection.borrow_mut();
+                let out = PolicyList::new(props, Bind::bound(&mut selected)).id_salt("siblings").show_items(ui, &words, &mut |key, cx| {
+                    let mut rows = scene.rows.borrow_mut();
+                    rows.retain(|(held, _)| held != key);
+                    rows.push((*key, cx.rect));
+                    Row::new()
+                });
+                *pending.borrow_mut() = out.pending_drop;
+                scene.events.borrow_mut().extend(out.events);
+            });
+        };
+        frames.idle(3, &mut show);
+        pointer::click(&mut frames, scene.row(grabbed).center(), &mut show);
+        assert_eq!(scene.reorders(), 0, "a click with no drag changes no order");
+        // Let the first click leave the multi-click interval before pressing the same row again.
+        frames.idle(40, &mut show);
+        let mut to = scene.row(target).center();
+        if parent.is_some() {
+            to.y = if below { scene.row(target).bottom() + ROW_H } else { scene.row(target).top() + 1.0 };
+        }
+        pull(&mut frames, scene.row(grabbed).center(), to, &mut show);
+        let preview = match pending.borrow().as_ref() {
+            Some(PendingDrop::Reorder(moved)) => moved.clone(),
+            _ => panic!("the clamped sibling gap previews a move"),
+        };
+        assert_eq!(preview.parent, parent);
+        let mark = craft_ui::runtime::drag::mark(&frames.ctx).unwrap();
+        let y = match mark {
+            craft_ui::runtime::drag::DropMark::Line { from, .. } => from.y,
+            _ => panic!("siblings use an insertion line"),
+        };
+        if grabbed == 8 {
+            assert!(y > scene.row(6).top() && y <= scene.row(7).top(), "a child cannot enter another parent's run");
+        } else if grabbed == 2 {
+            assert!(y >= scene.row(5).bottom() && y <= scene.row(6).top(), "a child group is one complete sibling block");
+        } else {
+            assert!(y <= scene.row(1).top() || y >= scene.row(5).bottom(), "a root never lands inside G's subtree");
+        }
+        let_go(&mut frames, to, &mut show);
+        let events = scene.events.borrow();
+        let committed = events
+            .iter()
+            .find_map(|event| match event {
+                CollectionEvent::Reorder(edit) => edit.value(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(committed, &preview, "the mark and pending target resolve the release's move");
+        assert_eq!(committed.keys, vec![grabbed]);
+        assert!(committed.to != grabbed, "the drop changes the grabbed row's position");
+    }
 }

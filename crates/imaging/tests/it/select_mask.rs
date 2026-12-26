@@ -6,19 +6,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use craft_behavior::PixelSize;
+use craft_behavior::{CancelReason, PixelSize};
 use craft_host::{AppInfo, Host, InlineJobs};
 use craft_imaging::trace::MaskSource;
 use craft_imaging::ui::mask_view::MaskViewMode;
 use craft_imaging::ui::select_mask::{
-    EditMode, LimitRefused, RefineStroke, SelectMaskEdit, SelectMaskEvent, SelectMaskLimits, SelectMaskOp, SelectMaskOpen, SelectMaskPreviewRequest,
-    SelectMaskSession, SelectMaskSource, SelectMaskWorkspace,
+    EditMode, EditPhase, LimitRefused, RefineStroke, SelectMaskEdit, SelectMaskEvent, SelectMaskLimits, SelectMaskOp, SelectMaskOpen,
+    SelectMaskPreviewRequest, SelectMaskSession, SelectMaskSource, SelectMaskWorkspace,
 };
 use craft_imaging::ui::wide_angle::PreviewDone;
 use craft_ui::canvas::{PixelRect, RasterSource};
-use craft_ui::dialog::{DialogHost, HostedWorkspace};
+use craft_ui::dialog::{DialogHost, HostedWorkspace, StackDialog as _};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::env::Env;
 use craft_ui::runtime::pending::Job;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
@@ -125,6 +126,101 @@ fn press_label(fixture: &mut Fixture, label: &str) {
     let target = fixture.by_label(label).unwrap_or_else(|| panic!("a control named {label}"));
     fixture.click(&target);
     fixture.settle();
+}
+
+/// Sets `list` on the hosted workspace, as `ui.dialog.set` does.
+fn set_list(fixture: &Fixture, app: &Rc<RefCell<App>>, list: &[(&str, serde_json::Value)]) -> Result<(), String> {
+    let list: Vec<_> = list.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect();
+    let mut app = app.borrow_mut();
+    app.host.get_mut::<HostedWorkspace<SelectMaskWorkspace>>().expect("the workspace is open").set_json_fields(fixture.ctx(), &list)
+}
+
+/// The refused list's last edit goes past the limit of three. The edits, the step Redo goes to, the settings and the bar
+/// stay as they were, the panel shows no limit, and the app hears of none of it.
+#[trial]
+fn a_refused_list_leaves_select_and_mask_and_its_history() {
+    let (mut fixture, app, _) = open();
+    let yes = serde_json::json!(true);
+    assert_eq!(set_list(&fixture, &app, &[("invert", yes.clone()), ("clearSelection", yes.clone()), ("undo", yes.clone())]), Ok(()));
+    let brush = [("tool", serde_json::json!("brush"))];
+    let brush_size = || app.borrow().hosted().json_fields().expect("the workspace has fields")["size"].clone();
+    assert_eq!(set_list(&fixture, &app, &brush), Ok(()));
+    let size_before = brush_size();
+    assert_eq!(set_list(&fixture, &app, &[("tool", serde_json::json!("quick"))]), Ok(()));
+    fixture.settle();
+    app.borrow_mut().events.clear();
+    let shown = |fixture: &Fixture| fixture.texts().iter().map(|run| run.text.clone()).collect::<Vec<_>>();
+    let texts = shown(&fixture);
+
+    let state = || {
+        let app = app.borrow();
+        (app.hosted().json_fields(), app.hosted().workspace().session().clone())
+    };
+    let before = state();
+    let list = [
+        ("tool", serde_json::json!("brush")),
+        ("size", serde_json::json!(80.0)),
+        ("mode", serde_json::json!("subtract")),
+        ("hideView", yes.clone()),
+        ("invert", yes.clone()),
+        ("selectSubject", yes.clone()),
+        ("invert", yes.clone()),
+    ];
+    let limit = LimitRefused::Edits(3).message(&Env::of_root(fixture.ctx()));
+    assert_eq!(set_list(&fixture, &app, &list), Err(limit), "a fourth edit is past the limit");
+    assert_eq!(state(), before);
+    fixture.settle();
+    assert_eq!(app.borrow().events, Vec::new(), "the app hears of no edit");
+    assert_eq!(shown(&fixture), texts, "the panel shows no limit");
+    assert_eq!(set_list(&fixture, &app, &brush), Ok(()));
+    assert_eq!(brush_size(), size_before, "the brush keeps its size from before the list");
+    assert_eq!(set_list(&fixture, &app, &[("redo", yes)]), Ok(()));
+    assert_eq!(state().1.edits, [SelectMaskEdit::Invert, SelectMaskEdit::Clear], "Redo still brings back the undone edit");
+}
+
+/// A stroke under way goes on through a refused list whose undo abandoned it. A refused list whose tool ended it in the
+/// tool host leaves it canceled, and the app hears of the cancel once. A polygon between clicks stays open.
+#[trial]
+fn a_refused_list_during_a_gesture_keeps_it_or_reports_its_cancel() {
+    let (mut fixture, app, _) = open();
+    let unknown = ("noSuchField", serde_json::json!(1));
+    let edits = || app.borrow().hosted().workspace().session().edits.len();
+    let at = canvas_point(&fixture, Vec2::ZERO);
+    let to = at + Vec2::X * 30.0;
+    let press = |fixture: &mut Fixture| {
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::press(at)]);
+        fixture.frame(vec![pointer::moved(to)]);
+        app.borrow_mut().events.clear();
+    };
+    let ended = |events: &[SelectMaskEvent]| {
+        events.iter().filter(|event| !matches!(event, SelectMaskEvent::Edit(EditPhase::Update { .. }))).cloned().collect::<Vec<_>>()
+    };
+    press(&mut fixture);
+    assert!(set_list(&fixture, &app, &[("undo", serde_json::json!(true)), unknown.clone()]).is_err());
+    fixture.frame(vec![pointer::release(to)]);
+    fixture.idle(1);
+    let events = ended(&app.borrow().events);
+    assert!(matches!(events.as_slice(), [SelectMaskEvent::Edit(EditPhase::Commit { .. })]), "the release commits the stroke: {events:?}");
+    assert_eq!(edits(), 1);
+
+    press(&mut fixture);
+    fixture.settle();
+    assert!(!fixture.ctx().has_requested_repaint(), "a resting stroke asks for no pass");
+    assert!(set_list(&fixture, &app, &[("tool", serde_json::json!("hand")), unknown.clone()]).is_err());
+    assert!(fixture.ctx().has_requested_repaint(), "the cancel waits for a pass");
+    fixture.frame(vec![pointer::release(to)]);
+    fixture.idle(1);
+    let events = ended(&app.borrow().events);
+    assert!(matches!(events.as_slice(), [SelectMaskEvent::Edit(EditPhase::Cancel { reason: CancelReason::Removed, .. })]), "{events:?}");
+    assert_eq!(edits(), 1, "the canceled stroke is not recorded");
+
+    assert_eq!(set_list(&fixture, &app, &[("tool", serde_json::json!("polygonalLasso"))]), Ok(()));
+    fixture.settle();
+    fixture.click_at(at).click_at(to);
+    assert!(set_list(&fixture, &app, &[("tool", serde_json::json!("brush")), unknown]).is_err());
+    fixture.click_at(at + Vec2::Y * 40.0).key(Key::Enter, Modifiers::NONE).idle(1);
+    assert_eq!(edits(), 2, "the polygon's first two corners were kept");
 }
 
 #[trial]

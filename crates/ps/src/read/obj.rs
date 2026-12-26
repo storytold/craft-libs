@@ -2,7 +2,7 @@
 //! way the language requires: `dup` copies the reference, `getinterval` a window onto the same
 //! values.
 
-use std::cell::RefCell;
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -15,9 +15,36 @@ pub fn name(s: &[u8]) -> Name {
     Rc::from(s)
 }
 
+/// The values of a string or an array, which counts how often it was opened for writing.
+#[derive(Debug)]
+pub struct Storage<T> {
+    values: RefCell<Vec<T>>,
+    writes: Cell<u64>,
+}
+
+impl<T> Storage<T> {
+    fn new(values: Vec<T>) -> Self {
+        Storage { values: RefCell::new(values), writes: Cell::new(0) }
+    }
+
+    pub fn borrow(&self) -> Ref<'_, Vec<T>> {
+        self.values.borrow()
+    }
+
+    pub fn borrow_mut(&self) -> RefMut<'_, Vec<T>> {
+        self.writes.set(self.writes.get().wrapping_add(1));
+        self.values.borrow_mut()
+    }
+
+    /// A number that stays the same while the values do.
+    pub fn writes(&self) -> u64 {
+        self.writes.get()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PStr {
-    pub buf: Rc<RefCell<Vec<u8>>>,
+    pub buf: Rc<Storage<u8>>,
     pub off: usize,
     pub len: usize,
 }
@@ -25,7 +52,7 @@ pub struct PStr {
 impl PStr {
     pub fn new(bytes: Vec<u8>) -> Self {
         let len = bytes.len();
-        PStr { buf: Rc::new(RefCell::new(bytes)), off: 0, len }
+        PStr { buf: Rc::new(Storage::new(bytes)), off: 0, len }
     }
 
     /// The bytes in view (empty when the window no longer fits its storage).
@@ -73,7 +100,7 @@ impl PStr {
 
 #[derive(Clone, Debug)]
 pub struct PArr {
-    pub buf: Rc<RefCell<Vec<Obj>>>,
+    pub buf: Rc<Storage<Obj>>,
     pub off: usize,
     pub len: usize,
 }
@@ -81,7 +108,7 @@ pub struct PArr {
 impl PArr {
     pub fn new(v: Vec<Obj>) -> Self {
         let len = v.len();
-        PArr { buf: Rc::new(RefCell::new(v)), off: 0, len }
+        PArr { buf: Rc::new(Storage::new(v)), off: 0, len }
     }
 
     pub fn get(&self, i: usize) -> Option<Obj> {

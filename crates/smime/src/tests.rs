@@ -18,6 +18,34 @@ use x509_cert::attr::Attribute;
 
 use crate::{Anchors, Checked, Context, Signed, check};
 
+/// A synthetic 2048-bit RSA key made for this test (`openssl genrsa 2048`, e = 65537) and its
+/// PKCS #1 v1.5 SHA-256 signature of `message 33`, whose first byte is zero.
+const RSA_N: &str = "99c3ed0f4d0ccfa5f5be24c1c376377d4795cf4ff92cf856cd4204f4712ad463b25fb1068147730c9df21c3c3293980d271ddecea06aabe4ad2b0a4be0b2f845e450658f7545d5f92500a57a49fc273ea619e8c8845d64ba6b30fa68082d368b8da0a68a4ae6a913a27166f4a189e1dcf2add253c3be68fd94f2a5da936fea89f277b127cfa18673301790749c3fdb8656563e254f1695dd740a4cd9714cb564c6bb8b0a0e52144490d9ee2bd12fb430fe54dddb698308a7a7a67300766c93fd7216c9ca4cc8aec063d60aef6f527956aa6d4c91ec81999e5c0e71254b6dcf09ea738d278cf5394e6bd58efc181edfd836e5b75586a22dc506762f376e4b5ead";
+const RSA_SIGNATURE: &str = "00576944d47f4836f6027054d19029b16ea6f3d2528f9012937685e79d9dca4cf4b457f5a1043fb3650f1b9adb4c00e2f389b78fcfda09bff8a0d9ac753ce9260da9c83c4bb5cc60ea90f7e39cf8705f71ce048667a68a83cc6678bac396f4aeeb1d6d55471c27a2e3d384a1fb8a7c004398807d9666851bced5864b97cedf49d81ead93ebbe17ddb3eb92a0f5006a83eea1e9ab5e5e3db98a0f811c5d20c2b38b010cc622e8b7bc5d8fb0b245afdb530adf4f965699ca145efd036d39737226d30769697ab6fd959b2682707652f984112840b5a3181475af4d111f8b2e51fec607f296d61862b7403a37f73f12d1fa62ddc9ce6a1a353b7624605b66829ea0";
+
+/// Some signers drop the leading zero byte of a signature's value: the number is the same.
+#[test]
+fn an_rsa_signature_without_its_leading_zero_byte_is_checked() {
+    use crate::algorithms::{Fault, verify};
+    let unhex = |s: &str| -> Vec<u8> { (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect() };
+    let modulus = unhex(RSA_N);
+    let pkcs1 =
+        pkcs1::RsaPublicKey { modulus: der::asn1::UintRef::new(&modulus).unwrap(), public_exponent: der::asn1::UintRef::new(&[1, 0, 1]).unwrap() };
+    let algorithm = |arc: &str| AlgorithmIdentifierOwned { oid: ObjectIdentifier::new_unwrap(arc), parameters: Some(Any::null()) };
+    let key = spki::SubjectPublicKeyInfoOwned {
+        algorithm: algorithm("1.2.840.113549.1.1.1"),
+        subject_public_key: der::asn1::BitString::from_bytes(&pkcs1.to_der().unwrap()).unwrap(),
+    };
+    let signature = unhex(RSA_SIGNATURE);
+    let check = |data: &[u8], signature: &[u8]| verify(&key, &algorithm("1.2.840.113549.1.1.11"), None, data, signature);
+    assert_eq!(check(b"message 33", &signature), Ok(()));
+    assert_eq!(check(b"message 33", &signature[1..]), Ok(()), "without its zero byte");
+    assert_eq!(check(b"message 34", &signature[1..]), Err(Fault::Invalid), "of something else");
+    assert_eq!(check(b"message 33", &signature[2..]), Err(Fault::Invalid), "with a byte that counts left out");
+    assert_eq!(check(b"message 33", &[&[0], &signature[..]].concat()), Err(Fault::Invalid), "longer than the key");
+    assert_eq!(check(b"message 33", &[]), Err(Fault::Invalid), "empty");
+}
+
 const CA: &[u8] = include_bytes!("../testdata/ca.rsa.der");
 const ALICE: &[u8] = include_bytes!("../testdata/alice.sign.der");
 const DETACHED: &[u8] = include_bytes!("../testdata/detached.eml");

@@ -8,15 +8,13 @@
 
 use super::document::Record;
 use super::tables::dim_var_name;
-use super::{Color, Groups, Point, parse_handle, xdata, xdata_list};
+use super::{Color, Groups, Point, outside_app, own_tags, parse_handle, subclass_at, xdata, xdata_list};
 use crate::Tag;
 
 /// The groups of a record's subclass `marker` and everything after it up to the next marker;
 /// the whole record when it has no such marker.
 fn own<'a>(r: &Record<'a>, marker: &str) -> &'a [Tag] {
-    let Some(at) = r.tags.iter().position(|t| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == marker)) else { return r.tags };
-    let rest = r.tags.get(at + 1..).unwrap_or(&[]);
-    rest.get(..rest.iter().position(|t| t.code == 100).unwrap_or(rest.len())).unwrap_or(rest)
+    if subclass_at(r.tags, marker).is_some() { r.groups().subclass(marker).0 } else { r.tags }
 }
 
 /// The plot settings of a LAYOUT (its page setup), or a PLOTSETTINGS object: the
@@ -112,7 +110,7 @@ impl Group {
             description: g.s(300).unwrap_or_default(),
             unnamed: g.i_or(70, 0) == 1,
             selectable: g.i_or(71, 1) != 0,
-            members: g.0.iter().filter(|t| t.code == 340).filter_map(|t| parse_handle(&t.str())).collect(),
+            members: outside_app(g.0).filter(|(_, t)| t.code == 340).filter_map(|(_, t)| parse_handle(&t.str())).collect(),
         }
     }
 }
@@ -160,11 +158,10 @@ pub struct SortEntsTable {
 impl SortEntsTable {
     /// `None` for a record without the `AcDbSortentsTable` marker.
     pub fn read(r: &Record<'_>) -> Option<SortEntsTable> {
-        let start = r.tags.iter().position(|t| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == "AcDbSortentsTable"))?;
-        let tail = r.tags.get(start + 1..)?;
+        let tail = r.tags.get(subclass_at(r.tags, "AcDbSortentsTable")? + 1..)?;
         let mut entries = Vec::new();
         let mut entity = None;
-        for t in tail {
+        for (_, t) in outside_app(tail) {
             match t.code {
                 331 => entity = parse_handle(&t.str()),
                 5 => entries.extend(entity.take().zip(parse_handle(&t.str()))),
@@ -201,8 +198,8 @@ pub struct SpatialFilter {
 
 impl SpatialFilter {
     pub fn read(r: &Record<'_>) -> SpatialFilter {
-        let tags = own(r, "AcDbSpatialFilter");
-        let g = Groups(tags);
+        let tags = own_tags(own(r, "AcDbSpatialFilter"));
+        let g = Groups(&tags);
         // 72 and 73 switch the front and back clips on; each distance follows its switch.
         let after = |code: i32| tags.iter().position(|t| t.code == code).map(|i| (tags.get(i).is_some_and(|t| t.i64() != 0), i + 1));
         let front = after(72).and_then(|(on, i)| tags.get(i).filter(|t| on && t.code == 40).map(Tag::f64));
@@ -250,7 +247,7 @@ pub struct OsnapRef {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DimAssoc {
     pub handle: Option<u64>,
-    /// Group 330 after the marker: the dimension.
+    /// Group 330 after the marker, or the last 330 before the references without one: the dimension.
     pub dimension: Option<u64>,
     /// Group 90: bit n is set when the nth definition point has a reference (in the order the
     /// references follow).
@@ -265,9 +262,9 @@ pub struct DimAssoc {
 
 impl DimAssoc {
     pub fn read(r: &Record<'_>) -> DimAssoc {
-        let start = r.tags.iter().position(|t| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == "AcDbDimAssoc")).unwrap_or(0);
-        let tail = r.tags.get(start..).unwrap_or(&[]);
-        let starts: Vec<usize> = tail.iter().enumerate().filter(|(_, t)| t.code == 1).map(|(i, _)| i).collect();
+        let marker = subclass_at(r.tags, "AcDbDimAssoc");
+        let tail = r.tags.get(marker.unwrap_or(0)..).unwrap_or(&[]);
+        let starts: Vec<usize> = outside_app(tail).filter(|(_, t)| t.code == 1).map(|(i, _)| i).collect();
         let head = Groups(tail.get(..starts.first().copied().unwrap_or(tail.len())).unwrap_or(tail));
         let refs = starts
             .iter()
@@ -287,7 +284,7 @@ impl DimAssoc {
             .collect();
         DimAssoc {
             handle: r.handle(),
-            dimension: head.handle(330),
+            dimension: head.own_330(marker.is_some()),
             flags: head.i_or(90, 0),
             trans_space: head.i_or(70, 0) != 0,
             rotated_type: head.i_or(71, 0),
@@ -322,7 +319,7 @@ impl Scale {
 pub struct MLineElement {
     /// Group 49: the offset from the multiline's path.
     pub offset: f64,
-    /// Group 62 (ByLayer when absent).
+    /// Group 420 (true color), else group 62, else ByLayer. A group that is no number is skipped.
     pub color: Color,
     /// Group 6 (`BYLAYER` when absent), as written.
     pub linetype: String,
@@ -339,7 +336,8 @@ pub struct MLineStyle {
     /// Group 70: 1 filled, 2 joints shown, 16 start line cap, 32 start inner arcs, 64 start
     /// outer arc, 256 end line cap, 512 end inner arcs, 1024 end outer arc.
     pub flags: i64,
-    /// The 62 before the first element: the fill colour.
+    /// The fill color, from the 420 and 62 before the first element, as
+    /// [`MLineElement::color`] has them.
     pub fill: Color,
     /// Groups 51 and 52: the start and end cap angles, in degrees.
     pub start_angle: f64,
@@ -362,11 +360,19 @@ impl MLineStyle {
             end_angle: g.f_or(52, 90.0),
             elements: Vec::new(),
         };
-        for t in body {
+        for (_, t) in outside_app(body) {
             match (t.code, st.elements.last_mut()) {
                 (49, _) => st.elements.push(MLineElement { offset: t.f64(), color: Color::ByLayer, linetype: "BYLAYER".into() }),
-                (62, Some(e)) => e.color = Color::from_index(t.i64()),
-                (62, None) => st.fill = Color::from_index(t.i64()),
+                (62 | 420, e) => {
+                    let color = e.map_or(&mut st.fill, |e| &mut e.color);
+                    // A damaged value leaves the color as it is.
+                    match t.checked_i64() {
+                        Some(v) if t.code == 420 => *color = Color::from_true(v),
+                        // A true color already read for this line wins over its index.
+                        Some(v) if !matches!(color, Color::Rgb(_)) => *color = Color::from_index(v),
+                        _ => {}
+                    }
+                }
                 (6, Some(e)) => e.linetype = t.str(),
                 _ => {}
             }

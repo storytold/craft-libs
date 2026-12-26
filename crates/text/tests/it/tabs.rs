@@ -1,11 +1,12 @@
 //! The Tabs dialog: its focus (it opens on the default interval, Set moves into the new stop's row), staged edits, Set and
-//! Clear, and a held OK.
+//! Clear, a refused list of fields, and a held OK.
 
 use craft_text::ui::ruler::{TabAlign, TabLeader, TabStop};
 use craft_text::ui::tabs_dialog::{TabStopsDialog, TabStopsResult};
 use craft_ui::dialog::{DialogResult, DialogStack, StackDialog as _};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
+use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -102,6 +103,71 @@ fn set_adds_the_next_free_multiple_and_clear_keeps_the_position_cleared() {
     let positions: Vec<f32> = answer.stops.iter().map(|stop| stop.position).collect();
     assert_eq!(positions, vec![72.0, 144.0, 216.0], "Set steps past the last stop, and past a position that was cleared");
     assert_eq!(answer.cleared, vec![180.0], "Clear keeps the position to be cleared");
+}
+
+/// A list that sets one stop, at `position`, another interval and its row, then a field the dialog refuses.
+fn refused_list(position: f32) -> [(String, Value); 4] {
+    [
+        ("stops", json!([stop(position, TabAlign::Left, TabLeader::None)])),
+        ("default_interval", json!(10.0)),
+        ("selected", json!(0)),
+        ("noSuchField", json!(1)),
+    ]
+    .map(|(field, value)| (field.to_owned(), value))
+}
+
+/// A list whose last field is refused leaves the stops, the selected one, the interval, the positions to be cleared and
+/// a shown refusal of OK as they were; the same list without that field applies and ends the refusal.
+#[trial]
+fn a_refused_list_leaves_the_stops_the_selection_and_the_refusal() {
+    let stops = [72.0, 144.0, 216.0].map(|at| stop(at, TabAlign::Left, TabLeader::None));
+    let (mut fixture, dialog, _) = shown(TabStopsDialog::new(stops.to_vec(), 36.0).held_ok());
+    let ctx = fixture.ctx().clone();
+    dialog.borrow_mut().select(Some(2));
+    dialog.borrow_mut().clear();
+    dialog.borrow_mut().select(Some(1));
+    fixture.idle(4);
+    press(&mut fixture, "OK");
+    let filed = dialog.borrow_mut().take_ok().expect("OK filed a result");
+    assert_eq!(filed.cleared, vec![216.0]);
+    dialog.borrow_mut().answer_ok(Err("Not allowed".into()));
+    fixture.idle(4);
+    let before = dialog.borrow().json_fields();
+
+    let list = refused_list(216.0);
+    assert!(dialog.borrow_mut().set_json_fields(&ctx, &list).is_err(), "the unknown field refuses the list");
+    assert_eq!(dialog.borrow().json_fields(), before, "the stops, the interval and the second stop's selection are back");
+    fixture.idle(4);
+    assert!(fixture.by_label("Not allowed").is_some(), "the refusal is still shown");
+    assert_eq!(dialog.borrow_mut().result(), filed, "the cleared position is still to be cleared");
+
+    assert_eq!(dialog.borrow_mut().set_json_fields(&ctx, &list[..3]), Ok(()), "every other field is taken");
+    fixture.idle(4);
+    assert!(fixture.by_label("Not allowed").is_none(), "the taken list ends the refusal");
+    let taken = dialog.borrow_mut().result();
+    assert_eq!((taken.stops.len(), taken.default_interval), (1, 10.0));
+    assert_eq!(taken.cleared, vec![72.0, 144.0], "a stop holds 216 pt again, and none holds the other two");
+}
+
+/// Escape still takes back the position being typed after a refused list, and Set's new stop still takes the focus.
+#[trial]
+fn a_refused_list_keeps_a_running_position_edit() {
+    let stops = vec![stop(72.0, TabAlign::Left, TabLeader::None), stop(144.0, TabAlign::Left, TabLeader::None)];
+    let (mut fixture, dialog, _) = shown(TabStopsDialog::new(stops.clone(), 36.0));
+    let ctx = fixture.ctx().clone();
+    press(&mut fixture, "Tab stop position:");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("200").idle(4);
+    assert!(dialog.borrow_mut().set_json_fields(&ctx, &refused_list(36.0)).is_err());
+    fixture.idle(4);
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(dialog.borrow_mut().result().stops, stops, "Escape restores the position the edit began from");
+
+    let (mut fixture, dialog, _) = shown(TabStopsDialog::new(Vec::new(), 36.0));
+    dialog.borrow_mut().new_stop();
+    assert!(dialog.borrow_mut().set_json_fields(&ctx, &refused_list(36.0)).is_err());
+    fixture.idle(4);
+    let labels = ["Default tab stops:", "Tab stop position:"];
+    assert_eq!(focused(&fixture, &labels), Some("Tab stop position:"), "the new stop's position takes the focus");
 }
 
 #[trial]

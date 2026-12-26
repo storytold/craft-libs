@@ -6,13 +6,14 @@
 //! width, caps and joins; dashes as separate lines). Objects take the lowest free slot of the
 //! object table, as players number them: slots 0 and 1 hold a null pen and a null brush, our pen
 //! and brush come after and are deleted when replaced. Images are StretchDIB records of 24-bit
-//! bitmaps composited over white.
+//! bitmaps composited over white. An inverted path is filled under the R2_NOT mix mode, and the mode
+//! goes back to R2_COPYPEN after it.
 
 use kurbo::{Affine, BezPath, Point, Rect};
 
-use super::emf::{PS_ENDCAP_FLAT, PS_ENDCAP_SQUARE, PS_JOIN_BEVEL, PS_JOIN_MITER, SRCCOPY, colorref};
+use super::emf::{INVERT_BRUSH, PS_ENDCAP_FLAT, PS_ENDCAP_SQUARE, PS_JOIN_BEVEL, PS_JOIN_MITER, R2_COPYPEN, R2_NOT, SRCCOPY, colorref};
 use super::{Image, Op, Out, Pen, Wmf, dib};
-use crate::{Cap, Join};
+use crate::{Cap, Join, MAX_PATH_OPS};
 
 /// The key a placeable header starts with.
 pub(crate) const PLACEABLE_KEY: u32 = 0x9AC6_CDD7;
@@ -21,6 +22,7 @@ pub(crate) const PLACEABLE_KEY: u32 = 0x9AC6_CDD7;
 pub(crate) const EOF: u16 = 0x0000;
 pub(crate) const SETBKMODE: u16 = 0x0102;
 pub(crate) const SETMAPMODE: u16 = 0x0103;
+pub(crate) const SETROP2: u16 = 0x0104;
 pub(crate) const SETPOLYFILLMODE: u16 = 0x0106;
 pub(crate) const SETWINDOWORG: u16 = 0x020B;
 pub(crate) const SETWINDOWEXT: u16 = 0x020C;
@@ -56,6 +58,47 @@ pub(crate) fn units_per_inch(w: f64, h: f64) -> u16 {
 /// The XOR of the first ten 16-bit words of a placeable header.
 pub(crate) fn checksum(header: &[u8]) -> u16 {
     header.as_chunks::<2>().0.iter().take(10).fold(0, |acc, w| acc ^ u16::from_le_bytes(*w))
+}
+
+/// `polys` with neighbors joined until one record counts them ([`u16::MAX`]), as each join adds
+/// points, or until no more fit in [`MAX_POINTS`] points. The interior stays the same under both
+/// fill rules: the line out to each polygon is also the line back. Every polygon has a point.
+fn joined(polys: Vec<Vec<[i16; 2]>>) -> Vec<Vec<[i16; 2]>> {
+    let mut excess = polys.len().saturating_sub(usize::from(u16::MAX));
+    let mut out: Vec<Vec<[i16; 2]>> = vec![];
+    for p in polys {
+        match out.last_mut() {
+            Some(q) if excess > 0 && q.len() + p.len() + 3 <= MAX_POINTS => {
+                excess -= 1;
+                let start = q[0];
+                if q.last() != Some(&start) {
+                    q.push(start);
+                }
+                q.extend_from_slice(&p);
+                q.extend([p[0], start]);
+            }
+            _ => out.push(p),
+        }
+    }
+    out
+}
+
+/// The points of a figure, thinned to [`MAX_POINTS`]: its outline changes when it has more.
+fn thinned(mut v: Vec<[i16; 2]>) -> Vec<[i16; 2]> {
+    if v.len() > MAX_POINTS {
+        let step = v.len().div_ceil(MAX_POINTS - 1);
+        let last = v.last().copied();
+        v = v.into_iter().step_by(step).collect();
+        v.extend(last);
+    }
+    v
+}
+
+/// Whether one POLYPOLYGON record holds polygons of `lens` points: it counts them, and the points of
+/// each, in 16 unsigned bits, and the reader leaves out a record of more than [`MAX_PATH_OPS`] points.
+pub(super) fn fits_one_record(mut lens: impl ExactSizeIterator<Item = usize>) -> bool {
+    let most = usize::from(u16::MAX);
+    lens.len() <= most && lens.try_fold(0, |sum, n| (n <= most).then_some(sum + n)).is_some_and(|sum| sum <= MAX_PATH_OPS)
 }
 
 /// What a pen object is made of.
@@ -130,7 +173,11 @@ pub(crate) fn write(ops: &[Op], region: Rect) -> Wmf {
     let mut lost = Wmf::default();
     for op in ops {
         match op {
-            Op::Fill { path, even_odd, rgb } => wr.fill(path, *even_odd, *rgb),
+            Op::Fill { path, even_odd, rgb } => {
+                let polys: Vec<_> = wr.polygons(path).into_iter().map(thinned).collect();
+                wr.fill(&polys, *even_odd, *rgb);
+            }
+            Op::Invert { path, even_odd } => lost.oversized_inversions |= !wr.invert(path, *even_odd),
             Op::Stroke { path, pen } => wr.stroke(path, pen),
             Op::Image { image, xf, opacity } => {
                 // The record's sizes are 16-bit.
@@ -227,7 +274,7 @@ impl Writer {
         [c(q.x), c(q.y)]
     }
 
-    /// The device points of `pts`, repeats dropped, thinned to what one record holds.
+    /// The device points of `pts`, repeats dropped.
     fn points(&self, pts: &[Point]) -> Vec<[i16; 2]> {
         let mut v: Vec<[i16; 2]> = vec![];
         for p in pts {
@@ -235,12 +282,6 @@ impl Writer {
             if v.last() != Some(&d) {
                 v.push(d);
             }
-        }
-        if v.len() > MAX_POINTS {
-            let step = v.len().div_ceil(MAX_POINTS - 1);
-            let last = v.last().copied();
-            v = v.into_iter().step_by(step).collect();
-            v.extend(last);
         }
         v
     }
@@ -314,8 +355,30 @@ impl Writer {
         self.select_pen(slot);
     }
 
-    fn fill(&mut self, bp: &BezPath, even_odd: bool, rgb: [u8; 3]) {
-        let polys: Vec<Vec<[i16; 2]>> = super::flatten(bp, FLATNESS / self.k).iter().map(|(p, _)| self.points(p)).filter(|p| p.len() > 2).collect();
+    /// The polygons of `bp`, curves flattened, each with all its points.
+    fn polygons(&self, bp: &BezPath) -> Vec<Vec<[i16; 2]>> {
+        super::flatten(bp, FLATNESS / self.k).iter().map(|(p, _)| self.points(p)).filter(|p| p.len() > 2).collect()
+    }
+
+    /// Invert what is below `bp`, in one record: a second one would invert back what it shares with
+    /// the first. False, with nothing written, when one record cannot hold the path with every point
+    /// of its figures: thinned, they would invert another area.
+    fn invert(&mut self, bp: &BezPath, even_odd: bool) -> bool {
+        let polys = joined(self.polygons(bp));
+        if polys.is_empty() {
+            return true;
+        }
+        if !fits_one_record(polys.iter().map(Vec::len)) {
+            return false;
+        }
+        self.record(SETROP2, |o| o.u16(R2_NOT));
+        self.fill(&polys, even_odd, INVERT_BRUSH);
+        self.record(SETROP2, |o| o.u16(R2_COPYPEN));
+        true
+    }
+
+    /// Fill `polys` with `rgb`.
+    fn fill(&mut self, polys: &[Vec<[i16; 2]>], even_odd: bool, rgb: [u8; 3]) {
         if polys.is_empty() {
             return;
         }
@@ -341,8 +404,11 @@ impl Writer {
 
     fn stroke(&mut self, bp: &BezPath, pen: &Pen) {
         let path = super::dashed(bp, pen.dash.as_ref());
-        let lines: Vec<(Vec<[i16; 2]>, bool)> =
-            super::flatten(&path, FLATNESS / self.k).iter().map(|(p, closed)| (self.points(p), *closed)).filter(|(p, _)| p.len() > 1).collect();
+        let lines: Vec<(Vec<[i16; 2]>, bool)> = super::flatten(&path, FLATNESS / self.k)
+            .iter()
+            .map(|(p, closed)| (thinned(self.points(p)), *closed))
+            .filter(|(p, _)| p.len() > 1)
+            .collect();
         if lines.is_empty() {
             return;
         }

@@ -405,7 +405,8 @@ impl Component for BlurPinsOverlay<'_> {
                         .priority(mark.priority)
                         .cursor(cursor)
                         .drag_cursor(cursor)
-                        .focusable();
+                        .focusable()
+                        .deletes();
                     if selected == Some(pin) {
                         part.selected();
                     }
@@ -514,6 +515,7 @@ impl Scene<'_> {
         let (dash, period) = (self.style.dash.max(f32::EPSILON), (self.style.dash + self.style.dash_gap).max(f32::EPSILON));
         let along = (to - from) / length.max(f32::EPSILON);
         let mut start = 0.0;
+        #[expect(clippy::while_float, reason = "one turn for each of the theme's dashes along a line cut to the view")]
         while start < length {
             let end = (start + dash).min(length);
             self.line(PaintShape::Path(vec![from + along * start, from + along * end]));

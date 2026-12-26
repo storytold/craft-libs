@@ -1,10 +1,12 @@
 //! [`SettingsFiles`]: the file access a [`SettingsStore`](crate::SettingsStore) goes through, so an
 //! app can route its settings elsewhere (PhotoCraft's `Services` file closures, browser storage).
 
-#[cfg(target_arch = "wasm32")]
+mod items;
 mod local_storage;
 
+pub use items::Items;
 #[cfg(target_arch = "wasm32")]
+pub use items::LocalStorage;
 pub use local_storage::LocalStorageFiles;
 
 use std::any::Any;
@@ -18,8 +20,13 @@ use std::path::{Path, PathBuf};
 /// before overwrite, a damaged file moved aside, owner-only permissions) and asks this trait only
 /// for the operations.
 pub trait SettingsFiles: Send + Sync {
-    /// The file's text; `Ok(None)` when it doesn't exist.
-    fn read(&self, path: &Path) -> io::Result<Option<String>>;
+    /// Reads raw bytes, preserving missing paths and I/O failures.
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
+
+    /// The file's text; `Ok(None)` when it doesn't exist and `InvalidData` for invalid UTF-8.
+    fn read(&self, path: &Path) -> io::Result<Option<String>> {
+        self.read_bytes(path)?.map(|bytes| String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))).transpose()
+    }
     /// Replaces the file atomically; a new file is owner-only.
     fn write(&self, path: &Path, text: &str) -> io::Result<()>;
     /// Renames a damaged file aside and returns the new path
@@ -52,11 +59,10 @@ pub struct DiskFiles;
 #[cfg(not(target_arch = "wasm32"))]
 impl SettingsFiles for DiskFiles {
     /// A file larger than [`MAX_CONFIG_BYTES`](crate::store::MAX_CONFIG_BYTES) fails with
-    /// `ErrorKind::FileTooLarge` without being read into memory; text that is not UTF-8 fails with
-    /// `ErrorKind::InvalidData`, as `std::fs::read_to_string` does.
-    fn read(&self, path: &Path) -> io::Result<Option<String>> {
+    /// `ErrorKind::FileTooLarge` without being read into memory.
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         use std::io::Read as _;
-        let file = match std::fs::File::open(path) {
+        let file = match open_disk_file(std::fs::OpenOptions::new().read(true), path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
@@ -65,21 +71,27 @@ impl SettingsFiles for DiskFiles {
         if file.metadata()?.len() > limit {
             return Err(crate::store::too_large());
         }
-        // The length can change after the check, or be unknown (a pipe), so the read is capped too.
+        // The file can grow after the check, so the read is capped too.
         let mut bytes = Vec::new();
         file.take(limit + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > limit {
             return Err(crate::store::too_large());
         }
-        String::from_utf8(bytes).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        Ok(Some(bytes))
     }
 
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {
         use std::io::Write as _;
-        craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private).atomic_write_with(path, |file| {
+        let options = craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private);
+        let written = options.atomic_write_with(path, |file| {
             restrict_permissions(file)?;
             file.write_all(text.as_bytes())
-        })
+        });
+        // The new settings are in place, so the store's baseline follows them.
+        match written {
+            Err(e) if craft_atomic::written_but_not_flushed(&e) => Ok(()),
+            written => written,
+        }
     }
 
     fn create_dir(&self, dir: &Path) -> io::Result<()> {
@@ -104,7 +116,7 @@ impl SettingsFiles for DiskFiles {
     fn lock(&self, path: &Path) -> Option<Box<dyn Any + Send>> {
         let name = path.file_name().map_or_else(|| "config.toml".into(), |n| n.to_string_lossy().into_owned());
         let lock = path.with_file_name(format!(".{name}.lock"));
-        let file = match std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock) {
+        let file = match open_disk_file(std::fs::OpenOptions::new().create(true).truncate(false).write(true), &lock) {
             Ok(file) => file,
             Err(e) => {
                 log::warn!("settings: cannot open {}, saving without it: {e}", lock.display());
@@ -123,6 +135,21 @@ impl SettingsFiles for DiskFiles {
             }
         }
     }
+}
+
+/// Check the opened file. A path check alone can miss a pipe put in place before the open.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_disk_file(options: &mut std::fs::OpenOptions, path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "settings path is not a regular file"));
+    }
+    Ok(file)
 }
 
 /// How long a save waits for another process's save to finish before going ahead anyway: a save takes

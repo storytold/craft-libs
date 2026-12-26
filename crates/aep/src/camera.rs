@@ -33,7 +33,7 @@ impl<'f, 'a> Layer<'f, 'a> {
         let Some(PropNode::Group(transform)) = self.properties()?.get("ADBE Transform Group") else { return None };
         let Some(PropNode::Property(position)) = transform.get("ADBE Position") else { return None };
         let v = position.static_value()?;
-        let stored = *v.as_slice().first_chunk::<3>()?;
+        let stored = *v.first_chunk::<3>()?;
         let h = position.header()?;
         let derived = h.get(76) == Some(&1) && h.get(77) == Some(&1) && position.expression().is_none();
         Some(CameraPosition { stored, auto_state: derived })

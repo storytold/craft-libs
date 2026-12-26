@@ -6,7 +6,7 @@ use craft_ui::contract::overlay::{Dismiss, Outside};
 use craft_ui::contract::{Common, Component, Cx, MeasureCx, Overlay, OverlayUi, Overlays as _, PartsCx, Props as _, Role, Show as _};
 use craft_ui::menu::MenuItem;
 use craft_ui::style::StyleCx;
-use craft_ui::testing::pointer::{moved, press, release};
+use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Frames, trial};
 use egui::{Pos2, Rect, Response, Ui, Vec2};
 use std::cell::Cell;
@@ -53,7 +53,8 @@ impl Component for Titles<'_> {
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         for (key, at, index) in [(FIRST, TITLES.min, 0), (SECOND, TITLES.min + Vec2::new(70.0, 0.0), 1)] {
             let rect = Rect::from_min_size(at, Vec2::new(60.0, 20.0));
-            let part = cx.part(key, rect).sense(Sense::CLICK | Sense::HOVER).priority(HitPriority::new(HitLevel::Body, 0)).toggles_at("menu", index);
+            let sense = Sense::CLICK | Sense::HOVER | Sense::CONTEXT_CLICK;
+            let part = cx.part(key, rect).sense(sense).priority(HitPriority::new(HitLevel::Body, 0)).toggles_at("menu", index);
             if self.on_click {
                 part.on_click();
             }
@@ -116,4 +117,25 @@ fn a_part_that_toggles_on_click_opens_on_the_release() {
     frames.frame(vec![release(FIRST_AT)], &mut show);
     frames.idle(2, &mut show);
     assert!(rows.shown[0].get(), "the click's release opened it");
+}
+
+/// A part that also senses a secondary click, as a panel's icon does for its menu, does not open its popup on one.
+#[trial]
+fn a_secondary_click_opens_no_parts_popup() {
+    for on_click in [false, true] {
+        let (mut frames, rows) = (Frames::new(), Rows::default());
+        let mut show = show_titles(&rows, on_click);
+        frames.idle(3, &mut show);
+        frames.frame(vec![moved(FIRST_AT)], &mut show);
+        frames.frame(vec![secondary(FIRST_AT, true)], &mut show);
+        frames.idle(2, &mut show);
+        assert!(!rows.shown[0].get(), "on_click {on_click}: the secondary press leaves the popup closed");
+        frames.frame(vec![secondary(FIRST_AT, false)], &mut show);
+        frames.idle(2, &mut show);
+        assert!(!rows.shown[0].get(), "on_click {on_click}: and so does its release");
+        frames.frame(vec![press(FIRST_AT)], &mut show);
+        frames.frame(vec![release(FIRST_AT)], &mut show);
+        frames.idle(2, &mut show);
+        assert!(rows.shown[0].get(), "on_click {on_click}: a primary click opens it");
+    }
 }
