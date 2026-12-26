@@ -1234,10 +1234,11 @@ impl Body<'_> {
         let nearest = |near: [f32; 3]| Srgba::rgb(near[0], near[1], near[2]);
         let mut warnings = Vec::new();
         if let Some(near) = self.gamut.nearest(color) {
-            warnings.push(ColorWarning::new(self.dialog.out_of_gamut.clone(), near));
+            warnings.push(ColorWarning::new(self.dialog.out_of_gamut.clone(), near).icon_tip(self.dialog.out_of_gamut_icon.clone()));
         }
         if web && let Some(near) = not_web_safe(rgb) {
-            warnings.push(ColorWarning::web_colors(self.dialog.not_web_color.clone(), nearest(near)));
+            let icon_tip = self.dialog.not_web_color_icon.clone();
+            warnings.push(ColorWarning::web_colors(self.dialog.not_web_color.clone(), nearest(near)).icon_tip(icon_tip));
         }
         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
             if warnings.is_empty() {
