@@ -371,7 +371,7 @@ impl Default for SaveImagesOptions {
             quality: 8,
             limit_size: false,
             limit_kb: 500,
-            space: SaveSpace::Srgb,
+            space: SaveSpace::AdobeRgb,
             depth: SaveDepth::Bits8,
             intent: SaveIntent::Perceptual,
             resize: false,
