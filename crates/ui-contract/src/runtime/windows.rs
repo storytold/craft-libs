@@ -56,6 +56,8 @@ pub use native::note_x11_root;
 #[cfg(windows)]
 #[doc(hidden)]
 pub use native::route_root;
+#[cfg(feature = "testing")]
+pub(crate) use native::script_x11_root;
 pub use native::{WindowAction, act, double_click_action};
 pub use placement::StandardRestart;
 use placement::record_placement;
@@ -184,7 +186,7 @@ pub(crate) struct Shared {
     /// The frame when the last root pass's top modal opened.
     modal_opened: Option<u64>,
     /// The root window's X11 window, which owns the floating document windows there.
-    x11_root: Option<craft_window::native::X11Window>,
+    x11_root: Option<native::OnX11>,
     /// The app-modal and popup layers the root window showed in the last root pass, which the palette windows yield to
     /// ([`PalettesYield`]).
     palettes_yield: PalettesYield,
@@ -312,7 +314,7 @@ pub(crate) struct Record {
     /// Whether the builder names an opener that has an OS window in the current pass.
     has_os_owner: bool,
     /// The window's X11 window, once it is marked as belonging to the root window ([`native::own_on_x11`]).
-    x11_owned: Option<craft_window::native::X11Window>,
+    x11_owned: Option<native::OnX11>,
     /// The search for the X11 window while it is not marked.
     x11_search: craft_window::native::X11Search,
     /// How many times this viewport's OS window has counted as recreated. The root window's count stays zero.
@@ -1887,16 +1889,14 @@ fn flush_store(_ctx: &Context) {}
 /// The stacking order ([`Shared::stacking`]) of `windows`, back to front, once the `focused` ones came to the front. A
 /// window that comes to the front brings the owners it is kept above ([`viewport::owners_below`]) and every window kept
 /// above them with it. Each stays above its owner, also one that got its owner while neither came to the front. `came`
-/// tells whether one of the `focused` ones may have come to the front since the last order: marking the window in front
-/// as belonging to another on X11 moves neither.
+/// tells whether one of the `focused` ones may have come to the front since the last order: marking a window that lies in
+/// front as belonging to another on X11 moves neither.
 fn restacked(ctx: &Context, windows: &[ViewportId], focused: &[ViewportId], came: bool) -> Vec<ViewportId> {
     let mut stacking = shared(ctx, |shared| shared.stacking.clone());
     stacking.retain(|viewport| windows.contains(viewport));
     let owners = |viewport: ViewportId| viewport::owners_below(ctx, viewport);
-    for front in focused {
-        if !came && os_of(ctx) != Os::Windows && stacking.last() == Some(front) {
-            continue;
-        }
+    let in_place = !came && os_of(ctx) != Os::Windows && stacking.ends_with(focused);
+    for front in focused.iter().filter(|_| !in_place) {
         let top = owners(*front).last().copied().unwrap_or(*front);
         // The windows that never had the focus stand behind the ones that had it.
         let known = windows.iter().filter(|viewport| !stacking.contains(viewport)).chain(&stacking);
