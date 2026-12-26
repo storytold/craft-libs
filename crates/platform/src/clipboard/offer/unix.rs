@@ -55,6 +55,7 @@ const RTF_MIMES: [&str; 3] = ["text/rtf", "application/rtf", "text/richtext"];
 /// Most formats looked at, so a hostile owner's list can't make the app allocate without end.
 const MAX_TYPES: usize = 128;
 /// Most encoded image bytes read before decoding on `wl_data_device` (128 MiB).
+#[cfg(target_os = "linux")]
 const MAX_ENCODED_IMAGE_BYTES: u64 = 128 << 20;
 /// Most bytes in a Flatpak FileTransfer portal key.
 const MAX_PORTAL_KEY_BYTES: u64 = 1024;
@@ -1193,6 +1194,7 @@ pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result
     None
 }
 
+#[cfg(any(test, target_os = "linux"))]
 pub(super) fn decode_image_bytes(bytes: &[u8], format: image::ImageFormat, limit: u64) -> Result<ClipboardImage, ClipboardError> {
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
