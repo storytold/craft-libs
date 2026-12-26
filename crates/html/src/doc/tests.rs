@@ -2623,6 +2623,43 @@ fn clipboard_automatic_spacing_is_zero_at_cell_boundaries() {
     assert_eq!(spacing(2, 0), (Some(5.0), Some(9.0)));
 }
 
+#[test]
+fn clipboard_line_height_multiples_round_trip_at_the_extremes() {
+    use craft_wordmodel::props::LineSpacing;
+    use craft_wordmodel::{Block, CharProps, Paragraph, para_block};
+
+    let mut doc = Document::new();
+    let multiples = [0.1, 0.5, 50.0, 132.0];
+    doc.body = multiples
+        .iter()
+        .map(|m| {
+            let mut p = Paragraph::with_text("Line", CharProps::default());
+            p.props.line_spacing = Some(LineSpacing::Multiple(*m));
+            para_block(p)
+        })
+        .collect();
+    let imported = import(&export_fragment(&doc));
+    assert_eq!(imported.body.len(), multiples.len());
+    for (block, want) in imported.body.iter().zip(multiples) {
+        let Block::Para(p) = &**block else { panic!("the clipboard keeps the paragraph") };
+        assert_eq!(p.props.line_spacing, Some(LineSpacing::Multiple(want)));
+    }
+}
+
+#[test]
+fn clipboard_cell_paragraph_states_top_and_bottom_margins_together() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut table = Table::new(1, 1, 120.0);
+    table.rows[0].cells[0].blocks = vec![para_block(Paragraph::with_text("Cell", CharProps::default()))];
+    let mut doc = Document::new();
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+    let fragment = export_fragment(&doc);
+    let cell = fragment.split("<td").nth(1).and_then(|s| s.split("</td>").next()).unwrap_or_default();
+    assert!(cell.contains("margin-bottom:0pt"), "{fragment}");
+    assert!(cell.contains("margin-top:"), "{fragment}");
+}
+
 /// A list item's further paragraph keeps its alignment and page break in the fragment, without
 /// spacing or indents, as the item itself.
 #[test]
