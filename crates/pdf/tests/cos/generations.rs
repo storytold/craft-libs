@@ -709,3 +709,90 @@ fn a_rebuilt_index_keeps_the_object_stream_its_members_were_read_from() {
     assert_eq!(*saved.resolve(catalog.as_dict().unwrap().get(b"Value").unwrap()), Object::Int(41));
     assert!(doc.rebuilt_with_unsettled_generations(), "`4 1 R` is reached and reads as null");
 }
+
+/// An object stream holding `10 0` with the value given.
+fn holding_10(value: i32) -> String {
+    let data = format!("10 0 {value}");
+    format!("<< /Type /ObjStm /N 1 /First 5 /Length {} >>\nstream\n{data}\nendstream", data.len())
+}
+
+/// An object stream holding `10 0` with the body given.
+fn holding_10_body(body: &str) -> String {
+    let data = format!("10 0 {body}");
+    format!("<< /Type /ObjStm /N 1 /First 5 /Length {} >>\nstream\n{data}\nendstream", data.len())
+}
+
+/// Object 10 is an object stream's member, and later headers of two other generations of 10
+/// come after it, the last one pointing at another generation of 20. The member keeps the slot,
+/// so the generation walk follows the member's `20 0 R`, not the displaced header's `20 1 R`:
+/// object 20 keeps generation 0, and a full save keeps the value the renderer reaches.
+#[test]
+fn the_generation_walk_follows_the_member_that_keeps_the_slot() {
+    let member = holding_10_body("<< /Next 20 0 R >>");
+    let objects: &[(u32, u16, &str)] = &[
+        (1, 0, "<< /Type /Catalog /Pages 2 0 R /Value 10 0 R >>"),
+        (2, 0, "<< /Type /Pages /Kids [] /Count 0 >>"),
+        (4, 0, &member),
+        (10, 1, "42"),
+        (10, 2, "<< /Next 20 1 R >>"),
+        (20, 0, "51"),
+        (20, 1, "52"),
+    ];
+    let bytes = rebuilt_objects(objects);
+    let oracle = hayro_syntax::Pdf::new(bytes.clone()).unwrap();
+    let drawn = oracle.xref().get::<hayro_syntax::object::Dict<'_>>(ObjectIdentifier::new(10, 0)).and_then(|d| d.get::<i32>(b"Next".as_slice()));
+    assert_eq!(drawn, Some(51));
+    let doc = Document::open(bytes).unwrap();
+    assert!(doc.reconstructed());
+    let next = |d: &Document| {
+        let catalog = d.get(d.root().unwrap());
+        let value = d.resolve(catalog.as_dict().unwrap().get(b"Value").unwrap());
+        d.resolve(value.as_dict().unwrap().get(b"Next").unwrap()).as_int()
+    };
+    assert_eq!(next(&doc), Some(51));
+    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    assert_eq!(next(&saved), Some(51));
+}
+
+/// Object 10 is in more than one place, and the index is rebuilt. cos keeps the body the
+/// renderer's rebuilt table keeps, walked in file order: a later object stream's member
+/// replaces an earlier one's (#8441), a header of another generation does not displace a member
+/// read before it (#8439), and a plain `10 0 obj` after a member replaces it.
+#[test]
+fn a_rebuilt_index_keeps_the_copy_of_a_member_the_renderer_draws() {
+    let start: &[(u32, u16, &str)] = &[(1, 0, "<< /Type /Catalog /Pages 2 0 R /Value 10 0 R >>"), (2, 0, "<< /Type /Pages /Kids [] /Count 0 >>")];
+    let (first, second) = (holding_10(41), holding_10(42));
+    let twice = {
+        let data = "10 0 10 3 41 42";
+        format!("<< /Type /ObjStm /N 2 /First 10 /Length {} >>\nstream\n{data}\nendstream", data.len())
+    };
+    let layouts: [&[(u32, u16, &str)]; 7] = [
+        // One object stream lists it twice; the renderer reads the later entry.
+        &[(4, 0, &twice)],
+        // #8441: two object streams hold it; the renderer reads the later.
+        &[(4, 0, &first), (5, 0, &second)],
+        // #8439: a later `10 1 obj` does not stand in for the member.
+        &[(4, 0, &first), (10, 1, "42")],
+        // Headers of other generations after the member, more than one.
+        &[(4, 0, &first), (10, 1, "42"), (10, 2, "43")],
+        // A stand-in read before the stream keeps the slot.
+        &[(10, 1, "42"), (4, 0, &first)],
+        // A plain `10 0 obj` after the stream replaces the member.
+        &[(4, 0, &first), (10, 0, "42")],
+        // A plain `10 0 obj` before the stream keeps the slot.
+        &[(10, 0, "42"), (4, 0, &first)],
+    ];
+    for layout in layouts {
+        let bytes = rebuilt_objects(&[start, layout].concat());
+        let oracle = hayro_syntax::Pdf::new(bytes.clone()).unwrap();
+        let drawn = oracle.xref().get::<i32>(ObjectIdentifier::new(10, 0));
+        assert!(drawn.is_some(), "{layout:?}");
+        let doc = Document::open(bytes).unwrap();
+        assert!(doc.reconstructed());
+        assert_eq!(doc.get(ObjRef::new(10, 0)).as_int(), drawn.map(i64::from), "{layout:?}");
+        // A full save writes what was shown.
+        let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let catalog = saved.get(saved.root().unwrap());
+        assert_eq!(saved.resolve(catalog.as_dict().unwrap().get(b"Value").unwrap()).as_int(), drawn.map(i64::from), "{layout:?}");
+    }
+}
