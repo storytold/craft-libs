@@ -166,6 +166,11 @@ impl Held {
         }
     }
 
+    /// The press is a resize.
+    fn resizes(&self) -> bool {
+        matches!(self, Held::Resize { .. })
+    }
+
     fn began(&self) -> bool {
         match self {
             Held::Move { run, .. } => run.began(),
@@ -426,13 +431,17 @@ impl<'a> ArtboardOverlay<'a> {
                 _ => {}
             }
         }
-        if let Some(active) = self.handles_shown() {
-            let rect = self.items[active].rect;
+        // A resize that began stays followed to its release or cancel when the handles are no longer shown (several
+        // boards selected since, the board locked): the press still reads its handle's result.
+        let shown = self.handles_shown();
+        if shown.is_some() || held.resizes() {
             for (h, handle) in HANDLES.into_iter().enumerate() {
                 let Some(result) = cx.part_if_declared(HANDLE.at(h as u64)) else { continue };
                 let press = result.press;
                 match press.phase {
                     PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
+                        let Some(active) = shown else { continue };
+                        let rect = self.items[active].rect;
                         let run = Run::new(mint(cx), label(&words.resize_board), rect);
                         held = Held::Resize { index: active, rect, handle, run };
                         live = true;

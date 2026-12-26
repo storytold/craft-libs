@@ -144,3 +144,42 @@ fn several_selected_boards_move_together_and_have_no_handles() {
         assert!(!moved.is_empty() && moved.iter().all(moves), "the drag moves both boards and selects nothing else: {moved:?}");
     }
 }
+
+/// A resize that began under one selected board still ends with its commit when the selection grows to two boards, which
+/// have no handles, before the release.
+#[trial]
+fn a_resize_in_progress_ends_when_the_selection_grows() {
+    let items = vec![ArtboardItem::new(NAME, BOARD), ArtboardItem::new(SECOND, BOARD_TWO)];
+    let pages = [PageFrame::new(BOARD).name(NAME).active(true), PageFrame::new(BOARD_TWO).name(SECOND).active(false)];
+    let selected = Rc::new(RefCell::new(vec![0usize]));
+    let chosen = Rc::clone(&selected);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&events);
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(250.0, 450.0), 1.0);
+        let mut navigation = NavigationOptions::default();
+        navigation.overscroll = true;
+        let boards = chosen.borrow().clone();
+        Canvas::new("Document").document(Size::new(500.0, 900.0)).navigation(navigation).view(view).show(ui, |ui, body| {
+            Pasteboard::new("Pasteboard", &pages).show_at(ui, body.rect);
+            log.borrow_mut().extend(ArtboardOverlay::new("Artboards", &items, &boards).show_at(ui, body.rect).events);
+        });
+    });
+    load(fixture.ctx(), deflated_default_definitions());
+    fixture.window(Vec2::new(900.0, 600.0));
+    fixture.settle();
+    fixture.hold(Modifiers::NONE);
+    let name = fixture.texts().iter().find(|text| text.text == SECOND).expect("the second board's name is drawn").rect;
+    let from = Pos2::new(name.left() + 300.0, name.bottom() - 250.0);
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(from + Vec2::new(40.0, 0.0))]);
+    selected.borrow_mut().push(1);
+    fixture.frame(vec![pointer::moved(from + Vec2::new(60.0, 0.0))]);
+    fixture.frame(vec![pointer::release(from + Vec2::new(60.0, 0.0))]);
+    fixture.frame(Vec::new());
+    let resizes: Vec<_> = events.borrow().iter().filter(|event| matches!(event, ArtboardEvent::Resize { .. })).cloned().collect();
+    assert!(!resizes.is_empty(), "the resize began: {:?}", events.borrow());
+    let last = format!("{:?}", resizes.last().expect("checked"));
+    assert!(last.contains("Commit"), "the release commits the resize: {last}");
+}
