@@ -153,6 +153,7 @@ fn signatures_round_trip_for_every_key_type() {
         assert_eq!(signer, &id.certificate);
         assert_eq!(sd.signer.message_digest.as_deref(), Some(&digest[..]));
         assert!(sd.signer.signing_certificate, "CAdES signing-certificate-v2");
+        assert!(!sd.signer.signing_certificate_ids.is_empty() && sd.signed_attrs_name(signer), "the attribute names the signer's certificate");
         assert!(sd.verify_signature(signer, &digest).unwrap(), "{file}");
         assert_eq!(sd.certificates.len(), 1 + id.chain.len());
         // Tampering with the signature breaks it.

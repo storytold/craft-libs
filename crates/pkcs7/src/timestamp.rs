@@ -95,7 +95,9 @@ pub trait TimestampAuthority {
     fn timestamp(&self, request: &[u8]) -> Result<Vec<u8>, Error>;
 }
 
-/// The certificates carried inside a token's CMS (for trust anchoring at validation time).
+/// The certificates carried inside a token's CMS (for trust anchoring at validation time). None
+/// for a token [`SignedData::parse`] refuses, as it does one whose signing-certificate attribute
+/// it can't read.
 pub fn token_certs(raw: &[u8]) -> Vec<Certificate> {
     SignedData::parse(raw).map(|sd| sd.certificates).unwrap_or_default()
 }

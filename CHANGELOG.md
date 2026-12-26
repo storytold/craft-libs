@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pkcs7: the certificate a signature's signed attributes name
+
+- `SignerInfo::signing_certificate_ids` holds the first ESSCertID(v2) of each ESS signing-certificate(-v2) attribute
+  (`EssCertId`: hash algorithm, certHash, and the issuer and serial when given). `signing_certificate` stays. A
+  `SignerInfo` written as a struct literal adds `signing_certificate_ids`.
+- `SignedData::parse` refuses a signing-certificate attribute it can't read, a second one of the same kind, and one that
+  doesn't have exactly one value. It reports an ESSCertIDv2 hash algorithm it doesn't know as unsupported.
+- `EssCertId::names` and `SignedData::signed_attrs_name` say whether a certificate is the one named. When more than one
+  carried certificate matches the SID, `SignedData::signer_certificate` picks the named one.
+- `Name::same_as` compares a DER name, prepared once as a `ComparableName`, with a certificate name under RFC 5280 §7.1.
+
 ### craft-ui-contract, craft-behavior: a content-sized `Grid` with a fill column keeps to its room
 
 - A `Grid` without `fill_width` that has a `Content` column and a fill column measured wider than its room by its
