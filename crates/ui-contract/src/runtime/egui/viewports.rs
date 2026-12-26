@@ -258,10 +258,13 @@ pub(crate) enum SentSize {
 impl SentSize {
     /// The sizes a window of the sizes `now` can get: the one where the window system takes an exact size outside the
     /// window's limits, as Wayland does, and the one where it keeps the window within them, as Windows does. A limit goes
-    /// into `limits`.
+    /// into `limits`. The backend asks for at least a point on each axis of an exact size.
     pub(crate) fn of(self, [free, held]: [Vec2; 2], limits: &mut SizeLimits) -> [Vec2; 2] {
         let free = match self {
-            SentSize::Exact(size) => return [size, limits.hold(size)],
+            SentSize::Exact(size) => {
+                let size = size.max(Vec2::splat(1.0));
+                return [size, limits.hold(size)];
+            }
             SentSize::AtLeast(size) => {
                 limits.least = size;
                 free.max(size)

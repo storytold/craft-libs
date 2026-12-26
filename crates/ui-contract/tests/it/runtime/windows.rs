@@ -8282,9 +8282,14 @@ impl RaisedOver {
 
     /// A pass of the focused window's own at `time` seconds, which finds it `size` wide with its corner at (`at`, `at`).
     fn own_pass(&self, time: f64, at: f32, size: f32) {
+        self.own_pass_of(time, square(at, size));
+    }
+
+    /// A pass of the focused window's own at `time` seconds, which finds it as `own` says.
+    fn own_pass_of(&self, time: f64, own: ViewportInfo) {
         use craft_ui::runtime::frame::{FrameInput, set_input};
         set_input(&self.windows.ctx, FrameInput::new(RootEnv::new()));
-        let own = ViewportInfo { focused: Some(true), ..square(at, size) };
+        let own = ViewportInfo { focused: Some(true), ..own };
         let viewports = [(ViewportId::ROOT, square(0.0, 600.0)), (self.focused, own), (self.raised, square(0.0, 300.0))].into_iter().collect();
         let input = egui::RawInput { viewport_id: self.focused, viewports, time: Some(time), ..egui::RawInput::default() };
         self.windows.ctx.run_ui(input, |_| {}).textures_delta.clear();
@@ -8346,6 +8351,25 @@ fn a_focused_window_sized_past_its_limits_by_the_app_stays_behind_a_raised_one()
         over.own_pass(time, 0.0, size);
         assert_eq!(over.front(), Some(over.raised), "sent to its limit and past it, found at {size}");
     }
+}
+
+/// A focused window that the app gives no size gets the size of a point from the backend, and stays behind a window raised
+/// over it there and once the app gives it its size back.
+#[trial]
+fn a_focused_window_given_no_size_by_the_app_stays_behind_a_raised_one() {
+    let over = RaisedOver::new(ViewportBuilder::default());
+    // At two desktop units a point, a point is more than the rounding a sent size allows for.
+    let found = |time, size| over.own_pass_of(time, ViewportInfo { native_pixels_per_point: Some(2.0), ..square(0.0, size) });
+    over.main_pass(None);
+    found(1.0, 300.0);
+    over.raise();
+    for (time, asked, got) in [(1.1, 0.0, 1.0), (1.2, 300.0, 300.0)] {
+        over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(asked))));
+        found(time, got);
+    }
+    assert_eq!(over.front(), Some(over.raised), "back at its size");
+    found(1.3, 290.0);
+    assert_eq!(over.front(), Some(over.focused), "then resized by the user");
 }
 
 /// A focused window that the app sends away and back in separate passes stays behind a window raised over it while it
