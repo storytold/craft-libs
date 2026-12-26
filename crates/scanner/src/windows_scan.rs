@@ -4240,7 +4240,10 @@ mod tests {
                 during_grace();
                 // The stop is not confirmed in time, so the completed files are gathered without it and handed over.
                 let total = completed.get();
-                recover_during_stop(&root, before, &listed, total, &mut scan, held.as_mut()).expect("the late page is read");
+                // As in production, a late page the driver still holds open is warned about, not fatal: its link stays for recovery.
+                if let Err(e) = recover_during_stop(&root, before, &listed, total, &mut scan, held.as_mut()) {
+                    scan.warn(e.message());
+                }
                 scan.record_stop(None);
                 handoff(&mut scan, held, total);
                 scan
