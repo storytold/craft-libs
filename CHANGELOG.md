@@ -877,9 +877,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - On the XPS route, the error for a page that Windows could not draw or add to the print job has the page's number and
   the call that failed, for example "Page 2 could not be drawn (EndDraw) at (300, 300) dpi". It used to say only that
-  the page could not be rendered. The resolution, the size in pixels and the Windows error are still there. The number
-  counts the pages of the file sent to Windows: when `craft-print` arranges the copies itself, the pages of every copy
-  and the blank backs between them count too.
+  the page could not be rendered. The resolution, the size in pixels and the Windows error are still there.
+- The number is that of the page in the app's PDF, on the XPS and the GDI raster route. When `craft-print` arranges the
+  copies itself, the copy comes first: "Copy 2 of 3: Page 1 could not be drawn", or "Copy 1 of 3, the blank back of
+  page 3: ..." for a blank back between two copies. The GDI raster route counted the pages from 0.
 
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
