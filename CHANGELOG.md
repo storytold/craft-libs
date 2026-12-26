@@ -192,6 +192,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
   empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
 
+### craft-imaging: a refused `ui.dialog.set` list leaves the full-window workspaces as they were
+
+- When Adaptive Wide Angle, Content-Aware Fill, Filter Gallery, Liquify, Select and Mask or Vanishing Point refuses one
+  field of a list, everything the fields before it changed goes back. Strokes and edits of the list stayed in the session
+  or left undo steps, and what could be redone was lost.
+- The events of the list are dropped. Content-Aware Fill and Select and Mask do not show the limit that refused it.
+  In Content-Aware Fill, Liquify, and Select and Mask, a stroke or drag goes on unless the list picked another tool.
+  If it did, the gesture ends as after any tool switch. In Vanishing Point, a drag under way always goes on.
 ### Dialogs: a refused `ui.dialog.set` list leaves the other hosted dialogs as they were
 
 - When one of these dialogs refuses a field of a list, everything the fields before it changed goes back: Create Shape,
