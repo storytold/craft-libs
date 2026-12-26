@@ -49,14 +49,16 @@ pub struct Limits {
     /// Bytes of the decoded pixels and transparency masks of all bitmaps that bitmap objects show,
     /// counted as `image_bytes` counts them, each bitmap once however many objects show it. One
     /// that a fill has read by then counts toward `tile_bytes` alone. Past them a bitmap object is
-    /// left out, with the [`Warning::TooDeep`] warning.
+    /// left out, with the [`Warning::TooDeep`] warning. The pictures of fills are counted apart, but
+    /// may take no more than this either, so 0 decodes no picture at all.
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub bitmap_bytes: usize,
     /// Bytes of the decoded pictures of all fills of tiles, counted as `image_bytes` counts them,
     /// each picture once however many shapes it fills. One that a bitmap object has read by then
-    /// counts toward `bitmap_bytes` alone. Past them a shape reads without its fill, with the
-    /// [`Warning::TooDeep`] warning.
+    /// counts toward `bitmap_bytes` alone. A `bitmap_bytes` below this is the limit here too, so a
+    /// read decodes at most twice `bitmap_bytes`. Past them a shape whose picture is not decoded
+    /// yet reads without its fill, with the [`Warning::TooDeep`] warning.
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub tile_bytes: usize,
@@ -167,12 +169,13 @@ impl Budget {
     }
 
     /// [`Budget::take_bitmap`] for the picture of a fill of tiles, which takes from bytes of its
-    /// own.
+    /// own: as many as `tile_bytes`, and no more than `bitmap_bytes`.
     pub(crate) fn take_tile(&mut self, bytes: usize) -> bool {
         if bytes > self.limits.image_bytes {
             return false;
         }
-        match self.tile_bytes.checked_add(bytes).filter(|&t| t <= self.limits.tile_bytes) {
+        let most = self.limits.tile_bytes.min(self.limits.bitmap_bytes);
+        match self.tile_bytes.checked_add(bytes).filter(|&t| t <= most) {
             Some(t) => {
                 self.tile_bytes = t;
                 true
@@ -278,5 +281,21 @@ impl Budget {
         }
         self.clipped_chunks += 1;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pictures_of_fills_together_stay_within_the_smaller_limit() {
+        for (bitmap_bytes, tile_bytes) in [(6, 100), (100, 6)] {
+            let mut b = Budget::new(Limits { bitmap_bytes, tile_bytes, ..Limits::default() });
+            assert!(b.take_tile(4));
+            assert!(!b.take_tile(3), "bitmap_bytes {bitmap_bytes}, tile_bytes {tile_bytes}");
+            assert!(b.take_tile(2), "the refused picture took nothing");
+            assert!(b.take_bitmap(bitmap_bytes), "the bytes of bitmap objects are their own");
+        }
     }
 }

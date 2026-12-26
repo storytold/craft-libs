@@ -710,6 +710,19 @@ impl StackDialog for HostedGuideLayoutDialog {
         Ok(())
     }
 
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values and the
+    /// Preview box as they were before the first: setting a listed layout field back turns the preset to Custom.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.values, self.preview_on);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.values, self.preview_on) = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }

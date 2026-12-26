@@ -19,7 +19,7 @@ use craft_behavior::{ColumnWidth, DisplayOrder, ItemSource, SelectionChange};
 use craft_keymap::chord::Platform;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Link;
-use craft_ui::contract::{BodyCx, CollectionEvent, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, clicked};
+use craft_ui::contract::{BodyCx, CollectionEvent, LeastWidth, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, clicked};
 use craft_ui::display::Icon;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::primitives::IconSpec;
@@ -61,8 +61,10 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
     // One column that shares the body's height: the part that fills takes what the rows and bars under it leave, so a
     // bar that appears (the Delete Set question, a message) pushes the table up instead of running under the footer.
     // The dialog's body itself gives a filling child all the room left below it.
+    // The least width, the dialog's own, has the dialog lay the column out across the width it shows at: its buttons
+    // can make it wider than the column, and the table would keep the width of its headings.
     let lists = env.options.layout == Layout::CommandLists;
-    Stack::new().fill().show(ui, |ui, cx| column(ui, cx, now, env, state));
+    Stack::new().fill().least_width(LeastWidth::Dialog).show(ui, |ui, cx| column(ui, cx, now, env, state));
     if !lists {
         // The request outlives every run of the table's body in this frame; the frame's last line spends it.
         state.reveal = false;
