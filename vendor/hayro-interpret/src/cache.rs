@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex};
 type CacheMap = HashMap<u128, Option<Box<dyn Any + Send + Sync>>>;
 /// The objects read from a document, by key. PdfCraft patch (48): the second field counts the
 /// ICC profiles read through it ([`Cache::icc_profile_reads`]). PdfCraft patch (80): the third
-/// counts the `/Indexed` lookup tables read ([`Cache::indexed_lookup_reads`]).
+/// counts the `/Indexed` lookup tables read ([`Cache::indexed_lookup_reads`]). Craft patch
+/// (default spaces): the fourth is how many entries it keeps ([`Cache::bounded`]).
 #[derive(Clone)]
-pub(crate) struct Cache(Arc<Mutex<CacheMap>>, Arc<AtomicUsize>, Arc<AtomicUsize>);
+pub(crate) struct Cache(Arc<Mutex<CacheMap>>, Arc<AtomicUsize>, Arc<AtomicUsize>, usize);
 impl Default for Cache {
     fn default() -> Self {
         Self::new()
@@ -22,10 +23,17 @@ impl Default for Cache {
 
 impl Cache {
     pub(crate) fn new() -> Self {
+        Self::bounded(usize::MAX)
+    }
+
+    /// Craft patch (default spaces): a cache that is emptied when an insert would pass `limit`
+    /// entries, which only costs reading them again.
+    pub(crate) fn bounded(limit: usize) -> Self {
         Self(
             Arc::new(Mutex::new(HashMap::new())),
             Arc::default(),
             Arc::default(),
+            limit,
         )
     }
 
@@ -68,7 +76,11 @@ impl Cache {
             Entry::Vacant(_) => {
                 drop(locked);
                 let val = f();
-                self.0.lock().unwrap().insert(
+                let mut locked = self.0.lock().unwrap();
+                if locked.len() >= self.3 {
+                    locked.clear();
+                }
+                locked.insert(
                     id,
                     val.clone()
                         .map(|val| Box::new(val) as Box<dyn Any + Send + Sync>),
@@ -116,9 +128,9 @@ pub(crate) struct DecodedImageCache {
 /// - whether it is decoded as a mask, a stencil mask, raster or mask output, interpolation,
 ///   the decode target size (only for an image a JPX stream decodes, which is the only
 ///   decode that reads it: PdfCraft patch 32), and preview or final quality;
-/// - the default colour space drawn in place of the image's device space, if any (the cache
-///   key of its object, PdfCraft patch 38): the same image can be drawn by resources with a
-///   `/DefaultRGB` and by resources without one.
+/// - the default colour space drawn in place of the image's device space, or of the one its
+///   special space is built on, if any (the cache key of its object, PdfCraft patch 38): the
+///   same image can be drawn by resources with a `/DefaultRGB` and by resources without one.
 ///
 /// A transfer function (graphics state `/TR`) also changes the pixels and has no cheap key, so
 /// an image drawn under one is not cached; neither is an inline image, whose dictionary lives in
@@ -452,5 +464,25 @@ impl CacheKey for Affine {
 impl CacheKey for u128 {
     fn cache_key(&self) -> u128 {
         hash128(self)
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::Cache;
+
+    #[test]
+    fn a_bounded_cache_reads_again_what_it_dropped() {
+        let cache = Cache::bounded(2);
+        let mut reads = Vec::new();
+        for id in [1, 2, 1, 3, 3, 1] {
+            let value = cache.get_or_insert_with(id, || {
+                reads.push(id);
+                Some(id)
+            });
+            assert_eq!(value, Some(id));
+            assert!(cache.0.lock().unwrap().len() <= 2);
+        }
+        assert_eq!(reads, [1, 2, 3, 1]);
     }
 }
