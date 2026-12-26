@@ -4,12 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-timeline: an app's own marker palette
-
-- New `craft_timeline::ui::MarkerPalette`, an app value with the sixteen colours markers show in, their names, and the
-  colours the Marker dialog offers, in order. `MarkerStrip` paints markers in it and the Marker dialog's swatches use
-  its colours and names. Without it markers keep the label palette, its names and all sixteen colours, as before.
-
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
@@ -2045,6 +2039,12 @@ even when the embedding binary disables defaults.
   `commit_typed`): a drag that starts on a scrub source, such as the side label of a field with `scrub_by_label()`,
   first applies a valid typed but uncommitted value as its own edit, so the scrub steps from it and not from the
   applied value, and a preset pick ends a typed but uncommitted entry. Fields without `commit_typed` are unchanged.
+
+### craft-timeline: an app's own marker palette
+
+- New `craft_timeline::ui::MarkerPalette`, an app value with the sixteen colours markers show in, their names, and the
+  colours the Marker dialog offers, in order. `MarkerStrip` paints markers in it and the Marker dialog's swatches use
+  its colours and names. Without it markers keep the label palette, its names and all sixteen colours, as before.
 
 ### craft-draw: several paths can be selected in the Paths panel
 
