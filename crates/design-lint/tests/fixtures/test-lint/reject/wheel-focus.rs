@@ -316,3 +316,25 @@ fn click_field(h: &mut Harness, label: &str) -> bool {
     h.fixture.click(&field);
     h.fixture.settled()
 }
+
+/// Beside its center, with its value from before the wheel, and in the message of an assertion.
+#[trial]
+fn assertions_that_name_the_focused_field_and_do_not_read_it() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_place(&mut h, h.target("X position").center() + vec2(2.0, 0.0)));
+    h.type_into("X position", "130");
+    let before = h.number("X position");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    assert!(close(before, 130.0));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_and_tell(&mut h, "X position"));
+}
+
+fn click_and_tell(h: &mut Harness, label: &str) -> bool {
+    h.fixture.click(&h.target(label));
+    assert!(h.fixture.settled(), "{}", format!("clicked {label}"));
+    h.fixture.settled()
+}

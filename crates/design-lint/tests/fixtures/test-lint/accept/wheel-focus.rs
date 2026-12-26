@@ -297,6 +297,16 @@ fn functions_that_click_and_read_the_focused_field() {
     assert!(click_target(&mut h, by_label(&h, "X position")));
 }
 
+/// The value is saved after the wheel, and the assertion checks it there.
+#[trial]
+fn a_value_saved_after_the_wheel() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    let stepped = h.target("X position").value;
+    assert_eq!(stepped, "131");
+}
+
 fn click_target(h: &mut Harness, target: Target) -> bool {
     h.fixture.click(&target);
     h.fixture.settled()

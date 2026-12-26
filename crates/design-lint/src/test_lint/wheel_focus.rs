@@ -133,6 +133,8 @@ impl Helper {
 #[derive(Clone)]
 enum Bound {
     Control(Control),
+    /// What the control with this label showed after these turns. It says nothing of a later turn.
+    Saved(String, Vec<Turn>),
     Closure(Rc<Helper>),
     /// A `&mut` reference, such as the fixture that a helper takes.
     Mutable,
@@ -600,6 +602,12 @@ impl<'h> Body<'h> {
             Expr::Lit(syn::ExprLit { lit: Lit::Str(_), .. }) | Expr::Path(_) => true,
             Expr::Field(f) => matches!(&f.member, Member::Named(name) if name == "rect") && self.locates(&f.base),
             Expr::Try(t) => self.locates(&t.expr),
+            // An offset can hold the value of a control: `field.center() + vec2(field.value.len() as f32, 0.0)`.
+            Expr::Binary(b) if matches!(b.op, BinOp::Add(_) | BinOp::Sub(_)) => {
+                let offset = Words::of(b.right.to_token_stream());
+                let named = |(name, bound): (&String, &Bound)| matches!(bound, Bound::Control(_)) && offset.has(name);
+                self.locates(&b.left) && offset.strings.is_empty() && !self.names.iter().any(named)
+            }
             Expr::MethodCall(m) => {
                 let place = matches!(m.method.to_string().as_str(), "center" | "rect" | "unwrap" | "expect");
                 finds(&m.method, &m.args) || (place && self.locates(&m.receiver))
@@ -876,6 +884,12 @@ impl<'h> Body<'h> {
         if self.lends(init) {
             return Bound::Mutable;
         }
+        if saves_value(init) {
+            return match self.control(init) {
+                Some(Control::Label(label)) => Bound::Saved(label, self.pending.clone()),
+                _ => Bound::Other,
+            };
+        }
         if let Some(control) = self.control(init) {
             return Bound::Control(control);
         }
@@ -955,6 +969,24 @@ fn host_of(expr: &Expr) -> Option<String> {
 /// Whether a field or a method tells what a control shows. In a click argument it is a read, and not a place.
 fn tells_value(name: &syn::Ident) -> bool {
     matches!(name.to_string().as_str(), "number" | "text" | "text_of" | "value" | "value_of")
+}
+
+/// Whether an expression is what a control shows now, or is made of it: `h.number("Width") - 1.0`, `field.value.clone()`.
+fn saves_value(expr: &Expr) -> bool {
+    // `field_number("Width")`, and not `find_number("Width")`, which gives the control.
+    let reads = |name: &syn::Ident| {
+        let name_text = name.to_string();
+        let finds = name_text.split('_').any(|word| matches!(word, "by" | "find" | "label" | "named" | "rect" | "target"));
+        tells_value(name) || (!finds && ["_number", "_text", "_value"].iter().any(|end| name_text.ends_with(end)))
+    };
+    match peel(expr) {
+        Expr::Field(f) => matches!(&f.member, Member::Named(name) if tells_value(name)) || saves_value(&f.base),
+        Expr::Try(t) => saves_value(&t.expr),
+        Expr::Binary(b) => saves_value(&b.left) || saves_value(&b.right),
+        Expr::MethodCall(m) => reads(&m.method) || saves_value(&m.receiver),
+        Expr::Call(c) => matches!(&*c.func, Expr::Path(p) if p.path.segments.last().is_some_and(|name| reads(&name.ident))),
+        _ => false,
+    }
 }
 
 /// The local that a host from [`host_of`] starts with.
@@ -1189,6 +1221,9 @@ impl<'ast> Visit<'ast> for Body<'_> {
                     self.used.insert(*i);
                 }
             }
+            Some(Bound::Saved(label, turns)) if self.asserts && !self.explains && !self.aims => {
+                self.pending.retain(|turn| turn.focused != *label || !turns.iter().any(|saved| saved.same(turn)));
+            }
             Some(Bound::Closure(closure)) => {
                 let closure = Rc::clone(closure);
                 self.ran.push(Rc::clone(&closure));
@@ -1203,10 +1238,13 @@ impl<'ast> Visit<'ast> for Body<'_> {
         let text = label.value();
         // `format!("{label}: 131")` uses the parameter `label`.
         let holds = |name: &str| text.contains(&format!("{{{name}}}")) || text.contains(&format!("{{{name}:"));
-        self.used.extend(self.names.iter().filter_map(|(name, bound)| match bound {
-            Bound::Control(Control::Param(i)) if holds(name) => Some(*i),
-            _ => None,
-        }));
+        // The message of an assertion uses nothing.
+        if !self.explains {
+            self.used.extend(self.names.iter().filter_map(|(name, bound)| match bound {
+                Bound::Control(Control::Param(i)) if holds(name) => Some(*i),
+                _ => None,
+            }));
+        }
         self.mention(Control::Label(text));
     }
 
