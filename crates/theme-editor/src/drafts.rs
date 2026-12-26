@@ -1,6 +1,7 @@
 //! Unsaved drafts across runs: each dirty editable session's draft is a record, written on the suite's autosave timer
 //! and restored, without asking, at the next start. The records are files in the app's recovery folder, or, where there
-//! is no folder (the web), one item of the settings store.
+//! is no folder (the web), items of the browser's storage, one per record. A host with files of its own can keep them in
+//! one item of the settings store.
 //!
 //! A record is a small JSON envelope: the theme's id, the stamp of the file the draft is based on, the path of that
 //! file when it is outside the library, the base and the draft as theme file text, and, for each companion the theme
@@ -8,7 +9,8 @@
 //! by document id: each document gets one for the run, and a restored record's key is adopted, so the next write
 //! replaces it. The settings item keys a library theme's record by the theme's id and a theme file's record by
 //! `<id>:<path>`, so two documents of one theme keep separate records. A theme file's record kept under the bare id
-//! moves to `<id>:<path>` with the next change of the item.
+//! moves to `<id>:<path>` with the next change of the item. Browser storage keeps a library theme's record under the
+//! theme's id and a theme file's under `:<path>`.
 
 use crate::session::RestoredCompanion;
 use crate::{Companion, CompanionFile, CompanionSource, SessionKey, Sessions, ThemeSession, ThemeSource};
@@ -24,12 +26,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 mod backend;
+mod items;
 #[cfg(feature = "testing")]
 pub mod testing;
 use backend::{Backend, SettingsBox};
 use craft_platform::autosave::{Autosave, AutosaveDoc};
 use craft_platform::logs::crash;
-use craft_settings::SettingsFiles;
+use craft_settings::{Items, SettingsFiles};
+use items::ItemsBox;
 use std::path::PathBuf;
 
 /// The extension of a draft record.
@@ -38,8 +42,8 @@ pub const EXTENSION: &str = "themedraft";
 /// How long after a change a draft is written at the latest.
 pub const INTERVAL: Duration = Duration::from_secs(1);
 
-/// The most the browser's storage item of the drafts may hold; a write that would pass it fails, and the host shows
-/// the failure once.
+/// The most bytes the draft records may take in the browser's storage; a write that would pass it fails, and the host
+/// shows the failure once.
 #[cfg(target_arch = "wasm32")]
 pub const BROWSER_LIMIT: usize = 2 << 20;
 
@@ -213,16 +217,24 @@ impl Drafts {
         Ok(Drafts::over(Backend::Recovery(Box::new(craft_platform::autosave::RecoveryStore::open(dir)?))))
     }
 
-    /// The drafts in one item of the settings kept in `dir` of `files`: the way the web keeps them, in browser
-    /// storage (`Drafts::open_browser` on wasm). An error when that item cannot be written.
+    /// The drafts in one item of the settings kept in `dir` of `files`. An error when that item cannot be written.
+    /// Browser storage has no lock across tabs, so there use [`Drafts::in_items`].
     pub fn in_settings(dir: impl Into<PathBuf>, files: Arc<dyn SettingsFiles>) -> std::io::Result<Drafts> {
         Ok(Drafts::over(Backend::Settings(Box::new(SettingsBox::open(dir.into(), files)?))))
+    }
+
+    /// The drafts in `items`, one item per draft under keys that start with `prefix`: the way the web keeps them, in
+    /// browser storage (`Drafts::open_browser` on wasm). Nothing else may keep an item under `prefix`. A write
+    /// that would take the drafts over `limit` bytes together fails; two tabs that write at the same moment can pass it.
+    /// An error when the items cannot be listed.
+    pub fn in_items(prefix: impl Into<String>, items: Arc<dyn Items>, limit: usize) -> std::io::Result<Drafts> {
+        Ok(Drafts::over(Backend::Items(Box::new(ItemsBox::open(prefix.into(), items, limit)?))))
     }
 
     /// The drafts in the browser's local storage, under [`BROWSER_LIMIT`] bytes.
     #[cfg(target_arch = "wasm32")]
     pub fn open_browser() -> std::io::Result<Drafts> {
-        Drafts::in_settings("craft-theme-drafts", Arc::new(craft_settings::LocalStorageFiles::new(BROWSER_LIMIT)))
+        Drafts::in_items("craft-theme-drafts/records/", Arc::new(craft_settings::LocalStorage), BROWSER_LIMIT)
     }
 
     fn over(store: Backend) -> Drafts {
@@ -307,8 +319,9 @@ impl Drafts {
     /// The sessions of the drafts earlier runs left, read through `files`, the newest record of each document. Each
     /// record's key is adopted, so the session's next write replaces it; an older record of the same theme is removed,
     /// and so is a record no session comes from, with a note. A record that cannot be read now stays for the next run.
-    /// A record that another window of the app has changed, moved or removed since this one read the settings item is
-    /// left to that window.
+    /// A record in the settings item or in browser storage that another window of the app has changed, moved or removed
+    /// since this one read it is left to that window. A record in browser storage is read once more to tell; when that
+    /// read fails, the record stays for a later restore, with a note.
     pub fn restore(&mut self, files: &dyn Files) -> Vec<ThemeSession> {
         let mut restored: Vec<ThemeSession> = Vec::new();
         for left in self.store.leftovers(files) {
@@ -327,8 +340,13 @@ impl Drafts {
                 continue;
             }
             let doc = self.doc(session.key());
-            if !self.store.adopt(doc, &left) {
-                continue;
+            match self.store.adopt(doc, &left) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    self.set_note(None, format!("A theme draft could not be restored: {error}"));
+                    continue;
+                }
             }
             self.timer.mark_autosaved(doc, session.revision());
             restored.push(session);
@@ -472,7 +490,7 @@ impl Drafts {
         }
     }
 
-    /// What the last failed write or removal said, once.
+    /// What the last failed write, removal or restore said, once.
     pub fn take_note(&mut self) -> Option<String> {
         self.note.take().map(|(_, note)| note)
     }
@@ -563,7 +581,7 @@ impl Lane {
     }
 }
 
-/// The key of `session`'s record in the settings item.
+/// The key of `session`'s record in the settings item; browser storage makes its key from it.
 fn record_key(session: &ThemeSession) -> String {
     key_of(session.id().as_str(), session.path().map(|path| &**path))
 }

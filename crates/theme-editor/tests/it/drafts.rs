@@ -270,7 +270,7 @@ fn file_key(id: &str, path: &Path) -> String {
 }
 
 /// A copy of the library theme at `path`, as a session of that file.
-fn file_session(path: &Path) -> ThemeSession {
+pub(crate) fn file_session(path: &Path) -> ThemeSession {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).unwrap();
     }
@@ -281,13 +281,13 @@ fn file_session(path: &Path) -> ThemeSession {
 }
 
 /// The edit that sets the dark panel color to gray `level`.
-fn panel(level: u8) -> SessionEdit {
+pub(crate) fn panel(level: u8) -> SessionEdit {
     let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(level, level, level) };
     SessionEdit::set(pin, "Panel colour")
 }
 
 /// Writes the drafts of `sessions` on the timer, the way a run does.
-fn write_on_the_timer(drafts: &mut Drafts, sessions: &Sessions) -> usize {
+pub(crate) fn write_on_the_timer(drafts: &mut Drafts, sessions: &Sessions) -> usize {
     let jobs = ManualJobs::new();
     let start = Instant::now();
     drafts.tick(start, sessions, &jobs);
@@ -1010,8 +1010,8 @@ fn a_window_restoring_late_keeps_the_newer_draft_another_window_moved() {
     assert!(***again[0].draft() == newer, "the newer draft is kept");
 }
 
-/// Another window's change of the settings item.
-type OtherWindow = Box<dyn FnOnce() + Send>;
+/// Another window's change of the records.
+pub(crate) type OtherWindow = Box<dyn FnOnce() + Send>;
 
 /// Settings files in memory that run another window's change of the item once, right after a read of it: in the gap
 /// between a window's read of the item and its write. One read of the item, or every backup, can fail.

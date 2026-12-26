@@ -14,6 +14,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
   The circle left after its half under a rectangle was erased had two anchors 0.007 pt apart there.
 
+### craft-theme-editor: two browser tabs keep each other's theme drafts
+
+- `Drafts::open_browser` keeps each document's draft in a storage item of its own under `craft-theme-drafts/records/`.
+  All drafts were in one item that every tab rewrote, so a tab that had not yet seen another tab's write could remove
+  that tab's draft. Two tabs that edit the same document still share its item, which holds the latest write.
+- `Drafts::in_items(prefix, items, limit)` does the same over any `craft_settings::Items`. `Drafts::in_settings` is as
+  before.
+- The browser build does not read drafts from the earlier item, `craft-theme-drafts/config.toml`.
+
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
 - The columns of a `TileGrid` with `ColumnRule::Exactly` or `ColumnRule::FillRow` share the width the scroll bar leaves
