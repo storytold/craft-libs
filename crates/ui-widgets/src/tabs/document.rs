@@ -358,7 +358,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         self
     }
 
-    /// Every tab takes the strip's taller form.
+    /// Every tab takes the strip's taller form; the titles keep their type and the tabs their widths.
     pub fn large(mut self, on: bool) -> Self {
         self.large = on;
         self
