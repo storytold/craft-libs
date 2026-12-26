@@ -1702,3 +1702,41 @@ fn a_neutral_status_message_reads_faint_by_default_and_muted_in_the_caption_look
     assert_eq!(message(Some(StatusMessageLook::Body)).color, faint.color, "the Body look is the default");
     assert_eq!(message(Some(StatusMessageLook::Caption)).color, muted.color, "the Caption look reads muted");
 }
+
+/// The rects of a start readout, a choice the start group holds on a shared line, and an end readout in a bar `width`
+/// wide whose middle drops and takes the choice when it does.
+fn middle_drops_moving(width: f32) -> [Rect; 3] {
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut rects = [Rect::NOTHING; 3];
+        Bar::new("Monitor controls", BarKind::Options).show_middle_drops_moving(ui, |ui, group, one_line| match group {
+            BarGroup::Start => {
+                rects[0] = Text::new("00:00:01:12").show(ui).rect;
+                if one_line {
+                    rects[1] = Button::new("Fit").show(ui).rect;
+                }
+            }
+            BarGroup::Middle if !one_line => rects[1] = Button::new("Fit").show(ui).rect,
+            BarGroup::Middle => {}
+            _ => rects[2] = Text::new("00:00:30:00").show(ui).rect,
+        });
+        out.set(rects);
+    });
+    fixture.room(Vec2::new(width, 300.0)).settle();
+    seen.get()
+}
+
+#[trial]
+fn a_group_holds_a_choice_on_the_shared_line_and_hands_it_to_the_middle_line_when_the_bar_is_narrow() {
+    let [time, choice, end] = middle_drops_moving(900.0);
+    assert!((choice.center().y - time.center().y).abs() < SLACK, "wide: the choice is on the times' line: {time:?} {choice:?}");
+    assert!(choice.min.x >= time.max.x && choice.max.x <= end.min.x, "wide: the choice stands after the start readout: {time:?} {choice:?} {end:?}");
+    assert!(choice.min.x - time.max.x < end.min.x - choice.max.x, "wide: the choice stands by the start readout: {time:?} {choice:?} {end:?}");
+    // Room for the readouts, not for the choice between them.
+    let width = time.width() + end.width() + choice.width() / 2.0;
+    let [time, choice, end] = middle_drops_moving(width);
+    assert!((time.center().y - end.center().y).abs() < SLACK, "narrow: the readouts left the first line: {time:?} {end:?}");
+    assert!(choice.min.y >= time.max.y.max(end.max.y), "narrow: the choice did not move under the readouts: {time:?} {choice:?}");
+    assert!((choice.center().x - width / 2.0).abs() < 2.0, "narrow: the choice is not centred in {width}: {choice:?}");
+}

@@ -273,29 +273,38 @@ impl<'a> Bar<'a> {
     /// group takes a line of its own under it, centred: a monitor keeps its time readouts on one line and moves its
     /// view choices under them in a narrow panel. The fit is the groups' own widths against the bar's room
     /// ([`fits_one_line`](crate::layout::fits_one_line)), found when the bar measures.
-    pub fn show_middle_drops(mut self, ui: &mut Ui, mut group: impl FnMut(&mut Ui, BarGroup)) -> BarOutput {
+    pub fn show_middle_drops(self, ui: &mut Ui, mut group: impl FnMut(&mut Ui, BarGroup)) -> BarOutput {
+        self.show_middle_drops_moving(ui, |ui, which, _| group(ui, which))
+    }
+
+    /// [`show_middle_drops`](Self::show_middle_drops), with `group` also told whether the three groups share one line
+    /// (`true`, as they do in the probe that finds whether they fit) or the middle group has a line of its own
+    /// (`false`). A group can so hold members on the shared line that move to the middle line in a narrow bar: a
+    /// monitor keeps its zoom choice by the current time and its resolution choice by the duration while they fit, and
+    /// sets both, together, on the centred line under the times when they do not.
+    pub fn show_middle_drops_moving(mut self, ui: &mut Ui, mut group: impl FnMut(&mut Ui, BarGroup, bool)) -> BarOutput {
         self.props = self.props.layout(BodyLayout::stack());
         self.props.scroll = None;
         let gap = self.props.body_gap;
-        let part = move |ui: &mut Ui, group: &mut dyn FnMut(&mut Ui, BarGroup), which: BarGroup| {
-            Row::new().gap(gap).show(ui, |ui, _| group(ui, which));
+        let part = move |ui: &mut Ui, group: &mut dyn FnMut(&mut Ui, BarGroup, bool), which: BarGroup, one_line: bool| {
+            Row::new().gap(gap).show(ui, |ui, _| group(ui, which, one_line));
         };
         self.show(ui, |ui, cx| {
             let fits = crate::layout::fits_one_line(ui, cx.id.with("middle_drops"), |ui| {
                 Row::new().gap(gap).show(ui, |ui, _| {
                     for which in [BarGroup::Start, BarGroup::Middle, BarGroup::End] {
-                        part(ui, &mut group, which);
+                        part(ui, &mut group, which, true);
                     }
                 });
             });
             let first: &[BarGroup] = if fits { &[BarGroup::Start, BarGroup::Middle, BarGroup::End] } else { &[BarGroup::Start, BarGroup::End] };
             Row::new().fill_width().gap(gap).align(RowAlign::SpaceBetween).show(ui, |ui, _| {
                 for which in first {
-                    part(ui, &mut group, *which);
+                    part(ui, &mut group, *which, fits);
                 }
             });
             if !fits {
-                Row::new().fill_width().gap(gap).align(RowAlign::Center).show(ui, |ui, _| part(ui, &mut group, BarGroup::Middle));
+                Row::new().fill_width().gap(gap).align(RowAlign::Center).show(ui, |ui, _| part(ui, &mut group, BarGroup::Middle, false));
             }
         })
         .output
