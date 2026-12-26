@@ -33,6 +33,7 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Styles (`LIST stlt`, versions 7 to 15) that objects name | the fill and outline of an object that has none of its own |
 | Bitmaps from version 6 (object type 5 and the `bmp ` chunk it names): RGB, CMYK, grayscale, 1-bit, indexed and L\*a\*b\* pixels, and the transparency mask | images: the pixels from the top row down (1-bit pixels as stored, one bit each), the mask as alpha, the box the object places them in, its transform, and the object's fill and outline; on a 1-bit bitmap the outline's color shows the black pixels and the fill the white ones. A bitmap that several objects show is read once |
 | Artistic and paragraph text of versions 7 to 15 (`txsm`), with the fonts (`font`) and the font, size and alignment each paragraph's style gives | text from a point, or in a frame of its width and height; paragraphs with their alignment; runs of characters with their font name, size, weight, italic, fill and outline |
+| Artistic and paragraph text of version 16 and later (`txsm`, whose paragraph and character styles are JSON texts) | the same text, from the font, size, weight, italic, fill and outline of each character's style entry over its paragraph's, the paragraph's alignment, and its line spacing as a fraction of the font's line height (`Paragraph::line_spacing`) |
 
 In text, a byte reads in the code page of its font's character set, and a carriage return becomes
 a line break. The symbol set (2) reads its bytes from 0x80 as the private-use characters U+F080 to
@@ -45,6 +46,14 @@ are not read and are reported with the unsupported-objects warning. Text set alo
 as straight text, and characters that their style turns or shifts are read in place, with the
 unsupported-objects warning; a text object whose list holds no `txsm` chunk is left out with that
 warning.
+
+In text of version 16 and later, spacing between characters and words, indents, bullets, drop caps,
+hyphenation, tab characters, dashed text outlines, underlines, shifted or turned characters and colors
+with a palette or a tint are not read and are reported with the unsupported-objects warning; a color
+in a model that is not read shows black with the unknown-colors warning. Text set along a path is
+left out and counted, because no sample shows its layout. The line spacing is the file's percentage
+as a fraction (1.0 is 100 %): this crate has no font metrics, so the application applies it to the
+line height of the run's font. The fonts named for East Asian and right-to-left text are not read.
 
 Tiles keep their size and stay upright on a shape that is turned or scaled. A fill whose tiles
 start elsewhere, whose next row or column is moved along, that is mirrored, or that is set to
@@ -59,7 +68,7 @@ The reader looks up an arrowhead only for a shape with an outline and an open su
 does not hold it, the shape is read without it, with the arrowheads warning. The `.cdr` writer
 refuses a drawing with arrowheads, and the `.cmx` writer leaves them out and reports it.
 
-Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
+Text before version 7, bitmaps before version 6 and in other color models,
 linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, fountain,
 vector pattern and PostScript fills, pattern and texture fills before version 6, lenses,
 transparency other than uniform transparency of version 7 and later, merge modes without a

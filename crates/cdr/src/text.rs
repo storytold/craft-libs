@@ -1,16 +1,17 @@
 //! Artistic and paragraph text of versions 7 to 15: the `txsm` chunk a text object's list holds
 //! (R81), its paragraphs and character styles (R82), the characters (R83) and the `font` records
 //! that name the fonts (R85). Fonts, sizes and alignments that a paragraph's style gives come from
-//! the style table (`styles.rs`, R84).
+//! the style table (`styles.rs`, R84). The text of versions 16 and later is in `text16.rs`.
 
 use crate::bytes::Rd;
 
 /// Object types (R6).
 pub(crate) const ARTISTIC: u32 = 4;
 pub(crate) const PARAGRAPH: u32 = 6;
-/// The versions whose `txsm` chunk this module reads (R81): 7 to 15.
+/// The first version whose text is read (R81): 7. From version 16 (R108) it is read by `text16.rs`.
 pub(crate) const FIRST: u16 = 700;
-pub(crate) const AFTER: u16 = 1600;
+/// The first version whose text styles are JSON (R108).
+pub(crate) const AFTER: u16 = crate::text16::FIRST;
 
 /// What one character style sets (R82); the rest comes from the paragraph's style.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -50,6 +51,8 @@ pub(crate) struct Para {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Txsm {
     pub(crate) paras: Vec<Para>,
+    /// The paragraphs of version 16 and later text, which `paras` does not hold (R108).
+    pub(crate) styled: Vec<crate::text16::Para>,
     pub(crate) on_path: bool,
     pub(crate) taken: usize,
     pub(crate) frames: usize,
@@ -62,6 +65,8 @@ pub(crate) enum Refused {
     Damaged,
     /// It holds more paragraphs, characters and character styles than the read may still take.
     Limit,
+    /// It holds something whose layout is not known: text set along a path in version 16 or later.
+    Unsupported,
 }
 
 /// What a parse found so far, and what it may still take.
@@ -104,6 +109,20 @@ struct Variant {
 const VARIANTS: [Variant; 3] =
     [Variant { frame_34: false, extra_64: false }, Variant { frame_34: true, extra_64: false }, Variant { frame_34: false, extra_64: true }];
 
+/// The `txsm` chunk `b` of a drawing of `version` (7 and later), as [`txsm`] or, from version 16,
+/// `text16.rs` reads it, and what a refused chunk takes of `left`: from version 16 what was read of
+/// it before the refusal, so that many such chunks cannot each read as much as one may.
+pub(crate) fn read(b: &[u8], version: u16, left: usize) -> (Result<Txsm, Refused>, usize) {
+    if version < AFTER {
+        return (txsm(b, version, left), 0);
+    }
+    let (styled, taken) = crate::text16::txsm(b, left);
+    match styled {
+        Ok(styled) => (Ok(Txsm { paras: Vec::new(), styled, on_path: false, taken, frames: 0 }), 0),
+        Err(e) => (Err(e), taken),
+    }
+}
+
 /// The `txsm` chunk `b` of a drawing of `version` (7 to 15). Its paragraphs, characters and
 /// character styles are counted before they are read, against the `left` the read may still take; a layout whose
 /// counts go past it is refused at the limit when no other layout reads the chunk.
@@ -119,7 +138,7 @@ pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused>
         if let Some((paras, end)) = read
             && end == b.len()
         {
-            return Ok(Txsm { paras, on_path: walk.on_path, taken: left - walk.left, frames: walk.frames });
+            return Ok(Txsm { paras, styled: Vec::new(), on_path: walk.on_path, taken: left - walk.left, frames: walk.frames });
         }
     }
     Err(refused)

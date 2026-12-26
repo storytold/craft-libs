@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-cdr: text of CorelDRAW 16 and later (2017 to 2024)
+
+- `craft-cdr` reads artistic and paragraph text of version 16 and later files, where the paragraph and character styles
+  are JSON texts: fonts, sizes, weights, italic, fill and outline colors per run, alignment, line breaks, wide
+  characters and the frames of paragraph text. Before, that text was left out. What is not read (spacing between
+  characters and words, indents, bullets, drop caps, underlines, shifted characters, palette and tint colors, text on
+  a path) is reported with the existing warnings.
+- `Paragraph` gains `line_spacing: Option<f64>`, the file's line spacing as a fraction of the font's own line height;
+  the crate has no font metrics, so the application applies it. Breaking only for code that builds a `Paragraph` with
+  a struct literal, which adds `line_spacing: None`, or that takes one apart with a pattern naming every field, which
+  adds `line_spacing` or `..`.
+
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
