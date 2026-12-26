@@ -119,6 +119,12 @@ colorants paint through their alternate space (`Plate::spots_as_process`) and no
 overprints. Masks in other color spaces are unchanged. A test in
 `crates/pdf/tests/plates.rs` checks process, spot, RGB and backdrop colors.
 
+A craft-libs patch, labeled `Craft patch (plate CMYK bytes)` in code comments, writes a
+plate's film straight from 8-bit CMYK samples (DeviceCMYK, or a four-component ICC profile
+that the printing condition doesn't convert): 255 minus the ink's byte, bare paper on a spot
+plate, instead of one tint conversion per pixel. The film is the same byte for byte. Test:
+`plate_cmyk_bytes_tests` in hayro-interpret's `color.rs`.
+
 A craft-libs patch, labeled `Craft patch (hard edges)` in code comments, adds
 `RenderSettings::hard_edges` and `RenderSettings::output_pixel` to hayro. With `hard_edges`, the
 page's renderer, its tiling cells and its ink passes draw fills, strokes, glyph outlines and clips
