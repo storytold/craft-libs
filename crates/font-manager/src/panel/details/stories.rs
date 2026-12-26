@@ -14,9 +14,6 @@ use crate::panel::samples::PANGRAM;
 use crate::panel::specimen::HeldFace;
 use crate::panel::subsets::SubsetFont;
 
-/// The sample size of the stories, in points.
-const POINTS: f32 = 24.0;
-
 /// A panel that shows the sheet of the first catalogue family, or of the first installed one.
 fn panel_with(installed: bool) -> SharedPanel {
     let mut panel = story_panel();
@@ -66,7 +63,7 @@ fn list_of(ui: &mut Ui, lines: &[StyleLine], sample: &str) -> StoryOutput {
     let source = Lines::new(lines);
     let cancels = CancelFocus::new(Id::NULL);
     StyleList::new("Styles", words.no_styles.clone())
-        .show_items(ui, &source, &mut |key, _| StyleRow::new(source.row(key), "Hack", sample, POINTS, &words, &cancels))
+        .show_items(ui, &source, &mut |key, _| StyleRow::new(source.row(key), "Hack", sample, &words, &cancels))
         .into()
 }
 
@@ -113,5 +110,5 @@ fn style_row_apply(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn row(ui: &mut Ui, line: &StyleLine) -> StoryOutput {
     let words = Env::of(ui).words::<DetailsWords>();
     let cancels = CancelFocus::new(Id::NULL);
-    show_as_only_item(ui, StyleRow::new(line, "Hack", PANGRAM, POINTS, &words, &cancels)).into()
+    show_as_only_item(ui, StyleRow::new(line, "Hack", PANGRAM, &words, &cancels)).into()
 }
