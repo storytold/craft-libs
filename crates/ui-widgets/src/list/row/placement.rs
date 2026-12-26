@@ -585,6 +585,7 @@ impl ListRow<'_> {
     pub(super) fn widths(&self, sizes: &Sizes, text_width: &dyn Fn(&TextRun<'_>) -> f32) -> Widths {
         let width = |item: &TrailingItem| match item {
             TrailingItem::Text { text, strong, .. } => text_width(&trailing_run(text, *strong)),
+            TrailingItem::Chord { size, .. } => size.x,
             TrailingItem::Part { face: TrailingFace::Strong(text), .. } => text_width(&trailing_run(text, true)),
             TrailingItem::Icon { .. } | TrailingItem::Part { .. } => sizes.icon,
             TrailingItem::Hosted(hosted) => hosted.size.map_or(0.0, |size| size.ideal.x),
@@ -832,7 +833,9 @@ impl ListRow<'_> {
             items.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(item, _)| ShrinkUnit::new(item.width, item.least)).collect();
         let gaps = units.len() as f32 * sizes.gap;
         let before_label = base + column + leading_width;
-        let (indent_unit, least_label) = if self.keeps_indent() {
+        // After the optional path has dropped, let the label elide to its short width rather than clip the last key.
+        let keep_chord = self.trailing.iter().any(|item| matches!(item.item, TrailingItem::Chord { .. }));
+        let (indent_unit, least_label) = if self.keeps_indent() || keep_chord {
             // The indent keeps the width it has beside the items at their least and the short label, so the items and
             // then the label give way before it and every level keeps its step.
             let items_least: f32 = items.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(item, _)| item.least).sum();

@@ -38,7 +38,7 @@ const PROGRESS: PartKey = PartKey::new("progress");
 const LINES: PartKey = PartKey::new("lines");
 pub(super) const TRAILING: PartKey = PartKey::new("trailing");
 const TRAILING_ICON: PartKey = PartKey::new("trailing-icon");
-const TRAILING_TEXT: PartKey = PartKey::new("trailing-text");
+pub(super) const TRAILING_TEXT: PartKey = PartKey::new("trailing-text");
 pub(super) const THUMB: PartKey = PartKey::new("thumb");
 const LEAD: PartKey = PartKey::new("lead");
 /// The grip in the leading slot (`ListRow::grip`).
@@ -864,6 +864,10 @@ impl ListRow<'_> {
             let shape = Rect::from_center_size(slot.center(), Vec2::splat(side));
             match &trailing.item {
                 TrailingItem::Text { name: None, .. } | TrailingItem::Hosted(_) => {}
+                TrailingItem::Chord { size, .. } => {
+                    let rect = Rect::from_center_size(slot.center(), size.min(slot.size()));
+                    cx.part(TRAILING_TEXT.at(at as u64), rect);
+                }
                 TrailingItem::Text { name: Some(name), short: Some(_), .. } if placed.short => {
                     cx.part(TRAILING_ICON.at(at as u64), shape).tooltip(name.clone());
                 }
@@ -1081,7 +1085,7 @@ impl ListRow<'_> {
         Some(if self.italic { run.italic() } else { run })
     }
 
-    /// Measures each hosted component not yet measured in this pass, for its slot.
+    /// Measures each keycap face and each hosted component not yet measured in this pass, for its slot.
     fn measure_hosted(&mut self, cx: &MeasureCx<'_, Self>) {
         if let Some(column) = &mut self.lead {
             for (at, line) in column.lines.iter_mut().enumerate() {
@@ -1112,7 +1116,9 @@ impl ListRow<'_> {
             field.size = Some(HostedSize { ideal, least });
         }
         for (at, trailing) in self.trailing.iter_mut().enumerate() {
-            if let TrailingItem::Hosted(hosted) = &mut trailing.item
+            if let TrailingItem::Chord { text, size } = &mut trailing.item {
+                *size = cx.face(crate::display::Kbd::shortcut(text.clone()));
+            } else if let TrailingItem::Hosted(hosted) = &mut trailing.item
                 && hosted.size.is_none()
                 && let Some(item) = hosted.item.as_mut()
             {
@@ -1191,7 +1197,7 @@ impl ListRow<'_> {
                         node.name = Name::Text(name.as_str().to_owned());
                     }
                 }
-                TrailingItem::Text { .. } | TrailingItem::Hosted(_) => {}
+                TrailingItem::Text { .. } | TrailingItem::Chord { .. } | TrailingItem::Hosted(_) => {}
                 TrailingItem::Part { part, .. } if self.drag_at(RowDragSpot::Trailing(*part)).is_some() => {}
                 TrailingItem::Icon { name, .. } => {
                     let node = access.node(TRAILING_ICON.at(at as u64), Role::IMAGE);

@@ -143,6 +143,60 @@ fn laid_out(fixture: &Fixture) -> String {
 }
 
 #[trial]
+fn the_shortcut_has_its_own_keycap_and_a_click_on_it_picks_the_row() {
+    let entries = vec![HelpEntry::new(TrialCommand::Flip, "Flip"), HelpEntry::new(EditCommands::Undo, "Undo").with_path(["Edit"])];
+    let (mut fixture, _, picked) = palette(entries, false);
+    fixture.os(craft_host::target::Os::Linux).settle();
+    let shapes = fixture.frame_shapes();
+    let bounds = |text: &str| fixture.texts().iter().find(|run| run.text == text).unwrap_or_else(|| panic!("missing {text}")).rect;
+    let (path, chord) = (bounds("Edit"), bounds("Ctrl+Z"));
+    assert!(
+        shapes
+            .iter()
+            .any(|shape| matches!(shape, egui::Shape::Rect(cap) if cap.fill.a() > 0 && cap.rect.contains_rect(chord) && !cap.rect.intersects(path))),
+        "the shortcut stands in a box apart from the menu path"
+    );
+    assert!(fixture.by_label("Ctrl+Z").is_none(), "the keycap adds no separate label to the access tree");
+    fixture.click_at(chord.center()).settle();
+    assert_eq!(*picked.borrow(), Some(EditCommands::Undo.into()));
+}
+
+#[trial]
+fn a_large_text_shortcut_stays_centred_clear_of_the_neighbouring_rows() {
+    let (mut fixture, ..) = palette(vec![HelpEntry::new(EditCommands::Undo, "Undo")], false);
+    fixture.os(craft_host::target::Os::Linux).text_size(craft_theme::TextSize::Large).settle();
+    let shapes = fixture.frame_shapes();
+    let row = fixture.by_role(Role::LIST_BOX_OPTION)[0].rect;
+    let ink = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == "Ctrl+Z" => Some(text.galley.mesh_bounds.translate(text.pos.to_vec2())),
+            _ => None,
+        })
+        .expect("the painted shortcut");
+    let cap = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Rect(cap) if cap.stroke.width > 0.0 && cap.rect.width() < row.width() && cap.rect.contains_rect(ink) => Some(cap.rect),
+            _ => None,
+        })
+        .expect("the cap contains the ink");
+    assert!(row.top() < cap.top() && cap.bottom() < row.bottom(), "the cap leaves a gap on both sides");
+    assert!((cap.center().y - ink.center().y).abs() <= 1.0, "the cap centres the ink to within rounding");
+}
+
+#[trial]
+fn a_narrow_palette_drops_the_path_without_clipping_the_last_key() {
+    let entries = vec![HelpEntry::new(EditCommands::Redo, "Redo").with_path(["Edit"])];
+    let (mut fixture, ..) = faced(PaletteFace::InPlace, entries, None, None, true);
+    fixture.os(craft_host::target::Os::Linux).window(Vec2::new(344.0, 400.0)).settle();
+    fixture.type_text("redo").settle();
+    let chord = fixture.texts().iter().find(|run| run.text == "Ctrl+Shift+Z").expect("Redo's shortcut");
+    assert_eq!(painted(&fixture, "Edit"), 0, "the optional path gave way");
+    assert!(!chord.elided && chord.clip.contains_rect(chord.rect), "the whole chord fits: {:?} in {:?}", chord.rect, chord.clip);
+}
+
+#[trial]
 fn a_picked_command_runs_from_the_palette_and_comes_first_when_it_opens_again() {
     let entries = vec![
         HelpEntry::new(TrialCommand::Rotate, "Rotate").with_path(["Image"]),

@@ -1,7 +1,7 @@
 //! Painting a row's trailing items, toggles, thumbnails, text and cells.
 
 use super::placement::{Placed, Sizes, StatusMeasure, action_link};
-use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
+use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE, TRAILING_TEXT};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
 use super::thumb::{RowThumb, ThumbPaint, ThumbTargetLook, target_at};
 use super::trailing::{TrailingFace, TrailingItem, cell_key, field_key, trailing_run};
@@ -77,6 +77,10 @@ impl ListRow<'_> {
                         let run = trailing_run(text, *strong).color(ink);
                         ui.draw().text(*slot, &run);
                     }
+                }
+                TrailingItem::Chord { text, .. } => {
+                    // Paint the face at full opacity without reporting another label under the row.
+                    ui.face_faded(TRAILING_TEXT.at(at as u64), crate::display::Kbd::shortcut(text.clone()), 1.0);
                 }
                 TrailingItem::Icon { icon, .. } => {
                     let mut icon = icon.clone();
