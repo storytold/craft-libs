@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform: high contrast on Cinnamon and GNOME follows the desktop while the app runs
+
+- Where the settings portal gives no contrast preference, `Watcher::contrast()` answers from the desktop's own settings
+  (`gsettings`). They were read once per run, so a change needed a restart. They are now read again each time the app
+  becomes active and after the portal's contrast changes, off the UI thread.
+- The desktop's animation switch, and its text size where the portal has none, are read again at the same times.
+- When the portal's service restarts, high contrast from the desktop's own settings stays. It was dropped.
+
 ### craft-theme: text contrast counts the alpha of a translucent color
 
 - `ensure_contrast` measures a translucent color as it shows over its background. One that is too faint there
