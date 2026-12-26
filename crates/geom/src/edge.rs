@@ -69,7 +69,9 @@ impl EdgeLine {
             return None;
         }
         let delta = to - from;
-        let len = delta.hypot();
+        // `f64::hypot` rather than `Vec2::hypot`, which squares: a short or long edge keeps a
+        // finite nonzero length.
+        let len = f64::hypot(delta.x, delta.y);
         if !(len.is_finite() && len > 0.0) {
             return None;
         }
@@ -273,7 +275,9 @@ impl EdgeDistances {
             if d > self.max[i] {
                 self.max[i] = d;
             }
-            let at = (e.project(p) - e.from).dot(e.dir);
+            // The along-edge coordinate directly from `from`: rebuilding the projected point
+            // adds the edge's origin and subtracts it again, losing the offset at large origins.
+            let at = (p - e.from).dot(e.dir);
             let entry = self.extrema[i].get_or_insert(Extrema { lo: at, hi: at, start: sample, end: sample });
             if at < entry.lo {
                 entry.lo = at;
@@ -291,6 +295,11 @@ impl EdgeDistances {
 /// smallest gap: the outline nearest an edge decides where the whole set goes.
 pub fn snap_outlines_along(outlines: &[Vec<Point>], edges: &[EdgeLine], tol: f64, axis: usize) -> Option<Vec2> {
     let tol = finite_tol(tol)?;
+    // An outline already on an edge has the smallest gap there is, so the set stays where it is
+    // instead of being moved onto the edge by a neighbour within tolerance.
+    if outline_contact(outlines, edges) {
+        return Some(Vec2::ZERO);
+    }
     outlines.iter().filter_map(|p| snap_points_along(p, edges, tol, axis)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, d)| d)
 }
 
@@ -395,6 +404,11 @@ pub fn snap_outline(points: &[Point], edges: &[EdgeLine], tol: f64) -> Option<Ve
 /// set goes.
 pub fn snap_outlines(outlines: &[Vec<Point>], edges: &[EdgeLine], tol: f64) -> Option<Vec2> {
     let tol = finite_tol(tol)?;
+    // An outline already on an edge has the smallest gap there is, so the set stays where it is
+    // instead of being moved onto the edge by a neighbour within tolerance.
+    if outline_contact(outlines, edges) {
+        return Some(Vec2::ZERO);
+    }
     outlines.iter().filter_map(|p| snap_points(p, edges, tol)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, d)| d)
 }
 
@@ -822,6 +836,38 @@ mod tests {
         let ext = all.expect("the stroke has finite samples");
         assert!((ext.start.0 - 240.0).abs() < 1e-6 && (ext.end.0 - 340.0).abs() < 1e-6, "the extent: {ext:?}");
         assert!((ext.start.2 - 0.1).abs() < 1e-6 && (ext.end.2 - 0.9).abs() < 1e-6, "each end keeps its pressure: {ext:?}");
+    }
+
+    /// An outline already on the edge keeps the set still: a neighbour within tolerance does
+    /// not move the set across the edge.
+    #[test]
+    fn an_outline_already_on_the_edge_keeps_the_set_still() {
+        let edges = horizontal(300.0, 200.0, 480.0, 26.0);
+        let top = 200.0 - 26.0;
+        let touching = vec![Point::new(240.0, top), Point::new(340.0, top)];
+        let near = vec![Point::new(240.0, top - 3.0), Point::new(340.0, top - 3.0)];
+        assert!(outline_contact(&[touching.clone(), near.clone()], &edges));
+        assert_eq!(snap_outlines(&[near.clone(), touching.clone()], &edges, 8.0), Some(Vec2::ZERO), "the set stays put");
+        assert_eq!(snap_outlines_along(&[near.clone(), touching.clone()], &edges, 8.0, 0), Some(Vec2::ZERO), "and along the axis too");
+        // The single outline keeps its own rule: one already on the edge snaps nowhere.
+        assert!(snap_outline(&touching, &edges, 8.0).is_none());
+    }
+
+    /// A short or long edge keeps a finite nonzero length, and an edge's along coordinate is
+    /// measured from its start rather than rebuilt through the projected point.
+    #[test]
+    fn edges_keep_their_length_and_along_coordinate() {
+        let short = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1e-200, 0.0)).expect("a short nonzero edge");
+        assert!((short.dir.x - 1.0).abs() < 1e-12 && short.dir.y.abs() < 1e-12, "direction: {:?}", short.dir);
+        let long = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1e200, 0.0)).expect("a long edge");
+        assert!((long.dir.x - 1.0).abs() < 1e-12 && long.dir.y.abs() < 1e-12, "direction: {:?}", long.dir);
+        // A stroke whose origin is huge compared with the offset between its samples: the
+        // samples' along-edge coordinates must stay distinct.
+        let e = EdgeLine::new(Point::new(1e16, 1e16), Point::new(1e16 + 10.0, 1e16 + 20.0)).expect("an edge");
+        let measured = EdgeDistances::measure(&[(1e16 + 2.0, 1e16, 0.9), (1e16, 1e16, 0.1)], &[e, e]);
+        let ext = measured.extrema(0).expect("finite samples");
+        assert_eq!((ext.start.0, ext.start.2), (1e16, 0.1), "the start keeps its sample and pressure: {ext:?}");
+        assert_eq!((ext.end.0, ext.end.2), (1e16 + 2.0, 0.9), "the end keeps its sample and pressure: {ext:?}");
     }
 
     #[test]
