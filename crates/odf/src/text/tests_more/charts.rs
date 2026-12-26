@@ -302,6 +302,36 @@ fn a_flat_document_holds_its_chart_inline() {
 }
 
 #[test]
+fn an_unchanged_chart_in_utf16_is_written_back_as_it_was() {
+    use super::encoding::utf16;
+    let chart = chart_xml("chart:bar", r#"chart:vertical="false""#, "", "", &series("chart:bar"));
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:text><text:p><draw:frame text:anchor-type="as-char" svg:width="5in" svg:height="3in"><draw:object xlink:href="./Object 1"/></draw:frame></text:p></office:text></office:body></office:document-content>"#
+    );
+    for chart in [chart.as_bytes().to_vec(), utf16(&chart, true), utf16(&chart, false)] {
+        let mut doc = crate::text::import(&zip_of(&[("content.xml", content.as_bytes()), ("Object 1/content.xml", &chart)])).unwrap();
+        // Its description edited, so the paragraph is written from the model; the chart is as read.
+        let mut charts = 0;
+        for b in doc.body.iter_mut() {
+            if let craft_wordmodel::Block::Para(p) = Arc::make_mut(b) {
+                for o in &mut p.objects {
+                    if let craft_wordmodel::para::InlineObject::Graphic { alt, .. } = o {
+                        *alt = "Edited".into();
+                        charts += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(charts, 1);
+        let saved = crate::text::export(&doc).unwrap();
+        assert!(crate::text::tests::entry(&saved, "content.xml").contains("Edited"));
+        let mut z = crate::Package::open(&saved, &crate::Limits::DEFAULT).unwrap();
+        let name = z.names().find(|n| n.starts_with("Object") && n.ends_with("/content.xml")).unwrap().to_string();
+        assert_eq!(z.read(&name).unwrap().unwrap(), chart);
+    }
+}
+
+#[test]
 fn an_unchanged_chart_is_written_back_as_it_was_and_an_edited_one_anew() {
     // A chart keeps the look WordCraft doesn't model (its fonts, lines and colours) only if its
     // object is written back whole; once edited, it's written from WordCraft's chart.

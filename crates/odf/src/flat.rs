@@ -256,7 +256,8 @@ pub struct FlatDocument {
 /// Takes a flat document apart. At most 10,000 pictures and objects are taken out (the rest
 /// are dropped), and a picture larger than [`Limits::max_entry`] is left out.
 pub fn split(bytes: &[u8], limits: &Limits) -> Result<FlatDocument, Error> {
-    let xml = std::str::from_utf8(bytes).map_err(|_| Error::Flat("not UTF-8 text"))?;
+    let text = craft_xml::to_utf8(bytes);
+    let xml = std::str::from_utf8(&text).map_err(|_| Error::Flat("not UTF-8 text"))?;
     let root = element(xml, "office:document");
     let [content, styles, meta, settings] = package_parts(root).ok_or(Error::Flat("no office:document"))?;
     let (mut files, mut folders) = (Vec::new(), Vec::new());
@@ -293,7 +294,7 @@ pub fn from_package(package: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
         .or_else(|| manifest.media_type("/").map(str::to_string))
         .ok_or(Error::Flat("the package has no media type"))?;
     let mut bytes_of = |name: &str| -> Vec<u8> { z.read(name).ok().flatten().unwrap_or_default() };
-    let mut read = |name: &str| -> String { String::from_utf8_lossy(&bytes_of(name)).into_owned() };
+    let mut read = |name: &str| -> String { String::from_utf8_lossy(&crate::utf8_xml(bytes_of(name))).into_owned() };
     let (content, styles, meta, settings) = (read("content.xml"), read("styles.xml"), read("meta.xml"), read("settings.xml"));
     let body = flat_parts(&content, &styles, &meta, &settings);
     // Pictures and formulas in the document, not beside it.
@@ -339,7 +340,7 @@ pub fn from_package(package: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
             rest = past("draw:object-ole");
         } else if tag.starts_with("<draw:object") && target.starts_with("./Object ") {
             let dir = target.trim_start_matches("./");
-            let mut text = |name: &str| String::from_utf8_lossy(&bytes_of(&format!("{dir}/{name}"))).into_owned();
+            let mut text = |name: &str| String::from_utf8_lossy(&crate::utf8_xml(bytes_of(&format!("{dir}/{name}")))).into_owned();
             let content = text("content.xml");
             // A sub-document (a chart, a spreadsheet) goes in as an `office:document` (§3.1.2)
             // of its media type, its files together; a formula as its `math:math`.
@@ -348,7 +349,8 @@ pub fn from_package(package: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
                 let (styles, meta, settings) = (text("styles.xml"), text("meta.xml"), text("settings.xml"));
                 flat_document(mime, &content, &styles, &meta, &settings)
             } else {
-                content.split_once("?>").map_or(content.as_str(), |(_, m)| m).trim().to_string()
+                let xml = content.trim_start_matches('\u{feff}').trim_start();
+                xml.get(crate::declaration_len(xml.as_bytes())..).unwrap_or(xml).trim().to_string()
             };
             // A plain `draw:object` around it.
             flat.push_str(before.rfind("<draw:object").and_then(|i| before.get(..i)).unwrap_or(before));
