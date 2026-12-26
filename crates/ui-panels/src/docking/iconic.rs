@@ -20,7 +20,7 @@ use crate::contract::{
 use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow};
 use crate::primitives::TextRun;
 use crate::runtime::env::{Env, EnvValue, Label, with_env};
-use crate::runtime::focus::{ActivateKeys, KeyUse};
+use crate::runtime::focus::{self, ActivateKeys, FocusTarget, KeyUse};
 use crate::runtime::memory::sub;
 use crate::runtime::windows::ResizeEdge;
 use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, StyleColor, StyleCx, SurfaceKind, SurfaceStyle};
@@ -1007,6 +1007,11 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             let shown = flyout.show_popup(ui, popup.at(at), Anchor::Point(top_left), |ui, body, place| view(&group, place, ui, body));
             let Some(shown) = shown else { continue };
             dismissed |= shown.dismissed;
+            if shown.collapsed {
+                // The scope would give the focus back to the icon that opened the flyout, which is another one once the
+                // user picked a tab in it.
+                focus::request(&cx.core.ctx, FocusTarget::Part(cx.core.id, CELL.at(at as u64).into()));
+            }
             if let Some(change) = shown.placed
                 && let Some(panel) = group.panels.first()
             {

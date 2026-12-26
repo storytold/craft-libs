@@ -6,6 +6,7 @@ use crate::contract::{
     SizeLimits, Sizing,
 };
 use crate::runtime::focus::{FocusPolicy, Initial};
+use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, Corners, StyleCx, SurfaceKind};
 use craft_behavior::overlay::Side;
 use craft_behavior::{Metrics, Sense};
@@ -202,7 +203,14 @@ impl Flyout {
             (rect, most)
         })?;
         let (rect, most) = shown.inner?;
-        Some(FlyoutShown { rect, most, placed: shown.output.placed, dismissed: ui.closing(popup).is_some() })
+        let closing = ui.closing(popup);
+        Some(FlyoutShown {
+            rect,
+            most,
+            placed: shown.output.placed,
+            dismissed: closing.is_some(),
+            collapsed: closing == Some(CloseReason::Activated),
+        })
     }
 }
 
@@ -250,4 +258,6 @@ pub struct FlyoutShown {
     pub placed: Option<PlacementChange>,
     /// The layer closed in this pass: by Escape, a press outside, the focus leaving it or a close its body asked for.
     pub dismissed: bool,
+    /// The body asked for that close from a button in it ([`CloseReason::Activated`]): the group's double arrow.
+    pub collapsed: bool,
 }
