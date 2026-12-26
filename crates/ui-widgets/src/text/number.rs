@@ -697,8 +697,6 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The text a step of this pass put in, in the shown unit, for a field that applies on commit: the next step of
     /// the same pass starts from it, as the draft changes only in the next pass.
     drafted: Option<f64>,
-    /// The field's edit menu is open this pass (`overlay`): its text part then shows the edit text without focus.
-    edit_menu_open: bool,
     /// The inside label's glyph before the text (`EnvView::inside_label`), measured in measure and parts for paint.
     leading: Vec<Adornment>,
     /// The unit, chevrons and any trailing step strip, measured in measure and parts for paint.
@@ -852,7 +850,6 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             stepped: false,
             step_ran: false,
             drafted: None,
-            edit_menu_open: false,
             leading: Vec::new(),
             trailing: Vec::new(),
             value_width: 0.0,
@@ -1276,22 +1273,23 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// The unit a plainly typed field (`plain_edit`) leaves out of its text while it is edited, for its value to read
-    /// after `number`, the number the text reads as. The text is edited while the field holds focus, a draft or its
-    /// open edit menu. `None` at rest, where the resting text carries it, with no
-    /// finite number, and when the draft does not end in a number (in any script's digits) or ends with the field's
-    /// own unit: a unit typed by hand, in any spelling the reader takes ("3 MM", "3 in", "3 m2"), is read as typed.
+    /// after `number`, the number the text reads as. It is chosen from the text the text part shows in this pass, which
+    /// the value reads, not from focus or the draft: a pass that ends an edit still shows the edit text. `None` with no
+    /// finite number, for the resting text, which carries what it has to say, and for a text that does not end in a
+    /// number (in any script's digits) or ends with the field's own unit: a unit typed by hand, in any spelling the
+    /// reader takes ("3 MM", "3 in", "3 m2"), is read as typed.
     fn bare_edit_unit(&self, cx: &Cx<'_, Self>, number: Option<f64>) -> Option<String> {
-        let draft = cx.text(&text_part::<V>()).and_then(|outcome| outcome.draft.as_deref());
-        if !self.plain_edit || !(cx.is_focused() || draft.is_some() || self.edit_menu_open) || !number.is_some_and(f64::is_finite) {
+        if !self.plain_edit || !number.is_some_and(f64::is_finite) {
+            return None;
+        }
+        let text = cx.text(&text_part::<V>())?.layout.as_ref()?.full().trim_end();
+        if self.options.resting.as_deref().is_some_and(|resting| resting.trim_end() == text) {
             return None;
         }
         let (_, after) = self.affixes(&cx.env)?;
         let unit = after.trim();
-        let bare = |draft: &str| {
-            let draft = draft.trim_end();
-            draft.ends_with(|c: char| c.is_numeric() || matches!(c, '.' | ',' | ')')) && !draft.to_lowercase().ends_with(&unit.to_lowercase())
-        };
-        (!unit.is_empty() && draft.is_none_or(bare)).then(|| unit.to_owned())
+        let bare = text.ends_with(|c: char| c.is_numeric() || matches!(c, '.' | ',' | ')')) && !text.to_lowercase().ends_with(&unit.to_lowercase());
+        (!unit.is_empty() && bare).then(|| unit.to_owned())
     }
 
     /// `stored` in the shown unit.
@@ -2399,8 +2397,6 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
 
     /// The edit menu, the presets list and the popup slider.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
-        // Read before `text_menu` can open the menu: the text part has already chosen its text from the state until now.
-        self.edit_menu_open = self.plain_edit && cx.popup(crate::contract::EDIT_MENU).is_open(cx);
         crate::menu::text_menu(ui, cx, &self.options);
         if let Some(rows) = self.presets {
             self.show_presets(ui, cx, rows);
