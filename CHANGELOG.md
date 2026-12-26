@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: right-to-left text keeps its first letter at the right edge
+
+- In a right-to-left interface, text as wide as its column could lose its first letter at the right edge: the longest
+  form label lost its alef, and wrapped captions lost the edge of a letter. Such a line now starts a pixel or two further
+  left, inside the edge, and shows both ends wherever the pixels of its column hold them. A line without right-to-left
+  letters moves only as far as its own first letter allows. The measured size stays the same. Apps change nothing.
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
