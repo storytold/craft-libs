@@ -261,6 +261,7 @@ craft-svg = { path = "crates/svg" }
 craft-stencilcraft-format = { path = "crates/stencilcraft-format" }
 craft-stencilcraft-document = { path = "crates/stencilcraft-document" }
 craft-stream-codecs = { path = "crates/stream-codecs" }
+craft-style-guide = { path = "crates/style-guide" }
 craft-testkit = { path = "crates/testkit" }
 craft-geom = { path = "crates/geom" }
 craft-pathops = { path = "crates/pathops" }

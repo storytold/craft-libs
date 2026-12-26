@@ -441,6 +441,8 @@ pub use craft_stencilcraft_document as stencilcraft_document;
 pub use craft_stencilcraft_format as stencilcraft_format;
 #[cfg(feature = "stream-codecs")]
 pub use craft_stream_codecs as stream_codecs;
+#[cfg(feature = "style-guide")]
+pub use craft_style_guide as style_guide;
 #[cfg(feature = "suite-account")]
 pub use craft_suite_account as suite_account;
 #[cfg(feature = "svg")]

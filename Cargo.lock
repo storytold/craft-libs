@@ -2000,6 +2000,7 @@ dependencies = [
  "craft-stencilcraft-document",
  "craft-stencilcraft-format",
  "craft-stream-codecs",
+ "craft-style-guide",
  "craft-suite-account",
  "craft-svg",
  "craft-table",
@@ -4848,6 +4849,20 @@ dependencies = [
  "proptest",
  "thiserror 2.0.21",
  "weezl 0.2.1",
+]
+
+[[package]]
+name = "craft-style-guide"
+version = "0.1.0"
+dependencies = [
+ "cap-std",
+ "craft-drawingml",
+ "craft-opc",
+ "craft-xml",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

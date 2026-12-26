@@ -1,0 +1,290 @@
+#[path = "../../fixtures/example.rs"]
+mod fixture;
+
+use std::io;
+use std::io::{Cursor, Read as _};
+
+use craft_drawingml::color::{ColorTransform, Rgba, SchemeSlot};
+use craft_drawingml::style::ColorBase;
+use craft_style_guide::{Error, ThemeFont, load};
+use serde_json::json;
+
+#[test]
+fn the_same_house_style_loads_for_pages_and_slides() {
+    let guide = load(fixture::MANIFEST, |name| {
+        assert_eq!(name, "house.thmx");
+        Ok(Cursor::new(fixture::house_theme().unwrap()))
+    })
+    .unwrap();
+    let title = &guide.styles["title"];
+    assert!(title.slide.as_ref().unwrap().size_pt > title.page.as_ref().unwrap().size_pt);
+    assert!(guide.styles["projectLabel"].page.is_none());
+    assert!(guide.styles["projectLabel"].slide.is_some());
+    assert_eq!(title.font.as_ref().unwrap().theme_role, ThemeFont::Major);
+    assert_eq!(guide.styles["body"].font.as_ref().unwrap().theme_role, ThemeFont::Minor);
+    assert_eq!(guide.theme.fonts.major.latin, "Source Serif 4");
+    assert_eq!(guide.theme.fonts.minor.latin, "Source Sans 3");
+    assert_eq!(guide.font_sources[&ThemeFont::Major].fallback.as_deref(), Some("sans-serif"));
+
+    let color = title.color.as_ref().unwrap();
+    assert_eq!(color.base, ColorBase::Scheme { slot: SchemeSlot::Accent1 });
+    assert_eq!(color.mods, vec![ColorTransform::LumMod(75000), ColorTransform::LumOff(25000)]);
+    let mut alternate = guide.theme.colors.clone();
+    alternate.set(SchemeSlot::Accent1, Rgba::BLACK);
+    assert_ne!(color.resolve(&guide.theme.colors, None), color.resolve(&alternate, None));
+}
+
+#[test]
+fn a_theme_manager_can_link_only_to_an_internal_theme_part() {
+    use craft_opc::{PackageOut, RelsOut};
+    let package = |target: Option<bool>| {
+        let mut package = PackageOut::default();
+        let manager = "theme/theme/themeManager.xml";
+        let mut root = RelsOut::default();
+        root.add("officeDocument", manager, false);
+        package.rels("", &root);
+        package.xml_part(
+            manager,
+            "application/vnd.openxmlformats-officedocument.themeManager+xml",
+            br#"<a:themeManager xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>"#.to_vec(),
+        );
+        if let Some(external) = target {
+            let mut rels = RelsOut::default();
+            rels.add("theme", "theme1.xml", external);
+            package.rels(manager, &rels);
+        }
+        package.xml_part(
+            "theme/theme/theme1.xml",
+            "application/vnd.openxmlformats-officedocument.theme+xml",
+            fixture::HOUSE_THEME_XML.as_bytes().to_vec(),
+        );
+        load(fixture::MANIFEST, |_| Ok(Cursor::new(package.finish().unwrap())))
+    };
+    let managed = package(Some(false)).unwrap();
+    let direct = load(fixture::MANIFEST, |_| Ok(Cursor::new(fixture::house_theme().unwrap()))).unwrap();
+    assert_eq!(managed.theme.colors.colors, direct.theme.colors.colors);
+    assert_eq!(managed.theme.fonts.major.latin, direct.theme.fonts.major.latin);
+    for invalid in [None, Some(true)] {
+        assert!(matches!(package(invalid), Err(Error::Theme { .. })));
+    }
+}
+
+#[test]
+fn a_theme_with_many_layout_parts_still_supplies_its_palette() {
+    use craft_opc::{PackageOut, RelsOut};
+
+    let mut package = PackageOut::default();
+    let mut root = RelsOut::default();
+    let theme = "theme/theme/theme1.xml";
+    root.add("officeDocument", theme, false);
+    package.rels("", &root);
+    package.xml_part(theme, "application/vnd.openxmlformats-officedocument.theme+xml", fixture::HOUSE_THEME_XML.as_bytes().to_vec());
+    // Generate extra parts for the original Orchard Studio theme. Only the linked theme is needed.
+    for variant in 1..=8 {
+        for layout in 1..=40 {
+            package.raw(&format!("variant{variant}/slideLayouts/slideLayout{layout}.xml"), b"<layout/>".to_vec());
+        }
+    }
+    let guide = load(fixture::MANIFEST, |_| Ok(Cursor::new(package.finish().unwrap()))).unwrap();
+    let original = load(fixture::MANIFEST, |_| Ok(Cursor::new(fixture::house_theme().unwrap()))).unwrap();
+    assert_eq!(guide.theme.colors.colors, original.theme.colors.colors);
+}
+
+#[test]
+fn optional_font_sources_ignore_future_roles_and_validate_known_ones() {
+    let mut data: serde_json::Value = serde_json::from_slice(fixture::MANIFEST).unwrap();
+    data["fontSources"]["mono"] = json!({"fallback":"monospace"});
+    data["fontSources"]["future"] = json!(["metadata for another app"]);
+    let read = |data: &serde_json::Value| load(data.to_string().as_bytes(), |_| Ok(Cursor::new(fixture::house_theme().unwrap())));
+    assert_eq!(read(&data).unwrap().font_sources[&ThemeFont::Major].fallback.as_deref(), Some("sans-serif"));
+    data["fontSources"]["major"]["fallback"] = json!(123);
+    assert!(read(&data).is_err());
+}
+
+#[test]
+fn arrays_cannot_stand_in_for_manifest_objects() {
+    for (pointer, array) in [
+        ("/styles/title/page", json!([26])),
+        ("/fontSources", json!([null, null])),
+        ("/fontSources/major", json!([null, null, "serif"])),
+        ("/styles/title", json!([null, null, null, null])),
+        ("/styles/title/font", json!(["major", 700, null])),
+        ("/styles/title/color", json!(["accent1", 75000, 25000])),
+        ("/styles/title/slide", json!([36])),
+        ("", json!([2])),
+    ] {
+        let mut manifest: serde_json::Value = serde_json::from_slice(fixture::MANIFEST).unwrap();
+        *manifest.pointer_mut(pointer).unwrap() = array;
+        let result = load(manifest.to_string().as_bytes(), |_| -> io::Result<io::Empty> { panic!("opened a theme for an array at {pointer:?}") });
+        assert!(matches!(result, Err(Error::Manifest(_))), "expected an object at {pointer:?}, got {result:?}");
+    }
+}
+
+#[test]
+fn an_unsupported_version_is_reported_before_v1_fields_are_required() {
+    let result = load(&br#"{"schemaVersion":2,"futureFormat":true}"#[..], |_| -> io::Result<io::Empty> {
+        panic!("an unsupported manifest must not open a companion")
+    });
+    assert!(matches!(result, Err(Error::Version(2))));
+}
+
+#[test]
+fn a_duplicate_role_cannot_silently_replace_the_first_one() {
+    let bytes = br#"{"schemaVersion":1,"name":"Guide","theme":"house.thmx","styles":{"title":{"page":{"sizePt":20}},"title":{}}}"#;
+    let error = load(bytes.as_slice(), |_| -> io::Result<io::Empty> { panic!("invalid manifest") }).unwrap_err();
+    assert!(error.to_string().contains("duplicate style role"));
+}
+
+#[test]
+fn invalid_fields_are_rejected_before_opening_a_companion() {
+    for (value, pointer, field) in [
+        (json!(0), "/styles/title/page/sizePt", "styles.title.page.sizePt"),
+        (json!(1e300), "/styles/title/slide/sizePt", "styles.title.slide.sizePt"),
+        (json!(600), "/styles/title/font/weight", "styles.title.font.faceName"),
+        (json!("phClr"), "/styles/title/color/slot", "styles.title.color.slot"),
+        (json!(100001), "/styles/title/color/lumMod", "styles.title.color.lumMod"),
+        (json!("../house.thmx"), "/theme", "theme"),
+        (json!("..\\house.thmx"), "/theme", "theme"),
+        (json!("C:house.thmx"), "/theme", "theme"),
+        (json!("house.pptx"), "/theme", "theme"),
+    ] {
+        let mut manifest: serde_json::Value = serde_json::from_slice(fixture::MANIFEST).unwrap();
+        *manifest.pointer_mut(pointer).unwrap() = value;
+        let bytes = manifest.to_string().into_bytes();
+        let result = load(bytes.as_slice(), |_| -> io::Result<io::Empty> { panic!("an invalid manifest must not open a companion") });
+        assert!(matches!(result, Err(Error::Field { field: found, .. }) if found == field), "{pointer}");
+    }
+}
+
+#[test]
+fn a_missing_theme_reports_the_companion_filename() {
+    let result = load(fixture::MANIFEST, |_| -> io::Result<io::Empty> { Err(io::ErrorKind::NotFound.into()) });
+    assert!(matches!(result, Err(Error::Read { file, source }) if file == "house.thmx" && source.kind() == io::ErrorKind::NotFound));
+}
+
+#[test]
+fn malformed_themes_and_presentations_cannot_supply_a_guide_theme() {
+    for xml in [
+        br#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements></a:theme>"#.as_slice(),
+        br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>"#.as_slice(),
+        br#"<theme><themeElements><clrScheme/><fontScheme/></themeElements></theme>"#.as_slice(),
+        br#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements/></a:theme>"#.as_slice(),
+    ] {
+        let result = load(fixture::MANIFEST, |_| Ok(Cursor::new(fixture::theme_package(xml).unwrap())));
+        assert!(matches!(result, Err(Error::Theme { file, .. }) if file == "house.thmx"));
+    }
+}
+
+fn guide_with_accent(color: &str) -> Result<craft_style_guide::Guide, Error> {
+    let xml = fixture::HOUSE_THEME_XML.replacen(r#"<a:srgbClr val="49734D"/>"#, color, 1);
+    load(fixture::MANIFEST, |_| Ok(Cursor::new(fixture::theme_package(xml.as_bytes()).unwrap())))
+}
+
+#[test]
+fn foreign_font_shadowing_a_valid_font_is_rejected() {
+    let xml = fixture::HOUSE_THEME_XML.replacen("<a:majorFont>", r#"<other:majorFont xmlns:other="urn:other"/><a:majorFont>"#, 1);
+    let result = load(fixture::MANIFEST, |_| Ok(Cursor::new(fixture::theme_package(xml.as_bytes()).unwrap())));
+    assert!(matches!(result, Err(Error::Theme { .. })));
+}
+
+#[test]
+fn system_colors_need_a_known_value_or_a_valid_last_color() {
+    let get = |xml: &str| guide_with_accent(xml).map(|g| g.theme.colors.get(SchemeSlot::Accent1));
+    assert!(get(r#"<a:sysClr val="infoBk"/>"#).is_err());
+    assert_eq!(get(r#"<a:sysClr val="infoBk" lastClr="FFCCAA"/>"#).unwrap(), Rgba::rgb(255, 204, 170));
+    assert_eq!(get(r#"<a:sysClr val="window"/>"#).unwrap(), Rgba::rgb(255, 255, 255));
+}
+
+#[test]
+fn unsupported_transforms_do_not_silently_change_a_color() {
+    for op in ["lum", "gamma", "redOff", "lumMdo"] {
+        let result = guide_with_accent(&format!(r#"<a:srgbClr val="FF0000"><a:{op} val="25000"/></a:srgbClr>"#));
+        assert!(matches!(result, Err(Error::Theme { reason, .. }) if reason.contains("accent1")), "{op}");
+    }
+}
+
+#[test]
+fn malformed_palette_color_attributes_report_the_slot() {
+    for color in [
+        r#"<a:srgbClr/>"#,
+        r#"<a:scrgbClr r="300%" g="0" b="0"/>"#,
+        r#"<a:hslClr hue="0" sat="100%" lum="-1"/>"#,
+        r#"<a:srgbClr val="FF0000"><other:lumMod xmlns:other="urn:other" val="50000"/></a:srgbClr>"#,
+        r#"<a:srgbClr val="ZZ"/>"#,
+        r#"<a:srgbClr val="abc"/>"#,
+        r#"<a:sysClr val="windowText" lastClr="broken"/>"#,
+        r#"<a:prstClr val="unknown"/>"#,
+        r#"<a:scrgbClr r="0" g="0" b="NaN"/>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumMod/></a:srgbClr>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumMod val="broken"/></a:srgbClr>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumMod val="NaN%"/></a:srgbClr>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumMod val="1e100"/></a:srgbClr>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumMod val="3000000000"/></a:srgbClr>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumMod val="50000.5"/></a:srgbClr>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumMod val="3000000%"/></a:srgbClr>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumOff val="-3000000%"/></a:srgbClr>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumMod val="1e308%"/></a:srgbClr>"#,
+        r#"<a:srgbClr val="FF0000"><a:hueOff val="50%"/></a:srgbClr>"#,
+    ] {
+        let result = guide_with_accent(color);
+        assert!(matches!(result, Err(Error::Theme { file, reason }) if file == "house.thmx" && reason.contains("accent1")), "{color}");
+    }
+}
+
+#[test]
+fn palette_never_silently_drops_the_last_transform() {
+    let red = |count| {
+        let identity = r#"<a:lumMod val="100000"/>"#.repeat(count);
+        guide_with_accent(&format!(r#"<a:srgbClr val="FF0000">{identity}<a:lumMod val="50000"/></a:srgbClr>"#))
+    };
+    assert_eq!(red(31).unwrap().theme.colors.get(SchemeSlot::Accent1), Rgba::rgb(128, 0, 0));
+    assert!(matches!(red(32), Err(Error::Theme { reason, .. }) if reason.contains("accent1")));
+}
+
+#[test]
+fn palette_transforms_are_resolved_before_role_references() {
+    let slot = SchemeSlot::Accent1;
+    let dark_red = Rgba::rgb(128, 0, 0);
+    for amount in ["50000", "50%"] {
+        let guide = guide_with_accent(&format!(r#"<a:srgbClr val="ff0000"><a:lumMod val="{amount}"/></a:srgbClr>"#)).unwrap();
+        assert_eq!(guide.theme.colors.get(slot), dark_red);
+        let title_color = guide.styles["title"].color.as_ref().unwrap();
+        assert_eq!(title_color.base, ColorBase::Scheme { slot });
+        assert_ne!(title_color.resolve(&guide.theme.colors, None), dark_red, "the role applies its own tint to the resolved slot");
+    }
+}
+
+#[test]
+fn palette_accepts_rgb_percentages_and_resolves_referenced_slots() {
+    let slot = SchemeSlot::Accent1;
+    for color in [r#"<a:scrgbClr r="100%" g="0%" b="0%"/>"#, r#"<a:hslClr hue="0" sat="100%" lum="50%"/>"#] {
+        let guide = guide_with_accent(color).unwrap();
+        assert_eq!(guide.theme.colors.get(slot), Rgba::rgb(255, 0, 0));
+    }
+    let guide = guide_with_accent(r#"<a:schemeClr val="accent2"/>"#).unwrap();
+    assert_eq!(guide.theme.colors.get(slot), guide.theme.colors.get(SchemeSlot::Accent2));
+    let result = guide_with_accent(r#"<a:schemeClr val="accent1"/>"#);
+    assert!(matches!(result, Err(Error::Theme { reason, .. }) if reason.contains("accent1") && reason.contains("circular")));
+}
+
+#[test]
+fn an_oversized_manifest_is_refused_before_the_companion_is_opened() {
+    let input = io::repeat(b' ').take(2 << 20);
+    let result = load(input, |_| -> io::Result<io::Empty> { panic!("an oversized manifest must not open a companion") });
+    assert!(matches!(result, Err(Error::TooLarge { file, .. }) if file == "style-guide.json"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_companion_link_cannot_leave_the_authorized_directory() {
+    use cap_std::{ambient_authority, fs::Dir};
+
+    let outside = tempfile::tempdir().unwrap();
+    let outside_theme = outside.path().join("elsewhere.thmx");
+    std::fs::write(&outside_theme, fixture::house_theme().unwrap()).unwrap();
+    let guide_folder = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside_theme, guide_folder.path().join("house.thmx")).unwrap();
+    let folder = Dir::open_ambient_dir(guide_folder.path(), ambient_authority()).unwrap();
+    let result = load(fixture::MANIFEST, |name| folder.open(name));
+    assert!(matches!(result, Err(Error::Read { file, .. }) if file == "house.thmx"));
+}

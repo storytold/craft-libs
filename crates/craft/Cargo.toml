@@ -162,6 +162,7 @@ craft-sketch = { workspace = true, optional = true }
 craft-stencilcraft-document = { workspace = true, optional = true }
 craft-stencilcraft-format = { workspace = true, optional = true }
 craft-stream-codecs = { workspace = true, optional = true }
+craft-style-guide = { workspace = true, optional = true }
 craft-svg = { workspace = true, optional = true }
 craft-tga = { workspace = true, optional = true }
 craft-tiff = { workspace = true, optional = true }
@@ -1028,6 +1029,8 @@ stencilcraft-document = ["dep:craft-stencilcraft-document"]
 stencilcraft-format = ["dep:craft-stencilcraft-format"]
 
 stream-codecs = ["dep:craft-stream-codecs"]
+
+style-guide = ["dep:craft-style-guide"]
 
 suite-account = ["dep:craft-suite-account"]
 

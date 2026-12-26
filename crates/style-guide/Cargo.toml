@@ -1,0 +1,27 @@
+[package]
+name = "craft-style-guide"
+description = "Offline loading of shared style guides and their OOXML color and font schemes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-drawingml = { workspace = true }
+craft-opc = { workspace = true }
+craft-xml = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+cap-std = "4"
+tempfile = "3"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
