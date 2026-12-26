@@ -8,12 +8,13 @@ use crate::runtime::access::text::{Line, Run, Splice};
 use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, memory as egui_memory, repaint, text_edit};
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
-use crate::runtime::text_budget::utf16_insert;
+use crate::runtime::text_budget::{first_line, utf16_insert};
 use crate::runtime::{commands, ime, wheel};
 use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, NavMove, PartKey, TextPos};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Ui};
 use std::any::Any;
+use std::borrow::Cow;
 use std::sync::{Arc, Weak};
 
 /// How a typing run ended, as the adapter saw it.
@@ -65,7 +66,7 @@ impl Preedit {
     /// The characters of `draft` the composing text is shown in place of; empty, at its place, when there are none. The
     /// component or the app can put another text under a running composition: the composing text is then shown in place of
     /// all of it, or of none when it stood in place of a part.
-    fn replaced(&self, draft: &str) -> std::ops::Range<usize> {
+    pub(crate) fn replaced(&self, draft: &str) -> std::ops::Range<usize> {
         if draft == self.draft {
             return self.at..self.at + self.over;
         }
@@ -366,6 +367,19 @@ fn reports_up_down(options: &TextOptions) -> bool {
     options.up_down_reports && !options.multiline()
 }
 
+/// The part of entered text that `options` take: all of it, or under `LineBreaks::FirstLine` on a single-line part its
+/// first line, which never holds a line break.
+pub(crate) fn entered<'a>(text: &'a str, options: &TextOptions) -> Cow<'a, str> {
+    if options.breaks == LineBreaks::FirstLine && !options.multiline() { first_line(text) } else { Cow::Borrowed(text) }
+}
+
+/// Has the input method's text waiting for `widget` enter as `options` take it ([`entered`]).
+pub(crate) fn enter_ime(ctx: &Context, widget: Id, options: &TextOptions) {
+    if options.breaks == LineBreaks::FirstLine && !options.multiline() {
+        ime::map_waiting(ctx, widget, |text| first_line(text).into_owned());
+    }
+}
+
 /// The part edits one line of its host's document (`LineBreaks::Host` on a single-line part).
 fn host_breaks(options: &TextOptions) -> bool {
     options.breaks == LineBreaks::Host && !options.multiline()
@@ -627,6 +641,9 @@ pub(crate) fn apply_ime(
         let end = text.chars().count();
         text_edit::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(end), anchor.min(end)))
     };
+    // The characters a composition stood over, where they were and whether the selection ran backwards, once an empty
+    // update ended it: some platforms send one right before the commit, which may then be refused.
+    let mut cleared: Option<(String, usize, bool)> = None;
     for edit in edits {
         let mut kept = None;
         let edit = match edit {
@@ -665,7 +682,12 @@ pub(crate) fn apply_ime(
                         .and_then(|saved| saved.after_preedit_replacement(change));
                     text_edit::discard_display_cursor(ctx, widget);
                 }
+                cleared = None;
                 if composing.is_empty() {
+                    if !replaced.is_empty() && old.is_some() {
+                        let over = text.chars().skip(replaced.start).take(replaced.len()).collect();
+                        cleared = Some((over, replaced.start, backwards));
+                    }
                     changed |= state.preedit.take().is_some_and(|preedit| drop_replaced(ctx, &preedit, text, widget));
                 } else {
                     state.preedit =
@@ -676,6 +698,7 @@ pub(crate) fn apply_ime(
             EditorInput::Text(typed) => {
                 let first_change = changes.len();
                 let composed_from = composed_from.take();
+                let cleared = cleared.take();
                 let preedit = state.preedit.take();
                 let end = text.chars().count();
                 let at = preedit.as_ref().map(|p| p.replaced(text)).map_or_else(|| selection(text), |replaced| (replaced.start, replaced.end));
@@ -700,6 +723,15 @@ pub(crate) fn apply_ime(
                         // characters it was shown in place of keeps them selected.
                         Some(from) => changes.truncate(from),
                         None => changes.push(Splice::replacement(lo, removed, hi - lo)),
+                    }
+                } else if let Some((over, start, backwards)) = cleared {
+                    let (at, end) = (byte_of(text, start), start + over.chars().count());
+                    text.insert_str(at, &over);
+                    let (caret, anchor) = if backwards { (start, end) } else { (end, start) };
+                    text_edit::select(ctx, widget, anchor, caret);
+                    match composed_from {
+                        Some(from) => changes.truncate(from),
+                        None => changes.push(Splice::replacement(start, 0, end - start)),
                     }
                 }
                 if let Some((caret, anchor)) = kept {
@@ -727,6 +759,7 @@ pub(crate) fn apply_ime(
                     state.preedit.as_ref().is_some_and(|preedit| saved.span == preedit.span(text)) && saved.matches_draft((caret, anchor))
                 });
                 composed_from = None;
+                cleared = None;
                 let first_change = changes.len();
                 // The input method deletes two stretches, not one: `[lo - gone_before, lo)` before the selection and
                 // `[hi, hi + gone_after)` after it. The characters between the stretches remain selected.
@@ -891,6 +924,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                         *line_break = Some(LineBreak::Paste { text: pasted.to_string(), selection });
                         continue;
                     }
+                    let pasted = entered(&pasted, input.options);
                     let (range, pasted) = if input.options.whole_paste.as_ref().is_some_and(|whole| whole(&pasted)) {
                         ((0, text.chars().count()), pasted.trim().to_owned())
                     } else {
@@ -1223,6 +1257,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         .flatten()
         .map(|(mv, _)| mv == NavMove::Up);
     let dragged = drag_before_edits(ctx, widget, state, &input, &base);
+    enter_ime(ctx, widget, input.options);
     let mut line_break = None;
     let mut edited = apply(&mut input, state, &mut base, widget, &mut line_break);
     if let Some((range, insert)) = state.completions.take(&base) {
@@ -1352,6 +1387,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         filter,
         char_limit: input.options.limit,
         max_utf16_units: input.options.max_utf16_units,
+        first_line: input.options.breaks == LineBreaks::FirstLine && !input.options.multiline(),
         preedit: preedit.clone(),
         rtl: input.rtl,
         centred: input.options.centred,
@@ -1564,6 +1600,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate
             filter: egui_focus::event_filter(keep, false),
             char_limit: None,
             max_utf16_units: None,
+            first_line: false,
             preedit: None,
             rtl: false,
             centred: false,

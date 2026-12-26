@@ -459,3 +459,40 @@ fn a_language_can_be_picked_while_the_style_sets_none() {
         vec![StyleOptionsChange::include(StyleAttribute::Language, true), StyleOptionsChange::Character(CharacterChange::Language("ar".to_owned()))];
     assert_eq!(std::mem::take(&mut *last.borrow_mut()), picked, "the pick includes the attribute first");
 }
+
+/// The boxes of the OpenType row, column by column, and their tags (photocraft#28093).
+const FEATURES: [[(&str, &str); 5]; 2] = [
+    [("Standard Ligatures", "liga"), ("Contextual Alternates", "calt"), ("Discretionary Ligatures", "dlig"), ("Swash", "swsh"), ("Oldstyle", "onum")],
+    [("Stylistic Alternates", "salt"), ("Titling Alternates", "titl"), ("Ornaments", "ornm"), ("Ordinals", "ordn"), ("Fractions", "frac")],
+];
+
+#[trial]
+fn the_opentype_boxes_stand_in_two_columns_and_report_their_tag() {
+    let on = Rc::new(RefCell::new(Vec::new()));
+    let held = on.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let character = CharacterValues { opentype: held.borrow().clone(), ..CharacterValues::default() };
+        let values = StyleOptionValues::new("Emphasis", character);
+        for event in TextStyleOptions::new("Style Options", &values, &[StyleAttribute::OpenType], &[], &[]).show(ui).edits {
+            let (EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) = event else { continue };
+            let StyleOptionsChange::Character(CharacterChange::OpenType { tag, on, .. }) = after else { panic!("{after:?}") };
+            held.borrow_mut().retain(|held| *held != tag);
+            if on {
+                held.borrow_mut().push(tag);
+            }
+        }
+    });
+    fixture.idle(10);
+    let rects = FEATURES.map(|column| column.map(|(name, _)| fixture.by_label(name).expect(name).rect));
+    for column in &rects {
+        assert!(column.windows(2).all(|pair| pair[1].top() >= pair[0].bottom()), "{column:?}");
+    }
+    assert!(rects[0].iter().zip(&rects[1]).all(|(a, b)| a.right() <= b.left() && a.y_range().contains(b.center().y)), "{rects:?}");
+    for (name, tag) in FEATURES.into_iter().flatten() {
+        for ticked in [vec![tag], Vec::new()] {
+            let check = fixture.by_label(name).expect(name);
+            fixture.click(&check).idle(4);
+            assert_eq!(*on.borrow(), ticked, "{name}");
+        }
+    }
+}

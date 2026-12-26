@@ -45,6 +45,7 @@ use crate::{Conflict, UserSource};
 pub(crate) mod archive;
 use archive::{Archives, Wanted};
 mod folder;
+pub(crate) use folder::Dir;
 use folder::{BeforeMove, Folder, find_staged, go_on, put_back, remove_staged};
 mod follow;
 mod os_fonts;
