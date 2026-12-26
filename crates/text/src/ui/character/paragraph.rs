@@ -275,7 +275,7 @@ impl<'a> ParagraphControls<'a> {
             Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
                 let start = LengthRow {
                     label: words.start_indent.clone(),
-                    side: mark(GlyphLabel::text("→|"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("→|"), Some(words.start_indent.clone()), FieldLayout::Inside),
                     value: values.start_indent,
                     range: INDENT_RANGE,
                     presets: &[],
@@ -285,7 +285,7 @@ impl<'a> ParagraphControls<'a> {
                 edits.extend(number_change(event, ParagraphChange::StartIndent));
                 let end = LengthRow {
                     label: words.end_indent.clone(),
-                    side: mark(GlyphLabel::text("|←"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("|←"), Some(words.end_indent.clone()), FieldLayout::Inside),
                     value: values.end_indent,
                     range: INDENT_RANGE,
                     presets: &[],
@@ -295,7 +295,7 @@ impl<'a> ParagraphControls<'a> {
                 edits.extend(number_change(event, ParagraphChange::EndIndent));
                 let first = LengthRow {
                     label: words.first_line_indent.clone(),
-                    side: mark(GlyphLabel::text("¶→"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("¶→"), Some(words.first_line_indent.clone()), FieldLayout::Inside),
                     value: values.first_line_indent,
                     range: INDENT_RANGE,
                     presets: &[],
@@ -307,7 +307,7 @@ impl<'a> ParagraphControls<'a> {
             Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
                 let before = LengthRow {
                     label: words.space_before.clone(),
-                    side: mark(GlyphLabel::text("↑¶"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("↑¶"), Some(words.space_before.clone()), FieldLayout::Inside),
                     value: values.space_before,
                     range: SPACE_RANGE,
                     presets: &[],
@@ -317,7 +317,7 @@ impl<'a> ParagraphControls<'a> {
                 edits.extend(number_change(event, ParagraphChange::SpaceBefore));
                 let after = LengthRow {
                     label: words.space_after.clone(),
-                    side: mark(GlyphLabel::text("¶↓"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("¶↓"), Some(words.space_after.clone()), FieldLayout::Inside),
                     value: values.space_after,
                     range: SPACE_RANGE,
                     presets: &[],

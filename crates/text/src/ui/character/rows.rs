@@ -236,7 +236,14 @@ impl Lengths<'_> {
         let RowLook { preview, auto } = look;
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = if auto.is_some() { Mixed::Same(None) } else { value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value)))) };
-        let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
+        // The hint of a glyph label shows over the value too: the glyph is only part of what the pointer rests on.
+        let hint = side.tooltip.clone();
+        let row = Field::new(label.clone()).side(side);
+        let row = match hint {
+            Some(hint) => row.tooltip(hint),
+            None => row,
+        };
+        let field = row.show(ui, |ui, _| {
             let field = length_field(self.unit, label.clone(), points, range.clone()).scrub_by_label().mixed_word(true).sizing(Sizing::FillWidth);
             // A row without choices has no preset menu. Its numeric field keeps its normal step keys.
             let field = if presets.is_empty() { field } else { field.presets(presets).preview_presets(preview) };
@@ -384,7 +391,7 @@ pub(crate) fn at_decimals(alert: Option<RangeAlert>, decimals: Option<usize>) ->
 }
 
 /// A label shown as a mark at `layout`, whose drag scrubs the field; `hint`, when given, is its tooltip in place of the
-/// label.
+/// label. A length row ([`LengthRow`]) shows it over its value as well.
 pub(crate) fn mark(glyph: GlyphLabel, hint: Option<Label>, layout: FieldLayout) -> SideLabel {
     let side = SideLabel::new().kind(LabelKind::Glyph(glyph)).layout(layout).scrub(true);
     match hint {

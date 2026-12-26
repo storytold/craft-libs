@@ -211,3 +211,37 @@ fn changing_the_edit_target_drops_an_unfinished_value_in_every_paragraph_number_
         assert_eq!(edits.borrow().iter().map(|(at, _)| *at).collect::<Vec<_>>(), [1], "{label}: a value typed for the new target commits to it");
     }
 }
+
+/// The pointer resting on the icon or on the value of an indent or space field shows the field's name, and a press that
+/// starts typing hides it (photocraft#31467).
+#[trial]
+fn every_paragraph_number_field_shows_its_name_over_its_icon_and_its_value() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::testing::pointer::moved;
+
+    let values = ParagraphValues { start_indent: Some(12.0), ..ParagraphValues::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParagraphControls::new("Paragraph", &values).show(ui);
+    });
+    fixture.room(Vec2::new(402.0, 800.0)).idle(10);
+    let shown = |fixture: &Fixture, name: &str| fixture.texts().iter().any(|run| run.text == name);
+    let names = ["Indent left margin", "Indent right margin", "Indent first line", "Add space before paragraph", "Add space after paragraph"];
+    for name in names {
+        let rect = fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown")).rect;
+        for (place, at) in [("icon", rect.left_center() + egui::vec2(8.0, 0.0)), ("value", rect.center())] {
+            fixture.frame(vec![moved(egui::pos2(1.0, 799.0))]);
+            fixture.advance(DELAY);
+            fixture.settle();
+            assert!(!shown(&fixture, name), "{name} is not painted without the pointer");
+            fixture.frame(vec![moved(at)]);
+            fixture.advance(DELAY);
+            fixture.settle();
+            assert!(shown(&fixture, name), "{name} shows over its {place}");
+        }
+    }
+    let field = fixture.by_label(names[0]).expect("the left indent field");
+    fixture.click(&field).type_text("5");
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(!shown(&fixture, names[0]), "no tooltip shows while a value is typed");
+}
