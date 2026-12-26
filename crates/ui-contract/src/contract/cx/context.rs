@@ -368,9 +368,11 @@ impl<C: Component> Cx<'_, C> {
 
     /// Runs `command` as this component's own activation would, for a command that is not the component's bound
     /// one: resolved against the instances above the component, and not fired when disabled. `source` is where the
-    /// activation came from (`part_activated` gives it). Returns whether the command was queued.
+    /// activation came from (`part_activated` gives it). A keyboard activation fires as `Pointer`, as it does for a
+    /// bound command: `Key` is a shortcut's. Returns whether the command was queued.
     pub fn fire(&mut self, command: impl Into<CommandRef>, source: FireSource) -> bool {
         let Some(resolved) = commands::resolve_scoped(&self.core.ctx, self.core.env.command_chain(), &command.into()) else { return false };
+        let source = if source == FireSource::Key { FireSource::Pointer } else { source };
         let mods = self.core.activation.map_or(craft_keymap::Mods::NONE, |activation| activation.mods);
         commands::fire_resolved(&self.core.ctx, &resolved, source, mods)
     }
