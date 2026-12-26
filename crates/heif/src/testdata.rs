@@ -578,10 +578,10 @@ pub fn build_sequence(spec: &SequenceSpec<'_>) -> Vec<u8> {
         b"stbl",
         &[
             full_box(b"stsd", 0, &[words(&[1]), bx(b"hvc1", &entry)].concat()),
-            spec.first_sync.map_or_else(Vec::new, |n| table(b"stss", &[n], 1)),
             table(b"stsc", &runs, 3),
             full_box(b"stsz", 0, &words(&[&[0, sizes.len() as u32], &sizes[..]].concat())),
             table(b"stco", &chunks, 1),
+            spec.first_sync.map_or_else(Vec::new, |n| table(b"stss", &[n], 1)),
         ]
         .concat(),
     );

@@ -80,6 +80,9 @@ fn a_damaged_sequence_is_an_error_not_a_panic() {
     let mut none = bytes.clone();
     none[sync + 8..sync + 12].fill(0);
     assert!(matches!(decode(&none, &options), Err(Error::Malformed(_))));
+    let mut hidden = bytes.clone();
+    hidden[sync - 1] = 4; // shorter than a box's header
+    assert!(matches!(decode(&hidden, &options), Err(Error::Malformed(_))));
     let oversized = [&bytes[..], b"\x40\0\0\x01meta"].concat();
     assert!(decode(&oversized, &options).is_err());
     // A movie without a track is no image, for the reader without a decoder too.

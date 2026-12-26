@@ -106,6 +106,8 @@ impl<'a> Track<'a> {
         let sample = match child(&self.samples, b"stss") {
             Some(sync) if be32(sync.payload, 4)? == 0 => return None,
             Some(sync) => be32(sync.payload, 8)?.checked_sub(1)? as usize,
+            // A damaged box among the tables may hide it.
+            None if self.samples.children().any(|b| b.is_err()) => return None,
             None => 0,
         };
         let sizes = self.table(b"stsz");
