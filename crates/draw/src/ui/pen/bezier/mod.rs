@@ -632,9 +632,9 @@ pub struct BezierOverlay<'a> {
     /// Snapping stays the canvas's, in the document; the AccessKit values are document positions.
     #[prop(name = "object_transform")]
     object: Affine,
-    /// Direct Selection's unmodified segment drag keeps the two facing handle directions.
-    /// Off by default and latched at the press. Modifier presses and passes keep the ordinary
-    /// bend; handles, other tools, straight segments and unmeasured fallback cases are unchanged.
+    /// Direct Selection's unmodified segment drag keeps the two facing handles on their own lines and changes only their
+    /// lengths. Off by default and latched at the press. Modifier presses and passes keep the ordinary bend; handles,
+    /// other tools and straight segments are unchanged.
     #[prop]
     constrain_path_dragging: bool,
     /// The host's revision of the paths: the host changes it whenever a path changes, the overlay's own edits included.

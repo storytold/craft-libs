@@ -423,9 +423,9 @@ pub enum PathEdit {
         t: f64,
         /// How far the point at `t` moves, in document units.
         by: Vec2,
-        /// Keep the two facing handles on their original rays, without changing opposite handles
-        /// or anchors. Straight segments, retracted handles and near-anchor parameters keep the
-        /// ordinary bend. False for the existing [`bend_segment`](Self::bend_segment) constructor.
+        /// Change only the lengths of the two facing handles along their own lines, whatever `t` is; a handle can pass
+        /// through its anchor and a retracted one stays retracted. Straight segments keep the ordinary bend. False for
+        /// the [`bend_segment`](Self::bend_segment) constructor.
         constrain: bool,
     },
     /// Convert Point: `None` makes a corner with retracted handles; `Some(out)` a smooth point

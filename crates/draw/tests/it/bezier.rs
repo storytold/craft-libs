@@ -2650,7 +2650,7 @@ fn constrained_bend_matches_the_measured_curve_and_circle_handle_lengths() {
 fn constrained_bend_matches_the_reference_at_every_handle_angle() {
     let curve = |out: Point, into: Point| {
         let (a, b) = (p(400.0, 450.0), p(700.0, 450.0));
-        let knots = vec![Knot { anchor: a, in_ctrl: a, out_ctrl: out, smooth: true }, Knot { anchor: b, in_ctrl: into, out_ctrl: b, smooth: true }];
+        let knots = vec![Knot::new(a, a, out, true), Knot::new(b, into, b, true)];
         ops_path(EditSubpath::new(knots, false))
     };
     for (what, from, by, to) in [
