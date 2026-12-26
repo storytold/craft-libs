@@ -116,6 +116,26 @@ pub struct Outline {
     pub scale_with: bool,
 }
 
+/// An arrowhead (R96, R105, R106), in widths of the outline it ends, so that it grows and shrinks
+/// with the outline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arrowhead {
+    /// The head's shape, with the end of the line at the origin. Negative x lies along the line
+    /// and positive x past its end; positive y lies to the left of the way the line runs from its
+    /// start to its end, at both ends. Closed subpaths are filled in the outline's color; open
+    /// ones are lines in it, as wide as the outline.
+    pub path: Path,
+    /// How far from its end the line stops, from 0 to the back of the head.
+    pub stop: f64,
+}
+
+/// The arrowheads at the ends of a shape's open subpaths, shared by the shapes that show them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Arrowheads {
+    pub start: Option<Arc<Arrowhead>>,
+    pub end: Option<Arc<Arrowhead>>,
+}
+
 /// Whether a layer, group or shape is hidden or locked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags {
@@ -155,6 +175,8 @@ pub struct Shape {
     /// A two-color pattern, a color bitmap or a texture that fills the shape.
     pub tiles: Option<Tiles>,
     pub outline: Option<Outline>,
+    /// The outline's arrowheads; none on a shape without an outline or without open subpaths.
+    pub arrowheads: Arrowheads,
     /// The fill covers every area its subpaths wind around (nonzero); otherwise subpaths that
     /// overlap leave holes (even-odd).
     pub nonzero: bool,
@@ -165,9 +187,20 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// An opaque, shown shape filled even-odd.
+    /// An opaque, shown shape filled even-odd, without arrowheads.
     pub fn new(geometry: Geometry, matrix: Matrix, fill: Option<Color>, outline: Option<Outline>) -> Shape {
-        Shape { geometry, matrix, fill, tiles: None, outline, nonzero: false, opacity: 1.0, blend: Blend::Normal, flags: Flags::default() }
+        Shape {
+            geometry,
+            matrix,
+            fill,
+            tiles: None,
+            outline,
+            arrowheads: Arrowheads::default(),
+            nonzero: false,
+            opacity: 1.0,
+            blend: Blend::Normal,
+            flags: Flags::default(),
+        }
     }
 }
 
@@ -387,7 +420,9 @@ pub enum Warning {
     UnknownColors,
     /// Library spot colors whose look the file doesn't store; shown black.
     SpotLooks,
-    /// Outline arrowheads.
+    /// An outline arrowhead that the file does not hold, named by the outline of a shape with an
+    /// open subpath. Those the file holds are read as [`Shape::arrowheads`]. Arrowheads of versions
+    /// 1 and 2 are not looked for and give no warning.
     Arrowheads,
     /// Envelopes, which are not applied: the shapes under them keep their outlines.
     Envelopes,
@@ -423,15 +458,19 @@ pub struct LeftOut {
     /// Objects of the other kinds the reader does not read, such as arcs and pies in a version 1
     /// or 2 file, and ellipses and rectangles in a `.cmx` file.
     pub other: usize,
-    /// Clipping containers that read as a plain [`Object::Shape`] because nothing they clip was
-    /// read: the objects of their clipped group were all left out (by kind, as damage or at a
-    /// limit), or the group is missing, is one of the groups around the container, lies past
-    /// the depth or chunk limits, or its argument for the group is too short to name one. A
-    /// container whose clipped group holds no objects is not counted. The objects of a group left
-    /// out at the chunk limit count only with its container, not by kind. A bitmap or text object
-    /// that names a group to clip, which holds objects or is missing, counts here too: a readable
-    /// one reads as an [`Object::Image`] or [`Object::Text`] without that group, and one that is
-    /// left out counts here as well as by kind in [`LeftOut::bitmaps`] or [`LeftOut::text`].
+    /// Clipping containers that lost what they clip. Most read as a plain [`Object::Shape`], because
+    /// nothing they clip was read: the objects of their clipped group were all left out (by kind,
+    /// as damage or at a limit), or the group is missing, is one of the groups around the
+    /// container, lies past the depth or chunk limits, or its argument for the group is too short
+    /// to name one. A group that lost lists to damage or a limit counts as having held objects,
+    /// since the reader can't tell what they were. A container that lost objects and keeps only
+    /// text without characters or 1-bit bitmaps whose pixels are all clear counts too, and reads as
+    /// an [`Object::Clip`] of those. A container whose clipped group holds no objects is not
+    /// counted. The objects of a group left out at the chunk limit count only with its container,
+    /// not by kind. A bitmap or text object that names a group to clip, which holds objects or is
+    /// missing, counts here too: a readable one reads as an [`Object::Image`] or [`Object::Text`]
+    /// without that group, and one that is left out counts here as well as by kind in
+    /// [`LeftOut::bitmaps`] or [`LeftOut::text`].
     pub emptied_clips: usize,
 }
 

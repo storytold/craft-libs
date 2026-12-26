@@ -17,6 +17,9 @@
 //! [`ArtCraftAccount::library`] gives the [`Library`] of a session: its pictures page by page, its
 //! folders, the small version of a picture and the picture itself. It only reads.
 //!
+//! With the feature `generate`, `ArtCraftAccount::generator` makes pictures from a description. Each
+//! one costs credits. The module `generate` describes the calls and what they promise.
+//!
 //! Invariants:
 //!
 //! - A sign-in creates one login request. Nothing here sends a second one by itself.
@@ -39,8 +42,8 @@
 //! - Every call blocks, some for minutes, so an app runs them away from its interface thread and
 //!   closes its dialog without waiting for them.
 //!
-//! Signing in and out and opening the library are a person's decision. An app must not offer these
-//! calls to scripts, recorded actions, plug-ins, its control channel or automation clients.
+//! Signing in and out, opening the library and making a picture are a person's decision. An app must
+//! not offer these calls to scripts, recorded actions, plug-ins, its control channel or automation clients.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod account;
@@ -49,6 +52,8 @@ mod config;
 mod confirm;
 mod error;
 mod folders;
+#[cfg(feature = "generate")]
+pub mod generate;
 mod http;
 mod library;
 mod notice;
@@ -57,6 +62,7 @@ mod save;
 mod service;
 mod session;
 mod sign_in;
+mod signed;
 mod store;
 mod suite;
 mod web;

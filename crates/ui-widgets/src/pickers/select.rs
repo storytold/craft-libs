@@ -19,7 +19,7 @@ use crate::contract::{
 };
 use crate::display::{Divider, Shade, Text};
 use crate::layout_components::Row;
-use crate::list::{List, ListRow, RowEvent, ThumbAspect, ThumbTarget};
+use crate::list::{List, ListRow, RowEvent, ThumbAspect, ThumbTarget, TreeLeaves};
 use crate::menu::Menu;
 use crate::primitives::{ContentPainterCx, IconSpec};
 use crate::runtime::env::Label;
@@ -59,9 +59,9 @@ pub struct SelectStyle {
     /// The face's placeholder text.
     #[style(text)]
     muted: TextLook,
-    /// The width of one number cell at the control's size (`size.length.number`), which a
-    /// [`number_cell`](Select::number_cell) box takes.
-    cell: f32,
+    /// The width the box takes whatever its faces ask: the size role of [`box_width`](Select::box_width), else one
+    /// number cell at the control's size (`size.length.number`) for a [`number_cell`](Select::number_cell) box.
+    exact: Option<f32>,
 }
 
 /// How a select's closed box looks and how wide it is.
@@ -234,7 +234,7 @@ pub struct Select<'a, T: Value + 'static> {
     /// Shown, muted, and read as the accessible value while the value is mixed; the pickers' "Mixed" without it.
     #[prop(into)]
     mixed_label: Option<Label>,
-    /// Adds the host's content to each entry's row.
+    /// Adds the host's content to each entry's row. `ListRow::depth` nests an entry: each level is one indent step.
     #[prop(func = "Fn(&T, ListRow<'a>) -> ListRow<'a>")]
     decorate: Option<RowDress<'a, T>>,
     /// Paints an entry's picture, given its value: the thumbnail of its row and of the face while it is picked.
@@ -280,6 +280,12 @@ pub struct Select<'a, T: Value + 'static> {
     #[style_key]
     #[prop(flag)]
     number_cell: bool,
+    /// The closed box is exactly as wide as the size role says, so the selects of a page line up at a width of their own;
+    /// a longer face elides. It takes the place of the width the look, `Sizing::Content` and
+    /// [`number_cell`](Select::number_cell) give.
+    #[style_key]
+    #[prop]
+    box_width: Option<crate::contract::LeastWidth>,
     /// The wheel leaves the pick alone while the select has focus or its list is open; over the field without
     /// focus it steps the pick as usual. The keys still step it.
     #[prop(flag)]
@@ -345,6 +351,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             header_menu: None,
             list_actions: None,
             number_cell: false,
+            box_width: None,
             no_wheel_when_focused: false,
             no_wheel_picking: false,
             look: SelectLook::Field,
@@ -516,9 +523,10 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             SelectLook::Filled => borderless(cx, cx.tokens.color.surface.control),
             SelectLook::Mark => label_box(cx),
         };
-        // A number cell's width takes the place of the quiet box's least width.
+        let exact = key.box_width.map(|width| width.points(cx.tokens)).or(key.number_cell.then_some(cx.control().number));
+        // An exact width takes the place of the quiet box's least width.
         let quiet_box = matches!(key.look, SelectLook::Quiet | SelectLook::Caption);
-        let metrics = if quiet_box && !key.number_cell {
+        let metrics = if quiet_box && exact.is_none() {
             Metrics::new().min_size(Vec2::new(cx.tokens.size.length.short, 0.0)).least_width(0.0)
         } else {
             Metrics::new()
@@ -529,7 +537,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             metrics,
             text: TextLook::new(role, Stateful::new(ink).off(States::new(ink, ink, ink, off))),
             muted: TextLook::new(role, Stateful::new(muted).off(States::new(muted, muted, muted, off))),
-            cell: cx.control().number,
+            exact,
         }
     }
 
@@ -540,7 +548,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
 
     /// The widest face of an entry (its closed label with its icon, or its picture), the placeholder and the mixed word,
     /// so the field keeps its size whichever is shown; a quiet select's face as it shows now, which the style's metrics
-    /// floor; a number cell's width with [`number_cell`](Select::number_cell). The widest face is kept across passes while
+    /// floor; the exact width of [`box_width`](Select::box_width) or
+    /// [`number_cell`](Select::number_cell). The widest face is kept across passes while
     /// the faces' texts and pictures stay the same, and which of them have icons (`MeasureCx::kept`).
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let mixed = self.mixed_word(&cx.words::<PickerWords>());
@@ -563,7 +572,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             let key = (texts, fit, picture, self.face_icon.is_some());
             cx.kept(key, || faces.iter().cloned().map(face).fold(Vec2::ZERO, Vec2::max))
         };
-        Vec2::new(if self.number_cell { cx.style.cell } else { size.x }, size.y)
+        Vec2::new(cx.style.exact.unwrap_or(size.x), size.y)
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, T>> {
@@ -749,7 +758,12 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             let selection = held.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, Selection::single);
             // While a query narrows the list the lead starts nowhere, so Down lands on the first match and Enter picks it.
             let lead = if query.trim().is_empty() { LeadOnOpen::First } else { LeadOnOpen::Selected };
-            let options = List::options(name.clone()).id(list).empty(words.no_matches.clone()).selection(Bind::given(selection)).lead_on_open(lead);
+            let options = List::options(name.clone())
+                .id(list)
+                .tree_leaves(TreeLeaves::NoDisclosure)
+                .empty(words.no_matches.clone())
+                .selection(Bind::given(selection))
+                .lead_on_open(lead);
             // Under command rows as wide as the list's widest row, each option spans the list too, its pick filling
             // the row (a workspace menu's longest command is wider than its names).
             let options = if list_actions.is_some() { options.sizing(Sizing::FillWidth) } else { options };

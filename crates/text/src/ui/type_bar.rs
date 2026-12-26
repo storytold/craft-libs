@@ -252,7 +252,7 @@ impl<'a> TypeBar<'a> {
             // it, in the unit the field shows (PhotoCraft #12053). The two counts are separate: the report's can be
             // higher (0.0833 px at 600 ppi), and must not lengthen every size the field paints.
             let side = mark(GlyphLabel::text("tT"), None, FieldLayout::Inside);
-            let decimals = fraction_decimals(&units, unit, BAR_SIZE_RANGE);
+            let decimals = fraction_decimals(&units, unit, BAR_SIZE_RANGE, character.size.map(f64::from));
             let report = report_decimals(&units, unit, BAR_SIZE_RANGE);
             let size = LengthRow {
                 label: bar_words.size.clone(),

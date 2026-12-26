@@ -37,6 +37,7 @@ pub mod mpf;
 pub mod tags;
 mod xmp;
 mod xmp_merge;
+pub mod xmp_templates;
 
 pub use container::{Embedded, JpegInspection, embedded, inspect_jpeg, jpeg_segments, jpeg_segments_with_all_xmp, png_chunks, webp_chunks};
 pub use datetime::{DatePrecision, DateTime};

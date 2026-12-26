@@ -3,6 +3,7 @@
 The ArtCraft account for the Craft apps: signing in through the browser, checking the session, reading
 the credit balance, listing and downloading the person's own pictures, and signing out. The crate has no
 user interface and does not open a browser. The app does both. It builds for the desktop and not for the web.
+The feature `generate` adds making a picture from a description.
 
 ## Use
 
@@ -116,8 +117,72 @@ fn newest(account: &ArtCraftAccount, session: &Session, cancel: &CancelToken) ->
 - A download has up to 32 MiB and 100 megapixels, and a small picture has up to 2 MiB and 4 megapixels. Both are
   PNG, JPEG, GIF or WebP. The bytes were checked and not decoded.
 
+## Making a picture
+
+The module `generate`, behind the feature of the same name, sends a description to ArtCraft and saves the picture.
+Each picture costs credits.
+
+```rust,ignore
+use craft_artcraft_account::generate::{Actor, Folders, JobState, Permission, Records, Settings, Submitted};
+
+let records = Records::open(&Folders::in_suite(&store, "vectorcraft", pictures).ok_or("no suite folder")?, &person)?;
+let generator = account.generator(&session, &records);
+
+let model = &generator.models(&cancel)?[0];
+let settings = Settings { model: model.id.clone(), shape: model.default_shape, size: model.default_size };
+let quote = generator.quote(&settings, &cancel)?; // The button shows `quote.credits()`.
+
+// The person read what is sent, allowed it once and pressed the button.
+let approval = quote.approve(description, Some(Permission::Once), Actor::Person)?;
+match generator.submit(approval, &cancel)? {
+    Submitted::Started(job) => {
+        let done = generator.follow(&job.id, &cancel, &mut |job| show(job))?;
+        if let JobState::Ready { file } = done.state {
+            place(&file);
+        }
+    }
+    Submitted::Unsure(job) => ask_the_person(&job, &generator.candidates(&job.id, &cancel)?),
+    other => explain(&other),
+}
+```
+
+- `submit` asks again for the account, the price and the balance, writes the record of the picture to the disk, and
+  sends one request. `NotSent` means that no request went out.
+- An approval works once, for 60 seconds, and for the price, the account and the settings of its quote.
+- `Submitted::Unsure` means that the answer was lost or says nothing about the credits. No other picture can start
+  until the person says which job it is (`Generator::adopt`) or goes on without it (`Records::allow_new_try`).
+- After `Records::allow_new_try` the crate does not look for that picture again and does not mark it private. When
+  ArtCraft did make it, other people may be able to see it, so tell the person before the press.
+- A damaged record stays as it is and does not hold up the next picture. A record whose file the system does not give
+  stops the next picture with `NotSent::Record`, and the error names the file. `JobList::unreadable` counts both, so an
+  app can tell the person.
+- ArtCraft can ask for a pause before the next try to mark or to download a picture. `follow` waits for it, up to an
+  hour. An app that calls `advance` itself waits as long as `pause_after` says.
+- Call nothing of this on an interface thread. The calls of `Records` use no network, but they use the disk and can
+  wait for another window.
+- `Records::forbid` takes a saved permission back. An approval with `Permission::Once` does not need one.
+- Call `Generator::unfinished` when the app starts and after signing in, and `follow` each job it lists. A picture is
+  marked private before it is downloaded. When marking fails, the picture is saved and `Job::private` is `Failed`.
+  When ArtCraft asks for a long pause before the next try to mark it, the picture is saved first and `Job::private` is
+  `NotYet`. Until it is `Private`, other people may see the picture at ArtCraft. `follow` goes on with the marking.
+- One picture is made at a time, across all windows of the app. After `Records::stop_waiting` another one can start,
+  and the first is still saved.
+- `download_again` and `make_private` cost no credits.
+- `Folders::in_suite` keeps the records in `generated/<app>` in the suite folder. They hold the descriptions, and on
+  Unix only the person can read them. The pictures go into a folder for each account under the one the app names.
+- `Records::erase` deletes the descriptions of an account, for example after signing out, and returns how many records
+  stay. Those are the pictures that are not done yet, for which `Records::remove` is refused, the pictures that a
+  window works on at this moment, and the damaged records. The pictures and the saved permission stay. An app calls
+  this and does not delete the files itself. A picture that could not be saved or marked private cannot be tried again
+  without its record. `Generator::unfinished` lists the jobs with work left, so an app can tell the person before it
+  deletes the records.
+- A made picture has up to 128 MiB and 100 megapixels.
+- `submit`, `models` and all other calls send nothing while the log records whole web addresses.
+
 ## Rules for an app
 
+- Give `Actor::Person` only for a press by the person, also one through a screen reader. Everything else is
+  `Actor::Automation`, which can approve nothing.
 - Offer signing in and out and the library to the person only. Scripts, recorded actions, plug-ins, the
   control channel and automation clients must not reach these calls.
 - Show `SignInEnded::still_open`, `SignInEnded::maybe_open`, `SaveFailed::still_open`,
@@ -128,7 +193,7 @@ fn newest(account: &ArtCraftAccount, session: &Session, cancel: &CancelToken) ->
 - Drop the log target `ureq_proto::util` in the app's logger. The HTTP client writes raw bytes there at trace
   level. The crate sends nothing while that target is recorded.
 - Keep the log target `ureq::util` below trace level. While it is on, the HTTP client writes whole web addresses
-  to the log, and the crate downloads no pictures.
+  to the log, and the crate downloads and makes no pictures.
 - Buying credits, plans and account settings are pages on the website. `WebPage` has their addresses.
 
 ## Where the sign-in is kept
@@ -136,6 +201,17 @@ fn newest(account: &ArtCraftAccount, session: &Session, cancel: &CancelToken) ->
 `SuiteStore` keeps one ArtCraft account in [`craft-suite-account`](../suite-account): the list in the suite
 folder and the session in the operating system's keychain. An ArtCraft sign-in or sign-out leaves the account
 of every other service, such as cloud storage, as it is, and the reverse.
+
+A portable folder has its own sign-in, which its apps share. Signing in or out there leaves the installed apps
+as they are, also with the same account. There are two exceptions:
+
+- When the portable folder is a link to the installed apps' suite folder, it is the same folder, and both use one
+  sign-in.
+- Earlier builds kept one session for an account on each computer, for the portable folder and the installed apps
+  together. The portable folder copies it when it first uses an account that such a build signed in there. When the
+  installed apps have signed in to that account again since, the copy is of their newer session. When the installed
+  apps use the account too, both then have one session on the server. When one of them signs out or signs in again
+  and the server ends that session, it is over for both. When the server can't be reached, the session can stay open.
 
 A change reads, writes and reads back, and a failed one puts the earlier sign-in back. All of that happens
 under the lock file `artcraft-sign-in.lock` in the suite folder, which every app that uses `SuiteStore`

@@ -19,6 +19,34 @@ fn toggled(fixture: &Fixture, label: &str) -> Option<Mixed<bool>> {
     fixture.tree().toggled_of(target.node)
 }
 
+/// The app's reason for refusing OK still shows after a refused list, which leaves the page; a taken list ends it.
+#[trial]
+fn a_refused_list_leaves_the_page_and_the_shown_refusal_of_ok() {
+    let dialog = Rc::new(RefCell::new(ParagraphDialog::new(ParagraphFormat::default()).word(true).held_ok()));
+    let shown = Rc::clone(&dialog);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(30);
+    let ctx = fixture.ctx().clone();
+    assert!(dialog.borrow_mut().confirm(&ctx).is_none(), "a held OK files its answer");
+    assert!(dialog.borrow_mut().take_ok().is_some());
+    dialog.borrow_mut().answer_ok(Err("Not allowed".into()));
+    fixture.idle(4);
+    assert!(fixture.by_label("Not allowed").is_some(), "the refusal is shown");
+    let before = dialog.borrow().json_fields();
+    let page = serde_json::to_value(ParagraphTab::LineAndPageBreaks).expect("a page's name");
+    let list = [("tab", page), ("noSuchField", serde_json::json!(1))].map(|(field, value)| (field.to_owned(), value));
+    let refused = dialog.borrow_mut().set_json_fields(&ctx, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    fixture.idle(4);
+    assert_eq!(dialog.borrow().json_fields(), before);
+    assert!(fixture.by_label("Not allowed").is_some(), "the refusal is still shown");
+    assert_eq!(dialog.borrow_mut().set_json_fields(&ctx, &list[..1]), Ok(()));
+    fixture.idle(4);
+    assert!(fixture.by_label("Not allowed").is_none(), "a taken list ends the refusal");
+}
+
 #[trial]
 fn word_paragraph_tabs_leave_mixed_boxes_unset_until_clicked() {
     let format = ParagraphFormat { breaks: Some(LineBreakOptions::default()), asian: Some(AsianTypography::default()), ..ParagraphFormat::default() };

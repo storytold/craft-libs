@@ -31,8 +31,9 @@ pub enum Initial {
     Control,
     /// `Control` when the scope appears while a stop has the keyboard (its focus ring shows), else focus stays: a
     /// floating tool window the app opens from a keyed control takes the focus, and one opened by the pointer, or
-    /// restored with nothing focused, leaves it. Only a stop that had the keyboard is the scope's opener, which a
-    /// restoring scope gives the focus back to.
+    /// restored with nothing focused, or hidden by the shell and shown again, leaves it. Only a stop that had the
+    /// keyboard is the scope's opener, which a restoring scope gives the focus back to. One the shell hides after a press
+    /// in it gives the focus back only to the document canvas or a control on it.
     KeyboardControl,
     /// The stop registered as the default.
     Default,
@@ -668,8 +669,8 @@ impl KeyUse {
     }
 
     /// Whether the focused component keeps an arrow pressed with `mods` (`nudge_mods`). A component that takes the
-    /// arrows as nudges (a canvas) keeps every one while it has the focus; its `nudge_mods` speak for the window with
-    /// nothing focused.
+    /// arrows as nudges (a canvas) keeps every one while it has the focus, except that a document canvas leaves an arrow
+    /// with Cmd, Ctrl or Alt to an enabled command bound to it; its `nudge_mods` speak for the window with nothing focused.
     pub const fn keeps_arrow_mods(&self, mods: Mods) -> bool {
         self.nudge || self.nudge_mods.contains(mods)
     }

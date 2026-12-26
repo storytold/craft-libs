@@ -1965,6 +1965,48 @@ fn the_reference_point_grid_takes_input_only_while_the_check_is_on() {
     assert!(h.grid_disabled(), "the grid is disabled again");
 }
 
+/// The cells of the reference point grid that are reported as picked.
+fn picked_cells(h: &Harness) -> Vec<String> {
+    use craft_ui::contract::Role;
+    let tree = h.fixture.tree();
+    let picked = |target: &Target| tree.selected_of(target.node) == Some(true) || tree.toggled_of(target.node) == Some(Mixed::Same(true));
+    let cells = h.fixture.by_role(Role::RADIO_BUTTON);
+    assert_eq!(cells.len(), 9, "the grid shows nine cells");
+    cells.iter().filter(|cell| picked(cell)).filter_map(|cell| tree.name_of(cell.node).map(str::to_owned)).collect()
+}
+
+/// A reference point placed by hand on none of the nine places picks no grid cell and disables the relative-position
+/// button, which keeps its state. A click on a cell puts the point there and enables the button again.
+#[trial]
+fn a_reference_point_placed_by_hand_picks_no_cell_and_disables_the_relative_button() {
+    const RELATIVE: &str = "Use relative positioning for reference point";
+    let mut config = plain();
+    config.bar = true;
+    config.relative = true;
+    let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config);
+    h.fixture.window(egui::vec2(2400.0, 900.0)).settle();
+    let disabled = |h: &Harness| h.fixture.tree().is_disabled_key(h.target(RELATIVE).node);
+    assert_eq!(picked_cells(&h), ["Center"]);
+    assert!(!disabled(&h));
+
+    h.host.borrow_mut().row.state.pivot = Point::new(40.0, 30.0);
+    h.fixture.idle(3);
+    assert_eq!(picked_cells(&h), [""; 0], "no cell stands for a point placed by hand");
+    assert!(disabled(&h));
+    // The box is untransformed, so the point's offset is nil while its position is not.
+    let offsets = ["X position", "Y position"].map(|label| h.number(label));
+    assert!(offsets.iter().all(|offset| offset.abs() < 1e-6), "X and Y stay relative: {offsets:?}");
+    let button = h.target(RELATIVE);
+    h.fixture.click(&button).settle();
+    assert!(h.host.borrow().relative, "a click on the disabled button changes nothing");
+
+    let centre = h.target("Center");
+    h.fixture.click(&centre).settle();
+    assert_eq!(h.row().state.pivot, START.center(), "a pick from no cell moves the point");
+    assert_eq!(picked_cells(&h), ["Center"]);
+    assert!(!disabled(&h));
+}
+
 /// The bar's Interpolation select shows each of the six methods by its name.
 #[trial]
 fn the_interpolation_select_names_each_of_the_six_methods() {

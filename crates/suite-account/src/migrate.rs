@@ -114,7 +114,13 @@ pub fn read(path: &Path) -> Result<Option<Legacy>, Error> {
     // the allocator, unzeroed; only `Secret`'s own copy would be covered. Wrapping both in
     // `Zeroizing` closes that gap. Destructuring `Stored` below moves `token` out whole, with no
     // clone and no second plain copy to forget about.
-    let bytes = Zeroizing::new(std::fs::read(path).map_err(|e| Error::Io(format!("couldn't read {} ({e})", path.display())))?);
+    // The buffer has room for all that is read, so it never moves and leaves a copy behind.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_BYTES as usize + 1));
+    match std::fs::File::open(path).and_then(|file| accounts::read_up_to(file, MAX_BYTES, &mut bytes)) {
+        Ok(true) => {}
+        Ok(false) => return Err(Error::Malformed(format!("{} is more than {MAX_BYTES} bytes, too large to be a session", path.display()))),
+        Err(e) => return Err(Error::Io(format!("couldn't read {} ({e})", path.display()))),
+    }
     let Stored { token, service, user, display, email } =
         serde_json::from_slice(&bytes).map_err(|e| Error::Malformed(format!("{} didn't parse ({e})", path.display())))?;
     let token = Zeroizing::new(token);
@@ -134,6 +140,17 @@ pub fn read(path: &Path) -> Result<Option<Legacy>, Error> {
 /// Call this once at startup, before asking the suite store who is signed in. Safe to call when
 /// there is no file. Safe to call again after it has run.
 ///
+/// In a folder with its own keychain entries (a portable folder, or one that
+/// [`paths::ENV_VAR`](crate::paths::ENV_VAR) names) the file goes once the folder's own entry holds a
+/// token. An account that an earlier build signed in there gets its token copied to that entry first.
+/// When the copy fails, that is an error and the file stays for the next call.
+///
+/// A file that stays, after an error or [`Adopted::Kept`], is still the application's own sign-in. An
+/// application that signs the person out removes the file too, or the next call signs them in again.
+///
+/// When another application signs the account in or out while this runs, that can be
+/// [`Error::StaleGeneration`]. Nothing is stored then, and the file stays for the next call.
+///
 /// An account that is already on the list does not become the one in use, so [`Store::shared`] can
 /// answer with another account, or with nobody, after [`Adopted::Taken`]. The application can offer
 /// the account it holds and call [`Store::set_active`] when the person picks it.
@@ -147,22 +164,45 @@ pub fn adopt<S: TokenStore>(store: &Store<S>, path: &Path, now: i64) -> Result<A
     }
     let service = accounts::normalise(&legacy.service);
     let id = accounts::handle(&service, &legacy.user);
-    let listed = store.accounts()?.get(&id).cloned();
+    // The account's row, whether its sign-out has started and not finished, and what a sign-in checks
+    // again under the accounts lock.
+    let look = || store.accounts().map(|list| (list.get(&id).cloned(), list.is_leaving(&id), list.seen(&id)));
+    let (listed, leaving, seen) = match look()? {
+        // A sign-in can have landed since the list was read, and its row is the one to look at. With
+        // no row still, the first look counts: the account can have been signed in and out since.
+        (None, _, first) if store.has_token(&id)? => match look()? {
+            (None, leaving, _) => (None, leaving, first),
+            found => found,
+        },
+        listed => listed,
+    };
     // The store never hands out the token of a row that fails this check, so the file may hold the
     // only session that can still be used. It goes once a sign-in has replaced the row.
     if let Some(Err(why)) = listed.as_ref().map(accounts::validate_target) {
         return Ok(Adopted::Kept { why });
     }
-    let existing = match (store.has_token(&id)?, listed) {
-        (true, _) => store.accounts()?.get(&id).cloned(),
+    let existing = match listed {
+        // `has_token` is also true for a token that is only in the entry of an earlier build, which
+        // the installed applications can remove. `keeps_token` copies that one first.
+        // A sign-out can have removed the token since, so `kept` looks again before the file goes.
+        Some(listed) if store.keeps_token(&listed)? => store.kept(&id)?,
+        // A sign-out that was cut short after it removed the token left the row, and a refresh of it
+        // is refused. The row can be without a name and an address, and the file has them then.
+        Some(mut listed) if leaving => {
+            if listed.display.is_empty() {
+                listed.display = legacy.display.clone();
+                listed.email = listed.email.or_else(|| legacy.email.clone());
+            }
+            Some(store.sign_in_again(&listed, seen, &legacy.token, now)?)
+        }
         // A listed account whose entry is gone or is not a token gets the file's token. It is not a
         // sign-in: the accounts in use stay as the person chose them. The generation is from before
         // the keychain was read, so a sign-in that has landed since is not overwritten.
-        (false, Some(listed)) => match store.update_token(&id, listed.generation, &legacy.token, now) {
+        Some(listed) => match store.update_token(&id, listed.generation, &legacy.token, now) {
             Err(Error::InvalidAccount(why)) => return Ok(Adopted::Kept { why }),
             updated => Some(updated?),
         },
-        (false, None) => None,
+        None => None,
     };
     // The row may have changed since the check above, so the one the file goes for is checked too.
     if let Some(Err(why)) = existing.as_ref().map(accounts::validate_target) {
@@ -185,7 +225,9 @@ pub fn adopt<S: TokenStore>(store: &Store<S>, path: &Path, now: i64) -> Result<A
         email: legacy.email.clone(),
         linked: false,
     };
-    let account = store.sign_in(&new, &legacy.token, now)?;
+    // A sign-in or a sign-out that has ended since the list was read makes this an error, and the file
+    // stays. That includes a sign-out that took the row off after the keychain was asked above.
+    let account = store.sign_in_unlisted(&new, seen, &legacy.token, now)?;
     // Only now, with the session held somewhere better, does the file go. Something else may
     // have rewritten it in the meantime (another process still running the application's own,
     // now-superseded writer, mid-refresh); deleting that newer content would discard a session

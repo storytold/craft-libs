@@ -101,6 +101,7 @@ pub struct MenuBarUi<'a> {
     custom: Option<Drawer<'a>>,
     state: Option<StateFn<'a>>,
     open_menu: Option<usize>,
+    right_aligned: bool,
 }
 
 /// Every input of the bar's view.
@@ -117,6 +118,7 @@ struct BarProps<'a> {
     compact: bool,
     /// The menu that opens in this pass.
     open_menu: Option<usize>,
+    right_aligned: bool,
     /// Runs only inside an open submenu, which asks for a repaint in every pass it draws it (`Rows::show`), so the view
     /// runs again in the next pass and the content keeps up with what the drawer reads.
     #[memo_props(covered_by = "bar", reason = "the drawer runs only inside an open submenu, which runs the view in every pass it is open")]
@@ -149,6 +151,7 @@ impl<'a> MenuBarUi<'a> {
             custom: None,
             state: None,
             open_menu: None,
+            right_aligned: false,
         }
     }
 }
@@ -246,6 +249,13 @@ impl<'a> MenuBarUi<'a> {
         self
     }
 
+    /// Whether each menu opens with its right edge at its title's right edge (off by default), for an app that follows a
+    /// system set to right-handed menus ([`craft_ui::menu::MenuBar::right_aligned`]).
+    pub fn right_aligned(mut self, on: bool) -> MenuBarUi<'a> {
+        self.right_aligned = on;
+        self
+    }
+
     /// Draws the bar and its open menu. Disabled rows never run. A chosen item is a fired command in the frame's
     /// output; [`Builtin::Quit`] and [`Builtin::Minimize`] act on
     /// the root window instead.
@@ -267,6 +277,7 @@ impl<'a> MenuBarUi<'a> {
             state: self.state,
             live: self.state.filter(|_| is_open(ui.ctx())).map(|_| EveryPass),
             open_menu: self.open_menu,
+            right_aligned: self.right_aligned,
         };
         MemoView::new("menu-bar", props, show_bar).show(ui).unwrap_or(MenuBarOutput {
             titles: Rect::NOTHING,
@@ -328,7 +339,7 @@ fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
     // Collecting the search's commands walks every row of every menu: the bar does it only while Help is open.
     let bar_model: &MenuBar = props.bar;
     let entries = move || entries_of(bar_model);
-    let mut bar = Bar::new(props.label.clone(), titles).keyboard(props.keyboard).alt_keys(props.alt_keys);
+    let mut bar = Bar::new(props.label.clone(), titles).keyboard(props.keyboard).alt_keys(props.alt_keys).right_aligned(props.right_aligned);
     if let Some(menu) = props.open_menu {
         bar = bar.open_menu(menu);
     }

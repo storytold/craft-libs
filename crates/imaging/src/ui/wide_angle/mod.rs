@@ -567,6 +567,21 @@ impl FullWindowWorkspace for WideAngleWorkspace {
         Ok(())
     }
 
+    /// Sets the fields in turn, each over the session the ones before it left. A refusal puts back the session, its undo
+    /// and redo steps and the Preview check as they were before the first, and drops the events of the list.
+    fn set_json_fields(&mut self, ctx: &egui::Context, source: &Self::Source, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.session.clone(), self.history.clone(), self.preview_on);
+        let queued = self.queued.len();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                (self.session, self.history, self.preview_on) = before;
+                self.queued.truncate(queued);
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn confirm(&mut self, _ctx: &egui::Context, _source: &Self::Source) -> Option<WideAngleSession> {
         Some(self.session.clone())
     }

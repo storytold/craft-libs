@@ -487,11 +487,31 @@ impl WindowHost {
         super::native::native_of(&self.ctx, viewport)?.raw_handle()
     }
 
-    /// `viewport`'s window facts, once it has reported its inner rect.
+    /// Whether `viewport`'s window is maximized, read from the platform at the call. An action that maximizes or restores
+    /// the window by its state reads this, and not [`shell`](Self::shell) or [`facts`](Self::facts): on macOS those hold
+    /// the state the window was created with, or the last one the app set, whatever the user did to the window since.
+    /// Where the platform does not tell, it is the state the window last reported. False in full screen.
+    pub fn maximized_now(&self, viewport: ViewportId) -> bool {
+        super::shell::maximized_now(&self.ctx, viewport)
+    }
+
+    /// `viewport`'s window facts, once it has reported its inner rect. A platform that tells no window positions
+    /// (Wayland, the web) reports none, so this stays `None` there; [`focused`](Self::focused) reads the focus on
+    /// every platform.
     pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
         let info = window_info(&self.ctx, viewport, &base_shell(&self.ctx));
         Some(WindowFacts { inner: facts.inner?, outer: facts.outer, scale: scale_of(&self.ctx, &facts), state: info.state, focused: facts.focused })
+    }
+
+    /// Whether `viewport`'s window has OS focus, as its last pass began. It needs no window position, unlike
+    /// [`facts`](Self::facts). Where the platform does not tell the window's focus (the web), the focus of the pass's
+    /// input stands for it. A window that has run no pass is not focused. A memoized view that read it runs again when
+    /// the focus of the window the view is in changes, and not for another window's: read another window's focus outside
+    /// the view and pass it in.
+    pub fn focused(&self, viewport: ViewportId) -> bool {
+        replay::note_input(&self.ctx, inputs::Input::Shell);
+        PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.focused_as_pass_began).unwrap_or(false)
     }
 
     /// True while some open app window reports [`WindowFacts::focused`]; a window that has not reported its facts yet

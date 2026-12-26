@@ -264,7 +264,7 @@ impl PaintUi<'_> {
                 // After a lead, a caption takes the column only where the column holds the lead and the caption: a column
                 // the group caps narrower would put the caption over the lead.
                 let holds = !matches!(column, Column::After(_)) || side.kind == label::LabelKind::Hidden || width + 0.5 >= lead + own;
-                let fits = holds && width + gap + least <= rect.width();
+                let fits = holds && width + gap + least <= label::with_tolerance(self.ui.ctx(), rect.width());
                 match column {
                     Column::After(_) => {
                         // The label at its natural width against the child, past the lead and the column's free room.
@@ -280,6 +280,14 @@ impl PaintUi<'_> {
                             row.max.x -= skip;
                         } else {
                             row.min.x += skip;
+                        }
+                        // A child under a hidden label keeps its least width in a rect a rounding narrower.
+                        if fits && side.kind == label::LabelKind::Hidden {
+                            if env.direction.is_rtl() {
+                                row.min.x = row.min.x.min(row.max.x - least);
+                            } else {
+                                row.max.x = row.max.x.max(row.min.x + least);
+                            }
                         }
                         (false, row)
                     }

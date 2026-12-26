@@ -54,6 +54,12 @@ impl Fail {
         Self { error, status: None, again: false, lost: false }
     }
 
+    /// This crate did not send it.
+    #[cfg(feature = "generate")]
+    pub fn refused_here(error: Error) -> Self {
+        Self { error, status: None, again: false, lost: false }
+    }
+
     /// `ours` is an answer with ArtCraft's own error body. A firewall or a proxy in between can send
     /// 401 and 403 too, and that says nothing about the session.
     fn refused(status: u16, ours: bool, retry_after: Option<u64>) -> Self {
@@ -80,6 +86,35 @@ pub(crate) struct Http {
     base: String,
     settings: Config,
     download_timeout: Duration,
+    #[cfg(feature = "generate")]
+    made_picture_timeout: Duration,
+    #[cfg(feature = "generate")]
+    generate_timeout: Duration,
+}
+
+/// How long the download of a picture may take.
+#[derive(Clone, Copy)]
+pub(crate) enum Wait {
+    /// As long as an ordinary request.
+    Request,
+    Picture,
+    #[cfg(feature = "generate")]
+    MadePicture,
+}
+
+/// What is known about a request that is sent only once.
+#[cfg(feature = "generate")]
+pub(crate) enum Once {
+    Yes(Reply),
+    /// Refused by ArtCraft itself with 400, 401 or 402.
+    Refused {
+        status: u16,
+        message: String,
+    },
+    /// No connection was opened.
+    NotSent(Error),
+    /// ArtCraft may have acted on it.
+    Unsure,
 }
 
 impl Http {
@@ -95,7 +130,15 @@ impl Http {
             .timeout_connect(Some(config.connect_timeout))
             .timeout_global(Some(config.request_timeout))
             .build();
-        Self { base: config.base.clone(), settings, download_timeout: config.download_timeout }
+        Self {
+            base: config.base.clone(),
+            settings,
+            download_timeout: config.download_timeout,
+            #[cfg(feature = "generate")]
+            made_picture_timeout: config.made_picture_timeout,
+            #[cfg(feature = "generate")]
+            generate_timeout: config.generate_timeout,
+        }
     }
 
     /// A new agent for every call. The server also sends the session as a cookie, and an agent
@@ -120,13 +163,18 @@ impl Http {
 
     /// Downloads a picture of up to `limit` bytes. The picture host gets no session.
     ///
-    /// The caller has checked that `address` is on the picture host. A `small` picture gets the time
-    /// of an ordinary request.
-    pub fn picture(&self, address: &str, limit: u64, small: bool, cancel: &CancelToken) -> Result<Vec<u8>, Error> {
+    /// The caller has checked that `address` is on the picture host.
+    pub fn picture(&self, address: &str, limit: u64, wait: Wait, cancel: &CancelToken) -> Result<Vec<u8>, Error> {
         picture_log_is_safe()?;
+        let longest = match wait {
+            Wait::Request => None,
+            Wait::Picture => Some(self.download_timeout),
+            #[cfg(feature = "generate")]
+            Wait::MadePicture => Some(self.made_picture_timeout),
+        };
         let mut request = self.agent().get(address);
-        if !small {
-            request = request.config().timeout_global(Some(self.download_timeout)).build();
+        if longest.is_some() {
+            request = request.config().timeout_global(longest).build();
         }
         let response = request.call().map_err(|_| Error::new(ErrorKind::Network, "could not reach ArtCraft's pictures"))?;
         let status = response.status().as_u16();
@@ -148,6 +196,32 @@ impl Http {
             request = request.header("session", session.expose());
         }
         decode(request.send(body.to_string().as_bytes()), MAX_REPLY)
+    }
+
+    /// Sends a request that can cost credits. The caller must not send it again after
+    /// [`Once::Unsure`].
+    #[cfg(feature = "generate")]
+    pub fn post_once(&self, path: &str, body: &Value, session: &Session) -> Once {
+        if let Err(error) = picture_log_is_safe() {
+            return Once::NotSent(error);
+        }
+        let request = self.agent().post(format!("{}{path}", self.base)).content_type("application/json").header("session", session.expose());
+        let request = request.config().timeout_global(Some(self.generate_timeout)).build();
+        let mut response = match request.send(body.to_string().as_bytes()) {
+            Ok(response) => response,
+            Err(error) if may_have_arrived(&error) => return Once::Unsure,
+            Err(_) => return Once::NotSent(Error::new(ErrorKind::Network, "could not reach ArtCraft")),
+        };
+        let status = response.status().as_u16();
+        let date = response.headers().get("date").and_then(|date| Some(date.to_str().ok()?.to_owned()));
+        match (status, read(&mut response, MAX_REPLY)) {
+            (200, Ok(body)) if succeeded(&body) == Some(true) => Once::Yes(Reply { body, date }),
+            (400..=402, Ok(body)) if succeeded(&body) == Some(false) => {
+                let message = body.get("message").and_then(Value::as_str).unwrap_or_default().to_owned();
+                Once::Refused { status, message }
+            }
+            _ => Once::Unsure,
+        }
     }
 }
 
@@ -180,8 +254,8 @@ fn read_picture(mut from: impl Read, limit: u64, cancel: &CancelToken) -> Result
     }
 }
 
-/// Refuses to download while the program's log would record the picture's address.
-fn picture_log_is_safe() -> Result<(), Error> {
+/// Refuses to send while the program's log would record a whole address.
+pub(crate) fn picture_log_is_safe() -> Result<(), Error> {
     log_is_safe().map_err(|fail| fail.error)?;
     if log::log_enabled!(target: ADDRESS_LOG, log::Level::Trace) {
         let message = "ArtCraft pictures are off while the log records web addresses; turn off trace logging";

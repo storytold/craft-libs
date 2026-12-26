@@ -624,6 +624,24 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
         Ok(())
     }
 
+    /// Sets the fields in turn, each over the state the ones before it left. A refusal puts back the session, its undo
+    /// and redo steps, the settings, the tool, the selected plane, the pending corners and a drag in progress as they were
+    /// before the first, and drops the events of the list.
+    fn set_json_fields(&mut self, ctx: &egui::Context, source: &Self::Source, fields: &[(String, Value)]) -> Result<(), String> {
+        let recorded = (self.session.clone(), self.history.clone(), self.recorded.clone(), self.revision);
+        let shown = (self.settings, self.reported, self.strip, self.editor.clone());
+        let queued = self.queued.len();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                (self.session, self.history, self.recorded, self.revision) = recorded;
+                (self.settings, self.reported, self.strip, self.editor) = shown;
+                self.queued.truncate(queued);
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn confirm(&mut self, _ctx: &egui::Context, source: &Self::Source) -> Option<VanishingPointCommand> {
         if self.blocked(source.scene()) {
             return None;

@@ -140,6 +140,7 @@ pub struct DockConfig {
     /// Right-clicking a docked group's tab opens a tab menu of its own instead of the group's panel menu: the Close
     /// rows `close_menu_items` shows, the Minimize row `group_order_items` shows, a separator, and the column's
     /// Collapse to Icons and Auto-Collapse Iconic Panels rows, with the host's [`tab_rows`] rows after them.
+    /// A tab group in a row under the canvas gets the same menu without Collapse to Icons.
     /// The menu of a docked column's icon gets the host's `tab_rows` rows after its own too. The panel menu button keeps
     /// the full menu either way; floating groups, accordion sections and iconic flyouts keep today's context menu.
     ///

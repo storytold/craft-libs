@@ -198,6 +198,12 @@ pub fn current(ctx: &Context) -> Facts {
     ctx.input(|input| facts_of(input.viewport()))
 }
 
+/// Whether the last input of `viewport` says it has the keys (`RawInput::focused`): the web tells the page's focus here
+/// and not in the window's facts.
+pub(crate) fn input_focused(ctx: &Context, viewport: ViewportId) -> bool {
+    ctx.input_for(viewport, |input| input.focused)
+}
+
 /// What a viewport's builder says of where its window stands; `None` for what it leaves unset.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Built {
@@ -260,9 +266,20 @@ pub(crate) fn builder_of_running(ctx: &Context) -> ViewportBuilder {
     ctx.viewport(|viewport| viewport.builder.clone())
 }
 
+/// Whether the running viewport is a deferred one, whose passes run outside its opener's.
+pub(crate) fn runs_deferred(ctx: &Context) -> bool {
+    ctx.viewport(|viewport| viewport.viewport_ui_cb.is_some())
+}
+
 /// The facts of every viewport the last root input reported, from outside a pass.
 pub(crate) fn reported(ctx: &Context) -> Vec<(ViewportId, Facts)> {
     ctx.input(|input| input.raw.viewports.iter().map(|(id, info)| (*id, facts_of(info))).collect())
+}
+
+/// The title the platform last reported for `viewport`'s window; `None` for a window with no title, and on X11 and
+/// Wayland, which report an empty one.
+pub(crate) fn title_of(ctx: &Context, viewport: ViewportId) -> Option<String> {
+    ctx.input(|input| input.raw.viewports.get(&viewport).and_then(|info| info.title.clone())).filter(|title| !title.is_empty())
 }
 
 /// The window that has the keys: the one the running pass's input reports focused, else the root. Where it reports

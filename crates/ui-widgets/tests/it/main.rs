@@ -21,6 +21,7 @@ pub(crate) mod focus_ring;
 pub(crate) mod form;
 pub(crate) mod graph;
 pub(crate) mod graph_annotations;
+pub(crate) mod high_contrast_button_edges;
 pub(crate) mod icon_ink;
 pub(crate) mod inverted_look;
 pub(crate) mod kept_axis;

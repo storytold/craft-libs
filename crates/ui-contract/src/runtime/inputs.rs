@@ -27,8 +27,8 @@ pub(crate) enum Input {
     Press,
     /// The keys held and whether a key arrived (`keys::input::down`, `keyed`).
     Keys,
-    /// The platform and window facts (`EnvView::shell`) and the viewport's safe rect (`areas::safe_rect`): its
-    /// content rect and the visible part of its monitor.
+    /// The platform and window facts (`EnvView::shell`), the window's focus (`WindowHost::focused`) and the viewport's
+    /// safe rect (`areas::safe_rect`): its content rect and the visible part of its monitor.
     Shell,
     /// The keyboard layout (`EnvView::keyboard_layout`).
     Keyboard,

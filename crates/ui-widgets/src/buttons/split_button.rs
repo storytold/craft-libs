@@ -61,12 +61,14 @@ pub struct SplitButtonStyle {
     part_fill: Stateful<StyleColor>,
     /// The chevron: the variant's secondary-glyph ink, muted on a neutral button without fill.
     chevron: Stateful<StyleColor>,
-    /// The line between the parts, in the variant's edge colour.
+    /// The line between the parts, in the variant's edge color, or its text color on a fill without an edge.
     divider: Stateful<StyleColor>,
     /// The divider rule's width.
     divider_width: RuleWidth,
     /// The divider's gap from the top and bottom edges.
     divider_inset: f32,
+    /// Whether the parts' fills stay inside the button's edge, so none of them covers it (`face::needs_edge`).
+    fill_inside: bool,
     radius: CornerRadius,
 }
 
@@ -233,7 +235,9 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
         let mut surface = face::surface(cx, &parts);
         let (fill, clear) = (parts.fill.off, cx.color(craft_theme::Rgba::TRANSPARENT));
         surface.fill = Stateful::new(fill.rest).off(States::new(fill.rest, fill.rest, fill.rest, fill.disabled));
-        let divider = parts.edge.unwrap_or_else(|| Stateful::new(clear));
+        // A variant without an edge shows the line in its text's color on a fill, and none where it is flat. The edge high
+        // contrast adds shows on the panel around the button, not on the fill the line crosses.
+        let divider = cx.variant_look().edge.unwrap_or_else(|| if fill.rest.egui().a() > 0 { parts.text } else { Stateful::new(clear) });
         let chevron = parts.muted;
         let (text, icon) = face::ink(cx);
         let ground = Rgba::from(fill.rest.egui());
@@ -254,6 +258,7 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
             divider,
             divider_width: cx.rule(RuleKind::Divider).width,
             divider_inset: cx.tokens.space.gap.inline,
+            fill_inside: face::needs_edge(cx, &cx.variant_look()),
             radius: parts.radius,
         }
     }
@@ -376,9 +381,8 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
         let (arrow, main) = Flow::new(cx.rect, rtl).take_end(arrow_side);
         let main = main.rect();
         let main_fill = self.main_state(cx).resolve(&cx.style.part_fill);
-        let draw = ui.draw();
-        draw.fill(&PaintShape::Rect(main, Corners::Start.apply(cx.style.radius, direction)), main_fill);
-        draw.fill(&PaintShape::Rect(arrow, Corners::End.apply(cx.style.radius, direction)), cx.resolve_part(ARROW, &cx.style.part_fill));
+        Self::fill_part(ui, cx, main, Corners::Start.apply(cx.style.radius, direction), main_fill);
+        Self::fill_part(ui, cx, arrow, Corners::End.apply(cx.style.radius, direction), cx.resolve_part(ARROW, &cx.style.part_fill));
         let area = Flow::new(main, rtl).inset(cx.style.metrics.padding);
         let chevron = chevron(&cx.style.face).color(self.chevron_ink(cx));
         let (text, icon) = self.face_ink(cx);
@@ -399,6 +403,14 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
 }
 
 impl<T: Value + 'static> SplitButton<'_, T> {
+    /// Fills the button's part `rect` with `corners` in `color`, inside the button's edge where the style asks for that
+    /// (`fill_inside`).
+    fn fill_part(ui: &PaintUi<'_>, cx: &Cx<'_, Self>, rect: Rect, corners: CornerRadius, color: StyleColor) {
+        let shape =
+            if cx.style.fill_inside { face::inside_edge(ui, cx, &cx.style.surface, (rect, corners)) } else { PaintShape::Rect(rect, corners) };
+        ui.draw().fill(&shape, color);
+    }
+
     fn main_state(&self, cx: &Cx<'_, Self>) -> crate::style::StateSet {
         let mut state = cx.root_state();
         if !cx.resolved.command_enabled() {
@@ -467,9 +479,8 @@ impl<T: Value + 'static> SplitButton<'_, T> {
         let arrow = cx.part_if_declared(ARROW).map_or(rect, |part| part.rect);
         let main = Rect::from_min_max(rect.min, Pos2::new(rect.right(), arrow.top().max(rect.top())));
         let radius = cx.style.radius;
-        let draw = ui.draw();
-        draw.fill(&PaintShape::Rect(main, CornerRadius { sw: 0, se: 0, ..radius }), self.main_state(cx).resolve(&cx.style.part_fill));
-        draw.fill(&PaintShape::Rect(arrow, CornerRadius { nw: 0, ne: 0, ..radius }), cx.resolve_part(ARROW, &cx.style.part_fill));
+        Self::fill_part(ui, cx, main, CornerRadius { sw: 0, se: 0, ..radius }, self.main_state(cx).resolve(&cx.style.part_fill));
+        Self::fill_part(ui, cx, arrow, CornerRadius { nw: 0, ne: 0, ..radius }, cx.resolve_part(ARROW, &cx.style.part_fill));
         let chevron = chevron(&cx.style.face).color(self.chevron_ink(cx));
         let (text, icon) = self.face_ink(cx);
         face::paint(ui, cx, (&text, &icon), &cx.style.face, &self.spec(cx.resolved.label, &chevron), cx.content_rect);

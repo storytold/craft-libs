@@ -4,7 +4,7 @@ use super::hit::{HitSink, ResizeEdge, hit_sink_installed};
 use super::host::scale_of;
 #[cfg(doc)]
 use super::logic;
-use super::shell::{base_shell, os_of, window_info};
+use super::shell::{base_shell, maximized_now, os_of, window_info};
 use super::spec::{Standing, WindowLevel};
 use super::viewport::{applied_level, owners_below};
 use super::{HandOff, Record, SEARCH_EVERY, shared};
@@ -76,7 +76,7 @@ pub enum WindowAction {
 /// What a double click on a window's free move band (its title bar, or the strip a modal leaves over it) asks of the
 /// window in `frame`: an integrated or macOS inset frame follows the system setting `setting` (zoom, the default,
 /// maximizes or restores; GNOME's setting comes from `craft_window::desktop::double_click`); a native frame is the
-/// OS's.
+/// OS's. `maximized` is the window's state at the click ([`WindowHost::maximized_now`](super::WindowHost::maximized_now)).
 pub fn double_click_action(frame: &Frame, setting: DoubleClick, maximized: bool) -> Option<WindowAction> {
     match (frame, setting) {
         (Frame::Native, _) => None,
@@ -168,7 +168,7 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
             }
         }
         WindowAction::Minimize => viewports::command(ctx, viewport, egui::ViewportCommand::Minimized(true)),
-        WindowAction::ToggleMaximize => viewports::command(ctx, viewport, egui::ViewportCommand::Maximized(window.state != WindowState::Maximized)),
+        WindowAction::ToggleMaximize => viewports::command(ctx, viewport, egui::ViewportCommand::Maximized(!maximized_now(ctx, viewport))),
         WindowAction::ToggleFullscreen => set_fullscreen(ctx, viewport, window.state != WindowState::Fullscreen),
         WindowAction::SetFullscreen(on) => set_fullscreen(ctx, viewport, on),
         WindowAction::SetMaximized(on) => viewports::command(ctx, viewport, egui::ViewportCommand::Maximized(on)),

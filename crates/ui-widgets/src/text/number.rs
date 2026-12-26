@@ -334,8 +334,9 @@ pub enum NumberEnter {
     DefaultAction,
     /// Enter commits the typed value and is the field's alone: a dialog around it stays open.
     Commits,
-    /// The Enter that ends an edit commits the typed value and is the field's alone; an Enter with no edit under way
-    /// goes on to the scope's default action. Typing a value, Enter, Enter commits it, then presses a dialog's OK.
+    /// The Enter that ends an edit (it commits the typed value, or refuses text that is no number) is the field's
+    /// alone; an Enter with no edit under way goes on to the scope's default action. Typing a value, Enter, Enter
+    /// commits it, then presses a dialog's OK.
     EndsEdit,
 }
 
@@ -635,10 +636,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A leading `+` sets an absolute number without changing the displayed sign. Off by default.
     #[prop]
     leading_plus_absolute: bool,
-    /// Typing takes digits, `-` and `%` (`NumberCodec::whole_percent_typing`), plus `+` when `leading_plus_absolute`
-    /// is enabled, whichever codec the field reads
-    /// with: a letter or a decimal separator typed into a whole-percent field never reaches its text, so it neither
-    /// replaces the selection nor moves the caret (`TextOptions::refuse_keys`).
+    /// Typing takes digits, `-`, `%` and the locale's decimal separator (`NumberCodec::whole_percent_typing`), plus `+`
+    /// when `leading_plus_absolute` is enabled, whichever codec the field reads
+    /// with: a letter or the other decimal separator typed into a whole-percent field never reaches its text, so it neither
+    /// replaces the selection nor moves the caret (`TextOptions::refuse_keys`). Only a field that commits whole numbers
+    /// (`commit_decimals(0)`) rounds a typed fraction; without it the fraction is committed as typed.
     #[prop]
     whole_percent_typing: bool,
     /// The number the held name stands for: while the value is a name, the field shows this number in parentheses in
