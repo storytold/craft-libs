@@ -164,6 +164,10 @@ pub struct TransformRow {
     pub state: BoxState,
     /// The vertical skew, in degrees.
     pub skew_v: f64,
+    /// Whether an edit of the angle or a skew set how the box reads ([`Reading::typed`]). Position and size edits leave it.
+    ///
+    /// [`Reading::typed`]: craft_behavior::geometry::quad::Reading::typed
+    pub typed: bool,
     /// A session-origin readout branch, kept in the field's existing gesture basis. Not document geometry.
     pub(super) half_turn_scales: bool,
 }
@@ -171,7 +175,7 @@ pub struct TransformRow {
 impl TransformRow {
     /// The box `state` read with the V skew `skew_v`.
     pub fn new(state: BoxState, skew_v: f64) -> Self {
-        Self { state, skew_v, half_turn_scales: false }
+        Self { state, skew_v, typed: false, half_turn_scales: false }
     }
 }
 
@@ -249,7 +253,9 @@ impl OpenRow {
         let largest = points.flat_map(|at| [at.x, at.y]).fold(0.0f64, |most, at| most.max(at.abs()));
         let rounding = largest * 16.0 * f64::EPSILON;
         let same = from.quad.iter().zip(&to.quad).all(|(from, to)| (*to - (*from + by)).hypot() <= rounding);
-        let open = TransformRow { state: self.open.state.moved(by), ..self.open };
+        // The geometry is the cached one, but what the reading was set by is the app's: an undo can bring back a row of the
+        // same corners that was not typed, or the reverse.
+        let open = TransformRow { state: self.open.state.moved(by), typed: held.typed, ..self.open };
         same.then(|| Self { open, fold: self.fold.moved(by), held: *to, ..*self })
     }
 }

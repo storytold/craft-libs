@@ -5,7 +5,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::geometry::quad::{self, BoxAllow, BoxDrag, BoxPart, BoxRules, BoxState, ScaleRule, TransformMode};
+use craft_behavior::geometry::quad::{self, BoxAllow, BoxDrag, BoxPart, BoxRules, BoxState, Reading, ScaleRule, TransformMode};
 use craft_behavior::geometry::{SNAP_PX, SnapKind, SnapKinds, SnapLine, SnapSuspend};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
@@ -690,6 +690,10 @@ pub struct TransformBox<'a> {
     state: Bind<'a, BoxState>,
     start: DocRect,
     skew_v: f64,
+    /// How the session's fields read the box before the drag: the readout of a drag then shows what they will. `None`
+    /// (the default): read with the V skew alone.
+    #[prop(vis = "pub(super)")]
+    held_reading: Option<Reading>,
     press_data: Option<PressData>,
     /// The mode, scaling rule, aspect link, what the content allows and the rotate step.
     #[prop]
@@ -796,6 +800,7 @@ impl<'a> TransformBox<'a> {
             state,
             start,
             skew_v,
+            held_reading: None,
             press_data: None,
             rules: BoxRules::default(),
             reference_point: true,
@@ -1198,6 +1203,11 @@ impl<'a> TransformBox<'a> {
         }
     }
 
+    /// How the fields read the box `now` of a drag that began on `at_press`.
+    fn reading(&self, now: &BoxState, at_press: &BoxState) -> Reading {
+        self.held_reading.map_or(Reading::new(self.skew_v, false), |held| now.reading_after(at_press, held, self.start))
+    }
+
     /// The rows of the readout of a drag of `part`: the box `now` against the box `at_press`.
     fn readout_rows(&self, cx: &Cx<'_, Self>, space: &CanvasSpace, part: BoxPart, now: &BoxState, at_press: &BoxState) -> Vec<(Label, String)> {
         let words = cx.words::<TransformBoxWords>();
@@ -1216,7 +1226,7 @@ impl<'a> TransformBox<'a> {
             || (matches!(part, BoxPart::Corner(_) | BoxPart::Edge(_)) && self.rules.effective_mode() == TransformMode::Rotate);
         if rotating {
             // The Angle field's reading, which a distorted box takes from its longer side.
-            let angle = now.parts(self.start, self.skew_v).angle;
+            let angle = now.parts_read(self.start, self.reading(now, at_press)).angle;
             let label = if compact { Label::default() } else { words.readout_angle.clone() };
             return vec![(label, units.text(UnitKind::Degrees, fixed(angle, 1), 1..=1))];
         }
@@ -1238,7 +1248,7 @@ impl<'a> TransformBox<'a> {
                 vec![row(&words.readout_dx, length(&across_x, moved.x)), row(&words.readout_dy, length(&across_y, moved.y))]
             }
             BoxPart::Corner(_) | BoxPart::Edge(_) if now.is_parallelogram() => {
-                let parts = now.parts(self.start, self.skew_v);
+                let parts = now.parts_read(self.start, self.reading(now, at_press));
                 let percent = |v: f64| units.text(UnitKind::Percent, fixed(v * 100.0, 1), 1..=1);
                 // Size in the rulers' unit, as the move rows are; a percent ruler keeps the share of the start box.
                 let rulers = space.rulers();
