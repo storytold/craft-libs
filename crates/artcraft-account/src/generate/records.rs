@@ -131,6 +131,23 @@ impl Records {
         Ok(kept.map(|kept| self.disk.job(&kept)))
     }
 
+    /// The jobs with work left, newest first: those being made, not saved or not private, also when the
+    /// row was removed, and those ArtCraft did not find. It needs no session, so an app can ask when it
+    /// starts whether to open one. [`super::Generator::follow`] each job.
+    ///
+    /// A job that is [`super::JobState::Unsure`] is not listed, since it waits for the person.
+    /// [`Self::jobs`] has it.
+    ///
+    /// While the system does not give the file of a record, it reads again for about half a second. A
+    /// record that none of these tries could read is left out, and a later call can list it.
+    ///
+    /// # Errors
+    /// [`ErrorKind::Storage`] when the folder cannot be read.
+    pub fn unfinished(&self) -> Result<Vec<JobId>, Error> {
+        let listed = self.disk.every_record()?;
+        Ok(listed.kept.into_iter().filter(|kept| kept.record.has_work()).map(|kept| kept.record.id).collect())
+    }
+
     /// Takes the row off the list. The picture's file stays.
     ///
     /// # Errors
