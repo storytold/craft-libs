@@ -55,8 +55,8 @@ impl<'a, P> Placing<'a, P> {
 pub fn with_area_rules<P, R>(sizes: &DockSizes, spec: &dyn Fn(&P) -> PanelSpec, f: impl FnOnce(FrameRules<'_, P>) -> R) -> R {
     let limits = |panel: &P| spec(panel).limits;
     let dock_width = |columns: &[Column<P>]| sizes.natural(columns, spec).iter().map(|(width, _)| *width).sum::<f32>();
-    let stripless = |panel: &P| spec(panel).canvas;
-    f(FrameRules::new(&limits).dock_width(&dock_width).stripless(&stripless).dock_gap(sizes.dock_gap))
+    let canvas = |panel: &P| spec(panel).canvas;
+    f(FrameRules::new(&limits).dock_width(&dock_width).stripless(&canvas).canvas(&canvas).dock_gap(sizes.dock_gap))
 }
 
 /// The rect the panels `moved` take in `layout`, the layout after a drop, laid out in `room` (the room the dock
