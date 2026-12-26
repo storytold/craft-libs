@@ -166,10 +166,12 @@ impl EdgeDistances {
 
     /// Add the samples a stroke gained to the running distances: `samples` is the whole stroke,
     /// and the cache measures the samples past the ones it already holds. The stroke is measured
-    /// again when the edges have moved or when `samples` is not the measured stroke grown at the
-    /// end, so a growing stroke costs one measurement per sample.
+    /// again when the edges have moved or when the samples are not the measured stroke grown at
+    /// the end, so a growing stroke costs one measurement per sample.
     pub fn push(&mut self, samples: &[(f64, f64, f32)], edges: &[EdgeLine; 2]) {
-        if !self.matches(edges) || samples.len() < self.samples {
+        // The cached prefix must still be the one the distances were measured from: another
+        // stroke, a rewritten prefix or a shorter list is measured again in full.
+        if !self.matches(edges) || samples.len() < self.samples || Fingerprint::of(&samples[..self.samples]) != self.fingerprint {
             *self = Self::measure(samples, edges);
             return;
         }
@@ -668,16 +670,44 @@ mod tests {
         // other edge, so reusing the cache would give the wrong geometry.
         assert_eq!(cache.nearest(), Some((1, 0.0)), "the sample sits on the second edge");
         assert_eq!(EdgeDistances::measure(&other, &edges).nearest(), Some((0, 90.0)), "the other stroke is nearest the first edge");
-        // A push of another stroke of the same length leaves the cache describing the measured
-        // stroke rather than taking the other one in.
+        // A push of another stroke of the same length measures that stroke rather than keeping
+        // the measured stroke's distances for it.
         let mut running = EdgeDistances::measure(&stroke, &edges);
         running.push(&other, &edges);
-        assert!(!running.fits(&other, &edges), "the other stroke does not fit the cache");
-        assert!(running.fits(&stroke, &edges), "the cache still describes the measured stroke");
+        assert!(running.fits(&other, &edges), "the other stroke is measured");
+        assert!(!running.fits(&stroke, &edges), "the measured stroke is no longer this cache's");
+        assert_eq!(running.nearest(), Some((0, 90.0)), "the other stroke's nearest edge is the cached one");
         // A list shorter than the measured stroke is another stroke: it is measured as its own.
         let mut running = EdgeDistances::measure(&[(1.0, 0.0, 0.5), (2.0, 0.0, 0.5)], &edges);
         running.push(&stroke, &edges);
         assert!(running.fits(&stroke, &edges), "the shorter list is measured as its own stroke");
+    }
+
+    /// A push measures the whole stroke again when the samples are not the measured stroke grown
+    /// at the end: a replaced sample, a rewritten prefix with new samples, and a non-finite
+    /// replacement all leave the cache describing the samples it was given.
+    #[test]
+    fn a_push_measures_a_changed_stroke_again() {
+        let edges = horizontal(300.0, 200.0, 480.0, 26.0);
+        let measured = [(240.0, 174.0, 0.1), (300.0, 174.0, 0.2)];
+        let mut running = EdgeDistances::measure(&measured, &edges);
+        assert_eq!(running.nearest(), Some((1, 0.0)), "both samples sit on the second edge");
+        // A same-length replacement: the second sample moves onto the first edge's line.
+        let replaced = [(240.0, 174.0, 0.1), (300.0, 226.0, 0.2)];
+        running.push(&replaced, &edges);
+        assert_eq!(running.nearest(), EdgeDistances::measure(&replaced, &edges).nearest(), "the replacement is measured");
+        assert!(running.fits(&replaced, &edges));
+        // A rewritten prefix with one more sample at the end.
+        let rewritten = [(240.0, 226.0, 0.1), (300.0, 174.0, 0.2), (340.0, 174.0, 0.9)];
+        running.push(&rewritten, &edges);
+        assert_eq!(running.nearest(), EdgeDistances::measure(&rewritten, &edges).nearest(), "the rewritten prefix is measured");
+        assert!(running.fits(&rewritten, &edges));
+        // Replacing a sample with a non-finite one invalidates the distances, as a fresh
+        // measurement does.
+        let poisoned = [(240.0, 226.0, 0.1), (f64::NAN, 174.0, 0.2), (340.0, 174.0, 0.9)];
+        running.push(&poisoned, &edges);
+        assert!(!running.is_valid(), "the non-finite replacement invalidates the cache");
+        assert!(running.fits(&poisoned, &edges));
     }
 
     /// A push that brings several new samples measures every one of them, and the cache fits the
