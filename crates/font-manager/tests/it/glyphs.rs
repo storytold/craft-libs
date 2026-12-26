@@ -584,7 +584,12 @@ impl GlyphSource for Grouped {
 
     fn category_groups(&self, words: &GlyphsWords, _: &str, _: &str) -> Vec<Vec<(String, String)>> {
         let entry = |id: &str, name: &str| (id.to_owned(), name.to_owned());
-        vec![vec![entry("Entire Font", words.category_name("Entire Font"))], Vec::new(), vec![entry("feature:frac", "Fractions")]]
+        vec![
+            vec![entry("Entire Font", words.category_name("Entire Font"))],
+            Vec::new(),
+            vec![entry("feature:frac", "Fractions"), entry("feature:liga", "Ligatures")],
+            vec![entry("script:latn", "Latin")],
+        ]
     }
 }
 
@@ -617,6 +622,15 @@ fn a_source_replaces_the_category_list_and_a_category_it_lacks_shows_the_entire_
     fx.click(&category).settle();
     assert!(fx.by_label("Punctuation").is_none(), "the shared list is replaced");
     let fractions = fx.by_label("Fractions").expect("the source's own category");
+
+    // A separator is a gap between two rows that the pitch of rows in one group does not have: one between the first two
+    // non-empty groups, whichever empty group lies between them, and one before the last.
+    let top = |label: &str| fx.by_label(label).unwrap_or_else(|| panic!("the entry {label}")).rect.min.y;
+    let (entire, fractions_top, ligatures, latin) = (top("Entire Font"), top("Fractions"), top("Ligatures"), top("Latin"));
+    let pitch = ligatures - fractions_top;
+    let (first_gap, last_gap) = (fractions_top - entire - pitch, latin - ligatures - pitch);
+    assert!(first_gap > 0.5, "a separator lies between two groups: {first_gap}");
+    assert!((first_gap - last_gap).abs() < 0.5, "an empty group adds no separator of its own: {first_gap} against {last_gap}");
     fx.click(&fractions).settle();
     assert_eq!(settings.borrow().category, "feature:frac");
     assert!(!visible(&fx, 'A') && visible(&fx, 'B'), "the grid shows the picked category's cells");
