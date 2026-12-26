@@ -2412,6 +2412,7 @@ dependencies = [
 name = "craft-cms"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "craft-testkit",
  "md-5 0.10.6",
  "moxcms",

@@ -506,6 +506,10 @@ pub fn parse_cube(text: &str) -> Result<LutFile, LutError> {
     err("no LUT_3D_SIZE in .cube file")
 }
 
+// Grids other than 2^n + 1 cannot use Mesh. Only this explicit comment disambiguates
+// our 12-bit exports from legacy normalized tables with the same zero and one rows.
+pub(crate) const THREE_DL_12_BIT: &str = "#Craft-3DL-Output-Bits: 12";
+
 /// Lustre `.3dl`: an optional `3DMESH` magic and `Mesh <inBits> <outBits>` line, an optional
 /// shaper line of input values, then integer RGB rows with **blue** varying fastest. The
 /// `Mesh` line declares the cube edge (2^inBits + 1) and the output code range (up to
@@ -529,9 +533,11 @@ pub enum ThreeDlScale {
 }
 
 /// Read a `.3dl` with an explicit scale policy for undeclared node depths.
-/// A valid `Mesh` declaration and the input shaper follow [`parse_3dl`] in both modes.
+/// A valid `Mesh` declaration, the Craft 12-bit output comment and the input shaper
+/// follow [`parse_3dl`] in both modes. A `Mesh` declaration takes precedence.
 pub fn parse_3dl_with_scale(text: &str, scale_policy: ThreeDlScale) -> Result<LutFile, LutError> {
     let mut mesh: Option<(u32, u32)> = None;
+    let mut twelve_bit = false;
     let mut rows: Vec<[f64; 3]> = Vec::new();
     // How many numbers the first numeric line carried: a shaper of exactly `n` values (n ≤ 3)
     // is otherwise indistinguishable from a node row.
@@ -541,6 +547,10 @@ pub fn parse_3dl_with_scale(text: &str, scale_policy: ThreeDlScale) -> Result<Lu
     let mut header = false;
     let mut shaper: Option<Vec<f64>> = None;
     for line in text.lines() {
+        if first_len.is_none() && line.trim() == THREE_DL_12_BIT {
+            twelve_bit = true;
+            continue;
+        }
         let line = line.split('#').next().unwrap_or("").trim();
         // A header is `3DMESH` or starts with a word (`Mesh 4 12`): a letter, and not a number.
         // `NaN` and `inf` are numbers, and `0oops` starts like one: those rows are read strictly.
@@ -612,6 +622,7 @@ pub fn parse_3dl_with_scale(text: &str, scale_policy: ThreeDlScale) -> Result<Lu
             }
             let max = rows.iter().flatten().fold(0.0f64, |a, &b| a.max(b));
             let scale = match scale_policy {
+                _ if twelve_bit && max <= 4095.0 => 4095.0,
                 ThreeDlScale::Standard => inferred_3dl_scale(max, header),
                 ThreeDlScale::Integer => [255.0, 1023.0, 4095.0, 65535.0].into_iter().find(|&s| max <= s).unwrap_or(max),
             };
