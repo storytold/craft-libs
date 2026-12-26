@@ -583,24 +583,24 @@ impl<'a> TextStyleOptions<'a> {
                         let out = Checkbox::new(Bind::given(mixed(c.upright_roman))).label(words.upright_roman.clone()).show(ui);
                         character(out.events.map(CharacterChange::UprightRoman))
                     }),
-                    StyleAttribute::VerticalScale => unchecked_row(ui, shares, |ui| {
+                    StyleAttribute::VerticalScale => unchecked_row(ui, columns, |ui| {
                         let field = (cw.vertical_scale.clone(), mark(GlyphLabel::text("↕T"), None, FieldLayout::Inside));
                         let event = lengths.blank_percent(ui, field, c.vertical_scale.filter(|_| on), SCALE_RANGE);
                         unset_when_emptied(event, attribute, on, &cw.vertical_scale, CharacterChange::VerticalScale)
                     }),
-                    StyleAttribute::HorizontalScale => unchecked_row(ui, shares, |ui| {
+                    StyleAttribute::HorizontalScale => unchecked_row(ui, columns, |ui| {
                         let field = (cw.horizontal_scale.clone(), mark(GlyphLabel::text("↔T"), None, FieldLayout::Inside));
                         let event = lengths.blank_percent(ui, field, c.horizontal_scale.filter(|_| on), SCALE_RANGE);
                         unset_when_emptied(event, attribute, on, &cw.horizontal_scale, CharacterChange::HorizontalScale)
                     }),
-                    StyleAttribute::Language => {
+                    StyleAttribute::Language => unchecked_row(ui, columns, |ui| {
                         let tag = c.language.clone().filter(|tag| on && !tag.is_empty());
                         let side = text_side(&cw.language);
                         let picked = dressed_select_row(ui, &cw.language, side, mixed(tag), &language_entries, CharacterChange::Language, |select| {
                             select.sizing(Sizing::FillWidth).mixed_label(words.no_language.clone())
                         });
                         including(character(picked), attribute, on, &cw.language)
-                    }
+                    }),
                 }
             };
             let rows: Vec<StyleAttribute> = rows
@@ -757,18 +757,15 @@ fn including(events: Vec<EditEvent<StyleOptionsChange>>, attribute: StyleAttribu
     found
 }
 
-/// A row without an include check. On a line it shares, its field stands where the field of a row with a check does:
-/// after an empty cell as wide as the check.
+/// A row without an include check, in `columns`. Its field stands where the field of a row with a check does, alone on
+/// its line or sharing one: after an empty cell as wide as the check.
 fn unchecked_row(
     ui: &mut Ui,
-    shares: bool,
+    columns: &'static [ColumnWidth],
     mut field: impl FnMut(&mut Ui) -> Vec<EditEvent<StyleOptionsChange>>,
 ) -> Vec<EditEvent<StyleOptionsChange>> {
-    if !shares {
-        return field(ui);
-    }
     let mut found = Vec::new();
-    Grid::new(&NARROW_CHECK).fill_width().show(ui, |ui, _| {
+    Grid::new(columns).fill_width().show(ui, |ui, _| {
         Stack::new().show(ui, |_, _| {});
         found = field(ui);
     });
