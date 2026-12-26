@@ -290,10 +290,18 @@ impl InputAnchors {
             }
             // Past the others at this x that are out of reach too: they are in order of y. (-0 and 0
             // are two values here, as in the order.)
-            let skipped = rest.partition_point(|(_, r)| r.x.total_cmp(&q.x).is_eq() && (q.y > p.y || p.y - r.y > tol));
-            *run = rest.get(skipped..).unwrap_or_default();
+            *run = past_leading(rest, |(_, r)| r.x.total_cmp(&q.x).is_eq() && (q.y > p.y || p.y - r.y > tol));
         }
     }
+}
+
+/// `items` from the first that `skip` does not hold for. `skip` holds for none after that one. The
+/// first item is looked at alone, so that a list with nothing to skip is not searched.
+pub(super) fn past_leading<T>(items: &[T], skip: impl Fn(&T) -> bool) -> &[T] {
+    if !items.first().is_some_and(&skip) {
+        return items;
+    }
+    items.get(items.partition_point(skip)..).unwrap_or_default()
 }
 
 /// The order of two points by x and then by y.

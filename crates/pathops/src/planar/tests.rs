@@ -1728,6 +1728,23 @@ fn input_anchors_on_one_upright_line_or_at_one_point_are_not_all_read() {
     assert!((1..=8).contains(&work), "{work} reads up to the anchor");
 }
 
+/// A long list is not searched when its first item stays, as for a run of anchors that all have
+/// their own x.
+#[test]
+fn past_leading_looks_at_one_item_when_it_skips_none() {
+    let items: Vec<usize> = (0..20_000).collect();
+    for (skipped, most) in [(0, 1), (1, 32), (12_345, 32), (items.len(), 32)] {
+        let looks = std::cell::Cell::new(0);
+        let left = past_leading(&items, |&k| {
+            looks.set(looks.get() + 1);
+            k < skipped
+        });
+        assert_eq!(left, &items[skipped..]);
+        assert!((1..=most).contains(&looks.get()), "{} looks to skip {skipped}", looks.get());
+    }
+    assert!(past_leading(&items[..0], |_| true).is_empty());
+}
+
 /// The anchor found is the first by x and then by y of those within the tolerance, as a search
 /// through all of them finds it, also for anchors on the tolerance's edge and at negative places.
 #[test]

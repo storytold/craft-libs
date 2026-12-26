@@ -36,7 +36,7 @@ mod touch;
 
 pub use adjacency::{Adjacency, MapEdge, MapFace, MapOutline, adjacency};
 #[cfg(test)]
-use graph::InputAnchors;
+use graph::{InputAnchors, past_leading};
 pub(crate) use graph::{find, pin_ends};
 #[cfg(test)]
 use index::{Crossings, RectIndex, reference_budget, segment_footprint, work_done};
