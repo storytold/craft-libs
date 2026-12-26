@@ -418,12 +418,21 @@ impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
     }
 
     fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+    // PdfCraft patch (112): the device drawn into decides.
+    fn out_of_room(&self) -> bool {
+        self.inner.out_of_room()
+    }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
         self.inner.push_clip_path(clip_path);
     }
 
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+    /// PdfCraft patch (96): see `set_blend_mode`. The group is drawn as a group, so its shapes
+    /// composite with each other first and the finished group with its blend mode, once (ISO
+    /// 32000-2 §11.4.2); its soft mask is left out, as `set_soft_mask` leaves one out.
+    fn push_transparency_group(&mut self, opacity: f32, _: Option<SoftMask<'_>>, blend_mode: BlendMode) {
+        self.inner.push_transparency_group(opacity, None, blend_mode);
+    }
 
     fn draw_glyph(
         &mut self,
@@ -448,7 +457,15 @@ impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
         self.inner.pop_clip_path();
     }
 
-    fn pop_transparency_group(&mut self) {}
+    fn pop_transparency_group(&mut self) {
+        self.inner.pop_transparency_group();
+    }
 
-    fn set_blend_mode(&mut self, _: BlendMode) {}
+    /// PdfCraft patch (96): an uncoloured pattern may set transparency parameters (ISO 32000-2
+    /// §11.6.7: its restriction is on colours alone), and its blend modes blend its stencil
+    /// shapes, painted in the pattern's colour, like a coloured pattern's, inside its groups as
+    /// outside them.
+    fn set_blend_mode(&mut self, blend_mode: BlendMode) {
+        self.inner.set_blend_mode(blend_mode);
+    }
 }
