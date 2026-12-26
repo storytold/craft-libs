@@ -140,6 +140,14 @@ pub fn read(path: &Path) -> Result<Option<Legacy>, Error> {
 /// Call this once at startup, before asking the suite store who is signed in. Safe to call when
 /// there is no file. Safe to call again after it has run.
 ///
+/// In a folder with its own keychain entries (a portable folder, or one that
+/// [`paths::ENV_VAR`](crate::paths::ENV_VAR) names) the file goes once the folder's own entry holds a
+/// token. An account that an earlier build signed in there gets its token copied to that entry first.
+/// When the copy fails, that is an error and the file stays for the next call.
+///
+/// A file that stays, after an error or [`Adopted::Kept`], is still the application's own sign-in. An
+/// application that signs the person out removes the file too, or the next call signs them in again.
+///
 /// An account that is already on the list does not become the one in use, so [`Store::shared`] can
 /// answer with another account, or with nobody, after [`Adopted::Taken`]. The application can offer
 /// the account it holds and call [`Store::set_active`] when the person picks it.
@@ -153,22 +161,28 @@ pub fn adopt<S: TokenStore>(store: &Store<S>, path: &Path, now: i64) -> Result<A
     }
     let service = accounts::normalise(&legacy.service);
     let id = accounts::handle(&service, &legacy.user);
-    let listed = store.accounts()?.get(&id).cloned();
+    let listed = match store.accounts()?.get(&id).cloned() {
+        // A sign-in can have landed since the list was read, and its row is the one to look at.
+        None if store.has_token(&id)? => store.accounts()?.get(&id).cloned(),
+        listed => listed,
+    };
     // The store never hands out the token of a row that fails this check, so the file may hold the
     // only session that can still be used. It goes once a sign-in has replaced the row.
     if let Some(Err(why)) = listed.as_ref().map(accounts::validate_target) {
         return Ok(Adopted::Kept { why });
     }
-    let existing = match (store.has_token(&id)?, listed) {
-        (true, _) => store.accounts()?.get(&id).cloned(),
+    let existing = match listed {
+        // `has_token` is also true for a token that is only in the entry of an earlier build, which
+        // the installed applications can remove. `keeps_token` copies that one first.
+        Some(listed) if store.keeps_token(&listed)? => store.accounts()?.get(&id).cloned(),
         // A listed account whose entry is gone or is not a token gets the file's token. It is not a
         // sign-in: the accounts in use stay as the person chose them. The generation is from before
         // the keychain was read, so a sign-in that has landed since is not overwritten.
-        (false, Some(listed)) => match store.update_token(&id, listed.generation, &legacy.token, now) {
+        Some(listed) => match store.update_token(&id, listed.generation, &legacy.token, now) {
             Err(Error::InvalidAccount(why)) => return Ok(Adopted::Kept { why }),
             updated => Some(updated?),
         },
-        (false, None) => None,
+        None => None,
     };
     // The row may have changed since the check above, so the one the file goes for is checked too.
     if let Some(Err(why)) = existing.as_ref().map(accounts::validate_target) {

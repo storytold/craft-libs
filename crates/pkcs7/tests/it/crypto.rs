@@ -721,6 +721,36 @@ fn a_signature_made_with_a_small_rsa_key_verifies_with_the_note() {
     assert!(!notes.contains(&weak), "{notes:?}");
 }
 
+/// A synthetic 512-bit key made for this test (`openssl genrsa 512`, e = 65537) and its
+/// PKCS #1 v1.5 SHA-256 signature of `small key`.
+const RSA_512_N: &str =
+    "bb38a685f3894d08dfb41650fbca423ec365ff3a37cc2630ecafc67a09e4b87394a3fc897be10c46ce19394d37047c395d5cb0d53f2b949ccbe2100524898cd5";
+const RSA_512_SIG: &str =
+    "13a0afb3fe3f6cb5be1cdaccdb6609025b44efc6ed89e150ee24dd2439f1836b5cab899032e70244b7fa3de41f8d8d47304bb4e77b30cf0854ab023afcd03b09";
+
+/// The size of a key: none is too small to be checked and noted, and none over 8192 bits, whose
+/// check would cost ever more, is taken.
+#[test]
+fn rsa_keys_are_checked_down_to_any_size_and_up_to_8192_bits() {
+    use craft_pkcs7::keys::Scheme;
+    let digest = DigestAlg::Sha256.digest(&[b"small key"]);
+    let small = PublicKey::Rsa { n: unhex(RSA_512_N), e: vec![1, 0, 1] };
+    let mut notes = Vec::new();
+    assert!(small.verify_noting(Scheme::RsaPkcs1, DigestAlg::Sha256, &digest, &unhex(RSA_512_SIG), &mut notes).unwrap());
+    assert_eq!(notes, [small.weakness().expect("a 512-bit key is short")]);
+    // An odd modulus of `bits` bits, and a signature value of its length.
+    let check = |bits: usize| {
+        let mut n = vec![0u8; bits.div_ceil(8)];
+        n[0] = 1 << ((bits - 1) % 8);
+        *n.last_mut().unwrap() |= 1;
+        let mut sig = vec![0u8; n.len()];
+        *sig.last_mut().unwrap() = 2;
+        PublicKey::Rsa { n, e: vec![1, 0, 1] }.verify(Scheme::RsaPkcs1, DigestAlg::Sha256, &digest, &sig)
+    };
+    assert_eq!(check(8192).ok(), Some(false), "as large as allowed");
+    assert!(check(8193).is_err(), "a bit more");
+}
+
 #[test]
 fn an_rsa_signature_value_not_below_the_modulus_is_refused() {
     use craft_pkcs7::keys::{DigestAlg, PssParams, Scheme};

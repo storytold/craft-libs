@@ -220,6 +220,21 @@ fn count_name_bytes(count: usize) {
     let _ = count;
 }
 
+// The bytes `prescan` reads while looking for the ends of a document type and of its declarations,
+// on this thread.
+#[cfg(test)]
+std::thread_local! {
+    static DOCTYPE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn count_doctype_bytes(count: usize) {
+    #[cfg(test)]
+    DOCTYPE_BYTES.with(|read| read.set(read.get().saturating_add(count)));
+    #[cfg(not(test))]
+    let _ = count;
+}
+
 /// What entity `name` expands to (bytes), references in its value followed.
 fn expanded<'a>(name: &'a str, entities: &HashMap<&'a str, Vec<&'a str>>, memo: &mut HashMap<&'a str, usize>, depth: u32) -> usize {
     if let Some(n) = memo.get(name) {
@@ -315,7 +330,9 @@ pub fn too_wide(svg: &str, most: usize, most_work: usize) -> bool {
                 return true;
             }
             i = end;
-        } else if rest.starts_with(b"<?") || rest.starts_with(b"<!") || rest.starts_with(b"</") {
+        } else if rest.starts_with(b"<?") {
+            i = find(i + 2, b"?>");
+        } else if rest.starts_with(b"<!") || rest.starts_with(b"</") {
             i = find(i + 2, b">");
         } else {
             // A start tag: to its `>` outside quotes.
@@ -367,7 +384,8 @@ pub fn deeper_than(svg: &str, most: usize) -> bool {
 /// counted as the text has them; markup in the values of a document type's entities counts ten
 /// times (how deep entities may refer to one another), on top of the deepest element. Comments,
 /// character data and processing instructions hold no elements, and a `>` or a tag inside a
-/// quoted attribute value is not one.
+/// quoted attribute value is not one. A file has one document type at most: the first is measured,
+/// and in a damaged file the end of a later one is not looked for.
 pub fn prescan(svg: &str, most: usize) -> Prescan<'_> {
     let b = svg.as_bytes();
     let find =
@@ -423,7 +441,8 @@ pub fn prescan(svg: &str, most: usize) -> Prescan<'_> {
     };
     // (now, deepest) of the elements, and of the markup inside the document type.
     let (mut elements, mut entities, mut open_depth) = ((0usize, 0usize), (0usize, 0usize), 0usize);
-    let mut doctype_end = 0;
+    // Where the document type ends, once the scan has met its start.
+    let mut doctype_end = None;
     // The end of the declaration the scan is in: a `<!--`, `<?` or `<![CDATA[` in its quoted
     // literals starts nothing, and the markup there is counted.
     let mut literal_end = 0;
@@ -431,28 +450,36 @@ pub fn prescan(svg: &str, most: usize) -> Prescan<'_> {
     let mut i = 0;
     while let Some(at) = b.get(i..).and_then(|rest| rest.iter().position(|c| *c == b'<')).map(|at| i + at) {
         let rest = b.get(at..).unwrap_or_default();
-        let depth = if at < doctype_end { &mut entities } else { &mut elements };
+        let in_doctype = doctype_end.is_some_and(|end| at < end);
+        let depth = if in_doctype { &mut entities } else { &mut elements };
         let open = at >= literal_end;
+        // Each ends as XML readers end it, at the first close past its whole opening mark: the
+        // dashes of a `<!--` are no part of its `-->`.
         i = if open && rest.starts_with(b"<!--") {
-            find(at, b"-->").unwrap_or(b.len())
+            past(b, at + 4, b"-->")
         } else if open && rest.starts_with(b"<![CDATA[") {
-            find(at, b"]]>").unwrap_or(b.len())
+            past(b, at + 9, b"]]>")
         } else if open && rest.starts_with(b"<?") {
-            find(at, b"?>").unwrap_or(b.len())
+            past(b, at + 2, b"?>")
         } else if let Some(end) = (!open).then(|| closed_in_literal(b, at, literal_end, &mut missed)).flatten() {
             // A comment, character data or instruction that closes inside the literal holds no
             // element of the entity's markup.
             end
-        } else if open && rest.starts_with(b"<!DOCTYPE") {
+        } else if open && doctype_end.is_none() && rest.starts_with(b"<!DOCTYPE") {
             // Up to the end of its internal subset (`[` … `]`) when it has one, otherwise its `>`.
+            // XML has one document type at most and its readers refuse a file with another, so
+            // the end of a later one is not looked for.
             let head = declaration_end(b, at);
+            let end = if b.get(head.wrapping_sub(1)) == Some(&b'[') { subset_end(b, head) } else { head };
+            count_doctype_bytes(end.saturating_sub(at));
             literal_end = head;
-            doctype_end = if b.get(head.wrapping_sub(1)) == Some(&b'[') { subset_end(b, head) } else { head };
+            doctype_end = Some(end);
             at + 2
         } else if rest.starts_with(b"<!") {
             // A declaration of the document type: the markup in its value is counted as it comes.
             if open {
                 literal_end = declaration_end(b, at);
+                count_doctype_bytes(literal_end.saturating_sub(at));
             }
             at + 2
         } else if rest.starts_with(b"<?") {
@@ -462,7 +489,7 @@ pub fn prescan(svg: &str, most: usize) -> Prescan<'_> {
         } else if rest.starts_with(b"</") {
             depth.0 = depth.0.saturating_sub(1);
             tag_end(at, false).0
-        } else if at < doctype_end {
+        } else if in_doctype {
             // In an entity's value, itself in quotes: up to the tag's `>`.
             let end = find(at, b">").unwrap_or(b.len());
             depth.1 = depth.1.max(depth.0 + 1);
@@ -695,6 +722,54 @@ mod tests {
         let bomb = format!("<!DOCTYPE svg [ <!ENTITY a \"{}&a;{}\"> ]>", "<g>".repeat(tenth), "</g>".repeat(tenth));
         assert!(too_deep(&format!("{bomb}<svg>&a;</svg>")));
         assert!(!too_deep(""));
+    }
+
+    /// Markup in an entity's value, too deep once it counts ten times.
+    fn entity_groups() -> String {
+        let tenth = DEPTH / 10 + 1;
+        format!("{}{}", "<g>".repeat(tenth), "</g>".repeat(tenth))
+    }
+
+    #[test]
+    fn a_damaged_document_type_is_searched_for_its_end_once() {
+        let text = "<!DOCTYPE svg [".repeat(500);
+        DOCTYPE_BYTES.with(|read| read.set(0));
+        assert!(!too_deep(&text));
+        let read = DOCTYPE_BYTES.with(std::cell::Cell::get);
+        assert!(read >= text.len(), "the search for the end is counted: {read}");
+        assert!(read <= 2 * text.len(), "{read} bytes read of {}", text.len());
+    }
+
+    #[test]
+    fn a_later_document_type_does_not_end_the_first() {
+        let file = |markup: &str| format!("<!DOCTYPE svg [<!DOCTYPE x><!ENTITY a \"{markup}\">]><svg>&a;</svg>");
+        assert!(too_deep(&file(&entity_groups())));
+        assert!(!too_deep(&file("<g></g>")));
+    }
+
+    #[test]
+    fn a_comment_ends_past_its_whole_opening_mark() {
+        let reads = |svg: &str| {
+            let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+            roxmltree::Document::parse_with_options(svg, options).is_ok()
+        };
+        // A document type in a comment is not the file's.
+        let file = |markup: &str| format!("<!--><!DOCTYPE x>--><!DOCTYPE svg [<!ENTITY a \"{markup}\">]><svg>&a;</svg>");
+        let (deep, shallow) = (file(&entity_groups()), file("<g></g>"));
+        assert!(reads(&deep) && too_deep(&deep));
+        assert!(reads(&shallow) && !too_deep(&shallow));
+        // An end tag in one closes nothing, and a start tag opens nothing.
+        let ends = svg(&format!("{}{}", "<g><!--></g>-->".repeat(DEPTH), "</g>".repeat(DEPTH)));
+        assert!(reads(&ends) && too_deep(&ends));
+        let starts = svg(&format!("<!-->{}-->", "<g>".repeat(DEPTH)));
+        assert!(reads(&starts) && !too_deep(&starts));
+    }
+
+    #[test]
+    fn an_instruction_hides_no_wide_element_after_it() {
+        let many = (0..=MAX_ATTRIBUTES).map(|i| format!(" a{i}=\"1\"")).collect::<String>();
+        assert!(wide(&format!("<?pi ><!-- ?><svg{many}/>")));
+        assert!(!wide(&format!("<?pi ><g{many}/> ?><svg/>")), "nor does it hold one");
     }
 
     /// Searches go over the markers, not the text: an embedded picture is left out of them, and

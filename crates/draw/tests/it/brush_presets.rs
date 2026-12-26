@@ -12,7 +12,7 @@ use craft_draw::ui::brush_presets::{
     RecentTool, brush_row,
 };
 use craft_draw::ui::brush_settings::TipAngle;
-use craft_ui::contract::{Bind, Role, SaveKey};
+use craft_ui::contract::{Bind, MemoProps, MemoView, Role, SaveKey, Tracked, bind_tracked};
 use craft_ui::dialog::{Alert, DialogHost, HostedAlert};
 use craft_ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
 use craft_ui::primitives::FacePaint;
@@ -847,6 +847,96 @@ fn show_recent_brushes_round_trips_through_the_settings() {
     assert!(!fresh.recent_row, "the hidden row stays hidden");
     let old: BrushPickerSettings = serde_json::from_value(serde_json::json!({"search": false})).expect("old settings read");
     assert!(old.recent_row, "settings without the key show the row");
+}
+
+const NEWEST: u32 = 40;
+
+/// Two groups of 20 brushes, the second holding the newest one last.
+fn grouped_rows(_: &(), env: &Env) -> Vec<PresetRow<u32>> {
+    let paint = BrushRowPaint::new(FacePaint::new(1, |_, _| {}), FacePaint::new(2, |_, _| {}));
+    let brush = |key: u32| brush_row(key, format!("Brush {key}"), 1, 45.0, BrushCardParts::ALL, env, &paint);
+    let mut rows = vec![PresetRow::group(100, "First", 0)];
+    rows.extend((1..=20).map(brush));
+    rows.push(PresetRow::group(101, "Second", 0));
+    rows.extend((21..=NEWEST).map(brush));
+    rows
+}
+
+/// The inputs of an app's memoized view of the picker, opened at [`POINT`].
+#[derive(MemoProps)]
+struct ViewProps<'a> {
+    current: Option<u32>,
+    state: &'a mut Tracked<BrushPickerState<u32>>,
+    open: bool,
+}
+
+fn picker_view(props: &mut ViewProps<'_>, ui: &mut egui::Ui) {
+    let rows = PresetSource::new((), PresetFns::new(grouped_rows));
+    let values = BrushPickerValues::new(12.0, Some(1.0));
+    let _ = BrushPresetPicker::new("Brush Preset picker", Bind::bound(&mut props.current), &rows, bind_tracked!(props.state), values)
+        .open_at(POINT, Bind::bound(&mut props.open))
+        .show(ui);
+}
+
+/// The app's side of [`picker_view`].
+struct Viewed {
+    current: Option<u32>,
+    state: Tracked<BrushPickerState<u32>>,
+    open: bool,
+}
+
+/// [`picker_view`] in a memoized view, open, with preset 1 current and the second group closed.
+fn view_rig() -> (Fixture, Rc<RefCell<Viewed>>) {
+    let mut state = BrushPickerState::new();
+    state.browser.toggled.insert(101);
+    let host = Rc::new(RefCell::new(Viewed { current: Some(1), state: Tracked::new(state), open: true }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let Viewed { current, state, open } = &mut *shown.borrow_mut();
+        let _ = MemoView::new("picker", ViewProps { current: *current, state, open: *open }, picker_view).show(ui);
+    });
+    fixture.room(Vec2::new(640.0, 720.0));
+    fixture.settle();
+    (fixture, host)
+}
+
+/// The app asks the open picker for a preset in a closed group below the visible rows (storytold/photocraft#28239): its
+/// group opens and it scrolls into view once, so the user can scroll away. The memoized view around the picker runs it
+/// in a measuring run first, which leaves the request to the real run.
+#[trial]
+fn an_open_picker_scrolls_to_the_preset_the_app_asks_for_once() {
+    let (mut fixture, host) = view_rig();
+    let newest = format!("Brush {NEWEST}, 45 px");
+    assert!(fixture.by_label(&newest).is_none(), "its group is closed");
+
+    host.borrow_mut().current = Some(NEWEST);
+    host.borrow_mut().state.reveal(NEWEST);
+    fixture.idle(5);
+    let popup = popover(&fixture);
+    let tile = fixture.by_label(&newest).expect("the preset shows").rect;
+    assert!(popup.contains_rect(tile), "{tile:?} is wholly in the picker {popup:?}");
+
+    fixture.frame(vec![Event::PointerMoved(tile.center())]);
+    fixture.frame(vec![Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, 5000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    }]);
+    fixture.idle(30);
+    let after = fixture.by_label(&newest).map(|target| target.rect);
+    assert!(after.is_none_or(|after| after.min.y > tile.min.y), "the list scrolled away and stays there: {after:?}");
+}
+
+/// The app closes the picker and asks it for a preset before the next pass: the closed picker opens no group.
+#[trial]
+fn a_picker_the_app_closed_opens_no_group_for_a_request() {
+    let (mut fixture, host) = view_rig();
+    host.borrow_mut().open = false;
+    host.borrow_mut().state.reveal(NEWEST);
+    fixture.idle(3);
+    assert!(host.borrow().state.browser.toggled.contains(&101), "the second group stays closed");
 }
 
 /// A picker over two presets with no current preset and the recent row holding Soft Round then Hard Round, opened
