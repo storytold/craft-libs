@@ -303,7 +303,25 @@ fn lock_publication(out: &Path) -> io::Result<File> {
     let name = out.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} has no file name", out.display())))?;
     let mut lock_name = name.to_os_string();
     lock_name.push(LOCK_SUFFIX);
-    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(out.with_file_name(lock_name))?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    // A link at the name is not followed. On Unix the open refuses it; Windows opens the link itself.
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(out.with_file_name(lock_name))?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("the lock beside {} is not a file", out.display())));
+    }
     file.lock()?;
     Ok(file)
 }

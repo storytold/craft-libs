@@ -144,7 +144,7 @@ impl RecoveryStore {
         // predecessor's PID and counter.
         let instance = format!("instance-{nanos:x}-{pid:x}-{n:x}.lock");
         let path = dir.join(&instance);
-        let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+        let lock = craft_atomic::open_lock_file(&path)?;
         if let Err(e) = lock.try_lock() {
             let _ = std::fs::remove_file(&path);
             return Err(match e {

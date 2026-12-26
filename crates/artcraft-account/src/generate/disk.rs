@@ -6,7 +6,7 @@ use crate::error::{Error, ErrorKind};
 use craft_atomic::{AtomicFs, NewFilePermissions, RealFs, RenameRetry, WriteOptions};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs::{self, DirBuilder, File, OpenOptions, TryLockError},
+    fs::{self, DirBuilder, File, TryLockError},
     io::{self, Read},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -211,7 +211,7 @@ impl Disk {
 
     fn open_lock(&self, file: &Path) -> io::Result<File> {
         create_private_folder(self.fs(), &self.dir)?;
-        OpenOptions::new().read(true).write(true).create(true).truncate(false).open(file)
+        craft_atomic::open_lock_file(file)
     }
 
     fn try_lock(&self, file: &Path) -> Result<Held, NoLock> {

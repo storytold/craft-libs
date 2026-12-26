@@ -34,7 +34,7 @@ fn lock_folders<'a>(folders: impl IntoIterator<Item = &'a Path>) -> Result<Vec<F
     let mut locks = Vec::with_capacity(paths.len());
     for folder in paths.into_values() {
         let path = folder.join(PUBLISH_LOCK);
-        let file = at(&path, File::options().read(true).write(true).create(true).truncate(false).open(&path))?;
+        let file = at(&path, craft_atomic::open_lock_file(&path))?;
         at(&path, file.lock())?;
         locks.push(file);
     }

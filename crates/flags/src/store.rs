@@ -94,7 +94,7 @@ pub fn set(path: &Path, id: &str, on: bool) -> Result<(), FlagError> {
     // `_lock` is dropped (and by the system if the process ends).
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".lock");
-    let _lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(PathBuf::from(lock_path)).map_err(FlagError::Io)?;
+    let _lock = craft_atomic::open_lock_file(&PathBuf::from(lock_path)).map_err(FlagError::Io)?;
     _lock.lock().map_err(FlagError::Io)?;
     let mut doc = match read_text(path)? {
         Some(text) => text.parse::<toml_edit::DocumentMut>().map_err(|e| FlagError::Unreadable(e.to_string()))?,

@@ -251,13 +251,9 @@ fn base_lock(root: &Path, dir: &Path) -> Result<Option<File>, String> {
         const FILE_SHARE_WRITE: u32 = 0x2;
         let _ = root;
         std::fs::create_dir_all(dir).map_err(fail)?;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .open(dir.join("workspace.lock"))
-            .map_err(fail)?
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+        craft_atomic::open_lock_file_with(&mut options, &dir.join("workspace.lock")).map_err(fail)?
     };
     #[cfg(not(windows))]
     let file = {

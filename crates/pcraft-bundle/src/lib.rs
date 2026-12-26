@@ -6,7 +6,7 @@
 //! and opaque tile/blob bytes; it receives their stable paths to put in its manifest.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -390,7 +390,7 @@ impl DirectoryBundleWriter {
         }
         let lock_path = root.join(craft_pcraft_format::SAVE_LOCK);
         refuse_symlink(&lock_path)?;
-        let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock_path).map_err(io_error)?;
+        let lock = craft_atomic::open_lock_file(&lock_path).map_err(io_error)?;
         let start = Instant::now();
         let _lock = loop {
             match lock.try_lock() {
