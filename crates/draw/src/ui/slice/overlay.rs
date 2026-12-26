@@ -167,9 +167,9 @@ enum Held {
 /// The slices drawn over the document, and in Select mode taken by the pointer and the keyboard.
 ///
 /// - Every slice is painted: a line inside the edge in the slice colour, the selected slice in the selected colour,
-///   auto slices dashed at a share of the slice colour (shown unless [`hide_auto`](Self::hide_auto)). A badge with
-///   the slice's two-digit number sits at the top left corner of every slice that holds it on screen; a layer slice's
-///   badge carries a small square after the number.
+///   auto slices dashed at a share of the slice colour (under [`hide_auto`](Self::hide_auto) only the selected one).
+///   A badge with the slice's two-digit number sits at the top left corner of every slice that holds it on screen; a
+///   layer slice's badge carries a small square after the number.
 /// - With [`pick`](Self::pick) each pickable slice is a part: stored slices over auto slices, the latest on top,
 ///   hidden auto slices none. The slices are one Tab stop. A click selects the slice (Shift adds or removes it under
 ///   [`SliceRules::multi_select`]); a drag on a user slice moves the whole slice, also when the press hit a covered
@@ -241,8 +241,10 @@ impl<'a> SliceOverlay<'a> {
         .label(label)
     }
 
+    /// The slices drawn: every slice, less the auto slices under [`hide_auto`](Self::hide_auto) other than the
+    /// selected one, which keeps its frame.
     fn shown(&self) -> impl Iterator<Item = &SliceItem> {
-        self.items.iter().filter(|item| !(self.hide_auto && item.origin == SliceOrigin::Auto))
+        self.items.iter().filter(|item| !(self.hide_auto && item.origin == SliceOrigin::Auto && self.selected != Some(item.number)))
     }
 
     fn selected_user(&self) -> Option<&SliceItem> {
