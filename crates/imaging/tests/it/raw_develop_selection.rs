@@ -321,3 +321,27 @@ fn the_shown_tile_follows_a_demosaic_change() {
     assert_eq!(tiles[1], Some(Demosaic::Mhc), "the other selected raw's tile");
     assert_eq!(tiles[2], Some(Demosaic::Ahd), "a raw not selected keeps its own");
 }
+
+#[trial]
+fn the_workspace_counts_the_photos_the_filter_hides_and_shows_them_again() {
+    let mut opening = open();
+    for item in opening.filmstrip.iter_mut().take(2) {
+        item.rating = 3;
+    }
+    let mut harness = Harness::new(opening);
+    assert!(!harness.shows("Show hidden photos"), "no filter, no count");
+
+    assert_eq!(harness.set("browse", json!({"filter": {"stars": 3}})), Ok(()));
+    harness.fixture.idle(4);
+    assert!(harness.shows("2 hidden"));
+    assert!(!harness.shows("hidden, "), "no hidden raw is selected");
+
+    assert_eq!(harness.set("select", json!([2])), Ok(()));
+    harness.fixture.idle(4);
+    assert!(harness.shows("2 hidden, 1 selected"));
+
+    let button = harness.fixture.by_label("Show hidden photos").expect("the button beside the count");
+    harness.fixture.click(&button).idle(6);
+    assert!(!harness.shows("Show hidden photos"), "the filter is cleared");
+    assert_eq!(harness.selected(), vec![0, 2], "the selection stays");
+}
