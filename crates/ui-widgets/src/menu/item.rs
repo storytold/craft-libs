@@ -119,7 +119,8 @@ impl RowInput {
         let moving = crate::runtime::pointer::position_changed(&cx.core.ctx);
         // A disabled row's response is never hovered, yet the pointer on it still closes another row's open submenu:
         // the pass's resolution of what lies under the pointer answers for it.
-        let hovered = cx.response.hovered() || crate::runtime::pointer::hovers(&cx.core.ctx, cx.id);
+        // While the press that opened the menu is held only its opener hovers: the row under the drag stands in for it.
+        let hovered = cx.response.hovered() || crate::runtime::pointer::hovers(&cx.core.ctx, cx.id) || cx.opening_drag_over();
         let focused = cx.is_focused();
         let keyboard = level.keyboard();
         let by_key = cx.activation().is_some_and(|activation| activation.by_key);
@@ -1019,7 +1020,7 @@ impl Component for MenuItem<'_> {
         // A disabled row is never active.
         let (active, active_highlight) = level.row_activity(cx.id);
         self.active = enabled && active;
-        self.active_highlight = enabled && (active_highlight || (!self.submenu && cx.opening_drag_over()));
+        self.active_highlight = enabled && (active_highlight || cx.opening_drag_over());
         // A crossed row waits for the rest to end: one pass when it does.
         if heading
             && let Some(rested) = rested
