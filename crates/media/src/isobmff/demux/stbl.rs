@@ -205,10 +205,13 @@ pub(super) fn parse_stbl(stbl: &[u8], t: &mut Track, is_qt: bool, file_len: u64,
     if let Some(p) = pcm {
         t.pcm_chunked = true;
         let a = t.audio().cloned().unwrap_or_default();
+        // A QuickTime v0 PCM entry can give one channel's byte count in stsz (for example
+        // 2 for stereo 16-bit on the Fujifilm X-T20). stsc and stts still count whole frames.
+        let per_channel = is_qt && a.qt_version == 0 && p.channels > 1 && const_size == u32::from(p.bits).div_ceil(8);
         // Frames come in units of `unit` frames and `unit_bytes` bytes (QuickTime v1 packets).
         let (unit, unit_bytes) = if a.qt_version == 1 && a.bytes_per_frame > 0 && a.samples_per_packet > 0 {
             (u64::from(a.samples_per_packet), u64::from(a.bytes_per_frame))
-        } else if const_size > 1 {
+        } else if const_size > 1 && !per_channel {
             (1, u64::from(const_size))
         } else {
             (1, u64::from(p.bytes_per_frame()))
