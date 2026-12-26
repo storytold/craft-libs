@@ -1591,8 +1591,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 // A fitted remembered popup can clip its body before the layout's available room ends.
                 // Give the list its actual visible height so keyboard scrolling uses the drawn viewport.
                 let room_height = if resizable && !sizing { room.y.min((ui.clip_rect().bottom() - ui.cursor().min.y).max(0.0)) } else { room.y };
-                // The class column beside the list can be higher than the whole rows that fit. Hiding it keeps the height.
-                let column = classes_room.filter(|_| has_filters && !chips).map_or(0.0, |room| room.y);
+                // The class column beside the list can be higher than the whole rows that fit. Hiding it keeps the
+                // menu's height.
+                let column = classes_room.filter(|_| has_filters && !chips).map_or(0.0, |column| column.y.min(room.y));
                 let beside = if resizable && !sizing { room_height } else { column };
                 let height = list_size.height_beside(room_height, sample_size.row, beside, slots.len());
                 // An opened list brings the current row into view until its height stands: the first passes can still
@@ -1716,7 +1717,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 // the text at the list's width, also where the least widths take more than the menu's share.
                 let width = Sizing::RoleWidth(LeastWidth::Points(place.width.ceil() as u16));
                 rows_width = Some(before.x - room.x + place.width);
-                Row::new().least_height(LeastHeight::Points(height.max(kept.y))).show(ui, |ui, _| {
+                Row::new().least_height(LeastHeight::Points(height.max(column))).show(ui, |ui, _| {
                     Stack::new().sizing(width).room_height(height).show(ui, |ui, _| list(ui));
                 });
             });

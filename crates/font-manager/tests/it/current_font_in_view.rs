@@ -64,6 +64,7 @@ fn the_opened_list_shows_the_current_font_whole_and_fills_its_height() {
             assert!(whole, "{preview:?} in {window}, {opening} opening: {row:?} shows whole, {shown:?}");
             if opening == "first" {
                 fx.key(Key::Escape, Modifiers::NONE).settle();
+                assert!(fx.by_label("Font preview: Plain 30").is_none(), "Escape closes the list");
                 fx.key(Key::ArrowDown, Modifiers::ALT).settle();
             }
         }
