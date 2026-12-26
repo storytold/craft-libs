@@ -4,7 +4,7 @@
 use pgp::composed::{SignedPublicKey, SignedSecretKey};
 use pgp::packet::PacketTrait;
 use pgp::ser::Serialize;
-use pgp::types::{Password, RsaPublicParams, S2kParams, StringToKey};
+use pgp::types::{KeyDetails, Password, RsaPublicParams, S2kParams, StringToKey};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
@@ -114,10 +114,10 @@ fn a_key_with_a_malformed_signature_is_refused() {
     assert_eq!(PublicKey::parse(&with(&body)).err(), Some(Error::Unreadable), "a byte more in it");
 }
 
-/// Signatures of version 2 and 3 never count for a key: a malformed revocation of these versions
-/// is passed over as a well formed one is, and doesn't refuse the key.
+/// A revocation of version 2 or 3 is read as one of version 4 is: one that doesn't check is passed
+/// over, and a malformed one refuses the key.
 #[test]
-fn a_revocation_of_an_old_version_is_passed_over_malformed_or_not() {
+fn a_revocation_of_an_old_version_that_doesnt_check_is_passed_over_and_a_malformed_one_refuses_the_key() {
     let alice = secret(ALICE, Make::default());
     let bytes = public_bytes(&alice);
     let mut key = Vec::new();
@@ -127,13 +127,74 @@ fn a_revocation_of_an_old_version_is_passed_over_malformed_or_not() {
     for version in [2, 3] {
         // The length, the type, a time, a key id, RSA with SHA-256, two bytes of the hash, a number.
         let body = |typ: u8, more: &[u8]| [&[version, 5, typ, 0, 0, 0, 1][..], &[7; 8], &[1, 8, 0, 0, 0, 1, 1], more].concat();
-        for more in [&[][..], &[0]] {
-            // Of the whole key (0x20), and of its User ID (0x30).
-            for made in [after_the_key(&body(0x20, more)), after_the_user_id(&body(0x30, more))] {
-                assert_eq!(PublicKey::parse(&made).unwrap()[0].to_bytes(), public(&alice).to_bytes(), "version {version}, {more:?} after it");
-            }
+        // Of the whole key (0x20), and of its User ID (0x30).
+        for made in [after_the_key(&body(0x20, &[])), after_the_user_id(&body(0x30, &[]))] {
+            assert_eq!(PublicKey::parse(&made).unwrap()[0].to_bytes(), public(&alice).to_bytes(), "version {version}");
+        }
+        for made in [after_the_key(&body(0x20, &[0])), after_the_user_id(&body(0x30, &[0]))] {
+            assert_eq!(PublicKey::parse(&made).err(), Some(Error::Unreadable), "version {version}, a byte more");
         }
     }
+}
+
+/// rPGP ends a key at a trust packet, or at a User ID after a subkey, and reads no signature after
+/// it: with a revocation by the key there, the key isn't read without it.
+#[test]
+fn a_revocation_after_the_end_of_the_key_refuses_it() {
+    use pgp::packet::SignatureType;
+    let alice = secret(ALICE, Make { subkey: true, ..Make::default() });
+    let bob = secret("Bob <bob@example.org>", Make { seed: 2, ..Make::default() });
+    let bytes = public_bytes(&alice);
+    let id = &alice.details.users[0].id;
+    let revocation = |by: &SignedSecretKey| {
+        config(&by.primary_key, SignatureType::CertRevocation, made(&alice) + 1, vec![])
+            .sign_certification_third_party(&by.primary_key, &Password::empty(), alice.primary_key.public_key(), pgp::types::Tag::UserId, id)
+            .unwrap()
+            .to_bytes()
+            .unwrap()
+    };
+    let (own, by_bob) = (packet(2, &revocation(&alice)), packet(2, &revocation(&bob)));
+    let malformed = packet(2, &[revocation(&alice), vec![0]].concat());
+    // Of version 3, with a length that isn't 5 before its type.
+    let unread = packet(2, &[&[3, 6, 0x30, 0, 0, 0, 1][..], &[7; 8], &[1, 8, 0, 0, 0, 1, 1]].concat());
+    let key_id = alice.primary_key.legacy_key_id();
+    let key_id_bytes: &[u8] = key_id.as_ref();
+    let short_body = packet(2, &[&[3, 5, 0x30, 0, 0, 0, 1][..], &key_id_bytes[..5]].concat());
+    assert_eq!(PublicKey::parse(&[&bytes[..], &short_body].concat()).err(), Some(Error::Unreadable));
+    let mut user_id = Vec::new();
+    id.to_writer_with_header(&mut user_id).unwrap();
+    for (end, what) in [(packet(12, &[6]), "a trust packet"), (user_id, "a User ID after the subkey")] {
+        let with = |after: &[u8]| PublicKey::parse(&[&bytes[..], &end, after].concat());
+        for after in [&[][..], &by_bob] {
+            assert_eq!(with(after).unwrap()[0].to_bytes(), public(&alice).to_bytes(), "nothing by the key after {what}");
+        }
+        assert_eq!(with(&own).err(), Some(Error::Unreadable), "after {what}");
+        assert_eq!(with(&malformed).err(), Some(Error::Unreadable), "malformed, after {what}");
+        assert_eq!(with(&unread).err(), Some(Error::Unreadable), "one rPGP doesn't read, after {what}");
+        assert_eq!(with(&short_body).err(), Some(Error::Unreadable), "complete packet with a short body, after {what}");
+        assert_eq!(with(&own[..own.len() - 1]).unwrap()[0].to_bytes(), public(&alice).to_bytes(), "cut short, after {what}");
+        // The key after it in the block is read.
+        let keys = with(&[&own[..], &public_bytes(&bob)].concat()).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].to_bytes(), public(&bob).to_bytes());
+    }
+    let block = [&bytes[..], &packet(12, &[6]), &packet(2, &[3]), &packet(60, &[0; 0x30])].concat();
+    assert_eq!(PublicKey::parse(&block).unwrap()[0].to_bytes(), public(&alice).to_bytes());
+}
+
+#[test]
+fn a_key_revocation_after_a_user_attribute_and_trust_packet_refuses_the_key() {
+    let alice = secret(ALICE, Make::default());
+    let bytes = public_bytes(&alice);
+    let block = [&bytes[..], &packet(17, &[4, 100, 1, 2, 3]), &packet(12, &[6])].concat();
+    assert_eq!(PublicKey::parse(&block).unwrap()[0].to_bytes(), public(&alice).to_bytes());
+    let revocation = config(&alice.primary_key, pgp::packet::SignatureType::KeyRevocation, made(&alice) + 1, vec![])
+        .sign_key(&alice.primary_key, &Password::empty(), alice.primary_key.public_key())
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    let block = [&block[..], &packet(2, &revocation)].concat();
+    assert_eq!(PublicKey::parse(&block).err(), Some(Error::Unreadable));
 }
 
 /// rPGP leaves a malformed signature after a User ID or a subkey out of the key it reads: when it
@@ -184,7 +245,6 @@ fn a_malformed_revocation_after_a_user_id_or_a_subkey_refuses_the_key() {
         (with(at, &certification), "a User ID, no revocation"),
         ([&bytes[..], &subkey, &malformed].concat(), "a subkey that can't be read"),
         (attribute, "a user attribute"),
-        ([&bytes[..], &packet(12, &[6]), &malformed].concat(), "the end of the key"),
     ] {
         assert_eq!(PublicKey::parse(&made).unwrap()[0].to_bytes(), public(&alice).to_bytes(), "after {what}");
     }

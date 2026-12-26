@@ -188,3 +188,256 @@ impl Harness {
         self.fixture.key(Key::Escape, Modifiers::NONE);
     }
 }
+
+/// A click on another control leaves the stepped value in the field.
+#[trial]
+fn the_focused_field_is_read_after_a_click() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    assert!(close(h.number("X position"), 131.0));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    click_and_check(&mut h);
+}
+
+fn click_and_check(h: &mut Harness) {
+    h.fixture.click(&h.target("Height"));
+    check_x(h);
+}
+
+/// The test reads the X of the fixture whose wheel it turned, by itself or in a copy of its tree.
+#[trial]
+fn one_of_two_fixtures() {
+    let mut left = harness();
+    let mut right = harness();
+    right.type_into("X position", "130");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_x(&left);
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    let seen = left.fixture.tree();
+    assert!(close(number(&seen, "X position"), 131.0));
+}
+
+/// A read on one branch counts for a wheel before the branches.
+#[trial]
+fn a_read_on_one_branch() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    if linked {
+        assert!(close(h.number("X position"), 131.0));
+    }
+}
+
+/// The function reads X after each of its wheels.
+#[trial]
+fn a_function_checks_each_wheel() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center())]);
+    step_and_check_twice(&mut h);
+}
+
+fn step_and_check_twice(h: &mut Harness) {
+    h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    check_x(h);
+    h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    assert!(close(h.number("X position"), 132.0));
+}
+
+/// The second wheel of the function goes to a fixture of its own.
+#[trial]
+fn a_function_with_another_fixture() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center())]);
+    step_both(&mut h);
+}
+
+fn step_both(h: &mut Harness) {
+    h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    check_x(h);
+    let mut other = harness();
+    other.fixture.frame(vec![moved(other.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(other.number("Width"), 100.0));
+}
+
+/// The digit goes after the stepped value.
+#[trial]
+fn text_after_the_stepped_value() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.type_text("5");
+    assert!(close(h.number("X position"), 1315.0));
+}
+
+/// The functions click X and also tell the assertion what it shows.
+#[trial]
+fn functions_that_click_and_read_the_focused_field() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert_eq!(text_after_a_click(&mut h, "X position"), "131");
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(shows_after_a_click(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(stepped_before_a_click(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_beside(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_at_the_value(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(enter_text(&mut h, &h.target("X position").value));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_target(&mut h, by_label(&h, "X position")));
+}
+
+/// The value is saved after the wheel, and the assertion checks it there.
+#[trial]
+fn a_value_saved_after_the_wheel() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    let stepped = h.target("X position").value;
+    assert_eq!(stepped, "131");
+}
+
+/// So does an assertion on a copy of it, on a number made from it, and in a function that saves the value itself.
+#[trial]
+fn copies_of_a_value_saved_after_the_wheel() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    let stepped = h.target("X position").value;
+    let copied = stepped.clone();
+    assert_eq!(copied, "131");
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    let stepped = h.target("X position").value.parse::<f64>().unwrap();
+    let change = stepped - 130.0;
+    assert!(close(change, 1.0));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    check_saved(&h);
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center())]);
+    step_and_check_saved(&mut h);
+}
+
+fn check_saved(h: &Harness) {
+    let stepped = h.target("X position").value;
+    assert_eq!(stepped, "131");
+}
+
+fn step_and_check_saved(h: &mut Harness) {
+    h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    let stepped = h.target("X position").value;
+    assert_eq!(stepped, "131");
+}
+
+/// A closure checks the value that the code around it saved, also when another closure calls it.
+#[trial]
+fn closures_that_check_a_saved_value() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    let stepped = h.target("X position").value;
+    let check = || assert_eq!(stepped, "131");
+    check();
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    let stepped = h.target("X position").value;
+    let check = || assert_eq!(stepped, "131");
+    let check_all = || check();
+    check_all();
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    let stepped = h.target("X position").value;
+    (0..1).for_each(|_| assert_eq!(stepped, "131"));
+}
+
+/// The caller gives the label of the control whose value a function saves.
+#[trial]
+fn a_function_that_saves_the_value_of_a_label() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    check_saved_label(&h, "X position");
+}
+
+fn check_saved_label(h: &Harness, label: &str) {
+    let stepped = h.target(label).value;
+    assert_eq!(stepped, "131");
+}
+
+/// The offset of the click reads X.
+#[trial]
+fn a_value_in_the_offset_of_a_click() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_point(&mut h, h.target("X position").center() + vec2(h.target("X position").value.len() as f32, 0.0)));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    let stepped = h.target("X position").value;
+    assert!(click_point(&mut h, h.target("X position").center() + vec2(stepped.len() as f32, 0.0)));
+}
+
+fn click_point(h: &mut Harness, point: Pos2) -> bool {
+    h.fixture.click_at(point);
+    h.fixture.settled()
+}
+
+fn click_target(h: &mut Harness, target: Target) -> bool {
+    h.fixture.click(&target);
+    h.fixture.settled()
+}
+
+fn by_label(h: &Harness, label: &str) -> Target {
+    let target = h.target(label);
+    assert_eq!(target.value, "131");
+    target
+}
+
+fn click_beside(h: &mut Harness, label: &str) -> bool {
+    let point = h.target(label).center() + vec2(h.target(label).value.len() as f32, 0.0);
+    h.fixture.click_at(point);
+    h.fixture.settled()
+}
+
+fn click_at_the_value(h: &mut Harness, label: &str) -> bool {
+    h.fixture.click_at(h.target(label).center() + vec2(h.number(label) as f32, 0.0));
+    h.fixture.settled()
+}
+
+fn enter_text(h: &mut Harness, text: &str) -> bool {
+    h.fixture.type_text(text);
+    h.fixture.settled()
+}
+
+fn stepped_before_a_click(h: &mut Harness, label: &str) -> bool {
+    let Ok(value) = h.target(label).value.parse::<f64>() else { return false };
+    h.fixture.click(&h.target(label));
+    close(value, 131.0)
+}
+
+fn text_after_a_click(h: &mut Harness, label: &str) -> String {
+    let field = h.target(label);
+    h.fixture.click(&field);
+    h.fixture.text_of(&field)
+}
+
+fn shows_after_a_click(h: &mut Harness, label: &str) -> bool {
+    h.fixture.click(&h.target(label));
+    h.fixture.by_label(&format!("{label}: 131")).is_some()
+}

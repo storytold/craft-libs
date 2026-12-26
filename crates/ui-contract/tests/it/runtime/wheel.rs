@@ -391,6 +391,49 @@ fn a_folded_pinch_after_a_release_keeps_its_lines_behind_a_held_back_native_one(
     assert_eq!((panel[0].zoom_lines.y, panel[0].mods.cmd, panel[0].held.cmd), (0.5, true, true), "the panel takes the folded one: {panel:?}");
 }
 
+/// A folded Ctrl+wheel step that waits behind a press keeps its lines and modifiers in the frame that delivers it, and
+/// counts once: not in the press's own frame, and not for a step folded beside it.
+#[trial]
+fn a_folded_pinch_held_back_behind_a_press_reads_as_the_wheel_turn_it_was() {
+    let mut press = HeldPress::new(false);
+    let mut pressed_with = |before: Vec<Event>| {
+        press.fixture.advance(1.0);
+        press.turn(vec![pointer::moved(HeldPress::ON)]);
+        let (first, _) = press.turn([before, vec![pointer::press(HeldPress::ON), driver_pinch(0.5)]].concat());
+        let after = vec![pointer::moved(HeldPress::BESIDE), pointer::release(HeldPress::BESIDE), driver_pinch(0.25)];
+        let (held, panel) = press.turn(after);
+        assert_eq!((held.len(), panel.len()), (1, 1), "one share on each side: {held:?} and {panel:?}");
+        (first, held[0], panel[0])
+    };
+    for before in [vec![], vec![driver_pinch(0.125)]] {
+        let lines: Vec<f32> = before.iter().map(|_| 0.125).collect();
+        let (first, held, panel) = pressed_with(before);
+        assert_eq!(first.iter().map(|share| share.zoom_lines.y).collect::<Vec<_>>(), lines, "the step after the press waits: {first:?}");
+        assert!(held.zoom > 1.0, "CONTROL: the press takes the step that waited: {held:?}");
+        assert_eq!((held.zoom_lines.y, held.mods.cmd, held.held.cmd), (0.5, true, true), "it is still a wheel turn: {held:?}");
+        assert_eq!((panel.zoom_lines.y, panel.mods.cmd), (0.25, true), "the panel takes the step after the release alone: {panel:?}");
+    }
+}
+
+/// A pinch or a rotation reads the modifiers held as it came: one pressed after it in the same pass does not count for
+/// it, and one let go after it still does. Both count as held during the gesture.
+#[trial]
+fn a_pinch_reads_no_modifier_that_changes_after_it_in_the_pass() {
+    let changed = |held: Modifiers| Event::ModifiersChanged(held);
+    for step in [Event::Zoom(1.5), Event::Rotate(0.25)] {
+        let mut press = HeldPress::new(false);
+        press.turn(vec![pointer::moved(HeldPress::ON)]);
+        for (before, after) in [(Modifiers::NONE, Modifiers::SHIFT), (Modifiers::SHIFT, Modifiers::NONE)] {
+            press.fixture.advance(1.0);
+            press.turn(vec![changed(before)]);
+            let (held, _) = press.turn(vec![step.clone(), changed(after)]);
+            assert_eq!(held.len(), 1, "CONTROL: {step:?} reaches the component: {held:?}");
+            assert_eq!(held[0].mods.shift, before.shift, "{step:?} reads the modifiers before it: {held:?}");
+            assert!(held[0].held.shift, "Shift was down during the gesture: {held:?}");
+        }
+    }
+}
+
 /// An Alt key pressed after the release is not held for a folded Ctrl+wheel step before it.
 #[trial]
 fn a_folded_pinch_before_a_release_reads_no_alt_pressed_after_it() {
@@ -721,13 +764,34 @@ fn a_value_control_completes_a_notch_in_a_pass_whose_next_turn_is_anothers() {
 const ON_STEPPER: Pos2 = Pos2::new(100.0, 60.0);
 
 /// The notches a held value control steps by over `frames`, after half a notch down in an earlier one, and whether the
-/// last share it takes ends its turn. A notch under Shift is ten.
+/// last share it takes ends its turn. A share's vertical notches count before its horizontal ones, and a notch under
+/// Shift is ten.
 fn steps_after_half_a_notch(frames: &[&[Event]]) -> (f32, bool) {
+    let steps = steps_in_order_after_half_a_notch(frames);
+    (steps.iter().map(|(step, _)| step).sum(), steps.last().is_some_and(|(_, phase)| *phase == WheelPhase::End))
+}
+
+/// The notches and the phase of each share that `steps_after_half_a_notch` counts, from the half notch on.
+fn steps_in_order_after_half_a_notch(frames: &[&[Event]]) -> Vec<(f32, WheelPhase)> {
+    let steps = |share: &Wheel| {
+        let axis = usize::from(share.scroll.y != 0.0);
+        match share.phase {
+            WheelPhase::End | WheelPhase::Cancel => 0.0,
+            _ if share.scroll[axis] == 0.0 => 0.0,
+            _ => share.lines[axis].abs() * share.scroll[axis].signum() * if share.mods.shift { 10.0 } else { 1.0 },
+        }
+    };
+    shares_after_half_a_notch(frames).iter().map(|share| (steps(share), share.phase)).collect()
+}
+
+/// The shares that `steps_after_half_a_notch` counts, from the half notch on.
+fn shares_after_half_a_notch(frames: &[&[Event]]) -> Vec<Wheel> {
     let seen = RefCell::new(Vec::new());
     let mut show_frame = |ui: &mut Ui| {
         let control = Stepper { common: Common::new(), took: &seen }.id_salt("ending_turn_control").show(ui);
         assert!(control.rect.contains(ON_STEPPER), "CONTROL: the pointer is on the control: {:?}", control.rect);
-        register(ui.ctx(), WheelTaker::new(control.id, control.rect).vertical(true).value(true).notch(WheelNotch::Points(NOTCH)));
+        let taker = WheelTaker::new(control.id, control.rect).horizontal(true).vertical(true).value(true);
+        register(ui.ctx(), taker.notch(WheelNotch::Points(NOTCH)));
     };
     let mut runner = Frames::new();
     runner.idle(2, &mut show_frame);
@@ -738,15 +802,11 @@ fn steps_after_half_a_notch(frames: &[&[Event]]) -> (f32, bool) {
     for events in frames {
         runner.frame(events.to_vec(), &mut show_frame);
     }
-    // An end that a step of its pass holds back comes in the next one.
-    runner.frame(Vec::new(), &mut show_frame);
-    let seen = seen.borrow();
-    let steps = |share: &Wheel| match share.phase {
-        WheelPhase::End | WheelPhase::Cancel => 0.0,
-        _ if share.scroll.y == 0.0 => 0.0,
-        _ => share.lines.y.abs() * share.scroll.y.signum() * if share.mods.shift { 10.0 } else { 1.0 },
-    };
-    (seen.iter().map(steps).sum(), seen.last().is_some_and(|share| share.phase == WheelPhase::End))
+    // An end that a step of its pass holds back comes in the next one, and the steps of two turns come in a pass each.
+    for _ in 0..3 {
+        runner.frame(Vec::new(), &mut show_frame);
+    }
+    seen.take()
 }
 
 /// A value control counts each turn's notches on its own, whether the end of one and the start of the next come in one
@@ -777,6 +837,86 @@ fn a_turn_that_ends_in_a_pass_with_the_next_one_completes_its_own_part_notch() {
         assert_eq!(steps, count, "CONTROL: {name}, each event in a pass of its own");
         let together: Vec<&[Event]> = passes.iter().map(Vec::as_slice).collect();
         assert_eq!(steps_after_half_a_notch(&together), (count, ends), "{name}, in one pass");
+    }
+}
+
+/// A share has one set of modifiers and steps a value control along one axis. The notches of turns that differ in either
+/// still all count when one pass has the end of one and the start of the next: the later ones step the control in the
+/// passes after, ahead of what those passes bring, and the end comes last.
+#[trial]
+fn turns_of_one_pass_step_under_their_own_modifiers_and_on_their_own_axes() {
+    let (go, end) = (TouchPhase::Move, TouchPhase::End);
+    let turn = |x: f32, y: f32, phase, mods| wheel_event(MouseWheelUnit::Point, Vec2::new(x, y) * NOTCH, phase, mods);
+    let down = |notches: f32, phase| turn(0.0, -notches, phase, Modifiers::NONE);
+    let shifted = |notches: f32, phase| turn(0.0, -notches, phase, Modifiers::SHIFT);
+    let left = |notches: f32, phase| turn(-notches, 0.0, phase, Modifiers::NONE);
+    for (name, passes, count) in [
+        ("a notch under Shift after a plain one", vec![vec![down(0.5, end), shifted(1.0, go)]], -11.0),
+        ("a plain notch after one under Shift", vec![vec![shifted(0.5, end), down(1.0, go)]], -11.0),
+        ("a notch under Shift that ends too", vec![vec![down(0.5, end), shifted(1.0, end)]], -11.0),
+        ("a notch down after one to the left", vec![vec![left(1.0, end), down(1.0, go)]], -2.0),
+        ("a notch to the left after one down", vec![vec![down(0.5, end), left(1.0, end)]], -2.0),
+        ("three turns", vec![vec![down(0.5, end), shifted(1.0, end), left(1.0, go)]], -12.0),
+        ("a plain notch in the next pass", vec![vec![down(0.5, end), shifted(1.0, go)], vec![down(1.0, go)]], -12.0),
+        ("parts over two passes", vec![vec![down(0.5, end), shifted(1.5, go)], vec![shifted(0.5, go)]], -21.0),
+        ("another turn in the next pass", vec![vec![down(0.5, end), shifted(1.0, end)], vec![down(1.0, end)]], -12.0),
+    ] {
+        let apart: Vec<&[Event]> = passes.iter().flat_map(|events| events.chunks(1)).collect();
+        let (steps, ends) = steps_after_half_a_notch(&apart);
+        assert_eq!(steps, count, "CONTROL: {name}, each event in a pass of its own");
+        let together: Vec<&[Event]> = passes.iter().map(Vec::as_slice).collect();
+        assert_eq!(steps_after_half_a_notch(&together), (count, ends), "{name}, in one pass");
+    }
+}
+
+/// When the notches of the turns of a pass come in a share each, a share's scroll is that of its own notches: the first
+/// one leaves out what the shares after it bring.
+#[trial]
+fn the_shares_of_two_turns_in_a_pass_scroll_by_their_own_notches() {
+    let turn = |x: f32, y: f32, phase, mods| wheel_event(MouseWheelUnit::Point, Vec2::new(x, y) * NOTCH, phase, mods);
+    let (go, end) = (TouchPhase::Move, TouchPhase::End);
+    let (plain, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+    let down = Vec2::new(0.0, -1.0);
+    for (name, pass, expected) in [
+        ("under Shift", vec![turn(0.0, -0.5, end, plain), turn(0.0, -1.0, go, shift)], vec![down, down]),
+        ("back", vec![turn(0.0, -0.5, end, plain), turn(0.0, 1.0, go, plain)], vec![down, -down]),
+        ("to the left", vec![turn(0.0, -0.5, end, plain), turn(-1.0, 0.0, go, plain)], vec![down, Vec2::new(-1.0, 0.0)]),
+        ("three turns", vec![turn(0.0, -0.5, end, plain), turn(0.0, -1.0, end, shift), turn(0.0, -1.0, go, plain)], vec![down, down, down]),
+    ] {
+        let shares = shares_after_half_a_notch(&[pass.as_slice()]);
+        let steps: Vec<_> = shares.iter().filter(|share| share.lines != Vec2::ZERO).map(|share| (share.lines, share.scroll)).collect();
+        let expected: Vec<_> = expected.into_iter().map(|notches| (notches, notches * NOTCH)).collect();
+        assert_eq!(steps, expected, "{name}");
+    }
+}
+
+/// When the notches of two turns come in a share each, the last notch of the first turn steps the control in the gesture
+/// it ends, so it stays in that gesture's undo step, and the next turn's notch begins one of its own. Notches that go the
+/// same way under the same modifiers are one share, which begins the later gesture. A notch back does not cancel the one
+/// before it, which can be at a limit.
+#[trial]
+fn the_notches_of_two_turns_in_a_pass_step_in_order() {
+    let (go, end) = (TouchPhase::Move, TouchPhase::End);
+    let down = |notches: f32, phase, mods| wheel_event(MouseWheelUnit::Point, Vec2::new(0.0, -notches * NOTCH), phase, mods);
+    let (plain, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+    let last = (-1.0, WheelPhase::Move);
+    for (name, passes, expected) in [
+        ("a notch under Shift", vec![vec![down(0.5, end, plain), down(1.0, go, shift)]], vec![last, (-10.0, WheelPhase::Start)]),
+        ("a notch back", vec![vec![down(0.5, end, plain), down(-1.0, go, plain)]], vec![last, (1.0, WheelPhase::Start)]),
+        (
+            "a notch the same way and one under Shift",
+            vec![vec![down(0.5, end, plain), down(1.0, end, plain), down(1.0, go, shift)]],
+            vec![(-2.0, WheelPhase::Start), (-10.0, WheelPhase::Start)],
+        ),
+        (
+            "a notch back in the next pass",
+            vec![vec![down(0.5, end, plain), down(1.0, go, shift)], vec![down(-1.0, go, shift)]],
+            vec![last, (-10.0, WheelPhase::Start), (10.0, WheelPhase::Move)],
+        ),
+    ] {
+        let passes: Vec<&[Event]> = passes.iter().map(Vec::as_slice).collect();
+        let steps: Vec<_> = steps_in_order_after_half_a_notch(&passes).into_iter().filter(|(step, _)| *step != 0.0).collect();
+        assert_eq!(steps, expected, "{name}");
     }
 }
 
