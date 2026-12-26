@@ -3,7 +3,8 @@
 use crate::device::drm::{self, DisplayCard, display_cards_in};
 use crate::device::linux::{Asked, Candidate, Why, choose};
 use crate::device::windows::{Dx12Adapter, choose_backends, dx12_compiler};
-use egui_wgpu::wgpu::{Backends, DeviceType, Dx12Compiler, PowerPreference};
+use egui_wgpu::WgpuSetupCreateNew;
+use egui_wgpu::wgpu::{self, Backends, DeviceType, Dx12Compiler, Limits, PowerPreference};
 use std::fs;
 use std::path::Path;
 
@@ -30,6 +31,43 @@ fn windows_backend_choice() {
     ];
     for (case, adapters, dx12_graphics, want) in rows {
         assert_eq!(choose_backends(None, adapters, dx12_graphics), want, "{case}");
+    }
+}
+
+/// storytold/soundcraft#3977: an adapter with the two limits a Raspberry Pi 5 misses, one on Vulkan and one on OpenGL.
+fn raspberry_pi() -> wgpu::Adapter {
+    let limits = Limits { max_inter_stage_shader_variables: 15, max_texture_dimension_2d: 4096, max_bind_groups: 32, ..Limits::default() };
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = Backends::NOOP;
+    desc.backend_options.noop = wgpu::NoopBackendOptions { enable: true, limits: Some(limits), ..Default::default() };
+    pollster::block_on(wgpu::Instance::new(desc).request_adapter(&Default::default())).unwrap()
+}
+
+fn open(setup: &WgpuSetupCreateNew) -> Result<wgpu::Limits, wgpu::RequestDeviceError> {
+    let pi = raspberry_pi();
+    pollster::block_on(pi.request_device(&(setup.device_descriptor)(&pi))).map(|(device, _)| device.limits())
+}
+
+#[test]
+fn a_gpu_is_asked_for_no_more_than_it_has() {
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    assert!(open(&setup).is_err(), "wgpu refuses the device");
+    let wanted = (setup.device_descriptor)(&raspberry_pi());
+    crate::keep_within_adapter(&mut setup);
+    let got = open(&setup).unwrap();
+    assert_eq!((got.max_inter_stage_shader_variables, got.max_texture_dimension_2d), (15, 4096));
+    let asked = (setup.device_descriptor)(&raspberry_pi());
+    assert_eq!(asked.required_limits.max_bind_groups, wanted.required_limits.max_bind_groups, "no more than wanted");
+    assert_eq!((asked.label, asked.required_features), (wanted.label, wanted.required_features));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn every_linux_mode_opens_a_gpu_below_the_default_limits() {
+    for &mode in crate::startup::LADDER {
+        let mut setup = WgpuSetupCreateNew::without_display_handle();
+        crate::startup::apply(&mut setup, mode);
+        assert!(open(&setup).is_ok(), "{mode:?}");
     }
 }
 

@@ -29,6 +29,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   enables the command and checks it when the swatches are visible. `states` disables the command.
 - `HarmonyPanel::plain_drawn` sets the color Black and White draw, and `plain_payload` sets what each swatch drags.
 
+### craft-gpu: apps start on Linux GPUs below egui-wgpu's default limits
+
+- On Linux, `configure` and every mode of `startup::apply` ask the graphics device for no more than the adapter has. An
+  app ended at startup on a Raspberry Pi 5, which passes 15 values between shader stages where 16 were asked for
+  (storytold/soundcraft#3977). Apps that already call them change nothing and can drop their own copy.
+- `keep_within_adapter` does the same alone, for an app that makes its own start-up choices.
+
 ### craft-ui-contract: page keys scroll a dialog from its buttons
 
 - Page Up, Page Down, Home and End scroll the body of a dialog or another layer while a control of its header, end
