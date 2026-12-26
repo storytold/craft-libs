@@ -76,7 +76,7 @@ pub fn is_heif(bytes: &[u8]) -> bool {
 pub fn read(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>), Error> {
     let c = Container::read(bytes, MAX_CANDIDATES).ok_or_else(not_heif)?;
     if !c.has_meta {
-        if c.has_movie {
+        if c.has_pictures {
             return Ok((None, None));
         }
         return Err(Error::Unsupported(SEQUENCE));
@@ -245,8 +245,8 @@ struct Container<'a> {
     file: &'a [u8],
     /// A top-level `meta` box was found.
     has_meta: bool,
-    /// A top-level `moov` box was found: the file holds an image sequence.
-    has_movie: bool,
+    /// There is no `meta` box, but a track of HEVC pictures: the file holds an image sequence.
+    has_pictures: bool,
     idat: Option<&'a [u8]>,
     iloc: Option<Iloc<'a>>,
     /// The primary image, when `pitm` names an item `iinf` lists.
@@ -272,7 +272,7 @@ impl<'a> Container<'a> {
         let mut c = Container {
             file: bytes,
             has_meta: false,
-            has_movie: false,
+            has_pictures: false,
             idat: None,
             iloc: None,
             primary: None,
@@ -285,9 +285,11 @@ impl<'a> Container<'a> {
         let mut budget = MAX_BOXES;
         let top = boxes(bytes, 0, bytes.len(), &mut budget);
         c.catalog_complete = top.last().is_some_and(|b| b.end == bytes.len());
-        c.has_movie = top.iter().any(|b| &b.kind == b"moov");
         // A complete file without an item `meta` has no item catalog (e.g. a sequence).
-        let Some(meta) = top.iter().find(|b| &b.kind == b"meta") else { return Some(c) };
+        let Some(meta) = top.iter().find(|b| &b.kind == b"meta") else {
+            c.has_pictures = has_picture_track(bytes, &top, &mut budget);
+            return Some(c);
+        };
         c.has_meta = true;
         // `meta` is a full box: version and flags, then the boxes inside it.
         let first = meta.body.saturating_add(4);
@@ -696,6 +698,17 @@ struct BoxRef {
     /// Start of the payload (after the header and, for `uuid`, the 16-byte uuid).
     body: usize,
     end: usize,
+}
+
+/// Whether a `moov` box among `top` holds a track of HEVC pictures.
+fn has_picture_track(bytes: &[u8], top: &[BoxRef], budget: &mut usize) -> bool {
+    let mut level: Vec<BoxRef> = top.iter().filter(|b| &b.kind == b"moov").flat_map(|b| boxes(bytes, b.body, b.end, budget)).collect();
+    for kind in [b"trak", b"mdia", b"minf", b"stbl"] {
+        level = level.iter().filter(|b| &b.kind == kind).flat_map(|b| boxes(bytes, b.body, b.end, budget)).collect();
+    }
+    // `stsd`: version and flags, a count, then the sample entries.
+    let mut entries = level.iter().filter(|b| &b.kind == b"stsd").flat_map(|b| boxes(bytes, b.body.saturating_add(8), b.end, budget));
+    entries.any(|b| matches!(&b.kind, b"hvc1" | b"hev1"))
 }
 
 /// The boxes directly inside `[from, to)`, at most `budget` of them (shared over the calls of one

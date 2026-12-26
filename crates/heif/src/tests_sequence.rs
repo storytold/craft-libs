@@ -74,10 +74,27 @@ fn a_damaged_sequence_is_an_error_not_a_panic() {
     for len in movie..bytes.len() {
         ours(&bytes[..len], &format!("cut to {len}"));
     }
+    // A first sync sample that isn't there, and a broken `meta` box after the movie: neither is
+    // taken for a file that says nothing of them.
+    let sync = bytes.windows(4).position(|w| w == b"stss").unwrap();
+    let mut none = bytes.clone();
+    none[sync + 8..sync + 12].fill(0);
+    assert!(matches!(decode(&none, &options), Err(Error::Malformed(_))));
+    let oversized = [&bytes[..], b"\x40\0\0\x01meta"].concat();
+    assert!(decode(&oversized, &options).is_err());
+    // A movie without a track is no image, for the reader without a decoder too.
+    let empty = [&bytes[..24], b"\0\0\0\x08moov"].concat();
+    assert!(matches!(read_metadata(&empty), Err(Error::Unsupported(_))));
+    #[cfg(feature = "metadata")]
+    assert_eq!(crate::items::read(&empty), read_metadata(&empty));
     // Tables that claim far more samples than they hold, all of one size.
     let at = bytes.windows(4).position(|w| w == b"stsz").unwrap() + 8;
     let runs = bytes.windows(4).position(|w| w == b"stsc").unwrap() + 16;
-    let sync = bytes.windows(4).position(|w| w == b"stss").unwrap() + 12;
+    let sync = sync + 12;
+    // A run that starts at the last chunk a file can number (an overflow where `usize` has 32 bits).
+    let mut last = bytes.clone();
+    last[runs - 4..runs + 4].copy_from_slice(&[0xff, 0xff, 0xff, 0xff, 0, 0, 0, 1]);
+    assert!(matches!(decode(&last, &options), Err(Error::Malformed(_))));
     let mut b = bytes;
     b[at..at + 8].copy_from_slice(&[0, 0, 0, 1, 0xff, 0xff, 0xff, 0xff]);
     b[runs..runs + 4].copy_from_slice(&[0xff; 4]);

@@ -21,8 +21,8 @@ const VISUAL_ENTRY: usize = 78;
 /// `bytes`, or a still image of the first picture when they are an image sequence without a still
 /// image. A sequence it can't read that from comes back as it is, for the decoder to refuse.
 pub(crate) fn as_still(bytes: &[u8]) -> Result<Cow<'_, [u8]>, Error> {
-    let mut top = BoxIter::new(bytes).map_while(Result::ok);
-    let brand = top.next().filter(|b| b.is(b"ftyp")).is_some_and(|b| {
+    let mut top = BoxIter::new(bytes);
+    let brand = top.next().and_then(Result::ok).filter(|b| b.is(b"ftyp")).is_some_and(|b| {
         let (major, compatible) = (b.payload.get(..4), b.payload.get(8..).unwrap_or_default().as_chunks::<4>().0);
         major.into_iter().chain(compatible.iter().map(<[u8; 4]>::as_slice)).any(|b| BRANDS.contains(&b))
     });
@@ -31,6 +31,8 @@ pub(crate) fn as_still(bytes: &[u8]) -> Result<Cow<'_, [u8]>, Error> {
     }
     let mut movie = None;
     for b in top {
+        // A damaged file may have a `meta` box past the damage: the decoder says what is wrong.
+        let Ok(b) = b else { return Ok(Cow::Borrowed(bytes)) };
         if b.is(b"meta") {
             return Ok(Cow::Borrowed(bytes));
         }
@@ -100,8 +102,12 @@ impl<'a> Track<'a> {
 
     /// Where in the file the first sync sample is, and which sample entry (from 0) describes it.
     fn first_picture(&self) -> Option<(u64, u32, usize)> {
-        // Without `stss` every sample is a sync sample.
-        let sample = be32(self.table(b"stss"), 8).map_or(Some(0), |n| n.checked_sub(1))? as usize;
+        // Without `stss` every sample is a sync sample; an empty one says that none is.
+        let sample = match child(&self.samples, b"stss") {
+            Some(sync) if be32(sync.payload, 4)? == 0 => return None,
+            Some(sync) => be32(sync.payload, 8)?.checked_sub(1)? as usize,
+            None => 0,
+        };
         let sizes = self.table(b"stsz");
         let count = be32(sizes, 8)? as usize;
         let size = |n: usize| match be32(sizes, 4)? {
@@ -119,9 +125,9 @@ impl<'a> Track<'a> {
         let (chunk, description) = loop {
             let [Some(first), Some(per_chunk @ 1..), Some(description)] = run(n)? else { return None };
             let within = sample.checked_sub(before)?;
-            let chunk = first.checked_sub(1)? as usize + within / per_chunk as usize;
+            let chunk = (first.checked_sub(1)? as usize).checked_add(within / per_chunk as usize)?;
             match run(n + 1).and_then(|r| r[0]) {
-                Some(next) if chunk + 1 >= next as usize => {
+                Some(next) if chunk >= (next as usize).saturating_sub(1) => {
                     before = before.checked_add((next.checked_sub(first)? as usize).checked_mul(per_chunk as usize)?)?;
                     n += 1;
                 }
