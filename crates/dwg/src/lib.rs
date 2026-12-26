@@ -4787,6 +4787,7 @@ pub fn dxf_to_dwg_noted_options(_dxf: &[u8], _version: &str, _kept: Option<&str>
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(no_dwg_bridge))]
     use std::fmt::Write as _;
 
     use super::*;
