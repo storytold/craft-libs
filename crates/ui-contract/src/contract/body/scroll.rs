@@ -422,7 +422,8 @@ pub(super) struct Bar {
 }
 
 impl BodyHooks<'_> {
-    /// The edge fades and the scroll bars over the body. The fades blend the content into the surface it sits on.
+    /// The edge fades and the scroll bars over the body. The fades blend the content into the surface it sits on; an
+    /// unfaded scroll has none.
     pub(super) fn paint_scroll_bars(&self, ui: &mut Ui, pass: &dyn ContainerPass<'_>, props: &ContainerProps, rtl: bool, env: &Env) {
         let tokens = &*env.tokens;
         let look = scroll_bar_look(tokens, env.get::<ScrollBarRest>());
@@ -437,6 +438,7 @@ impl BodyHooks<'_> {
             }
         } else if let Some(at) = self.view
             && let Some(scroll) = scroll_of(props)
+            && scroll.fades
         {
             // The content shades off where it is cut, which is at the bars' lanes, not under them.
             let view = self.seen_view(scroll, at);

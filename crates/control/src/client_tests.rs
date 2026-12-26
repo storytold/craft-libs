@@ -3,6 +3,7 @@
 use super::*;
 use crate::ControlRequest;
 use crate::server::{Hub, Protocol, Stop, Summary, Waits as ServerWaits};
+use craft_testkit::port::ReservedPort;
 use socket2::{Domain, Socket, Type};
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -192,8 +193,9 @@ fn the_not_running_fixture_keeps_its_port_from_another_listener() {
 /// A port a listener still holds is bound once that listener closes, not refused at the first try.
 #[test]
 fn holding_a_port_waits_for_the_listener_on_it_to_close() {
-    let mut listener = Some(any_port());
-    let port = listener.as_ref().unwrap().local_addr().unwrap().port();
+    let reserved = ReservedPort::new().unwrap();
+    let port = reserved.port();
+    let mut listener = Some(reserved.listen().unwrap());
     let mut tries = 0;
     let held = hold_after(port, || {
         tries += 1;
@@ -207,12 +209,13 @@ fn holding_a_port_waits_for_the_listener_on_it_to_close() {
 /// running, and once it runs again the next call reaches it.
 #[test]
 fn an_app_gone_during_a_call_is_lost_and_reached_again_once_back() {
-    let app = serve(any_port(), None);
-    let port = app.port();
+    let reserved = ReservedPort::new().unwrap();
+    let port = reserved.port();
+    let app = serve(reserved.listen().unwrap(), None);
     let mut c = Connection::new(APP, &addr(port), Some(TOKEN));
     c.call(Request::new("document.inspect", json!({}))).unwrap();
     app.stop();
-    // Held, not listening, until the app is back, so no other listener takes the port meanwhile.
+    // Bound, not listening, until the app is back.
     let held = hold(port);
     let e = c.call(Request::new("document.inspect", json!({}))).unwrap_err();
     let CallError::Lost(m) = &e else { panic!("{e:?}") };

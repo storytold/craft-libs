@@ -208,6 +208,15 @@ impl<'b> BodyHooks<'b> {
         }
     }
 
+    /// Whether the container, shown in flow where `env` is its parent's, fills its width in a parent that has a width
+    /// to give. One that fills in a parent sized from its content takes its content's width (`given_axes`), so a row
+    /// that shrinks its children narrows it as it narrows a content-sized body. A container that fits its content in a
+    /// bar (`ContainerProps::content_in_bar`) still counts as given one in a bar that has its width. In a bar that
+    /// scrolls, whose room is unbounded, the bar narrows it all the same (`run::room_step`).
+    pub(super) fn takes_given_width_in(&self, props: &ContainerProps, env: &Env) -> bool {
+        self.sizing(props).fills_width() && (!matches!(props.mount, Mount::Inline) || env.gives_width())
+    }
+
     /// The height of the line an inline container that fills its height stands on, where `env` is its parent's: the
     /// line of an unwrapped row that takes its height from its content, once this pass's measuring run of the row
     /// settled it. The container's room is that height (`mount_room`), and it is given the room (`given_room`): its
@@ -608,8 +617,8 @@ impl<'b> BodyHooks<'b> {
                 (_, ShowAt::Flow) => {
                     let room = crate::layout::flow_room(ui, env);
                     // A row that shrinks its children to fit gives a body among them a width: it measures and shows
-                    // in that room. A body that fills a bounded row takes the rest of it instead.
-                    let fills = self.sizing(props).fills_width() && room.x.is_finite();
+                    // in that room. A body that fills a bounded row it is given takes the rest of it instead.
+                    let fills = self.takes_given_width_in(props, env) && room.x.is_finite();
                     let cap = match env.shrink {
                         Some(crate::layout::Shrink::Apply(row)) if !fills => crate::layout::shrink_cap(ui.ctx(), row, id).map(|cap| cap.width),
                         _ => None,

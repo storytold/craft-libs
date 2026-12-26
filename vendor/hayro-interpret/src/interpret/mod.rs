@@ -956,6 +956,10 @@ fn interpret_window<'a>(
                 device.begin_marked_content(bmc.0, None);
             }
             TypedInstruction::BeginText(_) => {
+                // Craft patch (text operators)
+                end_text_object(context, device);
+                context.in_text_object = true;
+                device.begin_text_object();
                 context.text_clip = Default::default();
                 context.get_mut().text_state.text_matrix = Affine::IDENTITY;
                 context.get_mut().text_state.text_line_matrix = Affine::IDENTITY;
@@ -973,6 +977,8 @@ fn interpret_window<'a>(
                 context.get_mut().text_state.text_matrix = m;
             }
             TypedInstruction::EndText(_) => {
+                // Craft patch (text operators)
+                end_text_object(context, device);
                 let pending = std::mem::take(&mut context.text_clip);
                 let has_outline = pending.path.segments().next().is_some();
                 // No outlines means no clipping, even if outline-less glyphs were shown.
@@ -1211,6 +1217,13 @@ fn interpret_window<'a>(
     }
 }
 
+/// Craft patch (text operators): ends the text object that the current content is in, if any.
+fn end_text_object<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
+    if std::mem::take(&mut context.in_text_object) {
+        device.end_text_object();
+    }
+}
+
 /// Interpret the instructions from `ops` and render them into the device.
 pub fn interpret<'a>(
     mut ops: TypedIter<'_>,
@@ -1225,6 +1238,8 @@ pub fn interpret<'a>(
 
     interpret_window(&mut ops, resources, context, device);
 
+    // Craft patch (text operators)
+    end_text_object(context, device);
     while context.num_states() > num_states {
         context.restore_state(device);
     }
@@ -1290,6 +1305,8 @@ fn interpret_content<'a>(
         }
     }
 
+    // Craft patch (text operators)
+    end_text_object(context, device);
     while context.num_states() > num_states {
         context.restore_state(device);
     }

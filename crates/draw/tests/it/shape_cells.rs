@@ -570,6 +570,8 @@ fn shown(fixture: &Fixture, label: &str) -> f64 {
 struct WeightHost {
     weight: f64,
     look: ShapeAppearance,
+    /// The Weight's unit; `None` for a bar that is given none.
+    unit: Option<UnitKind>,
     alerts: Vec<RangeAlert>,
     invalid: Vec<RangeAlert>,
 }
@@ -580,18 +582,27 @@ fn line_bar(weight: f64) -> (Fixture, Rc<RefCell<WeightHost>>) {
     let host = Rc::new(RefCell::new(WeightHost {
         weight,
         look: ShapeAppearance::new(Paint::None, Paint::None, 2.0),
+        unit: None,
         alerts: Vec::new(),
         invalid: Vec::new(),
     }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut held = shown.borrow_mut();
-        let WeightHost { weight, look, alerts, invalid } = &mut *held;
+        let WeightHost { weight, look, unit, alerts, invalid } = &mut *held;
         note_mark(ui);
         let mut settings = ShapeToolSettings::default();
         settings.line_weight = *weight;
-        let out = Bar::new("Shape options", BarKind::Options).show(ui, |ui, _| ShapeBar::new(ShapeKind::Line, &settings, look, 72.0).show(ui)).inner;
+        let line = |ui: &mut Ui| {
+            let bar = ShapeBar::new(ShapeKind::Line, &settings, look, 72.0);
+            match *unit {
+                Some(unit) => bar.weight_unit(unit).show(ui),
+                None => bar.show(ui),
+            }
+        };
+        let out = Bar::new("Shape options", BarKind::Options).show(ui, |ui, _| line(ui)).inner;
         let Some(out) = out else { return };
+        *unit = out.weight_unit.or(*unit);
         if let Some(ShapeChange::Weight(next)) = out.events.iter().rev().find_map(|event| event.value()) {
             *weight = *next;
         }
@@ -839,6 +850,27 @@ fn arrow_cases(label: &str, read: fn(&Arrowheads) -> f64, cases: &[(&str, f64, b
         fixture.settle();
         assert_eq!(shown(&fixture, label), kept, "{label}: the field shows {kept} after {typed}");
     }
+}
+
+/// storytold/photocraft#28400: a length typed into the Weight in another unit switches the field to that unit, and the
+/// next bare number is read in it. The weight and its range stay in pixels.
+#[trial]
+fn the_line_weight_keeps_a_typed_unit_for_the_next_bare_number() {
+    let (mut fixture, host) = line_bar(3.0);
+    host.borrow_mut().unit = Some(UnitKind::Pixels);
+    fixture.settle();
+    type_into(&mut fixture, "Weight", "1 cm");
+    assert_eq!(host.borrow().unit, Some(UnitKind::Centimetres), "the typed unit becomes the field's");
+    assert!((host.borrow().weight - 72.0 / 2.54).abs() < 1e-9, "1 cm at 72 px/in: {}", host.borrow().weight);
+    assert_eq!(shown(&fixture, "Weight"), 1.0, "the field shows the length as typed");
+    type_into(&mut fixture, "Weight", &local("2.5"));
+    assert!((host.borrow().weight - 2.5 * 72.0 / 2.54).abs() < 1e-9, "a bare number is in cm: {}", host.borrow().weight);
+    assert!(host.borrow().alerts.is_empty(), "both lengths are in range");
+    type_into(&mut fixture, "Weight", "100");
+    assert!((host.borrow().weight - 1000.0).abs() < 1e-9, "100 cm is held to 1000 px: {}", host.borrow().weight);
+    assert_eq!(host.borrow().alerts.len(), 1, "and reported once");
+    type_into(&mut fixture, "Weight", "4 px");
+    assert_eq!((host.borrow().weight, host.borrow().unit), (4.0, Some(UnitKind::Pixels)), "4 px goes back to pixels");
 }
 
 #[trial]

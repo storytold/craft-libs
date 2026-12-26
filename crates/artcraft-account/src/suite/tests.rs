@@ -41,6 +41,20 @@ fn one_sign_in_serves_every_app() {
 }
 
 #[test]
+fn a_portable_folder_and_the_installed_apps_sign_in_and_out_apart() {
+    let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+    let installed = store(&dir.path().join("installed"), &tokens);
+    let portable = store(&dir.path().join(craft_suite_account::paths::PORTABLE_DIR), &tokens);
+    installed.set(&saved("a", "first")).unwrap();
+    assert_eq!(portable.get().unwrap(), None);
+    portable.set(&saved("a", "second")).unwrap();
+    assert_eq!(installed.get().unwrap(), Some(saved("a", "first")));
+    portable.delete().unwrap();
+    assert_eq!(portable.get().unwrap(), None);
+    assert_eq!(installed.get().unwrap(), Some(saved("a", "first")));
+}
+
+#[test]
 fn another_person_replaces_the_one_before() {
     let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
     let store = store(dir.path(), &tokens);

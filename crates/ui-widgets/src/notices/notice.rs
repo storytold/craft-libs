@@ -516,8 +516,16 @@ impl<'a> Notice<'a> {
     }
 
     /// Measures the hosted leaves for this pass.
-    fn measure_content(&mut self, cx: &MeasureCx<'_, Self>) {
-        self.content_sizes = self.content.iter_mut().enumerate().map(|(at, item)| item.measure(cx, (CONTENT, at), Proposal::Ideal)).collect();
+    fn measure_content(&mut self, cx: &MeasureCx<'_, Self>, proposal: Proposal) {
+        self.content_sizes = self.content.iter_mut().enumerate().map(|(at, item)| item.measure(cx, (CONTENT, at), proposal)).collect();
+    }
+
+    /// Measures the hosted leaves of an inline or card notice again at `width`, the width they are shown across, so a
+    /// text that wraps there has the height of its lines.
+    fn measure_content_across(&mut self, cx: &MeasureCx<'_, Self>, width: f32) {
+        if self.row() && width.is_finite() && !self.content.is_empty() {
+            self.measure_content(cx, Proposal::Size(Vec2::new(width, f32::INFINITY)));
+        }
     }
 
     /// The texts the notice shows; a [`NoticeLayout::Line`] shows only its message, and its tooltip holds the rest.
@@ -985,7 +993,7 @@ impl Component for Notice<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.measure_content(cx);
+        self.measure_content(cx, Proposal::Ideal);
         let labels = self.action_labels(cx);
         let texts = self.texts(&cx.env, &cx.words::<NoticeWords>(), cx.format(), cx.resolved.label);
         let natural = self.plan(cx, &texts, &labels, f32::INFINITY).needs;
@@ -1013,6 +1021,8 @@ impl Component for Notice<'_> {
             }
             (_, None) => column.map_or(natural, |column| natural.min(column)),
         };
+        self.measure_content_across(cx, width);
+        let texts = self.texts(&cx.env, &cx.words::<NoticeWords>(), cx.format(), cx.resolved.label);
         Vec2::new(width, self.plan(cx, &texts, &labels, self.wrap_width(cx, width)).height)
     }
 
@@ -1021,9 +1031,10 @@ impl Component for Notice<'_> {
     }
 
     fn parts(&mut self, _rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        self.measure_content(cx);
+        self.measure_content(cx, Proposal::Ideal);
         // The elements sit inside the padding: a card's content is inset from its surface's edge.
         let rect = cx.content_rect;
+        self.measure_content_across(cx, rect.width());
         let rtl = cx.flow.is_rtl();
         let gap = cx.gap();
         let texts = self.texts(&cx.env, &cx.words::<NoticeWords>(), cx.format(), cx.resolved.label);
