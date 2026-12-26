@@ -475,6 +475,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   popover and composer, Acrobat's annotation tool, the signature pad, version history and the
   revisions panel, presence, voting, cursor chat and join over the app's own transport (`ui`
   feature).
+- [`craft-scanner`](crates/scanner/README.md): document acquisition from local eSCL addresses, installed
+  Windows scanners and Linux SANE drivers. On Windows, supply the eSCL address directly.
+  Choosing a device and building the PDF stay in each app. From PdfCraft.
 - [`craft-artcraft-ui`](crates/artcraft-ui/README.md): the ArtCraft account screens: the sign-in dialog with its code,
   "Is this you?", the account page and row with the credits and their notices, and signing out. Also a panel with the
   person's own pictures and folders, and the Generate Image panel with its dialogs. They take plain data and report the

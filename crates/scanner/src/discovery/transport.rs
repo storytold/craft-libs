@@ -1,0 +1,96 @@
+/// Each question an exchange sent: the link it went out on and its place among the questions, with whether it had
+/// a full response window after the send. A repeat alone never qualifies.
+pub(super) type Sent = std::collections::BTreeMap<(u32, usize), bool>;
+
+/// The questions one send got out: the link and the place of each.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+pub(super) type Posted = std::collections::BTreeSet<(u32, usize)>;
+
+/// Record the first successful send of each question. A repeat cannot shorten an earlier response window.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+pub(super) fn record(sent: &mut Sent, posted: Posted, full: bool) {
+    for question in posted {
+        sent.entry(question).or_insert(full);
+    }
+}
+
+/// A checked reply is useful only if the outgoing socket can also enforce its link.
+pub(super) const CHECKS_ON_LINK: bool = super::route::LOOKUP.is_some();
+
+/// No links are read where no transport can check replies.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+)))]
+pub(super) fn subnets_by_link() -> Vec<super::Subnet> {
+    Vec::new()
+}
+
+/// Nothing is sent where no transport can check replies: std's sockets say neither a reply's receiving interface nor
+/// its destination, and a private source address is no proof that a reply came from the local link. The browse
+/// refuses first ([`CHECKS_ON_LINK`]); this answers the same if it is ever asked.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+)))]
+pub(super) fn exchange(
+    _: &[Vec<u8>],
+    _: &impl Fn() -> bool,
+    _: impl FnOnce(Vec<super::Subnet>, std::collections::BTreeSet<u32>),
+    _: impl FnMut(u32, &[u8]),
+) -> Result<Sent, String> {
+    Err(super::UNCHECKED.into())
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+mod interfaces;
+
+#[cfg(any(
+    test,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+mod onlink;
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+pub(super) use interfaces::{exchange, subnets_by_link};
