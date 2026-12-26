@@ -665,30 +665,84 @@ fn oversized_attributes_refuse_the_save_and_keep_the_target() {
     assert_no_temp(&d.0);
 }
 
+/// SMB can transiently report a listed attribute as missing. A retry must recover the
+/// value or surface the error, and must never mask a denial of access.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_missing_attribute_can_recover_but_cannot_be_skipped() {
+    use rustix::io::Errno;
+
+    let bytes = &b"new"[..];
+    for (first, second, expected) in [
+        (Errno::NOATTR, Ok(bytes), Ok(bytes)),
+        (Errno::NOATTR, Err(Errno::NOATTR), Err(Errno::NOATTR)),
+        (Errno::NOATTR, Err(Errno::ACCESS), Err(Errno::ACCESS)),
+        (Errno::ACCESS, Ok(bytes), Err(Errno::ACCESS)),
+    ] {
+        let mut reads = [Err(first), second].into_iter();
+        let result = read_xattr_value(
+            MAX_XATTR_TOTAL_BYTES,
+            |buffer| {
+                buffer.copy_from_slice(reads.next().unwrap()?);
+                Ok(buffer.len())
+            },
+            || Ok(bytes.len()),
+        );
+        assert_eq!(result.as_deref().map_err(io::Error::raw_os_error), expected.map_err(|e| Some(e.raw_os_error())));
+    }
+}
+
+/// If an attribute disappears at the recheck, the old bytes may already be stale.
+/// A successful retry must read it again and still reject a growing resource fork.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_missing_recheck_requires_fresh_bytes_and_a_stable_size() {
+    for size in [3, 4] {
+        let mut reads = [b"old", b"new"].into_iter();
+        let mut sizes = [Ok(3), Err(rustix::io::Errno::NOATTR.into()), Ok(size)].into_iter();
+        let result = read_xattr_value(
+            MAX_XATTR_TOTAL_BYTES,
+            |buffer| {
+                buffer.copy_from_slice(reads.next().unwrap());
+                Ok(buffer.len())
+            },
+            || sizes.next().unwrap(),
+        );
+        if size == 3 {
+            assert_eq!(result.unwrap(), b"new");
+        } else {
+            assert!(result.unwrap_err().to_string().contains("changed size"));
+        }
+    }
+}
+
 /// A value read must fill the size first queried and keep it in a second query: a growing
 /// resource fork returns the prefix that fits instead of an error. Complete values, empty and
-/// binary, are kept as read.
+/// binary, are kept as read even when the first query reports a missing attribute.
 #[cfg(target_os = "macos")]
 #[test]
 fn an_attribute_read_must_fill_its_size_and_keep_it() {
     for bytes in [&b""[..], &b"\0\xffB"[..]] {
+        let mut sizes = [Err(rustix::io::Errno::NOATTR.into()), Ok(bytes.len()), Ok(bytes.len())].into_iter();
         let value = read_xattr_value(
-            bytes.len(),
+            MAX_XATTR_TOTAL_BYTES,
             |buffer| {
                 buffer[..bytes.len()].copy_from_slice(bytes);
                 Ok(bytes.len())
             },
-            || Ok(bytes.len()),
+            || sizes.next().unwrap(),
         )
         .unwrap();
         assert_eq!(value, bytes);
     }
     // A short read, a size that grew after the read, a prefix of a grown value.
     for (before, read_len, after) in [(3, 2, 3), (3, 3, 4), (0, 1, 1), (3, 2, 2)] {
-        let e = read_xattr_value(before, |_| Ok(read_len), || Ok(after)).unwrap_err();
+        let mut sizes = [before, after].into_iter();
+        let e = read_xattr_value(MAX_XATTR_TOTAL_BYTES, |_| Ok(read_len), || Ok(sizes.next().unwrap())).unwrap_err();
         assert!(e.to_string().contains("changed size"), "{before} {read_len} {after}: {e}");
     }
-    let e = read_xattr_value(3, |_| Ok(3), || Err(io::Error::new(io::ErrorKind::PermissionDenied, "recheck refused"))).unwrap_err();
+    let mut sizes = [Ok(3), Err(io::Error::new(io::ErrorKind::PermissionDenied, "recheck refused"))].into_iter();
+    let e = read_xattr_value(MAX_XATTR_TOTAL_BYTES, |_| Ok(3), || sizes.next().unwrap()).unwrap_err();
     assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
 }
 

@@ -1554,15 +1554,26 @@ fn copy_xattrs_from(source: &File, stage: &File) -> io::Result<()> {
         }
         let name = std::ffi::CString::new(name).map_err(|_| io::Error::other("an extended attribute name is not valid"))?;
         // An empty read buffer reads zero bytes in rustix, not the size: query it explicitly.
-        let size = fgetxattr_query(source, &name)?;
-        if size > MAX_XATTR_VALUE_BYTES || size > MAX_XATTR_TOTAL_BYTES.saturating_sub(total) {
-            return Err(io::Error::other("the extended attributes exceed 16 MiB per value or 64 MiB in total"));
-        }
-        let value = read_xattr_value(size, |buffer| Ok(fgetxattr(source, &name, buffer)?), || Ok(fgetxattr_query(source, &name)?))?;
+        let value = read_xattr_value(
+            MAX_XATTR_TOTAL_BYTES.saturating_sub(total),
+            |buffer| Ok(fgetxattr(source, &name, buffer)?),
+            || Ok(fgetxattr_query(source, &name)?),
+        )?;
         fsetxattr(stage, &name, &value, XattrFlags::empty())?;
         total = total.saturating_add(value.len());
     }
     Ok(())
+}
+
+/// On macOS an SMB volume can transiently report `ENOATTR` for a listed attribute.
+/// Retry just that read on the same descriptor. If the attribute stays missing, fail
+/// the save so the replacement cannot silently lose it.
+#[cfg(target_os = "macos")]
+fn retry_missing_xattr<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    match operation() {
+        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::NOATTR.raw_os_error()) => operation(),
+        result => result,
+    }
 }
 
 /// For a target whose data can't be opened for reading: `Ok` when the user can list no extended
@@ -1590,22 +1601,27 @@ fn unreadable_attributes(list: impl FnOnce(&mut [u8]) -> rustix::io::Result<usiz
     }
 }
 
-/// Read one attribute value of `size` bytes (already within the bounds) with `read`, then ask
-/// its size again with `query_size`. A read that does not fill `size`, or a size that changed,
-/// is refused: a growing resource fork returns the prefix that fits instead of an error.
+/// Check the attribute size against both limits before allocating, then read and recheck its size.
+/// A growing resource fork returns the prefix that fits instead of an error.
 #[cfg(target_os = "macos")]
 fn read_xattr_value(
-    size: usize,
-    read: impl FnOnce(&mut [u8]) -> io::Result<usize>,
-    query_size: impl FnOnce() -> io::Result<usize>,
+    remaining: usize,
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    mut query_size: impl FnMut() -> io::Result<usize>,
 ) -> io::Result<Vec<u8>> {
-    let mut value = vec![0u8; size.max(1)];
-    let len = read(value.as_mut_slice())?;
-    let after = query_size()?;
-    if len != size || after != size {
-        return Err(io::Error::other("an extended attribute changed size while saving"));
+    let size = retry_missing_xattr(&mut query_size)?;
+    if size > MAX_XATTR_VALUE_BYTES || size > remaining {
+        return Err(io::Error::other("the extended attributes exceed 16 MiB per value or 64 MiB in total"));
     }
-    value.truncate(len);
+    let mut value = vec![0u8; size.max(1)];
+    // If the size recheck lost the attribute, fetch fresh bytes too, even if the size is unchanged.
+    retry_missing_xattr(|| {
+        if read(value.as_mut_slice())? != size || query_size()? != size {
+            return Err(io::Error::other("an extended attribute changed size while saving"));
+        }
+        Ok(())
+    })?;
+    value.truncate(size);
     Ok(value)
 }
 
