@@ -578,7 +578,8 @@ fn lin_base(a: &[MNode], s: &mut String, depth: usize) {
     let operator = matches!(a, [MNode::Run(r)] if r.text.chars().all(crate::math_linear::is_boundary));
     let name = |r: &MRun| r.sty == Some(MSty::Plain) && crate::math_linear::FUNCTION_NAMES.contains(&r.text.as_str());
     // A number by the parser's rule (`1,000`, `2.5`, `.5`) is one item, so it stays bare too.
-    let number = matches!(a, [MNode::Run(r)] if is_number(&r.text));
+    // Only as written: a number set in an alphabet (`𝟏𝟐`) is no longer digits to the parser.
+    let number = matches!(a, [MNode::Run(r)] if is_number(&r.text) && inner == r.text);
     let letters = matches!(a, [MNode::Run(r)] if r.text.chars().nth(1).is_some() && !number && !name(r));
     // A base starting with a digit or `.` right after a digit, `.` or `,` would continue the number
     // before it (`1` then `23^4` is `123^4`), so it keeps its brackets: `1〖23〗^4`.
@@ -593,6 +594,25 @@ fn lin_base(a: &[MNode], s: &mut String, depth: usize) {
     }
 }
 
+/// What an accent or a limit goes on. The parser puts the mark on the last character of a number set
+/// in an alphabet (`𝟏𝟐`), which is no longer digits to it, so such a number gets invisible brackets.
+fn lin_marked(a: &[MNode], s: &mut String, depth: usize) {
+    if let [MNode::Run(r)] = a
+        && is_number(&r.text)
+        && r.text.chars().nth(1).is_some()
+    {
+        let mut rendered = String::new();
+        lin_run(r, &mut rendered);
+        if rendered != r.text {
+            s.push('〖');
+            s.push_str(&rendered);
+            s.push('〗');
+            return;
+        }
+    }
+    lin_operand(a, s, depth);
+}
+
 /// A script or limit operand. The parser reads a run of letters and digits up to the next space or
 /// operator, so `V_dd` is written bare as Word's Linear format shows it (`V_(dd)` reads back the same).
 fn lin_script(a: &[MNode], s: &mut String, depth: usize) {
@@ -604,9 +624,13 @@ fn lin_script(a: &[MNode], s: &mut String, depth: usize) {
         let number = r.text.starts_with(|c: char| c.is_ascii_digit()) && r.text.chars().all(|c| c.is_alphanumeric() || c == '.');
         let word = r.text.starts_with(char::is_alphabetic) && r.text.chars().all(char::is_alphanumeric);
         let upright_other = r.sty == Some(MSty::Plain) && !upright_name;
-        if upright_other || (!number && !word) {
+        // A number set in an alphabet (`𝟏𝟐`) is no longer digits to the parser, so it needs brackets.
+        let mut rendered = String::new();
+        lin_run(r, &mut rendered);
+        let set_number = number && rendered != r.text;
+        if upright_other || (!number && !word) || set_number {
             s.push('(');
-            s.push_str(&r.text);
+            s.push_str(&rendered);
             s.push(')');
             return;
         }
@@ -614,9 +638,22 @@ fn lin_script(a: &[MNode], s: &mut String, depth: usize) {
     lin_operand(a, s, depth);
 }
 
+/// A run's alphabet and boldness in the alphabet's own characters (ℕ, 𝒰, 𝟏), as MathML writes
+/// them, so the plain letter is not read as the same symbol.
+fn lin_run(r: &MRun, s: &mut String) {
+    let bold = matches!(r.sty, Some(MSty::Bold | MSty::BoldItalic));
+    if !r.nor && (bold || r.scr != MScr::Roman) {
+        // Only ASCII letters and digits: the export names those alphabets again, but has no way back
+        // from a bold Greek letter.
+        s.extend(r.text.chars().map(|c| if c.is_ascii_alphanumeric() { math_alnum(c, bold, false, r.scr) } else { c }));
+    } else {
+        s.push_str(&r.text);
+    }
+}
+
 fn lin_node(n: &MNode, s: &mut String, depth: usize) {
     match n {
-        MNode::Run(r) => s.push_str(&r.text),
+        MNode::Run(r) => lin_run(r, s),
         MNode::Frac { kind, num, den } => {
             lin_operand(num, s, depth);
             s.push(match kind {
@@ -706,12 +743,12 @@ fn lin_node(n: &MNode, s: &mut String, depth: usize) {
             lin_operand(e, s, depth);
         }
         MNode::Lim { upper, e, lim } => {
-            lin_operand(e, s, depth);
+            lin_marked(e, s, depth);
             s.push(if *upper { '┴' } else { '┬' });
             lin_script(lim, s, depth);
         }
         MNode::Acc { chr, e } => {
-            lin_operand(e, s, depth);
+            lin_marked(e, s, depth);
             s.push(*chr);
         }
         MNode::Bar { top, e } => {
@@ -917,6 +954,58 @@ mod tests {
 
     fn run(t: &str) -> MNode {
         MNode::Run(MRun::new(t))
+    }
+
+    /// A run's math alphabet and boldness show in the linear text, so `ℕ` is not read as `N`.
+    #[test]
+    fn linear_text_keeps_the_runs_alphabet() {
+        let mut blackboard = MRun::new("N");
+        blackboard.scr = MScr::DoubleStruck;
+        let mut bold = MRun::new("1");
+        bold.sty = Some(MSty::Bold);
+        assert_eq!(to_linear(&[MNode::Run(blackboard)]), "ℕ");
+        assert_eq!(to_linear(&[MNode::Run(bold)]), "𝟏");
+        assert_eq!(to_linear(&[run("N1")]), "N1");
+    }
+
+    /// A number set in an alphabet is no longer digits to the parser, so its script keeps the base
+    /// whole in brackets; letters and Greek stay as they were.
+    #[test]
+    fn script_base_in_an_alphabet_stays_grouped() {
+        let mut bold = MRun::new("12");
+        bold.sty = Some(MSty::Bold);
+        let node = MNode::Script { kind: ScriptKind::Sup, base: vec![MNode::Run(bold)], sub: Vec::new(), sup: vec![run("2")] };
+        let linear = to_linear(&[node]);
+        assert_eq!(linear, "〖𝟏𝟐〗^2");
+        let Some(MNode::Script { base, .. }) = parse_linear(&linear).first().cloned() else { panic!("not a script: {linear}") };
+        assert_eq!(to_linear(&base).chars().count(), 2, "the whole base kept");
+        // A script operand set in an alphabet keeps all its digits on reparse.
+        let mut num = MRun::new("12");
+        num.sty = Some(MSty::Bold);
+        let node = MNode::Script { kind: ScriptKind::Sup, base: vec![run("x")], sub: Vec::new(), sup: vec![MNode::Run(num)] };
+        let linear = to_linear(&[node]);
+        assert_eq!(linear, "x^(𝟏𝟐)");
+        let Some(MNode::Script { sup, .. }) = parse_linear(&linear).first().cloned() else { panic!("not a script: {linear}") };
+        assert_eq!(to_linear(&sup).chars().count(), 2, "the whole exponent kept");
+        // So does a number under an accent or over a limit; one digit and a plain number stay bare.
+        for (text, sty, shown) in [("12", Some(MSty::Bold), "〖𝟏𝟐〗"), ("1", Some(MSty::Bold), "𝟏"), ("12", None, "12")] {
+            let mut num = MRun::new(text);
+            num.sty = sty;
+            let e = vec![MNode::Run(num)];
+            let accent = to_linear(&[MNode::Acc { chr: '\u{302}', e: e.clone() }]);
+            assert_eq!(accent, format!("{shown}\u{302}"));
+            let limit = to_linear(&[MNode::Lim { upper: false, e, lim: vec![run("x")] }]);
+            assert_eq!(limit, format!("{shown}┬x"));
+            for linear in [accent, limit] {
+                let nodes = parse_linear(&linear);
+                let [MNode::Acc { e, .. } | MNode::Lim { e, .. }] = nodes.as_slice() else { panic!("not one node: {linear}") };
+                assert_eq!(to_linear(e).chars().count(), text.len(), "{linear}: the whole number kept");
+            }
+        }
+        // Greek has no way back to ASCII LaTeX, so it is not moved into the bold block.
+        let mut alpha = MRun::new("α");
+        alpha.sty = Some(MSty::Bold);
+        assert_eq!(to_linear(&[MNode::Run(alpha)]), "α");
     }
 
     #[test]
