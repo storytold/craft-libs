@@ -167,6 +167,9 @@ impl CharacterRows {
     /// The Properties panel's Character section: family, style, the axes, size, leading, kerning and tracking, with
     /// no other group on.
     pub const PROPERTIES: CharacterRows = CharacterRows(1 << 12);
+    /// Tsume alone, in a row of its own under Kerning and Tracking with a list in steps of 10 % ([`TSUME_ROW_PRESETS`]).
+    /// With [`EAST_ASIAN`](Self::EAST_ASIAN) on as well, Tsume shows only here.
+    pub const TSUME: CharacterRows = CharacterRows(1 << 13);
     /// The set `show` draws by default.
     pub const PHOTOSHOP: CharacterRows =
         CharacterRows(Self::COLOR.0 | Self::FAUX.0 | Self::SCALES.0 | Self::BASELINE.0 | Self::STYLE_TOGGLES.0 | Self::OPENTYPE.0);
@@ -378,6 +381,8 @@ pub const ROTATION_PRESETS: [f32; 9] = [-180.0, -135.0, -90.0, -45.0, 0.0, 45.0,
 pub const AKI_PRESETS: [f32; 4] = [0.0, 250.0, 500.0, 1000.0];
 /// The Tsume presets, percent.
 pub const TSUME_PRESETS: [f32; 5] = [0.0, 25.0, 50.0, 75.0, 100.0];
+/// The presets of the [`CharacterRows::TSUME`] row, percent (PhotoCraft's list, #32330).
+pub const TSUME_ROW_PRESETS: [f32; 11] = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0];
 /// The diacritic position presets, thousandths of an em.
 pub const DIACRITIC_PRESETS: [f32; 7] = [-200.0, -100.0, -50.0, 0.0, 50.0, 100.0, 200.0];
 /// The range of the rotation field, degrees.
@@ -392,7 +397,7 @@ const DIACRITIC_RANGE: RangeInclusive<f64> = -1000.0..=1000.0;
 const TWO_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 
 /// A field of the rows' flow, in the order the rows are drawn. Cells flow two to a row; a full cell takes a row of its
-/// own and ends the run of cells before it.
+/// own and ends the run of cells before it, and so does the Tsume row, which is as wide as one of two fields.
 #[derive(Clone, Copy)]
 enum Cell {
     Size,
@@ -400,6 +405,7 @@ enum Cell {
     FontHeight,
     Kerning,
     Tracking,
+    TsumeRow,
     VerticalScale,
     HorizontalScale,
     BaselineShift,
@@ -426,12 +432,13 @@ struct PlainCell {
 
 impl Cell {
     /// Every cell in drawing order.
-    const ALL: [Cell; 16] = [
+    const ALL: [Cell; 17] = [
         Cell::Size,
         Cell::Leading,
         Cell::FontHeight,
         Cell::Kerning,
         Cell::Tracking,
+        Cell::TsumeRow,
         Cell::VerticalScale,
         Cell::HorizontalScale,
         Cell::BaselineShift,
@@ -448,6 +455,11 @@ impl Cell {
     /// Whether the cell takes a row of its own.
     fn full(self) -> bool {
         matches!(self, Cell::FontHeight | Cell::AntiAlias)
+    }
+
+    /// Whether the cell shares its row with no other.
+    fn alone(self) -> bool {
+        self.full() || matches!(self, Cell::TsumeRow)
     }
 
     /// Whether a typed value the cell's field clamped to its range is reported in
@@ -467,7 +479,9 @@ impl Cell {
             Cell::Color => rows.contains(CharacterRows::COLOR),
             Cell::Rotation => rows.contains(CharacterRows::ROTATION),
             Cell::AntiAlias => rows.contains(CharacterRows::ANTI_ALIAS),
-            Cell::AkiLeft | Cell::AkiRight | Cell::Tsume => rows.contains(CharacterRows::EAST_ASIAN),
+            Cell::TsumeRow => rows.contains(CharacterRows::TSUME),
+            Cell::AkiLeft | Cell::AkiRight => rows.contains(CharacterRows::EAST_ASIAN),
+            Cell::Tsume => rows.contains(CharacterRows::EAST_ASIAN) && !rows.contains(CharacterRows::TSUME),
             Cell::DiacriticX | Cell::DiacriticY => rows.contains(CharacterRows::MIDDLE_EASTERN),
         }
     }
@@ -493,6 +507,7 @@ impl Cell {
             Cell::AkiLeft => cell(&words.aki_left, "|A", values.aki_left, AKI_RANGE, false, &AKI_PRESETS, CharacterChange::AkiLeft),
             Cell::AkiRight => cell(&words.aki_right, "A|", values.aki_right, AKI_RANGE, false, &AKI_PRESETS, CharacterChange::AkiRight),
             Cell::Tsume => cell(&words.tsume, "|A|", values.tsume, TSUME_RANGE, true, &TSUME_PRESETS, CharacterChange::Tsume),
+            Cell::TsumeRow => cell(&words.tsume, "|A|", values.tsume, TSUME_RANGE, true, &TSUME_ROW_PRESETS, CharacterChange::Tsume),
             Cell::DiacriticX => {
                 cell(&words.diacritic_x, "Á↔", values.diacritic_x, DIACRITIC_RANGE, false, &DIACRITIC_PRESETS, CharacterChange::DiacriticX)
             }
@@ -1651,11 +1666,12 @@ impl<'a> CharacterControls<'a> {
                     | Cell::AkiLeft
                     | Cell::AkiRight
                     | Cell::Tsume
+                    | Cell::TsumeRow
                     | Cell::DiacriticX
                     | Cell::DiacriticY => {}
                 }
             };
-            for run in cells.chunk_by(|a, b| !a.full() && !b.full()) {
+            for run in cells.chunk_by(|a, b| !a.alone() && !b.alone()) {
                 match run {
                     [cell] if cell.full() => draw(ui, *cell),
                     _ => {
