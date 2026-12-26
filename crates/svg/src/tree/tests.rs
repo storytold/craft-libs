@@ -335,6 +335,55 @@ mod resource_limit_usage {
         (found, resolver.usage())
     }
 
+    #[test]
+    fn embedded_svgs_share_what_their_entities_may_expand_to() {
+        // Each document's entity expands to 100 bytes.
+        let document = |body: &str| {
+            let text = svg(&format!("<title>&a;</title><rect width='1' height='1'/>{body}"));
+            format!("<!DOCTYPE svg [<!ENTITY a '{}'>]>{text}", "x".repeat(100))
+        };
+        let one = embed(&document(""));
+        let nested = format!("{}{one}", embed(&document(&one)));
+        let three = one.repeat(3);
+        // One that is refused before a reader expands anything takes nothing from the next.
+        let nesting = embed(&document(&groups(30)));
+        let deep = format!("{nesting}{one}");
+        let late_deep = format!("{one}{nesting}");
+        // References make this one's tree too deep, which shows once a reader has expanded its entities.
+        let chain: String = (0..DEPTH).map(|i| format!("<g id='g{i}'><use href='#g{}'/></g>", i + 1)).collect();
+        let referring = format!("{}{one}", embed(&document(&format!("<defs>{chain}</defs>"))));
+        let counts =
+            |usage: ImageUsage| (usage.embedded_svg_count, usage.svg_limit_images, usage.svg_resource_limit_images, usage.invalid_svg_images);
+        for (body, entity_bytes, allow_dtd, expected) in [
+            (&one, 100, true, (1, 0, 0, 0)),
+            // Over the limit on its own.
+            (&one, 99, true, (0, 0, 0, 1)),
+            (&three, 300, true, (3, 0, 0, 0)),
+            (&three, 299, true, (2, 1, 1, 0)),
+            (&nested, 300, true, (3, 0, 0, 0)),
+            (&nested, 299, true, (2, 1, 1, 0)),
+            (&deep, 100, true, (1, 1, 0, 0)),
+            // Too deep in its text, whatever the ones before it left.
+            (&late_deep, 100, true, (1, 1, 0, 0)),
+            // Left out, but its entities were expanded: that much is gone for the next one.
+            (&referring, 200, true, (1, 1, 0, 0)),
+            (&referring, 199, true, (0, 2, 1, 0)),
+            // A reader that takes no document type expands nothing.
+            (&three, 100, false, (0, 0, 0, 3)),
+        ] {
+            let limits = Limits { entity_bytes, allow_dtd, ..shallow() };
+            let (found, usage) = resolved(&svg(body), limits, 1);
+            assert_eq!(found, vec![true; expected.0], "{entity_bytes}");
+            assert_eq!(counts(usage), expected, "{entity_bytes}");
+            #[cfg(feature = "tree-render")]
+            {
+                let resolver = ValidatedImageResolver::new(limits);
+                resolver.parse_preflight(preflight(&svg(body), &limits).unwrap(), usvg::Options::default()).unwrap();
+                assert_eq!(counts(resolver.usage()), expected, "{entity_bytes}");
+            }
+        }
+    }
+
     fn expanding_encoded_children() -> Vec<(&'static str, Vec<u8>)> {
         let latin =
             format!("<?xml version='1.0' encoding='ISO-8859-1'?>{}", svg(&format!("<title>{}</title><rect width='1' height='1'/>", "é".repeat(100))));
