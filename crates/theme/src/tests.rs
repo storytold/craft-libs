@@ -160,7 +160,8 @@ fn materialcraft_hover_and_pressed_accents_follow_its_teal() {
 }
 
 /// VectorCraft's Classic themes select text in a field with a fill that stands out from the field (at least 1.5:1
-/// against it, where the shared derivation gives about 1.3:1) and keeps the selected text readable on it. Other apps
+/// against it, where the shared derivation gives about 1.3:1; in high-contrast dark, where the derivation already gives
+/// about 1.8:1, at least 1.8:1 for ArtCraft and 1.7:1 for Pro) and keeps the selected text readable on it. Other apps
 /// keep the theme's own selection.
 #[test]
 fn vectorcraft_classic_text_selection_stands_out_from_the_field() {
@@ -180,7 +181,12 @@ fn vectorcraft_classic_text_selection_stands_out_from_the_field() {
                 let field = tokens.color(ColorToken::SurfaceSunken);
                 let shown = over(tokens.color(ColorToken::StateTextSelection), field);
                 let apart = contrast_ratio(shown, field);
-                assert!(apart >= 1.5, "{id} {mode:?} {contrast:?}: the selection against the field: {apart:.2}, field={field:?}, shown={shown:?}");
+                let least = match (id, mode, contrast) {
+                    ("craft.artcraft", Mode::Dark, Contrast::High) => 1.8,
+                    (_, Mode::Dark, Contrast::High) => 1.7,
+                    _ => 1.5,
+                };
+                assert!(apart >= least, "{id} {mode:?} {contrast:?}: the selection against the field: {apart:.2}, field={field:?}, shown={shown:?}");
                 let ink = contrast_ratio(tokens.color(ColorToken::StateTextSelectionInk), shown);
                 assert!(ink >= text_contrast_min(contrast), "{id} {mode:?} {contrast:?}: selected text: {ink:.2}");
                 let (plain, others) = (resolve(theme, appearance, None).tokens, resolve(theme, appearance, Some(other)).tokens);
