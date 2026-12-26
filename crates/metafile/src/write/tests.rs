@@ -326,6 +326,22 @@ fn emf_round_trips_through_the_reader() {
 }
 
 #[test]
+fn emf_empty_clip_hides_what_follows_until_unclip() {
+    let ops = [
+        Op::Clip { path: BezPath::new(), even_odd: false },
+        fill(rect(10.0, 10.0, 50.0, 50.0), RED),
+        Op::Unclip,
+        fill(rect(10.0, 10.0, 50.0, 50.0), BLUE),
+    ];
+    let p = parse(&write_emf(&ops, 100.0, 100.0)).unwrap();
+    // The reader drops what an empty clip hides, so only the unclipped fill is left.
+    assert_eq!(p.items.len(), 1, "an empty clip clips everything away");
+    let Item::Path { fill, region, .. } = &p.items[0] else { panic!("the unclipped fill") };
+    assert_eq!(*fill, Some([0, 0, 255, 255]));
+    assert_eq!(region.as_deref(), None, "the empty clip ends at the unclip");
+}
+
+#[test]
 fn wmf_round_trips_through_the_reader() {
     let mut tri = BezPath::new();
     tri.move_to((10.0, 10.0));
