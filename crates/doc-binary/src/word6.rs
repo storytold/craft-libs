@@ -133,6 +133,21 @@ mod pap {
     pub(super) const IN_TABLE: u8 = 0x18;
     /// The mark ends a table row.
     pub(super) const TTP: u8 = 0x19;
+    /// A frame's position: left (0x1A) and top (0x1B) in twips, or a negative alignment code.
+    pub(super) const X_ABS: u8 = 0x1A;
+    pub(super) const Y_ABS: u8 = 0x1B;
+    /// A frame's width (2 bytes) and height (2 bytes, bit 15 at least).
+    pub(super) const WIDTH: u8 = 0x1C;
+    pub(super) const HEIGHT: u8 = 0x2D;
+    /// A frame's anchors (1 byte).
+    pub(super) const PC: u8 = 0x1D;
+    /// A frame's wrapping (1 byte).
+    pub(super) const WRAP: u8 = 0x25;
+    /// A frame's distance from the text, above and below (0x30) and left and right (0x31).
+    pub(super) const DY_FROM_TEXT: u8 = 0x30;
+    pub(super) const DX_FROM_TEXT: u8 = 0x31;
+    /// A drop cap: one byte here, two in Word 97.
+    pub(super) const DCS: u8 = 0x2E;
     /// Row alignment (2 bytes): 1 centred.
     pub(super) const ROW_JC: u8 = 0xB6;
     /// Row height in twips (signed, 2 bytes): positive at least, negative exactly.
@@ -161,6 +176,15 @@ mod w97 {
     pub(super) const P_DYA_LINE: u16 = 0x6412;
     pub(super) const P_IN_TABLE: u16 = 0x2416;
     pub(super) const P_TTP: u16 = 0x2417;
+    pub(super) const P_PC: u16 = 0x261B;
+    pub(super) const P_DXA_ABS: u16 = 0x8418;
+    pub(super) const P_DYA_ABS: u16 = 0x8419;
+    pub(super) const P_DXA_WIDTH: u16 = 0x841A;
+    pub(super) const P_WR: u16 = 0x2423;
+    pub(super) const P_W_HEIGHT_ABS: u16 = 0x442B;
+    pub(super) const P_DCS: u16 = 0x442C;
+    pub(super) const P_DYA_FROM_TEXT: u16 = 0x842E;
+    pub(super) const P_DXA_FROM_TEXT: u16 = 0x842F;
     pub(super) const T_JC: u16 = 0x5400;
     pub(super) const T_ROW_HEIGHT: u16 = 0x9407;
     pub(super) const T_DEF_TABLE: u16 = 0xD608;
@@ -526,11 +550,12 @@ fn sprms(grpprl: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
             // and 0x5B are also seen in real files.
             // 0x0D, 0x0E, 0x1D, 0x25 and 0x2C are one-byte paragraph sprms of [MS-DOC]'s isprm table
             // too (numbering level, no line numbers, frame anchoring, wrapping, no hyphenation).
-            0x05 | 0x08 | 0x0D | 0x0E | 0x18 | 0x19 | 0x1D | 0x25 | 0x2C | 0x33 | 0x55..=0x5C | 0x5E | 0x62 | 0x68 | 0x75 | 0xB7 | 0xB9 => 1,
+            // 0x2E, the drop cap, is one byte too in the files Word 95 saves (two in Word 97).
+            0x05 | 0x08 | 0x0D | 0x0E | 0x18 | 0x19 | 0x1D | 0x25 | 0x2C | 0x2E | 0x33 | 0x55..=0x5C | 0x5E | 0x62 | 0x68 | 0x75 | 0xB7 | 0xB9 => 1,
             // 0x1A/0x1B: a frame's position; 0x6B: kerning in half-points (H1 has 0x0024; Word
             // shows kern=36).
-            0x10 | 0x11 | 0x13 | 0x15 | 0x16 | 0x1A | 0x1B | 0x26 | 0x27 | 0x28 | 0x29 | 0x2F | 0x50 | 0x5D | 0x60 | 0x61 | 0x63 | 0x6B | 0xB6
-            | 0xB8 | 0xBD | 0xC0 => 2,
+            0x10 | 0x11 | 0x13 | 0x15 | 0x16 | 0x1A | 0x1B | 0x1C | 0x2D | 0x30 | 0x31 | 0x26 | 0x27 | 0x28 | 0x29 | 0x2F | 0x50 | 0x5D | 0x60
+            | 0x61 | 0x63 | 0x6B | 0xB6 | 0xB8 | 0xBD | 0xC0 => 2,
             0x14 => 4,
             // A count byte, then that many bytes (0x0C: a bulleted style's numbering, 52 bytes).
             0x0C | 0x0F | 0x44 | 0xBF => 1 + usize::from(*after.first()?),
@@ -599,6 +624,16 @@ fn translate_pap(grpprl: &[u8]) -> Vec<u8> {
             }
             pap::IN_TABLE => prl(&mut out, w97::P_IN_TABLE, v),
             pap::TTP => prl(&mut out, w97::P_TTP, v),
+            pap::PC => prl(&mut out, w97::P_PC, v),
+            pap::X_ABS => prl(&mut out, w97::P_DXA_ABS, v),
+            pap::Y_ABS => prl(&mut out, w97::P_DYA_ABS, v),
+            pap::WIDTH => prl(&mut out, w97::P_DXA_WIDTH, v),
+            pap::HEIGHT => prl(&mut out, w97::P_W_HEIGHT_ABS, v),
+            pap::WRAP => prl(&mut out, w97::P_WR, v),
+            pap::DY_FROM_TEXT => prl(&mut out, w97::P_DYA_FROM_TEXT, v),
+            pap::DX_FROM_TEXT => prl(&mut out, w97::P_DXA_FROM_TEXT, v),
+            // The one-byte form, as Word 97's two-byte `Dcs` with its reserved byte 0.
+            pap::DCS => prl(&mut out, w97::P_DCS, &[v.first().copied().unwrap_or(0), 0]),
             pap::ROW_JC => prl(&mut out, w97::T_JC, v),
             pap::ROW_HEIGHT => prl(&mut out, w97::T_ROW_HEIGHT, v),
             pap::DEF_TABLE => def_table(&mut out, v),

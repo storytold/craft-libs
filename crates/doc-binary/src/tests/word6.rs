@@ -534,6 +534,24 @@ fn paragraph_formatting_is_read() {
     assert_eq!(ps[1].props.align, Some(craft_wordmodel::props::Align::Center));
 }
 
+/// Frames and drop caps (storytold/craft-libs#1821): a header's page number set right in a frame,
+/// and a drop cap, are not text in the flow.
+#[test]
+fn frames_and_drop_caps_are_read() {
+    let frame: &[u8] =
+        &[0x1D, 0x50, 0x1A, 0xF8, 0xFF, 0x1B, 0xFC, 0xFF, 0x1C, 0x40, 0x06, 0x25, 0x02, 0x2D, 0x2C, 0x81, 0x30, 0x28, 0x00, 0x31, 0x14, 0x00];
+    let paras: &[(u32, u32, &[u8])] = &[(0, 3, frame), (3, 6, &[0x05, 0x01]), (6, 8, &[0x2E, 0x19])];
+    let doc = read(&word6_file(&Doc6 { text: b"12\rHi\rT\r", paras, ..Default::default() })).expect("opens");
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    let f = ps[0].props.frame.as_ref().expect("the page number is in a frame");
+    assert_eq!((f.v_anchor.as_str(), f.h_anchor.as_str(), f.wrap.as_str()), ("page", "margin", "around"));
+    assert_eq!((f.x_align.as_deref(), f.y_align.as_deref()), (Some("right"), Some("top")));
+    assert_eq!((f.w, f.h, f.h_exact), (Some(80.0), Some(15.0), false));
+    assert_eq!((f.v_space, f.h_space), (2.0, 1.0));
+    assert_eq!(ps[1].props.frame, None, "a paragraph with no frame sprm is not framed");
+    assert_eq!((ps[2].props.drop_cap, ps[2].props.frame.as_ref()), (Some(3), None));
+}
+
 /// A Word 6 table definition sprm (0xBE): the cell edges, then a 10-byte descriptor per cell
 /// whose first word holds the merge flags.
 fn def_table(edges: &[i16], rgfs: &[u16]) -> Vec<u8> {
