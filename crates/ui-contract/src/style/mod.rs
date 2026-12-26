@@ -8,6 +8,7 @@ mod icon_packs;
 mod key;
 mod look;
 mod paint;
+pub mod palette_file;
 mod replacements;
 mod span;
 mod state;
