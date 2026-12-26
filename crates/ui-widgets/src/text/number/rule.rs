@@ -567,12 +567,14 @@ impl<V: NumberValue> Codec for Ruled<V> {
         {
             return Ok((V::of_number(number), ParseNote::default()));
         }
-        let (read, mut note) = self.read_draft(text, self.in_shown_units(start))?;
+        let shown_start = self.in_shown_units(start);
+        let misread = self.inner.misreads(self.unwritten(text), &shown_start);
+        // The fallback is in shown units: it is read unrounded, so the f32 check below follows the scale.
+        let (read, mut note) =
+            if misread { self.inner.parse_unrounded(self.unwritten(text), shown_start)? } else { self.read_draft(text, shown_start)? };
         // The value that stands in for text that is no number is the field's own: it is neither held to the range,
         // rounded or refused as a typed number would be, so the commit has no alert and holds nothing back.
-        if let Some(fallback) = read
-            && self.inner.misreads(self.unwritten(text), &self.in_shown_units(start))
-        {
+        if misread && let Some(fallback) = read {
             let mut stored = fallback / self.scale;
             if self.round_trip_f32 {
                 let rounded = stored as f32;

@@ -587,7 +587,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and `,` still type. The mark the locale does not write is never a group mark, as with
     /// [`strict_decimal`](Self::strict_decimal), so a decimal with it is unreadable and not a longer number. The value
     /// is committed as it is, outside the range too: the range, whole-number and positive-only holds apply to typed
-    /// numbers, not to it. A draft of such text proposes nothing while it is typed.
+    /// numbers, not to it. A draft of such text proposes nothing while it is typed. A mixed field, or a value type
+    /// with no blank, rejects empty text instead and keeps the value it held.
     #[prop]
     unreadable_as: Option<f64>,
     /// A typed number past the range is held to it for the host, which shows no alert for it: the Enter that commits
@@ -1885,6 +1886,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let start = cx.value().cloned().or_else(V::blank).unwrap_or_else(|| V::of_number(self.rule().blank()));
         let mut ruled = self.ruled(&cx.env, false, names);
         ruled.stepped = cx.recall::<SteppedDraft>().0;
+        // Text that is no number commits as the fallback, but the draft stands for no number until then.
+        if ruled.misreads(&draft, &start) {
+            return None;
+        }
         let read = ruled.parse(&draft, &start).ok()?;
         self.shown_number(Some(&read))
     }
