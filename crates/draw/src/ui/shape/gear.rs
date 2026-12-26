@@ -8,7 +8,6 @@ use super::star_gear::preview_fields;
 use crate::ui::pen::{PATH_OPTIONS_COLOR_KEY, PathOptionsSettings, PathOptionsWords};
 use crate::ui::shape_drag::{BoxConstraint, BoxConstraints, ShapeKind};
 use craft_behavior::{EditEvent, EditEvents, IconId, Mixed};
-use craft_theme::Srgba;
 use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{Bind, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
@@ -39,7 +38,6 @@ pub struct BoxConstraintsPopover<'a> {
     pixels_per_inch: f64,
     kind: ShapeKind,
     path_options: Option<PathOptionsSettings>,
-    default_color: Option<Srgba>,
 }
 
 /// What [`BoxConstraintsPopover::show`] reports.
@@ -67,7 +65,7 @@ impl<'a> BoxConstraintsPopover<'a> {
     /// The gear of `value`, open while `open` is set, in a document of `pixels_per_inch`, which sizes a Fixed Size typed
     /// in inches or points.
     pub fn new(value: Bind<'a, BoxConstraints>, open: Bind<'a, bool>, pixels_per_inch: f64) -> Self {
-        BoxConstraintsPopover { value, open, pixels_per_inch, kind: ShapeKind::Rectangle, path_options: None, default_color: None }
+        BoxConstraintsPopover { value, open, pixels_per_inch, kind: ShapeKind::Rectangle, path_options: None }
     }
 
     /// The tool the gear is for, which words it; the Rectangle by default.
@@ -82,15 +80,9 @@ impl<'a> BoxConstraintsPopover<'a> {
         self
     }
 
-    /// The colour the path swatch shows while the Path Options hold none. Without it the well is empty.
-    pub fn default_color(mut self, color: Srgba) -> Self {
-        self.default_color = Some(color);
-        self
-    }
-
     /// Shows the gear button and, while open, the popover.
     pub fn show(self, ui: &mut Ui) -> BoxConstraintsOutput {
-        let BoxConstraintsPopover { mut value, mut open, pixels_per_inch, kind, path_options, default_color } = self;
+        let BoxConstraintsPopover { mut value, mut open, pixels_per_inch, kind, path_options } = self;
         let env = Env::of(ui);
         let (words, paths, units) = (env.words::<ShapeWords>(), env.words::<PathOptionsWords>(), env.units());
         let current = match value.reborrow().get() {
@@ -117,7 +109,7 @@ impl<'a> BoxConstraintsPopover<'a> {
             let mut shown = path_options;
             if shown.is_some() {
                 Text::new(paths.title.clone()).show(ui);
-                preview = preview_fields(ui, &paths, &words, &mut shown, default_color, PATH_OPTIONS_COLOR_KEY);
+                preview = preview_fields(ui, &paths, &words, &mut shown, None, PATH_OPTIONS_COLOR_KEY);
                 edited = shown.filter(|_| preview.1);
             }
             FieldGroup::new(words.shape_options.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| body.show(ui));
