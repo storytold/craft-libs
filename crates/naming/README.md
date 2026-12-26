@@ -12,6 +12,7 @@ metadata that is.
 | `{seq}`, `{seq:3}` (`{n}`, `{n:3}`) | the sequence number the caller passes, zero-padded to 1–9 digits |
 | `{date}`, `{date:%Y%m%d_%H%M%S}` | the date, `YYYYMMDD` or in the caller's format (`%Y %y %m %B %b %d %H %M %S %%`) |
 | `{folder}`, `{camera}`, `{lens}`, `{iso}`, `{rating}`, `{title}`, `{creator}` | the input's values; a missing one gives nothing |
+| `{copy}` | a space and the copy name (`NameInput::copy`); nothing for an original, so `{name}{copy}` keeps its name |
 | `{ext}` | the original extension without the dot |
 
 - `expand` gives a whole file name: the original extension is always added, characters a file name

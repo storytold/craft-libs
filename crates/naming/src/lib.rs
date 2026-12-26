@@ -4,8 +4,8 @@
 //! Tokens: `{name}` (the original name without its extension), `{num}` (the number at the end of
 //! the name: `IMG_0042` → `0042`), `{seq}` / `{seq:3}` (sequence number, zero-padded to 3 digits),
 //! `{date}` / `{date:%Y%m%d}` (the date; `%Y %y %m %B %b %d %H %M %S`), `{folder}` (the original's
-//! folder name), `{camera}`, `{lens}`, `{iso}`, `{rating}`, `{title}`, `{creator}`, `{ext}`
-//! (extension, without the dot). Unknown tokens stay as typed. Characters that aren't allowed in
+//! folder name), `{camera}`, `{lens}`, `{iso}`, `{rating}`, `{title}`, `{creator}`, `{copy}` (a
+//! space and the copy name, nothing for an original), `{ext}` (extension, without the dot). Unknown tokens stay as typed. Characters that aren't allowed in
 //! file names become `-`. The original extension is always kept.
 //!
 //! The values come from a [`NameInput`]; which date, folder or metadata an app fills in is the
@@ -42,6 +42,9 @@ pub struct NameInput {
     pub rating: u8,
     pub title: String,
     pub creator: String,
+    /// The name of a copy that shares the original's file (`Copy 1`); empty for the original. `{copy}`
+    /// gives a space and this name, so `{name}{copy}` keeps the original's name unchanged.
+    pub copy: String,
 }
 
 impl NameInput {
@@ -62,6 +65,7 @@ impl NameInput {
             rating: 4,
             title: "Harbour".into(),
             creator: "Ann Lee".into(),
+            copy: "Copy 1".into(),
         }
     }
 }
@@ -167,6 +171,7 @@ pub const TOKENS: &[TokenHelp] = &[
     TokenHelp { tag: "{rating}", aliases: &[], meaning: "Star rating (0–5)" },
     TokenHelp { tag: "{title}", aliases: &[], meaning: "Title metadata" },
     TokenHelp { tag: "{creator}", aliases: &[], meaning: "Creator metadata" },
+    TokenHelp { tag: "{copy}", aliases: &[], meaning: "A space and the copy name; nothing for an original" },
     TokenHelp { tag: "{ext}", aliases: &[], meaning: "Original extension without the dot" },
 ];
 
@@ -327,6 +332,9 @@ pub fn expand_tokens_with(template: &str, input: &NameInput, seq: usize, seq_wid
                 "rating" => input.rating.to_string(),
                 "title" => input.title.clone(),
                 "creator" => input.creator.clone(),
+                "copy" if input.copy.trim().is_empty() => String::new(),
+                "copy" if input.copy.chars().all(|c| c == '.' || c.is_whitespace()) => " Copy".into(),
+                "copy" => format!(" {}", input.copy.trim()),
                 "ext" => ext.to_string(),
                 _ => format!("{{{tok}}}"),
             },

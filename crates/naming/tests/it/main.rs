@@ -81,6 +81,20 @@ fn templates() {
 }
 
 #[test]
+fn copy_token_names_a_copy_apart_from_its_original() {
+    let original = NameInput::new("DSC_0001.ARW");
+    let mut copy = original.clone();
+    copy.copy = "B/W".into();
+    // the original keeps its own name: no trailing separator
+    assert_eq!(expand("{name}{copy}", &original, 1), expand("{name}", &original, 1));
+    let named = expand("{name}{copy}", &copy, 1);
+    assert_ne!(named, expand("{name}{copy}", &original, 1));
+    assert!(named.starts_with("DSC_0001 ") && named.ends_with(".ARW"), "{named}");
+    assert!(!named.contains('/'), "a copy name can't add a folder level: {named}");
+    assert!(unknown_tokens("{name}{copy}").is_empty());
+}
+
+#[test]
 fn number_folder_and_metadata_tokens() {
     let mut p = NameInput::new("DSC_0815.NEF");
     p.folder = "2026-09 Coast".into();
@@ -293,4 +307,12 @@ fn an_extension_is_kept_even_when_it_spells_a_device_name() {
         assert!(name.ends_with(ext.trim_start_matches('.')), "{ext:?} gave {name:?}");
     }
     assert!(name_from_parts(&[NamePart::Text("CON".into())], input, 1, 0, "aux").starts_with("CON-."), "the stem is still protected");
+}
+
+#[test]
+fn dot_only_copy_name_stays_distinct_from_the_original() {
+    let mut input = NameInput::new("DSC_0001.ARW");
+    let original = expand("{name}{copy}", &input, 1);
+    input.copy = "..".into();
+    assert_ne!(expand("{name}{copy}", &input, 1), original);
 }
