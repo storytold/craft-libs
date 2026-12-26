@@ -1,6 +1,10 @@
 //! Capture date/time with optional UTC offset (Exif `DateTimeOriginal` + `OffsetTimeOriginal`, ISO 8601 in XMP).
 
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
+
+/// Days in a 400-year Gregorian cycle, after which the calendar repeats.
+const CYCLE_DAYS: i64 = 146_097;
 
 /// A civil date-time as recorded by the camera; `offset_minutes` is the UTC offset when known.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -47,14 +51,23 @@ fn num(s: &str) -> Option<u32> {
     s.parse().ok()
 }
 
+/// Days from 1970-01-01 to a day of the Gregorian calendar, or `None` when the day does not exist.
+///
+/// jiff holds the years up to 9999, so it reads the day in the 400-year cycle that starts in year 0.
+fn days_since_1970(year: u16, month: u8, day: u8) -> Option<i64> {
+    let in_cycle = Date::new(i16::try_from(year % 400).ok()?, i8::try_from(month).ok()?, i8::try_from(day).ok()?).ok()?;
+    let days = in_cycle.duration_since(Date::constant(1970, 1, 1)).as_hours() / 24;
+    Some(days + i64::from(year / 400) * CYCLE_DAYS)
+}
+
 impl DateTime {
     fn valid(self) -> Option<Self> {
         // A timestamp must represent a real Gregorian calendar day, not just
         // numbers in the range 1..=31. Invalid dates would otherwise be
         // accepted from EXIF/XMP and silently normalized during time arithmetic.
-        // chrono rejects impossible days (leap years and all); the time is checked
+        // jiff rejects impossible days (leap years and all); the time is checked
         // by hand so a leap second (`second == 60`) stays acceptable.
-        let day_ok = self.year > 0 && chrono::NaiveDate::from_ymd_opt(i32::from(self.year), u32::from(self.month), u32::from(self.day)).is_some();
+        let day_ok = self.year > 0 && days_since_1970(self.year, self.month, self.day).is_some();
         let ok = day_ok && self.hour < 24 && self.minute < 60 && self.second < 61 && self.offset_minutes.is_none_or(|o| o.unsigned_abs() <= 18 * 60);
         ok.then_some(self)
     }
@@ -227,10 +240,7 @@ impl DateTime {
     pub fn unix_seconds(&self) -> i64 {
         // Every `DateTime` reaching here is a real calendar day (`valid()` ran in the parsers);
         // an out-of-range one (built by hand) reads as the epoch rather than panicking.
-        let days = chrono::NaiveDate::from_ymd_opt(i32::from(self.year), u32::from(self.month), u32::from(self.day))
-            .zip(chrono::NaiveDate::from_ymd_opt(1970, 1, 1))
-            .map(|(d, epoch)| (d - epoch).num_days())
-            .unwrap_or(0);
+        let days = days_since_1970(self.year, self.month, self.day).unwrap_or(0);
         days * 86400 + self.hour as i64 * 3600 + self.minute as i64 * 60 + self.second as i64 - self.offset_minutes.unwrap_or(0) as i64 * 60
     }
 }
@@ -407,5 +417,69 @@ mod tests {
         assert_eq!(DateTime::parse_iso("1970-01-01T00:00:00Z").unwrap().unix_seconds(), 0);
         assert_eq!(DateTime::parse_iso("2000-03-01T00:00:00Z").unwrap().unix_seconds(), 951868800);
         assert_eq!(DateTime::parse_iso("2000-03-01T02:00:00+02:00").unwrap().unix_seconds(), 951868800);
+    }
+
+    /// Every year a `u16` holds, with offsets, fractions and leap seconds.
+    #[test]
+    fn unix_seconds_of_years_1_to_65535() {
+        for (iso, expected) in [
+            ("0001-01-01", -62_135_596_800),
+            ("1600-02-29T00:00:00Z", -11_670_998_400),
+            ("1900-03-01T00:00:00Z", -2_203_891_200),
+            ("1969-12-31T23:59:59Z", -1),
+            // No offset counts as UTC, and an offset may move the time over the end of a year.
+            ("2024-06-01T13:45:59", 1_717_249_559),
+            ("1970-01-01T00:00:00+18:00", -64_800),
+            ("1969-12-31T18:30:00-05:30", 0),
+            // A fraction stays out of the whole seconds, before 1970 too.
+            ("2024-06-01T13:45:59.999Z", 1_717_249_559),
+            ("1969-12-31T23:59:59.5Z", -1),
+            // A leap second is the second after 23:59:59.
+            ("2016-12-31T23:59:60Z", 1_483_228_800),
+            ("9999-12-31T23:59:59Z", 253_402_300_799),
+            ("9999-12-31T23:59:59-18:00", 253_402_365_599),
+            // jiff holds no year after 9999.
+            ("10000-01-01T00:00:00Z", 253_402_300_800),
+            ("10000-02-29T00:00:00Z", 253_407_398_400),
+            ("12026-05-01T10:00:00Z", 317_347_149_600),
+            ("65200-02-29T00:00:00Z", 1_995_351_148_800),
+            ("65535-12-31T23:59:59Z", 2_005_949_145_599),
+        ] {
+            assert_eq!(DateTime::parse_iso(iso).map(|date| date.unix_seconds()), Some(expected), "{iso}");
+        }
+    }
+
+    #[test]
+    fn years_after_9999_read_and_write_as_stated() {
+        for (exif, iso) in [
+            ("10000:01:01 00:00:00", "10000-01-01T00:00:00"),
+            ("12028:02:29 13:45:59", "12028-02-29T13:45:59"),
+            ("65535:12:31 23:59:59", "65535-12-31T23:59:59"),
+        ] {
+            let date = DateTime::parse_exif(exif);
+            assert_eq!(date.map(|date| date.to_exif()).as_deref(), Some(exif));
+            assert_eq!(date.map(|date| date.to_iso()).as_deref(), Some(iso));
+            assert_eq!(DateTime::parse_iso(iso), date, "{iso}");
+        }
+        // Days that do not exist, the year 0, and a year too large for the field.
+        for value in ["10001-02-29", "10100-02-29", "65535-02-29", "12026-04-31", "12026-13-01", "12026-01-00", "0000-01-01", "65536-01-01"] {
+            assert_eq!(DateTime::parse_iso(value), None, "{value}");
+        }
+        for value in ["2024-129-01", "2024-255-01", "2024-01-129", "2024-01-255"] {
+            assert_eq!(DateTime::parse_iso(value), None, "{value}");
+        }
+    }
+
+    /// `DateTime` has public fields, so a day can arrive without passing `valid()`.
+    #[test]
+    fn unix_seconds_of_a_date_set_by_hand() {
+        let noon = |year, month, day| DateTime { year, month, day, hour: 12, offset_minutes: Some(60), ..Default::default() }.unix_seconds();
+        // The year 0 is a leap year.
+        assert_eq!(noon(0, 1, 1), -62_167_219_200 + 39_600);
+        assert_eq!(noon(0, 2, 29), -62_162_121_600 + 39_600);
+        // A day that does not exist counts as 1970-01-01, and keeps its time and offset.
+        for (year, month, day) in [(0, 0, 0), (2024, 0, 1), (2024, 1, 0), (2023, 2, 29), (2024, 129, 1), (2024, 1, 255), (65535, 2, 29)] {
+            assert_eq!(noon(year, month, day), 39_600, "{year}-{month}-{day}");
+        }
     }
 }
