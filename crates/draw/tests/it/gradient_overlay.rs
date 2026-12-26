@@ -698,6 +698,33 @@ fn the_midpoint_diamond_is_painted_off_the_line_it_stands_on() {
     }
 }
 
+/// The fill of the first midpoint diamond in `shapes`: the mesh painted right before the diamond's closed outline.
+fn first_diamond_fill(shapes: &[Shape]) -> Color32 {
+    shapes
+        .windows(2)
+        .find_map(|pair| match pair {
+            [Shape::Mesh(fill), Shape::Path(edge)] if edge.closed && edge.points.len() == 4 => fill.vertices.first().map(|v| v.color),
+            _ => None,
+        })
+        .expect("the overlay paints a filled midpoint diamond")
+}
+
+/// A midpoint diamond shows hover and press like the other handles do, instead of staying one colour.
+#[trial]
+fn a_midpoint_diamond_fill_follows_hover_and_press() {
+    let mut z = zones(flat(), 1.0);
+    let rest = first_diamond_fill(&z.painted());
+    let at = z.view.borrow().expect("a pass showed the canvas view").to_screen(z.at(0.25)) + vec2(0.0, -18.0);
+    z.fixture.frame(vec![pointer::moved(at)]).frame(Vec::new());
+    assert_eq!(*z.hovered.borrow(), Some(LinePart::Midpoint(0)));
+    let hover = first_diamond_fill(&z.painted());
+    assert_ne!(hover, rest, "hovering the midpoint changes its fill");
+    z.fixture.frame(vec![pointer::press(at)]).frame(Vec::new());
+    let pressed = first_diamond_fill(&z.painted());
+    assert_ne!(pressed, rest, "pressing the midpoint changes its fill");
+    assert_ne!(pressed, hover, "pressing looks different from hovering");
+}
+
 /// Where zones overlap the press still goes to the end, then the start, then a stop, then a midpoint, then the line.
 #[trial]
 fn an_overlapping_press_still_goes_to_the_end_then_the_start_then_a_stop_then_a_midpoint() {
