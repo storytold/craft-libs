@@ -956,21 +956,41 @@ fn soft_page_breaks(kept: Option<&craft_wordmodel::kept::KeptXml>, body: &str) -
 }
 
 /// The groups of paragraphs written as read together (see `model::Group`) whose paragraphs
-/// are all still as read in `blocks`: each group's every paragraph has its markup (none edited),
-/// and no more (none copied).
-fn whole_groups(blocks: &[FBlock]) -> std::collections::HashSet<u32> {
-    fn count(blocks: &[FBlock], depth: usize, seen: &mut std::collections::HashMap<u32, (u32, u32)>) {
-        for b in blocks {
+/// are all still as read in `blocks` and keepable at write time (not forced to regenerate by a
+/// section start, deleted paragraph mark, covered table cell, or unkeepable definition), and no
+/// more (none copied).
+fn whole_groups(
+    blocks: &[FBlock],
+    sections: &[(SectionProps, std::ops::Range<usize>)],
+    section_starts: &[Option<(String, Option<u32>)>],
+    w: &Writer,
+) -> std::collections::HashSet<u32> {
+    fn count(
+        blocks: &[FBlock],
+        depth: usize,
+        forced_first: bool,
+        w: &Writer,
+        seen: &mut std::collections::HashMap<u32, (u32, u32)>,
+        broken: &mut std::collections::HashSet<u32>,
+    ) {
+        for (idx, b) in blocks.iter().enumerate() {
             match b {
                 FBlock::Para(p) => {
-                    if let (Some(_), Some((id, size))) = (&p.kept, p.group.as_ref().and_then(|g| g.id)) {
-                        let e = seen.entry(id).or_insert((0, size));
-                        e.0 = e.0.saturating_add(1);
+                    if let (Some(xml), Some((id, size))) = (&p.kept, p.group.as_ref().and_then(|g| g.id)) {
+                        let forced = idx == 0 && forced_first;
+                        let in_chain = (p.mark_del.is_some() && matches!(blocks.get(idx + 1), Some(FBlock::Para(_))))
+                            || (idx > 0 && matches!(blocks.get(idx - 1), Some(FBlock::Para(prev)) if prev.mark_del.is_some()));
+                        if forced || in_chain || !w.can_keep_defs(xml) {
+                            broken.insert(id);
+                        } else {
+                            let e = seen.entry(id).or_insert((0, size));
+                            e.0 = e.0.saturating_add(1);
+                        }
                     }
                 }
                 FBlock::Table(t) if depth < model::MAX_DEPTH => {
-                    for c in t.rows.iter().flatten() {
-                        count(&c.blocks, depth + 1, seen);
+                    for c in t.rows.iter().flatten().filter(|c| !c.covered) {
+                        count(&c.blocks, depth + 1, false, w, seen, broken);
                     }
                 }
                 FBlock::Table(_) => {}
@@ -978,8 +998,13 @@ fn whole_groups(blocks: &[FBlock]) -> std::collections::HashSet<u32> {
         }
     }
     let mut seen = std::collections::HashMap::new();
-    count(blocks, 0, &mut seen);
-    seen.into_iter().filter(|(_, (n, size))| n == size).map(|(id, _)| id).collect()
+    let mut broken = std::collections::HashSet::new();
+    for (k, (_, range)) in sections.iter().enumerate() {
+        let slice = blocks.get(range.clone()).unwrap_or(&[]);
+        let forced_first = !w.kept_pages && section_starts.get(k).and_then(Option::as_ref).is_some();
+        count(slice, 0, forced_first, w, &mut seen, &mut broken);
+    }
+    seen.into_iter().filter(|(id, (n, size))| !broken.contains(id) && *n == *size).map(|(id, _)| id).collect()
 }
 
 /// The prefix of WordCraft's own automatic style names in a document with paragraphs kept as
@@ -1106,6 +1131,39 @@ pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
     export_as(doc, TEMPLATE_MIME)
 }
 
+/// Master page setups and first-block section starts for `sections`.
+fn section_pages(
+    doc: &Document,
+    kept: Option<&craft_wordmodel::kept::KeptXml>,
+    prefix: &str,
+    sections: &[(SectionProps, std::ops::Range<usize>)],
+) -> (Vec<(String, SectionProps)>, Vec<Option<(String, Option<u32>)>>) {
+    let mut pages: Vec<(String, SectionProps)> = Vec::new();
+    let mut starts: Vec<Option<(String, Option<u32>)>> = Vec::with_capacity(sections.len());
+    for (k, (sec, _)) in sections.iter().enumerate() {
+        let mut start = None;
+        if k == 0 || sec.start != SectionStart::Continuous {
+            // The file's own master page while its pages are as read.
+            let own = kept
+                .filter(|kx| kx.pages_as_read(doc) && kx.section_masters.len() == sections.len())
+                .and_then(|kx| kx.section_masters.get(k).cloned().flatten());
+            let name = match &own {
+                Some(m) => m.clone(),
+                None if k == 0 => "Standard".to_string(),
+                None => format!("{prefix}Page{}", pages.len() + 1),
+            };
+            pages.push((name.clone(), sec.clone()));
+            // The first section needs its paragraph to name the page only to restart numbering
+            // (or when it is the file's own other than Standard).
+            if k > 0 || sec.page_num_start.is_some() || own.as_deref().is_some_and(|m| m != "Standard") {
+                start = Some((name, sec.page_num_start));
+            }
+        }
+        starts.push(start);
+    }
+    (pages, starts)
+}
+
 fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let flow = model::from_doc_with(
         doc,
@@ -1139,7 +1197,6 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     w.reserved = std::sync::Arc::new(kept.map(|k| k.files.keys().cloned().collect()).unwrap_or_default());
     let ours = |id: &str| super::writer::odf_name(id);
     w.read_names = std::sync::Arc::new(kept.map(|k| super::kept::read_names(&k.defs, &k.style_ids, &ours)).unwrap_or_default());
-    w.groups_whole = whole_groups(&flow.blocks);
     // The file's master pages are written as read: what was kept may start them.
     w.kept_pages = kept.is_some_and(|k| k.pages_as_read(doc));
     w.accents.clone_from(&accents);
@@ -1150,32 +1207,19 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     w.variables = variables(doc);
     w.forms_allowed = true;
     w.ranged = model::ranged_anchors(&flow.blocks);
+    w.comment_ends = super::writer::comment_ends(&flow.blocks);
     let mut body = String::new();
     let sections = flow_sections(&flow.blocks, &doc.last_section);
     // One master page per section that starts a page; the first one is "Standard".
-    let mut pages: Vec<(String, SectionProps)> = Vec::new();
+    let (pages, section_starts) = section_pages(doc, kept, w.prefix, &sections);
+    w.groups_whole = whole_groups(&flow.blocks, &sections, &section_starts, &w);
     // The columns of the page in force: a continuous section with others is a `text:section`.
     let mut page_cols = Columns::default();
     for (k, (sec, range)) in sections.iter().enumerate() {
-        let new_page = k == 0 || sec.start != SectionStart::Continuous;
-        if new_page {
-            // The file's own master page while its pages are as read.
-            let own = kept
-                .filter(|kx| kx.pages_as_read(doc) && kx.section_masters.len() == sections.len())
-                .and_then(|kx| kx.section_masters.get(k).cloned().flatten());
-            let name = match &own {
-                Some(m) => m.clone(),
-                None if k == 0 => "Standard".to_string(),
-                None => format!("{}Page{}", w.prefix, pages.len() + 1),
-            };
-            pages.push((name.clone(), sec.clone()));
+        if k == 0 || sec.start != SectionStart::Continuous {
             page_cols = sec.columns.clone();
-            // The first section needs its paragraph to name the page only to restart numbering
-            // (or when it is the file's own other than Standard).
-            if k > 0 || sec.page_num_start.is_some() || own.as_deref().is_some_and(|m| m != "Standard") {
-                w.pending_start = Some((name, sec.page_num_start));
-            }
         }
+        w.pending_start = section_starts[k].clone();
         // A continuous section whose columns differ from the page's is a `text:section` (§5.4)
         // with them (one column included). A restart of page numbering isn't written for it: ODF
         // applies `style:page-number` only together with a master page.
@@ -1213,6 +1257,9 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         }
     }
     w.close_ins(&mut body);
+    if w.has_pending_replies() {
+        return Err("ODT: pending comment replies were not serialized".into());
+    }
     let tracked = if w.regions.is_empty() && !doc.settings.track_changes {
         String::new()
     } else {

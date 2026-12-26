@@ -1,10 +1,11 @@
 //! Comments (ODF 1.3 §14.1 `office:annotation`, §14.2 `office:annotation-end`): read into the
 //! document's comments with their ranges, replies and resolved state, and written back.
 
-use crate::text::tests::{NS_T, package};
+use crate::text::tests::{NS_T, entry, package};
 use crate::text::{export, import};
-use craft_wordmodel::para::{InlineObject, OBJ};
-use craft_wordmodel::{Document, StoryRef};
+use craft_wordmodel::para::{InlineObject, OBJ, Paragraph, Run};
+use craft_wordmodel::{Block, Comment, Document, Part, PartKind, StoryRef};
+use std::sync::Arc;
 
 const NS_C: &str = r#"xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0""#;
 
@@ -184,4 +185,362 @@ fn a_reply_to_a_reply_is_kept() {
     assert_eq!(got.len(), 3, "{got:?}");
     assert_eq!(got[2].4.as_deref(), Some("Root"));
     assert_eq!(got[2].5, "Reply to reply");
+}
+
+fn comment_part(d: &mut Document, next_part: &mut u32, text: &str) -> u32 {
+    let id = *next_part;
+    *next_part += 1;
+    let p = Paragraph { text: text.to_string(), runs: vec![Run { len: text.len(), props: Default::default() }], ..Default::default() };
+    d.parts.insert(id, Part { kind: PartKind::Comment, blocks: vec![Arc::new(Block::Para(p))], ..Default::default() });
+    id
+}
+
+#[test]
+fn replies_are_written_after_parent_end_in_order() {
+    let mut d = Document::default();
+    let mut next_part = 1;
+    let p_part = comment_part(&mut d, &mut next_part, "Parent");
+    let r1_part = comment_part(&mut d, &mut next_part, "Reply one");
+    let r2_part = comment_part(&mut d, &mut next_part, "Reply two");
+    let r3_part = comment_part(&mut d, &mut next_part, "Nested reply");
+    d.comments.insert(0, Comment { author: "Alice".into(), part: p_part, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Bob".into(), parent: Some(0), part: r1_part, ..Default::default() });
+    d.comments.insert(2, Comment { author: "Cara".into(), parent: Some(0), part: r2_part, ..Default::default() });
+    d.comments.insert(3, Comment { author: "Dan".into(), parent: Some(1), part: r3_part, ..Default::default() });
+
+    let txt = format!("One {OBJ}word{OBJ} here.");
+    let body_p = Paragraph {
+        runs: vec![Run { len: txt.len(), props: Default::default() }],
+        text: txt,
+        objects: vec![InlineObject::CommentStart { id: 0 }, InlineObject::CommentEnd { id: 0 }],
+        ..Default::default()
+    };
+    d.body.push(Arc::new(Block::Para(body_p)));
+
+    let odt = export(&d).unwrap();
+    let xml = entry(&odt, "content.xml");
+    let start = xml.find(r#"office:name="__Annotation__0""#).unwrap();
+    let word = xml.find("word<office:annotation-end").unwrap();
+    let end = xml.find(r#"<office:annotation-end office:name="__Annotation__0"/>"#).unwrap();
+    let r1 = xml.find("Reply one").unwrap();
+    let r2 = xml.find("Reply two").unwrap();
+    let r3 = xml.find("Nested reply").unwrap();
+    assert!(start < word && word < end, "{xml}");
+    assert!(end < r1 && r1 < r2 && r2 < r3, "{xml}");
+
+    let back = import(&odt).unwrap();
+    let got = comments(&back);
+    assert_eq!(got.len(), 4, "{got:?}");
+    assert_eq!(got[0].6, "word");
+    for row in &got[1..] {
+        assert_eq!(row.4.as_deref(), Some("Parent"));
+    }
+}
+
+#[test]
+fn cross_paragraph_comment_writes_replies_after_end_paragraph() {
+    let mut d = Document::default();
+    let mut next_part = 1;
+    let p_part = comment_part(&mut d, &mut next_part, "Across");
+    let r_part = comment_part(&mut d, &mut next_part, "After end");
+    d.comments.insert(0, Comment { author: "Alice".into(), part: p_part, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Bob".into(), parent: Some(0), part: r_part, ..Default::default() });
+
+    let t1 = format!("Start {OBJ}here");
+    let p1 = Paragraph {
+        runs: vec![Run { len: t1.len(), props: Default::default() }],
+        text: t1,
+        objects: vec![InlineObject::CommentStart { id: 0 }],
+        ..Default::default()
+    };
+    let t2 = format!("and{OBJ} end");
+    let p2 = Paragraph {
+        runs: vec![Run { len: t2.len(), props: Default::default() }],
+        text: t2,
+        objects: vec![InlineObject::CommentEnd { id: 0 }],
+        ..Default::default()
+    };
+    d.body.push(Arc::new(Block::Para(p1)));
+    d.body.push(Arc::new(Block::Para(p2)));
+
+    let odt = export(&d).unwrap();
+    let xml = entry(&odt, "content.xml");
+    let end = xml.find(r#"<office:annotation-end office:name="__Annotation__0"/>"#).unwrap();
+    let reply = xml.find(r#"loext:parent-name="__Annotation__0""#).unwrap();
+    let first_p_end = xml.find("</text:p>\n<text:p").unwrap();
+    assert!(first_p_end < end && end < reply, "{xml}");
+
+    let back = import(&odt).unwrap();
+    let got = comments(&back);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0].6, "here|and");
+    assert_eq!(got[1].4.as_deref(), Some("Across"));
+    assert_eq!(got[1].5, "After end");
+}
+
+#[test]
+fn comment_ending_in_covered_cell_preserves_replies() {
+    use craft_wordmodel::props::{CellProps, VMerge};
+    use craft_wordmodel::table::{Cell, Row, Table};
+
+    let mut d = Document::default();
+    let mut next_part = 1;
+    let p_part = comment_part(&mut d, &mut next_part, "Merged root");
+    let r_part = comment_part(&mut d, &mut next_part, "Merged reply");
+    d.comments.insert(0, Comment { author: "Alice".into(), part: p_part, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Bob".into(), parent: Some(0), part: r_part, ..Default::default() });
+
+    let t1 = format!("Start {OBJ}here");
+    let p1 = Paragraph {
+        runs: vec![Run { len: t1.len(), props: Default::default() }],
+        text: t1,
+        objects: vec![InlineObject::CommentStart { id: 0 }],
+        ..Default::default()
+    };
+    let t2 = format!("hidden{OBJ}");
+    let p2 = Paragraph {
+        runs: vec![Run { len: t2.len(), props: Default::default() }],
+        text: t2,
+        objects: vec![InlineObject::CommentEnd { id: 0 }],
+        ..Default::default()
+    };
+    let table = Table {
+        grid: vec![200.0],
+        rows: vec![
+            Row {
+                cells: vec![Cell {
+                    props: CellProps { span: 1, vmerge: VMerge::Restart, ..Default::default() },
+                    blocks: vec![Arc::new(Block::Para(p1))],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            Row {
+                cells: vec![Cell {
+                    props: CellProps { span: 1, vmerge: VMerge::Continue, ..Default::default() },
+                    blocks: vec![Arc::new(Block::Para(p2))],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    d.body.push(Arc::new(Block::Table(table)));
+
+    let odt = export(&d).unwrap();
+    let xml = entry(&odt, "content.xml");
+    assert!(xml.contains("Merged root"), "{xml}");
+    assert!(xml.contains("Merged reply"), "{xml}");
+
+    let back = import(&odt).unwrap();
+    let got = comments(&back);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[1].4.as_deref(), Some("Merged root"));
+    assert_eq!(got[1].5, "Merged reply");
+}
+
+#[test]
+fn table_cell_comment_writes_replies_after_parent_end() {
+    use craft_wordmodel::props::CellProps;
+    use craft_wordmodel::table::{Cell, Row, Table};
+
+    let mut d = Document::default();
+    let mut next_part = 1;
+    let p_part = comment_part(&mut d, &mut next_part, "Cell root");
+    let r_part = comment_part(&mut d, &mut next_part, "Cell reply");
+    d.comments.insert(0, Comment { author: "Alice".into(), part: p_part, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Bob".into(), parent: Some(0), part: r_part, ..Default::default() });
+
+    let txt = format!("In {OBJ}cell{OBJ}.");
+    let p = Paragraph {
+        runs: vec![Run { len: txt.len(), props: Default::default() }],
+        text: txt,
+        objects: vec![InlineObject::CommentStart { id: 0 }, InlineObject::CommentEnd { id: 0 }],
+        ..Default::default()
+    };
+    let table = Table {
+        grid: vec![200.0],
+        rows: vec![Row {
+            cells: vec![Cell { props: CellProps { span: 1, ..Default::default() }, blocks: vec![Arc::new(Block::Para(p))], ..Default::default() }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    d.body.push(Arc::new(Block::Table(table)));
+
+    let odt = export(&d).unwrap();
+    let xml = entry(&odt, "content.xml");
+    let end = xml.find(r#"<office:annotation-end office:name="__Annotation__0"/>"#).unwrap();
+    let reply = xml.find("Cell reply").unwrap();
+    assert!(end < reply, "{xml}");
+
+    let back = import(&odt).unwrap();
+    let got = comments(&back);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[1].4.as_deref(), Some("Cell root"));
+    assert_eq!(got[1].5, "Cell reply");
+}
+
+#[test]
+fn page_numbering_change_with_cross_paragraph_comment_exports() {
+    let xml = concat!(
+        r#"<text:p>Before <office:annotation office:name="c1"><dc:creator>Ada</dc:creator><text:p>Root</text:p></office:annotation>"#,
+        r#"<office:annotation loext:parent-name="c1"><dc:creator>Bob</dc:creator><text:p>Reply</text:p></office:annotation>here</text:p>"#,
+        r#"<text:p>there<office:annotation-end office:name="c1"/> after.</text:p>"#,
+    );
+    let mut d = import(&body(xml)).unwrap();
+    d.last_section.page_num_start = Some(5);
+
+    for saved in [export(&d).unwrap(), crate::text::export_template(&d).unwrap()] {
+        let content = entry(&saved, "content.xml");
+        let start = content.find(r#"office:name="__Annotation__wc0""#).unwrap();
+        let end = content.find(r#"<office:annotation-end office:name="__Annotation__wc0"/>"#).unwrap();
+        let reply = content.find(r#"loext:parent-name="__Annotation__wc0""#).unwrap();
+        assert!(start < end && end < reply, "{content}");
+        assert!(!content.contains(r#"office:name="c1""#), "{content}");
+
+        let back = import(&saved).unwrap();
+        let got = comments(&back);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[0].6, "here|there");
+        assert_eq!(got[1].4.as_deref(), Some("Root"));
+        assert_eq!(got[1].5, "Reply");
+        assert_eq!(back.last_section.page_num_start, Some(5));
+    }
+}
+
+#[test]
+fn section_two_page_numbering_change_with_cross_paragraph_comment_exports() {
+    let xml = concat!(
+        r#"<text:p>Before <office:annotation office:name="c1"><dc:creator>Ada</dc:creator><text:p>Root</text:p></office:annotation>"#,
+        r#"<office:annotation loext:parent-name="c1"><dc:creator>Bob</dc:creator><text:p>Reply</text:p></office:annotation>here</text:p>"#,
+        r#"<text:p>there<office:annotation-end office:name="c1"/> after.</text:p>"#,
+    );
+    let mut d = import(&body(xml)).unwrap();
+    if let Some(Block::Para(p)) = d.body.first_mut().map(Arc::make_mut) {
+        p.section = Some(Box::new(d.last_section.clone()));
+    }
+    d.last_section.page_num_start = Some(7);
+
+    let saved = export(&d).unwrap();
+    let content = entry(&saved, "content.xml");
+    let start = content.find(r#"office:name="__Annotation__wc0""#).unwrap();
+    let end = content.find(r#"<office:annotation-end office:name="__Annotation__wc0"/>"#).unwrap();
+    let reply = content.find(r#"loext:parent-name="__Annotation__wc0""#).unwrap();
+    assert!(start < end && end < reply, "{content}");
+    assert!(!content.contains(r#"office:name="c1""#), "{content}");
+}
+
+#[test]
+fn duplicate_annotation_name_with_edited_start_exports() {
+    let xml = concat!(
+        r#"<text:p>A <office:annotation office:name="c1"><dc:creator>Ada</dc:creator><text:p>Root</text:p></office:annotation>"#,
+        r#"<office:annotation loext:parent-name="c1"><dc:creator>Bob</dc:creator><text:p>Reply</text:p></office:annotation>one</text:p>"#,
+        r#"<text:p>B <office:annotation office:name="c1"><dc:creator>Cara</dc:creator><text:p>Second</text:p></office:annotation>two</text:p>"#,
+        r#"<text:p>three<office:annotation-end office:name="c1"/> end</text:p>"#,
+    );
+    let mut d = import(&body(xml)).unwrap();
+    if let Some(Block::Para(p)) = d.body.first_mut().map(Arc::make_mut) {
+        p.props.style = Some("Edited".into());
+        p.touch();
+    }
+
+    let saved = export(&d).unwrap();
+    let content = entry(&saved, "content.xml");
+    let end = content.find(r#"<office:annotation-end office:name="__Annotation__wc0"/>"#).unwrap();
+    let reply = content.find(r#"loext:parent-name="__Annotation__wc0""#).unwrap();
+    assert!(end < reply, "{content}");
+
+    let back = import(&saved).unwrap();
+    assert_eq!(back.comments.len(), 3);
+}
+
+#[test]
+fn deep_note_in_table_comment_writes_reply_after_end() {
+    use craft_wordmodel::para::NoteKind;
+    use craft_wordmodel::props::CellProps;
+    use craft_wordmodel::table::{Cell, Row, Table};
+
+    let mut d = Document::default();
+    let mut next_part = 10;
+    let p_part = comment_part(&mut d, &mut next_part, "Deep root");
+    let r_part = comment_part(&mut d, &mut next_part, "Deep reply");
+    d.comments.insert(0, Comment { author: "Alice".into(), part: p_part, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Bob".into(), parent: Some(0), part: r_part, ..Default::default() });
+
+    let txt = format!("In {OBJ}deep{OBJ} cell.");
+    let leaf = Paragraph {
+        runs: vec![Run { len: txt.len(), props: Default::default() }],
+        text: txt,
+        objects: vec![InlineObject::CommentStart { id: 0 }, InlineObject::CommentEnd { id: 0 }],
+        ..Default::default()
+    };
+    let leaf_table = Table {
+        grid: vec![200.0],
+        rows: vec![Row {
+            cells: vec![Cell { props: CellProps { span: 1, ..Default::default() }, blocks: vec![Arc::new(Block::Para(leaf))], ..Default::default() }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    d.parts.insert(100, Part { kind: PartKind::Footnote, blocks: vec![Arc::new(Block::Table(leaf_table))], ..Default::default() });
+    let host = Paragraph {
+        text: OBJ.to_string(),
+        runs: vec![Run { len: OBJ.len_utf8(), props: Default::default() }],
+        objects: vec![InlineObject::NoteRef { kind: NoteKind::Footnote, id: 100, custom: String::new() }],
+        ..Default::default()
+    };
+    // Nest the note inside 7 tables: a collector adding depth per note reaches MAX_DEPTH (8) and
+    // skips the table inside the note, whereas resetting note bodies to depth 1 matches the writer.
+    let mut inner: Vec<Arc<Block>> = vec![Arc::new(Block::Para(host))];
+    for _ in 0..7 {
+        let table = Table {
+            grid: vec![200.0],
+            rows: vec![Row {
+                cells: vec![Cell { props: CellProps { span: 1, ..Default::default() }, blocks: inner, ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        inner = vec![Arc::new(Block::Table(table))];
+    }
+    d.body = inner;
+
+    let saved = export(&d).unwrap();
+    let content = entry(&saved, "content.xml");
+    let end = content.find(r#"<office:annotation-end office:name="__Annotation__0"/>"#).unwrap();
+    let reply = content.find("Deep reply").unwrap();
+    assert!(end < reply, "{content}");
+}
+
+#[test]
+fn regenerated_root_with_end_in_unchanged_note_body_preserves_reply() {
+    let xml = concat!(
+        r#"<text:p>Start <office:annotation office:name="c1"><dc:creator>Ada</dc:creator><text:p>Root</text:p></office:annotation>"#,
+        r#"<office:annotation loext:parent-name="c1"><dc:creator>Bob</dc:creator><text:p>Reply</text:p></office:annotation>here</text:p>"#,
+        r#"<text:p>Host<text:note text:id="ftn1" text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body>"#,
+        r#"<text:p>Note end<office:annotation-end office:name="c1"/>.</text:p>"#,
+        r#"</text:note-body></text:note></text:p>"#,
+    );
+    let mut d = import(&body(xml)).unwrap();
+    if let Some(Block::Para(p)) = d.body.first_mut().map(Arc::make_mut) {
+        p.props.style = Some("Edited".into());
+        p.touch();
+    }
+
+    let saved = export(&d).unwrap();
+    let content = entry(&saved, "content.xml");
+    let start = content.find(r#"office:name="__Annotation__wc0""#).unwrap();
+    let end = content.rfind(r#"<office:annotation-end office:name="__Annotation__wc0"/>"#).unwrap();
+    let reply = content.find(r#"loext:parent-name="__Annotation__wc0""#).unwrap();
+    let note_start = content.find("<text:note ").unwrap();
+    assert!(start < reply && reply < note_start && note_start < end, "{content}");
+    assert!(!content.contains(r#"office:name="c1""#), "{content}");
+
+    let back = import(&saved).unwrap();
+    let got = comments(&back);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[1].4.as_deref(), Some("Root"));
+    assert_eq!(got[1].5, "Reply");
 }
