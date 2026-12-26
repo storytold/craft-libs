@@ -99,6 +99,31 @@ mod check {
         }
     }
 
+    /// Whether a scan's folders were released by their jobs once the wait ended. Anything but `Ready` means the device
+    /// and the folder cannot yet be trusted, so no recovery file is read and the device is not reopened.
+    #[derive(Clone, PartialEq, Eq)]
+    enum Settled {
+        /// No scan folder is in use.
+        Ready,
+        /// Folders still in use when the wait's limit was reached.
+        Pending { busy: usize, seconds: u64 },
+        /// The folders could not be listed, so their release is unknown.
+        Unknown(String),
+    }
+
+    impl Settled {
+        /// Why a line that needs the folders released is NOT CHECKED, or `None` when they were released.
+        fn blocked(&self) -> Option<String> {
+            match self {
+                Self::Ready => None,
+                Self::Pending { busy, seconds } => {
+                    Some(format!("{busy} scan folder(s) still in use after {seconds} s, so the driver has not released them"))
+                }
+                Self::Unknown(message) => Some(format!("the scan folders could not be listed: {message}")),
+            }
+        }
+    }
+
     /// One scan: what Windows returned, whether a cancel was sent, and the completed-file count the driver reported.
     struct Run {
         result: Result<WindowsScan, ScanError>,
@@ -110,6 +135,7 @@ mod check {
     const FEEDER_FIRST_PAGE: &str = "feeder: first page returned after the cancel";
     const FEEDER_CANCEL: &str = "feeder: cancel confirmed by driver";
     const FEEDER_RETURNED: &str = "feeder: returned pages";
+    const REOPEN: &str = "device opens again after the scans";
     /// How long to wait for a cancelled scan's folder to be released: the completion watcher's own limit.
     const SETTLE_LIMIT: Duration = Duration::from_secs(600);
     /// How often the wait reports that it is still going.
@@ -230,17 +256,30 @@ mod check {
         summary.settings.push(
             "format: chosen by the driver, as the public Settings has no format option; each file names its format".into(),
         );
+        // The device is reopened only when every scan it ran has released its folder; the first scan that did not says why.
+        let mut settle = Settled::Ready;
         if caps.sources().contains(&Source::Glass) {
-            summary.checks.push(glass(&scanner, &caps, &root)?);
+            let (checks, after) = glass(&scanner, &caps, &root)?;
+            summary.checks.push(checks);
+            if settle == Settled::Ready {
+                settle = after;
+            }
         } else {
             summary.checks.push(not_run(GLASS_PAGE, "the device offers no flatbed"));
         }
         if caps.sources().contains(&Source::Feeder) {
-            summary.checks.extend(feeder(&scanner, &caps, &root)?);
+            let (checks, after) = feeder(&scanner, &caps, &root)?;
+            summary.checks.extend(checks);
+            if settle == Settled::Ready {
+                settle = after;
+            }
         } else {
             summary.checks.push(not_run(FEEDER_FIRST_PAGE, "the device offers no feeder"));
         }
-        summary.checks.push(released(&id, &name));
+        summary.checks.push(match settle.blocked() {
+            Some(reason) => not_run(REOPEN, &format!("not attempted: {reason}")),
+            None => reopens(&id, &name),
+        });
         Ok(())
     }
 
@@ -344,16 +383,19 @@ mod check {
         Check::new(name, Verdict::Fail, message)
     }
 
-    fn glass(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Check, String> {
+    fn glass(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<(Check, Settled), String> {
         pause("Place one page face down on the glass.")?;
-        Ok(glass_scan(scanner, caps, root).unwrap_or_else(|message| unscanned(GLASS_PAGE, message)))
+        Ok(glass_scan(scanner, caps, root).unwrap_or_else(|message| (unscanned(GLASS_PAGE, message), Settled::Ready)))
     }
 
-    fn glass_scan(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Check, String> {
+    /// One glass scan and its folder's state. An error before the job starts leaves no job to wait for, so it is `Ready`.
+    fn glass_scan(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<(Check, Settled), String> {
         let settings = settings_for(caps, Source::Glass)?;
+        let folder = make_folder(root, "glass")?;
         println!("{} glass scan: {}", now(), describe_settings(&settings));
-        let run = scan_once(scanner, settings, &make_folder(root, "glass")?, false)?;
+        let run = scan_once(scanner, settings, &folder, false)?;
         println!("  completed files reported by the driver: {}", run.completed);
+        let settled = wait_for_scan_folders(&folder);
         let check = match &run.result {
             Ok(scan) => {
                 print_warning(scan.warning.as_deref());
@@ -363,21 +405,23 @@ mod check {
             Err(error) => Check::new(GLASS_PAGE, Verdict::Fail, error.to_string()),
         };
         println!("{} glass scan ended", now());
-        Ok(check)
+        Ok((check, settled))
     }
 
-    fn feeder(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Vec<Check>, String> {
+    fn feeder(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<(Vec<Check>, Settled), String> {
         pause("Load at least three pages face up in the feeder. The scan is cancelled after the first page completes.")?;
-        Ok(feeder_scan(scanner, caps, root).unwrap_or_else(|message| vec![unscanned(FEEDER_FIRST_PAGE, message)]))
+        Ok(feeder_scan(scanner, caps, root).unwrap_or_else(|message| (vec![unscanned(FEEDER_FIRST_PAGE, message)], Settled::Ready)))
     }
 
-    fn feeder_scan(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Vec<Check>, String> {
+    /// One feeder scan with its cancel, and the state of its folder after the wait. An error before the job starts leaves
+    /// no job to wait for, so it is `Ready`.
+    fn feeder_scan(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<(Vec<Check>, Settled), String> {
         let settings = settings_for(caps, Source::Feeder)?;
         let folder = make_folder(root, "feeder")?;
         println!("{} feeder scan: {}", now(), describe_settings(&settings));
         let run = scan_once(scanner, settings, &folder, true)?;
         println!("{} feeder scan ended; completed files reported by the driver: {}", now(), run.completed);
-        wait_for_scan_folders(&folder);
+        let settled = wait_for_scan_folders(&folder);
         let mut checks = vec![first_page(&run), cancel_check(&run)];
         let returned = match &run.result {
             Ok(scan) => {
@@ -388,27 +432,31 @@ mod check {
             Err(_) => Vec::new(),
         };
         checks.push(judged(FEEDER_RETURNED, &returned, "returned"));
-        let (kept_result, kept) = kept_check(&folder);
+        let (kept_result, kept) = kept_check(&folder, &settled);
         checks.push(kept_result);
-        checks.push(incomplete_check(&returned, &kept));
-        checks.push(folders_free(&folder));
-        Ok(checks)
+        checks.push(incomplete_check(&returned, kept.as_deref()));
+        checks.push(folders_free(&folder, &settled));
+        Ok((checks, settled))
     }
 
     /// Wait, for up to `SETTLE_LIMIT`, while a `craft-scan-` folder under `folder` is still in use: a job whose stop is
-    /// unconfirmed keeps its folder until its watcher lets go. Reports the wait every `PROGRESS_EVERY`. Returns when none
-    /// is in use, when the limit is reached, or when the folders cannot be listed; `folders_free` then reports which.
-    fn wait_for_scan_folders(folder: &Path) {
+    /// unconfirmed keeps its folder until its watcher lets go. Reports the wait every `PROGRESS_EVERY`. Returns `Ready`
+    /// once none is in use, `Pending` when the limit is reached first, and `Unknown` when the folder cannot be listed.
+    fn wait_for_scan_folders(folder: &Path) -> Settled {
         let started = Instant::now();
         let mut next_report = PROGRESS_EVERY;
         loop {
-            let Ok(scans) = named_in(folder, "craft-scan-") else {
-                return;
+            let scans = match named_in(folder, "craft-scan-") {
+                Ok(scans) => scans,
+                Err(message) => return Settled::Unknown(message),
             };
             let busy = scans.iter().filter(|scan| windows_scan::scan_folder_in_use(scan)).count();
             let elapsed = started.elapsed();
-            if busy == 0 || elapsed >= SETTLE_LIMIT {
-                return;
+            if busy == 0 {
+                return Settled::Ready;
+            }
+            if elapsed >= SETTLE_LIMIT {
+                return Settled::Pending { busy, seconds: elapsed.as_secs() };
             }
             if elapsed >= next_report {
                 println!("{} still waiting: {busy} scan folder(s) in use after {} s", now(), elapsed.as_secs());
@@ -449,53 +497,68 @@ mod check {
         Check::new(FEEDER_CANCEL, verdict, detail)
     }
 
-    /// The files kept for recovery under `folder`. Without a `craft-recovery-` folder nothing was kept to check; an
-    /// unreadable folder fails, as pages kept there may be unseen.
-    fn kept_check(folder: &Path) -> (Check, Vec<Digest>) {
+    /// The files kept for recovery under `folder`, or `None` when they were not read: the folders were not released, so
+    /// nothing under them is read. Without a `craft-recovery-` folder nothing was kept to check; an unreadable folder
+    /// fails, as pages kept there may be unseen.
+    fn kept_check(folder: &Path, settled: &Settled) -> (Check, Option<Vec<Digest>>) {
         const NAME: &str = "feeder: kept for recovery";
+        if let Some(reason) = settled.blocked() {
+            return (Check::new(NAME, Verdict::NotChecked, format!("not read: {reason}")), None);
+        }
         let folders = match named_in(folder, "craft-recovery-") {
             Ok(folders) => folders,
             Err(message) => {
                 let detail = format!("could not list the recovery folders, so kept pages are not checked: {message}");
-                return (Check::new(NAME, Verdict::Fail, detail), Vec::new());
+                return (Check::new(NAME, Verdict::Fail, detail), None);
             }
         };
         if folders.is_empty() {
-            return (Check::new(NAME, Verdict::NotChecked, "no recovery folder was made, so nothing was kept to check"), Vec::new());
+            let detail = "no recovery folder was made, so nothing was kept to check";
+            return (Check::new(NAME, Verdict::NotChecked, detail), Some(Vec::new()));
         }
         match read_kept(&folders) {
             Err(message) => {
                 let detail = format!("could not read the recovery folder, so kept pages are not checked: {message}");
-                (Check::new(NAME, Verdict::Fail, detail), Vec::new())
+                (Check::new(NAME, Verdict::Fail, detail), None)
             }
             Ok(kept) if kept.is_empty() => {
-                (Check::new(NAME, Verdict::NotChecked, "a recovery folder was made but holds no file, so nothing kept was checked"), kept)
+                let detail = "a recovery folder was made but holds no file, so nothing kept was checked";
+                (Check::new(NAME, Verdict::NotChecked, detail), Some(kept))
             }
-            Ok(kept) => (judged(NAME, &kept, "kept for recovery"), kept),
+            Ok(kept) => (judged(NAME, &kept, "kept for recovery"), Some(kept)),
         }
     }
 
     /// Whether an incomplete file was seen among those returned or kept. That is evidence an incomplete page occurred;
-    /// its absence is not evidence that none did, so the check is NOT CHECKED unless it is found.
-    fn incomplete_check(returned: &[Digest], kept: &[Digest]) -> Check {
+    /// its absence is not evidence that none did, so the check is NOT CHECKED unless it is found. `kept` is `None` when
+    /// the recovery files were not read, and then they are named as unchecked.
+    fn incomplete_check(returned: &[Digest], kept: Option<&[Digest]>) -> Check {
         const NAME: &str = "feeder: incomplete page from the cancel";
-        let seen: Vec<&str> =
-            returned.iter().chain(kept).filter(|digest| digest.end_marker == Some(false)).map(|digest| digest.name.as_str()).collect();
-        if seen.is_empty() {
-            let detail = format!(
-                "none among the {} returned or kept file(s); whether the cancel left an incomplete page that was neither returned nor kept is not checked",
-                returned.len() + kept.len()
-            );
-            Check::new(NAME, Verdict::NotChecked, detail)
-        } else {
-            Check::new(NAME, Verdict::Fail, format!("incomplete file(s) among those returned or kept: {}", seen.join(", ")))
+        let kept_files: &[Digest] = kept.unwrap_or(&[]);
+        let seen: Vec<&str> = returned
+            .iter()
+            .chain(kept_files)
+            .filter(|digest| digest.end_marker == Some(false))
+            .map(|digest| digest.name.as_str())
+            .collect();
+        if !seen.is_empty() {
+            return Check::new(NAME, Verdict::Fail, format!("incomplete file(s) among those returned or kept: {}", seen.join(", ")));
         }
+        let read = match kept {
+            Some(kept) => format!("{} returned or kept file(s)", returned.len() + kept.len()),
+            None => format!("{} returned file(s); the kept files were not read", returned.len()),
+        };
+        let detail = format!("none among the {read}; whether the cancel left an incomplete page that was neither returned nor kept is not checked");
+        Check::new(NAME, Verdict::NotChecked, detail)
     }
 
     /// Whether every scan folder under `root` has been released by its job. A listing that finds none, or cannot be read,
-    /// is not a release.
-    fn folders_free(root: &Path) -> Check {
+    /// is not a release. Unless the wait found the folders released, the check is NOT CHECKED with the wait's reason.
+    fn folders_free(root: &Path, settled: &Settled) -> Check {
         const NAME: &str = "feeder: scan folder released after the job ended";
+        if let Some(reason) = settled.blocked() {
+            return Check::new(NAME, Verdict::NotChecked, format!("not checked: {reason}"));
+        }
         let folders = match named_in(root, "craft-scan-") {
             Ok(folders) => folders,
             Err(message) => {
@@ -514,12 +577,11 @@ mod check {
         }
     }
 
-    /// Whether the device opens again after the scans.
-    fn released(id: &str, name: &str) -> Check {
-        const NAME: &str = "device opens again after the scans";
+    /// Whether the device opens again after the scans. Called only once the scans' folders are released.
+    fn reopens(id: &str, name: &str) -> Check {
         match WindowsScanner::open(id, name) {
-            Ok(_) => Check::new(NAME, Verdict::Pass, "the device opens again"),
-            Err(error) => Check::new(NAME, Verdict::Fail, format!("the device did not open again: {error}")),
+            Ok(_) => Check::new(REOPEN, Verdict::Pass, "the device opens again"),
+            Err(error) => Check::new(REOPEN, Verdict::Fail, format!("the device did not open again: {error}")),
         }
     }
 

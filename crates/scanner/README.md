@@ -172,8 +172,10 @@ What the checks do and do not show:
   its release; a recovery folder that cannot be read is a FAIL.
 - The format is not pinned: the public `Settings` has no format option, so the driver chooses it.
 
-Before any scan, the run checks its SHA-256 against published values; a mismatch is a FAIL and no scan is made. After the
-feeder scan it waits up to ten minutes for the scan folder to be released before it reads recovery files. A source that
+Before any scan, the run checks its SHA-256 against published values; a mismatch is a FAIL and no scan is made. After each
+scan it waits up to ten minutes for the scan folder to be released. Only a released folder (Ready) lets the run read its
+recovery files and reopen the device. If the wait ends with the folder still in use (Pending), or the folder cannot be
+listed (Unknown), those lines are NOT CHECKED with the reason, and no recovery file is read. A source that
 cannot be scanned is a FAIL line, and the run still reaches the summary. It uses the `windows_scan` API and the crate's
 public types (`Capabilities`, `ScanError`, `ScanEvent`, `Settings`, `Source`, `StopOutcome`), and `chrono` for
 timestamps, which the crate already depends on; it adds no dependency.
