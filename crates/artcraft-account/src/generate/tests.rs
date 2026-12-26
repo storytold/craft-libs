@@ -644,6 +644,29 @@ fn a_change_that_could_not_be_written_does_not_bring_back_a_request_that_another
 }
 
 #[test]
+fn a_paid_picture_whose_record_file_was_lost_stays_known_when_it_is_done() {
+    let desk = Desk::new(|_| {});
+    let disk = &desk.records.disk;
+    let started = disk.known(&desk.started().id).unwrap().record;
+    let file = desk.files("json").remove(0);
+    desk.trouble.full.store(true, Ordering::SeqCst);
+    desk.records.stop_waiting(&started.id).unwrap();
+    fs::remove_file(&file).unwrap();
+    // The first change finds no file, and the second one ends the job.
+    desk.records.stop_waiting(&started.id).unwrap();
+    let failed = disk.change(&started.id, |record| {
+        record.stage = Stage::Failed;
+        Ok(())
+    });
+    assert!(failed.unwrap().unsaved);
+    assert!(desk.records.job(&started.id).unwrap().is_some());
+
+    desk.trouble.full.store(false, Ordering::SeqCst);
+    disk.write_newer();
+    assert!(file.exists() && !disk.known(&started.id).unwrap().unsaved);
+}
+
+#[test]
 fn a_lock_on_a_job_does_not_bring_back_a_request_that_another_window_deleted() {
     for soon in [false, true] {
         let desk = Desk::new(|_| {});

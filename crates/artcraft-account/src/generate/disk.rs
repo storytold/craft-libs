@@ -470,10 +470,13 @@ impl Disk {
             drop((lock, memory));
             std::thread::sleep(LOCK_POLL);
         };
+        let earlier = memory.newer.get(id).and_then(Option::as_ref);
         let from = match &on_disk {
             Ok(Some(record)) => Some(record.clone()),
+            // The paid picture may be known only here, so a later change does not count its record as erased.
+            Ok(None) if earlier.is_some_and(|newer| newer.record.job.is_some()) => None,
             // What the file had is still known from the change before this one.
-            Ok(None) | Err(_) => memory.newer.get(id).and_then(|newer| newer.as_ref()?.from.clone()),
+            Ok(None) | Err(_) => earlier.and_then(|newer| newer.from.clone()),
         };
         let before = self.newest(&memory, id, on_disk)?.ok_or_else(no_such_job)?;
         let mut record = before.record.clone();
