@@ -490,6 +490,8 @@ pub struct SaveForWebOutput {
     pub preset_events: Vec<WebPresetEvent>,
     /// Preview in Browser was pressed in this pass.
     pub browser_preview: bool,
+    /// Output Settings… was pressed in this pass.
+    pub output_settings: bool,
     /// The Optimize rows opened in this pass: the host answers the opening size.
     pub optimize_open: bool,
     /// The search the Optimize rows filed in this pass.
@@ -622,6 +624,10 @@ pub struct SaveForWebDialog<'a> {
     /// Shows Save Color Table… and Load Color Table… in the table menu; each files a [`ColorTableEvent`].
     #[prop(flag)]
     table_files: bool,
+    /// Shows Output Settings… after the output rows; pressing it reports [`SaveForWebOutput::output_settings`], and the
+    /// host opens its own settings.
+    #[prop(flag)]
+    output_settings: bool,
     /// Whether the zoom row has Preview in Browser.
     #[prop]
     browser_preview: BrowserPreview,
@@ -665,6 +671,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks: None,
             optimize: false,
             table_files: false,
+            output_settings: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
             optimize_answer: None,
@@ -701,6 +708,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks,
             optimize,
             table_files,
+            output_settings,
             browser_preview,
             optimize_start,
             optimize_answer,
@@ -889,6 +897,7 @@ impl<'a> SaveForWebDialog<'a> {
                         document: &document,
                         optimize,
                         table_files,
+                        output_settings,
                         has_slices: !slices.is_empty(),
                     };
                     options::show(ui, &kit, options, &mut live, &mut asked)
@@ -998,6 +1007,7 @@ impl<'a> SaveForWebDialog<'a> {
             table: reported.table,
             preset_events: reported.presets,
             browser_preview: browser_pressed,
+            output_settings: reported.output_settings,
             optimize_open: reported.optimize_open,
             optimize_request: reported.optimize_request,
             optimize_state: live.optimize.open.then(|| (live.optimize.desired_k(), live.optimize.start, live.optimize.scope)),

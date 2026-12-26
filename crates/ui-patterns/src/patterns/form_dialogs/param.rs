@@ -1230,7 +1230,7 @@ impl Param {
         self
     }
 
-    /// Leaves Enter on a closed `Choice` row to the enclosing form's default action. Off by
+    /// Leaves Enter on a closed `Choice` or `Blend` row to the enclosing form's default action. Off by
     /// default: Enter opens the list. Space and Alt+Down still open it; Enter in the open popup
     /// chooses its highlighted entry without submitting the form. Other row kinds are unchanged.
     #[must_use]

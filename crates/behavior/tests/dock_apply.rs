@@ -1081,3 +1081,15 @@ fn copies_of_a_workspace_in_two_dock_areas_keep_separate_native_report_receipts(
     Workspace::install(&mut live, candidate);
     assert!(second_receipt.accepted(), "an installation without an area acknowledges every area's report");
 }
+
+/// A panel floated to a rect with no size floats there: a window that fits its content takes only its place from the
+/// rect (`PanelSpec::float_fits_content`). An inverted rect is still refused.
+#[test]
+fn a_panel_floats_at_a_place_with_no_size_and_not_at_an_inverted_rect() {
+    let mut layout = docked();
+    layout.apply(Action::move_panel(4, Target::float(rect(200.0, 150.0, 0.0, 0.0)))).unwrap();
+    assert!(floats(&layout, 4), "the panel floats at the place");
+    layout.validate().unwrap();
+    let mut inverted = docked();
+    assert_eq!(inverted.apply(Action::move_panel(4, Target::float(rect(200.0, 150.0, -1.0, 10.0)))), Err(DockError::InvalidGeometry));
+}

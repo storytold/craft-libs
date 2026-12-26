@@ -40,6 +40,46 @@ pub struct DefaultName {
     pub text: String,
 }
 
+/// A default record's platform and Unicode encoding. Windows records carry US English;
+/// the Unicode platform record carries language ID zero.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum DefaultNameEncoding {
+    WindowsBmp,
+    WindowsFull,
+    UnicodeFull,
+}
+
+impl DefaultNameEncoding {
+    fn key(self, name: u16) -> RecordKey {
+        match self {
+            Self::WindowsBmp => (3, 1, US_ENGLISH, name),
+            Self::WindowsFull => (3, 10, US_ENGLISH, name),
+            Self::UnicodeFull => (0, 4, 0, name),
+        }
+    }
+
+    fn for_windows(text: &str) -> Self {
+        if supplementary(text) { Self::WindowsFull } else { Self::WindowsBmp }
+    }
+}
+
+fn supplementary(text: &str) -> bool {
+    text.chars().any(|ch| ch > '\u{ffff}')
+}
+
+/// An explicitly encoded default name. Callers can retain a Unicode-platform copy of a
+/// name alongside its Windows record, as well as font-specific default name IDs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DefaultNameRecord {
+    pub encoding: DefaultNameEncoding,
+    pub name_id: u16,
+    pub text: String,
+}
+
+/// Platform, encoding, language and name ID, in OpenType record order.
+type RecordKey = (u16, u16, u16, u16);
+
 /// A translation of one supported field.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LocalizedName {
@@ -54,6 +94,7 @@ pub enum NameError {
     MissingDefault,
     InvalidLanguage(String),
     DuplicateName,
+    RequiresFullUnicode,
     TableTooLarge,
 }
 
@@ -63,6 +104,7 @@ impl fmt::Display for NameError {
             Self::MissingDefault => f.write_str("At least one US English name is required"),
             Self::InvalidLanguage(tag) => write!(f, "Unknown or invalid language: {tag}"),
             Self::DuplicateName => f.write_str("The same language and name field occurs twice"),
+            Self::RequiresFullUnicode => f.write_str("This name requires the full Unicode encoding"),
             Self::TableTooLarge => f.write_str("The naming table exceeds OpenType's field sizes"),
         }
     }
@@ -80,11 +122,42 @@ pub fn canonical_language(tag: &str) -> Result<String, NameError> {
 }
 
 /// Encode the complete Windows Unicode naming table. Keep the supplied English
-/// names, sort records by language and name ID, and use version 1 only when a
-/// translation requires a BCP 47 language-tag record. English translations may
-/// be supplied in the default list; conflicting records return an error.
+/// names, with full Unicode records for names containing supplementary characters.
+/// English translations may be supplied in the default list; conflicting records return an error.
 pub fn write_name_table(defaults: &[DefaultName], localized: &[LocalizedName]) -> Result<Vec<u8>, NameError> {
-    if defaults.is_empty() {
+    let mut names = BTreeSet::new();
+    if defaults.iter().any(|row| !names.insert(row.name_id)) {
+        return Err(NameError::DuplicateName);
+    }
+    write_records(defaults.iter().map(|row| (DefaultNameEncoding::for_windows(&row.text), row.name_id, row.text.as_str())), localized)
+}
+
+/// Encode explicit default records alongside localized names. Retain the selected platform and
+/// encoding for each default, including Unicode-platform copies. Sort by the complete record key
+/// and use version 1 only if translations require language-tag records.
+pub fn write_name_records(defaults: &[DefaultNameRecord], localized: &[LocalizedName]) -> Result<Vec<u8>, NameError> {
+    write_records(defaults.iter().map(|row| (row.encoding, row.name_id, row.text.as_str())), localized)
+}
+
+fn write_records<'a>(
+    defaults: impl IntoIterator<Item = (DefaultNameEncoding, u16, &'a str)>,
+    localized: &'a [LocalizedName],
+) -> Result<Vec<u8>, NameError> {
+    let mut records = BTreeMap::new();
+    let mut names = BTreeSet::new();
+    for (encoding, name, text) in defaults {
+        if encoding == DefaultNameEncoding::WindowsBmp && supplementary(text) {
+            return Err(NameError::RequiresFullUnicode);
+        }
+        let key = encoding.key(name);
+        if key.2 == US_ENGLISH {
+            names.insert((US_ENGLISH, name));
+        }
+        if records.insert(key, text).is_some() {
+            return Err(NameError::DuplicateName);
+        }
+    }
+    if names.is_empty() {
         return Err(NameError::MissingDefault);
     }
 
@@ -109,17 +182,13 @@ pub fn write_name_table(defaults: &[DefaultName], localized: &[LocalizedName]) -
         })
         .collect::<Result<BTreeMap<_, _>, NameError>>()?;
 
-    let mut records = BTreeMap::new();
-    for row in defaults {
-        if records.insert((US_ENGLISH, row.name_id), row.text.as_str()).is_some() {
-            return Err(NameError::DuplicateName);
-        }
-    }
     for ((tag, field), text) in &translated {
         let id = windows_id(tag).or_else(|| tag_ids.get(tag.as_str()).copied()).ok_or_else(|| NameError::InvalidLanguage(tag.clone()))?;
-        if records.insert((id, *field), *text).is_some() {
+        if !names.insert((id, *field)) {
             return Err(NameError::DuplicateName);
         }
+        let (platform, encoding, _, name) = DefaultNameEncoding::for_windows(text).key(*field);
+        let _ = records.insert((platform, encoding, id, name), *text);
     }
 
     encode_table(&records, &tags)
@@ -149,7 +218,7 @@ fn append_words(output: &mut Vec<u8>, words: &[u16]) {
     }
 }
 
-fn encode_table(records: &BTreeMap<(u16, u16), &str>, tags: &BTreeSet<String>) -> Result<Vec<u8>, NameError> {
+fn encode_table(records: &BTreeMap<RecordKey, &str>, tags: &BTreeSet<String>) -> Result<Vec<u8>, NameError> {
     let record_count = narrow(records.len())?;
     let tag_count = narrow(tags.len())?;
     let version = u16::from(tag_count != 0);
@@ -158,9 +227,9 @@ fn encode_table(records: &BTreeMap<(u16, u16), &str>, tags: &BTreeSet<String>) -
     append_words(&mut output, &[version, record_count, narrow(header_len)?]);
 
     let mut storage = Vec::new();
-    for (&(language, name), text) in records {
+    for (&(platform, encoding, language, name), text) in records {
         let (length, offset) = append_string(&mut storage, text)?;
-        append_words(&mut output, &[3, 1, language, name, length, offset]);
+        append_words(&mut output, &[platform, encoding, language, name, length, offset]);
     }
     if version == 1 {
         append_words(&mut output, &[tag_count]);
@@ -214,6 +283,56 @@ mod tests {
         let tags = name.lang_tag_record().ok_or("missing language-tag records")?;
         assert_eq!(tags[0].lang_tag(name.string_data())?.to_string(), "eo");
         Ok(())
+    }
+
+    #[test]
+    fn explicit_bmp_defaults_preserve_the_convenience_output() -> Result<(), NameError> {
+        let defaults = [DefaultNameRecord { encoding: DefaultNameEncoding::WindowsBmp, name_id: 1, text: "A".into() }];
+        for tags in [vec![], vec![translation("fr-FR")], vec![translation("eo")]] {
+            assert_eq!(write_name_records(&defaults, &tags)?, write_name_table(&english(), &tags)?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn supplementary_names_roundtrip_with_explicit_default_encodings() -> Result<(), Box<dyn std::error::Error>> {
+        let text = "A𐐀";
+        let localized_text = "B𐐨";
+        let defaults = [
+            DefaultNameRecord { encoding: DefaultNameEncoding::WindowsBmp, name_id: 1, text: "A".into() },
+            DefaultNameRecord { encoding: DefaultNameEncoding::WindowsFull, name_id: 10, text: text.into() },
+            DefaultNameRecord { encoding: DefaultNameEncoding::UnicodeFull, name_id: 10, text: text.into() },
+        ];
+        let localized = [LocalizedName { language: "eo".into(), field: NameField::Family, text: localized_text.into() }];
+        let bytes = write_name_records(&defaults, &localized)?;
+        let name = Name::read(FontData::new(&bytes))?;
+        let records = name
+            .name_record()
+            .iter()
+            .map(|record| Ok((record.platform_id(), record.encoding_id(), record.language_id(), record.string(name.string_data())?.to_string())))
+            .collect::<Result<Vec<_>, skrifa::raw::ReadError>>()?;
+        assert_eq!(
+            records,
+            [
+                (0, 4, 0, text.to_owned()),
+                (3, 1, US_ENGLISH, "A".to_owned()),
+                (3, 10, US_ENGLISH, text.to_owned()),
+                (3, 10, 0x8000, localized_text.to_owned()),
+            ]
+        );
+        let tags = name.lang_tag_record().ok_or("missing language-tag record")?;
+        assert_eq!(tags[0].lang_tag(name.string_data())?.to_string(), "eo");
+        Ok(())
+    }
+
+    #[test]
+    fn alias_collision_does_not_depend_on_encoding() {
+        let defaults = [DefaultName { name_id: 1, text: "A".into() }, DefaultName { name_id: 1, text: "B𐐨".into() }];
+        assert_eq!(write_name_table(&defaults, &[]), Err(NameError::DuplicateName));
+        let other = LocalizedName { language: "ff-Latn-NG".into(), field: NameField::Family, text: "B𐐨".into() };
+        assert_eq!(write_name_table(&english(), &[translation("ff-NG"), other]), Err(NameError::DuplicateName));
+        let other = LocalizedName { language: "en-US".into(), field: NameField::Family, text: "B𐐨".into() };
+        assert_eq!(write_name_table(&english(), &[other]), Err(NameError::DuplicateName));
     }
 
     #[test]

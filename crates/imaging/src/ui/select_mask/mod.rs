@@ -853,6 +853,11 @@ impl SelectMaskWorkspace {
         }
     }
 
+    /// Whether the tool host runs a gesture on the canvas.
+    fn in_gesture(&self, ctx: &Context) -> bool {
+        self.canvas_id.is_some_and(|id| ToolHost::in_gesture(ctx, id))
+    }
+
     /// Cancels the gesture the current tool holds (a brush stroke, an outline, a resize or a Zoom drag) through the
     /// host, and the tool's own state if the host held none. Without a context (a request between passes) only the
     /// tool's own state is dropped.
@@ -994,6 +999,31 @@ impl FullWindowWorkspace for SelectMaskWorkspace {
                 }
             }
             _ => set_serde_field(&mut self.settings, field, value)?,
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the state the ones before it left. A refusal puts back the session, its undo
+    /// and redo steps, the settings, the bar, the tool and the message under the panel as they were before the first, and
+    /// drops the events of the list. An open polygon stays open, and a gesture on the canvas goes on. One that a tool of the
+    /// list ended stays canceled, as after any tool switch: a resize or a Zoom drag is back where it began.
+    fn set_json_fields(&mut self, ctx: &Context, source: &Self::Source, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let recorded = (self.session.clone(), self.history.clone(), self.settled.clone(), self.events.clone(), self.owed.clone());
+        let shown = (self.settings.clone(), self.synced.clone(), self.mask_view.clone(), self.error);
+        let bar = (self.tool, self.options, self.canvas.clone(), self.drawing.clone());
+        let held = self.in_gesture(ctx);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                (self.session, self.history, self.settled, self.events, self.owed) = recorded;
+                (self.settings, self.synced, self.mask_view, self.error) = shown;
+                (self.tool, self.options, self.canvas, self.drawing) = bar;
+                if held && !self.in_gesture(ctx) {
+                    // The tool host no longer runs the gesture put back with the canvas: it ends here, and the app hears of it.
+                    self.cancel_gesture(None, CancelReason::Removed);
+                    ctx.request_repaint();
+                }
+                return Err(refusal);
+            }
         }
         Ok(())
     }

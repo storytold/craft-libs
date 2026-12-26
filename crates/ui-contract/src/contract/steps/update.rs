@@ -17,17 +17,22 @@ pub(crate) fn takes_activation(resolved: &Resolved<'_>) -> bool {
 /// `Intent::Activate` carries them, and the pass's pointer frame reads them from the same input a pointer activation's
 /// modifiers come from (Alt+Enter adds the way Alt+click does).
 pub(crate) fn key_activation(ctx: &egui::Context) -> crate::contract::Activation {
-    crate::contract::Activation { by_key: true, mods: crate::runtime::pointer::frame_raw(ctx).mods }
+    crate::contract::Activation { by_key: true, mods: crate::runtime::pointer::frame_raw(ctx).mods, repeat: false }
 }
 
 /// Step 9, update, the part the library writes: the keyboard activation.
 pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
-    if super::label::click_blocked(core) && !core.activation.is_some_and(|activation| activation.by_key) {
+    // Only a pointer activation or a reported click can be cleared here. Keep routing
+    // keyboard and accessibility intents even on passes with neither.
+    if (core.activation.is_some() || core.response.flags.contains(egui::response::Flags::CLICKED))
+        && !core.activation.is_some_and(|activation| activation.by_key)
+        && super::label::click_blocked(core)
+    {
         core.activation = None;
         core.response.flags.remove(egui::response::Flags::CLICKED);
     }
-    if let Some(mods) = core.intents.take_activation() {
-        let activation = crate::contract::Activation { by_key: true, mods };
+    if let Some((mods, place)) = core.intents.take_activation() {
+        let activation = crate::contract::Activation { by_key: true, mods, repeat: keys::is_repeat(&core.ctx, place) };
         if takes_activation(core.resolved) {
             core.activation = Some(activation);
         } else if core.resolved.enabled && core.resolved.read_only {
@@ -37,7 +42,7 @@ pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
     // An AccessKit click on a part is a click on the component as a pointer click on the part is: the response
     // reports it, and a toggling part or a part reader takes it as it takes the pointer's.
     if core.intents.any_access_click() && takes_activation(core.resolved) {
-        core.activation.get_or_insert(crate::contract::Activation { by_key: false, mods: craft_keymap::Mods::NONE });
+        core.activation.get_or_insert(crate::contract::Activation { by_key: false, mods: craft_keymap::Mods::NONE, repeat: false });
         core.part_clicked = true;
     }
 }

@@ -17,8 +17,20 @@ workspace = true
 # guarantee; this crate uses the ergonomic `cap-std` built on top of it instead of hand-rolling
 # the equivalent `Dir`-style API again.
 cap-std = "4"
+# The retries while another program holds a file (`retry_rename`).
+craft-atomic = { workspace = true }
 craft-cloud = { workspace = true }
 craft-ui = { workspace = true, features = ["cloud"] }
+
+# The rename that refuses to replace a file, relative to an open `Dir`, which neither `cap-std` nor
+# `craft-atomic` has.
+[target.'cfg(any(target_os = "linux", target_vendor = "apple"))'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+
+# The same rename on Windows (`security::rename_new`), and the path of the open `Dir` it takes.
+[target.'cfg(windows)'.dependencies]
+craft-win32 = { workspace = true }
+winx = "0.36.4"
 
 [dev-dependencies]
 tempfile = "3"

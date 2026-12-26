@@ -8,11 +8,11 @@ use craft_ui::contract::{Bind, CollectionEvent, Props as _, ReorderRule, Show as
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{ThumbAspect, ToggleState};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Direction, Env, Label, Scale};
 use craft_ui::testing::{Fixture, Target, pointer};
 use craft_ui::tile_grid::{
-    Around, ArrangeSpacing, CaptionPlace, ColumnRule, GridEvent, GridZoom, GroupHeads, HeaderScroll, PictureEdge, TailRow, Tile, TileGrid, TileGroup,
-    TileZoom, Tiling, ZoomStep, arrange,
+    Around, ArrangeSpacing, CaptionPlace, ColumnRule, GridEvent, GridZoom, GroupHeads, HeaderScroll, PictureEdge, TailRow, Tile, TileGrid,
+    TileGridOutput, TileGroup, TileZoom, Tiling, ZoomStep, arrange,
 };
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
@@ -411,7 +411,7 @@ fn a_column_rule_shares_the_width_between_its_columns() {
                 Tile::new(format!("Tile {key}"))
             },
         );
-        held.borrow_mut().view = out.response.response.rect;
+        held.borrow_mut().take(ui, &out);
     });
     for width in [480.0, 840.0] {
         fixture.room(Vec2::new(width, 700.0));
@@ -425,7 +425,7 @@ fn a_column_rule_shares_the_width_between_its_columns() {
                 assert!(seen.tiles.values().all(|rect| rect.left() >= seen.view.left() - EPS && rect.right() <= seen.view.right() + EPS));
                 if columns <= 1 {
                     assert!(seen.tiles.values().all(|rect| (rect.left() - first.left()).abs() < EPS), "one shared column");
-                    assert!((first.right() - seen.view.right()).abs() < 1.0, "the column takes the width");
+                    seen.assert_ends_at_the_edge_or_the_bar(48);
                 } else {
                     let second = seen.tile(1);
                     assert!((first.top() - second.top()).abs() < EPS && second.left() >= first.right(), "two tiles share the first row");
@@ -434,15 +434,7 @@ fn a_column_rule_shares_the_width_between_its_columns() {
             }
             rule.set(ColumnRule::FillRow);
             fixture.settle();
-            let seen = shown.borrow();
-            let first = seen.tile(0);
-            let last = seen
-                .tiles
-                .values()
-                .filter(|rect| (rect.top() - first.top()).abs() < EPS)
-                .max_by(|a, b| a.right().total_cmp(&b.right()))
-                .expect("full row");
-            assert!((last.right() - seen.view.right()).abs() < 1.0, "a full row leaves no end slack");
+            shown.borrow().assert_ends_at_the_edge_or_the_bar(48);
         }
     }
     rule.set(ColumnRule::Zoom);
@@ -450,6 +442,222 @@ fn a_column_rule_shares_the_width_between_its_columns() {
     let narrow = shown.borrow().tile(0).size();
     fixture.room(Vec2::new(840.0, 700.0)).settle();
     assert!((shown.borrow().tile(0).size() - narrow).length() < 1.0, "Zoom keeps the same card size in either width");
+}
+
+/// Shows a grid named `label` of two groups of six tiles in three columns, and keeps in `shown` where they lie.
+fn two_groups(ui: &mut egui::Ui, label: &'static str, shown: &RefCell<Shown>) {
+    let keys: Vec<usize> = (0..12).collect();
+    let source = keyed(&keys, |key: &usize| *key);
+    let groups = [TileGroup::new(100, 0, 6, "Morning"), TileGroup::new(101, 6, 6, "Evening")];
+    shown.borrow_mut().tiles.clear();
+    let grid = TileGrid::new(label).column_rule(ColumnRule::Exactly(3)).caption(CaptionPlace::None);
+    let out = grid.groups(&groups).header_scroll(HeaderScroll::WithTiles).show_items(ui, &source, &mut |key, cx| {
+        shown.borrow_mut().tiles.insert(*key, cx.rect);
+        Tile::new(format!("{label} {key}"))
+    });
+    shown.borrow_mut().take(ui, &out);
+}
+
+/// Whatever the height of the view, the scroll bar covers no tile, and the tiles stand still: the narrower tiles beside
+/// the bar are lower, so near the height where they fit the grid could change its mind every frame.
+#[craft_ui::testing::trial]
+fn the_scroll_bar_covers_no_tile_of_columns_that_share_the_width() {
+    let shown = Shown::shared();
+    let held = shown.clone();
+    let mut fixture = Fixture::new(move |ui| two_groups(ui, "Tile", &held));
+    fixture.room(Vec2::new(300.0, 2000.0)).settle();
+    let whole = {
+        let seen = shown.borrow();
+        assert!(seen.fits(12) && seen.end_room().abs() < EPS, "tiles that fit take the whole width");
+        assert_eq!(seen.headers.len(), 2, "both headers are in view");
+        seen.assert_headers_meet_their_tiles(&[0, 6]);
+        seen.tile(11).bottom() - seen.view.top()
+    };
+    fixture.room(Vec2::new(300.0, whole - 0.25)).settle();
+    assert!(shown.borrow().end_room().abs() < EPS, "an overflow of less than half a point leaves the whole width");
+    let mut beside_and_fitting = false;
+    for less in [0.0_f32, 1.0, 4.0, 40.0, 200.0] {
+        fixture.room(Vec2::new(300.0, whole - less)).settle();
+        let before = shown.borrow().tiles.clone();
+        {
+            let seen = shown.borrow();
+            seen.assert_ends_at_the_edge_or_the_bar(12);
+            seen.assert_headers_meet_their_tiles(&[0, 6]);
+            assert_eq!(seen.end_room().abs() < EPS, less == 0.0, "only tiles that fit across the width take it ({less} less)");
+            beside_and_fitting |= less > 0.0 && seen.fits(12);
+        }
+        fixture.idle(3);
+        assert_eq!(shown.borrow().tiles, before, "the tiles stand still ({less} less)");
+    }
+    assert!(beside_and_fitting, "one height holds the tiles only beside the bar");
+}
+
+/// Under right-to-left the bar shows at the left edge, and the tiles leave its width there.
+#[craft_ui::testing::trial]
+fn the_scroll_bar_covers_no_tile_from_right_to_left() {
+    let shown = Shown::shared();
+    let held = shown.clone();
+    let mut fixture = Fixture::new(move |ui| two_groups(ui, "Tile", &held));
+    for scale in [1.0, 2.0] {
+        fixture.scale(Scale::new(scale)).direction(Direction::Rtl).room(Vec2::new(300.0, 200.0) * scale).settle();
+        let seen = shown.borrow();
+        let left = seen.tiles.values().map(Rect::left).fold(f32::INFINITY, f32::min);
+        assert!((left - seen.view.left() - seen.bar).abs() < EPS, "the tiles start {left} in {:?} at {scale}", seen.view);
+        assert!(seen.end_room().abs() < EPS, "and reach the right edge at {scale}");
+    }
+}
+
+/// The scroll bar takes no column from cards that fill their rows, whatever the width: a grid with a cap on its rows
+/// shows that many rows of the columns it has without the cap, and scrolls the rest.
+#[craft_ui::testing::trial]
+fn a_full_row_keeps_its_columns_beside_the_scroll_bar() {
+    use craft_ui::contract::Sizing;
+    let shown = Shown::shared();
+    let rows = Rc::new(Cell::new(None));
+    let (held, cap) = (shown.clone(), rows.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..24).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        held.borrow_mut().tiles.clear();
+        let grid = TileGrid::new("Library").column_rule(ColumnRule::FillRow).sizing(Sizing::FillWidth).caption(CaptionPlace::None);
+        let grid = if let Some(rows) = cap.get() { grid.min_rows(rows).max_rows(rows) } else { grid };
+        let out = grid.show_items(ui, &source, &mut |key, cx| {
+            held.borrow_mut().tiles.insert(*key, cx.rect);
+            Tile::new(format!("Tile {key}"))
+        });
+        held.borrow_mut().take(ui, &out);
+    });
+    let columns = |shown: &Shown| shown.tiles.values().filter(|rect| (rect.top() - shown.tile(0).top()).abs() < EPS).count();
+    let mut counts = std::collections::BTreeSet::new();
+    // Steps narrower than the bar, over more than a column's width, so some widths hold a column only without the bar.
+    for width in (200..420).step_by(5) {
+        rows.set(None);
+        fixture.room(Vec2::new(width as f32, 20_000.0)).settle();
+        let across = columns(&shown.borrow());
+        rows.set(Some(2));
+        fixture.settle();
+        let seen = shown.borrow();
+        assert_eq!(columns(&seen), across, "the columns at {width}");
+        let (end, row) = (seen.view.bottom(), seen.tile(across).bottom());
+        assert!((end - row).abs() < egui::emath::GUI_ROUNDING, "the grid ends at {end} and its second row at {row} at {width}");
+        assert!((seen.end_room() - seen.bar).abs() < EPS, "the bar covers no tile at {width}");
+        counts.insert(across);
+    }
+    assert!(counts.len() > 1, "the widths cross a column's width: {counts:?}");
+}
+
+/// Two grids that share a stack's height each get less than the room they were measured in: tiles that fit that room but
+/// not their share stay clear of the bar, and their headers lie with them.
+#[craft_ui::testing::trial]
+fn the_scroll_bar_covers_no_tile_of_a_grid_that_shares_its_height() {
+    let (first, second) = (Shown::shared(), Shown::shared());
+    let (one, two) = (first.clone(), second.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().show(ui, |ui, _| {
+            two_groups(ui, "One", &one);
+            two_groups(ui, "Two", &two);
+        });
+    });
+    fixture.room(Vec2::new(300.0, 2000.0)).settle();
+    let whole = first.borrow().tile(11).bottom() - first.borrow().view.top();
+    fixture.room(Vec2::new(300.0, whole * 1.5)).settle();
+    for shown in [first, second] {
+        let seen = shown.borrow();
+        assert!(!seen.fits(12), "the grid scrolls");
+        seen.assert_ends_at_the_edge_or_the_bar(12);
+        seen.assert_headers_meet_their_tiles(&[0, 6]);
+    }
+}
+
+/// A grid sized by its rows keeps its width when it scrolls, and still ends on a whole row; the body below the tiles
+/// counts too, so tiles that fit alone make room for the bar once that body runs past the view.
+#[craft_ui::testing::trial]
+fn a_grid_sized_by_its_rows_keeps_its_width_beside_the_scroll_bar() {
+    use craft_ui::contract::Sizing;
+    let shown = Shown::shared();
+    let (rows, body) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(false)));
+    let (held, cap, below) = (shown.clone(), rows.clone(), body.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..12).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        held.borrow_mut().tiles.clear();
+        let grid = TileGrid::new("Library").column_rule(ColumnRule::Exactly(3)).sizing(Sizing::FillWidth).caption(CaptionPlace::None);
+        let grid = if let Some(rows) = cap.get() { grid.max_rows(rows) } else { grid };
+        let grid = grid.tail_body(|ui| {
+            if below.get() {
+                Button::new("Load more").show(ui);
+            }
+        });
+        let out = grid.show_items(ui, &source, &mut |key, cx| {
+            held.borrow_mut().tiles.insert(*key, cx.rect);
+            Tile::new(format!("Tile {key}"))
+        });
+        held.borrow_mut().take(ui, &out);
+    });
+    fixture.room(Vec2::new(300.0, 2000.0)).settle();
+    let (width, whole) = (shown.borrow().view.width(), shown.borrow().view.height());
+    assert!(shown.borrow().end_room().abs() < EPS, "tiles that fit take the whole width");
+
+    rows.set(Some(2));
+    fixture.settle();
+    {
+        let seen = shown.borrow();
+        assert!((seen.view.width() - width).abs() < EPS, "the grid keeps its width");
+        assert!((seen.view.bottom() - seen.tile(3).bottom()).abs() < EPS, "it ends on its second row: {:?}", seen.view);
+        seen.assert_ends_at_the_edge_or_the_bar(12);
+        assert!(!seen.fits(12), "the grid scrolls");
+    }
+
+    rows.set(None);
+    fixture.room(Vec2::new(300.0, whole - 1.0)).settle();
+    {
+        let seen = shown.borrow();
+        assert!(seen.fits(12), "all tiles fit beside the bar");
+        assert!((seen.end_room() - seen.bar).abs() < EPS, "the tiles leave room for the bar");
+        assert!((seen.view.bottom() - seen.tile(11).bottom()).abs() < EPS, "the grid ends on its last tile");
+    }
+
+    body.set(true);
+    fixture.room(Vec2::new(300.0, whole + 2.0)).settle();
+    let seen = shown.borrow();
+    assert!((seen.end_room() - seen.bar).abs() < EPS, "the body below the tiles runs past the view, so the bar shows");
+}
+
+/// A body below the tiles keeps the width beside the bar's room when the narrower tiles need no bar: a body that is
+/// taller across the whole width would else bring the bar back, and hide it again, every other frame.
+#[craft_ui::testing::trial]
+fn a_body_below_the_tiles_does_not_bring_the_scroll_bar_back_and_forth() {
+    let shown = Shown::shared();
+    let widths = Rc::new(RefCell::new(Vec::new()));
+    let (held, seen) = (shown.clone(), widths.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..12).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        held.borrow_mut().tiles.clear();
+        let whole = ui.available_width();
+        let grid = TileGrid::new("Library").column_rule(ColumnRule::Exactly(3)).caption(CaptionPlace::None).tail_body(|ui| {
+            let width = ui.available_width();
+            seen.borrow_mut().push(width);
+            let height = if width < whole - 1.0 { 1.0 } else { 40.0 };
+            ui.allocate_space(Vec2::new(width, height));
+        });
+        let out = grid.show_items(ui, &source, &mut |key, cx| {
+            held.borrow_mut().tiles.insert(*key, cx.rect);
+            Tile::new(format!("Tile {key}"))
+        });
+        held.borrow_mut().take(ui, &out);
+    });
+    fixture.room(Vec2::new(300.0, 2000.0)).settle();
+    let tiles = shown.borrow().tile(11).bottom() - shown.borrow().view.top();
+    fixture.room(Vec2::new(300.0, tiles - 2.0)).settle();
+    widths.borrow_mut().clear();
+    fixture.idle(4);
+    let seen = shown.borrow();
+    assert!(seen.fits(12) && (seen.end_room() - seen.bar).abs() < EPS, "the tiles fit beside the bar's room");
+    let widths = widths.borrow();
+    let first = *widths.first().expect("the body shows");
+    assert!(widths.iter().all(|width| (width - first).abs() < EPS), "the body keeps its width: {widths:?}");
+    assert!((seen.view.width() - first - seen.bar).abs() < EPS, "beside the bar's room: {first} of {:?}", seen.view);
 }
 
 /// Fitting uses the visible grouped arrangement and tails, rebuilds on room changes and retains pointer hit geometry.
@@ -895,12 +1103,49 @@ struct Shown {
     tiles: HashMap<usize, Rect>,
     view: Rect,
     grid: Vec<GridEvent<usize>>,
+    /// The width of a floating scroll bar's track.
+    bar: f32,
+    headers: Vec<(usize, Rect)>,
 }
 
 impl Shown {
     /// Nothing shown yet, shared between a fixture's frames and the trial.
     fn shared() -> Rc<RefCell<Self>> {
-        Rc::new(RefCell::new(Shown { tiles: HashMap::new(), view: Rect::NOTHING, grid: Vec::new() }))
+        Rc::new(RefCell::new(Shown { tiles: HashMap::new(), view: Rect::NOTHING, grid: Vec::new(), bar: 0.0, headers: Vec::new() }))
+    }
+
+    /// Keeps where the grid of `out` and its headers lie, and how wide its scroll bar is.
+    fn take(&mut self, ui: &egui::Ui, out: &TileGridOutput<usize>) {
+        self.view = out.response.response.rect;
+        self.bar = Env::of(ui).tokens.size.handle.sm;
+        self.headers.clone_from(&out.headers);
+    }
+
+    /// Whether all `count` tiles lie whole in the view.
+    fn fits(&self, count: usize) -> bool {
+        self.tiles.len() == count && self.tiles.values().all(|rect| self.view.expand(EPS).contains_rect(*rect))
+    }
+
+    /// The room between the tiles and the end edge of the view.
+    fn end_room(&self) -> f32 {
+        self.view.right() - self.tiles.values().map(Rect::right).fold(f32::NEG_INFINITY, f32::max)
+    }
+
+    /// The tiles leave the scroll bar's width at the end while the grid scrolls its `count` tiles. Tiles that all fit
+    /// take the whole width, or keep the room of the bar when they fit only beside it.
+    fn assert_ends_at_the_edge_or_the_bar(&self, count: usize) {
+        let room = self.end_room();
+        let beside = (room - self.bar).abs() < EPS;
+        assert!(self.bar > 0.0 && (beside || self.fits(count) && room.abs() < EPS), "{room} of room for a bar {} wide", self.bar);
+    }
+
+    /// The header of every group in view ends where the group's first tile starts, so headers and tiles come from one
+    /// layout.
+    fn assert_headers_meet_their_tiles(&self, starts: &[usize]) {
+        for (group, header) in &self.headers {
+            let first = self.tiles.get(&starts[*group]);
+            assert!(first.is_none_or(|tile| (tile.top() - header.bottom()).abs() < EPS), "{header:?} over {first:?}");
+        }
     }
 
     /// The tile whose centre is nearest `at`, and its rect.

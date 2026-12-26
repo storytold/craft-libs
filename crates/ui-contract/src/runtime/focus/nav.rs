@@ -1,24 +1,27 @@
 //! Focus movement: Tab and F6, roving groups, initial focus, restore, programmatic requests and focus after
 //! removal. Every movement reads last pass's registrations and returns the egui changes to apply.
 
-use super::{Act, BeginIn, DialogFocus, FocusOrigin, FocusTarget, Initial, PickedIn, State, Stop, StopKey, StopRec, TabReach};
+use super::{Act, BeginIn, DialogFocus, FocusOrigin, FocusTarget, Initial, PickedFocus, PickedIn, State, Stop, StopKey, StopRec, TabReach};
 use crate::runtime::egui::focus as egui_focus;
 use crate::runtime::egui::memory::FastMap;
 use craft_behavior::nav::step;
-use craft_behavior::{Arrows, MoveMods, NavMove, NavOutline, NavStep, ScopeKind};
+use craft_behavior::{Arrows, MoveMods, NavMove, NavOutline, NavShape, NavStep, ScopeKind};
 use egui::{Context, Id};
 use std::collections::HashSet;
 
-/// One Tab stop: a component or part, or a roving group entered at its arrival member.
+/// One Tab stop: a component or part, a roving group entered at its arrival member, or one row of a roving group whose
+/// rows are Tab entries of their own (`Roving::row_stops`), entered at its arrival member and holding the stops of
+/// that row's members.
 enum Entry {
     Stop(StopRec),
     Group(Id, StopRec),
+    Row(StopRec, Vec<StopKey>),
 }
 
 impl Entry {
     fn arrival(&self) -> &StopRec {
         match self {
-            Entry::Stop(rec) | Entry::Group(_, rec) => rec,
+            Entry::Stop(rec) | Entry::Group(_, rec) | Entry::Row(rec, _) => rec,
         }
     }
 
@@ -27,6 +30,7 @@ impl Entry {
         match self {
             Entry::Stop(rec) => rec.stop.key() == current.stop.key(),
             Entry::Group(group, _) => top == Some(*group),
+            Entry::Row(_, members) => members.contains(&current.stop.key()),
         }
     }
 }
@@ -42,15 +46,39 @@ enum Slot {
     Group(Id),
 }
 
-/// A roving group's members as a flat outline of enabled positions.
+/// The row of `group` that its member at `member` sits in, when the row is a Tab entry of its own: a row of the group
+/// (`Roving::row_of`), or the one row a group in a grid is (`Roving::grid`). `None` for every other group.
+fn tab_row(group: &super::Group, member: usize) -> Option<usize> {
+    if group.roving.grid.is_some() { Some(0) } else { group.roving.row_of(member) }
+}
+
+/// The last pass's bounds of the stops, by stop key (`pointer::stop_bounds`).
+type StopBounds = std::collections::HashMap<StopKey, egui::Rect>;
+
+/// The roving group that takes a move (`State::taker`).
+struct Taker {
+    group: super::Group,
+    /// The nested group the move passed out of, which is the member it starts from in `group`.
+    inner: Option<Id>,
+    /// The move in the group's reading direction.
+    mv: NavMove,
+    /// The grid `group` is a row of, when the move goes to the row above or below it (`Roving::grid`).
+    grid: Option<&'static str>,
+}
+
+/// A roving group's members as a flat outline of enabled positions, with each member's bounds for a spatial move.
 struct Members {
     len: usize,
     first_column: Option<usize>,
+    rects: Vec<Option<egui::Rect>>,
 }
 
 impl NavOutline for Members {
     fn len(&self) -> usize {
         self.len
+    }
+    fn rect(&self, at: usize) -> Option<egui::Rect> {
+        self.rects.get(at).copied().flatten()
     }
     fn first_column(&self) -> Option<usize> {
         self.first_column
@@ -87,6 +115,8 @@ struct Lists<'a> {
     stops: &'a [StopRec],
     groups: &'a FastMap<Id, super::Group>,
     row_sets: &'a [super::RowGroups],
+    /// The member each row of a group with `Roving::row_stops` last held the focus at (`State::row_focus`).
+    rows: &'a FastMap<(Id, usize), StopKey>,
 }
 
 impl Lists<'_> {
@@ -141,7 +171,8 @@ impl Lists<'_> {
     }
 
     /// The arrival member of a roving group: its selected member, else the first, entering a nested group at its own
-    /// arrival.
+    /// arrival. A group whose rows are Tab entries of their own (`Roving::row_stops`), or that is a row of a grid
+    /// (`Roving::grid`), has its first row's arrival in place of its first member.
     fn arrival(&self, group: &super::Group) -> Option<StopRec> {
         let mut group = *group;
         for _ in 0..MAX_NESTING {
@@ -150,7 +181,12 @@ impl Lists<'_> {
             if let Some(rec) = selected {
                 return Some(rec.clone());
             }
-            match self.slots(group.id).into_iter().next()? {
+            let slots = self.slots(group.id);
+            let first = match tab_row(&group, 0) {
+                Some(row) => self.row_member(&group, &slots, row)?,
+                None => slots.into_iter().next()?,
+            };
+            match first {
                 Slot::Stop(rec) => return Some(rec),
                 Slot::Group(id) => group = self.group(id)?,
             }
@@ -158,15 +194,76 @@ impl Lists<'_> {
         None
     }
 
-    /// The Tab entries among the stops `keep` takes: a roving group once, at its arrival member, a nested group within
-    /// its outermost group's entry; a collection's row groups none; another stop when Tab moves over all controls or
-    /// it holds text, unless only a press reaches it.
+    /// The index in `slots`, the members of `group`, of the member that `rec` is or sits in.
+    fn slot_index(&self, slots: &[Slot], rec: &StopRec, group: Id) -> Option<usize> {
+        match self.slot_in(rec, group)? {
+            Slot::Stop(own) => slots.iter().position(|slot| matches!(slot, Slot::Stop(member) if member.stop.key() == own.stop.key())),
+            Slot::Group(nested) => slots.iter().position(|slot| matches!(slot, Slot::Group(id) if *id == nested)),
+        }
+    }
+
+    /// The row of `group` that `rec` sits in, when each row of the group is its own Tab entry (`tab_row`).
+    fn row_of(&self, rec: &StopRec, group: &super::Group) -> Option<usize> {
+        tab_row(group, 0)?;
+        let slots = self.slots(group.id);
+        tab_row(group, self.slot_index(&slots, rec, group.id)?)
+    }
+
+    /// Where Tab enters `row` of `group`, whose members are `slots`: the stop the row last held the focus at, which
+    /// may sit in a nested group of the row, else the row's first member. `None` for a row with no member.
+    fn row_member(&self, group: &super::Group, slots: &[Slot], row: usize) -> Option<Slot> {
+        let in_row = |index: usize| tab_row(group, index) == Some(row);
+        let noted = self
+            .rows
+            .get(&(group.id, row))
+            .and_then(|key| self.stops.iter().find(|rec| rec.stop.key() == *key && self.slot_index(slots, rec, group.id).is_some_and(in_row)));
+        if let Some(rec) = noted {
+            return Some(Slot::Stop(rec.clone()));
+        }
+        slots.iter().enumerate().find(|(index, _)| in_row(*index)).map(|(_, slot)| slot.clone())
+    }
+
+    /// The Tab entries of `group`, whose rows are Tab entries of their own: one per row, each entered at its
+    /// arrival member (`row_member`) and holding the stops of its members.
+    fn row_entries(&self, group: &super::Group) -> Vec<Entry> {
+        let slots = self.slots(group.id);
+        let mut rows: Vec<(usize, Vec<StopKey>)> = Vec::new();
+        for rec in self.stops {
+            let Some(row) = self.slot_index(&slots, rec, group.id).and_then(|index| group.roving.row_of(index)) else { continue };
+            match rows.iter_mut().find(|(known, _)| *known == row) {
+                Some((_, members)) => members.push(rec.stop.key()),
+                None => rows.push((row, vec![rec.stop.key()])),
+            }
+        }
+        rows.into_iter()
+            .filter_map(|(row, members)| {
+                let arrival = match self.row_member(group, &slots, row)? {
+                    Slot::Stop(rec) => rec,
+                    Slot::Group(id) => self.arrival(&self.group(id)?)?,
+                };
+                Some(Entry::Row(arrival, members))
+            })
+            .collect()
+    }
+
+    /// The Tab entries among the stops `keep` takes: a roving group once, at its arrival member, or once per row where
+    /// its rows are Tab entries of their own (`Roving::row_stops`), each where its first kept stop stands, so a stop
+    /// between two rows comes between them; a nested group within its outermost group's entry;
+    /// a collection's row groups none; another stop when Tab moves over all controls or it holds text, unless only a
+    /// press reaches it.
     fn entries(&self, keep: impl Fn(&StopRec) -> bool, all_controls: bool) -> Vec<Entry> {
         let mut seen = HashSet::new();
+        let mut rows: FastMap<Id, Vec<Entry>> = FastMap::default();
         let mut out = Vec::new();
         for rec in self.stops.iter().filter(|rec| keep(rec)) {
             match rec.stop.group.and_then(|group| self.group(self.outermost(group))) {
                 Some(group) if group.row => {}
+                Some(group) if group.roving.row_of(0).is_some() => {
+                    let left = rows.entry(group.id).or_insert_with(|| self.row_entries(&group));
+                    if let Some(at) = left.iter().position(|row| row.holds(rec, None)) {
+                        out.push(left.remove(at));
+                    }
+                }
                 Some(group) => {
                     if let Some(arrival) = seen.insert(group.id).then(|| self.arrival(&group)).flatten() {
                         out.push(Entry::Group(group.id, arrival));
@@ -188,26 +285,32 @@ impl State {
         self.last_scopes = std::mem::take(&mut self.scopes);
         self.last_scope_order = std::mem::take(&mut self.scope_order);
         self.last_groups = std::mem::take(&mut self.groups);
+        // A row's last focused member is the group's to keep only while the group shows.
+        let shown = &self.last_groups;
+        self.row_focus.retain(|(group, _), _| shown.contains_key(group));
         self.last_row_sets = std::mem::take(&mut self.row_sets);
         self.last_docs = std::mem::take(&mut self.docs);
         self.open.clear();
         self.body_from.clear();
         self.body_end.clear();
         self.slots.clear();
+        // A window the last pass's cycle brought forward is its owner's to take in that pass only.
+        self.brought = None;
         self.entered = false;
         self.asked = false;
         self.candidates_seen = 0;
         self.host_canvases.clear();
+        self.last_empty_canvas = std::mem::take(&mut self.empty_canvas);
     }
 
     /// The registrations of last pass, which Tab and the arrows move over.
     fn last(&self) -> Lists<'_> {
-        Lists { stops: &self.last_stops, groups: &self.last_groups, row_sets: &self.last_row_sets }
+        Lists { stops: &self.last_stops, groups: &self.last_groups, row_sets: &self.last_row_sets, rows: &self.row_focus }
     }
 
     /// The registrations of the running pass so far.
     fn this(&self) -> Lists<'_> {
-        Lists { stops: &self.stops, groups: &self.groups, row_sets: &self.row_sets }
+        Lists { stops: &self.stops, groups: &self.groups, row_sets: &self.row_sets, rows: &self.row_focus }
     }
 
     /// The registered roving group `id` of last pass: a plain group, else one of a collection's row groups.
@@ -247,6 +350,64 @@ impl State {
         self.focus_stop_from(rec, FocusOrigin::Request)
     }
 
+    /// [`focus_stop`](Self::focus_stop) for a stop that gets back the focus something opened from it took: it is still
+    /// a pressed one when a press had focused it (`State::pressed`).
+    pub(super) fn give_back(&mut self, rec: StopRec) -> Vec<Act> {
+        self.focus_stop_from(rec, FocusOrigin::Returned)
+    }
+
+    /// Keeps `State::pressed` over a move of the focus onto `rec` that `origin` made.
+    fn note_reached(&mut self, rec: &StopRec, origin: FocusOrigin) {
+        match origin {
+            FocusOrigin::Press => self.note_pressed(rec),
+            FocusOrigin::Request | FocusOrigin::Open => self.pressed.retain(|pressed| *pressed != rec.stop.key()),
+            FocusOrigin::Returned | FocusOrigin::Removal => {}
+        }
+    }
+
+    /// Notes that a press reached the stop `rec`, and drops the noted stops that neither pass shows.
+    pub(super) fn note_pressed(&mut self, rec: &StopRec) {
+        let key = rec.stop.key();
+        let mut pressed = std::mem::take(&mut self.pressed);
+        pressed.retain(|known| *known != key && self.find_stop(*known).is_some());
+        pressed.push(key);
+        self.pressed = pressed;
+    }
+
+    /// Whether `rec`, a stop that a press reached, went with a floating window the shell hid. The user had left the
+    /// window's opener for it with the pointer, so only the document canvas gets the focus back: on another control the
+    /// next Tab would walk the controls and not show the panels again.
+    fn hidden_after_press(&self, rec: &StopRec) -> bool {
+        self.pressed.contains(&rec.stop.key()) && self.hidden_windows.iter().any(|(_, window)| self.within(rec.scope, *window))
+    }
+
+    /// Keeps `State::hidden_windows` at the end of a pass of `frame`: a floating tool window that went in the frame a
+    /// shell hid its floating windows is hidden with them. One that shows is taken out in a later frame, since each pass
+    /// of the frame it comes back in reads it.
+    fn note_hidden_windows(&mut self, frame: u64) {
+        let shows = |id: &Id| self.scopes.get(id).is_some_and(|scope| !scope.closing);
+        let changed = || self.floating_changed.iter().filter(|(at, ..)| *at == frame);
+        if changed().next().is_none() {
+            self.hidden_windows.retain(|(_, window)| !shows(window));
+            return;
+        }
+        for (_, shell, _) in changed().filter(|(.., shown)| !shown) {
+            for (window, scope) in &self.last_scopes {
+                let hidden = scope.policy.initial == Initial::KeyboardControl && !shows(window);
+                if hidden && !self.hidden_windows.contains(&(*shell, *window)) {
+                    self.hidden_windows.push((*shell, *window));
+                }
+            }
+        }
+    }
+
+    /// Whether `rec` is the document canvas or a control in its arena (`Stop::arena`). The root that holds the focus does
+    /// not tell: a text field on the canvas has its own, and controls beside the canvas can share the one it sits in.
+    fn on_canvas(&self, rec: &StopRec) -> bool {
+        let on = |canvas: &StopRec| canvas.stop.id == rec.stop.id || rec.stop.arena == Some(canvas.stop.id);
+        self.stops.iter().chain(&self.last_stops).any(|canvas| canvas.stop.keys.chrome_key && on(canvas))
+    }
+
     /// [`focus_stop`](Self::focus_stop) with what moved focus there. A row that takes the focus back from its removed
     /// child is not revealed: nothing chose to show it.
     fn focus_stop_from(&mut self, rec: StopRec, origin: FocusOrigin) -> Vec<Act> {
@@ -279,14 +440,19 @@ impl State {
     fn enter_stop_from(&mut self, rec: StopRec, origin: FocusOrigin, source: Option<&StopRec>) -> Vec<Act> {
         match source {
             Some(from) => self.note_entry_from(&rec, from),
+            // The focus given back enters nothing: the scopes around the stop keep the openers they had, not the menu
+            // bar or the menu it comes from.
+            None if origin == FocusOrigin::Returned => {}
             None => self.note_entry(&rec),
         }
+        self.note_row(&rec);
         let stop = &rec.stop;
         let moved = self.focus_now != Some(stop.root) || self.focused.get(&stop.root) != Some(&stop.key());
         if moved {
+            self.note_reached(&rec, origin);
             self.arrived = Some((self.frame, stop.key(), origin));
             // This is the event source; held focus and pointer/removal moves are not keyboard arrivals.
-            let asked = matches!(origin, FocusOrigin::Request | FocusOrigin::Open);
+            let asked = matches!(origin, FocusOrigin::Request | FocusOrigin::Open | FocusOrigin::Returned);
             self.own_arrival = asked.then(|| stop.key());
             // A focus move that an app command's key made shows where the focus went.
             self.visible |= asked && self.keyed;
@@ -294,6 +460,21 @@ impl State {
         self.focused.insert(stop.root, stop.key());
         self.focus_now = Some(stop.root);
         vec![focus_act(stop)]
+    }
+
+    /// Notes `rec` as the member its row last held the focus at, where its outermost roving group makes each row a Tab
+    /// entry of its own (`Roving::row_stops`) or is a row of a grid (`Roving::grid`): every focus move (Tab, an arrow, a press, a request) comes through
+    /// `enter_stop_from`, so Tab comes back to the row there. Last pass's registrations place the stop, else the running
+    /// pass's (a stop a request awaited).
+    fn note_row(&mut self, rec: &StopRec) {
+        let Some(at) = rec.stop.group else { return };
+        let row = [self.last(), self.this()].into_iter().find_map(|lists| {
+            let group = lists.group(lists.outermost(at))?;
+            Some((group.id, lists.row_of(rec, &group)?))
+        });
+        if let Some(row) = row {
+            self.row_focus.insert(row, rec.stop.key());
+        }
     }
 
     /// Focus moving to `rec` from outside a scope that traps nothing and restores focus (a layer that Tab reaches, such as
@@ -520,29 +701,76 @@ impl State {
     /// F6: the first stop of the next pane, with its label as the announcement. Inside a trapping scope (a modal
     /// dialog or a popup, also when nothing in it is focused) F6 moves nothing and announces nothing: a pane move
     /// would carry the focus out of the trap, which only closing the dialog may do.
-    pub(super) fn pane(&mut self, forward: bool, all_controls: bool) -> (Vec<Act>, Vec<String>) {
+    ///
+    /// With `windows` it is the window cycle: a pane that holds windows (`focus::pane_windows`) is a place for each of
+    /// them, and the cycle lands on the next window, the pane's shown one or one behind it. Its owner brings it to the
+    /// front (`take_brought`); a window behind takes focus on the pane's first stop at the end of this pass, which shows it.
+    pub(super) fn pane(&mut self, forward: bool, all_controls: bool, windows: bool) -> (Vec<Act>, Vec<String>) {
         let current = self.stop_of_focus();
         if self.trap_of(current.as_ref()).is_some() {
             return (Vec::new(), Vec::new());
         }
+        let held = |id: &Id| self.last_scopes.get(id).and_then(|scope| scope.windows.clone()).filter(|_| windows);
         let panes: Vec<Id> = self
             .last_scope_order
             .iter()
             .copied()
             .filter(|id| self.last_scopes.get(id).is_some_and(|scope| scope.policy.kind == ScopeKind::Pane))
             .collect();
+        // A pane around panes that hold windows (a floating window around its groups) is no place of the cycle: their
+        // windows are its places.
+        let holders: Vec<Id> = panes.iter().copied().filter(|id| held(id).is_some()).collect();
+        let places: Vec<(Id, Option<u64>)> = panes
+            .iter()
+            .copied()
+            .filter(|id| holders.contains(id) || !holders.iter().any(|inner| self.within(Some(*inner), *id)))
+            .flat_map(|id| match held(&id) {
+                Some(held) => held.windows.iter().map(|window| (id, Some(window.key))).collect(),
+                None => vec![(id, None)],
+            })
+            .collect();
         let here = current.as_ref().and_then(|rec| self.pane_of(rec));
-        let at = here.and_then(|pane| panes.iter().position(|id| *id == pane));
+        let at = here.and_then(|pane| {
+            let shown = held(&pane).map(|held| held.shown);
+            places
+                .iter()
+                .position(|(id, key)| *id == pane && key.is_none_or(|key| Some(key) == shown))
+                .or_else(|| places.iter().position(|(id, _)| *id == pane))
+                // Focus on a pane around the places (a floating window's own controls): the first place inside it.
+                .or_else(|| places.iter().position(|(id, _)| self.within(Some(*id), pane)))
+        });
         let next = match (at, forward) {
-            (Some(at), true) => (at + 1) % panes.len(),
-            (Some(at), false) => (at + panes.len() - 1) % panes.len(),
+            (Some(at), true) => (at + 1) % places.len(),
+            (Some(at), false) => (at + places.len() - 1) % places.len(),
             (None, true) => 0,
-            (None, false) => panes.len().saturating_sub(1),
+            (None, false) => places.len().saturating_sub(1),
         };
-        let Some(pane) = panes.get(next).copied() else { return (Vec::new(), Vec::new()) };
+        let Some((pane, key)) = places.get(next).copied() else { return (Vec::new(), Vec::new()) };
+        let held = held(&pane);
+        let window = key.zip(held.as_ref()).and_then(|(key, held)| held.windows.iter().find(|window| window.key == key));
+        let label = match window {
+            Some(window) => Some(window.label.to_string()),
+            None => self.last_scopes.get(&pane).and_then(|scope| scope.label.as_ref()).map(|label| label.to_string()),
+        };
+        if let (Some(held), Some(key)) = (held.as_ref(), key) {
+            self.brought = Some((held.owner, key));
+            if key != held.shown {
+                self.enter_pane = Some(pane);
+                self.press.by_keys = true;
+                return (Vec::new(), label.into_iter().collect());
+            }
+        }
         let Some(entry) = self.entries(Some(pane), all_controls).into_iter().next() else { return (Vec::new(), Vec::new()) };
-        let label = self.last_scopes.get(&pane).and_then(|scope| scope.label.as_ref()).map(|label| label.to_string());
         (self.focus_stop(entry.arrival().clone()), label.into_iter().collect())
+    }
+
+    /// The first Tab entry of the pane `pane` among the running pass's stops, where the pass shows it.
+    fn pane_entry(&self, pane: Id, all_controls: bool) -> Option<StopRec> {
+        if !self.scopes.contains_key(&pane) {
+            return None;
+        }
+        let entries = self.this().entries(|rec| self.within(rec.scope, pane), all_controls);
+        entries.first().map(|entry| entry.arrival().clone())
     }
 
     pub(super) fn pane_of(&self, rec: &StopRec) -> Option<Id> {
@@ -557,7 +785,8 @@ impl State {
         None
     }
 
-    pub(super) fn apply_target(&mut self, target: FocusTarget) -> Vec<Act> {
+    /// Moves the focus to `target`; `origin` says whether a request asks for it or the target gets it back.
+    pub(super) fn apply_target(&mut self, target: FocusTarget, origin: FocusOrigin) -> Vec<Act> {
         let key = match target {
             FocusTarget::Id(id) => (id, None),
             FocusTarget::Part(id, part) => (id, Some(part)),
@@ -573,7 +802,7 @@ impl State {
             None => self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.id == key.0).cloned(),
         });
         match found {
-            Some(rec) => self.focus_stop(rec),
+            Some(rec) => self.focus_stop_from(rec, origin),
             // An app's own widget, or a stop that registers later in this pass, which then takes the focus.
             None => {
                 self.revealed = Some(key);
@@ -584,12 +813,10 @@ impl State {
         }
     }
 
-    /// A roving move of the group of `from`: focus moves to the member the navigation core picks. A one-line text
-    /// stop in the body of a group that moves with Up and Down only, which it did not join, hands the group those
-    /// keys: they enter the group at its first or last member. A move a nested group does not take passes to its
-    /// parent, which steps from the nested group as one member and enters a nested group at its arrival member.
-    fn roving_move(&mut self, from: StopKey, mv: NavMove, mods: MoveMods, horizontal: bool) -> Option<Vec<Act>> {
-        let current = self.find_stop(from)?;
+    /// The group that takes a move from `current`, `None` when no group does. A one-line text stop in the body of a
+    /// group that moves with Up and Down only, which it did not join, hands the group those keys. A move a nested group
+    /// does not take passes to its parent.
+    fn taker(&self, current: &StopRec, (mv, mods, horizontal): (NavMove, MoveMods, bool)) -> Option<Taker> {
         let (mut group, member) = match current.stop.group {
             Some(group) => (self.group(group)?, true),
             None => (self.group(current.stop.body?)?, false),
@@ -608,26 +835,47 @@ impl State {
             (true, NavMove::Forward) => NavMove::Back,
             (_, mv) => mv,
         };
-        // The nested group the move passed out of, which is the member it starts from in `group`.
         let mut inner = None;
-        for _ in 0..MAX_NESTING {
-            if group.roving.takes(along(&group), mods) {
-                break;
+        for _ in 0..=MAX_NESTING {
+            let taken = along(&group);
+            if group.roving.takes(taken, mods) {
+                return Some(Taker { group, inner, mv: taken, grid: None });
+            }
+            if let Some(grid) = group.roving.grid
+                && matches!(mv, NavMove::Up | NavMove::Down)
+            {
+                return Some(Taker { group, inner, mv, grid: Some(grid) });
             }
             let parent = self.group(group.parent?)?;
             inner = Some(group.id);
             group = parent;
         }
-        let mv = along(&group);
-        if !group.roving.takes(mv, mods) {
-            return None;
+        None
+    }
+
+    /// A roving move from `current` in the group that takes it (`taker`): focus moves to the member the navigation core
+    /// picks. A text stop that hands its keys to the group enters it at its first or last member. A move that passed out
+    /// of a nested group steps from that group as one member, and enters a nested group at its arrival member. A
+    /// spatial move also weighs the members of the children of a scroll area beside the one `current` is in that did not
+    /// run (`beside`), as that child's members stand moved to their place; one it picks runs and takes the focus at
+    /// that member's place (`awaited_child`).
+    fn roving_move(
+        &mut self,
+        current: &StopRec,
+        Taker { group, inner, mv, grid }: Taker,
+        mods: MoveMods,
+        bounds: &StopBounds,
+        beside: Option<&crate::runtime::lazy::Beside>,
+    ) -> Option<Vec<Act>> {
+        if let Some(grid) = grid {
+            return Some(self.grid_move(&group, grid, current, mv == NavMove::Down));
         }
         let members = self.last().slots(group.id);
         let at = match inner {
             Some(inner) => members.iter().position(|slot| matches!(slot, Slot::Group(id) if *id == inner)),
             // A lead that names a component whose parts form a nested group (a menu's active row) is that group.
             None => {
-                let lead = group.lead.unwrap_or(from);
+                let lead = group.lead.unwrap_or(current.stop.key());
                 members.iter().position(|slot| match slot {
                     Slot::Stop(rec) => rec.stop.key() == lead,
                     Slot::Group(id) => self.last_stops.iter().any(|rec| rec.stop.group == Some(*id) && rec.stop.id == lead.0),
@@ -637,9 +885,48 @@ impl State {
         if group.row && mv == NavMove::Back && at == Some(0) {
             return Some(self.row_owner(&group).map(|rec| self.focus_stop(rec)).unwrap_or_default());
         }
-        let mut state = group.roving.state(at);
-        match step(group.roving.shape, &Members { len: members.len(), first_column: group.roving.first_column }, &mut state, mv, mods) {
+        // A tall control's centre may be farther down than a control one column over. Keep vertical arrows
+        // in a declared column, including at its ends. Other spatial groups still use the whole layout.
+        let column = match (group.roving.shape, mv) {
+            (NavShape::Spatial, NavMove::Up | NavMove::Down) => current.stop.column,
+            _ => None,
+        };
+        let in_column = |rec: &StopRec| column.is_none() || rec.stop.column == column;
+        // A member's place: a stop's own bounds, a nested group's the union of its stops'.
+        let rects: Vec<_> = members
+            .iter()
+            .map(|slot| match slot {
+                Slot::Stop(rec) if !in_column(rec) => None,
+                Slot::Stop(rec) => bounds.get(&rec.stop.key()).copied(),
+                Slot::Group(id) => self
+                    .last_stops
+                    .iter()
+                    .filter(|rec| rec.stop.group == Some(*id) && in_column(rec))
+                    .filter_map(|rec| bounds.get(&rec.stop.key()).copied())
+                    .reduce(|all, next| all.union(next)),
+            })
+            .collect();
+        // Home and End go to the group's ends among its members, not past them.
+        let unbuilt = match (group.roving.shape, beside) {
+            (NavShape::Spatial, Some(beside)) if column.is_none() && !matches!(mv, NavMove::Start | NavMove::End) => {
+                self.unbuilt_members(&members, &rects, beside)
+            }
+            _ => Vec::new(),
+        };
+        // The unbuilt members come first, so a member that stands where one of them would (a fixed strip beside the
+        // scrolled ones) does not skip the child in between.
+        let skip = unbuilt.len();
+        let rects = unbuilt.iter().map(|(rect, ..)| Some(*rect)).chain(rects).collect();
+        let outline = Members { len: skip + members.len(), first_column: group.roving.first_column, rects };
+        let mut state = group.roving.state(at.map(|at| at + skip));
+        match step(group.roving.shape, &outline, &mut state, mv, mods) {
+            NavStep::Moved(to) if to < skip => {
+                let (_, child, place) = unbuilt[to];
+                self.awaited_child = Some((child, place));
+                Some(Vec::new())
+            }
             NavStep::Moved(to) => {
+                let to = to - skip;
                 let arrival = match &members[to] {
                     Slot::Stop(rec) => Some(rec.clone()),
                     Slot::Group(id) => self.group(*id).and_then(|nested| self.arrival(&nested)),
@@ -649,6 +936,49 @@ impl State {
             NavStep::Stay if group.roving.hands_back => None,
             _ => Some(Vec::new()),
         }
+    }
+
+    /// The members a spatial move weighs in the children `beside` names that did not run: each member of the group the
+    /// child holding the moving stop registered, with its place moved by how far each such child lies from that one,
+    /// that child, and the member's place among the child's stops. A nested group stands as its first stop there.
+    fn unbuilt_members(&self, members: &[Slot], rects: &[Option<egui::Rect>], beside: &crate::runtime::lazy::Beside) -> Vec<(egui::Rect, Id, usize)> {
+        let place = |key: StopKey| beside.stops.iter().position(|stop| *stop == key);
+        let mut unbuilt = Vec::new();
+        for (slot, rect) in members.iter().zip(rects) {
+            let first = match slot {
+                Slot::Stop(rec) => place(rec.stop.key()),
+                Slot::Group(id) => self.last_stops.iter().filter(|rec| rec.stop.group == Some(*id)).find_map(|rec| place(rec.stop.key())),
+            };
+            if let (Some(rect), Some(first)) = (rect, first) {
+                unbuilt.extend(beside.unbuilt.iter().map(|(child, by)| (rect.translate(*by), *child, first)));
+            }
+        }
+        unbuilt
+    }
+
+    /// Up or Down from `current` in `row`, a row of the grid `grid` (`Roving::grid`): focus moves to the member at the
+    /// same place in the row above or below, or to that row's last member where the row is shorter. The first and the
+    /// last row keep the focus.
+    fn grid_move(&mut self, row: &super::Group, grid: &str, current: &StopRec, down: bool) -> Vec<Act> {
+        let lists = self.last();
+        let mut rows: Vec<super::Group> = Vec::new();
+        for rec in lists.stops {
+            let Some(group) = rec.stop.group.and_then(|group| lists.group(lists.outermost(group))) else { continue };
+            if group.roving.grid == Some(grid) && rows.iter().all(|known| known.id != group.id) {
+                rows.push(group);
+            }
+        }
+        let at = rows.iter().position(|known| known.id == row.id);
+        let beside = at.and_then(|at| if down { at.checked_add(1) } else { at.checked_sub(1) });
+        let Some(to) = beside.and_then(|at| rows.get(at)) else { return Vec::new() };
+        let place = lists.slot_index(&lists.slots(row.id), current, row.id).unwrap_or(0);
+        let members = lists.slots(to.id);
+        let arrival = match members.get(place).or(members.last()) {
+            Some(Slot::Stop(rec)) => Some(rec.clone()),
+            Some(Slot::Group(id)) => lists.group(*id).and_then(|nested| lists.arrival(&nested)),
+            None => None,
+        };
+        arrival.map(|rec| self.focus_stop(rec)).unwrap_or_default()
     }
 
     /// The stop of the collection a row group belongs to.
@@ -772,20 +1102,24 @@ impl State {
         }
     }
 
-    /// The opener of a scope that went away, or plays its exit, while focus was inside it.
+    /// The opener of a scope that went away, or plays its exit, while focus was inside it; `None` also where the shell hid
+    /// the scope after a press in it (`hidden_after_press`).
     pub(super) fn restored_focus(&self, focused: Option<Id>) -> Option<StopRec> {
         let root = focused?;
         let key = *self.focused.get(&root).unwrap_or(&(root, None));
         let inside = self.last_stops.iter().find(|rec| rec.stop.key() == key)?;
         let opener = self.opener_back(inside.scope, |id| self.scopes.get(&id).is_none_or(|now| now.closing))?;
-        self.stops.iter().find(|rec| rec.stop.key() == opener).cloned()
+        let opener = self.stops.iter().find(|rec| rec.stop.key() == opener)?;
+        (!self.hidden_after_press(inside) || self.on_canvas(opener)).then(|| opener.clone())
     }
 
     /// Where a pick returns focus before its command runs: the pick closes the menus the walk out of the layer it ran
     /// in crosses (`walk_out`), or the modal layer it was picked in, so focus goes to the opener of the outermost scope
-    /// that closes, or to the stop a menu bar took focus from when that opener is the bar. `None` when focus is in
+    /// that closes, or to the stop a menu bar took focus from when that opener is the bar. A menu bar that took focus
+    /// from no stop (a title the pointer opened, F10 with nothing focused) does not keep it: the focus leaves the menus
+    /// for none, as before the bar had it, so the bar takes no more keys (Escape among them). `None` when focus is in
     /// nothing the pick closes.
-    pub(super) fn picked_focus(&mut self, picked: PickedIn) -> Option<StopRec> {
+    pub(super) fn picked_focus(&mut self, picked: PickedIn) -> Option<PickedFocus> {
         let inside = self.stop_of_focus()?;
         let mut opener = match picked {
             PickedIn::Menus(layer) => {
@@ -802,8 +1136,10 @@ impl State {
         {
             self.bar_return = None;
             opener = held;
+        } else if [self.menu_bar, self.record.menu_bar].contains(&Some(opener.0)) {
+            return Some(PickedFocus::Leave(inside.stop.root));
         }
-        self.find_stop(opener)
+        self.find_stop(opener).map(PickedFocus::To)
     }
 
     /// Whether the scope `from` is `scope` or sits inside it.
@@ -915,9 +1251,9 @@ pub(super) fn focus_act(stop: &Stop) -> Act {
     // on it. Every other widget of the app's own keeps Escape by its own egui filter.
     let escape = (stop.host && !stop.automatic()) || keys.claims.iter().any(|chord| chord.key == craft_keymap::Key::Escape);
     let filter = egui_focus::filter(
-        keys.keep == super::KeepKeys::Tab,
-        roving || matches!(keys.keep, super::KeepKeys::InlineArrows | super::KeepKeys::BlockArrows),
-        roving || keys.keep == super::KeepKeys::BlockArrows,
+        keys.keep.keeps_tab(),
+        roving || keys.keep == super::KeepKeys::InlineArrows || keys.keep.keeps_block_arrows(),
+        roving || keys.keep.keeps_vertical_arrows(),
         escape,
     );
     Act::Focus(stop.root, filter)
@@ -936,13 +1272,30 @@ fn cycle(entries: &[Entry], current: Option<&StopRec>, top: Option<Id>, forward:
     })
 }
 
-/// Puts the stops of the innermost open scope in Tab order: the body's, then the footer's, then the header's.
+/// Puts the stops of the innermost open scope in Tab order: the body's, then the footer's, then the header's, so a
+/// dialog's or a window's title row comes last. A pane in the page (not a layer's scope) keeps its regions in reading
+/// order, as the page around it does: its header (a dock group's tabs, a section's title row) comes before its body.
 /// Inner scopes closed already and lie within one region, so they move with it. Returns how many stops the body holds,
-/// now the scope's first ones; `None` when the scope marked no body.
+/// now the scope's first ones; `None` when the scope marked no body or keeps reading order.
 pub(super) fn order_regions(state: &mut State) -> Option<usize> {
     let (scope, first) = state.open.last().copied()?;
     let body_end = state.body_end.remove(&scope);
-    let (body, _) = state.body_from.remove(&scope)?;
+    let (body, owner) = state.body_from.remove(&scope)?;
+    if state.scopes.get(&scope).is_some_and(|rec| rec.policy.kind == ScopeKind::Pane && rec.entering.is_none()) {
+        // A pane a popup or a dialog shows (a dock group in an iconic column's flyout) is that layer's body where the
+        // layer passed its body on and marked none: the layer opens on the pane's body, not on its header.
+        let around = state.open.iter().rev().nth(1).map(|(around, _)| *around);
+        if let Some(around) = around
+            && !state.body_from.contains_key(&around)
+            && state.scopes.get(&around).is_some_and(|rec| matches!(rec.policy.kind, ScopeKind::Popup | ScopeKind::Dialog))
+        {
+            state.body_from.insert(around, (body, owner));
+            if let Some(end) = body_end {
+                state.body_end.insert(around, end);
+            }
+        }
+        return None;
+    }
     let end = state.stops.len();
     let first = first.min(end);
     let body = body.clamp(first, end);
@@ -954,7 +1307,9 @@ pub(super) fn order_regions(state: &mut State) -> Option<usize> {
 /// many of the scope's first stops are its body's (`order_regions`), `None` for all of them.
 pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) -> Vec<Act> {
     let Some((scope, first)) = state.open.pop() else { return Vec::new() };
-    let Some((policy, entering)) = state.scopes.get(&scope).map(|rec| (rec.policy, rec.entering)) else { return Vec::new() };
+    let Some((policy, entering, opened)) = state.scopes.get(&scope).map(|rec| (rec.policy, rec.entering, rec.opener.is_some())) else {
+        return Vec::new();
+    };
     let new = match entering {
         Some(appears) => appears,
         None => {
@@ -984,6 +1339,9 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
     let initial = match policy.initial {
         Initial::FirstField if state.dialog_focus == DialogFocus::Unfocused && policy.kind == ScopeKind::Dialog => Initial::Keep,
         Initial::Field => Initial::FirstField,
+        // Its opener is a stop only where the keyboard had one (`focus::opener`).
+        Initial::KeyboardControl if opened => Initial::Control,
+        Initial::KeyboardControl => Initial::Keep,
         initial => initial,
     };
     let in_body = matches!(initial, Initial::FirstField | Initial::Control)
@@ -1027,8 +1385,8 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
     state.press.rotate(input.focused);
     let mut acts = Vec::new();
     let mut announcements = Vec::new();
-    if let Some(target) = state.pending.take() {
-        acts.extend(state.apply_target(target));
+    if let Some((target, origin)) = state.pending.take() {
+        acts.extend(state.apply_target(target, origin));
     }
     for forward in input.nav.tabs {
         // The stop the Tab leaves is the one focus is on now: a request this pass applied above may have moved it on
@@ -1044,8 +1402,9 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
         }
         acts.extend(moved);
     }
-    for forward in input.nav.panes {
-        let (moved, said) = state.pane(forward, input.tab_all_controls);
+    let panes = input.nav.panes.into_iter().map(|forward| (forward, false));
+    for (forward, windows) in panes.chain(input.nav.windows.into_iter().map(|forward| (forward, true))) {
+        let (moved, said) = state.pane(forward, input.tab_all_controls, windows);
         state.press.by_keys |= !moved.is_empty();
         acts.extend(moved);
         announcements.extend(said);
@@ -1062,6 +1421,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
     // The moves below belong to the next frame's passes.
     state.frame = frame + 1;
     state.hand_on_orphaned_openers();
+    state.note_hidden_windows(frame);
     let mut acts = state.apply_press(focused, on_app_widget);
     // A layer that appeared in this pass took focus already, and a component that asked for it in this pass has it: the
     // press of the pass does not take it back.
@@ -1070,9 +1430,13 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
     }
     if acts.is_empty() {
         acts = match state.restored_focus(focused) {
-            Some(rec) => state.focus_stop(rec),
+            Some(rec) => state.give_back(rec),
             None => state.removed_focus(focused).unwrap_or_default(),
         };
+    }
+    // The window the window cycle brought forward in this pass shows now: the first stop of its pane takes the focus.
+    if let Some(rec) = state.enter_pane.take().and_then(|pane| state.pane_entry(pane, state.tab_all_controls)) {
+        acts = state.focus_stop(rec);
     }
     let now = acts.last().map_or(focused, |act| match act {
         Act::Focus(id, _) => Some(*id),
@@ -1107,7 +1471,18 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
 /// Applies a roving move of the group that `from` belongs to. `None` when `from` is no group member or the
 /// group does not take the move; the caller then routes the move to the component.
 pub(crate) fn roving_move(ctx: &Context, from: StopKey, mv: NavMove, mods: MoveMods, horizontal: bool) -> Option<()> {
-    let acts = super::with(ctx, |state| state.roving_move(from, mv, mods, horizontal))?;
+    let (current, taker) = super::with(ctx, |state| {
+        let current = state.find_stop(from)?;
+        let taker = state.taker(&current, (mv, mods, horizontal))?;
+        Some((current, taker))
+    })?;
+    // Up and Down in a declared column can reveal a member beyond the viewport. Its hit area
+    // may be completely clipped, so navigate by the controls' layout before scrolling them in. The
+    // same holds for a move that a group of placed rows takes, and not for one a group nested in it takes.
+    let in_column = matches!(mv, NavMove::Up | NavMove::Down) && current.stop.column.is_some();
+    let bounds = crate::runtime::pointer::stop_bounds(ctx, in_column || taker.group.roving.shape == NavShape::PlacedRows);
+    let beside = crate::runtime::lazy::beside(ctx, from);
+    let acts = super::with(ctx, |state| state.roving_move(&current, taker, mods, &bounds, beside.as_ref()))?;
     super::apply(ctx, acts);
     Some(())
 }

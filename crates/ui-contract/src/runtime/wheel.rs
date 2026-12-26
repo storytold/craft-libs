@@ -528,6 +528,7 @@ impl State {
                         || (taker.field && focused == Some(taker.owner))
                 })
             })
+            .filter_map(|taker| taker.for_mods(turn.read.mods))
             .map(|mut taker| {
                 if hidden.contains(&taker.owner) && latched.continuing != Some(taker.owner) && latched.scroll != Some(taker.owner) {
                     taker.rect = Rect::NOTHING;
@@ -925,7 +926,8 @@ fn turns(ctx: &Context, frame: &PointerFrame) -> SmallVec<[Turn; 3]> {
             .rotation(rotation)
             .touch_rotation(touch_rotation)
             .touch_pan(touch_pan)
-            .touch_fingers(touch_fingers);
+            .touch_fingers(touch_fingers)
+            .touch_center(touch.map(|touch| touch.center));
         let device_end = wheel_in.is_some() && matches!(read.phase, WheelPhase::End | WheelPhase::Cancel);
         let held = input::pass_held_mods(ctx, HeldSpan::FromWheel(span));
         Turn { side, span, captured, read, share, device_end, held, passed: input::pass_held_mods(ctx, HeldSpan::Pass(span)) }
@@ -1004,6 +1006,7 @@ fn join(first: Wheel, next: Wheel, owns: bool, notch: Vec2, value: bool) -> Whee
     share.touch_rotation += first.touch_rotation;
     share.touch_pan += first.touch_pan;
     share.touch_fingers = share.touch_fingers.max(first.touch_fingers);
+    share.touch_center = share.touch_center.or(first.touch_center);
     // A device's end that moves nothing says nothing of the motion after it.
     if !still(&first) && first.source.fingers() && !share.source.fingers() {
         share.source = first.source;
@@ -1137,6 +1140,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         // A wheel a modal held in the pass before that press arrived during the gesture too.
         let modal_before = state.modal || (closing_press && wheel_before_press && held_by_modal);
         let claim_before = state.claim;
+        let gathered_before = (state.gathered, state.zoom_gathered);
         let ended = state.close_gesture(pressed_on.is_some(), now);
         let ended = ended.filter(|owner| state.last.iter().any(|taker| taker.owner == *owner && taker.value));
         state.note_held(pass_mods, now);
@@ -1147,9 +1151,10 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         }
         if let Some(owner) = ended {
             let mods = frame.as_ref().map_or(Mods::NONE, |frame| frame.mods);
-            // The end carries the metadata of the gesture it ends.
+            // The end carries the metadata and the gathered total of the gesture it ends.
             let mut end = Wheel::new(Vec2::ZERO, mods, WheelUnit::Point, WheelPhase::End);
             (end.held, end.modal) = (held_before, modal_before);
+            (end.gathered, end.zoom_gathered) = gathered_before;
             claim_before.give(&mut end);
             state.shares.push((owner, end));
         }

@@ -1,6 +1,7 @@
 //! Tests for the update HTTP client.
 
 use super::*;
+use craft_testkit::port::ReservedPort;
 use craft_ui::testing::trial;
 
 use std::io::{BufRead, BufReader};
@@ -188,9 +189,9 @@ fn a_rate_limited_release_check_is_typed_not_english_text() {
     // A normal answer is not mistaken for the limit, and a failure keeps its reason as data.
     let (url, _) = serve(b"[]".to_vec(), vec![Reply::Full]);
     assert_eq!(crate::check_releases_at(&url, &app, &http, "0.1.0"), Ok(None));
-    // A port that was free a moment ago: the connection is refused.
-    let closed = format!("http://{}/", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap());
-    let why = crate::check_releases_at(&closed, &app, &http, "0.1.0").unwrap_err();
+    // A port nothing listens on: the connection is refused.
+    let closed = ReservedPort::new().unwrap();
+    let why = crate::check_releases_at(&format!("http://127.0.0.1:{}/", closed.port()), &app, &http, "0.1.0").unwrap_err();
     assert!(matches!(&why, crate::CheckError::Failed(text) if why.to_string() == *text));
 }
 

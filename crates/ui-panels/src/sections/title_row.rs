@@ -45,6 +45,9 @@ pub enum HeaderStrength {
     Quiet,
     /// A window's drag bar: one text row high (`size.row.text`), with label text; its action parts shrink to the row.
     Bar,
+    /// A window's drag bar that names the window: one text row high (`size.row.text`), as [`Bar`](Self::Bar), with its
+    /// title in emphasised body text.
+    TitledBar,
     /// A small overline over a group of controls: the caption role, faint, in capitals, with no rule. A document
     /// dialog's group names ("PAGES TO PRINT").
     Overline,
@@ -187,10 +190,11 @@ impl<'a> MenuRows<'a> {
 
     /// Hangs the menu `name` from the header row `shown`. It opens from the row's Menu action, under that action's
     /// part, and from the context request (right click, Menu key, Shift+F10). Returns the row's id when the Menu action
-    /// was taken this pass: the container toggles the popup of that opener in its `finish`.
+    /// was taken this pass: the container toggles the popup of that opener in its `finish`. Its keyed rows are keyed
+    /// under `rows_key` (`<key>.<row key>`), as a docked group keys its panel menu's (`Menu::rows_key`).
     #[doc(hidden)]
-    pub fn hang(&mut self, ui: &mut Ui, shown: &TitleOutput, name: impl Into<Label>) -> Option<Id> {
-        let mut menu = Menu::new(name).opened_by(&shown.edit.response, Trigger::Manual);
+    pub fn hang(&mut self, ui: &mut Ui, shown: &TitleOutput, name: impl Into<Label>, rows_key: Option<std::sync::Arc<str>>) -> Option<Id> {
+        let mut menu = Menu::new(name).opened_by(&shown.edit.response, Trigger::Manual).rows_key(rows_key);
         if let Some(button) = shown.menu_rect {
             menu = menu.anchor(Anchor::Rect(button));
         }
@@ -350,6 +354,10 @@ pub struct TitleRow<'a> {
     /// (a section's own key).
     #[prop(into)]
     lead_key: Option<std::sync::Arc<str>>,
+    /// Names the Menu action's part ([`HeaderAction::Menu`]) for automation with `key`, a whole key the host supplies
+    /// (a dock panel's menu key).
+    #[prop(optional)]
+    menu_key: Option<std::sync::Arc<str>>,
     /// Whether the title band is the grab handle of a reorderable container: it shows the grab cursor and, under
     /// the pointer, a handle mark at its end.
     #[prop]
@@ -434,6 +442,7 @@ impl<'a> TitleRow<'a> {
             fill: true,
             lead_name: None,
             lead_key: None,
+            menu_key: None,
             handle: false,
             open: None,
             gate: None,
@@ -640,6 +649,7 @@ impl Component for TitleRow<'_> {
             HeaderStrength::Subheading => (quiet, TypeRole::Label, text.normal),
             HeaderStrength::Quiet => (quiet, TypeRole::Caption, text.muted),
             HeaderStrength::Bar => (cx.tokens.size.row.text, TypeRole::Label, text.normal),
+            HeaderStrength::TitledBar => (cx.tokens.size.row.text, TypeRole::BodyStrong, text.normal),
             HeaderStrength::Overline => (quiet, TypeRole::Caption, text.faint),
             HeaderStrength::Band => (cx.tokens.size.control.sm, TypeRole::Caption, text.normal),
         };
@@ -758,13 +768,15 @@ impl Component for TitleRow<'_> {
                 }
                 ACTION.at(action as u64)
             };
-            // A corner row paints its action squares itself, with no face to report them: the part names its node.
-            let name = (corner && at >= commands + gates)
-                .then(|| action_face(self.actions[at - commands - gates], &cx.words::<SectionWords>(), cx.resolved.label).1);
+            let name =
+                (at >= commands + gates).then(|| action_face(self.actions[at - commands - gates], &cx.words::<SectionWords>(), cx.resolved.label).1);
             if enabled {
                 let part = cx.part(key, rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
+                // An action shows its glyph alone: its name is its hint. A corner row paints its action squares itself,
+                // with no face to report them: the part names its node.
                 if let Some(name) = name {
-                    part.node(Role::BUTTON, name.as_str());
+                    let part = if corner { part.node(Role::BUTTON, name.as_str()) } else { part };
+                    let _ = part.tooltip(name);
                 }
             } else {
                 cx.part(key, rect).sense(Sense::HOVER);
@@ -920,6 +932,9 @@ impl Component for TitleRow<'_> {
         access.level(self.level);
         if let (Lead::Disclosure, Some(key)) = (self.lead(), &self.lead_key) {
             access.node(LEAD, Role::BUTTON).full_key(key.clone());
+        }
+        if let (Some(at), Some(key)) = (self.actions.iter().position(|action| *action == HeaderAction::Menu), &self.menu_key) {
+            access.node(ACTION.at(at as u64), Role::BUTTON).full_key(key.clone());
         }
         if let Some(note) = &self.note {
             access.description(format!("\u{b7} {}", note.as_str()));

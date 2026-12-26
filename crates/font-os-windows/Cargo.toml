@@ -1,6 +1,6 @@
 [package]
 name = "craft-font-os-windows"
-description = "The Win32 calls craft-font-store needs to make its fonts available to every app of the user on Windows: the HKCU font registry, AddFontResourceW and RemoveFontResourceW, and the WM_FONTCHANGE broadcast; and the files of the fonts GDI has loaded. Empty on other systems."
+description = "The Win32 calls craft-font-store needs to make its fonts available to every app of the user on Windows: the HKCU font registry, AddFontResourceW and RemoveFontResourceW, and the WM_FONTCHANGE broadcast; the files of the fonts GDI has loaded; and a file's change time. Empty on other systems."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,6 +19,7 @@ windows-registry = "0.6.1"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -44,5 +45,6 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures
 cognitive_complexity = "deny"
 too_many_arguments = "deny"
 wildcard_imports = "deny"
+while_float = "deny"
 dbg_macro = "warn"
 todo = "warn"

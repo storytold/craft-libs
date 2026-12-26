@@ -14,7 +14,7 @@ use craft_behavior::nav::{NavShape, StepResult, ValueAxes, ValueSteps, step_valu
 use craft_behavior::{Flow, IconId, Metrics, PartKey, Roving, Sense};
 use craft_keymap::{Chord, Key};
 use craft_theme::{Rgba, Stateful, States, variant::Tone};
-use egui::{Rect, Vec2};
+use egui::{CornerRadius, Rect, Vec2};
 
 const STAR: PartKey = PartKey::new("star");
 
@@ -196,6 +196,8 @@ impl Component for Rating<'_> {
             let icon = Rect::from_center_size(cell.center(), Vec2::splat(look.side));
             draw.icon(icon, &IconSpec::svg(IconId::new(name)).color(cx.resolve(&look.color)));
         }
+        // The stars take the presses, not the row, so the pipeline draws no outline around a disabled one.
+        draw.disabled_outline(cx.rect, cx.style.surface.as_ref().map_or(CornerRadius::ZERO, |surface| surface.radius), cx.state());
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<u8> {

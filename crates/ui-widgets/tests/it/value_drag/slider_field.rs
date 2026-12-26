@@ -1,7 +1,9 @@
-//! `SliderField`'s typed range, reversed limits, and drafts that are no number.
+//! `SliderField`'s typed range, reversed limits, drafts that are no number, and its place in a ribbon.
 
+use craft_ui::buttons::{ControlPlace, RibbonLook};
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::form::SliderField;
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::Cell;
@@ -139,4 +141,24 @@ fn a_slider_field_with_reversed_limits_takes_typed_values_between_them() {
     rig.type_in("0.25");
     assert_eq!(rig.value.get(), 0.25, "a value between reversed limits was not taken");
     assert!(!rig.alerted.get(), "a value between reversed limits raised a range alert");
+}
+
+/// In a ribbon whose fields are higher than a control, a stacked field's number field is as high as they are, and the slider
+/// stands under it.
+#[trial]
+fn a_stacked_number_field_is_as_high_as_a_ribbons_fields() {
+    let mut fixture = Fixture::new(|ui| {
+        with_env(
+            ui,
+            |scope| {
+                scope.values.set(ControlPlace::Ribbon).set(RibbonLook::new(32, 16).row(40));
+            },
+            |ui| SliderField::new("Strength", Bind::given(0.5), 0.0..=1.0).show(ui),
+        );
+    });
+    fixture.settle();
+    let field = fixture.by_label("Strength").expect("the number field").rect;
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider").rect;
+    assert!(field.height() > 39.5, "the number field {field:?} has the ribbon's row height");
+    assert!(field.bottom() <= slider.top() + 0.5, "the slider {slider:?} is under the field {field:?}");
 }

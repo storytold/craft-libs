@@ -1459,6 +1459,27 @@ fn outline_in(shapes: &[egui::Shape], around: Rect) -> Option<(usize, egui::Colo
     })
 }
 
+/// The selected node of a disabled graph keeps the edge that tells it from the others.
+#[trial]
+fn a_disabled_graph_shows_which_node_is_selected() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+    let mut rig = rig(Setup::cards(kinds, vec![Pos2::new(20.0, 20.0), Pos2::new(220.0, 20.0)]));
+    *rig.nodes.borrow_mut() = Selection::single(NodeId::new(0));
+    let mut edges = |enabled: bool| {
+        rig.enabled.set(enabled);
+        rig.fixture.settle();
+        let shapes = rig.fixture.frame_shapes();
+        ["A", "B"].map(|name| {
+            let card = rig.fixture.by_label(name).unwrap_or_else(|| panic!("{name} shows")).rect;
+            outline_in(&shapes, card).map(|(_, ink)| ink)
+        })
+    };
+    let ([selected, plain], [off_selected, off_plain]) = (edges(true), edges(false));
+    assert_ne!(selected, plain, "premise: the selected node's edge stands out");
+    assert_eq!(off_selected, selected, "the selected node of the disabled graph");
+    assert_ne!(off_selected, off_plain, "the other node of the disabled graph");
+}
+
 /// In every built-in theme's high contrast, a dimmed node's card shows darker than a plain node's, while its title,
 /// footer, port names and selected edge, and its inline control with the control's focus ring, keep the theme's contrast
 /// minimums against what is painted behind and over them. The control still takes a click.

@@ -38,6 +38,24 @@ over the target, so the target's directory entry is replaced rather than its byt
 overwritten. A rename only ever changes one name; it does not reach through to any other name,
 inside the root or out, that happens to point at the same inode.
 
+## New files
+
+A `Job::Create` writes and syncs a sibling temporary file, then gives that file its name in one
+step that fails when the name is taken. A file another program created in the meantime is never
+replaced; the save is refused with "already exists". When a save fails, its temporary file is
+removed.
+
+- The step is a hard link, where the volume has them.
+- On a volume without hard links it is a rename that refuses to replace a file, on Linux, macOS, iOS
+  and Windows. On Windows it is tried again for a moment while another program, such as a virus
+  scanner, holds the file. An SMB share mounted on Linux is left out, because the rename could
+  replace a file that another computer creates at the same moment. So is a share that marks the
+  temporary file hidden for the dot its name starts with, because the document could stay hidden.
+- On a volume with neither, the file is written under its own name. Another program can then read it
+  before it is whole. When a volume has the rename and it fails, for example because another program
+  still holds the file or the user may not rename files there, the save fails and nothing is written
+  under that name.
+
 ## Concurrent saves
 
 A `Job::Write` checks the file's etag again just before the rename, and holds one lock for this

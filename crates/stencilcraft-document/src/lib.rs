@@ -3,6 +3,7 @@
 //! A document holds an artboard in millimetres, kerf settings and layers of shapes.
 //! Every read path returns `Result` with a calm, printable error: a malformed file
 //! must never crash (`AGENTS.md` › "Never crash"), because it is untrusted input.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod canvas;
 pub mod geom;

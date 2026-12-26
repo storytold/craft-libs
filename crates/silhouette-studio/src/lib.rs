@@ -815,8 +815,8 @@ mod tests {
 
     #[test]
     fn fill_colours_come_from_the_style_records_tail() {
-        // The floats a blue fill (#1B7CB8) was saved with.
-        let blue = style_tail(Some([0.105_882_354, 0.486_274_5, 0.721_568_64, 1.0]));
+        // The floats a blue fill (#1B7CB8) was saved with: each channel over 255.
+        let blue = style_tail(Some([27.0 / 255.0, 124.0 / 255.0, 184.0 / 255.0, 1.0]));
         assert_eq!(fill_color_before(&blue, 0, blue.len()), Some([0x1B, 0x7C, 0xB8]));
         let none = style_tail(None);
         assert_eq!(fill_color_before(&none, 0, none.len()), None);

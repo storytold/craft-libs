@@ -39,6 +39,10 @@ pub(crate) struct PackIcon {
     /// Whether the drawing parses, found at its first lookup.
     #[plain_data(assume = "a check of `svg`, which never changes")]
     pub(crate) parses: OnceLock<bool>,
+    /// How far the drawing's strongest color is from white, in 255ths, when it has white parts beside its marks; found
+    /// when a pointer first draws it.
+    #[plain_data(assume = "a check of `svg`, which never changes")]
+    pub(crate) marks_ink: OnceLock<Option<u8>>,
 }
 
 impl IconPack {

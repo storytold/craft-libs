@@ -3,6 +3,7 @@
 use super::control_click::ControlClick;
 use crate::runtime::commands::ClipContent;
 use crate::runtime::frame::PerViewport;
+use crate::runtime::ime::LeftComposition;
 use crate::runtime::pen::PenPass;
 use craft_behavior::one_press::split_after_first_press;
 use craft_behavior::{Buttons, PointerButton, PointerEvent, PointerKind, PointerSample, WheelPhase, WheelSource, WheelUnit};
@@ -29,6 +30,12 @@ pub(crate) struct Arrived {
     /// Certified queued-step ownership; absent on independent or legacy bare-copy records.
     injected_step: Option<super::injected::StepId>,
     pub(crate) reported: Option<Arc<crate::runtime::access::text::Report>>,
+    /// The IME step of an earlier frame saw the event, and the key stage held it. A key stays, whatever has composed or
+    /// been committed since (`ime::take_events`), as does one after a new Undo in the frame it arrives in
+    /// (`Engine::part_keys`). An IME event guards the keys that arrive after its own frame (`Engine::held_guards`).
+    pub(crate) past_ime: bool,
+    /// The key stage held the IME event again in the frame after its own, whose keys were the last ones a commit guards.
+    pub(crate) guarded: bool,
 }
 
 impl Arrived {
@@ -67,7 +74,7 @@ impl Arrived {
                 } else {
                     None
                 };
-                Arrived { event, at: None, reported, physical_pointer, injected_step }
+                Arrived { event, at: None, reported, physical_pointer, injected_step, past_ime: false, guarded: false }
             })
             .collect()
     }
@@ -100,6 +107,9 @@ pub(crate) fn note_physical_pointer(ctx: &Context, viewport: ViewportId) {
 pub(crate) struct HeldInput {
     events: Vec<Arrived>,
     frame: Option<u64>,
+    /// Marked text of a new composition went to the open system modal after the clear that ended the app's, so the next
+    /// commit is not for the cleared one.
+    modal_composes: bool,
 }
 
 impl HeldInput {
@@ -115,9 +125,19 @@ impl HeldInput {
         self.events.iter().filter(|arrived| matches!(arrived.event, Event::Zoom(_))).count()
     }
 
-    /// The modal holds the interactions a preceding frame deferred, but the app must still see releases.
-    pub(crate) fn keep_under_external_modal(&mut self) {
-        self.events.retain(|event| kept_under_external_modal(&event.event));
+    /// Drops the input a system modal consumes (`kept_under_external_modal`) from the events a preceding frame held and
+    /// from `events`, the running frame's own, which arrived after them. `left` is the composition before both.
+    pub(crate) fn keep_under_external_modal(&mut self, events: &mut Vec<Arrived>, left: LeftComposition) {
+        let all = self.events.iter().chain(events.iter()).map(|arrived| &arrived.event);
+        let kept = kept_under_external_modal(all, left, &mut self.modal_composes);
+        let mut kept = kept.into_iter();
+        self.events.retain(|_| kept.next().unwrap_or(false));
+        events.retain(|_| kept.next().unwrap_or(false));
+    }
+
+    /// No system modal is open: the input method composes for the app again.
+    pub(crate) fn no_external_modal(&mut self) {
+        self.modal_composes = false;
     }
 
     /// Gives the events this frame's input hook held the frame's input time `now`, which the begin hook reads.
@@ -180,11 +200,49 @@ impl HeldInput {
     }
 }
 
-/// A system modal consumes interactions. Position updates and releases keep the old input state from getting stuck.
-pub(crate) fn kept_under_external_modal(event: &Event) -> bool {
-    matches!(
-        event,
-        Event::PointerMoved(_)
+/// Which of `events`, in arrival order, the app gets under a system modal, one answer per event. The modal consumes
+/// interactions. Position updates, releases and the end of an input method's composition keep the old input state from
+/// getting stuck.
+///
+/// `left` is the composition before the first event. Its end is the empty preedit that clears its marked text and the
+/// commit for it, with the deletion around the caret that comes before a commit with text. A deletion before an empty
+/// commit goes to the modal: Wayland reports one that way where the input method takes text of the field back into marked
+/// text, which the modal gets. Every other commit and deletion is input to the modal, as is a composition that starts
+/// after the clear or the commit. No event says that a composition starts, so marked text with neither before it is an
+/// update of the open one.
+///
+/// `modal_composes` is `HeldInput::modal_composes`, kept from one frame to the next.
+fn kept_under_external_modal<'a>(events: impl Iterator<Item = &'a Event>, left: LeftComposition, modal_composes: &mut bool) -> Vec<bool> {
+    let mut cleared = left == LeftComposition::Cleared;
+    *modal_composes &= cleared;
+    let mut open = left != LeftComposition::None && !*modal_composes;
+    let mut deletions = Vec::new();
+    let mut kept = Vec::with_capacity(events.size_hint().0);
+    for event in events {
+        let keep = match event {
+            Event::Ime(ImeEvent::Preedit { text, .. }) if text.is_empty() => {
+                cleared = true;
+                true
+            }
+            Event::Ime(ImeEvent::Preedit { .. }) => {
+                // Marked text after a clear is a new composition's.
+                open &= !cleared;
+                *modal_composes |= !open;
+                deletions.clear();
+                false
+            }
+            Event::Ime(ImeEvent::DeleteSurrounding { .. } | ImeEvent::DeleteSurroundingBytes { .. }) => {
+                deletions.push(kept.len());
+                false
+            }
+            Event::Ime(ImeEvent::Commit(text)) => {
+                let ends = std::mem::take(&mut open);
+                for at in deletions.drain(..) {
+                    kept[at] = ends && !text.is_empty();
+                }
+                ends
+            }
+            Event::PointerMoved(_)
             | Event::PointerGone
             | Event::PointerButton { pressed: false, .. }
             | Event::Touch { phase: TouchPhase::End | TouchPhase::Cancel, .. }
@@ -192,8 +250,12 @@ pub(crate) fn kept_under_external_modal(event: &Event) -> bool {
             | Event::ModifiersChanged(_)
             | Event::WindowFocused(_)
             | Event::ImeResetCompleted { .. }
-            | Event::ImeResetRetired { .. }
-    )
+            | Event::ImeResetRetired { .. } => true,
+            _ => false,
+        };
+        kept.push(keep);
+    }
+    kept
 }
 
 /// H0: this pass carries at most one pointer press, as its last pointer event. Events after the first press
@@ -899,6 +961,32 @@ fn zoom_wheel_factor(unit: MouseWheelUnit, delta: Vec2, line: f32, page: f32, zo
     if factor.is_finite() && factor > 0.0 { factor } else { 1.0 }
 }
 
+/// Ordered turns for a value field that already took a scroll share. Keep each
+/// event's Shift state, including on hosts that send Shift-wheel horizontally.
+pub(crate) fn field_turns(ctx: &Context, page_lines: f32) -> Vec<(f64, bool)> {
+    let (zoom, line) = ctx.options(|o| (o.input_options.zoom_modifier, o.input_options.line_scroll_speed.max(1.0)));
+    ctx.input(|input| {
+        input
+            .raw
+            .events
+            .iter()
+            .filter_map(|event| {
+                let Event::MouseWheel { unit, delta, modifiers, .. } = event else { return None };
+                if modifiers.matches_any(zoom) {
+                    return None;
+                }
+                let d = if modifiers.shift && delta.y == 0.0 { delta.x } else { delta.y };
+                let turns = match unit {
+                    MouseWheelUnit::Line => d,
+                    MouseWheelUnit::Point => d / line,
+                    MouseWheelUnit::Page => d * page_lines,
+                };
+                (turns.is_finite() && turns != 0.0).then_some((f64::from(turns), modifiers.shift))
+            })
+            .collect()
+    })
+}
+
 /// The wheel input of one pass, as [`wheel_read`] reads it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WheelRead {
@@ -1403,7 +1491,7 @@ pub(crate) fn moves_keys(event: &Event) -> bool {
 pub(crate) fn key_release(ctx: &Context, viewport: ViewportId, physical: Key, typed: Option<Key>) -> Arrived {
     let modifiers = ctx.input_for(viewport, |state| state.modifiers);
     let event = Event::Key { key: typed.unwrap_or(physical), physical_key: Some(physical), pressed: false, repeat: false, modifiers };
-    Arrived { event, at: None, reported: None, physical_pointer: false, injected_step: None }
+    Arrived { event, at: None, reported: None, physical_pointer: false, injected_step: None, past_ime: false, guarded: false }
 }
 
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last

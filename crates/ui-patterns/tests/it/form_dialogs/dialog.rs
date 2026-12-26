@@ -5,6 +5,7 @@
 
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, FormControls, Outcome as _, Props as _, Role, SaveKey, Show as _, clicked};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
 use craft_ui::patterns::form_dialogs::{
@@ -18,7 +19,7 @@ use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::requests::PathKind;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::relations::{above, left_of};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::load::SizedTexture;
 use egui::{Key, Modifiers, TextureId, Vec2, vec2};
 use serde_json::json;
@@ -61,6 +62,46 @@ fn keyed_form(fields: &mut DialogFields) -> ParamDialog<'_> {
         // An extra that stays open reports its action; a closing one accepts (`ParamDialogOutput::accepting_button`).
         .extra_buttons(vec![("extra".into(), FooterButton::new("Extra", DialogRole::Other).stays_open(true))])
         .values(Bind::bound(fields))
+}
+
+const ROW_HINT: &str = "Explains the row";
+const OK_HINT: &str = "Changes the notes";
+const CANCEL_HINT: &str = "Leaves the notes as they are";
+
+fn hinted_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    let options = vec![("up".into(), "Up".into()), ("down".into(), "Down".into())];
+    let rows = vec![
+        Param::new("amount", "Amount", ParamKind::number(Some(0.0), Some(9.0), 1.0, 1.0, 0)).tooltip(ROW_HINT),
+        Param::new("direction", "Direction", ParamKind::choice(options, Some("up".into()))).tooltip(ROW_HINT),
+        Param::new("mute", "Mute", ParamKind::bool(false)).tooltip(ROW_HINT),
+    ];
+    ParamDialog::new("hinted", "Hinted", rows).ok_hint(OK_HINT).cancel_hint(CANCEL_HINT).values(Bind::bound(fields))
+}
+
+/// A row's tooltip reaches the control inside its field, and OK and Cancel take hints of their own: each reports itself
+/// hinted to an agent and shows its text under the pointer.
+#[trial]
+fn a_forms_controls_and_its_buttons_show_their_hints() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "hinted", DialogFields::new(), hinted_form).modeless().held_ok());
+    fixture.idle(4);
+    for (key, hint) in [
+        ("hinted.amount", ROW_HINT),
+        ("hinted.direction", ROW_HINT),
+        ("hinted.mute", ROW_HINT),
+        ("hinted.ok", OK_HINT),
+        ("hinted.cancel", CANCEL_HINT),
+    ] {
+        let tree = fixture.tree();
+        let node = tree.keys().into_iter().find(|node| tree.key_of(*node) == Some(key)).unwrap_or_else(|| panic!("{key} is reported"));
+        assert!(tree.hinted(node), "{key} reports itself hinted");
+        let at = fixture.target(node).expect("the control has bounds").center();
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.advance(DELAY).settle();
+        assert!(fixture.texts().iter().any(|run| run.text == hint), "a rest on {key} shows {hint:?}");
+        fixture.frame(vec![pointer::gone()]).settle();
+    }
 }
 
 #[trial]

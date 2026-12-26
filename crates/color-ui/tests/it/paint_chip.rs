@@ -205,10 +205,11 @@ fn row_swatches(wrap: bool, width: f32) -> Vec<Rect> {
 }
 
 /// Three swatch chips a tight gap apart share one line under a one-column tool rail's tools and fit across its row, at
-/// either density and at UI scales 1 and 2.
+/// either density, unscaled and at 150 percent, and at UI scales 1 and 2.
 #[trial]
 fn three_swatch_chips_a_tight_gap_apart_fit_a_rail_cell() {
-    for density in [RailDensity::Regular, RailDensity::Dense] {
+    let large = [RailDensity::Regular.scaled(150), RailDensity::Dense.scaled(150)];
+    for density in [RailDensity::Regular, RailDensity::Dense].into_iter().chain(large) {
         for scale in [1.0, 2.0] {
             let rail = rail_swatches(1, density, scale);
             assert_one_line_within(&rail.chips, rail.row);
@@ -231,6 +232,17 @@ fn swatch_chips_grow_with_a_two_column_rail() {
             assert!(span > wide.row.span() - CHIPS_IN_A_ROW, "{at}: the chips {span} take the row {:?}: {:?}", wide.row, wide.chips);
             assert!(wide.chips[0].width() <= wide.button + 0.01, "{at}: at most a rail button {}: {:?}", wide.button, wide.chips);
         }
+    }
+}
+
+/// A scaled rail draws larger swatch chips than the unscaled one at the same number of columns.
+#[trial]
+fn swatch_chips_grow_with_a_scaled_rail() {
+    for columns in [1, 2] {
+        let (regular, large) = (rail_swatches(columns, RailDensity::Regular, 1.0), rail_swatches(columns, RailDensity::Regular.scaled(150), 1.0));
+        assert_one_line_within(&large.chips, large.row);
+        assert_square_and_one_size(&large.chips, "a scaled rail");
+        assert!(large.chips[0].width() > regular.chips[0].width(), "{columns} columns: {:?} against {:?}", large.chips, regular.chips);
     }
 }
 

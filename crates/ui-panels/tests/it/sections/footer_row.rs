@@ -2,7 +2,7 @@
 //! actions; a footer bar with a start group shows it at the start edge and the rest from the end edge.
 
 use craft_behavior::IconId;
-use craft_ui::buttons::IconButton;
+use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, Entry, ListDrag, Props as _, RowAlign, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Row, Stack};
@@ -48,6 +48,38 @@ fn a_footer_row_narrows_its_slider_to_leave_the_footer_bar_its_actions() {
     assert!(end(&actions) <= width + 0.5, "the actions end at {} past a {width}-point row", end(&actions));
     assert!(slider.width() < wide.width() - 0.5, "the slider kept its width {} in a narrow row", slider.width());
     assert!(slider.max.x <= start(&actions) + 0.5, "the slider {slider:?} runs into the actions {actions:?}");
+}
+
+/// The rects of a footer bar's six actions, the first three at its start, and of the button after the bar, in a row
+/// sized from its content in a room `width` wide.
+fn footer_and_button(width: f32) -> (Vec<Rect>, Rect) {
+    let seen = Rc::new(RefCell::new((Vec::new(), Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().show(ui, |ui, _| {
+            let actions = ["ban", "check", "copy", "trash", "plus", "more"].map(|icon| FooterAction::new(IconId::new(icon), icon));
+            let bar = FooterBar::actions(actions).at_start(3).show_footer(ui);
+            let button = Button::new("Go").show(ui).rect;
+            *out.borrow_mut() = (bar.responses.iter().map(|response| response.rect).collect(), button);
+        });
+    });
+    fixture.room(Vec2::new(width, 300.0)).settle();
+    seen.borrow().clone()
+}
+
+/// A footer bar in a row sized from its content moves actions to another line within the width the row gives it, and
+/// the control after it ends inside the room.
+#[trial]
+fn a_footer_bar_in_a_content_sized_row_leaves_the_control_after_it_its_room() {
+    let end = |rects: &[Rect]| rects.iter().map(|rect| rect.max.x).fold(f32::NEG_INFINITY, f32::max);
+    let (wide, _) = footer_and_button(900.0);
+    assert!(wide.iter().all(|rect| (rect.min.y - wide[0].min.y).abs() <= 0.5), "a wide room holds the actions on one line: {wide:?}");
+    // A room that the bar fills with its actions on one line.
+    let width = end(&wide) + 1.0;
+    let (actions, button) = footer_and_button(width);
+    assert!(button.is_positive() && button.max.x <= width + 0.5, "the button ends at {} past a {width}-point room", button.max.x);
+    assert_eq!(actions.len(), wide.len(), "the bar shows every action: {actions:?}");
+    assert!(end(&actions) <= button.min.x + 0.5, "the actions {actions:?} run into the button {button:?}");
 }
 
 /// The rects of a footer bar's four actions whose first two sit at the start edge, in a bar `WIDE` points wide.
