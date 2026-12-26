@@ -443,8 +443,8 @@ impl PresetCategory<DocumentPreset> {
                     DocumentPreset::new("grid-2000", "2000 pixel grid", 2000, 2000, 300.0).pixel_sized().listed_resolution(),
                     DocumentPreset::new("poster", "Poster", 5400, 7200, 300.0).listed_resolution(),
                     DocumentPreset::new("postcard", "Postcard", 1200, 1800, 300.0).listed_resolution(),
-                    DocumentPreset::new("video-1080p", "1080p", 1920, 1080, 72.0).listed_resolution(),
-                    DocumentPreset::new("video-720p", "720p", 1280, 720, 72.0).listed_resolution(),
+                    DocumentPreset::new("video-1080p", "1080p", 1920, 1080, 300.0).pixel_sized().listed_resolution(),
+                    DocumentPreset::new("video-720p", "720p", 1280, 720, 300.0).pixel_sized().listed_resolution(),
                 ],
             ),
             PresetCategory::new(
