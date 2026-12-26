@@ -130,6 +130,7 @@ fn paragraph_text(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         space_before: Some(0.0),
         space_after: Some(6.0),
         hyphenate: Some(true),
+        every_line_composer: Some(false),
     };
     ParagraphControls::new("Paragraph", &values).show(ui).into()
 }
