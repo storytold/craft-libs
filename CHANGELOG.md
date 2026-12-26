@@ -2462,6 +2462,16 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   fixes it to light or dark: an app that went back to System could show the mode from before.
 - A change that `SystemReader::report_theme` tells still counts at once, and stands until the next read.
 
+### craft-platform: a theme changed just after an app starts shows at once on Linux
+
+- `appearance::Watcher` applies changes from the settings portal while it still reads the window layout, the icon theme
+  and the caret blink for the first time. With a portal or `gsettings` slow to answer, a change made then waited for
+  those reads, each of which can take seconds.
+- An answer that is older than such a change no longer replaces it.
+- While the motion settings are read again after one of them changed, other changes no longer wait for that read.
+- A portal that gives no color scheme and no caret blink stays followed after it sends a change of any setting. Before,
+  the watcher left it and tried again after 5 seconds or more.
+
 ### craft-platform: `owner_only::runs_at_high_integrity` reads the process token
 
 - On Windows it reads the integrity level from the process's access token. Before, it started `whoami` and waited for
