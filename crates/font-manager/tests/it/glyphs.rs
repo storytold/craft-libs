@@ -362,9 +362,9 @@ fn the_footer_stays_inside_the_panel_under_a_grid_that_fills_it() {
 /// when the first glyph was used.
 #[trial]
 fn the_recent_row_stands_over_the_pickers_and_keeps_its_place_and_cell_size() {
-    // Neither is in the grid, so a label names the recent cell only.
+    // Not in the grid, so its label names the recent cell only.
     const RECENT: char = '€';
-    const NEXT: char = '→';
+    const USED: char = 'ā';
     let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));
     let held = Rc::clone(&settings);
     let families = ["Plain".to_owned()];
@@ -373,6 +373,7 @@ fn the_recent_row_stands_over_the_pickers_and_keeps_its_place_and_cell_size() {
         let mut settings = held.borrow_mut();
         GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *settings))
             .families(&families)
+            .can_insert(true)
             .show(ui);
     });
     fx.room(egui::vec2(320.0, 420.0)).settle();
@@ -408,17 +409,17 @@ fn the_recent_row_stands_over_the_pickers_and_keeps_its_place_and_cell_size() {
     wheel(&mut fx);
     wheel(&mut fx);
     assert!(in_row(&fx, '⑳') && !in_row(&fx, '⑩'), "the last line is reached");
-    settings.borrow_mut().recent.insert(0, NEXT.to_string());
-    fx.frame(Vec::new());
-    fx.settle();
-    assert!(in_row(&fx, NEXT), "a newly used glyph is in view");
+    let used = fx.by_label(&name(USED)).expect("a cell of the grid");
+    fx.click(&used).key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(settings.borrow().recent[0], USED.to_string(), "the glyph is used");
+    assert!(in_row(&fx, RECENT), "the row is back at its start, where the used glyph is");
 
-    let next = rect(&fx, &name(NEXT));
+    let recent = rect(&fx, &name(RECENT));
     settings.borrow_mut().zoom = 2.0;
     fx.frame(Vec::new());
     fx.settle();
     assert!(rect(&fx, &name(FIRST)).width() > first.width(), "the grid is zoomed");
-    assert_eq!(rect(&fx, &name(NEXT)), next, "zooming the grid leaves the row alone");
+    assert_eq!(rect(&fx, &name(RECENT)), recent, "zooming the grid leaves the row alone");
 }
 
 #[trial]

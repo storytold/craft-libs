@@ -320,9 +320,10 @@ struct CellsCache {
     cells: Arc<Vec<GlyphCell>>,
 }
 
-/// The first of the recents as last shown.
-#[derive(Clone, Default, PartialEq)]
-struct RecentFront(Option<GlyphCell>);
+/// The recents row shows its start in the next pass: a glyph of the grid was used and is the first of them now. A glyph
+/// used in the row itself leaves the row where it is, under the pointer.
+#[derive(Clone, Copy, Default)]
+struct RecentToStart(bool);
 
 /// The tile selection of the main grid and the host's last mark in the shown cells.
 #[derive(Clone, Default)]
@@ -577,9 +578,7 @@ impl<'a> GlyphsPanel<'a> {
             // is empty, so the first glyph used does not move the grid; more glyphs than fit scroll in it.
             let recent = recent_cells(&state.recent);
             let plain = CellInfo::default();
-            // A glyph that comes to the front is in view, wherever the row was scrolled.
-            let front = RecentFront(recent.first().copied());
-            let moved = std::mem::replace(cx.memory::<RecentFront>(), front.clone()) != front;
+            let to_start = std::mem::take(cx.memory::<RecentToStart>()).0;
             let recent_face = (held_family.as_str(), held_style.as_str());
             let mut activated: Option<GlyphCell> = None;
             let strip = || {
@@ -604,7 +603,7 @@ impl<'a> GlyphsPanel<'a> {
                 .room_height(row + 2.0 * env.tokens.space.pad.control);
             well.show(ui, |ui, _| {
                 let strip = strip().notch(notch);
-                let strip = if moved { strip.reveal(0) } else { strip };
+                let strip = if to_start { strip.reveal(0) } else { strip };
                 let shown = strip.show_items(ui, &Cells(&recent), &mut |key, _| cell_tile(&ctx, source, &words, recent_face, recent[*key], &plain));
                 events.extend(shown.response.events);
             });
@@ -615,6 +614,7 @@ impl<'a> GlyphsPanel<'a> {
                     activated = Some(cell);
                 }
             }
+            let used_in_row = activated.is_some();
 
             let compact = ui.available_width() < env.tokens.size.length.field.md;
             let picker_ids = ui.scope_id().with("glyph-pickers");
@@ -812,6 +812,10 @@ impl<'a> GlyphsPanel<'a> {
                     state.recent.retain(|g| *g != glyph);
                     state.recent.insert(0, glyph);
                     state.recent.truncate(RECENT_LIMIT);
+                    if !used_in_row {
+                        *cx.memory::<RecentToStart>() = RecentToStart(true);
+                        ctx.request_repaint();
+                    }
                 }
                 activated_out = Some(cell);
             }
