@@ -95,7 +95,9 @@ pub struct Flyout {
     /// the first control of the panel's body, not a text field, so the app's shortcuts keep working. On: a press or
     /// click on the icon that opens it leaves the focus where it was (on the icon), so the flyout stands beside what
     /// the user works on and a bare Tab is not a move inside it; the keyboard, an accessibility action and the app
-    /// opening it still move the focus to the body's first control ([`Initial::FirstUnlessPointed`]).
+    /// opening it still move the focus to the body's first control ([`Initial::FirstUnlessPointed`]). Where the body
+    /// holds only text fields, an opening that would move the focus leaves it on the icon, and the next Tab that moves
+    /// the focus goes to the first field. A flyout in an OS window of its own does not hand Tab over from the icon.
     #[prop(must_use)]
     pointer_keeps_focus: bool,
     placed: Option<PlacementChange>,

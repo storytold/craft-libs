@@ -334,6 +334,9 @@ pub(crate) struct State {
     /// The pane whose window the window cycle brought forward in the running pass: its first stop takes the focus at the
     /// end of the pass, once the window shows.
     pub(super) enter_pane: Option<Id>,
+    /// A scope with `Initial::Control` that opened with only fields in its body, and the opener that kept the focus: the
+    /// next Tab from the opener enters the scope. Dropped once the focus leaves the opener or the scope goes.
+    pub(super) tab_into: Option<(Id, StopKey)>,
     pub(super) seen: FastMap<Id, u64>,
     /// A scope moved focus to its initial stop in the running pass.
     pub(super) entered: bool,
