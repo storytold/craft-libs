@@ -109,7 +109,7 @@ impl<'a> CropPresetList<'a> {
             choice => {
                 out.selection = choice == CropPresetChoice::Selection;
                 if settings.choose(choice, document, user_presets) {
-                    out.ratio = Some(CropRatioChange { editing: false });
+                    out.ratio = Some(CropRatioChange { editing: false, swapped: false });
                 }
             }
         }

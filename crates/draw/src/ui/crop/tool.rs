@@ -214,6 +214,10 @@ pub struct CropTool {
     view: Option<CanvasView>,
     /// The view the last pass saw, kept for a refused image-mode commit.
     seen_view: Option<CanvasView>,
+    /// The frames before and after the bar's last swap ([`swap_frame`](Self::swap_frame)), so the next one gives
+    /// the first back, and the document and canvas size they are on. A resized canvas, a refit and a Reset end the
+    /// sequence.
+    swapped: Option<(CropDocKey, Size, CropBox, CropBox)>,
     /// The name of a box step made by a key, from the words of the last pass.
     step: Arc<str>,
 }
@@ -453,6 +457,8 @@ impl CropTool {
     /// frame is pending from here on, also when it already fits. Returns the frame's `Set` for the host's mirror, or
     /// `None` when nothing changed. In image mode the next pass turns the view with the frame.
     pub fn refit(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units, editing: bool) -> Option<CropEvent> {
+        // Before the early returns: a ratio change ends the sequence of swaps also when the frame stays as it is.
+        self.swapped = None;
         self.session.show_frame();
         let base = self.session.ratio_base(editing);
         self.end_nudges();
@@ -476,6 +482,45 @@ impl CropTool {
         Some(CropEvent::Frame(event))
     }
 
+    /// The bar's swap button swapped the two sides of the ratio or of W x H x Resolution
+    /// ([`CropRatioChange::swapped`](super::CropRatioChange::swapped)); `settings` are the swapped ones. A frame that
+    /// is the largest one of the ratio in the canvas becomes the largest one of the swapped ratio there; any other
+    /// frame is turned about its centre, also past the canvas and with Delete Cropped Pixels on, so it never gets
+    /// smaller (photocraft#32929, measured). A second swap gives the first frame back. One box step, and what
+    /// [`refit`](Self::refit) returns.
+    pub fn swap_frame(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units) -> Option<CropEvent> {
+        self.end_nudges();
+        let (Some(frame), Some(ratio), false) = (self.session.frame(), settings.ratio_value(document, units), self.dragging) else {
+            return self.refit(settings, document, units, false);
+        };
+        let fits = |frame: &CropBox| {
+            let rect = frame.rect.abs();
+            ((rect.width() / rect.height()) / ratio - 1.0).abs() < 1e-6
+        };
+        // An Undo steps the frame back but not the ratio, so the frame can already have the swapped ratio, and the
+        // frame before the last swap can have another one.
+        if fits(&frame) {
+            return self.refit(settings, document, units, false);
+        }
+        let next = match self.swapped {
+            Some((key, size, before, after)) if key == document.key && size == document.size && after == frame && fits(&before) => before,
+            _ => match untouched_swap(&frame, ratio, document) {
+                Some(next) => next,
+                None => {
+                    let turned = frame.swapped();
+                    CropBox::new(fitted_ratio(turned.rect, ratio)?, turned.angle)
+                }
+            },
+        };
+        self.session.show_frame();
+        // The next typed or scrubbed ratio fits from the swapped frame.
+        self.session.ratio_base(false);
+        let event = self.session.set(next, false, &self.step);
+        self.synced = None;
+        self.swapped = Some((document.key, document.size, frame, next));
+        Some(CropEvent::Frame(event))
+    }
+
     /// Reset: the frame returns to the default frame of the document (the selection's bounds, else the
     /// canvas) fitted to the ratio, upright, as one box step, and Straighten is disarmed. `None` when the
     /// frame is not [`modified`](Self::modified).
@@ -487,6 +532,7 @@ impl CropTool {
         let (next, _) = default_box(document, settings.ratio_value(document, units))?;
         let event = self.session.reset(next, &self.step);
         self.synced = None;
+        self.swapped = None;
         Some(CropEvent::Frame(event))
     }
 
@@ -639,7 +685,20 @@ impl CropTool {
         self.synced = None;
         self.kept = None;
         self.last_nudge = None;
+        self.swapped = None;
     }
+}
+
+/// The largest upright frame of `ratio` in `document`'s canvas, where `frame` is the largest one of the ratio before the
+/// swap (`1 / ratio`) there. `None` for a frame that was moved, drawn or turned.
+fn untouched_swap(frame: &CropBox, ratio: f64, document: &CropDocument) -> Option<CropBox> {
+    let rect = frame.rect.abs();
+    let fitted = fitted_ratio(document.canvas(), 1.0 / ratio)?;
+    let same = (fitted.origin() - rect.origin()).hypot() < 1e-3 && (fitted.size() - rect.size()).to_vec2().hypot() < 1e-3;
+    if frame.angle != 0.0 || !same {
+        return None;
+    }
+    fitted_ratio(document.canvas(), ratio).map(CropBox::upright)
 }
 
 /// The Crop tool for one pass of the host ([`CropTool::pass`]).
