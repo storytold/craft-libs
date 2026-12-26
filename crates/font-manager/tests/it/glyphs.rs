@@ -542,12 +542,16 @@ fn enter_takes_no_other_glyph_after_the_font_or_the_category_changed() {
     assert_eq!(inserted.borrow().len(), before, "the cell in the same place of another category was not selected");
 }
 
-/// `Plain` whose cells start two characters later in the font `Two`.
+/// `Plain` whose cells start two characters later in the font `Two`, and past all of these in `None`.
 struct Shifted;
 
 impl GlyphSource for Shifted {
     fn cells(&self, family: &str, _: &str, _: &str) -> Vec<GlyphCell> {
-        let first = if family == "Two" { 0x102 } else { 0x100 };
+        let first = match family {
+            "Two" => 0x102,
+            "None" => 0x400,
+            _ => 0x100,
+        };
         (first..first + 200).filter_map(char::from_u32).map(GlyphCell::Char).collect()
     }
 
@@ -562,13 +566,17 @@ fn one_glyph_is_selected_and_stays_so_in_another_font() {
     settings.borrow_mut().recent = ['€', '→'].map(saved).to_vec();
     let family = Rc::new(RefCell::new("One".to_owned()));
     let inserted = Rc::new(RefCell::new(Vec::new()));
-    let (held, shown, reported) = (Rc::clone(&settings), Rc::clone(&family), Rc::clone(&inserted));
+    let mark = Rc::new(std::cell::Cell::new(Some(GlyphCell::Char('ć'))));
+    let (held, marked, shown, reported) = (Rc::clone(&settings), Rc::clone(&mark), Rc::clone(&family), Rc::clone(&inserted));
     let mut style = "Regular".to_owned();
     let mut fx = Fixture::new(move |ui| {
         let (mut settings, mut family) = (held.borrow_mut(), shown.borrow_mut());
-        let out = GlyphsPanel::new("Glyphs", &Shifted, Bind::bound(&mut *family), Bind::bound(&mut style), Bind::bound(&mut *settings))
-            .can_insert(true)
-            .show(ui);
+        let panel =
+            GlyphsPanel::new("Glyphs", &Shifted, Bind::bound(&mut *family), Bind::bound(&mut style), Bind::bound(&mut *settings)).can_insert(true);
+        let out = match marked.get() {
+            Some(cell) => panel.marked(cell).show(ui),
+            None => panel.show(ui),
+        };
         reported.borrow_mut().extend(out.activated.zip(out.font));
     });
     fx.in_room(Room::Window).settle();
@@ -578,14 +586,19 @@ fn one_glyph_is_selected_and_stays_so_in_another_font() {
     let arrow = fx.by_label(&name('→')).expect("a recent glyph");
     fx.click(&arrow).settle();
     assert!(selected(&fx, '→') && !selected(&fx, 'ą'), "a click in the row takes the selection from the grid");
+    assert!(fx.by_label("U+2192  ·  200 glyphs").is_some(), "the footer names the selected glyph");
     // Longer than a double-click.
     fx.advance(1.0);
     fx.click(&cell).settle();
     assert!(selected(&fx, 'ą') && !selected(&fx, '→'), "and a click in the grid takes it back");
 
-    *family.borrow_mut() = "Two".to_owned();
-    fx.frame(Vec::new()).settle();
-    assert!(selected(&fx, 'ą'), "another font has the character in another place");
+    // The unchanged mark on another glyph does not take the selection either.
+    for (font, has_it) in [("Two", true), ("None", false), ("Two", true)] {
+        *family.borrow_mut() = font.to_owned();
+        fx.frame(Vec::new()).settle();
+        assert_eq!(selected(&fx, 'ą'), has_it, "the selection stays on its character in {font}");
+        mark.set(None);
+    }
     fx.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(*inserted.borrow(), [(GlyphCell::Char('ą'), GlyphFont::new("Two", "Regular"))], "Enter takes the selected character");
 }
@@ -599,12 +612,13 @@ fn a_recent_glyphs_menu_and_alternates_name_its_own_font() {
     start.category = "Recently Used".to_owned();
     let family = Rc::new(RefCell::new("Plain".to_owned()));
     let (menus, picks) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
-    let (shown, seen, picked) = (Rc::clone(&family), Rc::clone(&menus), Rc::clone(&picks));
-    let mut style = "Regular".to_owned();
+    let style = Rc::new(RefCell::new("Regular".to_owned()));
+    let (shown, shown_style, seen, picked) = (Rc::clone(&family), Rc::clone(&style), Rc::clone(&menus), Rc::clone(&picks));
     let mut fx = Fixture::new(move |ui| {
-        let mut family = shown.borrow_mut();
-        let out =
-            GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut *family), Bind::bound(&mut style), Bind::bound(&mut start)).can_insert(true).show(ui);
+        let (mut family, mut style) = (shown.borrow_mut(), shown_style.borrow_mut());
+        let out = GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut *family), Bind::bound(&mut *style), Bind::bound(&mut start))
+            .can_insert(true)
+            .show(ui);
         picked.borrow_mut().extend(out.alternate.map(|pick| (pick.glyph, out.font.clone(), out.recent)));
         if let Some(menu) = out.menu {
             seen.borrow_mut().push((menu.font.clone(), menu.recent));
@@ -633,7 +647,11 @@ fn a_recent_glyphs_menu_and_alternates_name_its_own_font() {
     menus.borrow_mut().clear();
     *family.borrow_mut() = "Other".to_owned();
     fx.frame(Vec::new()).settle();
-    assert_eq!(menus.borrow().last(), Some(&(bold, true)), "the open menu keeps the glyph when the panel's font changes");
+    assert_eq!(menus.borrow().last(), Some(&(bold.clone(), true)), "the open menu keeps the glyph when the panel's font changes");
+    menus.borrow_mut().clear();
+    (*family.borrow_mut(), *style.borrow_mut()) = ("One".to_owned(), "Bold".to_owned());
+    fx.frame(Vec::new()).settle();
+    assert_eq!(menus.borrow().last(), Some(&(bold, true)), "and says that the font is its own where the panel shows the same");
 }
 
 /// The host's mark names a character only, and the recents can hold it in several fonts.
