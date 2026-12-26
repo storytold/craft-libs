@@ -31,6 +31,24 @@
 //! also uses the new binding for later conditions. A match pattern shadows locals in its arm's guard and body.
 //! The check scans closures and async blocks and confines their assignments to their bodies.
 //!
+//! A call of a local closure, or of a function that the same file declares, holds what the body returns, through its
+//! tail expression or a `return`, also inside `Some` and `Ok`. A ratio or a comparison of two timings is then a bound
+//! on both. `values.map(closure)` holds what the closure returns, and so do `and_then`, `filter_map`, `flat_map` and
+//! `map_while`, also with a function or a local that holds a closure. `map` does not follow whether a `Result` that
+//! its closure returns is `Ok`. A closure or a function that returns a truth value, such as `took.is_zero()`, returns
+//! no reading. One that keeps a time in a `static` or a thread local and reads it back is not followed. A
+//! function, or a closure in a local, that returns a time of its own beside one that it is given holds only its own.
+//! A method that the check does not know, such as `took.is_budget()`, may return a time. A `?` on the time between two
+//! instants can return early, so whether the closure or function gives `Ok` or `Some` then depends on the clock.
+//! A `let` of a tuple or a slice gives each local its own element, also in nested ones, and `pair.0` and `times[1]`
+//! read or assign one. A comparison of two tuples or arrays compares their elements; `<` and the like stop at the first
+//! two that are different literals. A tuple or an array with more than 256 values counts as one value, and any field of
+//! it may hold a time that one holds. A function is found by its name in the enclosing blocks and their module, through an import
+//! from a module around it, or through `self::` or `super::`; so is a type alias in its return type. Methods,
+//! associated functions, and functions and aliases of other files are not followed. A function that returns the span
+//! between two instants it does not sample (`fn left(end: Instant, now: Instant)`) returns no reading, since a test can
+//! pass it fixed instants. The time since `UNIX_EPOCH` is the instant it is taken from.
+//!
 //! Test code is a test file (`tests.rs`, `*_test.rs`, `*_tests.rs`, a `tests_*` file or folder, a file under
 //! `tests/` or `benches/`, a `testing` folder below `src/`, `crates/testkit`), a file that test code declares with
 //! `mod`, a file with `#![cfg(test)]`, an item under `#[cfg(test)]`, or a function with a test attribute
@@ -52,13 +70,14 @@ use std::fs::File;
 use std::io::{self, Read as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use proc_macro2::Span;
 use syn::ext::IdentExt as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{Attribute, BinOp, Expr, Item, Meta, Pat, Token, UnOp, Visibility};
+use syn::{Attribute, BinOp, Expr, Item, Member, Meta, Pat, ReturnType, Token, Type, UnOp, UseTree, Visibility};
 
 use crate::markers::MIN_REASON;
 use crate::report::{Finding, Report};
@@ -78,8 +97,19 @@ const MARKER: &str = "time-bound: allow";
 const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LOOP_PASSES: usize = 32;
 const MAX_FILE_LOOP_PASSES: usize = 4096;
+/// Passes that find what the functions of a file return, before the pass that reports. Each follows calls one function
+/// deeper.
+const MAX_FUNCTION_PASSES: usize = 8;
+/// The most values that a tuple or an array holds one by one, nested ones included.
+const MAX_PARTS: usize = 256;
+/// The longest `[value; len]` whose elements the check tracks one by one.
+const MAX_REPEATS: usize = 16;
+/// How many more times than once a file's `map` closures are read, for elements that differ. After that, each closure
+/// is read once with all of its elements.
+const MAX_FILE_CLOSURE_PASSES: usize = 4096;
 #[cfg(test)]
 std::thread_local! {
+    pub(crate) static CLOSURE_READS: Cell<usize> = const { Cell::new(0) };
     pub(crate) static CONSTANT_VISITS: Cell<usize> = const { Cell::new(0) };
     pub(crate) static MARKER_LOOKUPS: Cell<usize> = const { Cell::new(0) };
     pub(crate) static MARKER_TRIVIA_BYTES: Cell<usize> = const { Cell::new(0) };
@@ -108,6 +138,101 @@ const ARITHMETIC: [&str; 20] = [
     "div_f64",
     "wrapping_add",
 ];
+/// Methods that count the readings a collection or an iterator holds.
+const UNTIMED: [&str; 4] = ["capacity", "count", "is_empty", "len"];
+/// Methods that test a reading and give a truth value.
+const TESTS: [&str; 3] = ["is_none", "is_some", "is_zero"];
+/// The `is_*` methods of the standard library that the check knows, such as those of times, numbers, options and
+/// collections. Each gives a truth value. Any other method with such a name may give a time.
+const TRUTHS: [&str; 38] = [
+    "is_ascii",
+    "is_break",
+    "is_continue",
+    "is_disjoint",
+    "is_empty",
+    "is_eq",
+    "is_err",
+    "is_err_and",
+    "is_finite",
+    "is_ge",
+    "is_gt",
+    "is_infinite",
+    "is_le",
+    "is_lt",
+    "is_multiple_of",
+    "is_nan",
+    "is_ne",
+    "is_negative",
+    "is_none",
+    "is_none_or",
+    "is_normal",
+    "is_ok",
+    "is_ok_and",
+    "is_pending",
+    "is_positive",
+    "is_power_of_two",
+    "is_ready",
+    "is_sign_negative",
+    "is_sign_positive",
+    "is_some",
+    "is_some_and",
+    "is_sorted",
+    "is_sorted_by",
+    "is_sorted_by_key",
+    "is_subnormal",
+    "is_subset",
+    "is_superset",
+    "is_zero",
+];
+/// Methods that compare their receiver with an argument and keep neither.
+const COMPARISONS: [&str; 9] = ["cmp", "eq", "ge", "gt", "le", "lt", "ne", "partial_cmp", "total_cmp"];
+/// Methods that take the value out of a `Result` or an `Option`.
+const UNWRAPS: [&str; 5] = ["expect", "unwrap", "unwrap_or", "unwrap_or_default", "unwrap_or_else"];
+/// Methods that give any of the elements of an array.
+const ELEMENTS: [&str; 7] = ["first", "get", "get_mut", "into_iter", "iter", "iter_mut", "last"];
+/// Methods that give what their closure returns for an element: `map`, or `map` and then the elements of each result.
+const MAPS: [&str; 5] = ["and_then", "filter_map", "flat_map", "map", "map_while"];
+/// Methods that start from their first argument and combine it with each element.
+const FOLDS: [&str; 3] = ["fold", "rfold", "try_fold"];
+/// Functions that a `map` can take by name and that give their input or an `Option` or a `Result` of it.
+const PASSES: [&str; 12] = ["Err", "Ok", "Some", "as_ref", "clone", "cloned", "copied", "identity", "into_iter", "iter", "ok", "to_owned"];
+/// Methods that leave a `Result` or an `Option` with the value that it held.
+const SAME: [&str; 14] = [
+    "as_deref",
+    "as_mut",
+    "as_ref",
+    "clone",
+    "cloned",
+    "copied",
+    "err",
+    "inspect",
+    "inspect_err",
+    "map_err",
+    "ok",
+    "ok_or",
+    "ok_or_else",
+    "to_owned",
+];
+/// Methods whose closure only chooses elements or replaces a missing one.
+const CHOOSES: [&str; 14] = [
+    "filter",
+    "find",
+    "max_by",
+    "max_by_key",
+    "min_by",
+    "min_by_key",
+    "or_else",
+    "partition",
+    "rfind",
+    "skip_while",
+    "sorted_by",
+    "sorted_by_key",
+    "take_if",
+    "take_while",
+];
+/// The types that can hold a reading.
+const TIMES: [&str; 17] =
+    ["Duration", "Instant", "SystemTime", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"];
 const CLOCKS: [&str; 2] = ["Instant", "SystemTime"];
 const ASSERTS: [&str; 3] = ["assert", "debug_assert", "prop_assert"];
 const ASSERT_EQS: [&str; 3] = ["assert_eq", "debug_assert_eq", "prop_assert_eq"];
@@ -549,23 +674,39 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 
 fn analyze_parsed(src: &str, tree: &syn::File, test_file: bool) -> (Vec<Finding>, usize) {
     let lines: Vec<&str> = src.lines().collect();
-    let loop_passes_left = Cell::new(MAX_FILE_LOOP_PASSES);
-    let mut scan = Scan {
-        lines: &lines,
-        test: usize::from(test_file || tree.attrs.iter().any(is_test_attr)),
-        scopes: vec![HashMap::new()],
-        values: HashMap::new(),
-        loop_passes_left: &loop_passes_left,
-        loops: Vec::new(),
-        live: true,
-        findings: Vec::new(),
-        functions: Vec::new(),
+    let mut known = HashMap::new();
+    let mut passes_left = MAX_FUNCTION_PASSES;
+    let (mut findings, functions) = loop {
+        let loop_passes_left = Cell::new(MAX_FILE_LOOP_PASSES);
+        let closure_passes_left = Cell::new(MAX_FILE_CLOSURE_PASSES);
+        let mut scan = Scan {
+            lines: &lines,
+            test: usize::from(test_file || tree.attrs.iter().any(is_test_attr)),
+            scopes: vec![HashMap::new()],
+            frames: Vec::new(),
+            known: &known,
+            returned: HashMap::new(),
+            exits: Value::default(),
+            values: HashMap::new(),
+            loop_passes_left: &loop_passes_left,
+            closure_passes_left: &closure_passes_left,
+            loops: Vec::new(),
+            live: true,
+            findings: Vec::new(),
+            functions: Vec::new(),
+        };
+        scan.visit_file(tree);
+        let Scan { returned, findings, functions, .. } = scan;
+        if returned == known || passes_left == 0 {
+            break (findings, functions);
+        }
+        passes_left -= 1;
+        known = returned;
     };
-    scan.visit_file(tree);
-    scan.findings.sort_by_key(|f| (f.line, f.column));
-    scan.findings.dedup_by_key(|f| (f.line, f.column));
+    findings.sort_by_key(|f| (f.line, f.column));
+    findings.dedup_by_key(|f| (f.line, f.column));
     let markers = markers(&TIME_BOUND_FORM, src, &lines);
-    let findings = apply_markers(&TIME_BOUND_FORM, &markers, scan.findings, &scan.functions);
+    let findings = apply_markers(&TIME_BOUND_FORM, &markers, findings, &functions);
     (findings, markers.len())
 }
 
@@ -617,36 +758,61 @@ impl Clock {
     }
 }
 
+/// The clock values an expression may hold: a bit for each kind, and in the high byte a bit for each assumed kind.
+/// It is empty for an expression that never ends in a value.
+///
+/// An assumed value comes from `until.duration_since(since)` of two instants that the check does not track, such as
+/// two parameters. It is a reading where it is written. A caller that passes fixed instants gets a fixed span, so a
+/// call does not return it.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct Clocks(u8);
+struct Clocks(u16);
 
 impl Clocks {
     const OTHER: Self = Self::one(Clock::Other);
+    const ASSUMED: u16 = 0xFF00;
 
     const fn one(clock: Clock) -> Self {
-        Self(1 << clock as u8)
+        Self(1 << clock as u16)
+    }
+
+    const fn assumed(clock: Clock) -> Self {
+        Self(1 << (clock as u16 + 8))
     }
 
     fn has(self, clock: Clock) -> bool {
-        self.0 & Self::one(clock).0 != 0
+        self.0 & (Self::one(clock).0 | Self::assumed(clock).0) != 0
     }
 
     fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
 
-    fn kinds(self) -> impl Iterator<Item = Clock> {
+    /// Each possible kind, and whether it is assumed.
+    fn kinds(self) -> impl Iterator<Item = (Clock, bool)> {
         [Clock::Other, Clock::Sample, Clock::Deadline, Clock::Remaining, Clock::SaturatedRemaining, Clock::Now, Clock::Offset, Clock::Span]
             .into_iter()
-            .filter(move |&clock| self.has(clock))
+            .flat_map(|clock| [(clock, false), (clock, true)])
+            .filter(move |&(clock, assumed)| self.0 & (if assumed { Self::assumed(clock) } else { Self::one(clock) }).0 != 0)
     }
 
     fn map(self, transform: impl Fn(Clock) -> Clock) -> Self {
-        self.kinds().map(|clock| Self::one(transform(clock))).fold(Self::default(), Self::union)
+        self.kinds()
+            .map(|(clock, assumed)| if assumed { Self::assumed(transform(clock)) } else { Self::one(transform(clock)) })
+            .fold(Self::default(), Self::union)
     }
 
+    /// The results for each pair of kinds. A result is assumed when it rests on an assumed value and on no reading.
     fn combine(self, other: Self, operation: impl Fn(Clock, Clock) -> Clock) -> Self {
-        self.kinds().fold(Self::default(), |values, left| values.union(other.map(|right| operation(left, right))))
+        let mut values = Self::default();
+        for (left, left_assumed) in self.kinds() {
+            for (right, right_assumed) in other.kinds() {
+                let read = (left != Clock::Other && !left_assumed) || (right != Clock::Other && !right_assumed);
+                let value = operation(left, right);
+                let assumed = (left_assumed || right_assumed) && !read;
+                values = values.union(if assumed { Self::assumed(value) } else { Self::one(value) });
+            }
+        }
+        values
     }
 
     fn arithmetic(self, other: Self) -> Self {
@@ -664,9 +830,488 @@ impl Clocks {
     fn grows(self) -> bool {
         self.has(Clock::Now) || self.has(Clock::Offset) || self.has(Clock::Span)
     }
+
+    /// What a caller gets back.
+    fn returned(self) -> Self {
+        if self.0 & Self::ASSUMED == 0 { self } else { Self(self.0 & !Self::ASSUMED).union(Self::OTHER) }
+    }
+
+    /// Whether any possible value depends on a clock.
+    fn is_reading(self) -> bool {
+        self.0 & !Self::OTHER.0 != 0
+    }
 }
 
-type Scope = HashMap<String, Option<Clocks>>;
+/// What an expression or a local may hold.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Value {
+    clock: Clocks,
+    /// The time between two instants that this `Result` or `Option` holds. Which instant is later decides whether it
+    /// holds a value.
+    order: Clocks,
+    /// The readings that a truth value such as `took.is_zero()` tests.
+    truth: Clocks,
+    /// Whether the check knows it to be a truth value, or an `Option` of one. It is then no time.
+    is_truth: bool,
+    /// Only in `returns`: the check knows the order alone, and the result may also hold what the callable is given.
+    open: bool,
+    parts: Vec<Value>,
+    shape: Shape,
+    /// What calling a closure or a function returns. `None` when the check does not know it.
+    returns: Option<Box<Value>>,
+}
+
+/// What the parts of a value are.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Shape {
+    /// The fields of a tuple. A value without parts has this shape too.
+    #[default]
+    Tuple,
+    /// The elements of an array.
+    Array,
+    /// One array or collection that stands for every element of a collection, an iterator or an `Option`. When the
+    /// elements are neither, the collection is the value that each of them holds.
+    Each,
+    /// A tuple or an array too large to hold value by value. It has no parts, and any field or element of it may hold
+    /// what the whole holds.
+    Merged,
+}
+
+impl From<Clocks> for Value {
+    fn from(clock: Clocks) -> Self {
+        Self { clock, ..Self::default() }
+    }
+}
+
+impl Value {
+    fn other() -> Self {
+        Clocks::OTHER.into()
+    }
+
+    /// A truth value that tests no reading that the check knows.
+    fn truth_value() -> Self {
+        Self { is_truth: true, ..Self::other() }
+    }
+
+    /// A tuple or an array with these parts.
+    fn aggregate(shape: Shape, parts: Vec<Self>) -> Self {
+        if parts.is_empty() {
+            return Self::other();
+        }
+        Self { parts, shape, ..Self::other() }.shrunk()
+    }
+
+    /// A collection each of whose elements may hold `element`.
+    fn each(element: Self) -> Self {
+        if matches!(element.shape, Shape::Tuple | Shape::Merged) { element } else { Self::aggregate(Shape::Each, vec![element]) }
+    }
+
+    /// This value with at most `MAX_PARTS` values inside it: large ones become single values, or all of it does.
+    fn shrunk(mut self) -> Self {
+        if self.size() > MAX_PARTS + 1 {
+            let single = |value: Self| if value.tracked() { value.merged() } else { Self::other() };
+            if self.parts.len() >= MAX_PARTS {
+                return single(self);
+            }
+            let limit = MAX_PARTS / (self.parts.len() + 1);
+            let small = |value: Self| if value.size() > limit { single(value) } else { value };
+            self.change_parts(small);
+            self.returns = self.returns.map(|returns| Box::new(small(*returns)));
+        }
+        self
+    }
+
+    /// One value for all of it. What a callable inside it returns is left out.
+    fn merged(self) -> Self {
+        let whole = Self { parts: Vec::new(), shape: Shape::Merged, returns: None, is_truth: false, ..self };
+        self.parts.into_iter().map(Self::merged).fold(whole, Self::union)
+    }
+
+    /// [`Self::merged`] for the other side of a union with such a value. When this side is a callable itself, what it
+    /// returns stays known.
+    fn merged_side(mut self) -> Self {
+        let returns = self.returns.take();
+        Self { returns, ..self.merged() }
+    }
+
+    /// How many values it holds, itself included.
+    fn size(&self) -> usize {
+        1 + self.parts.iter().chain(self.returns.as_deref()).map(Self::size).sum::<usize>()
+    }
+
+    /// Whether it holds a reading, or a callable whose result the check knows.
+    fn tracked(&self) -> bool {
+        self.clock.is_reading()
+            || self.order.is_reading()
+            || self.truth.is_reading()
+            || self.returns.is_some()
+            || self.parts.iter().any(Self::tracked)
+    }
+
+    /// Whether all that the check knows of it is which of two times is later.
+    fn only_order(&self) -> bool {
+        self.order.is_reading() && !Self { order: Clocks::default(), ..self.clone() }.tracked()
+    }
+
+    /// A reading that one side holds as a whole may be in any element of the other.
+    fn union(mut self, mut other: Self) -> Self {
+        let shape = match (self.shape, other.shape) {
+            (left, right) if left == right => left,
+            (Shape::Merged, _) => return self.union(other.merged_side()),
+            (_, Shape::Merged) => return self.merged_side().union(other),
+            _ if self.parts.is_empty() => other.shape,
+            _ if other.parts.is_empty() => self.shape,
+            (Shape::Array, Shape::Tuple) => return self.union_each(other),
+            (Shape::Tuple, Shape::Array) => return other.union_each(self),
+            (Shape::Array, Shape::Each) => return Self::each(self.elements()).union(other),
+            (Shape::Each, Shape::Array) => return self.union(Self::each(other.elements())),
+            _ => return self.any().union(other.any()).into(),
+        };
+        if self.parts.is_empty() {
+            other.spread(self.clock);
+        } else if other.parts.is_empty() {
+            self.spread(other.clock);
+        }
+        let mut right = other.parts.into_iter();
+        let mut parts: Vec<_> = self
+            .parts
+            .into_iter()
+            .map(|part| match right.next() {
+                Some(other) => part.union(other),
+                None => part,
+            })
+            .collect();
+        parts.extend(right);
+        Self {
+            clock: self.clock.union(other.clock),
+            order: self.order.union(other.order),
+            truth: self.truth.union(other.truth),
+            // Another field of a merged value can be a time.
+            is_truth: (self.is_truth || other.is_truth) && shape != Shape::Merged,
+            open: self.open || other.open,
+            parts,
+            shape,
+            returns: union_returns(self.returns, other.returns),
+        }
+        .shrunk()
+    }
+
+    /// This array, any element of which may hold `each`.
+    fn union_each(mut self, each: Self) -> Self {
+        if each.tracked() {
+            self.change_parts(|part| part.union(each.clone()));
+        }
+        self.clock = self.clock.union(each.clock);
+        self.shrunk()
+    }
+
+    /// Adds a reading of the whole value to each element.
+    fn spread(&mut self, clock: Clocks) {
+        if clock.is_reading() {
+            for part in &mut self.parts {
+                part.clock = part.clock.union(clock);
+                part.spread(clock);
+            }
+        }
+    }
+
+    fn change_parts(&mut self, change: impl Fn(Self) -> Self) {
+        self.parts.iter_mut().for_each(|part| *part = change(std::mem::take(part)));
+    }
+
+    fn bound(mut self) -> Self {
+        self.change_parts(Self::bound);
+        Self { clock: self.clock.bound(), order: self.order.bound(), truth: self.truth.bound(), ..self }
+    }
+
+    /// The time that it or any element holds.
+    fn any(&self) -> Clocks {
+        self.parts.iter().fold(self.clock, |clock, part| clock.union(part.any()))
+    }
+
+    /// Every reading that a comparison of the whole value depends on.
+    fn compared(&self) -> Clocks {
+        self.parts.iter().fold(self.clock.union(self.truth), |clock, part| clock.union(part.compared()))
+    }
+
+    /// What each element of an array or a collection may hold.
+    fn elements(&self) -> Self {
+        if matches!(self.shape, Shape::Tuple | Shape::Merged) {
+            return self.clone();
+        }
+        self.parts.iter().cloned().reduce(Self::union).unwrap_or_else(Self::other)
+    }
+
+    /// The element of an array or a collection that `index` names, or any of them.
+    fn at(&self, index: Option<usize>) -> Self {
+        match index.and_then(|index| self.parts.get(index)) {
+            Some(part) if self.shape == Shape::Array => part.clone(),
+            _ => self.elements(),
+        }
+    }
+
+    /// What field `index` of a tuple holds. `None` when the check does not know the fields.
+    fn field(&self, index: usize) -> Option<&Self> {
+        match self.shape {
+            Shape::Tuple => self.parts.get(index),
+            Shape::Merged => Some(self),
+            Shape::Array | Shape::Each => None,
+        }
+    }
+
+    /// What a `Result` or an `Option` holds.
+    fn unwrapped(&self) -> Self {
+        let value = if self.shape == Shape::Each { self.elements() } else { self.clone() };
+        Self { order: Clocks::default(), ..value }
+    }
+
+    /// What `map` gives. `mapper` tells what the closure returns for an input, when the check knows it. An unknown
+    /// closure may put a reading of its input anywhere in its result. `flat` gives the elements of each result, as
+    /// `and_then` does.
+    fn mapped(&self, flat: bool, mapper: impl Fn(&Self) -> Option<Self>) -> Self {
+        let given = |input: &Self| Self { is_truth: false, ..input.clone().union(input.any().into()) };
+        let map = |input: &Self| match mapper(input) {
+            Some(result) if result.open => Self { order: result.order, open: false, ..given(input) },
+            Some(result) => result,
+            None => given(input),
+        };
+        if flat {
+            let inputs = if self.shape == Shape::Array { self.parts.clone() } else { vec![self.elements()] };
+            let result = inputs.iter().map(map).reduce(Self::union).unwrap_or_else(Self::other);
+            return Self { order: self.order.union(result.order), is_truth: false, ..Self::each(result.elements()) };
+        }
+        if self.shape == Shape::Array {
+            return Self::aggregate(Shape::Array, self.parts.iter().map(map).collect());
+        }
+        // Whether a `Result` holds a value does not depend on what the closure of `map` returns, and neither does its
+        // error, which can be a time.
+        Self { order: self.order, is_truth: false, ..Self::each(map(&self.elements())) }
+    }
+
+    /// What element `index` of `len` holds in a slice pattern, a tuple pattern or a tuple of targets, where `rest` is
+    /// the position of a `..`. `None` when that element holds no reading that the check tracks.
+    fn element(&self, index: usize, len: usize, rest: Option<usize>, slice: bool) -> Option<Self> {
+        let after = |index: usize| (self.parts.len() + index).checked_sub(len);
+        let value = if self.shape == Shape::Merged {
+            self.clone()
+        } else if slice && self.shape != Shape::Array {
+            if rest == Some(index) { self.clone() } else { self.elements() }
+        } else if rest == Some(index) {
+            let parts = after(index + 1).and_then(|end| self.parts.get(index..end)).unwrap_or_default();
+            Self::aggregate(self.shape, parts.to_vec())
+        } else {
+            let part = if rest.is_some_and(|rest| index > rest) { after(index) } else { Some(index) };
+            part.and_then(|part| self.parts.get(part)).cloned().unwrap_or_else(|| self.clock.into())
+        };
+        value.tracked().then_some(value)
+    }
+
+    /// Records an assignment of `value` to the part that `steps` lead to.
+    fn assign(&mut self, steps: &[Step], value: Self) {
+        let Some((step, steps)) = steps.split_first() else {
+            *self = value;
+            return;
+        };
+        match *step {
+            _ if self.shape == Shape::Merged => *self = std::mem::take(self).union(value),
+            Step::Field(_) if self.shape != Shape::Tuple => return,
+            Step::Field(field) => {
+                if field >= self.parts.len() {
+                    if !value.tracked() {
+                        return;
+                    }
+                    if field >= MAX_PARTS {
+                        *self = std::mem::take(self).merged().union(value);
+                        return;
+                    }
+                    self.parts.resize(field + 1, self.clock.into());
+                }
+                self.parts[field].assign(steps, value);
+            }
+            Step::Index(index) => {
+                let changed = |part: Self| {
+                    let mut changed = part.clone();
+                    changed.assign(steps, value.clone());
+                    part.union(changed)
+                };
+                if self.shape == Shape::Tuple {
+                    *self = changed(std::mem::take(self));
+                } else if self.shape == Shape::Array
+                    && let Some(part) = index.and_then(|index| self.parts.get_mut(index))
+                {
+                    part.assign(steps, value);
+                } else {
+                    self.change_parts(changed);
+                }
+            }
+        }
+        *self = std::mem::take(self).shrunk();
+    }
+
+    /// What a caller gets back when the body ends in this value. A truth value is not a time.
+    fn returned(mut self) -> Self {
+        self.change_parts(Self::returned);
+        Self { clock: self.clock.returned(), order: self.order.returned(), truth: Clocks::default(), ..self }
+    }
+}
+
+/// What either of two callables returns, or `None` when the check does not know one and the other returns no reading.
+fn union_returns(left: Option<Box<Value>>, right: Option<Box<Value>>) -> Option<Box<Value>> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(Box::new(left.union(*right))),
+        (left, right) => left.or(right).filter(|returned| returned.tracked()),
+    }
+}
+
+/// A step from a local to a part of it: `.0`, or `[0]` with the index when it is a literal.
+#[derive(Clone, Copy)]
+enum Step {
+    Field(usize),
+    Index(Option<usize>),
+}
+
+/// The path of the local that `target` is a part of, and the steps that lead from it to the part.
+fn place(target: &Expr) -> Option<(&syn::Path, Vec<Step>)> {
+    let (base, step) = match target {
+        Expr::Path(p) => return Some((&p.path, Vec::new())),
+        Expr::Paren(p) => return place(&p.expr),
+        Expr::Group(g) => return place(&g.expr),
+        Expr::Field(syn::ExprField { base, member: Member::Unnamed(index), .. }) => (base, Step::Field(index.index as usize)),
+        Expr::Index(e) => (&e.expr, Step::Index(literal_index(&e.index))),
+        _ => return None,
+    };
+    let (path, mut steps) = place(base)?;
+    steps.push(step);
+    Some((path, steps))
+}
+
+type Scope = HashMap<String, Option<Value>>;
+
+/// The functions and type aliases that a file, an inline module or a block declares.
+struct Frame {
+    module: bool,
+    functions: HashMap<String, Vec<*const syn::ItemFn>>,
+    aliases: HashMap<String, Type>,
+    /// The names imported from elsewhere.
+    elsewhere: HashSet<String>,
+    /// The names imported from this module or one around it: how many `super` lead there, and the name there.
+    imports: HashMap<String, (usize, String)>,
+    /// How many `super` lead to each module around this frame that a glob imports.
+    globs: Vec<usize>,
+    /// Whether a glob imports names from elsewhere.
+    other_glob: bool,
+}
+
+impl Frame {
+    fn new<'a>(module: bool, items: impl Iterator<Item = &'a Item>) -> Self {
+        let mut frame = Self {
+            module,
+            functions: HashMap::new(),
+            aliases: HashMap::new(),
+            elsewhere: HashSet::new(),
+            imports: HashMap::new(),
+            globs: Vec::new(),
+            other_glob: false,
+        };
+        for item in items {
+            match item {
+                Item::Fn(f) => frame.functions.entry(f.sig.ident.to_string()).or_default().push(std::ptr::from_ref(f)),
+                Item::Type(t) => {
+                    frame.aliases.insert(t.ident.to_string(), (*t.ty).clone());
+                }
+                Item::Use(u) => frame.import(&u.tree, Some(0)),
+                _ => {}
+            }
+        }
+        frame
+    }
+
+    /// Records the names that `tree` imports. `supers` counts the `super` that lead to it, and is `None` when its
+    /// path names another module.
+    fn import(&mut self, tree: &UseTree, supers: Option<usize>) {
+        let (name, original) = match tree {
+            UseTree::Path(p) => {
+                let supers = supers.filter(|_| p.ident == "self" || p.ident == "super").map(|supers| supers + usize::from(p.ident == "super"));
+                return self.import(&p.tree, supers);
+            }
+            UseTree::Group(g) => return g.items.iter().for_each(|tree| self.import(tree, supers)),
+            UseTree::Glob(_) => {
+                self.globs.extend(supers);
+                self.other_glob |= supers.is_none();
+                return;
+            }
+            UseTree::Name(n) => (&n.ident, &n.ident),
+            UseTree::Rename(r) => (&r.rename, &r.ident),
+        };
+        match supers {
+            Some(supers) => {
+                self.imports.insert(name.to_string(), (supers, original.to_string()));
+            }
+            None => {
+                self.elsewhere.insert(name.to_string());
+            }
+        }
+    }
+}
+
+/// Looks up a kind of item, such as the functions, that the frames declare.
+struct Lookup<T: 'static> {
+    declared: fn(&Frame) -> &HashMap<String, T>,
+    /// The frames searched, and the name searched for in each. An import that leads back to one leads nowhere.
+    seen: Vec<(usize, String)>,
+}
+
+impl<T: 'static> Lookup<T> {
+    fn new(declared: fn(&Frame) -> &HashMap<String, T>) -> Self {
+        Self { declared, seen: Vec::new() }
+    }
+
+    /// What `path` means in the innermost of `frames`, and the frames around its declaration: a name that they declare
+    /// or import from a module around them, or one through `self::` or `super::`.
+    fn path<'f>(&mut self, frames: &'f [Rc<Frame>], path: &syn::Path) -> Option<(&'f [Rc<Frame>], &'f T)> {
+        let mut qualifiers: Vec<_> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+        let name = qualifiers.pop()?;
+        if qualifiers.is_empty() {
+            return self.name(frames, &name);
+        }
+        if !qualifiers.iter().all(|qualifier| qualifier == "super" || qualifier == "self") {
+            return None;
+        }
+        self.in_module(frames, qualifiers.iter().filter(|qualifier| *qualifier == "super").count(), &name)
+    }
+
+    fn name<'f>(&mut self, frames: &'f [Rc<Frame>], name: &str) -> Option<(&'f [Rc<Frame>], &'f T)> {
+        for (i, frame) in frames.iter().enumerate().rev() {
+            if self.seen.iter().any(|(frame, seen)| *frame == i && seen == name) {
+                return None;
+            }
+            self.seen.push((i, name.to_owned()));
+            let around = &frames[..=i];
+            if let Some(item) = (self.declared)(frame).get(name) {
+                return Some((around, item));
+            }
+            if frame.elsewhere.contains(name) {
+                return None;
+            }
+            if let Some((supers, original)) = frame.imports.get(name) {
+                return self.in_module(around, *supers, original);
+            }
+            if let Some(found) = frame.globs.iter().find_map(|supers| self.in_module(around, *supers, name)) {
+                return Some(found);
+            }
+            if frame.module || frame.other_glob {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// What `name` means in the module `supers` levels above the innermost module of `frames`.
+    fn in_module<'f>(&mut self, frames: &'f [Rc<Frame>], supers: usize, name: &str) -> Option<(&'f [Rc<Frame>], &'f T)> {
+        let module = frames.iter().enumerate().rev().filter(|(_, frame)| frame.module).nth(supers)?.0;
+        self.name(&frames[..=module], name)
+    }
+}
 
 #[derive(Clone)]
 struct LoopContinues {
@@ -674,7 +1319,7 @@ struct LoopContinues {
     scope_count: usize,
     scopes: Option<Vec<Scope>>,
     breaks: Option<Vec<Scope>>,
-    value: Clocks,
+    value: Value,
     is_loop: bool,
 }
 
@@ -684,9 +1329,18 @@ struct Scan<'a> {
     test: usize,
     /// The locals of each enclosing block. A parameter has no tracked value.
     scopes: Vec<Scope>,
-    /// Expression values at their evaluation points.
-    values: HashMap<*const Expr, Clocks>,
+    /// The functions of the file and of each enclosing inline module and block.
+    frames: Vec<Rc<Frame>>,
+    /// What the file's functions returned in the pass before this one.
+    known: &'a HashMap<*const syn::ItemFn, Value>,
+    /// What the file's functions return in this pass.
+    returned: HashMap<*const syn::ItemFn, Value>,
+    /// What the `return` expressions of the current function or closure hold.
+    exits: Value,
+    /// Expression values at their evaluation points, without those that hold no clock value.
+    values: HashMap<*const Expr, Value>,
     loop_passes_left: &'a Cell<usize>,
+    closure_passes_left: &'a Cell<usize>,
     loops: Vec<LoopContinues>,
     live: bool,
     findings: Vec<Finding>,
@@ -694,6 +1348,12 @@ struct Scan<'a> {
 }
 
 impl<'ast> Visit<'ast> for Scan<'_> {
+    fn visit_file(&mut self, file: &'ast syn::File) {
+        self.frames.push(Rc::new(Frame::new(true, file.items.iter())));
+        visit::visit_file(self, file);
+        self.frames.pop();
+    }
+
     fn visit_item(&mut self, item: &'ast Item) {
         let test = usize::from(item_attrs(item).iter().any(is_test_attr));
         self.test += test;
@@ -701,38 +1361,96 @@ impl<'ast> Visit<'ast> for Scan<'_> {
         self.test -= test;
     }
 
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        let items = module.content.iter().flat_map(|(_, items)| items);
+        self.frames.push(Rc::new(Frame::new(true, items)));
+        visit::visit_item_mod(self, module);
+        self.frames.pop();
+    }
+
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
         let lines = function_lines(&f.attrs, &f.vis, &f.sig, f.span());
-        self.function(&f.attrs, lines, |s| visit::visit_item_fn(s, f));
+        self.function(&f.attrs, lines, |s| {
+            s.bind_parameters(&f.sig);
+            visit::visit_item_fn(s, f);
+            let tail = if s.live { s.tail_value(&f.block) } else { Value::default() };
+            let mut returned = std::mem::take(&mut s.exits).union(tail).returned();
+            let timed = matches!(&f.sig.output, ReturnType::Type(_, ty) if s.holds_time(ty));
+            let mut names = Names::default();
+            f.sig.inputs.iter().for_each(|input| names.visit_fn_arg(input));
+            let mentioned = || names.mentioned(&|path| s.local(path).is_some(), |mention| mention.visit_block(&f.block));
+            if timed && returned.tracked() {
+                returned.open = returned.only_order() && mentioned();
+                s.returned.insert(std::ptr::from_ref(f), returned);
+            } else if !f.sig.inputs.is_empty() {
+                if returns_truth(&f.sig.output) {
+                    s.returned.insert(std::ptr::from_ref(f), Value::truth_value());
+                } else if !mentioned() {
+                    s.returned.insert(std::ptr::from_ref(f), Value::other());
+                }
+            }
+        });
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
         let lines = function_lines(&f.attrs, &f.vis, &f.sig, f.span());
-        self.function(&f.attrs, lines, |s| visit::visit_impl_item_fn(s, f));
+        self.function(&f.attrs, lines, |s| {
+            s.bind_parameters(&f.sig);
+            visit::visit_impl_item_fn(s, f);
+        });
+    }
+
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        let lines = function_lines(&f.attrs, &Visibility::Inherited, &f.sig, f.span());
+        self.function(&f.attrs, lines, |s| {
+            s.bind_parameters(&f.sig);
+            visit::visit_trait_item_fn(s, f);
+        });
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
-        self.scopes.push(HashMap::new());
-        for stmt in &block.stmts {
-            if self.live || matches!(stmt, syn::Stmt::Item(_)) {
-                self.visit_stmt(stmt);
-            }
-        }
-        self.scopes.pop();
+        self.block_value(block);
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
-        visit::visit_local(self, local);
-        let Some(name) = bound_name(&local.pat) else { return };
-        let clock = local.init.as_ref().map_or(Clocks::OTHER, |init| self.clock(&init.expr).bound());
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name, Some(clock));
+        self.visit_pat(&local.pat);
+        if let Some(init) = &local.init {
+            self.visit_expr(&init.expr);
+            // The `else` block of a `let` does not reach the statements after it.
+            if let Some((_, diverge)) = &init.diverge
+                && self.live
+            {
+                let before = self.scopes.clone();
+                self.visit_expr(diverge);
+                self.scopes = before;
+                self.live = true;
+            }
         }
+        let value = local.init.as_ref().map_or_else(Value::other, |init| self.value(&init.expr).bound());
+        self.bind_let(&local.pat, Some(value));
     }
 
     fn visit_expr_assign(&mut self, e: &'ast syn::ExprAssign) {
         visit::visit_expr_assign(self, e);
-        self.assign(&e.left, self.clock(&e.right).bound());
+        self.assign(&e.left, self.value(&e.right).bound());
+    }
+
+    fn visit_expr_return(&mut self, e: &'ast syn::ExprReturn) {
+        visit::visit_expr_return(self, e);
+        if self.live
+            && let Some(expr) = &e.expr
+        {
+            self.exits = std::mem::take(&mut self.exits).union(self.value(expr));
+        }
+        self.live = false;
+    }
+
+    /// A `?` returns the error of its operand, so which of two times is later can decide what a caller gets back.
+    fn visit_expr_try(&mut self, e: &'ast syn::ExprTry) {
+        visit::visit_expr_try(self, e);
+        if self.live {
+            self.exits.order = self.exits.order.union(self.value(&e.expr).order);
+        }
     }
 
     fn visit_expr_binary(&mut self, e: &'ast syn::ExprBinary) {
@@ -769,14 +1487,14 @@ impl<'ast> Visit<'ast> for Scan<'_> {
         }
         visit::visit_expr_binary(self, e);
         if matches!(e.op, BinOp::AddAssign(_) | BinOp::SubAssign(_) | BinOp::MulAssign(_) | BinOp::DivAssign(_)) {
-            let target = self.local_clock(&e.left).unwrap_or(Clocks::OTHER);
+            let target = self.local_clock(&e.left).unwrap_or_else(|| self.clock(&e.left));
             let clock = if matches!(e.op, BinOp::SubAssign(_)) {
                 target.combine(self.clock(&e.right), Clock::subtract)
             } else {
                 target.arithmetic(self.clock(&e.right))
             };
             let clock = if matches!(e.op, BinOp::AddAssign(_)) { clock.map(Clock::shifted) } else { clock };
-            self.assign(&e.left, clock.bound());
+            self.assign(&e.left, clock.bound().into());
         }
     }
 
@@ -800,30 +1518,39 @@ impl<'ast> Visit<'ast> for Scan<'_> {
                     scan.visit_block(&e.body);
                 }
             }),
+            Expr::Closure(e) => self.closure_value(e, None),
+            Expr::MethodCall(m) if MAPS.iter().any(|name| m.method == *name) && matches!(m.args.first(), Some(Expr::Closure(_))) => {
+                self.visit_expr(&m.receiver);
+                if let Some(Expr::Closure(closure)) = m.args.first()
+                    && self.live
+                {
+                    let receiver = self.value(&m.receiver);
+                    self.map_value(&receiver, closure, m.method != "map")
+                } else {
+                    Value::default()
+                }
+            }
             _ => {
                 visit::visit_expr(self, expr);
-                self.expression_clock(expr)
+                self.expression_value(expr)
             }
         };
-        self.values.insert(std::ptr::from_ref(expr), value);
-    }
-
-    fn visit_expr_closure(&mut self, e: &'ast syn::ExprClosure) {
-        let before = self.scopes.clone();
-        let loops = std::mem::take(&mut self.loops);
-        self.scopes.push(e.inputs.iter().filter_map(bound_name).map(|name| (name, None)).collect());
-        visit::visit_expr_closure(self, e);
-        self.scopes = before;
-        self.loops = loops;
-        self.live = true;
+        let key = std::ptr::from_ref(expr);
+        if value == Value::other() {
+            self.values.remove(&key);
+        } else {
+            self.values.insert(key, value);
+        }
     }
 
     fn visit_expr_async(&mut self, e: &'ast syn::ExprAsync) {
         let before = self.scopes.clone();
         let loops = std::mem::take(&mut self.loops);
+        let exits = std::mem::take(&mut self.exits);
         visit::visit_expr_async(self, e);
         self.scopes = before;
         self.loops = loops;
+        self.exits = exits;
         self.live = true;
     }
 
@@ -880,26 +1607,169 @@ impl<'ast> Visit<'ast> for Scan<'_> {
         if !self.live {
             return;
         }
-        let value = e.expr.as_ref().map_or(Clocks::OTHER, |expr| self.clock(expr));
+        let value = e.expr.as_ref().map_or_else(Value::other, |expr| self.value(expr));
         let label = e.label.as_ref().map(|label| label.ident.to_string());
         if let Some(target) = self.loops.iter_mut().rev().find(|target| if label.is_none() { target.is_loop } else { target.label == label })
             && let Some(scopes) = self.scopes.get(..target.scope_count)
         {
             merge_path(&mut target.breaks, scopes);
-            target.value = target.value.union(value);
+            target.value = std::mem::take(&mut target.value).union(value);
         }
         self.live = false;
     }
 }
 
 impl Scan<'_> {
-    fn repeat_loop(&mut self, label: Option<&syn::Label>, may_skip: bool, mut body: impl FnMut(&mut Self, &mut Option<Vec<Scope>>, bool)) -> Clocks {
+    /// What `receiver.map(closure)` holds, or `receiver.and_then(closure)` with `flat`. The closure is read once with
+    /// each different element, or with all of them when there are more than `MAX_REPEATS` or too few passes are left.
+    fn map_value(&mut self, receiver: &Value, closure: &syn::ExprClosure, flat: bool) -> Value {
+        let mut inputs: Vec<Value> = Vec::new();
+        for element in if receiver.shape == Shape::Array { receiver.parts.clone() } else { vec![receiver.elements()] } {
+            if !inputs.contains(&element) {
+                inputs.push(element);
+            }
+        }
+        // A closure inside this one is read again in each of these passes.
+        match self.closure_passes_left.get().checked_sub(inputs.len().saturating_sub(1)) {
+            Some(left) if inputs.len() <= MAX_REPEATS => self.closure_passes_left.set(left),
+            _ => inputs = inputs.into_iter().reduce(Value::union).into_iter().collect(),
+        }
+        let results: Vec<_> = inputs.iter().map(|input| self.closure_value(closure, Some(input.clone())).returns).collect();
+        receiver.mapped(flat, |element| results.get(inputs.iter().position(|input| input == element).unwrap_or(0))?.as_deref().cloned())
+    }
+
+    /// What a method gives that the check does not know. A closure that reads a time may put it anywhere in the result.
+    fn unknown_method(&self, m: &syn::ExprMethodCall) -> Value {
+        let receiver = Value { order: Clocks::default(), ..self.value(&m.receiver) };
+        let closure = m.args.iter().find_map(|arg| match arg {
+            Expr::Closure(closure) if !closure.inputs.is_empty() => Some((closure, self.value(arg).returns)),
+            _ => None,
+        });
+        let folds = FOLDS.iter().any(|name| m.method == *name);
+        let start = m.args.first().filter(|_| folds || closure.as_ref().is_some_and(|(closure, _)| closure.inputs.len() > 1));
+        let start_expr = start;
+        let mut start = Value { returns: None, ..start_expr.map_or_else(Value::other, |start| self.value(start)) };
+        if m.method == "try_fold" {
+            // The start is inside the result. What the closure returns decides whether the result is `Ok` or `Some`.
+            start.order = Clocks::default();
+        }
+        // What the start holds once an unknown closure has added the elements to it. A field that starts as an integer
+        // counts the elements.
+        let added = |mut start: Value| {
+            let clock = receiver.any();
+            for (i, part) in start.parts.iter_mut().enumerate() {
+                if start_expr.and_then(|expr| element_expr(expr, i)).and_then(literal_int).is_none() {
+                    *part = std::mem::take(part).union(clock.into());
+                }
+            }
+            Value { clock: start.clock.union(clock), ..start }
+        };
+        let Some((closure, returns)) = closure.filter(|_| !CHOOSES.iter().any(|name| m.method == *name)) else {
+            let combined = m.args.iter().nth(1).filter(|_| folds).and_then(|combine| self.value(combine).returns);
+            return match combined {
+                Some(combined) if combined.open => {
+                    let held = if start.tracked() { added(start) } else { receiver.any().into() };
+                    Value { order: held.order.union(combined.order), ..held }
+                }
+                Some(combined) => start.union(*combined),
+                None if start.tracked() => added(start),
+                None => receiver,
+            };
+        };
+        let element = receiver.elements();
+        // The parameters before the last one of `fold` hold what the closure returned before.
+        let elements = if m.method == "reduce" { 0 } else { closure.inputs.len() - 1 };
+        let mentioned = |pats: &mut dyn Iterator<Item = &Pat>, value: &Value| {
+            let mut names = Names::default();
+            pats.for_each(|pat| names.timed(pat, Some(value)));
+            names.mentioned(&|path| self.local(path).is_some(), |mention| mention.visit_expr(&closure.body))
+        };
+        // `scan` gives what the closure returns, which rests on the start only when the closure reads it.
+        if m.method == "scan" && !mentioned(&mut closure.inputs.iter().take(elements), &start) {
+            start = Value::other();
+        }
+        let returned = returns.map_or_else(Value::other, |returned| *returned);
+        let order = returned.order;
+        let value = if !mentioned(&mut closure.inputs.iter().skip(elements), &element) {
+            start.union(returned)
+        } else if start.tracked() {
+            added(start)
+        } else {
+            receiver.any().into()
+        };
+        // Whether `reduce` gives a value depends on the number of elements only.
+        let order = if m.method == "reduce" { Clocks::default() } else { value.order.union(order) };
+        Value { order, returns: None, open: false, ..value }
+    }
+
+    /// The element that `row[0].1` names in a local that holds a reading. `None` when the check does not know it.
+    fn known_element(&self, expr: &Expr) -> Option<Value> {
+        match expr {
+            Expr::Path(p) => Some(self.path_value(&p.path)).filter(Value::tracked),
+            Expr::Paren(p) => self.known_element(&p.expr),
+            Expr::Reference(r) => self.known_element(&r.expr),
+            Expr::Unary(u) if matches!(u.op, UnOp::Deref(_)) => self.known_element(&u.expr),
+            Expr::Field(f) => match &f.member {
+                Member::Unnamed(index) => self.known_element(&f.base)?.field(index.index as usize).cloned(),
+                Member::Named(_) => None,
+            },
+            Expr::Index(i) => self.known_element(&i.expr).map(|value| value.at(literal_index(&i.index))),
+            _ => None,
+        }
+    }
+
+    /// `input` is what a call passes, when the check knows it.
+    fn closure_value(&mut self, e: &syn::ExprClosure, input: Option<Value>) -> Value {
+        #[cfg(test)]
+        CLOSURE_READS.with(|work| work.set(work.get() + 1));
+        let before = self.scopes.clone();
+        let loops = std::mem::take(&mut self.loops);
+        let exits = std::mem::take(&mut self.exits);
+        self.scopes.push(HashMap::new());
+        for pat in &e.inputs {
+            self.bind_let(pat, input.clone().filter(Value::tracked).map(Value::bound));
+        }
+        // The parameters that may hold a reading.
+        let mut names = Names::default();
+        e.inputs.iter().for_each(|pat| names.timed(pat, input.as_ref()));
+        let element = self.known_element(&e.body);
+        visit::visit_expr_closure(self, e);
+        let tail = if self.live { self.value(&e.body) } else { Value::default() };
+        let value = std::mem::replace(&mut self.exits, exits).union(tail);
+        self.scopes = before;
+        self.loops = loops;
+        self.live = true;
+        let untimed = matches!(&e.output, ReturnType::Type(_, ty) if !self.holds_time(ty));
+        let truth = returns_truth(&e.output) || value.is_truth;
+        let mut returned = if truth {
+            // An `Option` of a truth value can still depend on which of two times is later.
+            Value { order: value.order.returned(), ..Value::truth_value() }
+        } else if untimed {
+            Value::other()
+        } else {
+            value.returned()
+        };
+        // What a closure makes of a parameter that may hold a reading is unknown, but a truth value is not a time.
+        let known = truth
+            || (returned.tracked() && !returned.only_order())
+            || element.is_some()
+            || !names.mentioned(&|path| self.local(path).is_some(), |mention| mention.visit_expr(&e.body));
+        returned.open = !known;
+        let known = known || returned.tracked();
+        Value { returns: known.then(|| Box::new(returned)), ..Value::other() }.shrunk()
+    }
+
+    fn holds_time(&self, ty: &Type) -> bool {
+        holds_time(ty, &self.frames, &mut Vec::new())
+    }
+
+    fn repeat_loop(&mut self, label: Option<&syn::Label>, may_skip: bool, mut body: impl FnMut(&mut Self, &mut Option<Vec<Scope>>, bool)) -> Value {
         self.loops.push(LoopContinues {
             label: label.map(|label| label.name.ident.to_string()),
             scope_count: self.scopes.len(),
             scopes: None,
             breaks: None,
-            value: Clocks::default(),
+            value: Value::default(),
             is_loop: true,
         });
         let mut exits = may_skip.then(|| self.scopes.clone());
@@ -925,7 +1795,7 @@ impl Scan<'_> {
                 break;
             }
         }
-        let mut value = Clocks::default();
+        let mut value = Value::default();
         if let Some(target) = self.loops.pop() {
             value = target.value;
             if let Some(breaks) = target.breaks {
@@ -939,11 +1809,46 @@ impl Scan<'_> {
         value
     }
 
+    fn bind_parameters(&mut self, sig: &syn::Signature) {
+        for input in &sig.inputs {
+            if let syn::FnArg::Typed(input) = input {
+                self.bind_let(&input.pat, None);
+            }
+        }
+    }
+
+    /// Declares the locals of a `let` or of a parameter. `value` is `None` when the check does not track it.
+    /// Reads through tuples and slices; the names of other patterns keep what an outer local holds.
+    fn bind_let(&mut self, pat: &Pat, value: Option<Value>) {
+        let (elems, slice) = match pat {
+            Pat::Ident(p) => {
+                if let Some((_, inner)) = &p.subpat {
+                    self.bind_let(inner, value.clone());
+                }
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.insert(p.ident.to_string(), value);
+                }
+                return;
+            }
+            Pat::Type(p) => return self.bind_let(&p.pat, value),
+            Pat::Paren(p) => return self.bind_let(&p.pat, value),
+            Pat::Reference(p) => return self.bind_let(&p.pat, value),
+            Pat::Tuple(p) => (&p.elems, false),
+            Pat::Slice(p) => (&p.elems, true),
+            _ => return,
+        };
+        let rest = elems.iter().position(is_rest);
+        for (i, elem) in elems.iter().enumerate() {
+            let element = value.as_ref().and_then(|value| value.element(i, elems.len(), rest, slice));
+            self.bind_let(elem, element);
+        }
+    }
+
     fn bind_pattern(&mut self, pattern: &Pat) {
         struct Bindings<'a>(&'a mut Scope);
         impl<'ast> Visit<'ast> for Bindings<'_> {
             fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
-                self.0.insert(pat.ident.to_string(), Some(Clocks::OTHER));
+                self.0.insert(pat.ident.to_string(), Some(Value::other()));
                 visit::visit_pat_ident(self, pat);
             }
 
@@ -1008,26 +1913,42 @@ impl Scan<'_> {
         }
     }
 
-    fn block_value(&mut self, block: &syn::Block) -> Clocks {
+    fn block_value(&mut self, block: &syn::Block) -> Value {
         self.scopes.push(HashMap::new());
+        let items = block.stmts.iter().filter_map(|stmt| match stmt {
+            syn::Stmt::Item(item) => Some(item),
+            _ => None,
+        });
+        self.frames.push(Rc::new(Frame::new(false, items)));
         for stmt in &block.stmts {
             if self.live || matches!(stmt, syn::Stmt::Item(_)) {
+                // A build may leave out a statement under `#[cfg(..)]`.
+                let without = has_cfg(stmt_attrs(stmt)).then(|| self.scopes.clone());
                 self.visit_stmt(stmt);
+                if let Some(without) = without {
+                    if self.live {
+                        merge(&mut self.scopes, &without);
+                    } else {
+                        self.scopes = without;
+                        self.live = true;
+                    }
+                }
             }
         }
-        let value = if self.live { self.tail_value(block) } else { Clocks::default() };
+        let value = if self.live { self.tail_value(block) } else { Value::default() };
+        self.frames.pop();
         self.scopes.pop();
         value
     }
 
-    fn labeled_block_value(&mut self, block: &syn::ExprBlock) -> Clocks {
+    fn labeled_block_value(&mut self, block: &syn::ExprBlock) -> Value {
         let Some(label) = &block.label else { return self.block_value(&block.block) };
         self.loops.push(LoopContinues {
             label: Some(label.name.ident.to_string()),
             scope_count: self.scopes.len(),
             scopes: None,
             breaks: None,
-            value: Clocks::default(),
+            value: Value::default(),
             is_loop: false,
         });
         let mut value = self.block_value(&block.block);
@@ -1045,14 +1966,14 @@ impl Scan<'_> {
         value
     }
 
-    fn tail_value(&self, block: &syn::Block) -> Clocks {
+    fn tail_value(&self, block: &syn::Block) -> Value {
         match block.stmts.last() {
-            Some(syn::Stmt::Expr(tail, None)) => self.clock(tail),
-            _ => Clocks::OTHER,
+            Some(syn::Stmt::Expr(tail, None)) => self.value(tail),
+            _ => Value::other(),
         }
     }
 
-    fn if_value(&mut self, e: &syn::ExprIf) -> Clocks {
+    fn if_value(&mut self, e: &syn::ExprIf) -> Value {
         let otherwise = e.else_branch.as_ref().map(|(_, expr)| expr.as_ref());
         let then_panics = self.test > 0 && panics(&e.then_branch);
         let else_panics = self.test > 0 && matches!(otherwise, Some(Expr::Block(block)) if panics(&block.block));
@@ -1061,7 +1982,7 @@ impl Scan<'_> {
         if (then_panics && self.bound(&e.cond, true)) || (else_panics && self.bound(&e.cond, false)) {
             self.report(e.if_token.span.join(e.cond.span()).unwrap_or(e.if_token.span));
         }
-        let then_value = if self.live { self.block_value(&e.then_branch) } else { Clocks::default() };
+        let then_value = if self.live { self.block_value(&e.then_branch) } else { Value::default() };
         self.scopes.pop();
         if let Some(failed) = &mut failed {
             failed.pop();
@@ -1071,9 +1992,9 @@ impl Scan<'_> {
         if let Some(failed) = failed {
             self.scopes = failed;
         }
-        let else_value = otherwise.map_or(Clocks::OTHER, |expr| {
+        let else_value = otherwise.map_or_else(Value::other, |expr| {
             self.visit_expr(expr);
-            self.clock(expr)
+            self.value(expr)
         });
         if self.live {
             merge_path(&mut merged, &self.scopes);
@@ -1085,17 +2006,18 @@ impl Scan<'_> {
         then_value.union(else_value)
     }
 
-    fn match_value(&mut self, e: &syn::ExprMatch) -> Clocks {
+    fn match_value(&mut self, e: &syn::ExprMatch) -> Value {
         self.visit_expr(&e.expr);
         if e.arms.is_empty() {
-            return Clocks::OTHER;
+            return Value::other();
         }
         let mut pending = Some(self.scopes.clone());
         let mut merged = None;
-        let mut value = Clocks::default();
+        let mut value = Value::default();
         for arm in &e.arms {
             let Some(before) = pending.take() else { break };
-            if !irrefutable(&arm.pat) {
+            // A build may leave out an arm under `#[cfg(..)]`.
+            if !irrefutable(&arm.pat) || has_cfg(&arm.attrs) {
                 pending = Some(before.clone());
             }
             self.scopes = before;
@@ -1110,7 +2032,7 @@ impl Scan<'_> {
             }
             if self.live {
                 self.visit_expr(&arm.body);
-                value = value.union(self.clock(&arm.body));
+                value = value.union(self.value(&arm.body));
             }
             self.scopes.pop();
             if self.live {
@@ -1132,31 +2054,64 @@ impl Scan<'_> {
         }
         let enclosing = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
         let loops = std::mem::take(&mut self.loops);
+        let exits = std::mem::take(&mut self.exits);
         let live = std::mem::replace(&mut self.live, true);
         body(self);
         self.scopes = enclosing;
         self.loops = loops;
+        self.exits = exits;
         self.live = live;
         self.test -= test;
     }
 
-    /// Records what the local `target` names now holds, in the innermost block that declares it.
-    fn assign(&mut self, target: &Expr, clock: Clocks) {
-        let Expr::Path(p) = target else { return };
-        let Some(name) = p.path.get_ident().map(ToString::to_string) else { return };
-        if let Some(slot) = self.scopes.iter_mut().rev().find_map(|scope| scope.get_mut(&name))
-            && slot.is_some()
+    /// Records what `target` now holds: a local, in the innermost block that declares it, a part of one (`pair.0`,
+    /// `times[i]`), or each target of a tuple or an array. A local that the check does not track takes a reading only.
+    fn assign(&mut self, target: &Expr, value: Value) {
+        if let Expr::Tuple(syn::ExprTuple { elems, .. }) | Expr::Array(syn::ExprArray { elems, .. }) = target {
+            let slice = matches!(target, Expr::Array(_));
+            let rest = elems.iter().position(|elem| matches!(elem, Expr::Range(_)));
+            for (i, elem) in elems.iter().enumerate() {
+                self.assign(elem, value.element(i, elems.len(), rest, slice).unwrap_or_else(Value::other));
+            }
+        } else if let Some((path, steps)) = place(target)
+            && let Some(slot) = self.local_mut(path)
+            && (slot.is_some() || value.tracked())
         {
-            *slot = Some(clock);
+            slot.get_or_insert_with(Value::other).assign(&steps, value);
         }
+    }
+
+    fn local_mut(&mut self, path: &syn::Path) -> Option<&mut Option<Value>> {
+        let name = path.get_ident()?.to_string();
+        self.scopes.iter_mut().rev().find_map(|scope| scope.get_mut(&name))
+    }
+
+    /// The local that `path` names, with `None` for one that the check does not track.
+    fn local(&self, path: &syn::Path) -> Option<&Option<Value>> {
+        let name = path.get_ident()?.to_string();
+        self.scopes.iter().rev().find_map(|scope| scope.get(&name))
+    }
+
+    /// What the local or the function of this file that `path` names holds.
+    fn path_value(&self, path: &syn::Path) -> Value {
+        match self.local(path) {
+            Some(local) => local.clone().unwrap_or_else(Value::other),
+            None => Value { returns: self.function_returns(path), ..Value::other() },
+        }
+    }
+
+    /// What the function of this file that `path` names returns.
+    fn function_returns(&self, path: &syn::Path) -> Option<Box<Value>> {
+        if self.known.is_empty() {
+            return None;
+        }
+        let (_, functions) = Lookup::new(|frame| &frame.functions).path(&self.frames, path)?;
+        functions.iter().map(|function| self.known.get(function).cloned().map(Box::new)).reduce(union_returns).flatten()
     }
 
     fn local_clock(&self, e: &Expr) -> Option<Clocks> {
         match e {
-            Expr::Path(p) => {
-                let name = p.path.get_ident()?.to_string();
-                self.scopes.iter().rev().find_map(|scope| scope.get(&name)).copied().flatten()
-            }
+            Expr::Path(p) => self.local(&p.path)?.as_ref().map(|value| value.clock),
             Expr::Paren(p) => self.local_clock(&p.expr),
             Expr::Group(g) => self.local_clock(&g.expr),
             Expr::Reference(r) => self.local_clock(&r.expr),
@@ -1165,20 +2120,65 @@ impl Scan<'_> {
         }
     }
 
-    fn method_clock(&self, m: &syn::ExprMethodCall) -> Clocks {
+    fn method_value(&self, m: &syn::ExprMethodCall) -> Value {
         if READINGS.iter().any(|r| m.method == *r) {
             if self.local_clock(&m.receiver) == Some(Clocks::OTHER) {
-                return Clocks::OTHER;
+                return Value::other();
             }
+            let between = |clock| Value { order: clock, ..clock.into() };
             if m.method == "elapsed" {
-                return Clocks::one(Clock::Span);
+                return between(Clocks::one(Clock::Span));
+            }
+            if matches!(m.args.first(), Some(Expr::Path(p)) if p.path.segments.last().is_some_and(|s| s.ident == "UNIX_EPOCH")) {
+                return self.clock(&m.receiver).into();
             }
             let since = m.args.first().map_or(Clocks::OTHER, |arg| self.clock(arg));
             let value = self.clock(&m.receiver).combine(since, Clock::between);
-            return value.map(|clock| if clock == Clock::Other { Clock::Span } else { clock });
+            if !value.has(Clock::Other) {
+                return between(value);
+            }
+            return between(Clocks(value.0 & !Clocks::OTHER.0).union(Clocks::assumed(Clock::Span)));
         }
-        let receiver = self.clock(&m.receiver);
+        if UNTIMED.iter().any(|name| m.method == *name) {
+            return Value::other();
+        }
+        if m.method == "is_ok" || m.method == "is_err" {
+            return Value { truth: self.value(&m.receiver).order, ..Value::other() };
+        }
+        if TESTS.iter().any(|name| m.method == *name) {
+            let receiver = self.value(&m.receiver);
+            let order = if m.method == "is_zero" { Clocks::default() } else { receiver.order };
+            return Value { truth: Clocks(receiver.clock.union(receiver.truth).union(order).0 & !Clocks::OTHER.0), ..Value::other() };
+        }
+        if UNWRAPS.iter().any(|name| m.method == *name) {
+            return self.value(&m.receiver).unwrapped();
+        }
+        if ELEMENTS.iter().any(|name| m.method == *name) {
+            let index = if m.method == "first" { Some(0) } else { m.args.first().and_then(literal_index) };
+            return Value::each(self.value(&m.receiver).at(index));
+        }
+        if m.method == "flatten" {
+            return Value::each(self.value(&m.receiver).elements().elements());
+        }
+        if m.method == "enumerate" {
+            return Value::aggregate(Shape::Tuple, vec![Value::other(), self.value(&m.receiver).elements()]);
+        }
+        if m.method == "zip"
+            && let Some(arg) = m.args.first()
+        {
+            return Value::aggregate(Shape::Tuple, vec![self.value(&m.receiver).elements(), self.value(arg).elements()]);
+        }
+        if MAPS.iter().any(|name| m.method == *name) {
+            let mapper = m.args.first().and_then(|arg| self.value(arg).returns);
+            let passes = matches!(m.args.first(), Some(Expr::Path(p))
+                if self.local(&p.path).is_none() && p.path.segments.last().is_some_and(|name| PASSES.iter().any(|pass| name.ident == *pass)));
+            return self.value(&m.receiver).mapped(m.method != "map", |input| mapper.as_deref().or(passes.then_some(input)).cloned());
+        }
+        if m.args.is_empty() && (m.method == "min" || m.method == "max") {
+            return self.value(&m.receiver);
+        }
         if ARITHMETIC.iter().any(|a| m.method == *a) {
+            let receiver = self.clock(&m.receiver);
             let value = if ["sub", "checked_sub", "saturating_sub"].iter().any(|name| m.method == *name) {
                 m.args.first().map_or(receiver, |arg| receiver.combine(self.clock(arg), Clock::subtract))
             } else {
@@ -1190,57 +2190,104 @@ impl Scan<'_> {
                 value
             };
             if ["add", "checked_add", "saturating_add", "wrapping_add", "checked_sub", "saturating_sub"].iter().any(|name| m.method == *name) {
-                value.map(Clock::shifted)
+                value.map(Clock::shifted).into()
             } else {
-                value
+                value.into()
             }
+        } else if SAME.iter().any(|name| m.method == *name) {
+            let receiver = self.value(&m.receiver);
+            // The error of a `Result` that holds a truth value can be a time.
+            let error = ["err", "map_err", "ok_or", "ok_or_else"].iter().any(|name| m.method == *name);
+            Value { is_truth: receiver.is_truth && !error, ..receiver }
         } else {
-            receiver
+            Value { is_truth: false, ..self.unknown_method(m) }
         }
     }
 
-    fn call_clock(&self, c: &syn::ExprCall) -> Clocks {
+    fn call_value(&self, c: &syn::ExprCall) -> Value {
         match &*c.func {
-            Expr::Path(p) if is_clock_now(&p.path) => Clocks::one(Clock::Now),
+            Expr::Path(p) if is_clock_now(&p.path) => Clocks::one(Clock::Now).into(),
             Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "min" || s.ident == "max") => {
-                c.args.iter().map(|arg| self.clock(arg)).fold(Clocks::OTHER, Clocks::arithmetic)
+                c.args.iter().map(|arg| self.clock(arg)).fold(Clocks::OTHER, Clocks::arithmetic).into()
             }
-            _ => Clocks::OTHER,
+            Expr::Path(p) if c.args.len() == 1 && p.path.segments.last().is_some_and(|s| s.ident == "Some" || s.ident == "Ok") => {
+                let held = self.value(&c.args[0]);
+                // Another branch may give an `Err` that holds a time.
+                let is_truth = held.is_truth && p.path.segments.last().is_some_and(|s| s.ident == "Some");
+                Value::each(Value { order: Clocks::default(), is_truth, ..held })
+            }
+            func => self.value(func).returns.map_or_else(Value::other, |returned| Value { open: false, ..*returned }),
         }
     }
 
     /// What clock values `e` may hold.
     fn clock(&self, e: &Expr) -> Clocks {
-        self.values.get(&std::ptr::from_ref(e)).copied().unwrap_or(Clocks::OTHER)
+        self.values.get(&std::ptr::from_ref(e)).map_or(Clocks::OTHER, |value| value.clock)
     }
 
-    fn expression_clock(&self, e: &Expr) -> Clocks {
+    /// What `e` may hold, with the elements of a tuple and what a closure returns.
+    fn value(&self, e: &Expr) -> Value {
+        self.values.get(&std::ptr::from_ref(e)).cloned().unwrap_or_else(Value::other)
+    }
+
+    fn expression_value(&self, e: &Expr) -> Value {
         match e {
-            Expr::MethodCall(m) => self.method_clock(m),
-            Expr::Call(c) => self.call_clock(c),
-            Expr::Binary(b) if matches!(b.op, BinOp::Sub(_)) => self.clock(&b.left).combine(self.clock(&b.right), Clock::subtract),
-            Expr::Binary(b) if matches!(b.op, BinOp::Add(_)) => self.clock(&b.left).arithmetic(self.clock(&b.right)).map(Clock::shifted),
-            Expr::Binary(b) if matches!(b.op, BinOp::Mul(_) | BinOp::Div(_)) => self.clock(&b.left).arithmetic(self.clock(&b.right)),
-            Expr::Paren(p) => self.clock(&p.expr),
-            Expr::Group(g) => self.clock(&g.expr),
-            Expr::Reference(r) => self.clock(&r.expr),
-            Expr::Cast(c) => self.clock(&c.expr),
-            Expr::Try(t) => self.clock(&t.expr),
-            Expr::Unary(u) if matches!(u.op, UnOp::Deref(_)) => self.clock(&u.expr),
-            Expr::Path(_) => self.local_clock(e).unwrap_or(Clocks::OTHER),
-            _ => Clocks::OTHER,
+            Expr::MethodCall(m) if TRUTHS.iter().any(|name| m.method == *name) => Value { is_truth: true, ..self.method_value(m) },
+            Expr::MethodCall(m) => self.method_value(m),
+            Expr::Call(c) => self.call_value(c),
+            Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(_), .. }) => Value::truth_value(),
+            Expr::Macro(m) if m.mac.path.is_ident("matches") => Value::truth_value(),
+            Expr::Unary(u) if matches!(u.op, UnOp::Not(_)) && self.value(&u.expr).is_truth => Value::truth_value(),
+            Expr::Binary(b)
+                if matches!(
+                    b.op,
+                    BinOp::And(_) | BinOp::Or(_) | BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_)
+                ) =>
+            {
+                Value::truth_value()
+            }
+            Expr::Binary(b) if matches!(b.op, BinOp::Sub(_)) => self.clock(&b.left).combine(self.clock(&b.right), Clock::subtract).into(),
+            Expr::Binary(b) if matches!(b.op, BinOp::Add(_)) => self.clock(&b.left).arithmetic(self.clock(&b.right)).map(Clock::shifted).into(),
+            Expr::Binary(b) if matches!(b.op, BinOp::Mul(_) | BinOp::Div(_)) => self.clock(&b.left).arithmetic(self.clock(&b.right)).into(),
+            Expr::Paren(p) => self.value(&p.expr),
+            Expr::Group(g) => self.value(&g.expr),
+            Expr::Reference(r) => self.value(&r.expr),
+            // A cast truth value is a number, and another branch may give a time as one.
+            Expr::Cast(c) => Value { is_truth: false, ..self.value(&c.expr) },
+            Expr::Try(t) => self.value(&t.expr).unwrapped(),
+            Expr::Await(a) => self.value(&a.base),
+            Expr::Unary(u) if matches!(u.op, UnOp::Deref(_)) => self.value(&u.expr),
+            Expr::Path(p) => self.path_value(&p.path),
+            Expr::Tuple(t) => Value::aggregate(Shape::Tuple, t.elems.iter().map(|elem| self.value(elem)).collect()),
+            Expr::Array(a) => Value::aggregate(Shape::Array, a.elems.iter().map(|elem| self.value(elem)).collect()),
+            Expr::Repeat(r) => match literal_index(&r.len) {
+                Some(len) if len <= MAX_REPEATS => Value::aggregate(Shape::Array, vec![self.value(&r.expr); len]),
+                _ => Value::each(self.value(&r.expr)),
+            },
+            Expr::Field(f) => match &f.member {
+                Member::Unnamed(index) => self.value(&f.base).field(index.index as usize).cloned().unwrap_or_else(Value::other),
+                Member::Named(_) => Value::other(),
+            },
+            Expr::Index(i) if matches!(&*i.index, Expr::Range(_)) => Value::each(self.value(&i.expr).elements()),
+            Expr::Index(i) => self.value(&i.expr).at(literal_index(&i.index)),
+            _ => Value::other(),
         }
+    }
+
+    /// Whether `test` holds for `left` and `right`, or for two elements at the same position in them. `ordered` is for
+    /// `<` and the like, which read no element after the first two that differ.
+    fn compare(&self, left: &Expr, right: &Expr, ordered: bool, test: &impl Fn(Operand, Operand) -> bool) -> bool {
+        any_pair((&self.value(left), Some(left)), (&self.value(right), Some(right)), ordered, test)
     }
 
     /// Whether any possible values for `small < large` make the comparison a time bound.
     fn capped(&self, small: &Expr, large: &Expr, strict: bool) -> bool {
-        let zero = is_zero(small);
-        let small = self.clock(small);
-        let large = self.clock(large);
-        small.grows()
-            || large.has(Clock::Remaining)
-            || (large.has(Clock::SaturatedRemaining) && (strict || !zero))
-            || (small.has(Clock::Sample) && large.has(Clock::Deadline))
+        self.compare(small, large, true, &|small, large| {
+            small.clocks.grows()
+                || large.clocks.has(Clock::Remaining)
+                || (large.clocks.has(Clock::SaturatedRemaining) && (strict || !small.zero))
+                || (small.clocks.has(Clock::Sample) && large.clocks.has(Clock::Deadline))
+        })
     }
 
     /// Whether `cond` holds only while a clock reading stays under a limit; `negated`, whether it holds once a
@@ -1272,11 +2319,10 @@ impl Scan<'_> {
     }
 
     fn equality_bound(&self, left: &Expr, right: &Expr) -> bool {
-        let reading = |expr: &Expr, other: &Expr| {
-            let clocks = self.clock(expr);
-            clocks.grows() || clocks.has(Clock::Remaining) || (clocks.has(Clock::SaturatedRemaining) && !is_zero(other))
+        let reading = |Operand { clocks, .. }: Operand, other: Operand| {
+            clocks.grows() || clocks.has(Clock::Remaining) || (clocks.has(Clock::SaturatedRemaining) && !other.zero)
         };
-        reading(left, right) || reading(right, left)
+        self.compare(left, right, false, &|left, right| reading(left, right) || reading(right, left))
     }
 
     fn bounding_assertion(&mut self, mac: &syn::Macro) -> bool {
@@ -1290,8 +2336,13 @@ impl Scan<'_> {
             lines: self.lines,
             test: 0,
             scopes: self.scopes.clone(),
+            frames: self.frames.clone(),
+            known: self.known,
+            returned: HashMap::new(),
+            exits: Value::default(),
             values: HashMap::new(),
             loop_passes_left: self.loop_passes_left,
+            closure_passes_left: self.closure_passes_left,
             loops: self.loops.clone(),
             live: true,
             findings: Vec::new(),
@@ -1311,6 +2362,7 @@ impl Scan<'_> {
             false
         };
         self.loops = scan.loops;
+        self.exits = std::mem::take(&mut self.exits).union(scan.exits);
         if name.starts_with("debug_") {
             if scan.live {
                 merge(&mut self.scopes, &scan.scopes);
@@ -1341,9 +2393,9 @@ fn merge_path(into: &mut Option<Vec<Scope>>, from: &[Scope]) {
 /// Keeps the possible values of each local across both branches.
 fn merge(into: &mut [Scope], from: &[Scope]) {
     for (scope, other) in into.iter_mut().zip(from) {
-        for (name, clock) in other {
+        for (name, value) in other {
             let slot = scope.entry(name.clone()).or_insert(None);
-            *slot = match (*slot, *clock) {
+            *slot = match (slot.take(), value.clone()) {
                 (Some(left), Some(right)) => Some(left.union(right)),
                 (left, right) => left.or(right),
             };
@@ -1409,6 +2461,361 @@ fn is_zero(expr: &Expr) -> bool {
         Expr::Paren(p) => is_zero(&p.expr),
         Expr::Group(p) => is_zero(&p.expr),
         _ => false,
+    }
+}
+
+fn literal_index(index: &Expr) -> Option<usize> {
+    match index {
+        Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(index), .. }) => index.base10_parse().ok(),
+        _ => None,
+    }
+}
+
+/// Whether a slice pattern's element is `..` or `name @ ..`.
+fn is_rest(pat: &Pat) -> bool {
+    match pat {
+        Pat::Rest(_) => true,
+        Pat::Ident(p) => p.subpat.as_ref().is_some_and(|(_, pat)| is_rest(pat)),
+        _ => false,
+    }
+}
+
+/// Whether a function with this return type can return a time: an instant, a duration or a number, also inside a
+/// generic type such as `Option`, a tuple or an array. An inferred type (`_`) may be one.
+/// Reads through the type aliases that `frames` declare; `seen` holds the ones it has read.
+fn holds_time(ty: &Type, frames: &[Rc<Frame>], seen: &mut Vec<*const Type>) -> bool {
+    match ty {
+        Type::Path(p) => {
+            let Some(last) = p.path.segments.last() else { return false };
+            if TIMES.iter().any(|time| last.ident == *time) {
+                return true;
+            }
+            if let syn::PathArguments::AngleBracketed(args) = &last.arguments
+                && args.args.iter().any(|arg| matches!(arg, syn::GenericArgument::Type(ty) if holds_time(ty, frames, seen)))
+            {
+                return true;
+            }
+            let Some((around, alias)) = Lookup::new(|frame| &frame.aliases).path(frames, &p.path) else { return false };
+            let key = std::ptr::from_ref(alias);
+            if seen.contains(&key) {
+                return false;
+            }
+            seen.push(key);
+            holds_time(alias, around, seen)
+        }
+        Type::Reference(r) => holds_time(&r.elem, frames, seen),
+        Type::Paren(p) => holds_time(&p.elem, frames, seen),
+        Type::Group(g) => holds_time(&g.elem, frames, seen),
+        Type::Tuple(t) => t.elems.iter().any(|elem| holds_time(elem, frames, seen)),
+        Type::Array(a) => holds_time(&a.elem, frames, seen),
+        Type::Slice(s) => holds_time(&s.elem, frames, seen),
+        Type::Infer(_) => true,
+        _ => false,
+    }
+}
+
+fn returns_truth(output: &ReturnType) -> bool {
+    matches!(output, ReturnType::Type(_, ty) if matches!(&**ty, Type::Path(p) if p.path.is_ident("bool")))
+}
+
+/// The names that patterns bind.
+#[derive(Default)]
+struct Names(HashSet<String>);
+
+impl<'ast> Visit<'ast> for Names {
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        self.0.insert(pat.ident.to_string());
+        visit::visit_pat_ident(self, pat);
+    }
+}
+
+impl Names {
+    /// Adds the names in `pat` that may hold a reading. `value` is what the pattern takes apart, when the check knows it.
+    fn timed(&mut self, pat: &Pat, value: Option<&Value>) {
+        let Some(value) = value else { return self.visit_pat(pat) };
+        if !value.tracked() {
+            return;
+        }
+        let (elems, slice) = match pat {
+            Pat::Type(p) => return self.timed(&p.pat, Some(value)),
+            Pat::Paren(p) => return self.timed(&p.pat, Some(value)),
+            Pat::Reference(p) => return self.timed(&p.pat, Some(value)),
+            Pat::Tuple(p) => (&p.elems, false),
+            Pat::Slice(p) => (&p.elems, true),
+            _ => return self.visit_pat(pat),
+        };
+        let rest = elems.iter().position(is_rest);
+        for (i, elem) in elems.iter().enumerate() {
+            if let Some(element) = value.element(i, elems.len(), rest, slice) {
+                self.timed(elem, Some(&element));
+            }
+        }
+    }
+
+    /// Whether what `visit` visits mentions one of the names, also inside a macro. `outer` tells whether a path names a
+    /// local around it.
+    fn mentioned(&self, outer: &dyn Fn(&syn::Path) -> bool, visit: impl FnOnce(&mut Mentions<'_>)) -> bool {
+        let mut mentions = Mentions { names: &self.0, outer, bound: HashSet::new(), found: false };
+        if !self.0.is_empty() {
+            visit(&mut mentions);
+        }
+        mentions.found
+    }
+}
+
+struct Mentions<'a> {
+    names: &'a HashSet<String>,
+    outer: &'a dyn Fn(&syn::Path) -> bool,
+    /// The locals declared so far in what it visits.
+    bound: HashSet<String>,
+    found: bool,
+}
+
+impl Mentions<'_> {
+    /// Whether `expr` mentions one of the names.
+    fn within(&self, expr: &Expr) -> bool {
+        let mut inner = Mentions { names: self.names, outer: self.outer, bound: self.bound.clone(), found: false };
+        inner.visit_expr(expr);
+        inner.found
+    }
+
+    /// Whether `expr` holds nothing else than the names, literals and constants, also as `took.as_secs_f64() * 2.0`.
+    fn plain(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Reference(r) => self.plain(&r.expr),
+            Expr::Paren(p) => self.plain(&p.expr),
+            Expr::Cast(c) => self.plain(&c.expr),
+            Expr::Unary(u) => self.plain(&u.expr),
+            Expr::Binary(b) => self.plain(&b.left) && self.plain(&b.right),
+            Expr::MethodCall(m) => self.plain(&m.receiver) && m.args.iter().all(|arg| self.plain(arg)),
+            Expr::Lit(_) => true,
+            Expr::Path(p) => {
+                p.path.get_ident().is_some_and(|name| self.names.contains(&name.to_string()))
+                    || p.path.segments.last().is_some_and(|name| !name.ident.to_string().contains(char::is_lowercase))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a call may keep one of the names that it gets: in another operand, or in what a local closure captured.
+    /// A function that keeps one in a `static` or a thread local is not found.
+    fn call_keeps(&self, call: &syn::ExprCall) -> bool {
+        let local = |path: &syn::Path| (self.outer)(path) || path.get_ident().is_some_and(|name| self.bound.contains(&name.to_string()));
+        let function = matches!(&*call.func, Expr::Path(p) if !local(&p.path));
+        !(function && call.args.iter().all(|arg| self.plain(arg))) && call.args.iter().any(|arg| self.within(arg))
+    }
+
+    /// Whether a statement leaves no trace of the names: a call that gets nothing else than them and constants, or a
+    /// macro that checks or prints them.
+    fn discards(&self, stmt: &syn::Stmt) -> bool {
+        match stmt {
+            syn::Stmt::Macro(syn::StmtMacro { mac, .. }) => {
+                let Some(name) = mac.path.segments.last().map(|segment| segment.ident.to_string()) else { return false };
+                let format = matches!(name.as_str(), "print" | "println" | "eprint" | "eprintln");
+                if !format && !name.starts_with("assert") && !name.starts_with("debug_assert") {
+                    return false;
+                }
+                let Ok(args) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) else { return false };
+                let mut effects = Effects { mentions: self, found: false };
+                for arg in &args {
+                    // `name = value` names an argument of the format string.
+                    effects.visit_expr(if let Expr::Assign(named) = arg { &named.right } else { arg });
+                }
+                !effects.found
+            }
+            syn::Stmt::Expr(Expr::Call(call), Some(_)) => {
+                matches!(&*call.func, Expr::Path(_)) && call.args.iter().all(|arg| self.plain(arg)) && !self.call_keeps(call)
+            }
+            _ => false,
+        }
+    }
+
+    fn tokens(&mut self, tokens: proc_macro2::TokenStream) {
+        for token in tokens {
+            match token {
+                proc_macro2::TokenTree::Group(group) => self.tokens(group.stream()),
+                proc_macro2::TokenTree::Ident(ident) => self.found |= self.names.contains(&ident.to_string()),
+                // A format string can name a local: `"{took:?}"`.
+                proc_macro2::TokenTree::Literal(literal) => {
+                    self.found |= literal.to_string().split('{').skip(1).any(|rest| {
+                        let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len());
+                        self.names.contains(&rest[..end])
+                    });
+                }
+                proc_macro2::TokenTree::Punct(_) => {}
+            }
+        }
+    }
+}
+
+/// Finds what may keep one of the names inside an argument of an assertion: a statement, an assignment, or a call that
+/// gets a name and another operand.
+struct Effects<'a> {
+    mentions: &'a Mentions<'a>,
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for Effects<'_> {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if !self.found {
+            visit::visit_expr(self, expr);
+        }
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.found |= block.stmts.iter().any(|stmt| !matches!(stmt, syn::Stmt::Expr(_, None)));
+        visit::visit_block(self, block);
+    }
+
+    fn visit_expr_assign(&mut self, _: &'ast syn::ExprAssign) {
+        self.found = true;
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        self.found |= self.mentions.call_keeps(call);
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        let plain = self.mentions.plain(&m.receiver) && m.args.iter().all(|arg| self.mentions.plain(arg));
+        let computes = ARITHMETIC.iter().chain(&COMPARISONS).chain(&READINGS).any(|name| m.method == *name);
+        self.found |= !plain && !computes && m.args.iter().any(|arg| self.mentions.within(arg));
+        // `took.clone_into(&mut out)` keeps its receiver in an argument.
+        let stores = m.method == "clone_into" || m.args.iter().any(|arg| matches!(arg, Expr::Reference(r) if r.mutability.is_some()));
+        self.found |= stores && self.mentions.within(&m.receiver);
+        visit::visit_expr_method_call(self, m);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if !["format", "format_args", "matches"].iter().any(|name| mac.path.is_ident(name)) {
+            let mut inner = Mentions { names: self.mentions.names, outer: self.mentions.outer, bound: HashSet::new(), found: false };
+            inner.tokens(mac.tokens.clone());
+            self.found |= inner.found;
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Mentions<'_> {
+    fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+        if !self.discards(stmt) {
+            visit::visit_stmt(self, stmt);
+        }
+    }
+
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        self.bound.insert(pat.ident.to_string());
+        visit::visit_pat_ident(self, pat);
+    }
+
+    fn visit_ident(&mut self, ident: &'ast proc_macro2::Ident) {
+        self.found |= self.names.contains(&ident.to_string());
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.tokens(mac.tokens.clone());
+    }
+}
+
+/// One side of a comparison.
+#[derive(Clone, Copy)]
+struct Operand {
+    clocks: Clocks,
+    zero: bool,
+}
+
+/// Whether `test` holds for the two values. Two tuples or two arrays of one length are compared element by element, and
+/// when `ordered` up to the first two that are different constants. The expressions are the ones that the values come
+/// from, when there are any.
+fn any_pair(left: (&Value, Option<&Expr>), right: (&Value, Option<&Expr>), ordered: bool, test: &impl Fn(Operand, Operand) -> bool) -> bool {
+    let len = left.0.parts.len();
+    if len > 0 && len == right.0.parts.len() {
+        for (i, (left_part, right_part)) in left.0.parts.iter().zip(&right.0.parts).enumerate() {
+            let exprs = (left.1.and_then(|expr| element_expr(expr, i)), right.1.and_then(|expr| element_expr(expr, i)));
+            if any_pair((left_part, exprs.0), (right_part, exprs.1), ordered, test) {
+                return true;
+            }
+            if ordered && matches!(exprs, (Some(left), Some(right)) if differ(left, right)) {
+                return false;
+            }
+        }
+        return false;
+    }
+    let operand = |(value, expr): (&Value, Option<&Expr>)| Operand { clocks: value.compared(), zero: expr.is_some_and(is_zero) };
+    test(operand(left), operand(right))
+}
+
+/// Whether two expressions are different constants: literals, or tuples or arrays of one length that hold two.
+fn differ(left: &Expr, right: &Expr) -> bool {
+    use syn::Lit;
+    match (left, right) {
+        (
+            Expr::Paren(syn::ExprParen { expr, .. }) | Expr::Group(syn::ExprGroup { expr, .. }) | Expr::Reference(syn::ExprReference { expr, .. }),
+            _,
+        ) => differ(expr, right),
+        (_, Expr::Paren(_) | Expr::Group(_) | Expr::Reference(_)) => differ(right, left),
+        (Expr::Tuple(syn::ExprTuple { elems: left, .. }), Expr::Tuple(syn::ExprTuple { elems: right, .. }))
+        | (Expr::Array(syn::ExprArray { elems: left, .. }), Expr::Array(syn::ExprArray { elems: right, .. })) => {
+            left.len() == right.len() && left.iter().zip(right).any(|(left, right)| differ(left, right))
+        }
+        (Expr::Lit(left), Expr::Lit(right)) if !matches!(left.lit, Lit::Int(_)) => match (&left.lit, &right.lit) {
+            (Lit::Bool(left), Lit::Bool(right)) => left.value != right.value,
+            (Lit::Char(left), Lit::Char(right)) => left.value() != right.value(),
+            (Lit::Str(left), Lit::Str(right)) => left.value() != right.value(),
+            _ => false,
+        },
+        _ => literal_int(left).zip(literal_int(right)).is_some_and(|(left, right)| left != right),
+    }
+}
+
+fn literal_int(expr: &Expr) -> Option<i128> {
+    match expr {
+        Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(int), .. }) => int.base10_parse().ok(),
+        Expr::Unary(u) if matches!(u.op, UnOp::Neg(_)) => literal_int(&u.expr)?.checked_neg(),
+        _ => None,
+    }
+}
+
+/// The expression of element `index` in a tuple or an array expression.
+fn element_expr(expr: &Expr, index: usize) -> Option<&Expr> {
+    match expr {
+        Expr::Tuple(t) => t.elems.iter().nth(index),
+        Expr::Array(a) => a.elems.iter().nth(index),
+        Expr::Repeat(r) => Some(&r.expr),
+        Expr::Paren(e) => element_expr(&e.expr, index),
+        Expr::Group(e) => element_expr(&e.expr, index),
+        Expr::Reference(e) => element_expr(&e.expr, index),
+        _ => None,
+    }
+}
+
+fn has_cfg(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| attr.path().is_ident("cfg"))
+}
+
+/// The attributes of a statement that can change a local or end a path.
+fn stmt_attrs(stmt: &syn::Stmt) -> &[Attribute] {
+    match stmt {
+        syn::Stmt::Local(local) => &local.attrs,
+        syn::Stmt::Macro(mac) => &mac.attrs,
+        syn::Stmt::Item(_) => &[],
+        syn::Stmt::Expr(expr, _) => match expr {
+            Expr::Assign(e) => &e.attrs,
+            Expr::Binary(e) => &e.attrs,
+            Expr::Block(e) => &e.attrs,
+            Expr::Break(e) => &e.attrs,
+            Expr::Call(e) => &e.attrs,
+            Expr::Continue(e) => &e.attrs,
+            Expr::ForLoop(e) => &e.attrs,
+            Expr::If(e) => &e.attrs,
+            Expr::Loop(e) => &e.attrs,
+            Expr::Macro(e) => &e.attrs,
+            Expr::Match(e) => &e.attrs,
+            Expr::MethodCall(e) => &e.attrs,
+            Expr::Return(e) => &e.attrs,
+            Expr::Unsafe(e) => &e.attrs,
+            Expr::While(e) => &e.attrs,
+            _ => &[],
+        },
     }
 }
 

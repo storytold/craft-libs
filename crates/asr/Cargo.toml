@@ -21,6 +21,7 @@ download = ["dep:ureq"]
 capture = ["dep:cpal"]
 
 [dependencies]
+craft-atomic.workspace = true
 craft-time.workspace = true
 rayon.workspace = true
 serde.workspace = true

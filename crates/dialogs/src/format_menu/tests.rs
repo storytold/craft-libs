@@ -523,6 +523,54 @@ fn a_name_the_menu_passed_through_is_refused() {
     assert!(again.passing.is_none() && passed.stopped_half_way(&passing, "art.svgz"));
 }
 
+/// The name a refused Save goes on with is the one the user gave, with the chosen type's extension: never a passing name.
+#[trial]
+fn a_refused_name_becomes_the_one_the_file_was_to_have() {
+    let all = [Filter::new("SVG", &["svg"]), Filter::new("SVG Compressed", &["svgz"])];
+    let (choice, passed) = after(&[("art.svg", 1)]);
+    let passing = choice.passing.expect("a name passed through");
+    for (field, expected) in [
+        ("art.svgz", "art.svgz".to_owned()),
+        (passing.as_str(), "art.svgz".to_owned()),
+        (&format!("{passing}.svgz"), "art.svgz".to_owned()),
+        ("logo", "logo.svgz".to_owned()),
+        (&format!("logo.{PASSING}"), format!("logo.{PASSING}.svgz")),
+    ] {
+        assert_eq!(chosen_name(field, &all, &entries(&all), 1, &passed), Some(expected), "{field}");
+    }
+    assert_eq!(chosen_name("logo", &all, &entries(&all), 2, &passed), None, "a position the menu doesn't have");
+
+    // The sheet changed only the last part of `tar.gz`: the name goes on as the choice gave it.
+    let all = archives();
+    let mut passed = none_passed(&all);
+    let given = choose("backup.tar.gz", &all, &entries(&all), 2, &passed, |_, _| {}).expect("a position of the menu");
+    passed.add(&given);
+    for field in ["backup.tar.zip", "backup.zip"] {
+        assert_eq!(chosen_name(field, &all, &entries(&all), 2, &passed).as_deref(), Some("backup.zip"), "{field}");
+    }
+}
+
+/// The save flow finds the chosen type's extension on a refused name, whatever spelling the user typed it in, so it adds
+/// none after it.
+#[trial]
+fn a_refused_name_has_its_extension_as_listed() {
+    let all = [Filter::new("Results", &["rés.gz", "rés"]), Filter::new("Zip", &["zip"])];
+    let passed = none_passed(&all);
+    for (field, expected) in [
+        ("backup.RÉS", "backup.rés"),
+        ("Cafe\u{301}.re\u{301}s.GZ", "Cafe\u{301}.rés.gz"),
+        // The save flow ignores ASCII case, so this name stays.
+        ("backup.rés.GZ", "backup.rés.GZ"),
+        ("backup.zip", "backup.rés.gz"),
+        ("backup.v2", "backup.v2.rés.gz"),
+    ] {
+        let name = refused_name(field, &all, &entries(&all), 0, &passed).expect("a position of the menu");
+        assert_eq!(name, expected, "{field}");
+        assert!(all[0].extensions.iter().any(|ext| ends_with_extension(&name, ext)), "{name}");
+    }
+    assert_eq!(refused_name("backup", &all, &entries(&all), 2, &passed), None, "a position the menu doesn't have");
+}
+
 /// `/` in the field is `:` on disk, and either name may have its accented letters decomposed.
 #[trial]
 fn a_passing_name_is_refused_in_another_spelling() {

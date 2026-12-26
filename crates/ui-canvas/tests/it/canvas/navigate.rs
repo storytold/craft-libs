@@ -246,6 +246,35 @@ fn a_bound_page_key_runs_its_command_and_an_unbound_one_pages_the_canvas() {
     assert_eq!(page(&mut fixture, Key::PageUp), (Vec::new(), true), "focused: the unbound Page Up scrolls");
 }
 
+/// An arrow with Cmd, Ctrl or Alt that the app binds to a command runs it with the canvas focused, as with nothing
+/// focused, instead of nudging (storytold/photocraft#27028). A plain arrow stays the canvas's nudge.
+#[trial]
+fn a_bound_arrow_with_modifiers_runs_its_command_with_the_canvas_focused() {
+    let mut fixture = Fixture::new(|ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(2000.0, 2000.0), 1.0);
+        Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(view).show(ui, |_, _| {});
+    });
+    let bindings = ["Ctrl+Right", "Alt+Up", "Right"].map(|chord| Binding::parse(chord).expect("the trial's chord parses"));
+    let command = bindings.into_iter().fold(CommandDef::new(NEXT_ARTBOARD, "Next Artboard", Scope::app()), CommandDef::with_default);
+    fixture.commands(CommandInput::new().catalog(AppCatalog::new(vec![command], 1).expect("the catalog is valid")));
+    fixture.settle();
+    let canvas = fixture.by_role(Role::CANVAS)[0];
+    for focused in [false, true] {
+        if focused {
+            fixture.click(&canvas);
+        }
+        assert_eq!(fixture.focused().is_some(), focused);
+        for (key, mods, runs) in
+            [(Key::ArrowRight, Modifiers::CTRL, true), (Key::ArrowUp, Modifiers::ALT, true), (Key::ArrowRight, Modifiers::NONE, false)]
+        {
+            frame::take_output(fixture.ctx());
+            fixture.key(key, mods).settle();
+            let fired = frame::take_output(fixture.ctx()).fired.len();
+            assert_eq!(fired, usize::from(runs), "{key:?} with {mods:?}, focused: {focused}");
+        }
+    }
+}
+
 const BRING_TO_FRONT: &str = "canvasTrial.bringToFront";
 const SEND_TO_BACK: &str = "canvasTrial.sendToBack";
 
@@ -1601,6 +1630,31 @@ fn fingers(phase: TouchPhase, center: Pos2, half: Vec2) -> Vec<egui::Event> {
         .into()
 }
 
+/// A settled canvas under `options`, which keeps the view it reports in the cell: at first one turned `rotation` degrees
+/// and mirrored when `flip`.
+fn turned_rig(options: NavigationOptions, rotation: f64, flip: bool) -> (Fixture, Rc<Cell<CanvasView>>) {
+    turned_rig_while(options, rotation, flip, Rc::new(Cell::new(true)))
+}
+
+/// The canvas of [`turned_rig`], shown only while `open`.
+fn turned_rig_while(options: NavigationOptions, rotation: f64, flip: bool, open: Rc<Cell<bool>>) -> (Fixture, Rc<Cell<CanvasView>>) {
+    // A view with a rect is shown as given: no first fit.
+    let start = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)), Point::new(2000.0, 2000.0), 1.0);
+    let view = Rc::new(Cell::new(start.rotation(rotation).flip_x(flip)));
+    let shown = Rc::clone(&view);
+    let mut fixture = Fixture::new(move |ui| {
+        if !open.get() {
+            return;
+        }
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options).view(given).show(ui, |_, _| {});
+        shown.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.settle();
+    (fixture, view)
+}
+
 /// The view a canvas shows before and after the frames of `input` over its middle, under `options` with `held`
 /// modifiers down, from a view turned `rotation` degrees and mirrored when `flip`.
 fn views_after(
@@ -1610,17 +1664,7 @@ fn views_after(
     held: Modifiers,
     input: &dyn Fn(Pos2) -> Vec<Vec<egui::Event>>,
 ) -> (CanvasView, CanvasView) {
-    // A view with a rect is shown as given: no first fit.
-    let start = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)), Point::new(2000.0, 2000.0), 1.0);
-    let view = Rc::new(Cell::new(start.rotation(rotation).flip_x(flip)));
-    let shown = Rc::clone(&view);
-    let mut fixture = Fixture::new(move |ui| {
-        let mut given = shown.get();
-        given.rect = ui.available_rect_before_wrap();
-        let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options).view(given).show(ui, |_, _| {});
-        shown.set(canvas.output.view.unwrap_or(given));
-    });
-    fixture.settle();
+    let (mut fixture, view) = turned_rig(options, rotation, flip);
     let middle = view.get().rect.center();
     fixture.frame(vec![pointer::moved(middle)]);
     if held != Modifiers::NONE {
@@ -1687,6 +1731,166 @@ fn pinch_and_rotation_follow_the_gesture_options_and_the_flip() {
     let five: &dyn Fn(Pos2) -> Vec<Vec<egui::Event>> = &|_| vec![vec![egui::Event::Rotate(5.0_f32.to_radians())]];
     let (_, wrapped) = gestured(navigation(true, true, true), 178.0, false, five);
     assert!(wrapped > -180.0 && wrapped <= 180.0 && (wrapped + 177.0).abs() < 0.05, "178° turned 5° more is -177°: {wrapped}");
+}
+
+/// Two fingers of one touch screen in `phase`, 50 points either side of `center`, twisted `degrees` clockwise.
+fn twisted(phase: TouchPhase, center: Pos2, degrees: f32) -> Vec<egui::Event> {
+    let angle = degrees.to_radians();
+    fingers(phase, center, Vec2::new(angle.cos(), angle.sin()) * 50.0)
+}
+
+/// The trackpad's rotation by `degrees` clockwise.
+fn rotated(degrees: f32) -> egui::Event {
+    egui::Event::Rotate(degrees.to_radians())
+}
+
+#[trial]
+fn a_rotation_keeps_the_point_under_the_pointer_and_a_twist_the_point_between_the_fingers() {
+    for flip in [false, true] {
+        let (mut fixture, view) = turned_rig(navigation(true, true, true), 30.0, flip);
+        let middle = view.get().rect.center();
+        let (pointer_at, fingers_at) = (middle + Vec2::new(90.0, 60.0), middle - Vec2::new(70.0, 50.0));
+        fixture.frame(vec![pointer::moved(pointer_at)]);
+        let mut kept = |case: &str, at: Pos2, frames: Vec<Vec<egui::Event>>| {
+            let before = view.get();
+            for events in frames {
+                fixture.frame(events);
+            }
+            let after = view.get();
+            assert!((after.rotation - before.rotation).abs() > 5.0, "{case}, mirrored {flip}: the view turns: {after:?}");
+            let shown = after.to_screen(before.to_doc(at));
+            assert!((shown - at).length() < 0.05, "{case}, mirrored {flip}: the document point at {at:?} stays: {shown:?}");
+            (before, after)
+        };
+        kept("a trackpad rotation", pointer_at, vec![vec![rotated(20.0)]]);
+        let (before, after) = kept("a pinch that twists", pointer_at, vec![vec![egui::Event::Zoom(1.25), rotated(20.0)]]);
+        assert!(after.zoom > before.zoom * 1.2, "the pinch zooms: {after:?}");
+        let twist = [(TouchPhase::Start, 0.0), (TouchPhase::Move, 20.0), (TouchPhase::End, 20.0)];
+        kept("a twist of two fingers", fingers_at, twist.map(|(phase, degrees)| twisted(phase, fingers_at, degrees)).into());
+    }
+}
+
+#[trial]
+fn a_rotation_off_the_document_keeps_the_documents_nearest_point() {
+    let (mut fixture, view) = turned_rig(navigation(true, true, true), 0.0, false);
+    // The middle of the document's left edge shows in the middle of the view, and the pointer is left of it.
+    let edge = Point::new(0.0, 2000.0);
+    let mut given = view.get();
+    given.center = edge;
+    view.set(given);
+    let middle = given.rect.center();
+    fixture.frame(vec![pointer::moved(middle - Vec2::new(150.0, 0.0))]);
+    for _ in 0..9 {
+        fixture.frame(vec![rotated(10.0)]);
+    }
+    let after = view.get();
+    assert!((after.rotation - 90.0).abs() < 1e-3, "the view turns: {after:?}");
+    let shown = after.to_screen(edge);
+    assert!((shown - middle).length() < 0.05, "the nearest point of the document stays: {shown:?}");
+}
+
+#[trial]
+fn a_trackpad_rotation_ignores_fingers_resting_on_a_touch_screen() {
+    for gestures in [false, true] {
+        let (mut fixture, view) = turned_rig(navigation(true, gestures, true), 0.0, false);
+        let middle = view.get().rect.center();
+        let at = middle + Vec2::new(90.0, 60.0);
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(twisted(TouchPhase::Start, middle - Vec2::new(70.0, 50.0), 0.0));
+        let before = view.get();
+        fixture.frame(vec![rotated(20.0)]);
+        let after = view.get();
+        assert!((after.rotation - 20.0).abs() < 1e-3, "Enable Gestures {gestures}: the view turns: {after:?}");
+        let shown = after.to_screen(before.to_doc(at));
+        assert!((shown - at).length() < 0.05, "Enable Gestures {gestures}: the document point under the pointer stays: {shown:?}");
+        fixture.advance(GESTURE_GAP * 2.0).frame(vec![rotated(1.0)]);
+        assert!((view.get().rotation - 20.0).abs() < 1e-3, "Enable Gestures {gestures}: after a pause a new gesture starts: {:?}", view.get());
+    }
+}
+
+#[trial]
+fn a_trackpad_rotation_goes_on_while_resting_fingers_twist_a_little() {
+    let (mut fixture, view) = turned_rig(navigation(true, true, true), 0.0, false);
+    let middle = view.get().rect.center();
+    fixture.frame(vec![pointer::moved(middle + Vec2::new(90.0, 60.0))]);
+    fixture.frame(twisted(TouchPhase::Start, middle, 0.0));
+    // (the trackpad's degrees, the fingers' twist after them, the view's rotation after both)
+    for (degrees, twist, turned) in [(3.0, 0.2, 0.0), (3.0, 0.0, 6.0), (1.0, 0.2, 7.0), (1.0, 0.0, 8.0)] {
+        fixture.frame(vec![rotated(degrees)]);
+        fixture.frame(twisted(TouchPhase::Move, middle, twist));
+        assert!((view.get().rotation - turned).abs() < 1e-3, "after {degrees}° more, {turned}°: {}", view.get().rotation);
+    }
+}
+
+#[trial]
+fn a_trackpad_rotation_turns_the_view_once_it_reaches_five_degrees() {
+    let (mut fixture, view) = turned_rig(navigation(true, true, true), 0.0, false);
+    fixture.frame(vec![pointer::moved(view.get().rect.center() + Vec2::new(60.0, 40.0))]);
+    let start = view.get();
+    for _ in 0..3 {
+        fixture.frame(vec![egui::Event::Zoom(1.1), rotated(1.0)]);
+    }
+    assert!(view.get().zoom > start.zoom * 1.3, "the pinch zooms: {:?}", view.get());
+    assert_eq!(view.get().rotation, 0.0, "a pinch that twists 3° in all does not turn the view");
+    // (case, seconds since the last rotation, degrees, the view's rotation after it)
+    let steps = [
+        ("6° in all turn the view by all of them", 0.0, 3.0, 6.0),
+        ("a turning gesture follows each rotation", 0.0, -1.0, 5.0),
+        ("a new gesture under 5° does not turn the view", GESTURE_GAP * 2.0, 3.0, 5.0),
+        ("it turns the other way by all of its rotation", GESTURE_GAP * 2.0, -8.0, -3.0),
+    ];
+    for (case, pause, degrees, turned) in steps {
+        fixture.advance(pause).frame(vec![rotated(degrees)]);
+        assert!((view.get().rotation - turned).abs() < 1e-3, "{case}: {}", view.get().rotation);
+    }
+}
+
+#[trial]
+fn a_twist_of_touch_fingers_is_one_gesture_until_they_lift() {
+    let (mut fixture, view) = turned_rig(navigation(true, true, true), 0.0, false);
+    let middle = view.get().rect.center();
+    fixture.frame(vec![pointer::moved(middle)]);
+    // (case, seconds since the last frame, the fingers' phase and twist, the view's rotation after it)
+    let steps = [
+        ("the fingers land", 0.0, TouchPhase::Start, 0.0, 0.0),
+        ("a twist of 3°", 0.0, TouchPhase::Move, 3.0, 0.0),
+        ("held still, then 6° in all", GESTURE_GAP * 2.0, TouchPhase::Move, 6.0, 6.0),
+        ("held still, then 1° more", GESTURE_GAP * 2.0, TouchPhase::Move, 7.0, 7.0),
+        ("the fingers lift", 0.0, TouchPhase::End, 7.0, 7.0),
+        ("they land again at once", 0.0, TouchPhase::Start, 0.0, 7.0),
+        ("a new twist of 3°", 0.0, TouchPhase::Move, 3.0, 7.0),
+    ];
+    for (case, pause, phase, degrees, turned) in steps {
+        fixture.advance(pause).frame(twisted(phase, middle, degrees));
+        assert!((view.get().rotation - turned).abs() < 0.05, "{case}: {}", view.get().rotation);
+    }
+    fixture.frame(twisted(TouchPhase::Move, middle, 10.0));
+    let before = view.get().rotation;
+    assert!(before > 10.0, "that twist turns the view once it is past 5°: {before}");
+    fixture.frame([twisted(TouchPhase::End, middle, 10.0), twisted(TouchPhase::Start, middle, 0.0)].concat());
+    fixture.frame(twisted(TouchPhase::Move, middle, 3.0));
+    assert!((view.get().rotation - before).abs() < 0.05, "fingers that lift and land in one frame start again: {}", view.get().rotation);
+}
+
+#[trial]
+fn fingers_that_lift_and_land_while_the_canvas_is_hidden_start_a_new_twist() {
+    let open = Rc::new(Cell::new(true));
+    let (mut fixture, view) = turned_rig_while(navigation(true, true, true), 0.0, false, Rc::clone(&open));
+    let middle = view.get().rect.center();
+    fixture.frame(vec![pointer::moved(middle)]);
+    fixture.frame(twisted(TouchPhase::Start, middle, 0.0));
+    fixture.frame(twisted(TouchPhase::Move, middle, 6.0));
+    assert!((view.get().rotation - 6.0).abs() < 0.05, "the first twist turns the view: {}", view.get().rotation);
+    open.set(false);
+    fixture.frame(twisted(TouchPhase::End, middle, 6.0));
+    fixture.frame(twisted(TouchPhase::Start, middle, 0.0));
+    open.set(true);
+    // The canvas gets the wheel's shares again from the pass after the one that shows it.
+    fixture.idle(1);
+    fixture.frame(twisted(TouchPhase::Move, middle, 3.0));
+    assert!((view.get().rotation - 6.0).abs() < 0.05, "a new twist of 3° does not turn the view: {}", view.get().rotation);
+    fixture.frame(twisted(TouchPhase::Move, middle, 8.0));
+    assert!((view.get().rotation - 14.0).abs() < 0.05, "at 8° it turns the view by all of them: {}", view.get().rotation);
 }
 
 /// Zoom with Trackpad Pinch off refuses the pinch but not the wheel under the zoom modifier, which the input layer

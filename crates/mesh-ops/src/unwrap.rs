@@ -638,6 +638,7 @@ fn pack(sizes: &[DVec2], area: &[bool], res: f32, pad: f32) -> Result<(f64, f32,
         let (mut lo, mut hi) = (0.0f64, (f64::from(res) - 2.0 * pad).max(0.0) / largest);
         // Halve the upper bound until a positive scale fits, so the refinement below starts
         // from a feasible lower bound however far below the first guess the answer lies.
+        #[expect(clippy::while_float, reason = "the first guess is finite for `f32` sizes, so halving it reaches 0")]
         while hi > 0.0 {
             if place(hi, res, &mut out) {
                 lo = hi;

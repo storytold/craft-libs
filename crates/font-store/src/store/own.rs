@@ -17,9 +17,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::folder::{BeforeMove, Folder, go_on};
-use super::os_fonts::file_id;
+use super::folder::{BeforeMove, Folder, go_on, open_stage};
 use super::{Commit, Error, FontStore, InstalledFamily, InstalledFile, Stage, io, sha256_hex};
+use crate::cancel::Cancel;
 use crate::index::MAX_FILE_BYTES;
 use crate::preflight::{FontBinaryFormat, FontPreflightError, inspect_font};
 use crate::source::{check_str, hashed_slug};
@@ -39,8 +39,8 @@ const FACE_HASH: usize = 8;
 /// Characters of the face's name in a file's name.
 const MAX_STEM: usize = 64;
 
-/// Why [`FontStore::install_own_family`] refused a family before changing anything. `file` counts
-/// the given files from 0; the messages count from 1.
+/// Why [`FontStore::install_own_family`] or [`FontStore::replace_own_family`] refused a family
+/// before changing anything. `file` counts the given files from 0; the messages count from 1.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum OwnFontError {
@@ -101,9 +101,16 @@ pub enum OwnFontError {
     /// changed there, say), or a link is in the place of the family's folder.
     #[error("{} is in the way", .0.display())]
     InTheWay(PathBuf),
+    /// [`FontStore::replace_own_family`] found the family no longer installed.
+    #[error("{0} is no longer installed")]
+    Gone(String),
+    /// [`FontStore::replace_own_family`] found other files of the family installed than the ones
+    /// it was to replace.
+    #[error("another build of {0} is installed now")]
+    Changed(String),
 }
 
-/// Why [`FontStore::install_own_family`] failed.
+/// Why [`FontStore::install_own_family`] or [`FontStore::replace_own_family`] failed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum OwnInstallError {
@@ -140,26 +147,27 @@ struct OwnFile<'a> {
 }
 
 /// The family name of `files` and each file with its manifest entry, or why they can't be one
-/// installed family.
-fn read_family<'a>(files: &[&'a [u8]]) -> Result<(String, Vec<OwnFile<'a>>), OwnFontError> {
+/// installed family. `before_file` runs before each file is read; an error stops the reading.
+fn read_family<'a>(files: &[&'a [u8]], before_file: &dyn Fn() -> Result<(), Error>) -> Result<(String, Vec<OwnFile<'a>>), OwnInstallError> {
     let total = files.iter().fold(0u64, |sum, f| sum.saturating_add(f.len() as u64));
     if files.len() > MAX_OWN_FILES || total > MAX_OWN_FAMILY_BYTES {
-        return Err(OwnFontError::TooLarge);
+        return Err(OwnFontError::TooLarge.into());
     }
     let mut family: Option<String> = None;
     let mut faces: Vec<String> = Vec::new();
     let mut read = Vec::new();
     for (file, &bytes) in files.iter().enumerate() {
+        before_file()?;
         let font = inspect_font(bytes).map_err(|error| OwnFontError::Font { file, error })?;
         if !matches!(font.preflight.format, FontBinaryFormat::TrueType | FontBinaryFormat::OpenTypeCff) {
-            return Err(OwnFontError::WebFont { file });
+            return Err(OwnFontError::WebFont { file }.into());
         }
         let name = font.family.filter(|n| check_str("a family name", n).is_ok()).map(|n| n.trim().to_string());
         let name = name.filter(|n| !n.is_empty()).ok_or(OwnFontError::FamilyName { file })?;
         match &family {
             None => family = Some(name),
             Some(first) if first.to_lowercase() != name.to_lowercase() => {
-                return Err(OwnFontError::Families { first: first.clone(), other: name });
+                return Err(OwnFontError::Families { first: first.clone(), other: name }.into());
             }
             Some(_) => {}
         }
@@ -167,7 +175,7 @@ fn read_family<'a>(files: &[&'a [u8]]) -> Result<(String, Vec<OwnFile<'a>>), Own
         let identity = postscript.as_deref().or(font.style.as_deref()).unwrap_or_default();
         let face = identity.to_lowercase();
         if let Some(first) = faces.iter().position(|f| *f == face) {
-            return Err(OwnFontError::SameFace { first, second: file });
+            return Err(OwnFontError::SameFace { first, second: file }.into());
         }
         faces.push(face);
         let sha256 = sha256_hex(bytes);
@@ -202,10 +210,10 @@ pub(super) fn same_face(a: &str, b: &str) -> bool {
     a.rsplit_once('-').zip(b.rsplit_once('-')).is_some_and(|((a, _), (b, _))| a.eq_ignore_ascii_case(b))
 }
 
-/// Whether the file at `path` is one [`FontStore::install_own_family`] wrote and nothing changed
-/// since: its name holds the start of its own sha256. An error when its name has a hash and it
-/// can't be read.
-fn is_own_file(path: &Path) -> std::io::Result<bool> {
+/// Whether the file at `path` in `folder` is one [`FontStore::install_own_family`] wrote and
+/// nothing changed since: its name holds the start of its own sha256. An error when its name has a
+/// hash and it can't be read.
+fn is_own_file(folder: &Folder, path: &Path) -> std::io::Result<bool> {
     let hash = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -214,17 +222,13 @@ fn is_own_file(path: &Path) -> std::io::Result<bool> {
         .map(|(_, hash)| hash)
         .filter(|h| h.len() == NAME_HASH && h.bytes().all(|b| b.is_ascii_hexdigit()));
     let Some(hash) = hash else { return Ok(false) };
-    Ok(regular_file_sha256(path)?.is_some_and(|sha| sha.starts_with(hash)))
+    Ok(regular_file_sha256(folder, path)?.is_some_and(|sha| sha.starts_with(hash)))
 }
 
-/// The sha256 of the regular file at `path`; `None` for a link, or a file larger than an install
-/// allows.
-fn regular_file_sha256(path: &Path) -> std::io::Result<Option<String>> {
-    let meta = std::fs::symlink_metadata(path)?;
-    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-        return Ok(None);
-    }
-    std::fs::read(path).map(|bytes| Some(sha256_hex(&bytes)))
+/// The sha256 of the regular file at `path` in `folder`; `None` for a link, or a file larger than
+/// an install allows.
+fn regular_file_sha256(folder: &Folder, path: &Path) -> std::io::Result<Option<String>> {
+    Ok(folder.read_file(path, MAX_FILE_BYTES)?.map(|bytes| sha256_hex(&bytes)))
 }
 
 /// Whether a link is at `path`, a Windows junction included.
@@ -241,24 +245,51 @@ pub(super) struct OldFile {
 
 /// The files in `folder` that aren't in `keep` and are of builds before it: the ones `before`
 /// lists, and the ones an update left there ([`is_own_file`]). None in a folder that isn't there.
-pub(super) fn old_files(folder: &Path, keep: &[InstalledFile], before: &[InstalledFile]) -> std::io::Result<Vec<OldFile>> {
+pub(super) fn old_files(folder: &Folder, keep: &[InstalledFile], before: &[InstalledFile]) -> std::io::Result<Vec<OldFile>> {
+    let path = folder.path();
     // Where names that differ in case are one file, the listed file can show either.
-    let same_file = |a: &OsString, b: &str| file_id(&folder.join(a)).is_some_and(|id| Some(id) == file_id(&folder.join(b)));
+    let same_file = |a: &OsString, b: &str| folder.same_file(&path.join(a), &path.join(b));
     let is = |name: &OsString, f: &InstalledFile| name == f.name.as_str() || (name.eq_ignore_ascii_case(&f.name) && same_file(name, &f.name));
     let listed = |files: &[InstalledFile], name: &OsString| files.iter().any(|f| is(name, f));
-    let entries = match std::fs::read_dir(folder) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries?,
-    };
-    let files = entries.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_dir())).map(|e| e.file_name());
+    let files = folder.file_names()?.into_iter();
     let old = files.filter(|n| !listed(keep, n)).filter_map(|name| {
-        let own = if listed(before, &name) { Ok(true) } else { is_own_file(&folder.join(&name)) };
+        let own = if listed(before, &name) { Ok(true) } else { is_own_file(folder, &path.join(&name)) };
         match own {
             Ok(own) => own.then_some(OldFile { name, checked: Ok(()) }),
             Err(e) => Some(OldFile { name, checked: Err(e) }),
         }
     });
     Ok(old.collect())
+}
+
+/// The build that [`FontStore::replace_own_family`] replaces.
+#[derive(Clone, Copy)]
+struct Over<'a> {
+    installed: &'a InstalledFamily,
+}
+
+impl Over<'_> {
+    /// An error unless `family` is the name of the installed family.
+    fn check_name(self, family: &str) -> Result<(), OwnFontError> {
+        let installed = &self.installed.family;
+        if installed.to_lowercase() == family.to_lowercase() {
+            return Ok(());
+        }
+        Err(OwnFontError::Families { first: installed.clone(), other: family.to_string() })
+    }
+
+    /// An error unless `there`, the family's entry in the manifest now, has the installed files, or
+    /// the new ones already.
+    fn check_build(self, there: Option<&InstalledFamily>, new: &[OwnFile<'_>]) -> Result<(), OwnFontError> {
+        let Some(there) = there else { return Err(OwnFontError::Gone(self.installed.family.clone())) };
+        let known = there.files == self.installed.files || there.files.iter().eq(new.iter().map(|f| &f.entry));
+        if known { Ok(()) } else { Err(OwnFontError::Changed(there.family.clone())) }
+    }
+}
+
+/// Before the first write: ends the time to cancel, or an error when it was canceled.
+fn begin_commit(cancel: Option<&Cancel>) -> Result<(), Error> {
+    if cancel.is_some_and(|cancel| !cancel.begin_commit()) { Err(Error::Cancelled) } else { Ok(()) }
 }
 
 impl FontStore {
@@ -286,22 +317,109 @@ impl FontStore {
         self.install_own_with(app, files, &go_on)
     }
 
+    /// [`FontStore::install_own_family`] that `cancel` can stop: while it waits for another program
+    /// to unlock the store, and before each file it reads, compares with the installed one or
+    /// prepares. The error is then [`Error::Cancelled`] in [`OwnInstallError::Store`]: the build
+    /// installed before stays whole, and nothing of the new one is left in the store.
+    ///
+    /// Once writing begins, or the files are found already installed, the call goes on to its end.
+    /// A flag from [`Cancel::with_commit_notification`] reports that moment.
+    pub fn install_own_family_with_cancel(&self, app: &str, files: &[&[u8]], cancel: &Cancel) -> Result<InstalledFamily, OwnInstallError> {
+        self.put_own_family(app, files, None, Some(cancel), &go_on)
+    }
+
+    /// Replaces the build `installed` of a family an app made with the build `files`, only while
+    /// the store still has that build: for an update the user didn't ask for right then. The app
+    /// reads `installed` with [`FontStore::installed_family`]. When the family was removed since,
+    /// also by another program, the error is [`OwnFontError::Gone`], and when it has other files
+    /// now, [`OwnFontError::Changed`]. Both are [`OwnInstallError::Refused`], and no font is
+    /// written. The store is locked from this check until the new build is in, so no removal comes
+    /// between them. A family that already has the files `files` counts as the build, so the same
+    /// call can try again after [`OwnInstallError::Copies`]. When `manifest.json` can't be read, the
+    /// error is [`OwnInstallError::Store`]: it doesn't tell whether the family is installed.
+    ///
+    /// A removal after the new build is in and before this call ends gives [`OwnFontError::Gone`]
+    /// too: the call looks at the manifest once more after updating the copies in the OS user font
+    /// folder. When `manifest.json` can't be read by then, the family doesn't count as removed;
+    /// copies that couldn't be updated for it give [`OwnInstallError::Copies`].
+    ///
+    /// Otherwise it does what [`FontStore::install_own_family`] does, for the app and the family
+    /// name of `installed`; files of another name are refused with [`OwnFontError::Families`].
+    /// A changed choice of [`InstalledFamily::available_to_all`] stays and doesn't count as
+    /// another build. A listed file that is missing or damaged on the disk is repaired.
+    ///
+    /// `cancel` stops the call as it does [`FontStore::install_own_family_with_cancel`]: the error
+    /// is then [`Error::Cancelled`] in [`OwnInstallError::Store`], and the installed build stays.
+    pub fn replace_own_family(&self, installed: &InstalledFamily, files: &[&[u8]], cancel: &Cancel) -> Result<InstalledFamily, OwnInstallError> {
+        let app = installed.source.strip_prefix(OWN).ok_or_else(|| OwnFontError::App(installed.source.clone()))?;
+        self.put_own_family(app, files, Some(Over { installed }), Some(cancel), &go_on)
+    }
+
     /// [`FontStore::install_own_family`], running `before_move` before each file moves in or out.
     fn install_own_with(&self, app: &str, files: &[&[u8]], before_move: BeforeMove<'_>) -> Result<InstalledFamily, OwnInstallError> {
+        self.put_own_family(app, files, None, None, before_move)
+    }
+
+    /// Before the next file is read, compared or prepared: an error when the call was canceled.
+    fn before_own_file(&self, cancel: Option<&Cancel>) -> Result<(), Error> {
+        #[cfg(test)]
+        if let Some(before) = &self.own_file {
+            before();
+        }
+        if cancel.is_some_and(Cancel::is_cancelled) { Err(Error::Cancelled) } else { Ok(()) }
+    }
+
+    /// Whether the store is gone, or its manifest can be read and doesn't list the family. Takes
+    /// the store's lock: a removal that can't be finished takes the family out of the manifest and
+    /// puts it back before it unlocks the store.
+    fn is_removed(&self, source: &str, family: &str) -> bool {
+        match self.lock_existing(None) {
+            Ok(Some(_lock)) => self.try_read_manifest().is_ok_and(|m| !m.families.iter().any(|f| f.is(source, family))),
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
+
+    /// Installs the family `files`, only over the build of `over` when there is one, unless `cancel`
+    /// stops it first.
+    fn put_own_family(
+        &self,
+        app: &str,
+        files: &[&[u8]],
+        over: Option<Over<'_>>,
+        cancel: Option<&Cancel>,
+        before_move: BeforeMove<'_>,
+    ) -> Result<InstalledFamily, OwnInstallError> {
         let source = own_source(app)?;
-        let (family, files) = read_family(files)?;
+        let (family, files) = read_family(files, &|| self.before_own_file(cancel))?;
+        if let Some(over) = over {
+            over.check_name(&family)?;
+        }
         // One level, so that macOS copies stay side by side (`OsFontLayout::Flat`).
         let dir = hashed_slug(&format!("own {app} {}", family.to_lowercase()));
         let folder = self.dir.join(&dir);
         let entry = {
-            let _lock = self.lock()?;
-            let mut manifest = self.read_manifest();
+            let _lock = match over {
+                None => self.lock_with_cancel(cancel)?,
+                // A store that is gone isn't made again.
+                Some(over) => self.lock_existing(cancel)?.ok_or_else(|| OwnFontError::Gone(over.installed.family.clone()))?,
+            };
+            let mut manifest = match over {
+                None => self.read_manifest(),
+                // A manifest that can't be read doesn't show that the family is gone.
+                Some(over) => {
+                    let manifest = self.try_read_manifest()?;
+                    over.check_build(manifest.families.iter().find(|f| f.is(&source, &family)), &files)?;
+                    manifest
+                }
+            };
             let lower = family.to_lowercase();
             if let Some(other) = manifest.families.iter().find(|f| f.source != source && f.family.to_lowercase() == lower) {
                 return Err(OwnFontError::NameInUse { family: other.family.clone(), installed_from: other.source.clone() }.into());
             }
             // The fonts stay in the store: none is written, replaced or deleted through a link.
-            // Files move through the folder held here, also when a link takes its place later.
+            // Files are read and move through the folder held here, also when a link takes its place
+            // later.
             let mut held = match Folder::hold(&folder) {
                 Err(_) if is_link(&folder) => return Err(OwnFontError::InTheWay(folder).into()),
                 held => held.map_err(io("opening the family folder"))?,
@@ -315,14 +433,19 @@ impl FontStore {
                 available_to_all: before.as_ref().map_or_else(|| self.initial_choice(), |b| b.available_to_all),
                 ..InstalledFamily::empty()
             };
-            let wanted: Vec<&OwnFile<'_>> =
-                files.iter().filter(|f| regular_file_sha256(&folder.join(&f.entry.name)).ok().flatten().as_ref() != Some(&f.entry.sha256)).collect();
+            let mut wanted: Vec<&OwnFile<'_>> = Vec::new();
+            for f in &files {
+                self.before_own_file(cancel)?;
+                if regular_file_sha256(&held, &folder.join(&f.entry.name)).ok().flatten().as_ref() != Some(&f.entry.sha256) {
+                    wanted.push(f);
+                }
+            }
             // A listed file that changed is repaired; any other file there, or a folder, isn't the
             // store's.
             let listed = |name: &str| before.as_ref().is_some_and(|b| b.files.iter().any(|f| f.name == name));
             for f in &wanted {
                 let path = folder.join(&f.entry.name);
-                if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() || !listed(&f.entry.name)) {
+                if held.find(&path).is_ok_and(|m| m.is_dir() || !listed(&f.entry.name)) {
                     return Err(OwnFontError::InTheWay(path).into());
                 }
             }
@@ -332,8 +455,10 @@ impl FontStore {
                 let stage = Stage::new(&self.dir)?;
                 let mut staged = Vec::with_capacity(wanted.len());
                 for f in wanted {
+                    self.before_own_file(cancel)?;
                     staged.push((f.entry.name.clone(), stage.write(&f.entry.name, f.bytes)?));
                 }
+                begin_commit(cancel)?;
                 manifest.families.push(entry.clone());
                 manifest.families.sort_by_key(|f| (f.family.to_lowercase(), f.source.clone()));
                 let commit = Commit::apply(held, &stage.dir, &staged, before_move)?;
@@ -346,22 +471,37 @@ impl FontStore {
                     return Err(e.into());
                 }
                 held = commit.keep();
+            } else {
+                begin_commit(cancel)?;
+                if !held.in_place() {
+                    return Err(OwnFontError::InTheWay(folder).into());
+                }
             }
             // The new build is in: an old file that can't be moved stays for the next call.
-            let old = old_files(&folder, &entry.files, &before.map(|b| b.files).unwrap_or_default()).unwrap_or_default();
+            let old = old_files(&held, &entry.files, &before.map(|b| b.files).unwrap_or_default()).unwrap_or_default();
             if !old.is_empty()
                 && let Ok(stage) = Stage::new(&self.dir)
+                && let Ok(opened) = open_stage(&stage.dir)
             {
                 for OldFile { name, .. } in old.iter().filter(|f| f.checked.is_ok()) {
                     let (from, to) = (folder.join(name), stage.dir.join(name));
-                    let _ = before_move(&from, &to).and_then(|()| held.move_out(&from, &to));
+                    let _ = before_move(&from, &to).and_then(|()| held.move_out(&from, &opened, &to));
                 }
             }
             entry
         };
+        #[cfg(test)]
+        if let Some(unlocked) = &self.own_unlocked {
+            unlocked();
+        }
         self.rescan();
-        self.reshare(&source, &family, None).map_err(OwnInstallError::Copies)?;
-        Ok(entry)
+        let copied = self.reshare(&source, &family, None);
+        // Another program removed the new build once the store was unlocked. Making the copies
+        // doesn't always notice: an agent makes none, and neither does a family that has none.
+        if over.is_some() && self.is_removed(&source, &family) {
+            return Err(OwnFontError::Gone(family).into());
+        }
+        copied.map(|()| entry).map_err(OwnInstallError::Copies)
     }
 }
 

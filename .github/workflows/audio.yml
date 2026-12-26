@@ -3,9 +3,9 @@ name: Shared audio
 on:
   push:
     branches: [main]
-    paths: ["crates/audio/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/skrifa/**", "scripts/fetch-opus-vectors.sh", "Cargo.toml", "Cargo.lock", ".github/workflows/audio.yml"]
+    paths: ["crates/audio/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/skrifa/**", "scripts/fetch-opus-vectors.sh", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/audio.yml"]
   pull_request:
-    paths: ["crates/audio/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/skrifa/**", "scripts/fetch-opus-vectors.sh", "Cargo.toml", "Cargo.lock", ".github/workflows/audio.yml"]
+    paths: ["crates/audio/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/skrifa/**", "scripts/fetch-opus-vectors.sh", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/audio.yml"]
   workflow_dispatch:
 
 permissions:
@@ -64,8 +64,20 @@ jobs:
       - run: cargo check -p craft-audio --no-default-features --features lossless-encode --locked --target wasm32-unknown-unknown
   features:
     timeout-minutes: 10
-    name: Audio tests without symphonia and lossless-encode only
+    name: Audio tests with ${{ matrix.full }} or ${{ matrix.lib }} only
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # `full` runs every test of the crate with that feature, `lib` its unit tests.
+        include:
+          - full: lossless-encode
+            lib: pcm-encode
+          - full: decode-native
+            lib: flac-encode
+    env:
+      FULL: ${{ matrix.full }}
+      LIB: ${{ matrix.lib }}
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@v2.24.0
@@ -77,16 +89,19 @@ jobs:
       - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:
           toolchain: stable
-      - run: cargo test -p craft-audio --no-default-features --features lossless-encode --locked
-      - run: cargo test -p craft-audio --no-default-features --features pcm-encode --locked --lib
-      - run: cargo test -p craft-audio --no-default-features --features flac-encode --locked --lib
-      - run: cargo test -p craft-audio --no-default-features --features decode-native --locked
+      - run: cargo test -p craft-audio --no-default-features --features "$FULL" --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
+      - run: cargo test -p craft-audio --no-default-features --features "$LIB" --locked --lib --config .config/cargo-dev.toml --config .config/cargo-ci.toml
   test:
     timeout-minutes: 20
     name: Audio tests with ffmpeg oracles and the Opus conformance vectors
     # Pinned for the ffmpeg its apt ships (8.0), so the files the oracle tests write do not change
     # with the runner image.
     runs-on: ubuntu-26.04
+    # As the Workspace gate builds its tests (`dev-strip`): no debug info or symbols. A panic still
+    # names its file and line.
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@v2.24.0
@@ -98,6 +113,12 @@ jobs:
       - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:
           toolchain: stable
+      # Pull requests restore the cache but never save one. The key names the profile files, which
+      # rust-cache does not hash.
+      - uses: step-security/rust-cache@v2.9.3
+        with:
+          key: audio-${{ hashFiles('.config/cargo-dev.toml', '.config/cargo-ci.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/cache@v6.1.0
         with:
           path: ${{ runner.temp }}/media-fixtures/opus/vectors
@@ -107,14 +128,16 @@ jobs:
         uses: storytold/craft-common-actions/actions/install-apt-packages@18fba6c22626f6eab1745e9059375e57a446eb45
         with:
           packages: ffmpeg
+      # Both cargo commands pass the Workspace gate's profile files, so the second one builds nothing.
+      # They build the codecs at opt-level 1: at 0 the Opus vectors alone take up to 6 minutes.
       - name: Build tests while fetching the Opus vectors
         run: |
           scripts/fetch-opus-vectors.sh "$RUNNER_TEMP/media-fixtures/opus/vectors" > "$RUNNER_TEMP/vectors.log" 2>&1 &
           fetch=$!
-          cargo test -p craft-audio --all-features --locked --no-run
+          cargo test -p craft-audio --all-features --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml --no-run
           wait "$fetch" || { cat "$RUNNER_TEMP/vectors.log"; exit 1; }
           ffmpeg -hide_banner -version | sed -n 1p
-      - run: cargo test -p craft-audio --all-features --locked
+      - run: cargo test -p craft-audio --all-features --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
         env:
           CRAFT_MEDIA_REQUIRE_ORACLES: "1"
           CRAFT_MEDIA_FIXTURES_DIR: ${{ runner.temp }}/media-fixtures

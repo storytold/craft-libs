@@ -121,6 +121,46 @@ fn the_sampling_ring_stays_where_nothing_can_be_sampled() {
 }
 
 #[trial]
+fn the_sampling_ring_is_cut_at_the_scroll_bars_and_stays_centred_on_the_pointer() {
+    // Measured in the reference application: only the part of the ring inside the image area is drawn, and the ring is
+    // never moved to the edge (photocraft#28260). A view without scroll bars keeps the whole view.
+    fn grey(shape: &egui::Shape, clip: Rect, out: &mut Vec<(Rect, Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| grey(s, clip, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|c| grey(&c.shape, clip.intersect(c.clip_rect), out)),
+            egui::Shape::Path(p) if p.fill == egui::Color32::from_gray(127) => out.push((shape.visual_bounding_rect(), clip)),
+            egui::Shape::Mesh(m) if m.vertices.iter().any(|v| v.color == egui::Color32::from_gray(127)) => out.push((m.calc_bounds(), clip)),
+            _ => {}
+        }
+    }
+    for bars in [true, false] {
+        let tool = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| Some(Srgba::rgb(1.0, 0.0, 0.0))).scroll_bars(bars);
+        let mut tool = ToolFixture::with_view("Eyedropper", tool, sampler_view, |_, _| {});
+        tool.fixture().room(vec2(800.0, 600.0));
+        tool.fixture().settle();
+        let view = tool.canvas().rect;
+        let at = view.max - vec2(30.0, 30.0);
+        tool.fixture().record_paint();
+        tool.press_at(at);
+        let mut paint = tool.fixture().take_paint().expect("the frames were recorded");
+        paint.textures_delta.clear();
+        let mut parts = Vec::new();
+        for clipped in &paint.shapes {
+            grey(&clipped.shape, clipped.clip_rect, &mut parts);
+        }
+        let whole = parts.iter().map(|(bounds, _)| *bounds).reduce(Rect::union).expect("the held button paints the ring");
+        let seen = parts.iter().map(|(bounds, clip)| bounds.intersect(*clip)).reduce(Rect::union).unwrap();
+        assert!((whole.center() - at).length() < 3.0, "centred on the pointer: {whole:?} vs {at:?}");
+        if bars {
+            assert!(seen.max.x < view.max.x && seen.max.y < view.max.y, "the scroll bars stay clear: {seen:?} in {view:?}");
+        } else {
+            assert!((seen.max - view.max).length() < 0.5, "no scroll bars: the ring reaches the view's corner: {seen:?} in {view:?}");
+        }
+        tool.release_at(at);
+    }
+}
+
+#[trial]
 fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     // A new point: nothing at the press, an Add at the release; off the canvas or on Escape, nothing.
     let mut tool = sampler_fixture(&[]);

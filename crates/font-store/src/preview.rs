@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -220,6 +221,11 @@ pub enum PreviewError {
     NotFound,
     /// The response isn't a WOFF2 font with outlines.
     NotAFont,
+    /// No thread of the pool could start, and why. Nothing was read or sent; the next request tries again.
+    NotStarted(String),
+    /// The load panicked, in the [`Fetch`], the [`PreviewStore`] or the decoder. The pool goes on with the other requests.
+    /// The next request for the key can panic again.
+    Stopped,
 }
 
 impl std::fmt::Display for PreviewError {
@@ -230,6 +236,8 @@ impl std::fmt::Display for PreviewError {
             PreviewError::Failed(e) => f.write_str(e),
             PreviewError::NotFound => f.write_str("the service has no such preview"),
             PreviewError::NotAFont => f.write_str("the preview is not a font, or a damaged one"),
+            PreviewError::NotStarted(e) => write!(f, "the thread that loads previews couldn't start: {e}"),
+            PreviewError::Stopped => f.write_str("loading the preview stopped unexpectedly"),
         }
     }
 }
@@ -252,11 +260,19 @@ pub use crate::service::PreviewStore;
 pub trait Fetch: Send + Sync {
     /// GETs `url`, built from the preview-service setting, at most `max` bytes, stopping soon after `cancel` is set.
     fn get(&self, url: &str, max: u64, cancel: &Cancel) -> Result<Vec<u8>, FetchError>;
+
+    /// Ends a pause of the requests to the preview service at `service` after a network failure. Nothing by default, for
+    /// a stand-in without a pause.
+    fn retry_service(&self, _service: &str) {}
 }
 
 impl Fetch for Client {
     fn get(&self, url: &str, max: u64, cancel: &Cancel) -> Result<Vec<u8>, FetchError> {
         Client::get_from_service(self, url, max, cancel, &mut |_| {})
+    }
+
+    fn retry_service(&self, service: &str) {
+        self.clear_service_down(service);
     }
 }
 
@@ -424,19 +440,33 @@ fn is_entry_name(name: &str) -> bool {
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// Starts a thread with this name that runs the closure.
+type Spawn = fn(String, Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
+
+fn spawn_thread(name: String, run: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::Builder::new().name(name).spawn(run).map(|_| ())
+}
+
+/// Gives the font file inside a WOFF2 response, as [`decode`] does.
+type Decode = fn(&[u8]) -> Result<Vec<u8>, PreviewError>;
+
 /// Fetches subsets on [`WORKERS`] threads of its own, separate from the panel's jobs, highest
 /// priority first. Results wait in [`Previews::poll`]; a cancelled request delivers nothing.
 ///
 /// Each request reads the disk cache first. Only on a miss, and only while previews are enabled
 /// and a service is set, does it go to the network; the response is decoded, checked and cached.
 /// Without a service, requests come back as [`PreviewError::NoService`] at once and nothing is
-/// read or fetched.
+/// read or fetched. When no thread can start, they come back as [`PreviewError::NotStarted`], and
+/// the next request tries to start the threads again. A request whose load panics comes back as
+/// [`PreviewError::Stopped`], and its thread goes on to the next one.
 pub struct Previews {
     installer: Arc<dyn PreviewStore>,
     fetcher: Arc<dyn Fetch>,
     cache: Option<Arc<DiskCache>>,
     wake: Option<Wake>,
     workers: usize,
+    spawn: Spawn,
+    decode: Decode,
     shared: Arc<Shared>,
     tx: Sender<Preview>,
     rx: Receiver<Preview>,
@@ -454,6 +484,7 @@ struct State {
     /// Being fetched: the job's id and its cancel flag.
     running: HashMap<PreviewKey, (u64, Cancel)>,
     next: u64,
+    /// At least one worker thread started.
     started: bool,
     stop: bool,
 }
@@ -489,6 +520,8 @@ impl Previews {
             cache,
             wake: None,
             workers: WORKERS,
+            spawn: spawn_thread,
+            decode,
             shared: Arc::new(Shared { state: Mutex::new(State::default()), ready: Condvar::new() }),
             tx,
             rx,
@@ -513,7 +546,9 @@ impl Previews {
         self
     }
 
-    /// Calls `wake` from a worker thread after each result, such as egui's `request_repaint`.
+    /// Calls `wake` after each result, such as egui's `request_repaint`: from a worker thread, or inside
+    /// [`request`](Self::request) when no thread could start. A worker thread goes on loading after a panic in `wake`;
+    /// [`request`](Self::request) and [`retry_service`](Self::retry_service) pass one on to their caller.
     pub fn on_ready(mut self, wake: impl Fn() + Send + Sync + 'static) -> Previews {
         self.wake = Some(Arc::new(wake));
         self
@@ -525,21 +560,49 @@ impl Previews {
         self.installer.preview_service().is_some() && self.installer.previews_enabled()
     }
 
+    /// Starts afresh for a user who asks again: cancels every request, drops the failures not polled yet and ends the
+    /// pause of the service's requests after a network failure. The next request reaches the service. Previews already
+    /// fetched stay for [`poll`](Self::poll).
+    pub fn retry_service(&self) {
+        self.retain(|_| false);
+        // Nothing is sent for a cancelled request, so what is here is all there is from before.
+        let fetched: Vec<Preview> = self.poll().into_iter().filter(|preview| preview.font.is_ok()).collect();
+        let waiting = !fetched.is_empty();
+        for preview in fetched {
+            let _ = self.tx.send(preview);
+        }
+        if let Some(wake) = self.wake.as_ref().filter(|_| waiting) {
+            wake();
+        }
+        if let Some(service) = self.installer.preview_service() {
+            self.fetcher.retry_service(&service);
+        }
+    }
+
     /// The disk cache, if there is one.
     pub fn cache(&self) -> Option<&DiskCache> {
         self.cache.as_deref()
     }
 
     /// Queues `key` at `priority` (higher first; the same priority in the order asked). A key
-    /// already queued takes the new priority; one being fetched is left alone.
+    /// already queued takes the new priority; one being fetched is left alone. Without a thread to
+    /// load it, `key` comes back as [`PreviewError::NotStarted`].
     pub fn request(&self, key: PreviewKey, priority: u32) {
         let mut state = self.lock();
         if state.is_running(&key) {
             return;
         }
         if !state.started {
+            if let Err(e) = self.start() {
+                // Sent under the lock, as a worker does.
+                let _ = self.tx.send(Preview { key, font: Err(PreviewError::NotStarted(e.to_string())) });
+                drop(state);
+                if let Some(wake) = &self.wake {
+                    wake();
+                }
+                return;
+            }
             state.started = true;
-            self.start();
         }
         let seq = state.next;
         state.next += 1;
@@ -588,19 +651,26 @@ impl Previews {
         self.shared.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn start(&self) {
+    /// Starts the workers. A pool short of threads still works, more slowly; the first error when none started.
+    fn start(&self) -> std::io::Result<()> {
+        let mut started = false;
+        let mut failed = None;
         for i in 0..self.workers {
             let worker = Worker {
                 installer: Arc::clone(&self.installer),
                 fetcher: Arc::clone(&self.fetcher),
                 cache: self.cache.clone(),
+                decode: self.decode,
                 wake: self.wake.clone(),
                 shared: Arc::clone(&self.shared),
                 tx: self.tx.clone(),
             };
-            // A pool short of threads still works, more slowly; with none, requests stay queued.
-            let _ = std::thread::Builder::new().name(format!("font-previews-{i}")).spawn(move || worker.run());
+            match (self.spawn)(format!("font-previews-{i}"), Box::new(move || worker.run())) {
+                Ok(()) => started = true,
+                Err(e) => failed = failed.or(Some(e)),
+            }
         }
+        failed.filter(|_| !started).map_or(Ok(()), Err)
     }
 }
 
@@ -621,15 +691,18 @@ struct Worker {
     installer: Arc<dyn PreviewStore>,
     fetcher: Arc<dyn Fetch>,
     cache: Option<Arc<DiskCache>>,
+    decode: Decode,
     wake: Option<Wake>,
     shared: Arc<Shared>,
     tx: Sender<Preview>,
 }
 
 impl Worker {
+    /// Loads requests until the pool is dropped. No thread takes the place of one that ended, so a panic in a load or in
+    /// the wake stays with its request.
     fn run(self) {
         while let Some((key, id, cancel)) = self.next() {
-            let font = self.load(&key, &cancel);
+            let font = catch_unwind(AssertUnwindSafe(|| self.load(&key, &cancel))).unwrap_or(Err(PreviewError::Stopped));
             let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.running.get(&key).is_some_and(|(i, _)| *i == id) {
                 state.running.remove(&key);
@@ -641,7 +714,7 @@ impl Worker {
             let _ = self.tx.send(Preview { key, font });
             drop(state);
             if let Some(wake) = &self.wake {
-                wake();
+                let _ = catch_unwind(AssertUnwindSafe(|| wake()));
             }
         }
     }
@@ -670,7 +743,7 @@ impl Worker {
         if let Some(cache) = &self.cache
             && let Some(bytes) = cache.get(&path)
         {
-            match decode(&bytes) {
+            match self.decode(&bytes) {
                 Ok(font) => return Ok(font),
                 Err(_) => cache.remove(&path),
             }
@@ -682,11 +755,18 @@ impl Worker {
             FetchError::Failed(m) if m == "HTTP 404" => PreviewError::NotFound,
             e => PreviewError::Failed(e.to_string()),
         })?;
-        let font = decode(&bytes)?;
+        let font = self.decode(&bytes)?;
         if let Some(cache) = &self.cache {
             cache.put(&path, &bytes);
         }
         Ok(font)
+    }
+
+    /// The font file inside `woff2`. A panic of the decoder is an error here, so a cached file that causes one is removed
+    /// and fetched again.
+    fn decode(&self, woff2: &[u8]) -> Result<Vec<u8>, PreviewError> {
+        let decode = self.decode;
+        catch_unwind(|| decode(woff2)).unwrap_or(Err(PreviewError::Stopped))
     }
 }
 
@@ -694,4 +774,105 @@ impl Worker {
 fn decode(woff2: &[u8]) -> Result<Vec<u8>, PreviewError> {
     let font = crate::decode_woff2(woff2).map_err(|_| PreviewError::NotAFont)?;
     if is_font(&font) { Ok(font) } else { Err(PreviewError::NotAFont) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A store without a preview service: a worker answers each request with [`PreviewError::NoService`] at once.
+    struct NoService;
+
+    impl PreviewStore for NoService {}
+
+    fn key(n: u8) -> PreviewKey {
+        PreviewKey::new(&format!("{n:064x}"), Instance::List, Subset::Ascii).unwrap()
+    }
+
+    /// A pool that starts its threads with `spawn`, and what receives a message for each of its wakes.
+    fn pool(spawn: Spawn) -> (Previews, Receiver<()>) {
+        let (woken, wakes) = channel();
+        let mut previews = Previews::new(Arc::new(NoService)).on_ready(move || _ = woken.send(()));
+        previews.spawn = spawn;
+        (previews, wakes)
+    }
+
+    /// The keys and errors that wait in the pool.
+    fn errors(previews: &Previews) -> Vec<(PreviewKey, PreviewError)> {
+        previews.poll().into_iter().filter_map(|preview| Some((preview.key, preview.font.err()?))).collect()
+    }
+
+    #[test]
+    fn a_pool_whose_threads_cannot_start_fails_the_request_and_tries_again_on_the_next() {
+        let (mut previews, wakes) = pool(|_, _| Err(std::io::Error::other("no thread")));
+        for n in [1, 2] {
+            previews.request(key(n), 1);
+            assert_eq!(errors(&previews), [(key(n), PreviewError::NotStarted("no thread".into()))]);
+            assert_eq!(previews.pending(), 0, "the request does not stay queued");
+            assert_eq!(wakes.try_iter().count(), 1);
+        }
+
+        previews.spawn = spawn_thread;
+        previews.request(key(1), 1);
+        wakes.recv().unwrap();
+        assert_eq!(errors(&previews), [(key(1), PreviewError::NoService)], "a worker took the request");
+    }
+
+    #[test]
+    fn a_pool_whose_first_thread_cannot_start_loads_every_request_with_the_others() {
+        let (previews, wakes) =
+            pool(|name, run| if name == "font-previews-0" { Err(std::io::Error::other("no thread")) } else { spawn_thread(name, run) });
+        let previews = previews.with_workers(2);
+        for n in [1, 2] {
+            previews.request(key(n), 1);
+            wakes.recv().unwrap();
+            assert_eq!(errors(&previews), [(key(n), PreviewError::NoService)]);
+        }
+    }
+
+    /// A store with a preview service.
+    struct WithService;
+
+    impl PreviewStore for WithService {
+        fn preview_service(&self) -> Option<String> {
+            Some("https://fonts.example.com".into())
+        }
+    }
+
+    /// Answers every request with these bytes.
+    struct Answer(&'static [u8]);
+
+    impl Fetch for Answer {
+        fn get(&self, _: &str, _: u64, _: &Cancel) -> Result<Vec<u8>, FetchError> {
+            Ok(self.0.to_vec())
+        }
+    }
+
+    /// Takes `sound` for a font and panics on anything else.
+    fn panic_unless_sound(woff2: &[u8]) -> Result<Vec<u8>, PreviewError> {
+        assert_eq!(woff2, b"sound");
+        Ok(b"font".to_vec())
+    }
+
+    #[test]
+    fn a_cached_file_that_panics_the_decoder_is_removed_and_fetched_again() {
+        let dir = std::env::temp_dir().join(format!("craft-font-store-decode-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // What the service answers for a preview whose cached file panics the decoder, and what comes back.
+        for (answer, font) in [(b"sound".as_slice(), Ok(b"font".to_vec())), (b"damaged", Err(PreviewError::Stopped))] {
+            let cache = DiskCache::new(&dir, CACHE_LIMIT);
+            cache.put(&key(1).path(), b"cached");
+            let (woken, wakes) = channel();
+            let mut previews = Previews::new(Arc::new(WithService))
+                .with_fetcher(Arc::new(Answer(answer)))
+                .with_cache(Some(cache))
+                .on_ready(move || _ = woken.send(()));
+            previews.decode = panic_unless_sound;
+            previews.request(key(1), 1);
+            wakes.recv().unwrap();
+            assert_eq!(previews.poll().into_iter().map(|preview| preview.font).collect::<Vec<_>>(), std::slice::from_ref(&font));
+            assert_eq!(previews.cache().unwrap().get(&key(1).path()), font.is_ok().then(|| answer.to_vec()));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

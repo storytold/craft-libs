@@ -463,6 +463,7 @@ fn prune_closed(ctx: &Context) {
     for prune in prunes {
         prune(ctx, &live);
     }
+    drag::end_closed(ctx, &live);
 }
 
 /// Drops the pass-stamped records of `viewport`, whose passes egui counts from zero again.
@@ -579,6 +580,11 @@ pub(crate) fn root_input(ctx: &Context) -> RootInput {
         .unwrap_or_else(|| RootInput::of(&RootEnv::default()))
 }
 
+/// The modifiers the app latches beyond the window's input (`FrameInput::latched`).
+pub(crate) fn latched(ctx: &Context) -> Mods {
+    pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map_or(Mods::NONE, |input| input.latched))
+}
+
 /// The command repeat override for the viewport receiving this pass's shortcuts.
 pub(crate) fn shortcut_repeat_ids(ctx: &Context, viewport: ViewportId) -> Option<Arc<[String]>> {
     pass_state::with::<FrameState, _>(ctx, |state| {
@@ -619,6 +625,11 @@ pub(crate) fn seed_hooked_passes(ctx: &Context) {
 /// Whether a pass is between its begin and end hooks.
 pub(crate) fn in_pass(ctx: &Context) -> bool {
     pass_state::with::<FrameState, _>(ctx, |state| state.passes_open > 0)
+}
+
+/// Whether the running pass is nested in none: every pass before it has put its commands out.
+pub(crate) fn in_outermost_pass(ctx: &Context) -> bool {
+    pass_state::with::<FrameState, _>(ctx, |state| state.passes_open == 1)
 }
 
 /// Records that the running pass refused its input (the text part refusing a Tab); the next `take_output` reports it
@@ -1075,12 +1086,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
     let pass_nr = pass::pass_nr(ctx, viewport);
-    let (held_back, restarted, carried_zooms) = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
-        let carried_zooms = record.held.zooms();
+    let (held_back, restarted) = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
         let held_back = raw_input::hold_back_presses(&mut events, frame, &mut record.held);
-        (held_back, record.began.is_some_and(|began| pass_nr <= began), carried_zooms)
+        (held_back, record.began.is_some_and(|began| pass_nr <= began))
     });
-    raw_input::note_carried_zooms(ctx, viewport, carried_zooms);
     // The key stage probes captured text presses before the begin hook can clear restarted viewport records.
     if restarted {
         pointer::clear_text_presses(ctx, viewport);
@@ -1095,7 +1104,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     // to the focus are counted first, before the IME and key stages take theirs.
     keys::count_sent(ctx, viewport, &events);
     keys::note_ime_presses(ctx, viewport, &events);
-    let taken = ime::input_hook(ctx, &mut events, viewport, waiting);
+    let taken = ime::input_hook(ctx, input, &mut events, waiting);
     let (stripped, mut later, split) = keys::input_hook(ctx, input, &mut events);
     if let Some(split) = split {
         ime::defer_after(ctx, viewport, split, taken, &events, &mut later);

@@ -178,10 +178,18 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
         let Some(path) = answered.URL().and_then(|url| url.to_file_path()) else { return reply.send(Answer::Cancelled) };
         let returned = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let field = answered.nameFieldStringValue().to_string();
-        if passed.borrow().stopped_half_way(&returned, &field) {
-            return reply.send(Answer::Unavailable("the Save panel did not take the name of the chosen format".into()));
-        }
         let chosen = usize::try_from(popup.indexOfSelectedItem()).ok();
+        if passed.borrow().stopped_half_way(&returned, &field) {
+            // The name the panel should have returned. `/` in the field is `:` on disk.
+            let name =
+                chosen.and_then(|at| format_menu::refused_name(&field, &filters, &entries, at, &passed.borrow())).filter(|name| !name.is_empty());
+            let filter = chosen.and_then(|at| entries.get(at).copied());
+            return reply.send(DialogAnswer {
+                answer: Answer::Unavailable("the Save panel did not take the name of the chosen format".into()),
+                settled_portal_path: None,
+                given: name.map(|name| (path.with_file_name(name.replace('/', ":")), filter)),
+            });
+        }
         let whole = chosen.and_then(|at| passed.borrow().completed(&returned, &field, path.exists(), &filters, &entries, at));
         let name = whole.as_deref().unwrap_or(&returned);
         let (passed, kept) = (passed.borrow(), kept.borrow());
@@ -189,7 +197,7 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
         let respelled = filter.and_then(|at| filters.get(at)).is_some_and(|filter| passed.has_extension_respelled(name, filter));
         // The panel asked about replacing `path`; the save flow asks about the completed name.
         let settled_portal_path = whole.as_deref().map(|name| path.with_file_name(name)).or_else(|| respelled.then(|| path.clone()));
-        reply.send(DialogAnswer { answer: Answer::Saved { path, filter }, settled_portal_path });
+        reply.send(DialogAnswer { answer: Answer::Saved { path, filter }, settled_portal_path, given: None });
     });
     panel.beginSheetModalForWindow_completionHandler(&window, &handler);
     Ok(())

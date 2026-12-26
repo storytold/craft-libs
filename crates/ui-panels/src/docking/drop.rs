@@ -6,6 +6,7 @@
 //! windows, and returns the mark the ghost paints. Every drag of a group, a window or a column starts through
 //! [`start_group_drag`], or [`start_icon_drag`] out of a collapsed column.
 
+use super::placed::{Laid, split_keeping_row_below};
 use super::{DockSpot, DockTargets, FloatSpace, GroupDrag, PanelDrag, PanelKey, Placing, WindowColumn, placed_rect};
 use crate::contract::{Component, Cx, DropMark, DropOperation, DropTarget, NameBeside, Pointer as _};
 use crate::primitives::IconSpec;
@@ -49,6 +50,11 @@ pub trait DockDrag<P> {
     fn source(&self) -> Option<Vec2> {
         None
     }
+    /// The size under its chrome of the window a float of a toolbar opens ([`FloatSpace::fitted`]); `None` for any other
+    /// unit.
+    fn fitted(&self) -> Option<Vec2> {
+        None
+    }
     /// The size of the icons of a collapsed column the drag started on, whose float lands collapsed with its strip
     /// under the pointer; `None` for any other drag.
     fn strip(&self) -> Option<Vec2> {
@@ -78,6 +84,10 @@ impl<P: Clone + Eq + Hash> DockDrag<P> for PanelDrag {
         self.source
     }
 
+    fn fitted(&self) -> Option<Vec2> {
+        self.fitted
+    }
+
     fn shown(&self) -> Option<PanelKey> {
         Some(self.panel)
     }
@@ -90,6 +100,10 @@ impl<P: Clone> DockDrag<P> for GroupDrag<P> {
 
     fn source(&self) -> Option<Vec2> {
         self.source
+    }
+
+    fn fitted(&self) -> Option<Vec2> {
+        self.fitted
     }
 
     fn strip(&self) -> Option<Vec2> {
@@ -113,7 +127,9 @@ impl<P: Clone> DockDrag<P> for GroupDrag<P> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct DockDropped<P> {
-    /// The change the drop makes to the layout.
+    /// The change the drop makes to the layout. A toolbar that left a frame has no column steps after it: `DockArea`
+    /// adds them ([`DockSizes::missing_steps`](super::DockSizes::missing_steps)), and a host with a [`DockDropTarget`]
+    /// of its own applies that action after this one. A mark laid out with [`DockDropTarget::placing`] has the steps.
     pub action: Action<P>,
     /// Where the dragged unit would land.
     pub mark: DropMark,
@@ -234,17 +250,22 @@ fn action_for<P: Clone + Eq + Hash>(
     spot: &DockSpot<P>,
     unit: &DragUnit<P>,
     permissions: &dyn Fn(&P) -> Permissions,
+    laid: Option<Laid<'_, P>>,
 ) -> Option<(Action<P>, Layout<P>)> {
-    let action = spot_action(layout, spot, unit, permissions)?;
+    let action = spot_action(layout, spot, unit, permissions, laid)?;
     let after = applied(layout, &action, permissions)?;
     Some((action, after))
 }
+
+/// The size of the split a new row under the canvas makes: the row takes the share an outer edge drop does.
+const NEW_ROW: craft_behavior::dock::SplitSize = craft_behavior::dock::SplitSize::Ratio(0.75);
 
 fn spot_action<P: Clone + Eq + Hash>(
     layout: &Layout<P>,
     spot: &DockSpot<P>,
     unit: &DragUnit<P>,
     permissions: &dyn Fn(&P) -> Permissions,
+    laid: Option<Laid<'_, P>>,
 ) -> Option<Action<P>> {
     if !permissions(unit.lead()).movable {
         return None;
@@ -286,6 +307,15 @@ fn spot_action<P: Clone + Eq + Hash>(
             Some(anchor) => place(anchor, DockPlacement::group(true, None)),
             None => place(outside(layout, after, &moved)?, DockPlacement::group(false, None)),
         },
+        DockSpot::Row { canvas, .. } => {
+            // The new row takes its room from the canvas, and the row below keeps its height.
+            let mut rest = layout.clone();
+            for panel in &moved {
+                rest.apply(Action::close(panel.clone())).ok()?;
+            }
+            let outer = split_keeping_row_below(layout, &rest, canvas, laid)?;
+            place(canvas.clone(), DockPlacement::split_sized(DockSide::Bottom, NEW_ROW, outer))
+        }
         DockSpot::Column { anchor, side } => {
             let destination = outside(layout, anchor, &moved)?;
             let placement =
@@ -348,7 +378,9 @@ fn strip_under_pointer<P>(space: &FloatSpace<P>, at: Pos2, strip: Vec2, size: Ve
 }
 
 /// The action a release of `drag` at `at` makes in the dock `dock`, by the spots of the previous pass; `None` where
-/// no spot takes the drag. Call it from the dock's `DropTarget::accept` only (see `DockTargets::resolve`).
+/// no spot takes the drag. Call it from the dock's `DropTarget::accept` only (see `DockTargets::resolve`). It does not
+/// know how the dock lays out its panels, so on a [`DockSpot::Row`] the split over the row below keeps its stored size,
+/// and that row's height can change when the drag closes a frame. [`DockDropTarget`] with its `placing` keeps the height.
 pub fn resolve_drop<P, D>(
     ctx: &Context,
     dock: Id,
@@ -363,7 +395,7 @@ where
 {
     let unit = drag.unit(layout)?;
     let (spot, _) = DockTargets::<P>::resolve(ctx, dock, at)?;
-    action_for(layout, &spot, &unit, permissions).map(|(action, _)| action)
+    action_for(layout, &spot, &unit, permissions, None).map(|(action, _)| action)
 }
 
 /// The drop target of one dock over one layout, for a tab drag ([`PanelDrag`]) and a group drag ([`GroupDrag`]).
@@ -371,7 +403,7 @@ where
 /// It accepts a move only. A release over a spot docks the unit there. With `placing`, the mark over a spot is the
 /// region the unit takes once dropped, laid out in the room the dock registered ([`placed_rect`]); a tab insertion
 /// marks the group it joins as shown now, with its tab line; a reorder inside the unit's own group, and a drop whose panels get no rect of their own, mark
-/// the spot ([`DockSpot::mark`]). Ctrl or Cmd held at the release floats it
+/// the spot ([`DockSpot::mark`]). [`marks`](Self::marks) picks lines along the edges instead of regions. Ctrl or Cmd held at the release floats it
 /// instead (Photoshop: the key prevents docking), and with `float_on_empty` a release that no spot takes floats it;
 /// both float it into `space` under the pointer. A floating window dragged by its title bar moves itself and never
 /// floats into another window. Fields are assigned by the dock after [`Self::new`].
@@ -392,12 +424,25 @@ pub struct DockDropTarget<'a, P> {
     pub title_bar_docks: bool,
     /// How the dock lays out its panels, for the region a drop gives them. Without it every mark is the spot's.
     pub placing: Option<Placing<'a, P>>,
+    /// How the target marks where the unit lands (`DockConfig::drop_marks`).
+    pub marks: super::DropMarks,
 }
 
 impl<'a, P> DockDropTarget<'a, P> {
     /// The target of `dock` over `layout`: it docks on spots and floats nothing until `space` is set.
     pub fn new(ctx: &'a Context, dock: Id, layout: &'a Layout<P>, permissions: &'a dyn Fn(&P) -> Permissions) -> Self {
-        DockDropTarget { ctx, dock, layout, permissions, rtl: false, space: None, float_on_empty: false, title_bar_docks: true, placing: None }
+        DockDropTarget {
+            ctx,
+            dock,
+            layout,
+            permissions,
+            rtl: false,
+            space: None,
+            float_on_empty: false,
+            title_bar_docks: true,
+            placing: None,
+            marks: super::DropMarks::Regions,
+        }
     }
 }
 
@@ -427,19 +472,27 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         let unit = drag.unit(self.layout)?;
         let window = matches!(unit, DragUnit::Window(_));
         if drag::drop_modifiers(self.ctx).cmd {
-            return if window { None } else { self.float(&unit, at, drag) };
+            return if window { None } else { self.float_marked(&unit, at, drag) };
         }
         if window && drag.title_row() && !self.title_bar_docks {
             return None;
         }
         if let Some((spot, applies)) = DockTargets::<P>::resolve(self.ctx, self.dock, at) {
-            if let Some((action, after)) = action_for(self.layout, &spot, &unit, self.permissions) {
-                let mark = match self.region(&spot, &unit, &after) {
-                    Some(area) => match spot.tab_line(applies, self.rtl) {
+            let room = DockTargets::<P>::room(self.ctx, self.dock);
+            let laid = room.zip(self.placing.as_ref()).map(|(room, placing)| Laid { room, placing, rtl: self.rtl });
+            if let Some((action, after)) = action_for(self.layout, &spot, &unit, self.permissions, laid) {
+                let region = self.region(&spot, &unit, &after);
+                let lines = (self.marks == super::DropMarks::Lines).then(|| self.line_mark((&spot, applies), &unit, at, region)).flatten();
+                let mark = match (lines, region) {
+                    (Some(mark), _) => mark,
+                    (None, Some(area)) => match self.tab_line(&spot, applies) {
                         Some([from, to]) => DropMark::region_at(area, from, to),
                         None => DropMark::region(area),
                     },
-                    None => spot.mark(applies, self.rtl)?,
+                    (None, None) => match self.tab_line(&spot, applies) {
+                        Some([from, to]) => DropMark::line(from, to),
+                        None => spot.mark(applies, self.rtl)?,
+                    },
                 };
                 // The column's edge band reaches past its icons, so keep the name off them and the pointer there too.
                 let beside = if matches!(spot, DockSpot::Column { .. }) && DockTargets::<P>::icons_at(self.ctx, self.dock, at).is_none() {
@@ -459,7 +512,59 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         if window || !self.float_on_empty {
             return None;
         }
-        self.float(&unit, at, drag)
+        self.float_marked(&unit, at, drag)
+    }
+
+    /// The unit floated under `at` ([`Self::float`]). With [`super::DropMarks::Lines`] nothing marks the area it takes.
+    fn float_marked(&self, unit: &DragUnit<P>, at: Pos2, drag: &impl DockDrag<P>) -> Option<DockDropped<P>> {
+        let mut dropped = self.float(unit, at, drag)?;
+        if let (super::DropMarks::Lines, DropMark::Region { area, .. }) = (self.marks, dropped.mark) {
+            dropped.mark = DropMark::slot(area, None);
+        }
+        Some(dropped)
+    }
+
+    /// The line of a tab insertion at `spot`, which applies to `applies`: the boundary beside a tab, or for a drop on the
+    /// strip's free room, which adds the tab last, the end of the last tab shown. `None` for another spot.
+    fn tab_line(&self, spot: &DockSpot<P>, applies: Rect) -> Option<[Pos2; 2]> {
+        let line = spot.tab_line(applies, self.rtl)?;
+        let DockSpot::Tab { anchor, .. } = spot else { return None };
+        let end = DockTargets::<P>::tabs_end(self.ctx, self.dock, applies, self.rtl, |panel| panel == anchor);
+        Some(end.map_or(line, |x| line.map(|at| Pos2::new(x, at.y))))
+    }
+
+    /// The mark of a drop of `unit` on `spot` at `at` with [`super::DropMarks::Lines`], where the unit takes `area`: the line of
+    /// the spot, as long as `area` along it, or for a tab join the group's frame and tab strip. A unit without an `area`
+    /// of its own, such as a tool rail, has the whole line of the band it lands on. `None` where the mark is the one of
+    /// [`super::DropMarks::Regions`]: a reorder inside the unit's own group, a join of a group without a tab strip, and
+    /// a unit without an `area` beside a group.
+    fn line_mark(&self, (spot, applies): (&DockSpot<P>, Rect), unit: &DragUnit<P>, at: Pos2, area: Option<Rect>) -> Option<DropMark> {
+        if let DockSpot::Tab { anchor, .. } | DockSpot::Group { anchor, side: DockSide::Center } = spot {
+            if on_unit(self.layout, spot, unit) {
+                return None;
+            }
+            let group = members(self.layout, anchor);
+            let in_group = |panel: &P| group.contains(panel);
+            let strip = DockTargets::<P>::strip_rect(self.ctx, self.dock, in_group)?;
+            // A minimized group shows its strip alone.
+            let shown = DockTargets::<P>::group_rect(self.ctx, self.dock, in_group).unwrap_or(strip);
+            return Some(DropMark::tabs(shown, strip, self.tab_line(spot, applies)));
+        }
+        let band = DockTargets::<P>::line_at(self.ctx, self.dock, at);
+        let Some(area) = area else { return band.map(|line| DropMark::slot(applies, Some([line.min, line.max]))) };
+        let (from, to) = match band {
+            Some(line) => (line.min, line.max),
+            None => match spot.mark(applies, self.rtl)? {
+                DropMark::Line { from, to, .. } => (from, to),
+                _ => return None,
+            },
+        };
+        let line = if (to.x - from.x).abs() >= (to.y - from.y).abs() {
+            [Pos2::new(area.left(), from.y), Pos2::new(area.right(), from.y)]
+        } else {
+            [Pos2::new(from.x, area.top()), Pos2::new(from.x, area.bottom())]
+        };
+        Some(DropMark::slot(area, Some(line)))
     }
 
     /// The region a drop of `unit` on `spot` marks: for a tab join, the group it joins as shown now (production's
@@ -478,7 +583,13 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
             }
         }
         let room = DockTargets::<P>::room(self.ctx, self.dock)?;
-        placed_rect(after, &moving_panels(self.layout, unit), room, placing, self.rtl)
+        // The dock gives a toolbar's new column its steps with the move, so the mark is of the layout with them.
+        let mut stepped = after.clone();
+        let shown = |panel: &P| !placing.hide.hides(panel, placing.protected);
+        if let Some(steps) = placing.sizes.missing_steps(self.layout, after, unit.lead(), placing.spec, &shown) {
+            stepped.apply_with_permissions(steps, self.permissions).ok()?;
+        }
+        placed_rect(&stepped, &moving_panels(self.layout, unit), room, placing, self.rtl)
     }
 
     /// The unit floated under `at`, when it may float and the model takes it; `drag` holds its size where the drag
@@ -489,7 +600,13 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
     /// window dragged by its icons keeps its size, and its strip lands under the pointer. A unit dragged out of a
     /// collapsed column's open flyout keeps its shown panel open with the actions in [`DockDropped::then`].
     fn float(&self, unit: &DragUnit<P>, at: Pos2, drag: &impl DockDrag<P>) -> Option<DockDropped<P>> {
-        let space = self.space?;
+        // The window's own chrome: its title row lands under the pointer, and the outline is as tall as the window.
+        // A panel the area hides does not show in the window, so it decides nothing.
+        let mut held = moving_panels(self.layout, unit);
+        if let Some(placing) = &self.placing {
+            held.retain(|panel| !placing.hide.hides(panel, placing.protected));
+        }
+        let space = &self.space?.clone().for_window_of(&held);
         let (source, strip, press) = (drag.source(), drag.strip(), drag.press());
         let follow = |after: &Layout<P>| {
             if strip.is_some() {
@@ -540,7 +657,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         if !(self.permissions)(unit.lead()).floatable {
             return None;
         }
-        let floated = float_drop(unit, space, at, source, strip, self.rtl);
+        let floated = float_drop(unit, &space.clone().fitted(drag.fitted()), at, source, strip, self.rtl);
         let after = applied(self.layout, &floated.action, self.permissions)?;
         Some(DockDropped { then: follow(&after), ..floated })
     }
@@ -554,6 +671,7 @@ fn on_unit<P: Clone + Eq + Hash>(layout: &Layout<P>, spot: &DockSpot<P>, unit: &
     match spot {
         DockSpot::Tab { anchor, .. } | DockSpot::Group { anchor, .. } | DockSpot::Column { anchor, .. } => touches(anchor),
         DockSpot::Seam { before, after } => touches(before) || touches(after),
+        DockSpot::Row { below, .. } => touches(below),
         _ => false,
     }
 }
@@ -629,7 +747,7 @@ where
 {
     let preview = name.map_or(DragPreview::None, DragPreview::Named);
     let started = started(&cx.env);
-    cx.start_drag(GroupDrag { unit, active, source, strip: None, press: None, started, title_row: false }, preview);
+    cx.start_drag(GroupDrag { unit, active, source, fitted: None, strip: None, press: None, started, title_row: false }, preview);
 }
 
 /// Starts the drag of the floating window that holds `anchor`, whose shown panel is `active`, at its `size`: a move by
@@ -640,7 +758,7 @@ where
     C: Component,
 {
     let started = started(&cx.env);
-    let drag = GroupDrag { unit: DragUnit::Window(anchor), active, source: Some(size), strip: None, press: None, started, title_row };
+    let drag = GroupDrag { unit: DragUnit::Window(anchor), active, source: Some(size), fitted: None, strip: None, press: None, started, title_row };
     cx.start_drag(drag, DragPreview::None);
 }
 
@@ -653,7 +771,10 @@ where
     C: Component,
 {
     let started = started(&cx.env);
-    cx.start_drag(GroupDrag { unit, active, source: None, strip: Some(strip), press: None, started, title_row: false }, DragPreview::Named(label));
+    cx.start_drag(
+        GroupDrag { unit, active, source: None, fitted: None, strip: Some(strip), press: None, started, title_row: false },
+        DragPreview::Named(label),
+    );
 }
 
 /// Ends a running tab or group drag that started on `shown`'s dock under another generation: another arrangement

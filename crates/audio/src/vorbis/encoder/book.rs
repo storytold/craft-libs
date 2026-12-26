@@ -69,10 +69,12 @@ pub fn float32_pack(v: f64) -> u32 {
     let mut m = v.abs();
     let mut exp: i32 = 0;
     // a 21-bit mantissa: scale into [2^20, 2^21)
+    #[expect(clippy::while_float, reason = "`m` is finite, so at most about 1,000 halvings bring it below 2^21")]
     while m >= (1 << 21) as f64 {
         m /= 2.0;
         exp += 1;
     }
+    #[expect(clippy::while_float, reason = "`m` is above 0, so at most about 1,100 doublings bring it to 2^20")]
     while m < (1 << 20) as f64 {
         m *= 2.0;
         exp -= 1;

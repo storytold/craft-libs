@@ -45,7 +45,7 @@ use crate::{Conflict, UserSource};
 pub(crate) mod archive;
 use archive::{Archives, Wanted};
 mod folder;
-use folder::{BeforeMove, Folder, go_on, put_back};
+use folder::{BeforeMove, Folder, find_staged, go_on, put_back, remove_staged};
 mod follow;
 mod os_fonts;
 mod own;
@@ -154,8 +154,8 @@ pub enum Error {
     }).collect::<Vec<_>>().join("; "))]
     Conflict(Vec<Conflict>),
     /// The ledger of copies in the OS user font folder (`os-fonts.json`) can't be read or
-    /// understood (damaged, or from a newer version). It is kept as it is, and nothing that would
-    /// change it runs.
+    /// understood (damaged, or from a newer version), or a change would make it too large to be read
+    /// again. It is kept as it is, and nothing that would change it runs.
     #[error("the record of fonts copied into your fonts folder (os-fonts.json in the font store) can't be used: {0}")]
     Ledger(String),
     /// A signed index record or key list was refused.
@@ -336,7 +336,7 @@ pub struct FontStore {
     /// Tests: stands in for the environment variable.
     #[cfg(test)]
     preview_env: Option<Option<String>>,
-    /// Signals that an install tried the lock while it was held.
+    /// Signals that a call tried the lock while it was held.
     #[cfg(test)]
     pub(crate) lock_contended: Option<std::sync::mpsc::Sender<()>>,
     /// Runs after sharing finishes copying the files.
@@ -345,6 +345,12 @@ pub struct FontStore {
     /// Runs immediately before the store attempts an atomic write.
     #[cfg(test)]
     pub(crate) before_write: Option<WriteHook>,
+    /// Runs when an app's own family is in and the store is unlocked, before its copies are made.
+    #[cfg(test)]
+    own_unlocked: Option<Box<dyn Fn() + Send + Sync>>,
+    /// Runs before each file of an app's own family is read, compared or prepared.
+    #[cfg(test)]
+    own_file: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl std::fmt::Debug for FontStore {
@@ -390,6 +396,10 @@ impl FontStore {
             after_share: None,
             #[cfg(test)]
             before_write: None,
+            #[cfg(test)]
+            own_unlocked: None,
+            #[cfg(test)]
+            own_file: None,
         }
     }
 
@@ -773,24 +783,31 @@ impl FontStore {
         let dir = stage.dir.clone();
         let moved = dir.join("removed");
         let store = Folder::ByPath(self.dir.clone());
-        let mut taken = TakenOut::new(&store);
+        let mut taken = TakenOut::new(&store, &stage)?;
         let result = taken.take(&[(link.clone(), moved.clone())], before).and_then(|()| {
-            let gone = store.find(&moved).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-            if gone || own::is_link(&moved) {
+            let gone_or_link = match find_staged(&taken.stage, &moved) {
+                Ok(there) => there.is_symlink(),
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            };
+            if gone_or_link {
                 return self.record_removal(&stage, &mut taken, removal);
             }
             taken.kept = true;
-            Err(match before(&moved, &link).and_then(|()| put_back(&moved, &link)) {
+            Err(match before(&moved, &link).and_then(|()| put_back(&taken.stage, &moved, &link)) {
                 Ok(()) => io(format!("removing {name}"))(std::io::Error::other("its folder changed meanwhile")),
-                Err(e) => io(format!("removing {name}: its folder changed meanwhile, and what took its place is now at {}", moved.display()))(e),
+                Err(e) => {
+                    let stage = taken.stage.place();
+                    io(format!("removing {name}: its folder changed meanwhile, and what took its place is now \"removed\" in {stage}"))(e)
+                }
             })
         });
         let result = if taken.kept {
-            if result.is_ok() && own::is_link(&moved) {
-                // On Windows a link to a folder is deleted as a folder is.
-                let _ = std::fs::remove_file(&moved).or_else(|_| std::fs::remove_dir(&moved));
+            if result.is_ok() && find_staged(&taken.stage, &moved).is_ok_and(|there| there.is_symlink()) {
+                let _ = remove_staged(&taken.stage, &moved);
             }
-            let _ = std::fs::remove_file(dir.join(LEDGER_BACKUP));
+            let _ = remove_staged(&taken.stage, &dir.join(LEDGER_BACKUP));
+            // Closes the stage, which is deleted below.
+            drop(taken);
             result
         } else {
             result.map_err(|error| self.put_removal_back(stage, taken, error))
@@ -830,7 +847,7 @@ impl FontStore {
             manifest.families.remove(pos);
             return self.take_link_out(&Removal { manifest: &manifest, source, name, copies: None }, folder, before);
         }
-        // Files move through the folder held here, also when a link takes its place later.
+        // Files are read and move through the folder held here, also when a link takes its place later.
         let own = own::is_own_source(source);
         let held = if own { Folder::hold(&folder).map_err(io(format!("removing {name}")))? } else { Folder::ByPath(folder.clone()) };
         let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
@@ -839,7 +856,7 @@ impl FontStore {
         if own {
             // Earlier builds of an app's styles go too, whose files have other names.
             let earlier = |n: &str| last || removing.iter().any(|r| own::same_face(r, n));
-            for old in own::old_files(&folder, &listed, &[]).map_err(io(format!("removing {name}")))? {
+            for old in own::old_files(&held, &listed, &[]).map_err(io(format!("removing {name}")))? {
                 if old.name.to_str().is_some_and(earlier) {
                     // One that can't be read, and so not checked, would stay behind.
                     old.checked.map_err(io(format!("removing {}", folder.join(&old.name).display())))?;
