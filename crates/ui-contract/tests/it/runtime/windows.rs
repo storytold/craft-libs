@@ -8353,6 +8353,27 @@ fn a_focused_window_sized_past_its_limits_by_the_app_stays_behind_a_raised_one()
     }
 }
 
+/// A limit that is not finite on both axes takes the window's limit away and resizes nothing: a focused window comes in
+/// front of one raised over it when the user gives it the size the finite axis names.
+#[trial]
+fn a_focused_window_given_a_limit_with_one_finite_axis_comes_in_front_when_the_user_resizes_it() {
+    for (command, height) in [
+        (ViewportCommand::MaxInnerSize(Vec2::new(f32::INFINITY, 250.0)), 250.0),
+        (ViewportCommand::MinInnerSize(Vec2::new(f32::NEG_INFINITY, 350.0)), 350.0),
+    ] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        over.main_pass(Some(command.clone()));
+        over.own_pass(1.1, 0.0, 300.0);
+        assert_eq!(over.front(), Some(over.raised), "after {command:?}");
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, height)));
+        over.own_pass_of(1.2, ViewportInfo { inner_rect: rect, outer_rect: rect, ..square(0.0, 300.0) });
+        assert_eq!(over.front(), Some(over.focused), "resized by the user after {command:?}");
+    }
+}
+
 /// A focused window that the app gives no size gets the size of a point from the backend, and stays behind a window raised
 /// over it there and once the app gives it its size back.
 #[trial]
