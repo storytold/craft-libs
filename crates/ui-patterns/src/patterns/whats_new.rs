@@ -474,7 +474,7 @@ impl<'a> WhatsNewDialog<'a> {
             .close_on_enter(true)
             .buttons([close])
             .footer(|ui, _| {
-                Row::new().fill_width().gap(Gap::Item).center_line().wrap(true).show(ui, |ui, _| {
+                Row::new().fill_width().gap(Gap::Section).center_line().wrap(true).show(ui, |ui, _| {
                     let before = dot_enabled(ui.ctx());
                     let mut dot = before;
                     Checkbox::new(Bind::bound(&mut dot)).label(words.show_dot.clone()).show(ui);
