@@ -954,6 +954,9 @@ fn prepare(
         .map(|press| press.origin)
         .filter(|at| core.visible.contains(*at));
     let by_pointer = by_pointer || (decl.options.pointer_caret_on_focus && press.is_some());
+    if frame.press.is_some_and(|press| press.button == craft_behavior::PointerButton::Primary) {
+        state.pressed_at = press;
+    }
     // A press that went down this pass on a part that steps the value (`TextOptions::step_parts`).
     let step_press = core
         .results
@@ -961,20 +964,21 @@ fn prepare(
         .any(|(&(key, _), result)| decl.options.step_parts.contains(&key) && matches!(result.press.phase, craft_behavior::PressPhase::Down { .. }))
         // A scrub that starts in this pass steps from the applied value, so a draft applies first (`commit_before_step`).
         || super::steps::scrub_drag_started(scrub, core);
-    let caret_at =
-        (takes_press && arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
+    let caret_at = (arrived_before && !access_selected && !select_all)
+        .then(|| clicked_caret(&ctx, decl, state.pressed_at.or(frame.pos), core.visible))
+        .flatten();
     let by_pointer = by_pointer || caret_at.is_some();
     // The press that may select keeps the line unscrolled, so the characters stay under the pointer.
     let may_drag = drag_select.is_some() && !select_all;
     if arrived_before && !access_selected && !(may_drag && arrive_under_press(&ctx, widget, decl, state)) {
-        arrive(&ctx, widget, decl, state, by_pointer, select_all);
+        arrive(&ctx, widget, decl, state, (by_pointer, press.is_some()), select_all);
     }
     // Asked for by the host that goes on with the field (`arrive_again`), before this pass's typing and press apply. A
     // selection a screen reader made in this pass is kept, as for an arriving focus, and a composition that began before
     // the pass goes on where it began.
     let again = std::mem::take(&mut state.arrive_again) && focused && !arrived_before;
     if again && !access_selected && state.preedit.is_none() {
-        arrive(&ctx, widget, decl, state, false, select_all);
+        arrive(&ctx, widget, decl, state, (false, false), select_all);
     }
     // The component's click ends here (`takes_press`): the text typed in the pass of its release replaces the selection.
     if state.select_on_click && focused && takes_press && core.press.phase.is_click() {
@@ -1096,7 +1100,7 @@ fn prepare(
         && !arrived_before
         && !(may_drag && arrive_under_press(&ctx, widget, decl, state))
     {
-        arrive(&ctx, widget, decl, state, by_pointer, select_all);
+        arrive(&ctx, widget, decl, state, (by_pointer, press.is_some()), select_all);
     }
     if state.select_on_click {
         // The component's click (`takes_press`) selects here when the focus arrived in this pass, after the typing above.
@@ -1152,12 +1156,12 @@ fn select_all_after_pointer(
     }
 }
 
-/// Where a click that brought the focus to a `pointer_caret_on_focus` part of a scrubbing field puts its caret: the
-/// pointer, inside the part's `visible` rect. Such a field takes the focus when the click is released, a pass after the
-/// press, so the press is gone; the caret goes where the pointer is, as a press on the text of a field that does not
-/// scrub puts it.
-fn clicked_caret(ctx: &egui::Context, decl: &TextPart, pointer: Option<egui::Pos2>, visible: egui::Rect) -> Option<egui::Pos2> {
-    pointer.filter(|at| decl.options.pointer_caret_on_focus && focus_by_press(ctx) && visible.contains(*at))
+/// Where a click that brought the focus to a `pointer_caret_on_focus` part before this pass puts its caret: `at`, inside
+/// the part's `visible` rect. A press in the room around the text focuses the field a pass after it, so `at` is where it
+/// went down (`TextState::pressed_at`); a scrubbing field takes the press itself and the focus when the click is released,
+/// so `at` is the pointer.
+fn clicked_caret(ctx: &egui::Context, decl: &TextPart, at: Option<egui::Pos2>, visible: egui::Rect) -> Option<egui::Pos2> {
+    at.filter(|at| decl.options.pointer_caret_on_focus && focus_by_press(ctx) && visible.contains(*at))
 }
 
 /// Whether a pointer press brought the focus the part holds.
@@ -1184,8 +1188,15 @@ fn arrive_under_press(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, st
 /// Places the caret of the text part's widget `widget` as focus arrives on the part: where the codec puts it, or over
 /// the whole text for `select_on_focus`, or when a select was asked for (`select_all`). `select_on_focus` is for focus
 /// by key or request: focus a pointer press brings (`by_pointer`) keeps the caret or range the pointer makes, and a
-/// plain click selects the whole text once it is released (`TextState::select_on_click`).
-fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut TextState, by_pointer: bool, select_all: bool) {
+/// plain click selects the whole text once it is released (`TextState::select_on_click`). `pressed` is a press on the
+/// part in this pass: egui gives the text its focus while the part runs, before the focus service notes a press brought it.
+fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut TextState, (by_pointer, pressed): (bool, bool), select_all: bool) {
+    // The noted origin can still be the opening of the part's dialog here, so this pass's press counts first. A press of
+    // an earlier pass counts wherever the pointer is by now. Focus a request moves here (Tab from a field that hands its
+    // Tab on) while a button is held over the part arrives as by key, with the codec's selection.
+    if decl.options.pointer_caret_on_focus && !select_all && (pressed || focus_by_press(ctx)) {
+        return;
+    }
     let len = decl.shown.chars().count();
     // A dialog that opens on this single-line field selects its whole text whatever the codec's caret, so typing
     // replaces it (photocraft#15540).
@@ -1193,16 +1204,9 @@ fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut Te
         && crate::runtime::focus::focused_rec(ctx)
             .and_then(|rec| crate::runtime::focus::origin(ctx, &rec))
             .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Open);
-    if by_pointer && !opened && !select_all {
-        // Only a press brings a pointer caret: focus a request moves here (Tab from a field that hands its Tab on) while a
-        // button is held over the part arrives as by key, with the codec's selection.
-        if decl.options.pointer_caret_on_focus && focus_by_press(ctx) {
-            return;
-        }
-        if decl.options.select_on_focus {
-            state.select_on_click = true;
-            return;
-        }
+    if by_pointer && !opened && !select_all && decl.options.select_on_focus {
+        state.select_on_click = true;
+        return;
     }
     // A multi-line field that asks for it (`open_at_start`) opens on its first line with nothing selected, so the text
     // reads from its start.

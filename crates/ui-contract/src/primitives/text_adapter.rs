@@ -191,6 +191,9 @@ pub(crate) struct TextState {
     /// Focus arrived on a `select_on_focus` part with a pointer press that is still down: the press keeps the caret or
     /// range the pointer makes, and its release as a plain click selects the whole text, as an address bar does.
     pub select_on_click: bool,
+    /// Where the last primary press went down, when it was on the part (`AdapterIn::press`): the focus it brings can
+    /// arrive a pass later, with the pointer elsewhere by then.
+    pub pressed_at: Option<Pos2>,
     /// The running `AdapterIn::drag_select`, if any.
     drag: Option<SelectingDrag>,
     /// The selection, `(caret, anchor)`, the text part had when its edit menu, or a menu bar or menu the keyboard goes
@@ -312,7 +315,7 @@ pub(crate) struct AdapterIn<'a> {
     /// This pass's primary press on the component, on its text or the room around it, while the text takes the pointer.
     pub press: Option<Pos2>,
     /// Where a click that brought the focus in this pass was, for a part that puts its caret there
-    /// (`TextOptions::pointer_caret_on_focus`) while the press itself went to the component.
+    /// (`TextOptions::pointer_caret_on_focus`) while the press itself went to the component or the room around the text.
     pub caret_at: Option<Pos2>,
     /// Where a press that can select text by a drag went down, and where the pointer is once it drags, while the press
     /// belongs to the component: the press brought the focus, so the widget did not see it.
@@ -1033,7 +1036,7 @@ fn keep_focus_and_place_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, 
 }
 
 /// Puts the caret of a focused part at `input.caret_at`, the click that brought the focus to a part that keeps a clicked
-/// caret (`TextOptions::pointer_caret_on_focus`) while the press itself went to its component.
+/// caret (`TextOptions::pointer_caret_on_focus`) while the press itself went to its component or the room around the text.
 fn place_clicked_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, shown: &text_edit::Shown) {
     if let Some(at) = input.caret_at.filter(|_| shown.focused) {
         let near = at.clamp(input.rect.min, input.rect.max);
