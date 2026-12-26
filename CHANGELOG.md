@@ -174,6 +174,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `iso8601` writes a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It returns the same text as
   before for every value, and the public API is the same.
 
+### craft-pkcs7: signature and certificate times are worked out with jiff instead of chrono
+
+- `Time::unix`, `Time::from_unix` and `Time::add_seconds` find the day with jiff, because chrono is unmaintained
+  (RUSTSEC-2026-0543). They return the same values as before for every input, and the public API is the same.
+
 ### craft-update: release times are read with jiff instead of chrono
 
 - `parse_rfc3339` reads a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It accepts the same texts
