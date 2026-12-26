@@ -159,8 +159,11 @@ pub enum FieldArrangement {
 /// What the row edits and reports: the box and the V skew it reads with.
 ///
 /// A row that a W or H of 0 left also carries the open box behind the flat one. An app that keeps the whole row, in its
-/// undo steps too, gets that box back when W or H is set again, in whichever fields show the row. An app that keeps only
-/// `state` and `skew_v` gets it back while the same fields stay shown and an undo goes back to the last flat box only.
+/// undo steps too, gets a flat side back when its own field is set to a value large enough to scale from, in whichever
+/// fields show the row. Two sides that one edit flattened open together from either field while they still scale together.
+/// Where the start box has no length along a side, that side's field opens nothing unless it shows percent. An app that
+/// keeps only `state` and `skew_v` gets a side back while the same fields stay shown and an undo goes back to the last flat
+/// box only.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TransformRow {
