@@ -36,6 +36,8 @@ pub(crate) struct Arrived {
     pub(crate) past_ime: bool,
     /// The key stage held the IME event again in the frame after its own, whose keys were the last ones a commit guards.
     pub(crate) guarded: bool,
+    /// The Ctrl+wheel event that `fold_legacy_pinch` turned into this pinch step.
+    folded: Option<Folded>,
 }
 
 impl Arrived {
@@ -48,6 +50,8 @@ impl Arrived {
     ) -> Vec<Arrived> {
         let mut physical_pointers = physical_pointers.iter();
         let mut ordinal = 0usize;
+        // An input with a native zoom folds none, so its zooms are its folded steps in order.
+        let mut folding = PerViewport::<RawState>::with(ctx, input.viewport_id, |state| std::mem::take(&mut state.folding)).into_iter();
         input
             .events
             .drain(..)
@@ -74,7 +78,8 @@ impl Arrived {
                 } else {
                     None
                 };
-                Arrived { event, at: None, reported, physical_pointer, injected_step, past_ime: false, guarded: false }
+                let folded = if matches!(event, Event::Zoom(_)) { folding.next() } else { None };
+                Arrived { event, at: None, reported, physical_pointer, injected_step, past_ime: false, guarded: false, folded }
             })
             .collect()
     }
@@ -87,9 +92,12 @@ impl Arrived {
     /// Makes `events` egui's input events.
     pub(crate) fn into_input(ctx: &Context, events: Vec<Arrived>, input: &mut RawInput) {
         let injected_pointed = events.iter().any(Arrived::injected_pointer);
+        let mods_before = ctx.input_for(input.viewport_id, |state| state.modifiers);
         PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
             state.physical_pointed = events.iter().any(|arrived| arrived.physical_pointer);
             state.injected_pointed = injected_pointed;
+            state.folded = events.iter().filter(|arrived| matches!(arrived.event, Event::Zoom(_))).map(|arrived| arrived.folded).collect();
+            state.mods_before = mods_before;
         });
         super::injected::pointer_delivered(ctx, input.viewport_id, injected_pointed);
         input.events = events.into_iter().map(|arrived| arrived.event).collect();
@@ -118,11 +126,6 @@ impl HeldInput {
     pub(crate) fn hold_ahead(&mut self, mut events: Vec<Arrived>) {
         events.append(&mut self.events);
         self.events = events;
-    }
-
-    /// How many zoom events it holds.
-    pub(crate) fn zooms(&self) -> usize {
-        self.events.iter().filter(|arrived| matches!(arrived.event, Event::Zoom(_))).count()
     }
 
     /// Drops the input a system modal consumes (`kept_under_external_modal`) from the events a preceding frame held and
@@ -1077,40 +1080,24 @@ fn turns_wheel(event: &Event) -> bool {
     matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_))
 }
 
-/// The Ctrl+wheel events the running pass's hook folded into pinch steps, as its readers match them with the pass.
-struct Folds {
-    folded: Vec<Folded>,
-    /// How many of the pass's zoom events an earlier frame held back: they lead the pass, and none is in `folded`.
-    carried: usize,
-}
+/// The Ctrl+wheel event behind each of the running pass's zoom events, in order; `None` for a native pinch step
+/// (`RawState::folded`).
+struct Folds(Vec<Option<Folded>>);
 
 impl Folds {
     /// Those of the running pass.
     fn of(ctx: &Context) -> Self {
-        PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| Folds {
-            folded: state.folded.clone(),
-            carried: state.carried_zooms,
-        })
+        PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| Folds(state.folded.clone()))
     }
 
     /// The place in `events` of each folded step the pass delivers, with the step.
     fn places(&self, events: &[Event]) -> Vec<(usize, Folded)> {
-        let mut rest = self.folded.iter();
-        let zooms = events.iter().enumerate().filter_map(|(at, event)| match event {
-            Event::Zoom(factor) => Some((at, *factor)),
-            _ => None,
-        });
-        // An input with a native zoom folds none, so the zooms that this frame's input added are its folded steps in order.
-        let mut step = |factor: f32| rest.find(|fold| fold.factor.to_bits() == factor.to_bits());
-        zooms.skip(self.carried).map_while(|(at, factor)| step(factor).map(|fold| (at, *fold))).collect()
+        let zooms = events.iter().enumerate().filter(|(_, event)| matches!(event, Event::Zoom(_)));
+        zooms.zip(&self.0).filter_map(|((at, _), fold)| fold.map(|fold| (at, fold))).collect()
     }
 
-    /// Those on `side` of the pass.
-    fn on(&self, side: WheelSide, events: &[Event]) -> Vec<Folded> {
-        if side == WheelSide::Whole {
-            return self.folded.clone();
-        }
-        let range = side.range(events);
+    /// Those among the events at `range` of the pass.
+    fn within(&self, range: &Range<usize>, events: &[Event]) -> Vec<Folded> {
         self.places(events).into_iter().filter(|(at, _)| range.contains(at)).map(|(_, fold)| fold).collect()
     }
 }
@@ -1210,6 +1197,27 @@ pub(crate) fn pinch_steps(ctx: &Context, side: WheelSide) -> (bool, bool) {
     })
 }
 
+/// The modifiers held as the last pinch step or rotation on `side` of the pass came, when they changed between it and the
+/// side's end; `None` when they did not, or the side has no such event.
+pub(crate) fn mods_at_last_step(ctx: &Context, side: WheelSide) -> Option<Mods> {
+    let os = crate::runtime::windows::os_of(ctx);
+    let before = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| state.mods_before);
+    ctx.input(|input| {
+        let all = input.raw.events.as_slice();
+        let range = side.range(all);
+        let last = range.start + all[range.clone()].iter().rposition(turns_wheel)?;
+        // These events are the ones egui reads its held modifiers from.
+        let changed = |event: &Event| match event {
+            Event::ModifiersChanged(modifiers) => Some(*modifiers),
+            Event::WindowFocused(false) => Some(egui::Modifiers::NONE),
+            _ => None,
+        };
+        all[last + 1..range.end].iter().find_map(changed)?;
+        let held = all[..last].iter().rev().find_map(changed).unwrap_or(before);
+        Some(Mods::from_egui(&held, os))
+    })
+}
+
 /// The modifiers held at any point of the pass: those held at its end and those each key, button, wheel and
 /// modifier event of the pass carries, so a key pressed and released within the pass counts, and an Alt key's press.
 /// `span` narrows the events that count.
@@ -1218,15 +1226,17 @@ pub(crate) fn pass_held_mods(ctx: &Context, span: HeldSpan) -> Mods {
     let folds = Folds::of(ctx);
     ctx.input(|input| {
         let all = input.raw.events.as_slice();
-        let folded = |side: WheelSide| folds.on(side, all).iter().fold(egui::Modifiers::NONE, |held, fold| held | fold.modifiers);
+        // A folded Ctrl+wheel is an `Event::Zoom` now, which carries no modifiers.
+        let folded = |range: &Range<usize>| folds.within(range, all).iter().fold(egui::Modifiers::NONE, |held, fold| held | fold.modifiers);
         // The release's own modifiers are those held as the side before it ends.
         let on_side = |side: WheelSide| {
             let range = side.range(all);
+            let folded = folded(&range);
             match side {
-                WheelSide::BeforeRelease | WheelSide::ToRelease(_) => (range.start..(range.end + 1).min(all.len()), folded(side)),
+                WheelSide::BeforeRelease | WheelSide::ToRelease(_) => (range.start..(range.end + 1).min(all.len()), folded),
                 // A device's end carries the modifiers held as it came.
-                WheelSide::ToEnd(..) => (range, folded(side)),
-                WheelSide::Whole | WheelSide::AfterRelease | WheelSide::From(_) => (range, input.modifiers | folded(side)),
+                WheelSide::ToEnd(..) => (range, folded),
+                WheelSide::Whole | WheelSide::AfterRelease | WheelSide::From(_) => (range, input.modifiers | folded),
             }
         };
         let (events, mut held) = match span {
@@ -1247,10 +1257,7 @@ pub(crate) fn pass_held_mods(ctx: &Context, span: HeldSpan) -> Mods {
                 let Some(press) = first_primary_press(all) else {
                     return Mods::NONE;
                 };
-                // A folded Ctrl+wheel is an `Event::Zoom` now, which carries no modifiers. An input with a native zoom
-                // folds none, so a zoom of a pass with folded modifiers is a folded step.
-                let folded_before = all[..press].iter().any(|event| matches!(event, Event::Zoom(_)));
-                (0..press + 1, if folded_before { Mods::from_egui(&folded(WheelSide::Whole), os) } else { Mods::NONE })
+                (0..press + 1, Mods::from_egui(&folded(&(0..press)), os))
             }
         };
         // The first Alt event from the span's start onward tells whether Alt was down there.
@@ -1316,19 +1323,15 @@ pub(crate) fn wheel_read_on(ctx: &Context, side: WheelSide, line: f32, page: f32
         // was, under the zoom modifier and in its place, while its pinch step reaches this pass.
         let all = input.raw.events.as_slice();
         let (turns, places) = (side.range(all), folds.places(all));
-        // A step the pass lost to a modal still leaves the rest of the fold one wheel turn.
-        let pinched = all.iter().any(|event| matches!(event, Event::Zoom(_)));
-        let lost = if side == WheelSide::Whole && pinched { folds.folded.as_slice() } else { &[] };
-        let lost = lost.iter().filter(|fold| !places.iter().any(|(_, placed)| placed.step == fold.step));
         let wheel = |fold: &Folded| {
-            let Folded { unit, delta, factor, modifiers, phase, source, .. } = *fold;
+            let Folded { unit, delta, factor, modifiers, phase, source } = *fold;
             (Cow::Owned(Event::MouseWheel { unit, delta, phase, modifiers, source }), Some(factor))
         };
         let events = all.iter().enumerate().map(|(at, event)| {
             let placed = places.iter().find(|(place, _)| *place == at);
             (turns.contains(&at), placed.map_or((Cow::Borrowed(event), None), |(_, fold)| wheel(fold)))
         });
-        for (turns, (event, folded_factor)) in events.chain(lost.map(|fold| (true, wheel(fold)))) {
+        for (turns, (event, folded_factor)) in events {
             let event = event.as_ref();
             if let Event::Key { key, pressed, .. } = event
                 && is_alt(key)
@@ -1378,7 +1381,7 @@ pub(crate) fn wheel_read_on(ctx: &Context, side: WheelSide, line: f32, page: f32
 
 /// The wheel motion on `side` of the pass that zooms instead of scrolling, in wheel lines (`Wheel::zoom_lines`): its
 /// wheel events under egui's zoom modifier, which `pointer_read` turns into the pass's zoom factor and `wheel_read`
-/// leaves out of the scroll, and the Ctrl+wheel steps `fold_legacy_pinch` turned into pinch steps in the same input. A
+/// leaves out of the scroll, and the Ctrl+wheel steps `fold_legacy_pinch` turned into the pinch steps there. A
 /// line event counts its lines, a point event its points over egui's line scroll speed and a page event its page's
 /// points over it. Zero when there were none; a delta that is not finite is left out. Also returns the same motion in
 /// points, each line at egui's line scroll speed (`Wheel::zoom_points`), whether any event was finer than a whole line
@@ -1391,7 +1394,7 @@ pub(crate) fn zoom_wheel_lines(ctx: &Context, side: WheelSide) -> (Vec2, Vec2, b
     let folds = Folds::of(ctx);
     let (lines, zoom_fine, scroll_fine) = ctx.input(|input| {
         let all = input.raw.events.as_slice();
-        let folds = folds.on(side, all);
+        let folds = folds.within(&side.range(all), all);
         let folded = folds.iter().fold(Vec2::ZERO, |sum, fold| sum + wheel_lines(fold.unit, fold.delta, line, 0.0));
         let folded = (folded, !folds.is_empty(), false);
         all[side.range(all)].iter().fold(folded, |(sum, zoom_fine, scroll_fine), event| match event {
@@ -1491,7 +1494,7 @@ pub(crate) fn moves_keys(event: &Event) -> bool {
 pub(crate) fn key_release(ctx: &Context, viewport: ViewportId, physical: Key, typed: Option<Key>) -> Arrived {
     let modifiers = ctx.input_for(viewport, |state| state.modifiers);
     let event = Event::Key { key: typed.unwrap_or(physical), physical_key: Some(physical), pressed: false, repeat: false, modifiers };
-    Arrived { event, at: None, reported: None, physical_pointer: false, injected_step: None, past_ime: false, guarded: false }
+    Arrived { event, at: None, reported: None, physical_pointer: false, injected_step: None, past_ime: false, guarded: false, folded: None }
 }
 
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last
@@ -1634,7 +1637,7 @@ pub(crate) fn fold_legacy_pinch(ctx: &Context, input: &mut RawInput) {
             let points = if unit == MouseWheelUnit::Line { delta * line } else { delta };
             let factor = (speed * (points.x + points.y)).exp();
             *event = Event::Zoom(factor);
-            state.folded.push(Folded { step: state.folded.len(), unit, delta, factor, modifiers, phase, source });
+            state.folding.push(Folded { unit, delta, factor, modifiers, phase, source });
             state.last_pinch = now.or(state.last_pinch);
         }
     });
@@ -1643,19 +1646,12 @@ pub(crate) fn fold_legacy_pinch(ctx: &Context, input: &mut RawInput) {
 /// A Ctrl+wheel event `fold_legacy_pinch` turned into `Event::Zoom(factor)`, as it arrived.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Folded {
-    /// Its place among the steps folded in its input.
-    step: usize,
     unit: MouseWheelUnit,
     delta: Vec2,
     factor: f32,
     modifiers: egui::Modifiers,
     phase: TouchPhase,
     source: MouseWheelSource,
-}
-
-/// Records that `zooms` zoom events an earlier frame held back lead the events of the pass whose hook runs.
-pub(crate) fn note_carried_zooms(ctx: &Context, viewport: ViewportId, zooms: usize) {
-    PerViewport::<RawState>::with(ctx, viewport, |state| state.carried_zooms = zooms);
 }
 
 /// The raw-input state of one viewport that `prepare` keeps: the legacy pinch's run and the Control-click remap.
@@ -1667,12 +1663,15 @@ pub(crate) struct RawState {
     injected_pointed: bool,
     /// The input time of the last Ctrl+wheel folded into a pinch step.
     last_pinch: Option<f64>,
-    /// The wheel events the running pass's hook folded into pinch steps: [`wheel_read`] reports them as wheel turns
-    /// under the zoom modifier, so a sideways zone takes them back as scroll as it does a Cmd+wheel,
-    /// [`zoom_wheel_lines`] counts their lines and [`pass_held_mods`] their modifiers.
-    folded: Vec<Folded>,
-    /// The zoom events an earlier frame held back for the running pass ([`note_carried_zooms`]).
-    carried_zooms: usize,
+    /// The wheel events the running hook folded into pinch steps, until [`Arrived::take`] gives each to its step.
+    folding: Vec<Folded>,
+    /// The wheel event behind each zoom event of the pass, in order, also for a step an earlier frame held back; `None`
+    /// for a native one. [`wheel_read`] reports them as wheel turns under the zoom modifier, so a sideways zone takes
+    /// them back as scroll as it does a Cmd+wheel, [`zoom_wheel_lines`] counts their lines and [`pass_held_mods`] their
+    /// modifiers.
+    folded: Vec<Option<Folded>>,
+    /// The modifiers egui held before the pass's events ([`mods_at_last_step`]).
+    mods_before: egui::Modifiers,
     control_click: ControlClick,
     /// The Alt+numpad entry in progress.
     alt_code: super::alt_code::AltCodeEntry,
@@ -1696,7 +1695,7 @@ pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
     let external_modal = crate::runtime::frame::external_modal_open(ctx);
     // Each pass's input folds its own steps: a later pass of the frame, whose input holds no events, reads none.
     PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
-        state.folded.clear();
+        state.folding.clear();
         if external_modal {
             state.last_pinch = None;
         }
