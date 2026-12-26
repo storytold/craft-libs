@@ -1083,7 +1083,7 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<st
             let mut guard = session.borrow_mut();
             let Session { env, state } = &mut *guard;
             let redoes = state.toggle_redoes();
-            state.keyboard.stepped = false;
+            state.keyboard.stepped.clear();
             loop {
                 // Each step can change what the next may do: in Toggle mode an undo turns the next step into a redo.
                 let (undo, redo) = match env.options.undo {
@@ -1092,13 +1092,13 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<st
                 };
                 let (undo, redo) = (!state.modal() && undo, !state.modal() && redo);
                 let Some(step) = cx.take_step(undo, redo) else { break };
-                state.keyboard.stepped = true;
                 // A step queued before the last one ran is still handed over: drop it when it is no longer allowed.
                 match step {
                     Step::Undo if undo => state.undo(env),
                     Step::Redo if redo => state.redo(env),
-                    _ => {}
+                    _ => continue,
                 }
+                state.keyboard.stepped.push(step);
             }
             // The toggling button's label was fixed before the keys flipped it: show the new one on the next pass.
             if state.toggle_redoes() != redoes {

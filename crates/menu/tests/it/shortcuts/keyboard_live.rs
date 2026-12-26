@@ -480,3 +480,66 @@ fn a_toggle_past_the_keys_does_not_end_recording_in_a_narrow_dialog() {
         assert!(recording(&rig), "the Shift toggle ends the recording at {width}");
     }
 }
+
+/// A press and release as egui reports them, with the modifiers of that moment.
+fn tap(key: Key, modifiers: Modifiers) -> [egui::Event; 2] {
+    [true, false].map(|pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers })
+}
+
+#[trial]
+fn every_key_pressed_before_the_next_frame_is_looked_up_in_order() {
+    let mut rig = rig(|_| {});
+    click_cap(&mut rig, "Q");
+    rig.fixture.frame([tap(Key::L, Modifiers::NONE), tap(Key::M, Modifiers::NONE)].concat()).settle();
+    assert!(selected(&rig).is_some_and(|command| command.starts_with("tool.")), "M came last: {:?}", selected(&rig));
+    // A free key lists itself and leaves what the key before it selected.
+    rig.fixture.frame([tap(Key::L, Modifiers::NONE), tap(Key::Q, Modifiers::NONE)].concat()).settle();
+    assert_eq!(selected(&rig).as_deref(), Some("timeline.loop"));
+}
+
+/// Command let go, or pressed, before the frame that reads the press is not a modifier of that press.
+#[trial]
+fn a_key_is_looked_up_with_the_modifiers_of_its_own_press() {
+    let mut rig = rig(|_| {});
+    click_cap(&mut rig, "Q");
+    rig.fixture.frame(tap(Key::E, cmd()).to_vec()).settle();
+    assert_eq!(selected(&rig).as_deref(), Some("file.export"), "Command was down at the press");
+    rig.fixture.hold(cmd());
+    rig.fixture.idle(2);
+    rig.fixture.frame(tap(Key::L, Modifiers::NONE).to_vec()).settle();
+    assert_eq!(selected(&rig).as_deref(), Some("timeline.loop"), "Command came after the press");
+}
+
+/// Only the presses the dialog took for its own Undo or Redo are not looked up: the others of the same frame are.
+#[trial]
+fn a_press_the_dialog_does_not_take_is_looked_up_beside_one_it_does() {
+    let command = |id: &str, label: &str, key: &str| {
+        let binding = Binding::parse(key).unwrap_or_else(|e| panic!("{key}: {e}"));
+        CommandDef::new(id, label, Scope::app()).with_default(binding)
+    };
+    let catalog = vec![command("edit.undo", "Undo", "Cmd+Z"), command("timeline.loop", "Loop", "L"), command("timeline.mark", "Mark", "K")];
+    // The second Undo of a frame has nothing left to do in Toggle mode; a plain key is never the dialog's.
+    for (second, found) in [(tap(Key::Z, cmd()), "edit.undo"), (tap(Key::K, Modifiers::NONE), "timeline.mark")] {
+        let mut rig = Rig::new(Keymap::new(catalog.clone(), Scopes::new(), Platform::Mac), fixture::options().with(live), None);
+        record_loop(&mut rig);
+        click_cap(&mut rig, "F9");
+        assert_eq!(rig.bindings("timeline.loop"), ["L", "F9"], "premise");
+        click_cap(&mut rig, "Q");
+        rig.fixture.frame([tap(Key::Z, cmd()), second].concat()).settle();
+        assert_eq!(rig.bindings("timeline.loop"), ["L"], "the dialog undid, once");
+        assert_eq!(selected(&rig).as_deref(), Some(found));
+    }
+}
+
+/// A host that turns the option off while a shortcut is being replaced leaves no part of the pane in the recording.
+#[trial]
+fn a_key_clicked_as_the_option_goes_off_ends_the_recording() {
+    let mut rig = rig(|options| options.keyboard_place = KeyboardPlace::Below);
+    click_cap(&mut rig, "L");
+    rig.click("Replace L for Loop");
+    assert!(recording(&rig), "premise");
+    let at = cap(&rig, "K").rect.center();
+    rig.shared.borrow_mut().options.keyboard_live = false;
+    rig.fixture.frame(vec![pointer::moved(at), pointer::press(at)]);
+    assert!(!recording(&rig));
+}
