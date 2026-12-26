@@ -3,7 +3,7 @@
 use super::words::PresetWords;
 use crate::contract::{Bind, EditResponse, ListDrag, NoValue, Outcome, Show as _};
 use crate::display::{Elide, Text};
-use crate::runtime::env::Env;
+use crate::runtime::env::{Env, Label};
 use crate::sections::{FooterAction, FooterBar};
 use crate::tile_grid::{ThumbnailSlider, TileZoom};
 use craft_behavior::IconId;
@@ -83,6 +83,7 @@ pub struct PresetFooterOptions<'a> {
     can_create: bool,
     new_icon: IconId,
     new_group: bool,
+    button_labels: Option<[Label; 3]>,
     actions: Vec<FooterAction>,
 }
 
@@ -102,6 +103,7 @@ impl<'a> PresetFooterOptions<'a> {
             can_create: true,
             new_icon: IconId::new("plus"),
             new_group: true,
+            button_labels: None,
             actions: Vec::new(),
         }
     }
@@ -140,6 +142,13 @@ impl<'a> PresetFooterOptions<'a> {
     /// The New button icon (plain `plus` by default).
     pub fn new_icon(mut self, icon: IconId) -> Self {
         self.new_icon = icon;
+        self
+    }
+
+    /// Accessible names and tooltips for New Group, New and Delete. Pass the panel's translated labels.
+    /// By default the buttons use the generic preset words.
+    pub fn button_labels(mut self, group: impl Into<Label>, create: impl Into<Label>, delete: impl Into<Label>) -> Self {
+        self.button_labels = Some([group.into(), create.into(), delete.into()]);
         self
     }
 
@@ -208,17 +217,19 @@ impl<K: Clone + Send + Sync + 'static> PresetFooter<'_, K> {
     /// Shows the footer across the available width and reports what was pressed, in order.
     pub fn show(self, ui: &mut Ui) -> PresetFooterOutput<K> {
         let PresetFooter { mut zoom, range, count, options, .. } = self;
-        let PresetFooterOptions { slider, leading, can_delete, can_create, new_icon, new_group, actions } = options;
+        let PresetFooterOptions { slider, leading, can_delete, can_create, new_icon, new_group, button_labels, actions } = options;
         let env = Env::of(ui);
         let words = env.words::<PresetWords>();
+        let [group, create, delete] =
+            button_labels.unwrap_or_else(|| [words.new_group.clone(), words.new_preset.clone(), words.delete_button.clone()]);
         let mut shown = Vec::with_capacity(actions.len() + 3);
         let mut slots = Vec::with_capacity(actions.len() + 3);
-        shown.push(FooterAction::new(IconId::new("trash"), words.delete_button.clone()).enabled(can_delete));
+        shown.push(FooterAction::new(IconId::new("trash"), delete).enabled(can_delete));
         slots.push(Slot::Delete);
-        shown.push(FooterAction::new(new_icon, words.new_preset.clone()).enabled(can_create));
+        shown.push(FooterAction::new(new_icon, create).enabled(can_create));
         slots.push(Slot::New);
         if new_group {
-            shown.push(FooterAction::new(IconId::new("new_folder"), words.new_group.clone()));
+            shown.push(FooterAction::new(IconId::new("new_folder"), group));
             slots.push(Slot::NewGroup);
         }
         for (index, action) in actions.into_iter().enumerate() {
