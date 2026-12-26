@@ -1094,6 +1094,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
 
+### craft-ui: a floating window's tabs and icons open the docked menus
+
+- With `DockConfig::tab_context_menu`, a right click on a tab of a floating group opens the short tab menu a docked tab
+  has, and the icon menu of a floating window collapsed to icons ends with the host's `DockPanels::tab_rows`. The panel
+  menu button keeps the full menu. An app with the option off sees no change in these menus.
+- Show All Menu Items in the icon menu of a collapsed column shows the rows the host hid. Until now it did nothing.
+
 ### craft-barcode: Code 128 and QR Code symbols from text
 
 - New crate, `craft`'s `barcode` feature. `code128` gives the dark bars of an ASCII text and `qr` the dark modules of a
