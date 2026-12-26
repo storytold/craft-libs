@@ -5,6 +5,7 @@ use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::{Fixture, trial};
 use egui::Vec2;
 
+use super::menu_size::sample_ink;
 use super::picker::{catalog_of, open};
 
 /// The host's preview text, as long as the text of a type layer: no row has room for it.
@@ -29,6 +30,7 @@ fn the_rows_show_the_sample_word_and_the_banner_the_preview_text() {
         open(&mut fx);
 
         let banner = fx.by_label("Font preview: Hack").expect("the banner names the current family").rect;
+        let shapes = fx.frame_clipped_shapes();
         let texts = fx.texts();
         assert!(texts.iter().any(|text| text.text == LAYER_TEXT && banner.contains(text.rect.center())), "{preview:?}: the banner shows the text");
         for family in ["Hack", "Ubuntu"] {
@@ -36,9 +38,13 @@ fn the_rows_show_the_sample_word_and_the_banner_the_preview_text() {
                 fx.by_label(&format!("{family}: Sample")).unwrap_or_else(|| panic!("{preview:?}: {family}'s row shows the sample word")).rect;
             let word = texts.iter().find(|text| text.text == "Sample" && sample.contains(text.rect.center()));
             let word = word.unwrap_or_else(|| panic!("{preview:?}: {family}'s sample word is painted"));
-            // The accessibility bounds are not clipped, so the word must also fit the clip it was painted under.
-            let whole = !word.elided && sample.expand(0.5).contains_rect(word.rect) && word.clip.expand(0.5).contains_rect(word.rect);
-            assert!(whole, "{preview:?}: {family}'s word {word:?} is whole in its place {sample:?} and its clip {:?}", word.clip);
+            assert!(!word.elided, "{preview:?}: {family}'s word {word:?} is not shortened");
+            // The accessibility bounds are not clipped, so the letters must also fit the clip they were painted under. The
+            // line box may be higher than a low row; only its empty part is cut then.
+            let painted = shapes.iter().find_map(|(clip, shape)| sample_ink(shape, "Sample", sample).map(|(ink, _)| (*clip, ink)));
+            let (clip, ink) = painted.unwrap_or_else(|| panic!("{preview:?}: {family}'s sample word has ink"));
+            let whole = sample.expand(0.5).contains_rect(ink) && clip.expand(0.5).contains_rect(ink);
+            assert!(whole, "{preview:?}: {family}'s letters {ink:?} are whole in their place {sample:?} and their clip {clip:?}");
         }
     }
 }
