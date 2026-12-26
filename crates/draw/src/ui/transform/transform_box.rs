@@ -151,7 +151,8 @@ pub enum RotateZone {
     Knob,
     /// Only within `points` screen points of the box's sides (PhotoCraft's type box with ⌘ held). The whole outside is
     /// still the box's: a press further out starts nothing and applies nothing, and reaches neither the content under
-    /// the box nor the tool, and the pointer there is the arrow.
+    /// the box nor the tool, and the pointer there is the arrow. It does not limit the strips of
+    /// [`TransformReach::RotateOnly`].
     #[non_exhaustive]
     Border {
         /// The reach outside the sides, in screen points.
@@ -339,9 +340,28 @@ pub enum TransformReach {
         /// The reach outside the frame, in screen points.
         points: f32,
     },
+    /// [`MoveOnly`](Self::MoveOnly) for a frame that turns instead: a plain press within `points` screen points outside
+    /// the frame rotates the box about its reference point. PhotoCraft's paragraph text while it is typed in. It takes
+    /// no press where the content refuses rotating. The pointer over the strips follows the rotate zone: the grab
+    /// pointer under [`RotateZone::Knob`], the turn pointer under [`RotateZone::Handle`] and [`RotateZone::Band`], and
+    /// under [`RotateZone::Outside`] what the plain outside shows, the
+    /// [rotate pointer's reach](TransformBox::rotate_pointer_reach) included. [`RotateZone::Border`] does not cut the
+    /// strips short: past its reach a press there still turns the box, and they show the turn pointer.
+    #[non_exhaustive]
+    RotateOnly {
+        /// The reach outside the frame, in screen points.
+        points: f32,
+    },
     /// The box paints its frame and handles but declares no part, takes no key and has no menu: every press reaches
     /// what lies under it, the tool.
     Shown,
+}
+
+impl TransformReach {
+    /// The reach that only rotates the box, within `points` screen points outside the frame.
+    pub const fn rotate_only(points: f32) -> Self {
+        TransformReach::RotateOnly { points }
+    }
 }
 
 /// What a line's two end controls are ([`LineLook::ends`]).
@@ -907,10 +927,11 @@ impl<'a> TransformBox<'a> {
         Self::new(label, state, start, 0.0).rules(rules).reference_point(false).inside_moves(false).rotate_zone(RotateZone::Band)
     }
 
-    /// The width of the move strips outside the frame when the box offers only them; `None` for the whole box.
+    /// The width of the strips outside the frame when the box offers only them, to move or to turn it; `None` for the
+    /// whole box.
     fn move_only(&self) -> Option<f32> {
         match self.reach {
-            TransformReach::MoveOnly { points } => Some(points),
+            TransformReach::MoveOnly { points } | TransformReach::RotateOnly { points } => Some(points),
             TransformReach::Box | TransformReach::Shown => None,
         }
     }
@@ -958,9 +979,27 @@ impl<'a> TransformBox<'a> {
         self.move_only().is_none() && !self.reference_point && self.inside_moves && self.rules.allows(BoxPart::Inside)
     }
 
-    /// The width of the strips outside the frame, when they are move parts.
+    /// What a press on the strips outside the frame is: the outside where they turn the box, else the inside.
+    fn ring_part(&self) -> BoxPart {
+        if matches!(self.reach, TransformReach::RotateOnly { .. }) { BoxPart::Outside } else { BoxPart::Inside }
+    }
+
+    /// Whether a press on the outside at `at`, on the screen, rotates the box whose corners are `quad`. A rotate-only
+    /// reach turns the box from every point of its strips, whatever the rotate zone says; else the zone decides.
+    fn outside_rotates_at(&self, quad: &[Point; 4], at: Pos2) -> bool {
+        self.move_only().is_some() || self.rotate_zone.rotates_at(quad, at)
+    }
+
+    /// Whether the part `reference` is hit exactly as declared, never grown to the pointer's target size: the control
+    /// bands, and the strips of a rotate-only reach, which must stay within their configured reach and off the frame's
+    /// inside.
+    fn hits_exactly(&self, reference: PartRef) -> bool {
+        self.uses_control_bands() || (reference.key == MOVE_RING && matches!(self.reach, TransformReach::RotateOnly { .. }))
+    }
+
+    /// The width of the strips outside the frame, when they are parts.
     fn ring_reach(&self) -> Option<f32> {
-        self.move_only().filter(|&points| points > 0.0 && self.rules.allows(BoxPart::Inside))
+        self.move_only().filter(|&points| points > 0.0 && self.rules.allows(self.ring_part()))
     }
 
     /// Whether the box declares, draws and names a rotate knob: the knob zone on a box drawn as a box, where the rules
@@ -1172,7 +1211,8 @@ impl<'a> TransformBox<'a> {
             }
             (BoxDrag::Rotate, BoxPart::Outside) if within_reach == Some(true) => turn(),
             (BoxDrag::Rotate, BoxPart::Outside) if within_reach == Some(false) => CursorIcon::Default.into(),
-            (BoxDrag::Rotate, BoxPart::Outside) if !dragging && !self.rotate_zone.rotates_at(&screen.quad, pointer) => CursorIcon::Default.into(),
+            // Where a press does nothing: past a border zone's reach, which a rotate-only reach's strips have none of.
+            (BoxDrag::Rotate, BoxPart::Outside) if !dragging && !self.outside_rotates_at(&screen.quad, pointer) => CursorIcon::Default.into(),
             (BoxDrag::Rotate, BoxPart::Outside) => {
                 if self.uses_control_bands() {
                     return PaintedCursor::turn(band_turn_direction(&screen.quad.map(pos), pointer)).into();
@@ -1261,8 +1301,10 @@ impl<'a> TransformBox<'a> {
             return Vec::new();
         }
         if self.move_only().is_some() {
-            let parts = if self.ring_reach().is_some() { 0..8 } else { 0..0 };
-            return parts.map(|part| (MOVE_RING.at(part), BoxPart::Inside)).collect();
+            // The strips are polled while they have a width, declared or not: a press already on one still reads its
+            // release when a mode change stops declaring them mid-drag, so the gesture ends with a commit.
+            let parts = if self.move_only().is_some_and(|points| points > 0.0) { 0..8 } else { 0..0 };
+            return parts.map(|part| (MOVE_RING.at(part), self.ring_part())).collect();
         }
         let mut parts: Vec<_> = self.keyboard_parts().into_iter().map(|part| (BOX.at(part.index()), part)).collect();
         if self.line.is_some() {
@@ -1316,8 +1358,9 @@ impl<'a> TransformBox<'a> {
                 cx.cursor(cursor, CursorPriority::Part);
             }
             match press.phase {
-                // Past a border zone's reach the outside keeps the press and does nothing with it.
-                PressPhase::Down { start, .. } if part == BoxPart::Outside && !self.rotate_zone.rotates_at(&screen.quad, start.origin) => {}
+                // Past a border zone's reach the outside keeps the press and does nothing with it; a rotate-only
+                // reach has no such limit inside its strips.
+                PressPhase::Down { start, .. } if part == BoxPart::Outside && !self.outside_rotates_at(&screen.quad, start.origin) => {}
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                     let at_press = AtPress { state: Some(*shown), data: self.press_data.clone() };
                     *cx.press_slot::<AtPress>() = Some(at_press.clone());
@@ -1548,7 +1591,7 @@ impl TransformBox<'_> {
         self.screen_parts(state, view, within, &look, |reference, part, shape, priority| {
             shapes.push(
                 craft_behavior::Shape::new(shape, Sense::DRAG | Sense::CLICK, part, Some(reference), priority, 0)
-                    .min_across(if self.uses_control_bands() { 0.0 } else { style.tokens.size.hit.target }),
+                    .min_across(if self.hits_exactly(reference) { 0.0 } else { style.tokens.size.hit.target }),
             );
         });
         craft_behavior::resolve(&shapes, at, craft_behavior::ResolveFor::Press).and_then(|winner| winner.owner)
@@ -1569,7 +1612,7 @@ impl TransformBox<'_> {
         if self.move_only().is_some() {
             if let Some(points) = self.ring_reach() {
                 ring_shapes(&quad, points, |index, shape| {
-                    declare(MOVE_RING.at(index), Some(BoxPart::Inside), shape, HitPriority::new(HitLevel::Body, RING_SUB));
+                    declare(MOVE_RING.at(index), Some(self.ring_part()), shape, HitPriority::new(HitLevel::Body, RING_SUB));
                 });
             }
             return;
@@ -2094,8 +2137,8 @@ impl Component for TransformBox<'_> {
         self.screen_parts(&state, &space.view, rect, style, |reference, part, shape, priority| {
             let sense = Sense::DRAG | Sense::CLICK | Sense::PASSES_MIDDLE | context | part.map_or(Sense::empty(), slop_sense);
             let builder = cx.part(reference, shape).sense(sense).priority(priority);
-            // Explicit measured bands must not grow into adjacent resize/rotate zones.
-            let builder = if self.uses_control_bands() { builder.exact_hit() } else { builder };
+            // Explicit measured bands and rotate-only strips must not grow past their reach.
+            let builder = if self.hits_exactly(reference) { builder.exact_hit() } else { builder };
             if reference.key == BOX {
                 let focus = if part == Some(BoxPart::Inside) { FocusShape::Rect } else { FocusShape::Circle };
                 builder.sense(sense | Sense::TAKE_FOCUS).focus_shape(focus).focusable();
@@ -2104,6 +2147,7 @@ impl Component for TransformBox<'_> {
                 let by_key = match reference.key {
                     EDGE => EDGE_BY_KEY,
                     CORNER_REACH => CORNER_BY_KEY,
+                    MOVE_RING if part == Some(BoxPart::Outside) => ROTATE_BY_KEY,
                     CENTRE | MOVE_RING => MOVE_BY_KEY,
                     LINE_END => LINE_END_BY_KEY,
                     _ => ROTATE_BY_KEY,
