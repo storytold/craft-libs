@@ -1,5 +1,5 @@
 use super::export::HEAD_SIZES;
-use super::state::{Dest, ListLevel, St};
+use super::state::{ListLevel, St};
 use super::{Fmt, Kind, ListInfo, Para, Reader, model};
 
 impl Reader {
@@ -32,6 +32,7 @@ impl Reader {
             out.font = out.font.or(d.font);
             out.rtl = out.rtl.or(d.rtl);
             out.widow = out.widow.or(d.widow);
+            out.contextual = out.contextual.or(d.contextual);
             cur = d.based_on;
         }
         out
@@ -96,7 +97,11 @@ impl Reader {
         // wins, then its style's, then the document-level `\widowctrl` (which `\pard` leaves
         // alone) decides — off by default, not every paragraph importing as on (#7098).
         let x = p.extra.get_or_insert_with(Default::default);
-        x.widow_control = Some(st.widctlpar.or_else(|| self.file_style(st.style).widow).unwrap_or(st.widow_doc));
+        let style = self.file_style(st.style);
+        x.widow_control = Some(st.widctlpar.or(style.widow).unwrap_or(st.widow_doc));
+        if let Some(c) = st.contextualspace.or(style.contextual) {
+            x.contextual_spacing = Some(c);
+        }
         p.spacing = spacing(st);
         p.borders = st.borders.any_visible().then_some(st.borders);
         if let Some(ls) = st.ls {
@@ -152,6 +157,8 @@ pub(super) struct StyleDef {
     pub(super) rtl: Option<bool>,
     /// `\widctlpar` (`Some(true)`) or `\nowidctlpar`: the widow control the style sets.
     pub(super) widow: Option<bool>,
+    /// `\contextualspace`: whether the style suppresses space between paragraphs of the same style.
+    pub(super) contextual: Option<bool>,
 }
 
 /// Clear from `f` the formatting a paragraph of kind `kind` gets from its style, whose
@@ -223,6 +230,7 @@ pub(super) fn is_format_word(w: &str) -> bool {
             | "widowctrl"
             | "widctlpar"
             | "nowidctlpar"
+            | "contextualspace"
             | "rtlpar"
             | "ltrpar"
             | "rtldir"
@@ -281,13 +289,11 @@ fn spacing(st: &St) -> model::Spacing {
     use craft_wordmodel::props::LineSpacing;
     let pt = |v: i32| (v as f32 / 20.0).clamp(-1584.0, 1584.0);
     let gap = |v: Option<i32>| v.map(|v| pt(v).max(0.0));
-    let old = st.dest == Dest::OldProps(true);
     let sl = st.sl.unwrap_or(0);
     let line = if sl == 0 {
-        (old && st.sl == Some(0) && st.slmult == Some(false)).then_some(LineSpacing::AtLeast(0.0))
+        (st.sl == Some(0) && st.slmult == Some(false)).then_some(LineSpacing::AtLeast(0.0))
     } else if sl < 0 {
-        let min = if old { 0.7 } else { 1.0 };
-        Some(LineSpacing::Exactly(pt(sl.saturating_neg()).max(min)))
+        Some(LineSpacing::Exactly(pt(sl.saturating_neg()).max(0.7)))
     } else if st.slmult == Some(true) {
         // \sl240\slmult1 is single spacing.
         Some(LineSpacing::Multiple((sl as f32 / 240.0).clamp(0.06, 132.0)))

@@ -1704,6 +1704,7 @@ fn old_formatting_in_a_code_paragraph_has_the_code_font() {
         styles: std::sync::Arc::new(craft_wordmodel::styles::StyleSheet::empty()),
         lists: Vec::new(),
         authors: None,
+        extra_styles: crate::write::Interned::new(),
         base: Fmt::default(),
         sections: Vec::new(),
         sect_i: 0,
@@ -1736,6 +1737,7 @@ fn many_distinct_fonts_colours_and_authors_take_constant_steps_each() {
         styles: std::sync::Arc::new(craft_wordmodel::styles::StyleSheet::empty()),
         lists: Vec::new(),
         authors: None,
+        extra_styles: crate::write::Interned::new(),
         base: Fmt::default(),
         sections: Vec::new(),
         sect_i: 0,
@@ -2671,7 +2673,8 @@ fn saving_keeps_prior_paragraph_spacing() {
             assert_eq!(doc.revisions, revisions);
             let p = doc.body[0].as_para().unwrap();
             assert_eq!(p.props.align, Some(Align::Center));
-            assert_eq!(p.props.space_before, None, "old properties must not become current properties");
+            // The current paragraph writes its own resolved spacing, never the old one.
+            assert_ne!(p.props.line_spacing, expected.line_spacing, "old properties must not become current properties");
             assert_eq!(doc.body[1].as_para().unwrap().text, "Neighbor");
         }
     }
@@ -2697,8 +2700,12 @@ fn prior_zero_line_spacing_is_explicit_and_scoped() {
         let mut doc = prior_layout_document(words);
         for _ in 0..3 {
             assert_eq!(prior_props(&doc).line_spacing, expected, "{words}");
-            assert_eq!(doc.body[0].as_para().unwrap().props.line_spacing, None);
-            assert_eq!(doc.body[1].as_para().unwrap().props.line_spacing, None);
+            // The paragraphs write their own resolved line spacing, never the old one.
+            for p in &doc.body {
+                if expected.is_some() {
+                    assert_ne!(p.as_para().unwrap().props.line_spacing, expected, "{words}");
+                }
+            }
             doc = import(export(&doc).as_bytes()).unwrap();
         }
     }
@@ -2715,7 +2722,7 @@ fn prior_exact_spacing_below_the_supported_minimum_keeps_its_rule() {
         for _ in 0..2 {
             doc = import(export(&doc).as_bytes()).unwrap();
             assert_eq!(prior_props(&doc).line_spacing, Some(LineSpacing::Exactly(0.7)), "{value}");
-            assert_eq!(doc.body[0].as_para().unwrap().props.line_spacing, None);
+            assert_ne!(doc.body[0].as_para().unwrap().props.line_spacing, Some(LineSpacing::Exactly(0.7)), "the old rule is not the current one");
             assert_eq!(doc.body[1].as_para().unwrap().text, "Neighbor");
         }
     }
@@ -2763,6 +2770,114 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
             .unwrap();
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
+}
+
+/// The RTF writes each paragraph's resolved spacing, line spacing and indents, and reading it back
+/// gives the same ones, including where they come from the style and the table style.
+#[test]
+fn spacing_resolved_from_styles_survives_a_save() {
+    use craft_wordmodel::props::LineSpacing;
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+    let mut d = Document::new();
+    if let Some(normal) = Arc::make_mut(&mut d.styles).styles.iter_mut().find(|s| s.id == "Normal") {
+        normal.para.space_before = Some(7.0);
+        normal.para.indent_right = Some(9.0);
+    }
+    let mut own = Paragraph::with_text("own", CharProps::default());
+    own.props.line_spacing = Some(LineSpacing::AtLeast(16.0));
+    own.props.indent_first = Some(-12.0);
+    let mut table = Table::new(1, 1, 200.0);
+    table.props.style = Some("TableGrid".into());
+    if let Some(c) = table.rows.first_mut().and_then(|r| r.cells.first_mut()) {
+        c.blocks = vec![para_block(Paragraph::with_text("cell", CharProps::default()))];
+    }
+    d.body = vec![para_block(own), Arc::new(Block::Table(table)), para_block(Paragraph::with_text("after", CharProps::default()))];
+    let back = import(export(&d).as_bytes()).unwrap();
+    let resolved = |doc: &Document, text: &str| {
+        let mut found = None;
+        let mut visit = |p: &Paragraph| {
+            if p.text == text {
+                found = Some(doc.styles.resolve_para(&p.props));
+            }
+        };
+        for b in &doc.body {
+            match &**b {
+                Block::Para(p) => visit(p),
+                Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).for_each(|b| {
+                    if let Block::Para(p) = &**b {
+                        visit(p);
+                    }
+                }),
+            }
+        }
+        found.map(|r| (r.space_before, r.space_after, r.line_spacing, r.indent_right, r.indent_first))
+    };
+    let tables = |doc: &Document, text: &str| {
+        let flow = craft_flow::from_doc_with(doc, craft_flow::FlowOpts { spacing: true, ..Default::default() });
+        let mut sp = None;
+        for b in &flow.blocks {
+            match b {
+                FBlock::Para(p) if p.text() == text => sp = Some(p.spacing),
+                FBlock::Table(t) => {
+                    for p in t.rows.iter().flatten().flat_map(|c| &c.blocks) {
+                        if let FBlock::Para(p) = p
+                            && p.text() == text
+                        {
+                            sp = Some(p.spacing);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        sp
+    };
+    for text in ["own", "after"] {
+        assert_eq!(resolved(&back, text), resolved(&d, text), "{text}");
+    }
+    let key = |s: Option<craft_flow::Spacing>| s.map(|s| (s.before, s.after, s.line));
+    let (before, after) = (key(tables(&d, "cell")), key(tables(&back, "cell")));
+    assert!(before.is_some_and(|s| s.1.is_some()));
+    assert_eq!(before, after, "the table style's spacing");
+}
+
+/// A table cell's paragraph is written with its table style's spacing, not the document's: Table
+/// Grid's no space after and single line spacing, against the defaults' space after.
+#[test]
+fn a_table_cell_is_saved_with_its_table_styles_spacing() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+    let mut d = Document::new();
+    let mut table = Table::new(1, 1, 200.0);
+    table.props.style = Some("TableGrid".into());
+    if let Some(c) = table.rows.first_mut().and_then(|r| r.cells.first_mut()) {
+        c.blocks = vec![para_block(Paragraph::with_text("cell", CharProps::default()))];
+    }
+    d.body = vec![Arc::new(Block::Table(table)), para_block(Paragraph::with_text("body", CharProps::default()))];
+    let rtf = export(&d);
+    let words_of = |text: &str| {
+        let end = rtf.find(&format!(" {text}")).unwrap_or(rtf.len());
+        let start = rtf[..end].rfind("\\pard").unwrap_or(0);
+        rtf[start..end].to_string()
+    };
+    let (cell, body) = (words_of("cell"), words_of("body"));
+    assert!(cell.contains("\\sa0") && cell.contains("\\slmult1"), "{cell}");
+    assert!(!body.contains("\\sa0\\") && body.contains("\\sa"), "{body}");
+    assert_ne!(cell, body);
+}
+
+#[test]
+fn current_exact_spacing_below_one_point_roundtrips() {
+    use craft_wordmodel::props::LineSpacing;
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+    let mut d = Document::new();
+    let mut p = Paragraph::with_text("tight", CharProps::default());
+    p.props.line_spacing = Some(LineSpacing::Exactly(0.8));
+    d.body = vec![para_block(p)];
+    let rtf = export(&d);
+    assert!(rtf.contains("\\sl-16\\slmult0"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let para = back.body[0].as_para().unwrap();
+    assert_eq!(para.props.line_spacing, Some(LineSpacing::Exactly(0.8)));
 }
 
 /// Hidden body text keeps as hidden (the run's character props carry it, a save writes
@@ -2853,7 +2968,7 @@ fn a_run_with_a_custom_character_style_keeps_its_formatting() {
     });
     doc.styles = std::sync::Arc::new(styles);
     let rtf = export(&doc);
-    assert!(rtf.contains("\\ql\\widctlpar {\\b\\cf1 Emphasised}"), "bold and the style's colour, not italic: {rtf}");
+    assert!(rtf.contains(" {\\b\\cf1 Emphasised}\\par"), "bold and the style's colour, not italic: {rtf}");
     assert!(rtf.contains("\\red192\\green0\\blue0;"), "the style's colour is in the table: {rtf}");
     let back = import(rtf.as_bytes()).unwrap();
     let p = first_para(&back);
@@ -3131,6 +3246,64 @@ fn widow_control_off_survives_in_a_footnote() {
     assert_eq!(note_widow(&back), Some(Some(false)), "the note stays off");
 }
 
+/// Footnote and comment paragraphs keep their resolved style spacing on export, just like body
+/// paragraphs.
+#[test]
+fn note_and_comment_paragraphs_keep_resolved_spacing() {
+    use craft_wordmodel::para::NoteKind;
+    use craft_wordmodel::props::ParaProps;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    use craft_wordmodel::{Comment, PartKind, para_block};
+
+    let mut d = Document::new();
+    let mut styles = (*d.styles).clone();
+    styles.upsert(Style {
+        id: "StorySpace".into(),
+        name: "StorySpace".into(),
+        kind: StyleKind::Paragraph,
+        para: ParaProps { space_after: Some(12.0), indent_left: Some(18.0), ..Default::default() },
+        ..Default::default()
+    });
+    d.styles = std::sync::Arc::new(styles);
+
+    let mut note_p = Paragraph::with_text("Note body", CharProps::default());
+    note_p.props.style = Some("StorySpace".into());
+    let note_id = d.add_part(PartKind::Footnote, vec![para_block(note_p)]);
+
+    let mut comment_p = Paragraph::with_text("Comment body", CharProps::default());
+    comment_p.props.style = Some("StorySpace".into());
+    let comment_part = d.add_part(PartKind::Comment, vec![para_block(comment_p)]);
+    let cid = 1;
+    d.comments.insert(
+        cid,
+        Comment { author: "Alice".into(), initials: "A".into(), date: "2026-01-01T00:00:00Z".into(), part: comment_part, ..Default::default() },
+    );
+
+    let mut anchor = Paragraph::with_text("Anchor", CharProps::default());
+    anchor.insert_object(0, InlineObject::CommentStart { id: cid }, &Default::default()).unwrap();
+    anchor
+        .insert_object(anchor.text.len(), InlineObject::NoteRef { kind: NoteKind::Footnote, id: note_id, custom: String::new() }, &Default::default())
+        .unwrap();
+    anchor.insert_object(anchor.text.len(), InlineObject::CommentEnd { id: cid }, &Default::default()).unwrap();
+    d.body = vec![para_block(anchor)];
+
+    let rtf = export(&d);
+    assert!(rtf.contains("\\sa240\\li360"), "expected resolved style spacing in note/comment export: {rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let check_story = |part_id: u32, expected_text: &str| {
+        let part = back.parts.get(&part_id).expect("missing exported story part");
+        let p = part.blocks.iter().filter_map(|b| b.as_para()).find(|p| p.plain_text().contains(expected_text)).expect("missing story paragraph");
+        let sp = back.styles.resolve_para(&p.props);
+        assert_eq!(sp.space_after, 12.0, "space_after for {expected_text}");
+        assert_eq!(sp.indent_left, 18.0, "indent_left for {expected_text}");
+    };
+    let back_note = back.parts.iter().find_map(|(id, part)| (part.kind == PartKind::Footnote).then_some(*id)).expect("missing re-imported footnote");
+    let back_comment = back.comments.values().next().expect("missing re-imported comment").part;
+    check_story(back_note, "Note body");
+    check_story(back_comment, "Comment body");
+}
+
 /// storytold/wordcraft#7131: `\chbrdr` is a character property — a single border around a run.
 /// Word writes `{\chbrdr\brdrs\brdrw20 Boxed}` for a run that carries a direct `w:bdr` in DOCX.
 #[test]
@@ -3233,4 +3406,281 @@ fn nosupersub_clears_an_exact_baseline_shift() {
     assert_eq!(props("Flat").position, None, "{:?}", props("Flat"));
     assert_eq!(props("Lowered").position, Some(-4.0), "{:?}", props("Lowered"));
     assert_eq!(props("Back").position, None, "{:?}", props("Back"));
+}
+
+#[test]
+fn note_and_comment_table_cells_keep_table_spacing() {
+    use craft_wordmodel::para::NoteKind;
+    use craft_wordmodel::{Block, Comment, PartKind, Table, para_block};
+
+    let mut d = Document::new();
+    let table_story = |text: &str| {
+        let mut table = Table::new(1, 1, 200.0);
+        table.props.style = Some("TableGrid".into());
+        if let Some(cell) = table.rows.first_mut().and_then(|row| row.cells.first_mut()) {
+            cell.blocks = vec![para_block(Paragraph::with_text(text, CharProps::default()))];
+        }
+        vec![Arc::new(Block::Table(table))]
+    };
+    let footnote = d.add_part(PartKind::Footnote, table_story("Foot table cell"));
+    let endnote = d.add_part(PartKind::Endnote, table_story("End table cell"));
+    let comment_part = d.add_part(PartKind::Comment, table_story("Comment table cell"));
+    let comment_id = 1;
+    d.comments.insert(comment_id, Comment { part: comment_part, ..Default::default() });
+
+    let mut anchor = Paragraph::with_text("Outside table", CharProps::default());
+    anchor
+        .insert_object(
+            anchor.text.len(),
+            InlineObject::NoteRef { kind: NoteKind::Footnote, id: footnote, custom: String::new() },
+            &Default::default(),
+        )
+        .unwrap();
+    anchor
+        .insert_object(anchor.text.len(), InlineObject::NoteRef { kind: NoteKind::Endnote, id: endnote, custom: String::new() }, &Default::default())
+        .unwrap();
+    anchor.insert_object(0, InlineObject::CommentStart { id: comment_id }, &Default::default()).unwrap();
+    anchor.insert_object(anchor.text.len(), InlineObject::CommentEnd { id: comment_id }, &Default::default()).unwrap();
+    d.body = vec![para_block(anchor)];
+
+    let rtf = export(&d);
+    let paragraph_controls = |text: &str| {
+        let end = rtf.find(text).expect("missing exported paragraph");
+        let start = rtf[..end].rfind("\\pard").expect("missing paragraph controls");
+        &rtf[start..end]
+    };
+    for text in ["Foot table cell", "End table cell", "Comment table cell"] {
+        let controls = paragraph_controls(text);
+        assert!(controls.contains("\\sa0") && controls.contains("\\slmult1"), "{text}: {controls}");
+        assert!(!controls.contains("\\sa160"), "{text}: {controls}");
+    }
+    assert!(paragraph_controls("Outside table").contains("\\sa160"), "{rtf}");
+}
+
+#[test]
+fn contextual_spacing_a_style_gives_is_saved() {
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+    let mut d = Document::new();
+    let mut item = Paragraph::with_text("item", CharProps::default());
+    item.props.style = Some("ListParagraph".into());
+    d.body = vec![para_block(item), para_block(Paragraph::with_text("other", CharProps::default()))];
+    let rtf = export(&d);
+    let line = |text: &str| rtf.lines().find(|l| l.contains(text)).unwrap_or_default().to_string();
+    assert!(line("item").contains("\\contextualspace"), "{rtf}");
+    assert!(!line("other").contains("\\contextualspace"), "{rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    assert_eq!(paras[0].props.contextual_spacing, Some(true));
+    assert_eq!(paras[1].props.contextual_spacing, None);
+    let rtf2 = export(&back);
+    assert!(rtf2.lines().find(|l| l.contains("item")).unwrap_or_default().contains("\\contextualspace"), "{rtf2}");
+}
+
+#[test]
+fn explicit_contextual_spacing_off_on_numbered_paragraph_survives_reopen_and_reexport() {
+    use craft_wordmodel::props::NumRef;
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+    let mut d = Document::new();
+    let num = Arc::make_mut(&mut d.numbering).add_list(craft_wordmodel::ListKind::Numbered);
+    let mut item = Paragraph::with_text("numbered", CharProps::default());
+    item.props.style = Some("ListParagraph".into());
+    item.props.numbering = Some(NumRef { num, level: 0 });
+    item.props.contextual_spacing = Some(false);
+    d.body = vec![para_block(item)];
+
+    let rtf = export(&d);
+    let line = |text: &str, s: &str| s.lines().find(|l| l.contains(text)).unwrap_or_default().to_string();
+    assert!(line("numbered", &rtf).contains("\\contextualspace0"), "{rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    assert_eq!(paras[0].props.contextual_spacing, Some(false));
+    assert!(paras[0].props.numbering.is_some_and(|n| back.numbering.level(n.num, n.level).is_some()), "it stays a list item");
+    assert!(!back.styles.resolve_para(&paras[0].props).contextual_spacing);
+
+    let rtf2 = export(&back);
+    assert!(line("numbered", &rtf2).contains("\\contextualspace0"), "{rtf2}");
+}
+
+#[test]
+fn table_style_bidi_sets_rtlpar_with_resolved_indents() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+    let mut d = Document::new();
+    {
+        let styles = Arc::make_mut(&mut d.styles);
+        if let Some(grid) = styles.styles.iter_mut().find(|s| s.id == "TableGrid") {
+            grid.para.bidi = Some(true);
+            grid.para.indent_left = Some(18.0);
+        }
+    }
+    let mut tbl = Table::new(1, 1, 200.0);
+    tbl.props.style = Some("TableGrid".into());
+    tbl.rows[0].cells[0].blocks = vec![para_block(Paragraph::with_text("Cell", CharProps::default()))];
+    d.body = vec![Arc::new(Block::Table(tbl))];
+
+    let rtf = export(&d);
+    let cell_line = rtf.lines().find(|l| l.contains("Cell")).unwrap_or_default();
+    assert!(cell_line.contains("\\rtlpar"), "{rtf}");
+    assert!(cell_line.contains("\\lin360"), "{rtf}");
+}
+
+#[test]
+fn zero_at_least_line_spacing_round_trips_on_normal_paragraph() {
+    use craft_wordmodel::props::LineSpacing;
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+    let mut d = Document::new();
+    let mut zero = Paragraph::with_text("zero", CharProps::default());
+    zero.props.line_spacing = Some(LineSpacing::AtLeast(0.0));
+    let absent = Paragraph::with_text("absent", CharProps::default());
+    d.body = vec![para_block(zero), para_block(absent)];
+
+    let rtf = export(&d);
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    assert_eq!(paras[0].props.line_spacing, Some(LineSpacing::AtLeast(0.0)));
+    assert_ne!(paras[1].props.line_spacing, Some(LineSpacing::AtLeast(0.0)));
+}
+
+/// A paragraph that turns off the contextual spacing of its style keeps the style's number: the paragraph beside it
+/// compares the styles, and only the flag differs.
+#[test]
+fn a_paragraph_that_turns_contextual_spacing_off_keeps_its_style_number() {
+    use craft_wordmodel::props::ParaProps;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+    let mut d = Document::new();
+    Arc::make_mut(&mut d.styles).styles.push(Style {
+        id: "Alpha".into(),
+        name: "Alpha".into(),
+        kind: StyleKind::Paragraph,
+        based_on: Some("Normal".into()),
+        para: ParaProps { space_after: Some(8.0), contextual_spacing: Some(true), ..Default::default() },
+        ..Default::default()
+    });
+    let on = Paragraph::with_text("alpha-on", CharProps::default()).styled("Alpha");
+    let mut off = Paragraph::with_text("alpha-off", CharProps::default()).styled("Alpha");
+    off.props.contextual_spacing = Some(false);
+    d.body = vec![para_block(on), para_block(off)];
+    let mut rtf = export(&d);
+    let line = |rtf: &str, text: &str| rtf.lines().find(|l| l.contains(text)).unwrap_or_default().to_string();
+    assert!(line(&rtf, "alpha-on").contains("\\s10") && !line(&rtf, "alpha-on").contains("\\contextualspace0"), "{rtf}");
+    assert!(line(&rtf, "alpha-off").contains("\\s10") && line(&rtf, "alpha-off").contains("\\contextualspace0"), "{rtf}");
+    for _ in 0..2 {
+        let back = import(rtf.as_bytes()).unwrap();
+        let flags: Vec<_> = doc_paras(&back).iter().map(|p| p.props.contextual_spacing).collect();
+        assert_eq!(flags, [Some(true), Some(false)], "{rtf}");
+        rtf = export(&back);
+    }
+}
+
+/// Automatic space is written as none above a cell's first paragraph and below its last, as Word shows it.
+#[test]
+fn automatic_space_is_none_at_a_cells_edges() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+    let auto = |text: &str| {
+        let mut p = Paragraph::with_text(text, CharProps::default());
+        (p.props.space_before_auto, p.props.space_after_auto) = (Some(true), Some(true));
+        para_block(p)
+    };
+    let mut d = Document::new();
+    let mut table = Table::new(1, 1, 200.0);
+    table.rows[0].cells[0].blocks = vec![auto("first"), auto("last")];
+    d.body = vec![Arc::new(Block::Table(table)), auto("body")];
+    let rtf = export(&d);
+    let words_of = |text: &str| {
+        let end = rtf.find(&format!(" {text}")).unwrap_or(rtf.len());
+        rtf[rtf[..end].rfind("\\pard").unwrap_or(0)..end].to_string()
+    };
+    assert!(words_of("first").contains("\\sb0\\sa280"), "{}", words_of("first"));
+    assert!(words_of("last").contains("\\sb280\\sa0"), "{}", words_of("last"));
+    assert!(words_of("body").contains("\\sb280\\sa280"), "{}", words_of("body"));
+}
+
+#[test]
+fn distinct_contextual_styles_keep_distinct_rtf_style_ids() {
+    use craft_wordmodel::props::ParaProps;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+    let mut d = Document::new();
+    {
+        let styles = Arc::make_mut(&mut d.styles);
+        for id in ["Alpha", "Beta"] {
+            styles.styles.push(Style {
+                id: id.into(),
+                name: id.into(),
+                kind: StyleKind::Paragraph,
+                based_on: Some("Normal".into()),
+                para: ParaProps { space_after: Some(8.0), contextual_spacing: Some(true), ..Default::default() },
+                ..Default::default()
+            });
+        }
+    }
+    let p1 = Paragraph::with_text("first-alpha", CharProps::default()).styled("Alpha");
+    let p2 = Paragraph::with_text("second-alpha", CharProps::default()).styled("Alpha");
+    let p3 = Paragraph::with_text("beta-para", CharProps::default()).styled("Beta");
+    let mut p4 = Paragraph::with_text("normal-ctx", CharProps::default());
+    p4.props.contextual_spacing = Some(true);
+    d.body = vec![para_block(p1), para_block(p2), para_block(p3), para_block(p4)];
+
+    let rtf = export(&d);
+    let line = |text: &str| rtf.lines().find(|l| l.contains(text)).unwrap_or_default().to_string();
+    assert!(rtf.contains("{\\s10\\sbasedon0\\snext10 Style 10;}"), "{rtf}");
+    assert!(rtf.contains("{\\s11\\sbasedon0\\snext11 Style 11;}"), "{rtf}");
+    assert!(line("first-alpha").contains("\\s10") && line("first-alpha").contains("\\contextualspace"), "{rtf}");
+    assert!(line("second-alpha").contains("\\s10") && line("second-alpha").contains("\\contextualspace"), "{rtf}");
+    assert!(line("beta-para").contains("\\s11") && line("beta-para").contains("\\contextualspace"), "{rtf}");
+    let norm = line("normal-ctx");
+    assert!(!norm.contains("\\s10") && !norm.contains("\\s11") && norm.contains("\\contextualspace"), "{rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    assert_eq!(paras.len(), 4);
+    for p in &paras {
+        assert_eq!(p.props.contextual_spacing, Some(true));
+    }
+}
+
+#[test]
+fn synthetic_contextual_styles_preserve_paragraph_kind_independently_of_display_name() {
+    use craft_wordmodel::props::ParaProps;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+
+    let mut d = Document::new();
+    {
+        let styles = Arc::make_mut(&mut d.styles);
+        styles.styles.push(Style {
+            id: "BodyAlias".into(),
+            name: "heading 1".into(),
+            kind: StyleKind::Paragraph,
+            based_on: Some("Normal".into()),
+            para: ParaProps { contextual_spacing: Some(true), ..Default::default() },
+            ..Default::default()
+        });
+        styles.styles.push(Style {
+            id: "CustomQuote".into(),
+            name: "MyQuote".into(),
+            kind: StyleKind::Paragraph,
+            based_on: Some("Quote".into()),
+            para: ParaProps { contextual_spacing: Some(true), ..Default::default() },
+            ..Default::default()
+        });
+    }
+    let p1 = Paragraph::with_text("body-alias", CharProps::default()).styled("BodyAlias");
+    let p2 = Paragraph::with_text("custom-quote", CharProps::default()).styled("CustomQuote");
+    d.body = vec![para_block(p1), para_block(p2)];
+
+    let rtf = export(&d);
+    assert!(rtf.contains("{\\s10\\sbasedon0\\snext10 Style 10;}"), "{rtf}");
+    assert!(rtf.contains("{\\s11\\sbasedon8\\snext11 Quote;}"), "{rtf}");
+    let line = |text: &str| rtf.lines().find(|l| l.contains(text)).unwrap_or_default().to_string();
+    assert!(line("body-alias").contains("\\s10"), "{rtf}");
+    assert!(line("custom-quote").contains("\\s11"), "{rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    assert_eq!(paras.len(), 2);
+    assert_eq!(paras[0].props.style, None, "Normal-based BodyAlias named 'heading 1' must re-import as Normal");
+    assert_eq!(paras[1].props.style.as_deref(), Some("Quote"), "Quote-based CustomQuote must re-import as Quote");
 }

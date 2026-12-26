@@ -32,8 +32,8 @@ pub use types::continues_list;
 
 pub use color::parse_color;
 pub use from_doc::{
-    ListCounter, flow_paras, from_doc, from_doc_tracked, from_doc_with, is_custom_char_style, is_custom_style, is_hidden, is_mono, para_kind,
-    part_flow, tabs_from_indent, with_char_style,
+    ListCounter, flow_paras, flow_paras_in_table_cell, flow_paras_with, from_doc, from_doc_tracked, from_doc_with, is_custom_char_style,
+    is_custom_style, is_hidden, is_mono, para_kind, part_flow, table_ncols, tabs_from_indent, with_char_style,
 };
 pub use labels::ListLabels;
 pub use media::{base64_decode, base64_encode, data_uri, image_px, make_img, mime_of, percent_decode, sized_img, sniff_image};
@@ -412,5 +412,103 @@ mod tests {
         ];
         let got = items(&from_doc_with(&doc, FlowOpts { paras: true, ..Default::default() }).blocks);
         assert_eq!(got.iter().find(|r| r.0 == "Cont").map(|r| r.1), Some(Some(0)), "{got:?}");
+    }
+
+    /// A paragraph's spacing is what it resolves to in its document: the style's and the
+    /// defaults' where it sets nothing, the table style's in a table cell (Table Grid's single
+    /// spacing against the document's), its own over those, and a list's indents are the list's.
+    #[test]
+    fn spacing_is_what_the_paragraph_resolves_to() {
+        use craft_wordmodel::props::LineSpacing;
+        use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+        let plain = |t: &str| Paragraph::with_text(t, CharProps::default());
+        let mut doc = craft_wordmodel::Document::new();
+        let mut table = Table::new(1, 1, 200.0);
+        table.props.style = Some("TableGrid".into());
+        if let Some(c) = table.rows.first_mut().and_then(|r| r.cells.first_mut()) {
+            c.blocks = vec![para_block(plain("cell"))];
+        }
+        let mut own = plain("own");
+        own.props.indent_left = Some(40.0);
+        own.props.line_spacing = Some(LineSpacing::Exactly(15.0));
+        let num = std::sync::Arc::make_mut(&mut doc.numbering).add_list(craft_wordmodel::ListKind::Bullet);
+        let mut item = plain("item").styled("ListParagraph");
+        item.props.numbering = Some(NumRef { num, level: 0 });
+        item.props.indent_left = Some(55.0);
+        doc.body = vec![std::sync::Arc::new(Block::Table(table)), para_block(plain("body")), para_block(own), para_block(item)];
+        let flow = from_doc_with(&doc, FlowOpts { spacing: true, ..Default::default() });
+        let spacing = |text: &str, blocks: &[FBlock]| {
+            blocks.iter().find_map(|b| match b {
+                FBlock::Para(p) if p.text() == text => Some(p.spacing),
+                _ => None,
+            })
+        };
+        let Some(FBlock::Table(t)) = flow.blocks.first() else { panic!("no table") };
+        let cell = t.rows.first().and_then(|r| r.first()).and_then(|c| spacing("cell", &c.blocks));
+        let (cell, body) = (cell.unwrap_or_default(), spacing("body", &flow.blocks).unwrap_or_default());
+        assert!(cell.after.is_some() && body.after.is_some() && cell.line.is_some() && body.line.is_some());
+        assert!(cell.after < body.after && cell != body, "the table style's spacing, not the defaults': {cell:?} {body:?}");
+        let own = spacing("own", &flow.blocks).unwrap_or_default();
+        assert_eq!((own.left, own.line), (Some(40.0), Some(LineSpacing::Exactly(15.0))), "its own formatting");
+        assert_eq!(own.after, body.after, "the rest as the body's");
+        let direct = from_doc(&doc);
+        assert_eq!(spacing("body", &direct.blocks).unwrap_or_default(), Default::default(), "by default only what the paragraph sets");
+        let item = spacing("item", &flow.blocks).unwrap_or_default();
+        assert_eq!((item.left, item.right, item.first), (None, None, None), "a list item's indents are the list's");
+        assert!(item.after.is_some());
+    }
+
+    #[test]
+    fn table_char_unit_indent_uses_table_font_size() {
+        use craft_wordmodel::props::CharProps;
+        use craft_wordmodel::styles::{Style, StyleKind};
+        let plain = |t: &str| Paragraph::with_text(t, CharProps::default());
+        let mut doc = Document::new();
+        {
+            let styles = std::sync::Arc::make_mut(&mut doc.styles);
+            styles.default_chr.size = Some(12.0);
+            if let Some(normal) = styles.styles.iter_mut().find(|s| s.id == "Normal") {
+                normal.chr.size = None;
+            }
+            if let Some(grid) = styles.styles.iter_mut().find(|s| s.id == "TableGrid") {
+                grid.chr.size = Some(24.0);
+            }
+            styles.styles.push(Style {
+                id: "Style16".into(),
+                name: "Style16".into(),
+                kind: StyleKind::Paragraph,
+                based_on: Some("Normal".into()),
+                chr: CharProps { size: Some(16.0), ..Default::default() },
+                ..Default::default()
+            });
+        }
+        let mut inherited = plain("inherited");
+        inherited.props.indent_left_chars = Some(2.0);
+        let mut styled = plain("styled").styled("Style16");
+        styled.props.indent_left_chars = Some(2.0);
+        let mut marked = plain("marked");
+        marked.props.indent_left_chars = Some(2.0);
+        marked.mark.size = Some(10.0);
+        let mut points = plain("points");
+        points.props.indent_left = Some(18.0);
+        let mut table = Table::new(1, 1, 200.0);
+        table.props.style = Some("TableGrid".into());
+        table.rows[0].cells[0].blocks = vec![para_block(inherited), para_block(styled), para_block(marked), para_block(points)];
+        doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+        for paras in [false, true] {
+            let flow = from_doc_with(&doc, FlowOpts { spacing: true, paras, ..Default::default() });
+            let Some(FBlock::Table(t)) = flow.blocks.first() else { panic!("no table") };
+            let left_of = |text: &str| {
+                t.rows[0][0].blocks.iter().find_map(|b| match b {
+                    FBlock::Para(p) if p.text() == text => p.spacing.left,
+                    _ => None,
+                })
+            };
+            assert_eq!(left_of("inherited"), Some(48.0), "table font size (paras={paras})");
+            assert_eq!(left_of("styled"), Some(32.0), "paragraph style overrides table font (paras={paras})");
+            assert_eq!(left_of("marked"), Some(20.0), "direct mark overrides table font (paras={paras})");
+            assert_eq!(left_of("points"), Some(18.0), "point indent unchanged (paras={paras})");
+        }
     }
 }
