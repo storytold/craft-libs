@@ -509,6 +509,8 @@ pub(crate) struct Stage {
     escape_places: Vec<usize>,
     releases: Vec<(Key, KeyRelease)>,
     routed: HashMap<Option<Id>, Routed>,
+    /// The text field whose focused stop the key router saw this pass.
+    routed_text_field: Option<Id>,
     /// Each claimed chord with its owner and its place among the frame's events; a fired command's claim has none.
     claimed: Vec<(Id, Chord, Option<usize>)>,
     claims: Vec<(Id, Chord)>,
@@ -619,6 +621,10 @@ fn with<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut Stage) -> R)
 
 fn current<R>(ctx: &Context, f: impl FnOnce(&mut Stage) -> R) -> R {
     with(ctx, crate::runtime::egui::pass::current_viewport(ctx), f)
+}
+
+pub(crate) fn routed_to_text_field(ctx: &Context, id: Id) -> bool {
+    current(ctx, |stage| stage.routed_text_field == Some(id))
 }
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]

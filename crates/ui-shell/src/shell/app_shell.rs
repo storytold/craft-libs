@@ -9,7 +9,7 @@ pub(crate) mod stories;
 pub use self::dialogs::{ShellDialogsCx, WindowDialogs};
 use super::canvas_shell::slots as keys;
 use super::options_place::{
-    DOCKING_OPACITY, FloatingBar, FloatingBarGrip, FloatingOptionsBar, OptionsBarDrag, OptionsBarPlace, OptionsSlotOf, PlaceTarget,
+    DOCKING_OPACITY, FloatingBar, FloatingBarGrip, FloatingOptionsBar, OptionsBarDrag, OptionsBarLayer, OptionsBarPlace, OptionsSlotOf, PlaceTarget,
 };
 use super::regions::{Claim, SlotSize, layout, layout_with_cover};
 use super::reveal::{Aim, Reveal, Tracking, clear_strips};
@@ -126,6 +126,7 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, floating_at, label, popups, over_desktop: _ } =
         place.clone();
     let slot_of = OptionsSlotOf(Env::of(ui).get::<ShellEntry>().0.filter(|_| key == keys::OPTIONS).map(|shell| shell.reveals_key()));
+    let options = key == keys::OPTIONS;
     if let Some((rect, strip_width)) = fixed_float {
         let opacity = floating.map_or(1.0, |(_, opacity)| opacity);
         let overlay = Overlay::floating().modeless().placed(rect).body_scroll(false).opacity(opacity);
@@ -138,7 +139,7 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
                 |overrides| {
                     overrides.values.set(strip);
                 },
-                |ui| add(ui, bcx, app),
+                |ui| with_bar_layer(ui, options, |ui| add(ui, bcx, app)),
             );
         });
         return (layer.output.response.rect, !ui.is_sizing_pass());
@@ -148,7 +149,7 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
         let layer = FloatingBar::new(overlay, label, BodyLayout::stack(), slot_of)
             .shown_at(floating_at)
             .id_salt(("slot", key))
-            .show(ui, |ui, bcx| add(ui, bcx, app));
+            .show(ui, |ui, bcx| with_bar_layer(ui, options, |ui| add(ui, bcx, app)));
         return (layer.output.response.rect, !ui.is_sizing_pass());
     }
     // A slot sized by its content is as large as its content from its outer edge, in the room it can grow into; any
@@ -176,7 +177,7 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     }
     if !by_content {
         region.props = region.props.fixed_extent();
-        let shown = region.show(ui, |ui, bcx| in_lights_flow(ui, mirrored, |ui| add(ui, bcx, app)));
+        let shown = region.show(ui, |ui, bcx| in_lights_flow(ui, mirrored, |ui| with_bar_layer(ui, options, |ui| add(ui, bcx, app))));
         return (shown.output.response.rect, !ui.is_sizing_pass());
     }
     // A top or bottom slot's content fills its width and is as tall as it is; a rail's is as wide as it is. Only the
@@ -185,10 +186,25 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     let along_x = matches!(edge, PaneEdge::Start | PaneEdge::End);
     let shown = region.show(ui, |ui, bcx| {
         let stack = if along_x { Stack::new() } else { Stack::new().fill_width() };
-        stack.show(ui, |ui, _| in_lights_flow(ui, mirrored, |ui| add(ui, bcx, app)));
+        stack.show(ui, |ui, _| in_lights_flow(ui, mirrored, |ui| with_bar_layer(ui, options, |ui| add(ui, bcx, app))));
         !ui.is_sizing_pass()
     });
     (shown.output.response.rect, shown.inner == Some(true))
+}
+
+/// Runs `body` with the layer it shows on set as the options bar's when `options`, else as it is.
+fn with_bar_layer<R>(ui: &mut Ui, options: bool, body: impl FnOnce(&mut Ui) -> R) -> R {
+    if !options {
+        return body(ui);
+    }
+    let layer = OptionsBarLayer(Some(ui.layer_id()));
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(layer);
+        },
+        body,
+    )
 }
 
 /// Shows a slot at `place`, held to its room: as a memoized view while the host's `version` is given, else run in
@@ -724,6 +740,13 @@ pub struct AppShell<'a, S> {
     /// drop anywhere else floats it.
     #[prop(name = "options_bottom_dock")]
     bottom_dock: bool,
+    /// How many points in from an edge a drop still docks the options bar; a thin line along the edge marks it. An edge
+    /// counts from the outer edge of the slot the bar takes there: the slots added before the options bar lie outside it
+    /// (the title bar always does), those added after it inside, so the bottom edge is the window's edge unless a status
+    /// bar was added first. It is the same edge whether the bar is docked there, docked at the other edge or floating. Unset
+    /// or zero, the band is as high as the bar and the mark is the area the docked bar takes.
+    #[prop(name = "options_dock_band")]
+    dock_band: u16,
     floating_options: Option<[u16; 3]>,
     /// The body, shown in what the slots leave.
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>, &mut S)")]
@@ -758,6 +781,7 @@ impl<'a, S> AppShell<'a, S> {
             slots: Vec::new(),
             place: Bind::kept(),
             bottom_dock: true,
+            dock_band: 0,
             floating_options: None,
             body: None,
             page: None,
@@ -964,6 +988,7 @@ impl<'a, S> AppShell<'a, S> {
             mut screen_mode,
             mut place,
             bottom_dock,
+            dock_band,
             floating_options,
             mode_set,
             mut dropped,
@@ -1015,6 +1040,9 @@ impl<'a, S> AppShell<'a, S> {
         for placed in slots.iter_mut().filter(|placed| placed.options) {
             placed.edge = if held.bottom { PaneEdge::Bottom } else { PaneEdge::Top };
         }
+        // The slots added before the options bar lie outside it wherever it docks: the sort below keeps the order in which
+        // the slots were added within an edge.
+        let before_options: Vec<SlotKey> = slots.iter().take_while(|placed| !placed.options).map(|placed| placed.slot.key()).collect();
         slots.sort_by_key(Placed::rank);
 
         let mut root = if embedded { ShellRegion::embedded() } else { ShellRegion::window() }.id_salt(window.as_str()).label(words.window.clone());
@@ -1230,7 +1258,16 @@ impl<'a, S> AppShell<'a, S> {
                 let free = layout(cx.rect, &others, rtl).body.y_range();
                 let body = Rect::from_x_y_ranges(regions.body.x_range(), regions.body.top().min(free.min)..=regions.body.bottom().max(free.max));
                 let floating = floating_options.map(|geometry| (geometry, region));
-                PlaceTarget { body, bar, held, bottom_dock, floating, content_width, rtl }
+                let dock_band = (dock_band > 0).then(|| f32::from(dock_band));
+                // The room whose edges dock the bar: where the bar lands at an edge is at the outer side of the slots added
+                // before it, so a status bar added after the options bar lies inside a bar docked at the bottom.
+                let outside: Vec<Claim> = others
+                    .iter()
+                    .copied()
+                    .filter(|claim| !matches!(claim.edge, PaneEdge::Top | PaneEdge::Bottom) || before_options.contains(&claim.key))
+                    .collect();
+                let dock = layout(cx.rect, &outside, rtl).body;
+                PlaceTarget { body, bar, held, bottom_dock, dock_band, dock, floating, content_width, rtl }
             });
             let moving = target.as_ref().zip(drag::dragging::<OptionsBarDrag>(&ctx)).and_then(|(target, (drag, at))| {
                 let own = drag.shell == Some(shell.reveals_key());

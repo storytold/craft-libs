@@ -431,10 +431,10 @@ impl<V> Clone for Ruled<V> {
 
 impl<V: NumberValue> Ruled<V> {
     /// The texts the field is sized for: both ends of the range and the number one place of the last decimal just
-    /// inside each, at most four, each written with its unit; for a name or an open range, the value alone. These are
-    /// the candidates [`NumberCodec::widest`] weighs by character count, kept apart so a field can weigh them by the
-    /// width they take in the face it paints. A field fitted to its value ([`super::NumberFit::Value`]) is sized for
-    /// the value alone. With a caller's `format` each sample is that format's text of the number, the whole text the
+    /// inside each, with a longer one for an end too large to hold that place, at most six, each written with its unit;
+    /// for a name or an open range, the value alone. These are the candidates [`NumberCodec::widest`] weighs by
+    /// character count, kept apart so a field can weigh them by the width they take in the face it paints. A field
+    /// fitted to its value ([`super::NumberFit::Value`]) is sized for the value alone. With a caller's `format` each sample is that format's text of the number, the whole text the
     /// field shows at rest.
     pub(super) fn samples(&self, current: &V, fit: super::NumberFit, format: Option<&NumberFormat<'_>>) -> impl Iterator<Item = String> {
         let ranged = fit == super::NumberFit::Range && self.rule.low.is_finite() && self.rule.high.is_finite();
