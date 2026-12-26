@@ -5,7 +5,7 @@ use craft_behavior::dock::{NamedWorkspace, Workspace, WorkspaceSet};
 use craft_ui::contract::Bind;
 use craft_ui::patterns::dock::{NewWorkspace, NewWorkspaceDialog};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Pos2};
+use egui::{Key, Modifiers, Pos2, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -47,16 +47,22 @@ fn reaching_the_name_by_key_selects_it() {
 
 #[trial]
 fn a_click_into_the_name_places_the_caret() {
-    // In the room before the text, which focuses the field a pass later, and on the text's own line after the name.
-    for (before, typed) in [(true, "Yabc"), (false, "abcY")] {
+    // In the room before the text, which focuses the field a pass later, on the text's own line after the name, and in
+    // the room with the pointer gone from the field before the focus arrives, which keeps the caret.
+    for (before, leaves, typed) in [(true, false, "Yabc"), (false, false, "abcY"), (true, true, "abcY")] {
         let (mut fixture, value) = dialog();
         fixture.key(Key::Tab, Modifiers::NONE).idle(4);
         // Well after the first click, so the two make no double click.
         fixture.advance(1.0);
         let field = fixture.by_label("Name").expect("the name field").rect;
         let x = if before { field.left() + 2.0 } else { field.center().x };
-        fixture.click_at(Pos2::new(x, field.center().y)).idle(4);
+        let at = Pos2::new(x, field.center().y);
+        if leaves {
+            fixture.drag_at(at, Vec2::new(0.0, -8.0 * field.height())).idle(4);
+        } else {
+            fixture.click_at(at).idle(4);
+        }
         fixture.type_text("Y").idle(4);
-        assert_eq!(value.borrow().name, typed, "the click put the caret where it landed");
+        assert_eq!(value.borrow().name, typed, "before {before}, leaves {leaves}: the click selects nothing");
     }
 }

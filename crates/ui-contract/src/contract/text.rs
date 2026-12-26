@@ -1186,8 +1186,10 @@ fn arrive_under_press(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, st
 /// plain click selects the whole text once it is released (`TextState::select_on_click`). `pressed` is a press on the
 /// part in this pass: egui gives the text its focus while the part runs, before the focus service notes a press brought it.
 fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut TextState, (by_pointer, pressed): (bool, bool), select_all: bool) {
-    // The noted origin can still be the opening of the part's dialog here, so the press counts first.
-    if pressed && decl.options.pointer_caret_on_focus && !select_all {
+    // The noted origin can still be the opening of the part's dialog here, so this pass's press counts first. A press of
+    // an earlier pass counts wherever the pointer is by now. Focus a request moves here (Tab from a field that hands its
+    // Tab on) while a button is held over the part arrives as by key, with the codec's selection.
+    if decl.options.pointer_caret_on_focus && !select_all && (pressed || focus_by_press(ctx)) {
         return;
     }
     let len = decl.shown.chars().count();
@@ -1197,16 +1199,9 @@ fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut Te
         && crate::runtime::focus::focused_rec(ctx)
             .and_then(|rec| crate::runtime::focus::origin(ctx, &rec))
             .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Open);
-    if by_pointer && !opened && !select_all {
-        // Only a press brings a pointer caret: focus a request moves here (Tab from a field that hands its Tab on) while a
-        // button is held over the part arrives as by key, with the codec's selection.
-        if decl.options.pointer_caret_on_focus && focus_by_press(ctx) {
-            return;
-        }
-        if decl.options.select_on_focus {
-            state.select_on_click = true;
-            return;
-        }
+    if by_pointer && !opened && !select_all && decl.options.select_on_focus {
+        state.select_on_click = true;
+        return;
     }
     // A multi-line field that asks for it (`open_at_start`) opens on its first line with nothing selected, so the text
     // reads from its start.
