@@ -969,6 +969,60 @@ fn cells_take_their_css_borders() {
     assert_eq!(t.rows[0][1].borders, None);
 }
 
+/// storytold/wordcraft#7135: a paragraph's CSS borders are the paragraph's borders, and the
+/// border of a span is the character border of its text.
+#[test]
+fn css_borders_reach_the_paragraph_and_the_run() {
+    use craft_wordmodel::props::{Border, BorderStyle, Borders};
+    let line = |rgb| Border { style: BorderStyle::Single, width: 1.0, color: Some(rgb), space: 0.0 };
+    let doc = import(
+        "<p><span style=\"border:1pt solid #226699\">Character <b>border</b></span> plain</p>\
+         <p style=\"border-bottom:1pt solid #2288aa\">Paragraph border</p>",
+    );
+    let para = |i: usize| match &*doc.body[i] {
+        craft_wordmodel::Block::Para(p) => p,
+        b => panic!("expected paragraph, got {b:?}"),
+    };
+    let (boxed, ruled) = (para(0), para(1));
+    let border_of = |word: &str| boxed.props_of_char(boxed.text.find(word).expect("word")).border;
+    // The box surrounds the inline elements inside the span, and ends with it.
+    assert_eq!(border_of("Character"), Some(line(craft_wordmodel::Rgb(0x22, 0x66, 0x99))));
+    assert_eq!(border_of("border"), border_of("Character"));
+    assert_eq!(border_of("plain"), None);
+    assert_eq!(boxed.props.borders, None);
+    assert_eq!(ruled.props.borders, Some(Borders { bottom: Some(line(craft_wordmodel::Rgb(0x22, 0x88, 0xaa))), ..Default::default() }));
+    assert!(ruled.runs.iter().all(|r| r.props.border.is_none()));
+
+    let para_borders_in =
+        |blocks: &[FBlock]| blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.borders) } else { None }).collect::<Vec<_>>();
+    let para_borders = |html: &str| para_borders_in(&parse(html).blocks);
+    let char_border = |html: &str| fmt_of(paras(&parse(html))[0]).extra.and_then(|x| x.border);
+    // A style sheet's borders count, each side is its own, and a later declaration replaces an
+    // earlier one.
+    let sides = para_borders("<style>h2 { border: 2pt double red; border-left: none }</style><h2>a</h2>")[0].expect("borders");
+    assert_eq!(sides.top.map(|b| b.style), Some(BorderStyle::Double));
+    assert_eq!((sides.top, sides.right), (sides.bottom, sides.bottom));
+    assert_eq!(sides.left, None);
+    // No line: `none`, no width, no style, or a style we have no line for.
+    for css in ["border: none", "border: 0 solid red", "border: 1pt red", "border: 2px groove red", "border: 1pt solid; border: none"] {
+        assert_eq!(para_borders(&format!("<p style='{css}'>a</p>")), [None], "{css}");
+        assert_eq!(char_border(&format!("<p><span style='{css}'>a</span></p>")), None, "{css}");
+    }
+    // A block's border is its own: not its child blocks', nor the next paragraph's, nor a
+    // character border of its text.
+    let nested = para_borders("<div style='border: 1pt solid'>own<p>child</p></div><p>next</p>");
+    assert!(nested[0].is_some());
+    assert_eq!(nested[1..], [None, None]);
+    assert_eq!(char_border("<p style='border: 1pt solid'>a</p>"), None);
+    // A span's border ends at a block inside it, and a character border is one line on all sides.
+    assert_eq!(fmt_of(paras(&parse("<span style='border: 1pt solid'><p>a</p></span>"))[0]), Fmt::default());
+    assert_eq!(char_border("<p><span style='border-bottom: 1pt solid'>a</span></p>"), None);
+    assert_eq!(char_border("<p><span style='border: 1pt solid; border-top: 2pt solid'>a</span></p>"), None);
+    // Cells keep their borders to themselves.
+    let FBlock::Table(t) = &parse("<table><tr><td style='border: 1pt solid'>a</td></tr></table>").blocks[0] else { panic!() };
+    assert_eq!(para_borders_in(&t.rows[0][0].blocks), [None]);
+}
+
 #[test]
 fn style_sheet_edge_cases() {
     let f = parse_in(
