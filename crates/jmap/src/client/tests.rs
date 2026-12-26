@@ -243,3 +243,30 @@ fn futures_are_send() {
     let credentials = credentials();
     assert_send(&fetch_session(&exchange, &address, &credentials));
 }
+
+// RFC 8620 §6.1: the octets go to the upload address in one POST; the answer names the blob.
+#[test]
+fn uploads_octets_and_reads_the_blob_id() {
+    let client = client();
+    let request = client.upload_request("image/png", vec![1, 2, 3]).unwrap();
+    assert_eq!((request.method().as_str(), request.url()), ("POST", "https://jmap.example.com/upload/A13824/"));
+    assert_eq!(request.body(), [1, 2, 3]);
+    assert!(request.fields().any(|field| field == ("Content-Type", "image/png")));
+    let answer = json!({"accountId": "A13824", "blobId": "Gb1", "type": "image/png", "size": 3});
+    assert_eq!(client.read_upload(&request, &json_response(201, &answer)).unwrap().as_str(), "Gb1");
+    // An answer that names no blob, or an unusable one, is refused.
+    let no_blob = json!({"accountId": "A13824"});
+    assert!(matches!(client.read_upload(&request, &json_response(200, &no_blob)), Err(Error::Unusable(_))));
+    let bad_blob = json!({"blobId": "has space"});
+    assert!(matches!(client.read_upload(&request, &json_response(200, &bad_blob)), Err(Error::Unusable(_))));
+    assert!(client.read_upload(&request, &HttpResponse::new(500, Vec::new())).is_err());
+}
+
+// RFC 8620 §2: more than the server's maxSizeUpload is refused before anything is sent.
+#[test]
+fn an_upload_over_the_servers_limit_is_not_built() {
+    let client = client();
+    let limit = client.limits().max_size_upload();
+    let too_big = vec![0u8; usize::try_from(limit).unwrap() + 1];
+    assert!(matches!(client.upload_request("application/octet-stream", too_big), Err(Error::Build(BuildError::TooLarge { .. }))));
+}
