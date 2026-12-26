@@ -8,7 +8,7 @@ owns the UI, the model panel and the worker thread.
 use craft_ai_vlm::{FakeRecognizer, Recognizer, TABLE_PROMPT, VisionRequest};
 
 let recognizer = FakeRecognizer::new(r#"{"headerDetected":true,"rows":[["Item","Qty"],["Pens","4"]]}"#);
-let image = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+let image = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1];
 let answer = recognizer.recognize(&VisionRequest {
     image: &image,
     media_type: "image/png",
@@ -23,9 +23,10 @@ assert!(answer.contains("Pens"));
 - `Recognizer` — `name`, `is_local`, and `recognize(image, media_type, prompt) -> String`.
   Implementations validate before they allocate, encode or send. `FakeRecognizer` is
   deterministic and scripted for tests.
-- `VisionRequest` — at most 16 MiB of PNG, JPEG or WebP. The declared media type must match the
-  bytes' magic; mismatches, empty prompts and prompts over 16 Ki characters are refused before a
-  backend sees them.
+- `VisionRequest` — at most 16 MiB of PNG, JPEG or WebP, with at most 8192 pixels per side and
+  64 megapixels in total (read from the image header, never decoded here). The declared media type
+  must match the bytes' magic; mismatches, unreadable headers, oversized dimensions, empty prompts
+  and prompts over 16 Ki characters are refused before a backend sees them.
 - `OpenAiVision` — an OpenAI-compatible `/chat/completions` endpoint with the image as a
   `data:` URL. It covers OpenAI, Azure, Ollama, LM Studio and llama.cpp's server, and uses an
   injectable `HttpClient` so tests never touch a socket. Replies over 4 MiB, empty answers and
@@ -35,9 +36,10 @@ assert!(answer.contains("Pens"));
   and a loopback-only llama.cpp server adapter. It never spawns the server or downloads at
   startup; `server_command(port)` shows the command a model panel can run.
 - `ModelManifest`, `Consent`, `download` — the `crates/asr` policy: pinned sizes and SHA-256,
-  safe portable file names, HTTPS on the model host only, a disclosure pinned to the accepted
-  manifest, and a download loop that refuses without consent, writes a temporary file, bounds
-  the body, verifies size and digest, then renames. No weights are committed.
+  safe portable file names, HTTPS on the model host only (and every redirect hop), a disclosure
+  pinned to the accepted manifest, and a download loop that refuses without consent, holds one
+  install lock per model folder, writes an exclusively created temporary file, bounds the body,
+  verifies size and digest, then renames. No weights are committed.
 - `TABLE_PROMPT` asks for one JSON object (`headerDetected`, rectangular `rows`); `MATH_PROMPT`
   asks for one LaTeX expression. Both instruct "no prose, no markdown".
 
