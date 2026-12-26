@@ -2757,6 +2757,37 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `Param::alert_without_unit` writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"). The
   unit stays beside the field. Rows that do not opt in keep their wording.
 
+### craft-ui-patterns, craft-ui-widgets: an inline range row can drop a typed decimal
+
+- `Param::refuse_typed_decimal` applies to a range row without a popup slider too (`SliderField::refuse_typed_decimal`).
+  Such a row used to ignore the option.
+- `Param::explicit_plus` writes a range row's positive value with its plus sign, and such a field reads a typed "+30" as
+  30. `Param::whole_only_inline_range` and `SliderField::whole_only` make a range row without a popup slider take whole
+  numbers only.
+- A whole-only number field with `stored_offsets` scrubs by whole numbers without a popup slider too. A scrub to a
+  fractional range end holds that end.
+
+### craft-ui-widgets: a whole-only field does not snap a typed value to a fractional step
+
+- A `whole_only` number field with `snap_typed` and a step that is not a whole number commits a typed fraction to the
+  nearest whole number. It used to snap to the step first, so 12.49 by 0.25 committed 13. The same holds for
+  `SliderField::whole_only` and `Param::whole_only_inline_range`. Keys, the wheel and drags keep the step.
+
+### craft-ui-patterns: a remembered, preset or automation-set range number is stored as an edit stores it
+
+- A range row with `Param::decimals` stores a remembered value, a preset's value and a value from `set_param_field` at
+  the decimals an edit of the row stores. A fraction saved before a row took whole numbers used to stay unrounded: a
+  field with a unit showed "7 px" while OK sent 6.687. Automation that sets 6.687 on such a row now stores 7, as typing
+  it does. A whole-only length popup keeps the digits its shown unit needs, and a row with `truncated_range_display`,
+  an exact arrow-step endpoint and values an app binds before opening keep their numbers.
+- The current preset, which Rename and Delete are for, is the one applied last while the dialog holds its values, also
+  after a rename; once it is deleted, only one whose saved values the dialog holds is current. Else it is the one whose
+  saved values the dialog holds, else one it holds once applied at the rows' decimals; when presets with different saved
+  values all round to what it holds, none is current. A hosted dialog reads it this way before its first pass too.
+  Save as New ends the applied preset only once the catalog holds a new preset; a save the host refuses leaves it
+  current.
+- Writing back a whole number a row holds, as an int or a number, is no change, so the rows it resets keep their values.
+
 ### craft-ui-patterns: which New Document presets take the app's resolutions
 
 - Of the standard presets, only Photo and Print take `NewDocumentDialog::print_resolution`, and only Film & Video takes
