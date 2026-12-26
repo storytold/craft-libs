@@ -235,6 +235,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `guard::entities_expand_past` and `guard::entity_holds_markup` also count the entities a file declares as parameter
   entities.
 
+### craft-svg: the entity limit counts the names a reader compares, and embedded SVGs share it
+
+- `guard::entities_expand_past` is also true when an XML reader would take more than 2^28 steps to find the entities a
+  file refers to, however little their values hold. Each reference takes a step for every declared entity, and a step
+  for every 8 bytes of the names as long as its own. `preflight` and `tree` refuse such a file with `Entities`, whose
+  message now names both limits. A file that declares 250 entities with short names may refer to them about a million
+  times.
+- The SVG documents embedded in a drawing's `<image>` data URLs share one allowance for their entity references, of
+  `Limits::entity_bytes` and those steps, with `ImageResolver`, `image_resolver` and `ValidatedImageResolver`. Each
+  document had an allowance of its own. `ValidatedImageResolver` reads an embedded document a second time when it
+  repairs an image URL in it, and that read takes from the allowance too. So does a document left out after its
+  entities were expanded, such as for `Limits::tree_depth`.
+- `ImageUsage` counts an embedded SVG that needs more than the ones before it left in `svg_limit_images` and
+  `svg_resource_limit_images`. One that is over the limit on its own still counts in `invalid_svg_images`.
+- There is no API change.
+
 ### craft-svg: the attribute limits count an entity's elements at each reference
 
 - `guard::too_wide` adds the attributes in an entity's value each time the file refers to the entity, as an XML reader
@@ -680,6 +696,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
   contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
   a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
+
+### craft-ui-panels, craft-ui-patterns: a dock column no longer scrolls for its last group's saved height
+
+- A dock column's last open group fills the column, so the height saved for it (from an earlier divider drag or a
+  taller window) no longer makes the column scroll over blank room. `stacked_height` counts that group's minimum. The
+  column still scrolls when the groups' least heights do not fit. A divider moved in a column that no longer
+  scrolls for that saved height stays where it is put: at the end of the move `DockArea` saves the shown height of each
+  group above that would change.
+- `DockColumnOutput::dividing` says that the pointer drags a divider between two groups, or that a key moved it.
+  `DockArea` makes a scrolling column no shorter until such a drag ends, so the divider stays under the pointer.
+  `DockColumnOutput::resized` no longer names the last open group of a scrolling column.
+- `stacked_saved_height` also counts the height saved for the last open group when another open group is above it. A
+  floating window that is sized to its groups uses it, so a divider moved up there can go back down.
+- In a scrolling column, the divider above the last open group goes down past that group's minimum and makes the column
+  longer.
+- `column_scrolls` says whether a column's groups scroll. A rounding error in their heights no longer starts a scroll.
 
 ### craft-ui-contract, craft-ui-panels, craft-ui-patterns: Shift+Tab in full screen shows every docked panel
 

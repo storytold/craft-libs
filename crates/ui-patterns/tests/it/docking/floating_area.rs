@@ -236,6 +236,129 @@ fn a_window_that_fits_its_content_takes_its_size_inside_the_area_and_does_not_re
     assert!((at_place.min - tall.min).length() <= SLACK, "and at its place: {at_place:?}");
 }
 
+/// The divider between two groups of a window that fits its content goes up and back down in one drag: the last group
+/// takes the height the group above gives up, so the window keeps its height and the divider has room to go back.
+#[trial]
+fn a_divider_in_a_window_that_fits_its_content_goes_back_down() {
+    let mut groups = vec![Group::new(vec![NARROW], 0), Group::new(vec![WIDE], 0)];
+    groups[0].height = Some(300.0);
+    let at = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::ZERO);
+    let mut bed = bed(Layout::new(None, vec![Floating::new(100, Column::new(groups), at)]));
+    bed.fixture.window(Vec2::new(900.0, 800.0)).settle();
+    let workspace = Rc::clone(&bed.workspace);
+    let above = || workspace.borrow().layout().floating[0].column.groups[0].height.expect("the group above has a height");
+    let dividers = bed.fixture.by_role(Role::SPLITTER);
+    let grip = dividers.iter().find(|divider| divider.rect.width() > divider.rect.height()).expect("the divider between the groups").center();
+    let up = Vec2::new(0.0, -100.0);
+    press_and_move(&mut bed.fixture, grip, up);
+    bed.fixture.idle(4);
+    assert!((above() - 200.0).abs() < SLACK, "the divider goes up: {}", above());
+    bed.fixture.frame(vec![moved(grip)]).idle(4);
+    assert!((above() - 300.0).abs() < SLACK, "and back down: {}", above());
+    bed.fixture.frame(vec![release(grip)]).settle();
+}
+
+/// A window that fits its content in an area too low for it scrolls its groups. Its divider goes up in one drag and back
+/// down in the next: the height the last group took is saved, so the window does not shrink at the release.
+#[trial]
+fn a_divider_in_a_window_that_scrolls_goes_back_down_in_the_next_drag() {
+    let mut groups = vec![Group::new(vec![NARROW], 0), Group::new(vec![WIDE], 0)];
+    groups[0].height = Some(500.0);
+    let at = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::ZERO);
+    let mut bed = bed(Layout::new(None, vec![Floating::new(100, Column::new(groups), at)]));
+    bed.fixture.window(Vec2::new(900.0, 560.0)).settle();
+    let workspace = Rc::clone(&bed.workspace);
+    let height = |group: usize| workspace.borrow().layout().floating[0].column.groups[group].height;
+    let grip = |bed: &Bed| {
+        let dividers = bed.fixture.by_role(Role::SPLITTER);
+        dividers.iter().find(|divider| divider.rect.width() > divider.rect.height()).expect("the divider between the groups").center()
+    };
+    let (from, up) = (grip(&bed), Vec2::new(0.0, -200.0));
+    press_and_move(&mut bed.fixture, from, up);
+    bed.fixture.idle(2).frame(vec![release(from + up)]).settle();
+    assert!((height(0).unwrap_or(0.0) - 300.0).abs() < SLACK, "the divider goes up: {:?}", height(0));
+    assert!(height(1).is_some_and(|last| last > 200.0), "the last group keeps the height it took: {:?}", height(1));
+    let (from, down) = (grip(&bed), Vec2::new(0.0, 100.0));
+    press_and_move(&mut bed.fixture, from, down);
+    bed.fixture.idle(2).frame(vec![release(from + down)]).settle();
+    assert!((height(0).unwrap_or(0.0) - 400.0).abs() < SLACK, "and back down: {:?}", height(0));
+}
+
+/// An area too low for a window that fits its content shows the last group shorter than its saved height. Where the
+/// groups still fit without a scroll, a divider drag changes the saved height by what it moves, so the window keeps the
+/// height it takes once the area has room.
+#[trial]
+fn a_drag_in_a_window_its_area_makes_shorter_keeps_the_windows_height() {
+    let mut groups = vec![Group::new(vec![NARROW], 0), Group::new(vec![WIDE], 0)];
+    (groups[0].height, groups[1].height) = (Some(300.0), Some(500.0));
+    let at = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::ZERO);
+    let mut bed = bed(Layout::new(None, vec![Floating::new(100, Column::new(groups), at)]));
+    bed.fixture.window(Vec2::new(900.0, 560.0)).settle();
+    let dividers = bed.fixture.by_role(Role::SPLITTER);
+    let grip = dividers.iter().find(|divider| divider.rect.width() > divider.rect.height()).expect("the divider between the groups").center();
+    let up = Vec2::new(0.0, -100.0);
+    press_and_move(&mut bed.fixture, grip, up);
+    bed.fixture.idle(2).frame(vec![release(grip + up)]).settle();
+    let workspace = bed.workspace.borrow();
+    let groups = &workspace.layout().floating[0].column.groups;
+    let heights = [groups[0].height, groups[1].height].map(|height| height.expect("each group has a height"));
+    assert!((heights[0] - 200.0).abs() < SLACK, "the divider goes up: {heights:?}");
+    assert!((heights[0] + heights[1] - 800.0).abs() < SLACK, "the window keeps its height: {heights:?}");
+}
+
+/// A window the user sizes is not sized to its groups: a divider drag saves the height its last group shows, not one
+/// that adds to a height saved when the window was taller.
+#[trial]
+fn a_drag_in_a_window_the_user_sizes_saves_the_height_its_last_group_shows() {
+    let mut groups = vec![Group::new(vec![DOCKED], 0), Group::new(vec![WINDOW], 0)];
+    (groups[0].height, groups[1].height) = (Some(200.0), Some(900.0));
+    let at = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(300.0, 500.0));
+    let mut bed = bed(Layout::new(None, vec![Floating::new(100, Column::new(groups), at)]));
+    bed.fixture.window(Vec2::new(900.0, 800.0)).settle();
+    // The window's own edges are splitters too.
+    let inside = at.shrink(40.0);
+    let dividers = bed.fixture.by_role(Role::SPLITTER);
+    let grip = dividers.iter().map(|divider| divider.center()).find(|grip| inside.contains(*grip)).expect("the divider between the groups");
+    let up = Vec2::new(0.0, -50.0);
+    press_and_move(&mut bed.fixture, grip, up);
+    bed.fixture.idle(2).frame(vec![release(grip + up)]).settle();
+    let workspace = bed.workspace.borrow();
+    let groups = &workspace.layout().floating[0].column.groups;
+    let heights = [groups[0].height, groups[1].height].map(|height| height.expect("each group has a height"));
+    assert!((heights[0] - 150.0).abs() < SLACK, "the divider goes up: {heights:?}");
+    assert!(heights[0] + heights[1] <= at.height() + SLACK, "the groups' heights are inside the window: {heights:?}");
+}
+
+/// A divider that goes down and back up in one drag leaves a scrolling window as it was: the room the drag added under
+/// the groups is not saved for the last one, so the window is no taller once the area has room for it. A last group with
+/// a saved height above its minimum gives that height on the way down and takes it back on the way up.
+#[trial]
+fn a_drag_down_and_back_in_a_window_that_scrolls_adds_no_height() {
+    let down = Vec2::new(0.0, 200.0);
+    for (last, grows) in [(None, down.y), (Some(400.0), 0.0)] {
+        let mut groups = vec![Group::new(vec![NARROW], 0), Group::new(vec![WIDE], 0)];
+        (groups[0].height, groups[1].height) = (Some(500.0), last);
+        let at = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::ZERO);
+        let mut bed = bed(Layout::new(None, vec![Floating::new(100, Column::new(groups), at)]));
+        let specs = |panel: &usize| FloatingSpecs.spec(panel);
+        let workspace = Rc::clone(&bed.workspace);
+        let first = || workspace.borrow().layout().floating[0].column.groups[0].height.expect("the first group has a height");
+        let sizes = craft_ui::docking::DockSizes::of(bed.fixture.ctx());
+        let window = || craft_ui::docking::stacked_saved_height(&workspace.borrow().layout().floating[0].column, &specs, &sizes);
+        let before = window();
+        bed.fixture.window(Vec2::new(900.0, 560.0)).settle();
+        let dividers = bed.fixture.by_role(Role::SPLITTER);
+        let grip = dividers.iter().find(|divider| divider.rect.width() > divider.rect.height()).expect("the divider between the groups").center();
+        press_and_move(&mut bed.fixture, grip, down);
+        bed.fixture.idle(2);
+        assert!((first() - 700.0).abs() < SLACK, "{last:?}: the divider goes down: {}", first());
+        assert!((window() - before - grows).abs() < SLACK, "{last:?}: the last group gives what it has: {} for {before}", window());
+        bed.fixture.frame(vec![moved(grip)]).idle(2).frame(vec![release(grip)]).settle();
+        assert!((first() - 500.0).abs() < SLACK, "{last:?}: and back up: {}", first());
+        assert!((window() - before).abs() < SLACK, "{last:?}: the window keeps its height: {} for {before}", window());
+    }
+}
+
 /// A window that fits its content keeps its place but shows whole inside the float area: one opened at a corner the
 /// area no longer reaches (a place remembered from a larger window), and one the area shrinks past (q246, journey 18).
 #[trial]
