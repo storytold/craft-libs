@@ -159,7 +159,7 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
     }
 
     /// Where a press outside the box rotates it: anywhere outside (the default, Free Transform), or only near its
-    /// sides ([`RotateZone::Border`]).
+    /// sides ([`RotateZone::Border`]). The strips of [`TransformReach::RotateOnly`] turn it under either.
     #[must_use]
     pub fn rotate_zone(mut self, zone: RotateZone) -> Self {
         self.rotate_zone = zone;
