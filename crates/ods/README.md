@@ -11,7 +11,7 @@ and its merged ranges. A cell keeps the file's terms:
 |---|---|
 | `value_type` | `office:value-type`, or `calcext:value-type="error"` |
 | `raw`, `currency` | the value attribute for the type, `office:currency` |
-| `text`, `paragraphs` | the displayed paragraphs, white space collapsed as ODF says, annotations left out |
+| `text`, `paragraphs` | the displayed paragraphs, white space collapsed as ODF says (or as written with `Options::keep_white_space`), annotations left out |
 | `formula` | `table:formula` as written (`of:=…`), not translated |
 | `style` | `table:style-name` |
 | `covered` | a `table:covered-table-cell` |
@@ -35,6 +35,9 @@ expanded; blank padding past the grid's edge is clipped, data past it is an erro
 `craft-xml`'s depth and attribute limits. At most 1024 tables.
 
 `Options::only_sheet` keeps one sheet's cells and lists the others by name.
+
+`Options::keep_white_space` keeps each cell's spaces, tabs and line feeds as the file has them instead of
+collapsing them as ODF 1.3 section 6.1.2 does for a paragraph, for a caller that treats the text as data.
 
 `Options::truncate_text` keeps the cells read before the text passes `max_text`, leaves out
 every cell after that point and sets `Workbook::text_truncated`, so the caller can warn instead
