@@ -171,22 +171,19 @@ impl<'de> Deserialize<'de> for Header {
                 let mut h = Header::default();
                 while let Some(k) = m.next_key::<String>()? {
                     match k.as_str() {
-                        "version" => h.version = m.next_value::<Value>()?.as_u64(),
+                        "version" => h.version = m.next_value::<Lenient<u64>>()?.0,
                         "imageIndex" => {
-                            let value = m.next_value::<Value>()?;
-                            h.images =
-                                value.as_array().map(|a| a.iter().filter_map(|v| v.get("hash").and_then(Value::as_str).map(str::to_owned)).collect());
-                            h.image_dimensions = value
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|v| {
-                                    let hash = v.get("hash")?.as_str()?.to_owned();
-                                    let width = u32::try_from(v.get("width")?.as_u64()?).ok()?;
-                                    let height = u32::try_from(v.get("height")?.as_u64()?).ok()?;
-                                    Some((hash, (width, height)))
-                                })
-                                .collect();
+                            if let Some(entries) = m.next_value::<ImageIndex>()?.0 {
+                                h.images = Some(entries.iter().filter_map(|e| e.hash.clone()).collect());
+                                h.image_dimensions = entries
+                                    .iter()
+                                    .filter_map(|e| {
+                                        let width = u32::try_from(e.width?).ok()?;
+                                        let height = u32::try_from(e.height?).ok()?;
+                                        Some((e.hash.clone()?, (width, height)))
+                                    })
+                                    .collect();
+                            }
                         }
                         _ => {
                             m.next_value::<IgnoredAny>()?;
@@ -197,6 +194,209 @@ impl<'de> Deserialize<'de> for Header {
             }
         }
         d.deserialize_map(V)
+    }
+}
+
+/// Most entries `imageIndex` may list in the header read. The reader refuses far fewer images
+/// ([`IMAGE_BUDGET`]); this only bounds what the header read itself retains.
+#[cfg(not(test))]
+pub const MAX_INDEX_ENTRIES: usize = 1_000_000;
+/// Small under test, so the limit is reached without building a million entries.
+#[cfg(test)]
+pub const MAX_INDEX_ENTRIES: usize = 1_000;
+
+/// One `imageIndex` entry as the header needs it: a hash, and the stored dimensions when both are
+/// whole numbers. Every other field, and an entry that isn't an object, is skipped as it is read.
+#[derive(Default)]
+struct IndexEntry {
+    hash: Option<String>,
+    width: Option<u64>,
+    height: Option<u64>,
+}
+
+/// `imageIndex` read straight into entries (no `serde_json::Value` tree); `None` when it isn't a list.
+struct ImageIndex(Option<Vec<IndexEntry>>);
+
+impl<'de> Deserialize<'de> for ImageIndex {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, SeqAccess};
+        struct List;
+        impl<'de> Visitor<'de> for List {
+            type Value = ImageIndex;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("the image index")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<ImageIndex, A::Error> {
+                let mut out = Vec::new();
+                while let Some(entry) = seq.next_element::<Entry>()? {
+                    // An entry without a hash names no image: nothing to keep.
+                    if entry.0.hash.is_none() {
+                        continue;
+                    }
+                    if out.len() >= MAX_INDEX_ENTRIES {
+                        return Err(A::Error::custom(format!("the image index lists more than {MAX_INDEX_ENTRIES} images")));
+                    }
+                    out.push(entry.0);
+                }
+                Ok(ImageIndex(Some(out)))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<ImageIndex, A::Error> {
+                while m.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(ImageIndex(None))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<ImageIndex, E> {
+                Ok(ImageIndex(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<ImageIndex, E> {
+                Ok(ImageIndex(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<ImageIndex, E> {
+                Ok(ImageIndex(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<ImageIndex, E> {
+                Ok(ImageIndex(None))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<ImageIndex, E> {
+                Ok(ImageIndex(None))
+            }
+            fn visit_unit<E>(self) -> Result<ImageIndex, E> {
+                Ok(ImageIndex(None))
+            }
+        }
+        d.deserialize_any(List)
+    }
+}
+
+struct Entry(IndexEntry);
+
+impl<'de> Deserialize<'de> for Entry {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Entry;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an image index entry")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Entry, A::Error> {
+                let mut e = IndexEntry::default();
+                while let Some(k) = m.next_key::<String>()? {
+                    match k.as_str() {
+                        "hash" => e.hash = m.next_value::<Lenient<String>>()?.0,
+                        "width" => e.width = m.next_value::<Lenient<u64>>()?.0,
+                        "height" => e.height = m.next_value::<Lenient<u64>>()?.0,
+                        _ => {
+                            m.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(Entry(e))
+            }
+            // Anything that isn't an object is no entry; a list inside an entry is skipped whole.
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut s: A) -> Result<Entry, A::Error> {
+                while s.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Entry(IndexEntry::default()))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Entry, E> {
+                Ok(Entry(IndexEntry::default()))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Entry, E> {
+                Ok(Entry(IndexEntry::default()))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Entry, E> {
+                Ok(Entry(IndexEntry::default()))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Entry, E> {
+                Ok(Entry(IndexEntry::default()))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Entry, E> {
+                Ok(Entry(IndexEntry::default()))
+            }
+            fn visit_unit<E>(self) -> Result<Entry, E> {
+                Ok(Entry(IndexEntry::default()))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// A value of type `T` when the JSON is one, `None` for any other JSON (skipped without building it).
+struct Lenient<T>(Option<T>);
+
+impl<'de> Deserialize<'de> for Lenient<String> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Lenient<String>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any value")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Lenient(Some(v.to_owned())))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(Lenient(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(Lenient(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(Lenient(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(Lenient(None))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(Lenient(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut s: A) -> Result<Self::Value, A::Error> {
+                while s.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Lenient(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Self::Value, A::Error> {
+                while m.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Lenient(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+impl<'de> Deserialize<'de> for Lenient<u64> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Lenient<u64>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any value")
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(Lenient(Some(v)))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(Lenient(None))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(Lenient(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(Lenient(None))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(Lenient(None))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(Lenient(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut s: A) -> Result<Self::Value, A::Error> {
+                while s.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Lenient(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Self::Value, A::Error> {
+                while m.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Lenient(None))
+            }
+        }
+        d.deserialize_any(V)
     }
 }
 
@@ -337,6 +537,25 @@ pub fn write_document_json<D: Serialize, W: std::io::Write>(doc: &D, images: &[I
 
 #[cfg(test)]
 mod tests {
+    // The header read keeps the hashes and dimensions of a well-formed index, skips what is not an
+    // entry without failing, and refuses an index listing more images than the header read keeps.
+    #[test]
+    fn the_header_reads_the_image_index_without_building_a_json_tree() {
+        let h = read_header(r#"{"version":3,"imageIndex":[{"hash":"a","width":2,"height":3,"x":[[[]]]},7,"s",[1,{"hash":"no"}],{"hash":5},{"hash":"b","width":-1}],"other":{"deep":[[[[1]]]]}}"#).unwrap();
+        assert_eq!(h.version, Some(3));
+        assert_eq!(h.images, Some(vec!["a".into(), "b".into()]));
+        assert_eq!(h.image_dimensions.get("a"), Some(&(2, 3)));
+        assert_eq!(h.image_dimensions.len(), 1);
+        assert_eq!(read_header(r#"{"imageIndex":{"hash":"a"}}"#).unwrap().images, None);
+        assert_eq!(read_header(r#"{"imageIndex":3,"version":"x"}"#).unwrap().version, None);
+        let many = |n: usize| format!(r#"{{"imageIndex":[{}]}}"#, vec![r#"{"hash":"h"}"#; n].join(","));
+        assert_eq!(read_header(&many(MAX_INDEX_ENTRIES)).unwrap().images.unwrap().len(), MAX_INDEX_ENTRIES);
+        assert!(read_header(&many(MAX_INDEX_ENTRIES + 1)).is_err());
+        // Entries that name no image don't count: a long list of numbers is skipped, not kept.
+        let junk = format!(r#"{{"imageIndex":[{}]}}"#, vec!["0"; 100_000].join(","));
+        assert_eq!(read_header(&junk).unwrap().images, Some(vec![]));
+    }
+
     #[test]
     fn image_dimensions_survive_the_native_envelope() {
         let images = [super::ImageIndexEntry { hash: "original-image".into(), width: 731, height: 419 }];
