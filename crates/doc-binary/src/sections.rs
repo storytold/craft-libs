@@ -2,7 +2,7 @@
 //! the `Plcfhdd` stories of the header subdocument ([MS-DOC] §2.8.25, §2.9.244).
 
 use craft_wordmodel::props::PropChange;
-use craft_wordmodel::section::{Columns, SectionProps, SectionStart};
+use craft_wordmodel::section::{Columns, LineNumberRestart, LineNumbering, SectionProps, SectionStart};
 
 use crate::fib::{Fib, pair};
 use crate::rmark::{self, PropRMark, Revisions};
@@ -29,6 +29,10 @@ const S_DXA_RIGHT: u16 = 0xB022;
 const S_DYA_TOP: u16 = 0x9023;
 const S_DYA_BOTTOM: u16 = 0x9024;
 const S_DXA_GUTTER: u16 = 0xB025;
+const S_LNC: u16 = 0x3013; // sprmSLnc
+const S_NLNN_MOD: u16 = 0x5015; // sprmSNLnnMod
+const S_DXA_LNN: u16 = 0x9016; // sprmSDxaLnn
+const S_LNN_MIN: u16 = 0x501B; // sprmSLnnMin
 
 /// One section: covers paragraphs up to (excluding) `end_cp`, with its properties.
 pub(crate) struct Section {
@@ -106,6 +110,7 @@ pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions) -> V
             }
         }
         props.page_num_start = restart.then_some(page_num_start);
+        drop_unnumbered(&mut props);
         let infer_orient = |p: &mut SectionProps, explicit: bool| {
             if !explicit {
                 if p.page_w < p.page_h {
@@ -121,6 +126,7 @@ pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions) -> V
             && let Some(rev) = prop_rmark.revision(revs)
         {
             old.page_num_start = old_restart.then_some(old_page_num_start);
+            drop_unnumbered(&mut old);
             infer_orient(&mut old, old_explicit);
             old.fmt_change = None;
             props.fmt_change = PropChange::boxed(rev, old);
@@ -209,12 +215,53 @@ fn apply_section(s: &mut SectionProps, prl: &Prl) {
                 s.margin_bottom = tw(v as i32);
             }
         }
+        // Line numbering ([MS-DOC] §2.6.4): on only when sprmSNLnnMod gives an interval above 0.
+        // The other three can come first, so they fill in a numbering that stays off until then
+        // ([`drop_unnumbered`]).
+        S_LNC => {
+            let restart = match prl.operand.first() {
+                Some(0) => LineNumberRestart::Page,
+                Some(1) => LineNumberRestart::Section,
+                Some(2) => LineNumberRestart::Continuous,
+                _ => return,
+            };
+            line_numbers(s).restart = restart;
+        }
+        S_NLNN_MOD => {
+            if let Some(v) = s16(prl) {
+                line_numbers(s).count_by = (v.max(0) as u32).min(100);
+            }
+        }
+        S_DXA_LNN => {
+            if let Some(v) = s16(prl) {
+                line_numbers(s).distance = tw(i32::from(v.max(0)));
+            }
+        }
+        S_LNN_MIN => {
+            if let Some(v) = s16(prl) {
+                line_numbers(s).start = u32::from(v as u16).saturating_add(1);
+            }
+        }
         S_DXA_GUTTER => {
             if let Some(v) = s16(prl) {
                 s.gutter = tw(v as i32);
             }
         }
         _ => {}
+    }
+}
+
+/// The section's line numbering, made off (an interval of 0) when a line numbering sprm arrives
+/// before the interval.
+fn line_numbers(s: &mut SectionProps) -> &mut LineNumbering {
+    s.line_numbers.get_or_insert_with(|| LineNumbering { count_by: 0, ..LineNumbering::default() })
+}
+
+/// No line numbering unless sprmSNLnnMod turned it on: Word numbers lines only with an
+/// interval above 0, whatever the other line numbering sprms say.
+fn drop_unnumbered(s: &mut SectionProps) {
+    if s.line_numbers.as_ref().is_some_and(|l| l.count_by == 0) {
+        s.line_numbers = None;
     }
 }
 
