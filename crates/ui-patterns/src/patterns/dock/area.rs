@@ -3228,8 +3228,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             // With panels hidden the canvas has their room too, so the last heights of the whole tree stay noted.
             let panels = |layout: &Layout<P>| layout.root.as_ref().map(|root| tree_panels(root).into_iter().cloned().collect::<Vec<P>>());
-            if crate::runtime::measure::effect(ui.ctx(), "dock::row_heights") && panels(scene.layout) == panels(scene.unpruned) {
-                scene.workspace.note_row_heights(scene.dock.value(), split.rect.height(), scene.sizes.gap, heights);
+            if crate::runtime::measure::effect(ui.ctx(), "dock::row_heights") {
+                if panels(scene.layout) == panels(scene.unpruned) {
+                    scene.workspace.note_row_heights(scene.dock.value(), split.rect.height(), scene.sizes.gap, heights);
+                }
+                if let Some(pass) = crate::runtime::frame::running(ui.ctx()) {
+                    scene.workspace.note_area_shown(scene.dock.value(), pass.viewport.0.value(), pass.frame_nr);
+                }
             }
             let flow = Flow::new(split.rect, scene.rtl);
             let mut covered = Vec::new();

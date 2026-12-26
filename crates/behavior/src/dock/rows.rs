@@ -17,7 +17,14 @@ use super::{edit::tree_panels, node::Node, split::SplitSize};
 #[derive(Clone, Debug)]
 pub(super) struct RowNote<P>(Arc<Mutex<Vec<Noted<P>>>>);
 
-type Noted<P> = (Option<u64>, RowHeights<P>);
+#[derive(Clone, Debug)]
+struct Noted<P> {
+    /// The dock area that drew the heights.
+    by: Option<u64>,
+    /// The viewport and its frame that last showed the area.
+    shown: Option<(u64, u64)>,
+    heights: RowHeights<P>,
+}
 
 impl<P> Default for RowNote<P> {
     fn default() -> Self {
@@ -27,13 +34,24 @@ impl<P> Default for RowNote<P> {
 
 impl<P> RowNote<P> {
     pub(super) fn new(heights: Option<RowHeights<P>>) -> Self {
-        Self(Arc::new(Mutex::new(heights.into_iter().map(|heights| (None, heights)).collect())))
+        Self(Arc::new(Mutex::new(heights.into_iter().map(|heights| Noted { by: None, shown: None, heights }).collect())))
     }
 
     pub(super) fn set(&self, area: u64, heights: RowHeights<P>) {
         let mut noted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        noted.retain(|(by, _)| by.is_some_and(|by| by != area));
-        noted.push((Some(area), heights));
+        let shown = noted.iter().find(|note| note.by == Some(area)).and_then(|note| note.shown);
+        noted.retain(|note| note.by.is_some_and(|by| by != area));
+        noted.push(Noted { by: Some(area), shown, heights });
+    }
+
+    /// `area` shows in the frame `frame` of `viewport`. The heights of the areas that viewport showed before its last
+    /// frame, and not since, go: those areas are gone, so they leave the heights to the ones that remain.
+    pub(super) fn shown(&self, area: u64, viewport: u64, frame: u64) {
+        let mut noted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(own) = noted.iter_mut().find(|note| note.by == Some(area)) {
+            own.shown = Some((viewport, frame));
+        }
+        noted.retain(|note| note.shown.is_none_or(|(at, last)| at != viewport || last.saturating_add(1) >= frame));
     }
 }
 
@@ -41,7 +59,7 @@ impl<P: Clone> RowNote<P> {
     /// The heights drawn; `None` when several dock areas drew the workspace, since an edit does not say whose it is.
     pub(super) fn get(&self) -> Option<RowHeights<P>> {
         match &self.0.lock().unwrap_or_else(PoisonError::into_inner)[..] {
-            [(_, heights)] => Some(heights.clone()),
+            [note] => Some(note.heights.clone()),
             _ => None,
         }
     }
@@ -58,8 +76,11 @@ impl<P: Clone + PartialEq> RowNote<P> {
     pub(super) fn renamed(&self, from: &P, to: &P) -> Self {
         let noted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match &noted[..] {
-            [(_, heights)] => Self::new(Some(heights.clone().renamed(from, to))),
-            all => Self(Arc::new(Mutex::new(all.iter().map(|(by, heights)| (*by, heights.clone().renamed(from, to))).collect()))),
+            [note] => Self::new(Some(note.heights.clone().renamed(from, to))),
+            all => {
+                let renamed = all.iter().map(|note| Noted { heights: note.heights.clone().renamed(from, to), ..note.clone() });
+                Self(Arc::new(Mutex::new(renamed.collect())))
+            }
         }
     }
 }

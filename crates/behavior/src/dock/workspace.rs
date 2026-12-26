@@ -167,6 +167,14 @@ impl<P> Workspace<P> {
         self.rows.set(by, RowHeights { area, gap, groups, limits });
     }
 
+    /// Notes that the dock area `by` shows this workspace in the frame `frame` of `viewport`, after it noted its heights,
+    /// if it did. An area the viewport showed in an earlier frame and no longer does stops counting as one that draws the
+    /// workspace, so the heights of the area that remains are used again.
+    #[doc(hidden)]
+    pub fn note_area_shown(&self, by: u64, viewport: u64, frame: u64) {
+        self.rows.shown(by, viewport, frame);
+    }
+
     /// The workspace with its arrangement replaced by `layout`, for a stored set whose saved arrangement is kept apart.
     pub(super) fn with_layout(mut self, layout: Layout<P>) -> Self {
         self.layout = layout;
@@ -335,7 +343,11 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
             let settles = closed_row.is_some() && matches!(action, Action::Close { .. });
             let before = proposed.layout.clone();
             let moved_panels = match &action {
-                Action::Move { panel, .. } | Action::MovePanel { panel, .. } => vec![panel.clone()],
+                Action::Move { panel, .. }
+                | Action::MovePanel { panel, .. }
+                | Action::OpenAt { panel, .. }
+                | Action::Float { panel, .. }
+                | Action::Restore { panel, .. } => vec![panel.clone()],
                 Action::MoveGroup { panel, .. } => before.members(panel, Unit::Group).unwrap_or_default(),
                 Action::MoveColumn { panel, .. } => before.members(panel, Unit::Column).unwrap_or_default(),
                 Action::MoveWindow { panel, .. } => before.members(panel, Unit::Window).unwrap_or_default(),

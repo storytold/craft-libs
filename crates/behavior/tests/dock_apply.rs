@@ -1330,6 +1330,23 @@ fn heights_drawn_by_two_areas_resize_no_row() {
     assert_heights(&workspace, &[(1, 440.0), (3, 360.0)], "closed");
 }
 
+/// One of two areas in a viewport is no longer shown: the heights of the one that remains are used again. While both
+/// show, or the other shows in another viewport, they are not.
+#[test]
+fn an_area_no_longer_shown_leaves_the_heights_to_the_one_that_remains() {
+    for (name, viewport, last, canvas) in [("both shown", 0, 9, 440.0), ("gone", 0, 5, 604.0), ("another viewport", 1, 5, 440.0)] {
+        let (_, root) = row_nestings(tabs(&[2], 0), tabs(&[3], 0)).into_iter().next_back().unwrap();
+        let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+        let open = [60.0, f32::INFINITY];
+        workspace.note_row_heights(1, 404.0, ROW_GAP, vec![(1, 218.0, [120.0, f32::INFINITY]), (2, 60.0, open), (3, 118.0, open)]);
+        workspace.note_area_shown(1, viewport, last);
+        note(&workspace);
+        workspace.note_area_shown(0, 0, 10);
+        workspace.apply(Action::close(2), false, row_permissions).unwrap();
+        assert_heights(&workspace, &[(1, canvas)], name);
+    }
+}
+
 /// Three rows below the canvas, closed with Close Panel or Close Group in any order and reopened in any order: every
 /// height comes back, however the splits nest.
 #[test]
@@ -1534,13 +1551,21 @@ fn a_reopened_row_that_does_not_settle_leaves_the_height_of_a_closed_neighbour()
 /// since the row it moved to never got the room, and the row it left gives the room back.
 #[test]
 fn a_tab_moved_to_another_row_is_not_resized_when_the_closed_row_returns() {
-    let mut workspace = tabbed_row_grown();
-    let tab = Action::move_panel(6, Target::at(2, DockPlacement::Tab { before: None }));
-    workspace.apply(tab, false, row_permissions).unwrap();
-    assert_eq!(grown_of(&workspace, 3), [5], "only the tab that stayed is in the row that grew");
-    let upper = drawn_height(&workspace, 2);
-    workspace.set_visible(3, true, None, false, row_permissions).unwrap();
-    assert!((drawn_height(&workspace, 2) - upper).abs() < 0.01, "the row the tab moved to keeps {upper}, is {}", drawn_height(&workspace, 2));
+    let tab = DockPlacement::Tab { before: None };
+    let moves = [
+        ("move panel", Action::move_panel(6, Target::at(2, tab.clone()))),
+        ("open at", Action::open_at(6, 2, tab.clone())),
+        ("restore", Action::restore(6, craft_behavior::dock::Location::new(Some(2), tab))),
+    ];
+    for (name, action) in moves {
+        let mut workspace = tabbed_row_grown();
+        workspace.apply(action, false, row_permissions).unwrap();
+        assert_eq!(grown_of(&workspace, 3), [5], "{name}: only the tab that stayed is in the row that grew");
+        let upper = drawn_height(&workspace, 2);
+        workspace.set_visible(3, true, None, false, row_permissions).unwrap();
+        let after = drawn_height(&workspace, 2);
+        assert!((after - upper).abs() < 0.01, "{name}: the row the tab moved to keeps {upper}, is {after}");
+    }
 }
 
 /// Two dock areas drew a workspace; an edit that leaves its splits as they were, whichever way, does not make the first
