@@ -2169,12 +2169,81 @@ fn office_2016_chart_with_a_text_fallback_keeps_its_size_through_saves() {
     }
 }
 
-/// Guard, not fix proof (it passes before the change too): a fallback that holds a run can't be
-/// written back inside the object's own run, so it is not turned into a chart placeholder.
+/// A package with one box & whisker chart per entry of `fallbacks`, each with its own chart part
+/// and workbook: `None` writes its `mc:AlternateContent` with no `mc:Fallback` (ECMA-376 Part 3,
+/// Markup Compatibility, allows that), `Some(xml)` a fallback holding `xml`.
+fn chartex_fallbacks_docx(fallbacks: &[Option<&str>]) -> Vec<u8> {
+    let (mut body, mut doc_rels, mut overrides, mut parts) = (String::new(), String::new(), String::new(), Vec::new());
+    for (i, fallback) in fallbacks.iter().enumerate() {
+        let n = i + 1;
+        let fallback = fallback.map(|f| format!("<mc:Fallback>{f}</mc:Fallback>")).unwrap_or_default();
+        body.push_str(&format!(
+            r#"<w:p><w:r><mc:AlternateContent><mc:Choice xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex" Requires="cx1"><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="2743200" cy="1371600"/><wp:docPr id="{n}" name="Chart {n}"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="{CHARTEX_NS}"><cx:chart xmlns:cx="{CHARTEX_NS}" r:id="rIdCx{n}"/></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice>{fallback}</mc:AlternateContent></w:r></w:p>"#
+        ));
+        doc_rels.push_str(&format!(
+            r#"<Relationship Id="rIdCx{n}" Type="http://schemas.microsoft.com/office/2014/relationships/chartEx" Target="charts/chartEx{n}.xml"/>"#
+        ));
+        overrides.push_str(&format!(r#"<Override PartName="/word/charts/chartEx{n}.xml" ContentType="{CT_CHARTEX}"/>"#));
+        parts.push((format!("word/charts/chartEx{n}.xml"), CHARTEX_XML.as_bytes().to_vec()));
+        parts.push((
+            format!("word/charts/_rels/chartEx{n}.xml.rels"),
+            format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package" Target="../embeddings/Workbook{n}.xlsx"/></Relationships>"#).into_bytes(),
+        ));
+        parts.push((format!("word/embeddings/Workbook{n}.xlsx"), WORKBOOK.as_bytes().to_vec()));
+    }
+    let doc = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {W_NS}><w:body>{body}</w:body></w:document>"#);
+    let doc_rels = format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{doc_rels}</Relationships>"#);
+    let types = format!(
+        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="xlsx" ContentType="{CT_XLSX}"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>{overrides}</Types>"#
+    );
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", ROOT_RELS.as_bytes()),
+        ("word/document.xml", doc.as_bytes()),
+        ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
+    ];
+    entries.extend(parts.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())));
+    zip(&entries)
+}
+
+/// #7238: an Office 2016 chart with no fallback, or whose fallback is a run, keeps its chart part
+/// and workbook through saves. The run's text is written back as the fallback without the run
+/// around it, so no run is written inside the chart's own run.
 #[test]
-fn office_2016_chart_with_a_run_fallback_is_not_made_a_placeholder() {
-    let d = craft_docx::read(&chartex_text_fallback_docx("<w:r><w:t>Chart not available.</w:t></w:r>")).unwrap();
-    assert!(graphics(&d).is_empty(), "{:?}", graphics(&d));
+fn office_2016_charts_with_no_fallback_or_a_run_fallback_keep_their_parts_through_saves() {
+    let mut d =
+        craft_docx::read(&chartex_fallbacks_docx(&[None, Some(r#"<w:r><w:rPr><w:b/></w:rPr><w:t>Chart not available.</w:t></w:r>"#)])).unwrap();
+    for _ in 0..2 {
+        let g = graphics(&d);
+        assert_eq!(g.len(), 2, "both charts are objects: {g:?}");
+        assert!(!paras(&d).iter().any(|p| p.text.contains("not available")), "the fallback words are not body text");
+        let files = unzip(&craft_docx::write(&d).unwrap());
+        let body = text(&files, "word/document.xml");
+        let rels = text(&files, "word/_rels/document.xml.rels");
+        let ids = attr_values(&body, "cx:chart", "r:id");
+        assert_eq!(ids.len(), 2, "charts lost: {body}");
+        let mut workbooks = Vec::new();
+        for id in &ids {
+            let (kind, target) = rel(&rels, id);
+            assert!(kind.ends_with("/chartEx"), "{kind}");
+            let chart = part_at("word", &target);
+            assert!(text(&files, &chart).contains(r#"layoutId="boxWhisker""#), "{chart}");
+            let (dir, file) = chart.rsplit_once('/').unwrap();
+            let (kind, wb) = rel(&text(&files, &format!("{dir}/_rels/{file}.rels")), "rId1");
+            assert!(kind.ends_with("/package"), "{kind}");
+            let wb = part_at(dir, &wb);
+            assert_eq!(files.get(&wb).map(Vec::as_slice), Some(WORKBOOK.as_bytes()), "{wb}");
+            workbooks.push(wb);
+        }
+        workbooks.dedup();
+        assert_eq!(workbooks.len(), 2, "each chart keeps its own workbook");
+        let fallbacks: Vec<&str> = body.split("<mc:Fallback>").skip(1).map(|s| s.split("</mc:Fallback>").next().unwrap_or("")).collect();
+        assert_eq!(fallbacks.len(), 1, "a chart written with no fallback gets none: {body}");
+        assert!(fallbacks[0].contains("Chart not available."), "{body}");
+        assert!(!fallbacks[0].contains("<w:r>") && !fallbacks[0].contains("<w:r "), "no run inside the chart's run: {body}");
+        let entries: Vec<_> = files.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())).collect();
+        d = craft_docx::read(&zip(&entries)).unwrap();
+    }
 }
 
 #[test]
