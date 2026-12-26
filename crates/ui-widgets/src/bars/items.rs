@@ -682,7 +682,9 @@ impl Component for BarItems {
             access.name(Name::Text(cx.words::<BarWords>().items_actions.as_str().to_owned()));
         }
         if self.laid.as_ref().is_some_and(|laid| laid.more.is_some()) {
-            access.node(MORE, Role::BUTTON).name = Name::Text(cx.words::<BarWords>().items_more.as_str().to_owned());
+            let node = access.node(MORE, Role::BUTTON);
+            node.name = Name::Text(cx.words::<BarWords>().items_more.as_str().to_owned());
+            node.automation_key("more");
         }
         if let Some(laid) = &self.laid {
             for &(index, _) in &laid.shown {

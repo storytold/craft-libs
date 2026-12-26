@@ -75,7 +75,10 @@ pub(super) fn footer<K: TextureKey>(
         // keys step the size.
         let slider =
             ThumbnailSlider::bare(words.thumb_size.clone(), Bind::given(state.settings.zoom), zoom).enabled(view != BinView::List || list_thumb_zoom);
-        let slider = if let Some(key) = super::key(prefix, "iconSize") { slider.automation_key(key) } else { slider };
+        let slider = match super::key(prefix, "iconSize") {
+            Some(key) => slider.track_key(craft_ui::runtime::access::part_key(&key, "track")).automation_key(key),
+            None => slider,
+        };
         slider.show(ui)
     });
     let Some(edit) = edit else { return (events, Vec::new()) };

@@ -2340,6 +2340,20 @@ fn a_switch_column_the_host_names_keys_its_switches_by_the_hosts_part() {
     assert_eq!(tree.key_of(target.node), Some(format!("{track_key}.targeted").as_str()), "the switch is keyed by the host's part");
 }
 
+/// A host may name a switch column's part `name`: that key stays with the column's cells alone, and the header gives up
+/// its own, on a track without that switch too (V1 has no Mute), whose empty cell is still keyed.
+#[trial]
+fn a_switch_part_the_host_names_name_keeps_the_key_to_itself() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.switch_parts = vec![(stack::MUTE, "name")]);
+    for track in ["V1", "A1"] {
+        let row = panel.row(track);
+        let mute = panel.in_row("Mute Track", row);
+        let tree = panel.fixture.tree();
+        assert_eq!(tree.find_key(&format!("timeline.track.{track}.name")), [mute.node], "{track}");
+    }
+}
+
 /// Escape cancels a lane move, a trim and a marquee: the gestures report their cancel, the release after it commits
 /// nothing, and the marquee puts back the selection it began with.
 #[trial]

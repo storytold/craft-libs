@@ -1933,6 +1933,10 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
     }
     let marks = &row.marks;
     let keys = &row.keys;
+    // The strip takes its key from the host's key for the anchor's tab; its overflow button is then `…strip.more`.
+    if let Some((_, key)) = keys.iter().find(|(keyed, _)| *keyed == from) {
+        strip = strip.automation_key(crate::runtime::access::part_key(key, "strip"));
+    }
     let strip = strip.show_items(ui, &source, &mut |key, _| strip_tab(key, tabs.iter().find(|tab| &tab.key == key), marks, keys, &env));
     // A click on the shown tab picks it too: the strip keeps key focus where it was, so the pick is the host's only
     // word that the user chose the panel.

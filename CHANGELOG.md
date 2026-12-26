@@ -3106,6 +3106,19 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A field that turns read-only while text is composed in it shows its value again, without the composing text, also when
   the focus has just left it.
 
+### More controls of shared widgets have automation keys
+
+- `ThumbnailSlider`: the step buttons of a keyed slider are `<key>.smaller` and `<key>.larger`. The new
+  `ThumbnailSlider::track_key` keys its track.
+- `BarItems`: the More button of a keyed strip is `<key>.more`.
+- `MediaBin` with an automation prefix: each search action is `<prefix>.searchAction.<command>` and the zoom track is
+  `<prefix>.iconSize.track`.
+- Docking: a group's tab strip is `<tab key>.strip`, after the host's `source_key` for the tab of the panel that names
+  the group, and its overflow button is `<tab key>.strip.more`.
+- Timeline: a track header's name in its own column is `<track key>.name`, as the name above the switches already was.
+  Where the host's `switch_parts` names a switch column of the header `name`, that column's cells keep the key, also on
+  a track without that switch, and the header gets none.
+
 ### craft-ui-widgets
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the

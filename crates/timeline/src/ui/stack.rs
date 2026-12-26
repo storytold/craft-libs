@@ -971,6 +971,8 @@ pub struct TrackStack<'a> {
     /// `AltWheel::Pane` each row takes the Alt wheel as its height steps (`TrackEvent::height_steps`); under
     /// `AltWheel::Zoom`, also outside a view, the rows leave it to the view's zoom.
     alt_wheel: AltWheel,
+    /// The switch columns whose cells the host's part keys `<track key>.name` ([`HeaderColumns::switch_parts`]).
+    name_switches: Vec<ColumnKey>,
     /// Where the cursor stands after this pass's keys, for the rows to paint; `None` while it is off.
     shown: Option<(Tick, TrackId)>,
     /// The stack shows its focus ring: the rows ring the cursor's cell only then, as every component's ring shows.
@@ -1034,6 +1036,12 @@ impl<'a> TrackStack<'a> {
             scroll: None,
             cursor: None,
             alt_wheel: AltWheel::Zoom,
+            name_switches: header
+                .switch_parts
+                .iter()
+                .filter(|(column, part)| *part == "name" && header.switches.contains(column))
+                .map(|(column, _)| column.clone())
+                .collect(),
             shown: None,
             ringed: false,
             activated: None,
@@ -1284,7 +1292,9 @@ impl Collection for TrackStack<'_> {
     /// when it is the cursor's row and the stack shows its focus ring.
     fn dress<'r>(&self, row: Self::Item<'r>, _: &craft_ui::contract::RowState) -> Self::Item<'r> {
         let cursor = self.shown.filter(|(_, track)| self.ringed && *track == row.track.id).map(|(at, _)| at);
-        TrackRow { alt_pane: self.alt_wheel == AltWheel::Pane, cursor, ..row }
+        // The collection keys every toggle cell of a row, also one whose track has no such switch.
+        let name_taken = self.name_switches.iter().any(|column| row.cell(column).is_some());
+        TrackRow { alt_pane: self.alt_wheel == AltWheel::Pane, cursor, name_taken, ..row }
     }
 }
 
@@ -1362,6 +1372,8 @@ pub struct TrackRow<'r> {
     alt_pane: bool,
     /// The time of the cell cursor when it stands on this row; the stack sets it (`dress`).
     cursor: Option<Tick>,
+    /// A switch column's cell in this row is keyed `<track key>.name` by the host's part; the stack sets it (`dress`).
+    name_taken: bool,
     /// The group whose header row this is ([`TrackRow::group`]); `track` is then its header as a track.
     group: Option<&'r TrackGroup<'r>>,
     event: TrackEvent,
@@ -1383,6 +1395,7 @@ impl<'r> TrackRow<'r> {
             name_above: None,
             alt_pane: false,
             cursor: None,
+            name_taken: false,
             group: None,
             event: TrackEvent::default(),
         }
@@ -1692,6 +1705,11 @@ impl Component for TrackRow<'_> {
         if self.cell(&NAME).is_some() {
             let node = access.node(HEADER, Role::BUTTON);
             node.name = Name::Text(self.track.name.to_owned());
+            // The header gives the key up to the name part below under `HeaderLayout::NameAbove`, and to a switch
+            // column's cell that the host's part keys `name`.
+            if self.name_above.is_none() && !self.name_taken {
+                node.automation_key("name");
+            }
             node.description = Some(words.track_expand.fill(&[("track", self.track.name)]));
             if let Some(detail) = self.track.detail.filter(|_| self.two_lines) {
                 node.value(detail);

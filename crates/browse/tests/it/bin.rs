@@ -808,3 +808,26 @@ fn freeform_still_positions_clips_on_background_or_other_clips() {
         assert!(matches!(events.as_slice(), [BinEvent::FreeformMoved { keys, .. }] if keys == &[10]), "{events:?}");
     }
 }
+
+/// The buttons after the search field and the track of the zoom slider are found under the bin's prefix.
+#[trial]
+fn a_bins_search_buttons_and_zoom_track_are_keyed() {
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::commands::CommandRef;
+    let mut state = BinState::<u32>::default();
+    state.settings.view = BinView::Icon;
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = MediaBin::new("Project", Bind::bound(&mut state), &Project)
+            .automation_prefix("project")
+            .search_actions([(craft_behavior::IconId::new("search"), CommandRef::new("edit.find"))])
+            .show(ui);
+    });
+    fixture.command_state(CommandRef::new("edit.find"), craft_ui::runtime::commands::CommandState::new());
+    fixture.room(vec2(600.0, 700.0)).settle();
+    let tree = fixture.tree();
+    for (key, role) in [("project.searchAction.edit.find", Role::BUTTON), ("project.iconSize.track", Role::SLIDER)] {
+        let nodes = tree.find_key(key);
+        assert_eq!(nodes.len(), 1, "{key} names one node");
+        assert_eq!(tree.role_of(nodes[0]), Some(role), "{key}");
+    }
+}

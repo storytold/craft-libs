@@ -3,7 +3,7 @@
 use craft_behavior::{IconId, PartKey};
 use craft_ui::bars::{BarItem, BarItems, BarWords, ItemDisplay, MoreMenu};
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{ContextMenuRequest, Role, Show as _, ShowContainer as _};
+use craft_ui::contract::{ContextMenuRequest, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::commands::{CommandRef, CommandSet as _, EditCommands};
 use craft_ui::runtime::env::{Env, Label};
@@ -287,4 +287,15 @@ fn an_items_own_label_and_icon_replace_its_commands_in_the_strip_and_in_more() {
         let after = icon_textures(&fixture.frame_shapes(), row.rect);
         assert_ne!(before, after, "the separately built overflow row follows the item's chosen icon");
     }
+}
+
+/// The More button of a keyed strip is found by `<strip key>.more`.
+#[trial]
+fn the_overflow_button_of_a_strip_of_items_has_its_own_key() {
+    let mut fixture = Fixture::new(|ui| {
+        BarItems::new(vec![BarItem::new(EditCommands::Undo)]).more(MoreMenu::Every).automation_key("history").show(ui);
+    });
+    fixture.room(Vec2::new(300.0, 80.0)).settle();
+    let more = fixture.by_label("More").expect("More shows with the every-item menu");
+    assert_eq!(fixture.tree().find_key("history.more"), [more.node]);
 }
