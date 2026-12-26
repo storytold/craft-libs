@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use craft_font_manager::glyphs::{CellInfo, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings};
+use craft_font_manager::glyphs::{CellInfo, FontType, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings};
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::testing::pointer;
@@ -461,4 +461,30 @@ fn opening_and_resizing_build_the_tiles_in_view_however_many_glyphs_the_font_has
     assert!(small_open < 1000, "opening builds fewer tiles than the font's 1000 glyphs: {small_open}");
     assert_eq!(large_open, small_open, "opening over a font ten times larger builds the same tiles");
     assert_eq!(large_resize, small_resize, "resizing over a font ten times larger builds the same tiles");
+}
+
+/// storytold/photocraft#30334: the font list shows and says each family's type.
+#[trial]
+fn the_font_list_says_each_familys_type() {
+    let families = ["Still", "Sliding", "Unknown"].map(str::to_owned);
+    let types = [Some(FontType::OpenType), Some(FontType::Variable)];
+    let (mut family, mut style, mut settings) = ("Sliding".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+    let mut fx = Fixture::new(move |ui| {
+        GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
+            .families(&families)
+            .family_types(&types)
+            .show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    let says = |fx: &Fixture, label: &str| {
+        let node = fx.by_label(label).unwrap_or_else(|| panic!("missing {label}")).node;
+        fx.tree().description_of(node).unwrap_or_default().to_string()
+    };
+    assert!(says(&fx, "Font").contains("Variable font"), "the closed list says the shown family's type");
+    let font = fx.by_label("Font").expect("the Font picker");
+    fx.click(&font).settle();
+    assert!(says(&fx, "Still").contains("OpenType font"));
+    assert!(says(&fx, "Sliding").contains("Variable font"));
+    assert!(!says(&fx, "Unknown").contains("font"), "a family without a type has no mark");
 }

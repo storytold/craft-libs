@@ -46,6 +46,8 @@ craft_ui::words! {
         no_text: "glyphs.noText" = "Edit text to insert glyphs";
         loading: "glyphs.loading" = "Loading fonts…";
         font: "glyphs.font" = "Font";
+        open_type_font: "glyphs.openTypeFont" = "OpenType font";
+        variable_font: "glyphs.variableFont" = "Variable font";
         category: "glyphs.category" = "Category";
         grid: "glyphs.grid" = "Glyphs";
         count: count "glyphs.count" = "{n} glyph" | "{n} glyphs";
@@ -72,6 +74,32 @@ craft_ui::words! {
         letterlike: "glyphs.categoryLetterlike" = "Letterlike Symbols";
         scripts: "glyphs.categoryScripts" = "Superscripts and Subscripts";
         ornaments: "glyphs.categoryOrnaments" = "Ornaments";
+    }
+}
+
+/// The type of a family's fonts, which the panel's font list shows as an icon before the family's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FontType {
+    /// OpenType fonts without variation axes, whatever their outlines.
+    OpenType,
+    /// Variable fonts.
+    Variable,
+}
+
+impl FontType {
+    fn icon(self) -> IconId {
+        IconId::new(match self {
+            FontType::OpenType => "font_format_opentype",
+            FontType::Variable => "font_format_variable",
+        })
+    }
+
+    fn name(self, words: &GlyphsWords) -> &Label {
+        match self {
+            FontType::OpenType => &words.open_type_font,
+            FontType::Variable => &words.variable_font,
+        }
     }
 }
 
@@ -460,6 +488,10 @@ pub struct GlyphsPanel<'a> {
     /// The families the font list offers.
     #[prop]
     families: &'a [String],
+    /// The type of each of the [`families`](GlyphsPanel::families), in their order: its row shows the type's icon and
+    /// says its name. A family with `None` or past the end has no icon.
+    #[prop]
+    family_types: &'a [Option<FontType>],
     /// The styles of the family, for the style list.
     #[prop]
     styles: &'a [String],
@@ -494,6 +526,7 @@ impl<'a> GlyphsPanel<'a> {
             style,
             settings,
             families: &[],
+            family_types: &[],
             styles: &[],
             can_insert: false,
             marked: None,
@@ -511,6 +544,7 @@ impl<'a> GlyphsPanel<'a> {
             mut style,
             settings,
             families,
+            family_types,
             styles,
             can_insert,
             marked: marked_cell,
@@ -577,8 +611,25 @@ impl<'a> GlyphsPanel<'a> {
                 if families.is_empty() {
                     Text::new(face_family.clone()).show(ui);
                 } else {
-                    let entries: Vec<Entry<String>> = families.iter().map(|name| Entry::new(name.clone(), name.clone())).collect();
+                    let types = family_types.iter().copied().chain(std::iter::repeat(None));
+                    let entries: Vec<Entry<String>> = families
+                        .iter()
+                        .zip(types)
+                        .map(|(name, font_type)| {
+                            let entry = Entry::new(name.clone(), name.clone());
+                            match font_type {
+                                Some(font_type) => entry.icon(font_type.icon()).description(font_type.name(&words).clone()),
+                                None => entry,
+                            }
+                        })
+                        .collect();
+                    // The closed list shows the family's icon too, so it says the type as its row does.
+                    let held_type = families.iter().position(|name| *name == face_family).and_then(|at| *family_types.get(at)?);
                     let picker = Select::new(words.font.clone(), Bind::bound(&mut face_family), &entries).id(picker_ids.with("font")).searchable();
+                    let picker = match held_type {
+                        Some(font_type) => picker.description(font_type.name(&words).as_str()),
+                        None => picker,
+                    };
                     let picker = if compact { picker.sizing(Sizing::FillWidth) } else { picker };
                     picker.show(ui);
                 }
