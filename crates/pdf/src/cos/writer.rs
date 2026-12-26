@@ -187,6 +187,19 @@ pub(super) fn keyless_check(doc: &Document) -> Result<(), CosError> {
         }
         return refuse("an edited or added embedded file can't be encrypted");
     }
+    // An edit of the catalog's `/Metadata` that moves `/EncryptMetadata false`'s clear scope onto or
+    // off a stream held as stored: that stream would have to be written as what it reads as, and
+    // only the key knows it. Written as it is, a reader with the password would take its ciphertext
+    // for the metadata in the clear (see `rewrite_moved_metadata`).
+    if crate::cos::security::metadata_scope_moved(doc).into_iter().any(|num| {
+        let o = doc.get(ObjRef::new(num, doc.generation(num)));
+        matches!(&*o, Object::Stream(s) if doc.reads_as_stored_at(num, s))
+    }) {
+        if !locked {
+            return Err(unsupported_stream());
+        }
+        return refuse("the document's metadata can't be moved onto or off an encrypted stream");
+    }
     Ok(())
 }
 
@@ -223,6 +236,48 @@ pub(super) fn write_indirect(num: u32, generation: u16, o: &Object, out: &mut Ve
     let _ = writeln!(out, "{num} {generation} obj");
     serialize(o, out);
     out.extend_from_slice(b"\nendobj\n");
+}
+
+/// A document whose `/Encrypt` is there but can't be read ([`Document::encryption_unreadable`])
+/// holds data nothing can decrypt. Written without the `/Encrypt` that data would never decrypt
+/// again; written with it, whatever is written new would be in the clear where readers decrypt.
+/// Either way the file would lose data, so it isn't written (ISO 32000-2 §7.6.1: an encrypted
+/// document's strings and streams are read through its encryption dictionary).
+fn unreadable_encryption_check(doc: &Document) -> Result<(), CosError> {
+    if doc.encryption_unreadable() {
+        return Err(CosError::Security(
+            "the document's encryption dictionary (/Encrypt) is damaged and can't be read, so what it encrypts can't be decrypted: saving would write a file whose encrypted content could never be read again".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// With `/EncryptMetadata false` the stream the catalog's `/Metadata` names is the one in the
+/// clear (ISO 32000-2 Table 21), and a reader of the saved file asks the catalog as saved. An edit
+/// that points `/Metadata` at another stream changes that for both streams: written as the file
+/// holds them, the one named now would be read in the clear while it is ciphertext, and the one
+/// named before decrypted while it is plaintext. An incremental save writes both again, from what
+/// they read as, so each is written as the saved catalog has it. A stream held as stored has
+/// nothing it reads as, and stays as it is.
+///
+/// The stream is set with [`Document::set_existing`], which keeps both generations of a damaged
+/// object whose cross-reference entry and header disagree, so a catalog naming it by either still
+/// reaches it; such an object then needs a full save, which the caller checks for afterwards.
+fn rewrite_moved_metadata(doc: &mut Document) {
+    for num in crate::cos::security::metadata_scope_moved(doc) {
+        if doc.overlay_entries().any(|(n, _, _)| n == num) {
+            continue; // edited: written anyway, as the saved catalog has it
+        }
+        let r = ObjRef::new(num, doc.generation(num));
+        let o = doc.get(r);
+        if let Object::Stream(s) = &*o
+            && !doc.reads_as_stored_at(num, s)
+        {
+            // `doc.get(r)` returned a stream, so `r` is a live reference and this can't fail; if
+            // it ever did, the stream would be left as the file holds it, as before the move.
+            let _ = doc.set_existing(r, (*o).clone());
+        }
+    }
 }
 
 /// Options for saving.
@@ -283,12 +338,17 @@ pub fn write_incremental(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, 
         return Err(CosError::ReadOnlyLimit);
     }
     keyless_check(doc)?;
+    unreadable_encryption_check(doc)?;
     // Reconstructed files have no chain to append to; added or removed encryption must
     // rewrite every object; redaction must not leave the old revision behind. All need a full save.
     if doc.reconstructed() || doc.encryption_changed() || doc.full_save_required() {
         return write_full(doc, opts);
     }
     let mut doc = doc.clone();
+    rewrite_moved_metadata(&mut doc);
+    if doc.full_save_required() {
+        return write_full(&doc, opts);
+    }
     stamp_mod_date(&mut doc, opts);
     let original = doc.bytes().clone();
     // The revision is written on its own and joined to the original at the end, so the result is
@@ -469,6 +529,7 @@ fn full_save<W: Write>(doc: &Document, opts: &SaveOptions, sink: Option<W>) -> R
         return Err(CosError::ReadOnlyLimit);
     }
     keyless_check(doc)?;
+    unreadable_encryption_check(doc)?;
     // Renumbering breaks a key that mixes in the object number.
     if doc.security().is_some_and(|h| !h.has_key() && !h.survives_renumbering()) {
         return Err(CosError::Security(
