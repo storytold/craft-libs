@@ -1,7 +1,7 @@
 //! Tests of the Curvature Pen's handles.
 
 use craft_ui::testing::trial;
-use kurbo::Point;
+use kurbo::{CubicBez, ParamCurve, ParamCurveDeriv, Point};
 
 use super::curvature::{carried_handles, curvature_handles};
 
@@ -9,21 +9,136 @@ fn p(x: f64, y: f64) -> Point {
     Point::new(x, y)
 }
 
-// An inner anchor's handles are collinear, parallel to the neighbours' chord, and a third of the
-// distance to each neighbour long (uneven spacing).
+// Anchors on a circle give that circle, open or closed; the old rule drew a pointed arch (photocraft#12698).
 #[trial]
-fn curvature_handles_are_collinear_and_one_third_of_the_neighbour_distance() {
-    let a = [p(0.0, 0.0), p(30.0, 40.0), p(120.0, 40.0), p(150.0, 0.0)];
-    let h = curvature_handles(&a, &[], false);
-    assert_eq!(h.len(), 4);
-    let (i, o) = h[1];
-    let chord = a[2] - a[0];
-    let cross = |u: kurbo::Vec2, v: kurbo::Vec2| u.x * v.y - u.y * v.x;
-    assert!(cross(o - a[1], chord).abs() < 1e-9);
-    assert!(cross(i - a[1], chord).abs() < 1e-9);
-    assert!((a[1].distance(i) - a[1].distance(a[0]) / 3.0).abs() < 1e-9);
-    assert!((a[1].distance(o) - a[1].distance(a[2]) / 3.0).abs() < 1e-9);
-    assert!((a[1] - i).dot(o - a[1]) > 0.0);
+fn anchors_on_a_circle_give_its_arc() {
+    let circle = [p(0.0, 0.0), p(100.0, 0.0), p(100.0, 100.0), p(0.0, 100.0)];
+    for (anchors, closed) in [(&circle[..3], false), (&circle[..], false), (&circle[..], true)] {
+        let h = curvature_handles(anchors, &[], closed);
+        for i in 0..if closed { anchors.len() } else { anchors.len() - 1 } {
+            let j = (i + 1) % anchors.len();
+            let segment = CubicBez::new(anchors[i], h[i].1, h[j].0, anchors[j]);
+            for t in [0.2, 0.5, 0.8] {
+                let radius = segment.eval(t).distance(p(50.0, 50.0));
+                assert!((radius - 50.0 * 2f64.sqrt()).abs() < 0.5, "segment {i} at {t}: {radius}");
+            }
+        }
+    }
+}
+
+// A path that turns back and forth: smooth at every anchor, bent more tightly there than between them, and a new
+// anchor changes only the handles of the anchors near it (photocraft#12698).
+#[trial]
+fn a_zigzag_is_smooth_and_a_new_anchor_changes_only_the_ones_near_it() {
+    let anchors = [p(0.0, 60.0), p(50.0, 0.0), p(120.0, 80.0), p(170.0, 10.0), p(260.0, 90.0)];
+    let four = curvature_handles(&anchors[..4], &[], false);
+    let five = curvature_handles(&anchors, &[], false);
+    assert_eq!(four[..2], five[..2], "the first two anchors keep their handles");
+    assert_ne!(four[2], five[2]);
+    for i in 1..4 {
+        let (before, after) = (anchors[i] - five[i].0, five[i].1 - anchors[i]);
+        assert!(before.cross(after).abs() < 1e-6 && before.dot(after) > 0.0, "anchor {i} is smooth");
+    }
+    let segment = CubicBez::new(anchors[1], five[1].1, five[2].0, anchors[2]);
+    let bend = |t: f64| {
+        segment.deriv().eval(t).to_vec2().cross(segment.deriv().deriv().eval(t).to_vec2()).abs() / segment.deriv().eval(t).to_vec2().hypot().powi(3)
+    };
+    assert!(bend(0.0) > bend(0.25) && bend(1.0) > bend(0.75), "the bend is at the anchors");
+}
+
+// Dragging an anchor past sharp folds moves the curve along with it; it never snaps from one step to the next.
+#[trial]
+fn a_dragged_anchor_never_makes_the_curve_snap() {
+    let middle = |y: f64| {
+        let anchors = [p(100.0, 300.0), p(250.0, 150.0), p(400.0, 300.0), p(599.5, y)];
+        let h = curvature_handles(&anchors, &[], true);
+        [0, 1, 2, 3].map(|i| CubicBez::new(anchors[i], h[i].1, h[(i + 1) % 4].0, anchors[(i + 1) % 4]).eval(0.5))
+    };
+    let mut last = middle(200.0);
+    for step in 1..=400 {
+        let now = middle(200.0 + f64::from(step) * 0.5);
+        for (i, (a, b)) in last.iter().zip(&now).enumerate() {
+            assert!(a.distance(*b) < 10.0, "segment {i} snaps at step {step}: {a:?} to {b:?}");
+        }
+        last = now;
+    }
+}
+
+// A corner point splits the curve: each part is the curve of its own anchors, and a part of two is straight
+// (photocraft#12699).
+#[trial]
+fn a_corner_splits_the_curve_into_the_curves_of_its_parts() {
+    let anchors = [p(0.0, 60.0), p(50.0, 0.0), p(120.0, 80.0), p(170.0, 10.0), p(260.0, 90.0)];
+    let split = curvature_handles(&anchors, &[false, false, true], false);
+    let (left, right) = (curvature_handles(&anchors[..3], &[], false), curvature_handles(&anchors[2..], &[], false));
+    assert_eq!(split[..2], left[..2]);
+    assert_eq!(split[2], (left[2].0, right[0].1), "the corner has the end handle of each part");
+    assert_eq!(split[3..], right[1..]);
+
+    // One corner of a closed path: the open curve from it all the way around to it.
+    let around: Vec<Point> = [2, 3, 4, 0, 1, 2].map(|i| anchors[i]).to_vec();
+    let (closed, open) = (curvature_handles(&anchors, &[false, false, true], true), curvature_handles(&around, &[], false));
+    assert_eq!(closed[2], (open[5].0, open[0].1));
+    assert_eq!([closed[3], closed[4], closed[0], closed[1]], open[1..5]);
+
+    // A corner beside an open end: a straight part.
+    let h = curvature_handles(&anchors, &[false, true], false);
+    let chord = anchors[1] - anchors[0];
+    for d in [h[0].1 - anchors[0], anchors[1] - h[1].0] {
+        assert!(d.cross(chord).abs() < 1e-9 && d.dot(chord) > 0.0, "{d:?}");
+    }
+}
+
+// Anchors in a row that then bend stay smooth: no handle shrinks to nothing, which would be a kink.
+#[trial]
+fn a_straight_run_that_starts_to_bend_has_no_kink() {
+    let anchors = [p(0.0, 0.0), p(50.0, 0.0), p(100.0, 0.0), p(150.0, 0.0), p(200.0, 90.0)];
+    let h = curvature_handles(&anchors, &[], false);
+    for i in 1..4 {
+        let (before, after) = (anchors[i] - h[i].0, h[i].1 - anchors[i]);
+        assert!(before.hypot() > 5.0 && after.hypot() > 5.0, "anchor {i}: {:?}", h[i]);
+        assert!(before.cross(after).abs() < 1e-6 && before.dot(after) > 0.0, "anchor {i} is smooth");
+    }
+}
+
+// Anchors that come into line where the path turns back: the handles do not jump as the fold becomes exact, be the last
+// anchor on that line (no handles at a fold then) or off it.
+#[trial]
+fn an_exact_fold_has_the_handles_of_a_narrow_one() {
+    for (last, closed) in [(p(200.0, 0.0), false), (p(200.0, 0.0), true), (p(100.0, 1000.0), false)] {
+        let handles = |moved: usize, y: f64| {
+            let mut anchors = [p(0.0, 0.0), p(100.0, 0.0), p(10.0, 0.0), last];
+            anchors[moved].y += y;
+            curvature_handles(&anchors, &[], closed)
+        };
+        let exact = handles(0, 0.0);
+        if last.y == 0.0 {
+            assert_eq!(exact[1..3], [(p(100.0, 0.0), p(100.0, 0.0)), (p(10.0, 0.0), p(10.0, 0.0))]);
+        }
+        for (moved, y) in (0..4).flat_map(|i| [(i, 1e-5), (i, -1e-5)]) {
+            for (i, (a, b)) in exact.iter().zip(handles(moved, y)).enumerate() {
+                assert!(a.0.distance(b.0) < 0.1 && a.1.distance(b.1) < 0.1, "{last:?} {closed}, anchor {moved} at {y}: {i} {a:?} {b:?}");
+            }
+        }
+    }
+}
+
+// Coincident, collinear and doubled-back anchors give finite handles no longer than their segment.
+#[trial]
+fn degenerate_anchors_give_finite_handles() {
+    let (a, b, c) = (p(0.0, 0.0), p(50.0, 0.0), p(100.0, 0.0));
+    let runs: [&[Point]; 7] =
+        [&[a, a, a], &[a, a, b, c], &[a, b, c], &[a, b, a, b], &[a, b, b, p(50.0, 80.0)], &[a, c, b, c, a], &[a, b, c, p(150.0, 90.0)]];
+    for run in runs {
+        for closed in [false, true] {
+            let h = curvature_handles(run, &[], closed);
+            for i in 0..run.len() {
+                let (next, before) = ((i + 1) % run.len(), (i + run.len() - 1) % run.len());
+                let (into, out) = (h[i].0.distance(run[i]), h[i].1.distance(run[i]));
+                assert!(into <= run[before].distance(run[i]) + 1e-9 && out <= run[next].distance(run[i]) + 1e-9, "{run:?} {closed}: {h:?}");
+            }
+        }
+    }
 }
 
 // A path carried on keeps its kept knots: extended and open, the run restarts at the last kept knot, whose out handle
@@ -62,4 +177,19 @@ fn a_carried_run_keeps_the_kept_knots_and_bends_knot_0_in_line_when_closed() {
     let toward = flat[1].0;
     let want = anchor + (anchor - toward) / anchor.distance(toward) * anchor.distance(bent);
     assert!(closed[0].0.distance(want) < 1e-9, "{:?} vs {want:?}", closed[0].0);
+}
+
+// Whether anchors lie on one line does not depend on the scale of the coordinates, so a drawing in huge units has the
+// handles of the same drawing in small ones.
+#[trial]
+fn the_handles_do_not_depend_on_the_scale_of_the_coordinates() {
+    let shape = [p(100.0, 0.0), p(0.0, 0.0), p(10.0, 0.001), p(50.0, 70.0)];
+    let unit = curvature_handles(&shape, &[], false);
+    for scale in [1e-90, 1e77] {
+        let scaled = shape.map(|a| p(a.x * scale, a.y * scale));
+        for (i, (want, got)) in unit.iter().zip(curvature_handles(&scaled, &[], false)).enumerate() {
+            let back = |h: Point| p(h.x / scale, h.y / scale);
+            assert!(want.0.distance(back(got.0)) < 1e-3 && want.1.distance(back(got.1)) < 1e-3, "scale {scale}, anchor {i}: {want:?} {got:?}");
+        }
+    }
 }

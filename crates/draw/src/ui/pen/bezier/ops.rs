@@ -5,7 +5,7 @@
 use kurbo::{ParamCurve, Point, Vec2};
 
 use super::model::{EditPath, EditSubpath, HandleSide, Knot, KnotRef, PathEdit};
-use crate::geometry::curvature::carried_handles;
+use crate::geometry::curvature::{carried_handles, keeps_handles};
 
 fn lerp(a: Point, b: Point, t: f64) -> Point {
     a + (b - a) * t
@@ -92,27 +92,58 @@ impl EditSubpath {
         true
     }
 
-    /// The Curvature reflow: every smooth knot's handles become
+    /// The Curvature reflow of a finished path: the knots' handles become
     /// [`curvature_handles`](crate::geometry::curvature::curvature_handles) of the subpath's
-    /// anchors, with the corner knots (`!smooth`) as corners and `closed` as it is. Corner knots
-    /// keep their own handles.
+    /// anchors, with the corner knots (`!smooth`) as corners and `closed` as it is. The corners' handles that
+    /// [`keeps_handles`] names stay: they may be set by hand.
     pub fn reflow(&mut self) {
+        let corners = self.corners();
+        let held: Vec<(Point, Point)> = self.knots.iter().map(|k| (k.in_ctrl, k.out_ctrl)).collect();
         self.reflow_kept(0);
+        let n = self.knots.len();
+        for (i, (k, held)) in self.knots.iter_mut().zip(held).enumerate() {
+            let (into, out) = keeps_handles(n, &corners, self.closed, i);
+            if into {
+                k.in_ctrl = held.0;
+            }
+            if out {
+                k.out_ctrl = held.1;
+            }
+        }
     }
 
-    /// The reflow of a subpath whose first `kept` knots keep their handles
+    /// The reflow of a path being drawn, whose first `kept` knots keep their handles
     /// ([`carried_handles`](crate::geometry::curvature::carried_handles)): a path the Curvature Pen
     /// carries on does not bend the knots it had.
     pub fn reflow_kept(&mut self, kept: usize) {
         let anchors: Vec<Point> = self.knots.iter().map(|k| k.anchor).collect();
-        let corners: Vec<bool> = self.knots.iter().map(|k| !k.smooth).collect();
         let held: Vec<(Point, Point)> = self.knots.iter().take(kept).map(|k| (k.in_ctrl, k.out_ctrl)).collect();
-        let fresh = carried_handles(&anchors, &corners, self.closed, &held);
+        let fresh = carried_handles(&anchors, &self.corners(), self.closed, &held);
         for (k, (in_ctrl, out_ctrl)) in self.knots.iter_mut().zip(fresh) {
-            if k.smooth {
-                k.in_ctrl = in_ctrl;
-                k.out_ctrl = out_ctrl;
-            }
+            k.in_ctrl = in_ctrl;
+            k.out_ctrl = out_ctrl;
+        }
+    }
+
+    fn corners(&self) -> Vec<bool> {
+        self.knots.iter().map(|k| !k.smooth).collect()
+    }
+
+    /// Makes the segments between the new corner `knot` and corners beside it straight: the other corner's handle was
+    /// the end of the curve that is gone. An open path's end keeps its own.
+    fn straighten_beside_corner(&mut self, knot: usize) {
+        let (n, corners) = (self.knots.len(), self.corners());
+        if n < 3 || !corners[knot] {
+            return;
+        }
+        let inner = |i: usize| self.closed || (i > 0 && i + 1 < n);
+        let (before, after) = ((knot + n - 1) % n, (knot + 1) % n);
+        let (straight_before, straight_after) = (corners[before] && inner(before), corners[after] && inner(after));
+        if straight_before {
+            self.knots[before].out_ctrl = self.knots[before].anchor;
+        }
+        if straight_after {
+            self.knots[after].in_ctrl = self.knots[after].anchor;
         }
     }
 }
@@ -141,7 +172,7 @@ impl PathEdit {
     /// - `PullAnchor`: [`EditSubpath::insert_at`], then the new anchor moved by `by`, its out handle at
     ///   `out` and its in handle at `in_ctrl` (a corner), or mirrored through the moved anchor (smooth).
     ///   Nothing changes when the offset, moved anchor or a resulting handle is not finite.
-    /// - `ToggleCurvature`: a smooth knot becomes a corner with retracted handles, a corner
+    /// - `ToggleCurvature`: a smooth knot becomes a corner that splits the curve, a corner
     ///   becomes smooth, then the subpath reflows.
     /// - `DuplicateSubpath`: a copy of the subpath goes last and moves, with its handles, by `by`;
     ///   the source stays.
@@ -308,6 +339,7 @@ impl PathEdit {
                 let sp = &mut path.subpaths[knot.subpath];
                 let k = &mut sp.knots[knot.knot];
                 *k = if k.smooth { Knot::corner(k.anchor) } else { Knot { smooth: true, ..*k } };
+                sp.straighten_beside_corner(knot.knot);
                 sp.reflow();
             }
         }
