@@ -155,6 +155,7 @@ craft_ui::words! {
         metadata_none: "saveForWeb.metadataNone" = "None";
         metadata_copyright: "saveForWeb.metadataCopyright" = "Copyright";
         metadata_contact: "saveForWeb.metadataContact" = "Copyright and Contact Info";
+        metadata_all_except_camera: "saveForWeb.metadataAllExceptCameraInfo" = "All Except Camera Info";
         metadata_all: "saveForWeb.metadataAll" = "All";
         image_size: "saveForWeb.imageSize" = "Image Size";
         width: "saveForWeb.width" = "Width";

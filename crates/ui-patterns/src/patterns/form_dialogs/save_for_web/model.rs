@@ -131,6 +131,8 @@ pub enum WebMetadata {
     Copyright,
     /// The copyright notice and contact details.
     CopyrightAndContact,
+    /// All metadata except the camera information (the photo's EXIF: camera, date taken, location).
+    AllExceptCameraInfo,
     /// All metadata.
     All,
 }

@@ -641,6 +641,7 @@ fn metadata_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOp
         Entry::new(WebMetadata::None, words.metadata_none.clone()),
         Entry::new(WebMetadata::Copyright, words.metadata_copyright.clone()),
         Entry::new(WebMetadata::CopyrightAndContact, words.metadata_contact.clone()),
+        Entry::new(WebMetadata::AllExceptCameraInfo, words.metadata_all_except_camera.clone()),
         Entry::new(WebMetadata::All, words.metadata_all.clone()),
     ];
     row(ui, &words.metadata, "metadata", |ui| {
