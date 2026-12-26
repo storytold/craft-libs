@@ -56,6 +56,7 @@ craft_ui::words! {
         navigator_horizontal: "navigator.horizontal" = "Visible area horizontal position";
         navigator_vertical: "navigator.vertical" = "Visible area vertical position";
         navigator_zoom: "navigator.zoom" = "Zoom";
+        navigator_zoom_slider: "navigator.zoomSlider" = "Zoom slider";
         // l4e-navpanel
         navigator_preview: "navigator.preview" = "Document preview";
     }

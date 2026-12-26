@@ -105,7 +105,8 @@ impl<'a> NavigatorZoomRow<'a> {
                 Slider::new(Bind::given(device), low..=high)
                     .id(slider_id)
                     .scale(SliderScale::Log)
-                    .label(zoom_label.clone())
+                    .label(words.navigator_zoom_slider.clone())
+                    .tooltip(words.navigator_zoom_slider.clone())
                     .value_text(units.zoom_percent(scheme.percent(device)))
                     .sizing(Sizing::FillWidth)
             };
