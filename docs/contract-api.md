@@ -2115,6 +2115,8 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn lead_to(&self) -> Option<&Self::Key>`. A one-shot request to move the lead to an item, taken before the pass's keys act on the lead.
   - `fn item_layout(&self, source: &dyn ItemSource<Self::Key>, width: f32, cx: &StyleCx<'_>) -> Self::ItemLayout`. The layout of `source` at `width`.
   - `fn item_layout_in_room(&self, _previous: Option<Self::ItemLayout>, source: &dyn ItemSource<Self::Key>, room: Vec2, _item: Option<Vec2>, cx: &StyleCx<'_>,) -> Self::ItemLayout`. The layout of `source` in `room`, given the layout of the last pass.
+  - `fn layout_beside_bar(&self, _layout: &Self::ItemLayout, _bar: f32) -> Option<Self::ItemLayout>`. `layout` made `bar` narrower and no higher, for rows that lie beside the scroll bar while it shows: a grid whose tiles fill the width answers it, so the bar covers no tile.
+  - `fn layout_settled(&self, _layout: &Self::ItemLayout)`. Told which layout the rows use once `layout_beside_bar` gave one: that layout, also where its rows then fit and no scroll bar shows, or the one across the full width where the rows fit at that width.
   - `fn measures_items(&self) -> bool`. Whether the layout sizes its items from their own measure: the items step measures every item at its ideal size and hands the largest to `item_layout_in_room` and `ideal_width`.
   - `fn width_from_items(&self) -> bool`. Whether the width the collection asks for, where its body does not give it one, holds its widest row.
   - `fn dress_inputs(&self) -> u64`. What `dress` reads of the collection, hashed: a kept measure of the items serves only while it is the same.
