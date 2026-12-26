@@ -5267,7 +5267,6 @@ dependencies = [
 name = "craft-ui-shell"
 version = "0.1.0"
 dependencies = [
- "craft-appkit",
  "craft-behavior",
  "craft-host",
  "craft-i18n",

@@ -10,6 +10,7 @@
 //! comes forward next, next and previous window, and what is left when one closes. Closing a window closes its
 //! document only; no document moves into another window.
 
+use craft_host::target::{Os, Runtime};
 use craft_window::{WindowId, WindowList};
 use egui::{Context, ViewportCommand, ViewportId};
 
@@ -24,10 +25,9 @@ pub enum WindowModel {
 }
 
 impl WindowModel {
-    /// The model of the platform this binary runs on: peers on desktop, one main window in the browser and on
-    /// tablets.
+    /// The model of the platform this binary runs on: peers on desktop, one main window in a browser or on a tablet.
     pub fn platform() -> Self {
-        if cfg!(any(target_arch = "wasm32", target_os = "ios", target_os = "android")) { WindowModel::Main } else { WindowModel::Peers }
+        if Runtime::current().is_desktop() { WindowModel::Peers } else { WindowModel::Main }
     }
 
     /// The root viewport's builder for this model: with peers the root is created hidden and stays so.
@@ -52,7 +52,7 @@ pub enum LastWindow {
 impl LastWindow {
     /// The platform's convention.
     pub fn platform() -> Self {
-        if cfg!(target_os = "macos") { LastWindow::KeepRunning } else { LastWindow::Quit }
+        if Os::current().is_mac() { LastWindow::KeepRunning } else { LastWindow::Quit }
     }
 }
 
@@ -217,18 +217,11 @@ pub fn take_reopened(ctx: &Context) -> bool {
 }
 
 /// Calls [`reopen`] for each click on the Dock icon, for the life of the app. macOS only; does nothing elsewhere or
-/// off the main thread.
+/// off the main thread. An app that already handles the reopen Apple event should call [`reopen`] from its
+/// own handler instead. AppKit has only one slot for that event.
 pub fn install_dock_reopen(ctx: &Context) {
-    #[cfg(target_os = "macos")]
-    {
-        let ctx = ctx.clone();
-        if let Some(handler) = craft_appkit::reopen::on_reopen(move || reopen(&ctx)) {
-            // The handler stays registered until the process exits.
-            std::mem::forget(handler);
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = ctx;
+    let ctx = ctx.clone();
+    craft_window::mac::on_dock_reopen(move || reopen(&ctx));
 }
 
 /// The peer model's hidden root, from the root's UI pass: eframe shows the root after its first painted frame, and
@@ -244,16 +237,13 @@ pub fn hide_root(ctx: &Context) {
 /// for next, `Some(false)` for previous. Reported once per frame, whichever window's pass reads it first: every
 /// document window is drawn inside the root's pass, so a press must not move one window for each of them.
 pub fn window_cycle_pressed(ctx: &Context) -> Option<bool> {
+    let mac = Os::current().is_mac();
     let pressed = ctx.input(|input| {
         input.events.iter().find_map(|event| match event {
-            egui::Event::Key { key: egui::Key::Backtick, pressed: true, modifiers, .. }
-                if cfg!(target_os = "macos") && modifiers.command && !modifiers.alt =>
-            {
+            egui::Event::Key { key: egui::Key::Backtick, pressed: true, modifiers, .. } if mac && modifiers.command && !modifiers.alt => {
                 Some(!modifiers.shift)
             }
-            egui::Event::Key { key: egui::Key::F6, pressed: true, modifiers, .. }
-                if !cfg!(target_os = "macos") && modifiers.ctrl && !modifiers.alt =>
-            {
+            egui::Event::Key { key: egui::Key::F6, pressed: true, modifiers, .. } if !mac && modifiers.ctrl && !modifiers.alt => {
                 Some(!modifiers.shift)
             }
             _ => None,
