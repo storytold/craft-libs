@@ -3416,6 +3416,11 @@ Breaking (migrate as shown):
   callback, so `DeviceHealth::device_status` still reports the loss. Apps that patch egui set `rev` to that full
   revision.
 
+### craft-file-formats: DesignCraft's older JSON documents are recognised
+
+- `detect` gives `Format::DesignCraftJson` for them, with pictures of any size in the file. It looked for a `next_id` key
+  that no document has, and gave up on a file whose required keys were not its last.
+
 ### craft-text: the style options editor as a page of a dialog
 
 - `TextStyleOptions::page` shows the editor as one named page of a dialog: no title row, since the dialog has the title
