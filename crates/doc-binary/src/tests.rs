@@ -1157,12 +1157,13 @@ fn struct_doc(spec: &StructSpec) -> Vec<u8> {
     clx.extend_from_slice(&(plc.len() as u32).to_le_bytes());
     clx.extend_from_slice(&plc);
 
-    let chpx_page_at = (TEXT_FC as usize + text.len() * 2).div_ceil(512) * 512;
-    let papx_page_at = chpx_page_at + 512;
     let mut word = vec![0u8; TEXT_FC as usize];
     for piece in &all {
         word.extend_from_slice(&piece_bytes(piece));
     }
+    // The formatting pages follow every story's bytes, so no story is cut short.
+    let chpx_page_at = word.len().div_ceil(512) * 512;
+    let papx_page_at = chpx_page_at + 512;
     word.resize(chpx_page_at, 0);
     word.extend_from_slice(&chpx_fkp(&spec.chpx_runs, ccp));
     word.extend_from_slice(&papx_fkp(&spec.papx_entries));
@@ -1888,6 +1889,78 @@ fn endnote_reference_links_story_part() {
     assert_eq!(*kind, craft_wordmodel::para::NoteKind::Endnote);
     let part = doc.parts.get(id).expect("endnote part");
     assert!(part.blocks.iter().any(|b| b.as_para().is_some_and(|p| p.text.contains("Endnote body"))));
+}
+
+#[test]
+fn note_story_number_refers_to_its_own_note() {
+    // A note's text starts with its own reference mark (0x02), which shows the note's number.
+    // It is not in the main text's reference table, so it was dropped and the note had no number.
+    let text = "See\u{2}\u{2}\r";
+    let ccp = text.chars().count() as u32;
+    let spec = StructSpec {
+        text,
+        note_stories: vec!["\u{2} Note body\r"],
+        endnote_stories: vec!["\u{2} End body\r"],
+        extra_pairs: vec![
+            (2, plc(&[3, ccp], &1u16.to_le_bytes())),
+            (3, plc(&[0, 12], &[])),
+            (46, plc(&[4, ccp], &1u16.to_le_bytes())),
+            (47, plc(&[0, 11], &[])),
+        ],
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
+    let refs: Vec<_> = p0
+        .objects
+        .iter()
+        .filter_map(|o| match o {
+            craft_wordmodel::para::InlineObject::NoteRef { kind, id, .. } => Some((*kind, *id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refs.len(), 2, "body note refs: {:?}", p0.objects);
+    for (kind, id) in refs {
+        let part = doc.parts.get(&id).expect("note part");
+        let first = part.blocks.first().and_then(|b| b.as_para()).expect("note paragraph");
+        let own =
+            first.objects.iter().any(|o| matches!(o, craft_wordmodel::para::InlineObject::NoteRef { kind: k, id: i, .. } if *k == kind && *i == id));
+        assert!(own, "{kind:?} {id} has no reference to itself: {:?}", first.objects);
+    }
+}
+
+#[test]
+fn note_story_keeps_one_number_however_many_marks() {
+    // A hostile note story of thousands of 0x02: each became a reference object (some hundred
+    // bytes, against one character of budget). Only the first, the note's number, is kept.
+    let n = 5000usize;
+    let story: &'static str = Box::leak(format!("{} body\r", "\u{2}".repeat(n)).into_boxed_str());
+    let story_len = story.chars().count() as u32;
+    let text = "See\u{2}\r";
+    let ccp = text.chars().count() as u32;
+    let spec = StructSpec {
+        text,
+        note_stories: vec![story],
+        extra_pairs: vec![(2, plc(&[3, ccp], &1u16.to_le_bytes())), (3, plc(&[0, story_len], &[]))],
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let (id, part) = doc.parts.iter().find(|(_, p)| p.kind == craft_wordmodel::PartKind::Footnote).expect("footnote part");
+    let refs: Vec<_> = part
+        .blocks
+        .iter()
+        .filter_map(|b| b.as_para())
+        .flat_map(|p| p.objects.iter())
+        .filter_map(|o| match o {
+            craft_wordmodel::para::InlineObject::NoteRef { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refs.len(), 1, "reference objects in the note");
+    assert_eq!(refs.first(), Some(id), "the note's number refers to the note");
+    // The text after all the marks is read, so every mark was walked, not a cut-short story.
+    let note_text: String = part.blocks.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect();
+    assert!(note_text.contains("body"), "the note's text after the marks: {note_text:?}");
 }
 
 #[test]
