@@ -260,22 +260,22 @@ mod tests {
         // concurrent `take` could clear the flag, find no text and report the generic error,
         // while the diagnostic landed in the slot with no notification. The next error could
         // then not replace it, so `take_error` reported the previous error instead.
+        const ROUNDS: usize = 200_000;
         let slot = Arc::new(StreamError::new());
-        let stop = Arc::new(AtomicBool::new(false));
         let orphaned = Arc::new(AtomicBool::new(false));
         let mut threads = Vec::new();
         for _ in 0..4 {
-            let (slot, stop) = (slot.clone(), stop.clone());
+            let slot = slot.clone();
             threads.push(std::thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
+                for _ in 0..ROUNDS {
                     slot.record(&cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
                 }
             }));
         }
         for _ in 0..4 {
-            let (slot, stop, orphaned) = (slot.clone(), stop.clone(), orphaned.clone());
+            let (slot, orphaned) = (slot.clone(), orphaned.clone());
             threads.push(std::thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
+                for _ in 0..ROUNDS {
                     let _ = slot.take();
                     // A diagnostic in the slot without a notification is one the reader never
                     // reports, so the next error would be answered with it.
@@ -286,8 +286,6 @@ mod tests {
                 }
             }));
         }
-        std::thread::sleep(Duration::from_millis(200));
-        stop.store(true, Ordering::Relaxed);
         for thread in threads {
             thread.join().unwrap();
         }
