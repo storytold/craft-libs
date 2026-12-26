@@ -13,6 +13,13 @@ LLM Video Editor parser (see Origin). No Adobe application code, proprietary doc
 assets were consulted or copied. Times are ticks: 254,016,000,000 per second, the same as
 craft-time's, so they carry over exactly.
 
+## Writing existing fields
+
+`expand` / `set_field` / `apply_patches` / `encode` rewrite the text of a child element that already
+exists under the first `ObjectID` or `ObjectUID` match, then write gzip or plain bytes. They do not
+add objects, and they do not build a project from an interchange model. Unknown siblings of the
+patched fields stay in the XML.
+
 ## Sequences
 
 `Sequence` (keyed by `ObjectUID`; one without a name or ObjectUID is an error) lists
