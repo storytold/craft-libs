@@ -33,7 +33,12 @@ impl LocalVlm {
     /// Point at a llama.cpp server on loopback and the folder its model files live in.
     ///
     /// The endpoint must be loopback: a "local" adapter that sends the image to a remote host
-    /// would break the promise the UI makes. Construction performs no network request.
+    /// would break the promise the UI makes. The manifest is validated here ([`ModelManifest::validate`]),
+    /// so a custom manifest with an unsafe id or file name is refused before it can reach
+    /// [`LocalVlm::server_command`]. `client` is the app's transport; when it is the built-in
+    /// [`UreqClient`](crate::UreqClient), loopback requests bypass environment proxies and
+    /// redirects, and an app-supplied transport is responsible for doing the same.
+    /// Construction performs no network request.
     pub fn new(
         manifest: ModelManifest,
         model_root: &Path,
@@ -41,6 +46,7 @@ impl LocalVlm {
         model: impl Into<String>,
         client: Arc<dyn HttpClient>,
     ) -> Result<Self, VlmError> {
+        manifest.validate().map_err(|error| VlmError::Manifest(error.to_string()))?;
         let endpoint = endpoint.into();
         if !is_loopback(&endpoint) {
             return Err(VlmError::NotLocal(endpoint));
@@ -80,17 +86,21 @@ impl LocalVlm {
         check_dir(&self.manifest, &self.dir)
     }
 
-    /// The llama.cpp command line for the installed pair, for a model panel to show or copy.
-    /// The app decides whether to run it; this crate never does.
+    /// The llama.cpp command line for the pair in `self.dir`, for a model panel to show or copy.
+    ///
+    /// The manifest was validated by [`LocalVlm::new`], so every path is one safe file name
+    /// inside the model folder. This builder does not check readiness: the app must confirm
+    /// [`LocalVlm::status`] reports [`ModelState::Ready`] before running the command. The app
+    /// decides whether to run it; this crate never does.
     pub fn server_command(&self, port: u16) -> Vec<String> {
         let mut args = vec!["llama-server".to_string()];
-        if let Some(model) = self.manifest.files.first() {
+        if let Some(model) = self.manifest.files.first().and_then(|file| file.safe_name().map(|name| self.dir.join(name))) {
             args.push("-m".into());
-            args.push(self.dir.join(&model.name).display().to_string());
+            args.push(model.display().to_string());
         }
-        if let Some(projector) = self.manifest.files.get(1) {
+        if let Some(projector) = self.manifest.files.get(1).and_then(|file| file.safe_name().map(|name| self.dir.join(name))) {
             args.push("--mmproj".into());
-            args.push(self.dir.join(&projector.name).display().to_string());
+            args.push(projector.display().to_string());
         }
         args.push("--host".into());
         args.push("127.0.0.1".into());
@@ -171,6 +181,18 @@ mod tests {
         std::fs::write(local.dir().join("Qwen3VL-2B-Instruct-Q4_K_M.gguf"), b"not the model").expect("write");
         let request = VisionRequest { image: PNG, media_type: "image/png", prompt: "read" };
         assert!(matches!(local.recognize(&request), Err(VlmError::ModelCorrupt { .. })));
+    }
+
+    #[test]
+    fn a_custom_manifest_with_an_unsafe_file_name_is_refused_at_construction() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut manifest = crate::manifest::qwen3_vl_2b();
+        manifest.files[0].name = "../escape.gguf".into();
+        let error = match LocalVlm::new(manifest, root.path(), "http://127.0.0.1:8080/v1", "m", Arc::new(Never)) {
+            Ok(_) => panic!("accepted an unsafe manifest"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, VlmError::Manifest(_)), "{error}");
     }
 
     #[test]

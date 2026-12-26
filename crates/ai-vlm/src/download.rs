@@ -4,6 +4,14 @@
 //! goes to a hidden per-call temporary file, is bounded by the size the manifest records, is
 //! checked against that size and SHA-256, and only then renamed. A failed transfer removes its
 //! own temporary file and publishes no provenance sidecar.
+//!
+//! One install owns a directory at a time: an operating-system lock on a hidden file, held from
+//! the first cache check to the sidecar, refuses a concurrent call with [`DownloadError::Busy`].
+//! An interrupted install is not rolled back — files that finished stay installed and a retry
+//! re-verifies them — and the sidecar is written only after every file is verified, so a sidecar
+//! left by an earlier revision does not establish readiness. Readiness is
+//! [`crate::manifest::check_dir`], which re-hashes every file against one manifest; an installer
+//! that replaces an installed revision in place is expected to be re-run until both files verify.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -333,10 +341,14 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
     if let Some(protocol_relative) = location.strip_prefix("//") {
         return Some(format!("{scheme}://{protocol_relative}"));
     }
+    let path_only = path.split(['?', '#']).next().unwrap_or("/");
     if location.starts_with('/') {
         return Some(format!("{scheme}://{authority}{location}"));
     }
-    let path_only = path.split(['?', '#']).next().unwrap_or("/");
+    // A query or fragment reference keeps the current path and file name.
+    if location.starts_with('?') || location.starts_with('#') {
+        return Some(format!("{scheme}://{authority}{path_only}{location}"));
+    }
     let directory = match path_only.rfind('/') {
         Some(index) => &path_only[..=index],
         None => "/",
@@ -533,6 +545,11 @@ mod tests {
         );
         // A relative location resolves on the same origin and stays allowed.
         assert_eq!(HttpTransport::redirect_target(base, "/o/m/resolve/r2/m.gguf").expect("allowed"), "https://huggingface.co/o/m/resolve/r2/m.gguf");
+        // A query-only location keeps the current path and file name.
+        assert_eq!(
+            HttpTransport::redirect_target("https://huggingface.co/o/m/resolve/r1/m.gguf?x=1", "?download=1").expect("allowed"),
+            "https://huggingface.co/o/m/resolve/r1/m.gguf?download=1"
+        );
         // Another host, a plaintext downgrade and a scheme-relative hop are all refused.
         assert!(HttpTransport::redirect_target(base, "https://evil.example/m.gguf").is_err());
         assert!(HttpTransport::redirect_target(base, "http://huggingface.co/o/m/m.gguf").is_err());

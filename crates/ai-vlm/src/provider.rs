@@ -28,7 +28,13 @@ pub trait Recognizer: Send + Sync {
     /// A short label for a status line ("local Qwen3-VL 2B", "OpenAI-compatible").
     fn name(&self) -> String;
 
-    /// True when the image bytes stay on this machine.
+    /// True when this adapter's endpoint policy keeps the image bytes on this machine.
+    ///
+    /// [`LocalVlm`](crate::LocalVlm) and a loopback [`OpenAiVision`](crate::OpenAiVision) use
+    /// the built-in transport, which disables environment proxies and redirects for a loopback
+    /// URL. When an app supplies its own [`HttpClient`](crate::HttpClient), that transport is
+    /// responsible for keeping loopback traffic on this machine; this flag describes the
+    /// endpoint the adapter was given, not what the injected transport does.
     fn is_local(&self) -> bool;
 
     /// Answer one instruction. Implementations validate the request before doing any work and

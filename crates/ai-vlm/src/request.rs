@@ -182,7 +182,9 @@ fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     while index + 8 <= bytes.len() {
         let fourcc = bytes.get(index..index + 4)?;
         let size = usize::try_from(u32::from_le_bytes(bytes.get(index + 4..index + 8)?.try_into().ok()?)).ok()?;
-        let data = bytes.get(index + 8..index + 8 + size)?;
+        let data_start = index.checked_add(8)?;
+        let data_end = data_start.checked_add(size)?;
+        let data = bytes.get(data_start..data_end)?;
         let found = if fourcc == b"VP8X".as_slice() {
             // flags (1), reserved (3), canvas width-1 (3, little-endian), canvas height-1 (3)
             if data.len() < 10 {
@@ -212,7 +214,7 @@ fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         if let Some((width, height)) = found {
             return (width > 0 && height > 0).then_some((width, height));
         }
-        index += 8 + size + (size & 1);
+        index = data_end.checked_add(size & 1)?;
     }
     None
 }
@@ -298,5 +300,12 @@ mod tests {
     fn an_image_without_a_readable_header_is_refused() {
         let magic_only = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
         assert!(validate(&magic_only, "image/png").is_err());
+    }
+
+    #[test]
+    fn a_webp_chunk_that_claims_to_run_past_the_end_is_refused() {
+        let mut bytes = webp(10, 10);
+        bytes[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(validate(&bytes, "image/webp").is_err());
     }
 }

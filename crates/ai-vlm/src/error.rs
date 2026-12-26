@@ -11,6 +11,8 @@ pub enum VlmError {
     ModelMissing { dir: String },
     /// A model file is present but does not match its manifest.
     ModelCorrupt { file: String, problem: String },
+    /// The model manifest itself is damaged or names unsafe files.
+    Manifest(String),
     /// The configured endpoint is not a loopback address, or has no host.
     NotLocal(String),
     /// The endpoint could not be reached or answered with an HTTP error.
@@ -33,6 +35,7 @@ impl fmt::Display for VlmError {
                 write!(f, "the vision model is not installed in '{dir}' — open the model panel to choose or download one")
             }
             VlmError::ModelCorrupt { file, problem } => write!(f, "the vision model file '{file}' is unusable: {problem}"),
+            VlmError::Manifest(problem) => write!(f, "the vision model manifest is unusable: {problem}"),
             VlmError::NotLocal(endpoint) => write!(f, "the local vision endpoint '{endpoint}' is not on this machine"),
             VlmError::Http(message) => write!(f, "the vision endpoint failed: {message}"),
             VlmError::BadResponse(message) => write!(f, "the vision endpoint returned an unusable answer: {message}"),
