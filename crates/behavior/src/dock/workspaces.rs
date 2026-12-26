@@ -146,6 +146,11 @@ pub struct WorkspaceSet<P> {
     /// Whether Delete removes the current workspace.
     #[serde(skip)]
     pub deletes: WorkspaceDeletes,
+    /// Names the app keeps for itself beside the built-in workspaces' (a task workspace that is not in the list):
+    /// [`check_name`](Self::check_name) refuses them in any case. A workspace already saved under one still loads,
+    /// selects and deletes. Not stored: the app supplies them again on every start.
+    #[serde(skip)]
+    pub reserved: Vec<String>,
     /// The layouts the user saved over built-in workspaces, by id; Reset falls back to them before the code layout.
     /// Not written while empty, so a set that never saves over a built-in stores what it stored before.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -163,6 +168,7 @@ impl<P> Default for WorkspaceSet<P> {
             edits: WorkspaceEdits::default(),
             order: WorkspaceOrder::default(),
             deletes: WorkspaceDeletes::default(),
+            reserved: Vec::new(),
             overrides: BTreeMap::new(),
         }
     }
@@ -229,6 +235,12 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
     /// The set with `deletes` as its delete policy.
     pub fn deletes(mut self, deletes: WorkspaceDeletes) -> Self {
         self.deletes = deletes;
+        self
+    }
+
+    /// The set refusing `names` for a workspace, as it refuses a built-in's name.
+    pub fn reserved(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.reserved = names.into_iter().map(Into::into).collect();
         self
     }
 
@@ -346,25 +358,52 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         Ok(())
     }
 
-    /// Whether `name` can be saved: the trimmed name, and the id of the saved workspace it would replace (any case),
-    /// if any. An empty name and a built-in's name, title or id are refused.
+    /// Whether `name` can be saved: the name with the spaces around it but no line break or tab there, and the id of the
+    /// saved workspace it would replace (any case), if any. The first rule it breaks refuses it: one with `&`, `/`, `:`
+    /// or `\`, one with a period, one of only spaces, and a built-in's name, title or id or a
+    /// [`reserved`](Self::reserved) name, whatever spaces are around it.
     pub fn check_name<'n>(&self, name: &'n str) -> Result<(&'n str, Option<&str>), WorkspaceError> {
-        let name = name.trim();
-        if name.is_empty() {
+        let name = name.trim_matches(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'));
+        if name.contains(['&', '/', ':', '\\']) {
+            return Err(WorkspaceError::SpecialCharacters);
+        }
+        if name.contains('.') {
+            return Err(WorkspaceError::Period);
+        }
+        let holder = self.name_holder(name)?;
+        let bare = name.trim().to_lowercase();
+        if self.reserved.iter().any(|name| name.trim().to_lowercase() == bare) {
+            return Err(WorkspaceError::NameTaken);
+        }
+        Ok((name, holder))
+    }
+
+    /// The id of the saved workspace named `name` (any case), if any; an empty name and a built-in's are refused.
+    fn name_holder(&self, name: &str) -> Result<Option<&str>, WorkspaceError> {
+        let bare = name.trim().to_lowercase();
+        if bare.is_empty() {
             return Err(WorkspaceError::EmptyName);
         }
-        let same = |other: &str| other.to_lowercase() == name.to_lowercase();
+        let same = |other: &str| other.to_lowercase() == bare;
         if self.builtin.iter().any(|w| same(&w.name) || same(w.title()) || same(&w.id)) {
             return Err(WorkspaceError::NameTaken);
         }
-        Ok((name, self.saved.iter().find(|w| same(&w.name)).map(|w| w.id.as_str())))
+        let wanted = name.to_lowercase();
+        Ok(self.saved.iter().find(|w| w.name.to_lowercase() == wanted).map(|w| w.id.as_str()))
     }
 
     /// Save `live` under `name`, capturing `keeps`, and make it current; [`check_name`](Self::check_name) refuses
     /// the name or names the saved workspace it replaces.
     pub fn save(&mut self, name: &str, live: Workspace<P>, chrome: WorkspaceChrome, keeps: WorkspaceKeeps) -> Result<String, WorkspaceError> {
-        let (name, existing) = self.check_name(name)?;
-        let existing = existing.map(str::to_owned);
+        let (name, _) = self.check_name(name)?;
+        self.save_stored(name, live, chrome, keeps)
+    }
+
+    /// [`save`](Self::save) for a workspace an earlier version of the app stored: it keeps a name whose characters
+    /// [`check_name`](Self::check_name) refuses today, and a [`reserved`](Self::reserved) one. An empty name and a
+    /// built-in's are refused all the same.
+    pub fn save_stored(&mut self, name: &str, live: Workspace<P>, chrome: WorkspaceChrome, keeps: WorkspaceKeeps) -> Result<String, WorkspaceError> {
+        let existing = self.name_holder(name)?.map(str::to_owned);
         let id = existing.clone().unwrap_or_else(|| self.free_id(&slug(name)));
         let workspace = NamedWorkspace { id: id.clone(), name: name.to_string(), shown: None, layout: live, chrome, keeps };
         match self.saved.iter().position(|w| Some(&w.id) == existing.as_ref()) {
@@ -434,10 +473,14 @@ fn slug(name: &str) -> String {
 pub enum WorkspaceError {
     /// No workspace has the id.
     UnknownId,
-    /// A built-in workspace already has the name.
+    /// A built-in workspace already has the name, or the app [reserves](WorkspaceSet::reserved) it.
     NameTaken,
-    /// The name is empty after trimming.
+    /// The name is empty or only spaces.
     EmptyName,
+    /// The name has a `&`, `/`, `:` or `\`.
+    SpecialCharacters,
+    /// The name has a period.
+    Period,
     /// The current workspace cannot be deleted ([`WorkspaceDeletes::NotCurrent`]).
     CurrentCannotBeDeleted,
     /// A built-in workspace keeps its name.
@@ -524,6 +567,7 @@ impl<P> From<StoredSet<P>> for WorkspaceSet<P> {
             edits: WorkspaceEdits::default(),
             order: WorkspaceOrder::default(),
             deletes: WorkspaceDeletes::default(),
+            reserved: Vec::new(),
             overrides: stored.overrides,
         }
     }

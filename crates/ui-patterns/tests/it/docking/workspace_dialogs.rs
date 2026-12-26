@@ -4,11 +4,11 @@
 use craft_behavior::dock::{NamedWorkspace, Workspace, WorkspaceChrome, WorkspaceDeletes, WorkspaceKeeps, WorkspaceSet};
 use craft_host::{AppInfo, Host};
 use craft_ui::contract::Bind;
-use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
+use craft_ui::dialog::{DialogHost, DialogResult, HoldsOk, StackDialog};
 use craft_ui::docking::WorkspaceCommands;
 use craft_ui::patterns::dock::{
-    DeleteWorkspaceDialog, EditWorkspacesAction, EditWorkspacesDialog, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, SwitcherActions,
-    SwitcherKind, WorkspaceSwitcher,
+    DeleteWorkspaceDialog, EditWorkspaces, EditWorkspacesAction, EditWorkspacesDialog, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog,
+    SwitcherActions, SwitcherKind, WorkspaceSwitcher,
 };
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::testing::{Fixture, trial};
@@ -130,6 +130,40 @@ fn the_hosted_new_workspace_refuses_a_built_in_name_and_answers_through_the_host
     let answer = host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok).expect("the answer reaches the app");
     assert_eq!(answer.name, "Mine 2");
     assert_eq!(answer.keeps, WorkspaceKeeps::new(false, false, true), "the boxes set through the fields are the captures");
+}
+
+// storytold/photocraft#29131: with a held OK the app judges the name, so OK is enabled for a name the set refuses, and
+// the refusal keeps the dialog open with the name selected: typing replaces it.
+#[trial]
+fn a_held_new_workspace_takes_ok_for_any_name_and_selects_a_refused_one() {
+    type Hosted = HostedNewWorkspace<u32>;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    host.borrow_mut().open(HostedNewWorkspace::new(&workspaces()).held_ok());
+    fixture.idle(30);
+    assert!(!disabled(&fixture, "OK"), "an empty name keeps OK enabled");
+    let name = fixture.by_label("Name").unwrap();
+    fixture.click(&name).idle(4);
+    fixture.type_text("essentials").idle(4);
+    // OK takes the focus from the name.
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).idle(4);
+    let filed = host.borrow_mut().get_mut::<Hosted>().and_then(HoldsOk::take_ok).expect("OK files the refused name");
+    assert_eq!(filed.name, "essentials");
+    host.borrow_mut().get_mut::<Hosted>().unwrap().answer_ok(Err("taken".into()));
+    fixture.idle(10);
+    assert!(shows(&fixture, "taken") && !shows(&fixture, "A built-in workspace has this name."), "the app's reason shows, not the dialog's");
+    fixture.type_text("Mine 2").idle(4);
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).idle(4);
+    let filed = host.borrow_mut().get_mut::<Hosted>().and_then(HoldsOk::take_ok).expect("OK files again");
+    assert_eq!(filed.name, "Mine 2", "typing replaced the refused name");
+    host.borrow_mut().get_mut::<Hosted>().unwrap().answer_ok(Ok(()));
+    fixture.idle(4);
+    let answer = host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok).expect("the accepted answer closes the dialog");
+    assert_eq!(answer.name, "Mine 2");
 }
 
 /// Whether the switcher's header menu shows Reset Workspace and New Workspace…: the default workspace commands, or the
@@ -254,6 +288,37 @@ fn edit_workspaces_stays_open_and_reports_rename_delete_and_restore() {
         EditWorkspacesAction::rename("mine", "Mine 2"),
     ];
     assert_eq!(*actions.borrow(), expected, "each action is reported once, with its workspace");
+}
+
+// Names the set keeps apart (spaces around them, accents): the actions run on the picked workspace, and a rename to a
+// name that differs from another one only so is taken as typed.
+#[trial]
+fn edit_workspaces_tells_apart_the_names_the_set_does() {
+    for (other, picked, renamed) in [("Mine", " Mine ", " Review "), (" Mine ", "\u{a0}Mine\u{a0}", "Review "), ("Strasse", "Straße", "Réview")] {
+        let mut set = workspaces();
+        set.saved.retain(|w| w.name == "Review");
+        set.saved.push(NamedWorkspace::new("other", other, Workspace::default()));
+        set.saved.push(NamedWorkspace::new("picked", picked, Workspace::default()));
+        let actions: Rc<RefCell<Vec<EditWorkspacesAction>>> = Rc::default();
+        let seen = Rc::clone(&actions);
+        let mut value = EditWorkspaces::new(picked);
+        let mut fixture = Fixture::new(move |ui| {
+            let shown = EditWorkspacesDialog::new(&set).opened(Bind::given(true)).value(Bind::bound(&mut value)).show(ui);
+            seen.borrow_mut().extend(shown.action);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        let press = |fixture: &mut Fixture, label: &str| {
+            let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+            fixture.click(&target).idle(6);
+        };
+        press(&mut fixture, "Delete");
+        press(&mut fixture, "Rename");
+        fixture.key(Key::A, Modifiers::COMMAND).idle(2);
+        fixture.type_text(renamed).idle(2);
+        fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+        let expected = [EditWorkspacesAction::Delete("picked".to_owned()), EditWorkspacesAction::rename("picked", renamed)];
+        assert_eq!(*actions.borrow(), expected, "{picked:?} beside {other:?}");
+    }
 }
 
 // FilmCraft's Edit Workspaces (`WorkspaceRemoval::Switching`): one button that reads Restore Original on a changed
