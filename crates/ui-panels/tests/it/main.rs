@@ -7,7 +7,9 @@ pub(crate) mod access;
 pub(crate) mod arrange;
 pub(crate) mod arrange_tile;
 pub(crate) mod body;
+pub(crate) mod default_ring;
 pub(crate) mod dialog_lines;
+pub(crate) mod dialog_over_window;
 pub(crate) mod dialogs;
 pub(crate) mod dock_group;
 pub(crate) mod docking;
@@ -23,6 +25,7 @@ pub(crate) mod prompts_keys;
 pub(crate) mod rails;
 pub(crate) mod sections;
 pub(crate) mod story_shapes;
+pub(crate) mod toggle_sweep;
 
 craft_ui::registry!();
 

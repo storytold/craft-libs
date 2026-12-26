@@ -56,7 +56,38 @@ fn hosted_layer_style_queues_its_asks_and_answers_with_its_style() {
     assert_eq!(host.borrow_mut().take::<HostedLayerStyle>(), Some(DialogResult::Cancel), "a reopened dialog cancels at Escape");
 }
 
+/// A refused list leaves the style without the effect one of its pages added, and asks the app for nothing.
+#[trial]
+fn a_refused_list_leaves_the_layer_style_and_asks_nothing() {
+    let ctx = egui::Context::default();
+    let mut dialog = layer_style();
+    let shadow = EffectInstance { id: EffectId(1), kind: EffectKind::DropShadow, on: true, params: StyleParams::default() };
+    dialog.draft_mut().style.effects.push(shadow);
+    let before = dialog.draft().clone();
+    let contour = serde_json::json!({ "effect": EffectId(1).key(), "key": "contour" });
+    let list = [("page", serde_json::json!("innerShadow")), ("editContour", contour), ("noSuchField", serde_json::json!(1))]
+        .map(|(field, value)| (field.to_owned(), value));
+    let refused = dialog.set_json_fields(&ctx, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(*dialog.draft(), before, "the effect and the page are gone");
+    assert_eq!(dialog.take_asks(), Vec::new(), "the contour editor is not asked for");
+}
+
 type Adjust = HostedAdjustDialog<BrightnessContrast, &'static str>;
+
+/// A dialog the user has not edited is still unedited after a refused list; without the refused field it is edited.
+#[trial]
+fn a_refused_list_leaves_an_adjustment_dialog_unedited() {
+    let ctx = egui::Context::default();
+    let mut dialog = brightness_contrast();
+    let before = *dialog.value();
+    let list = [("contrast", 0.0), ("noSuchField", 1.0)].map(|(field, value)| (field.to_owned(), serde_json::json!(value)));
+    let refused = dialog.set_json_fields(&ctx, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!((*dialog.value(), dialog.edited()), (before, false));
+    assert_eq!(dialog.set_json_fields(&ctx, &list[..1]), Ok(()));
+    assert!(dialog.edited(), "a taken list is an edit");
+}
 
 fn brightness_contrast() -> Adjust {
     let value = BrightnessContrast { brightness: 20.0, contrast: -10.0, legacy: false };
@@ -326,8 +357,8 @@ fn the_curves_dialog_smooths_from_a_footer_button() {
     }
     fixture.settle();
     let tree = fixture.tree();
-    let named = tree.keys().into_iter().filter(|&key| tree.name_of(key) == Some("Smooth")).count();
-    assert_eq!(named, 1, "the dialog has one Smooth, in its footer");
+    let buttons: Vec<_> = tree.with_role(Role::BUTTON).into_iter().filter_map(|key| tree.name_of(key)).collect();
+    assert_eq!(buttons.iter().filter(|name| **name == "Smooth").count(), 1, "the dialog has one Smooth, in its footer: {buttons:?}");
     let smooth = fixture.by_label("Smooth").expect("the footer's Smooth button");
     assert!(!fixture.tree().is_disabled_key(smooth.node), "a drawn curve enables Smooth");
     fixture.click(&smooth).settle();

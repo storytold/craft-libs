@@ -1,5 +1,5 @@
 use super::hammer;
-use crate::ply::{Encoding, MAX_ELEMENTS, MAX_PROPERTIES, is_ply, parse_header, read};
+use crate::ply::{Encoding, MAX_ELEMENTS, MAX_PROPERTIES, is_ply, parse_header, read, write_binary};
 use crate::{Corner, Error, Limits, Scene};
 
 fn parse(bytes: &[u8]) -> crate::Result<Scene> {
@@ -86,6 +86,125 @@ fn point_clouds_and_faces_before_vertices() {
     let face_first = "ply\nformat ascii 1.0\nelement face 1\nproperty list uchar int vertex_indices\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nend_header\n3 0 1 2\n0 0 0\n1 0 0\n0 1 0\n";
     let s = parse(face_first.as_bytes()).unwrap();
     assert_eq!((s.meshes[0].triangle_count(), s.meshes[0].positions.len()), (1, 3));
+}
+
+#[test]
+fn written_polygons_round_trip_uv_seams_and_mirrored_normals() {
+    use crate::{IDENTITY, Mesh, Part, face_normal};
+
+    // Original synthetic geometry with a quad and a triangle that share a UV seam.
+    let quad = vec![Corner::all(0), Corner::all(1), Corner::all(2), Corner::all(3)];
+    let triangle = vec![Corner { uv: 5, ..Corner::all(0) }, Corner::all(3), Corner::all(4)];
+    let mesh = Mesh {
+        positions: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 5],
+        uv_sets: vec![vec![[0.125, 0.25], [0.75, 0.25], [0.75, 0.5], [0.125, 0.5], [0.375, 0.75], [0.5, 0.125]]],
+        colors: vec![[1.0, 0.0, 0.0, 1.0]; 5],
+        parts: vec![Part { corners: quad, face_sizes: vec![4], ..Part::default() }, Part { corners: triangle, ..Part::default() }],
+        ..Mesh::default()
+    };
+    let mut scene = Scene::from_meshes(vec![mesh], Vec::new());
+    let mut mirror = IDENTITY;
+    mirror[0] = -1.0;
+    mirror[12] = 3.0;
+    scene.nodes[0].transform = mirror;
+
+    let bytes = write_binary(&scene, Some("colour.png"), &Limits::default()).unwrap();
+    let restored = parse(&bytes).unwrap();
+    restored.validate().unwrap();
+    assert_eq!(restored.external, ["colour.png"]);
+    let mesh = &restored.meshes[0];
+    let faces: Vec<_> = mesh.parts[0].faces().collect();
+    assert_eq!(faces.iter().map(|face| face.len()).collect::<Vec<_>>(), [4, 3]);
+    let seam: Vec<_> = faces
+        .iter()
+        .flat_map(|face| face.iter())
+        .filter(|corner| mesh.positions[corner.position as usize] == [3.0, 0.0, 0.0])
+        .map(|corner| (corner.position, mesh.uv_sets[0][corner.uv as usize]))
+        .collect();
+    assert_ne!(seam[0].0, seam[1].0);
+    assert_eq!([seam[0].1, seam[1].1], [[0.125, 0.25], [0.5, 0.125]]);
+    for face in faces {
+        let pos = |i: usize| mesh.positions[face[i].position as usize];
+        let normal = face_normal([pos(0), pos(1), pos(2)]).unwrap();
+        assert!(normal[2] > 0.0 && face.iter().all(|corner| mesh.normals[corner.normal as usize][2] > 0.0));
+    }
+    assert_eq!(mesh.colors.len(), mesh.positions.len());
+    assert!(mesh.colors.iter().all(|colour| *colour == [1.0, 0.0, 0.0, 1.0]));
+}
+
+#[test]
+fn textured_write_requires_uvs_at_every_placement() {
+    use crate::{Corner, Mesh, Part};
+
+    // Original synthetic triangles with one translated placement and independent vertex attributes.
+    let triangle = Mesh {
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        uv_sets: vec![vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]],
+        parts: vec![Part { corners: (0..3).map(|position| Corner { uv: position, ..Corner::at(position) }).collect(), ..Part::default() }],
+        ..Mesh::default()
+    };
+    let mut scene = Scene::from_meshes(vec![triangle.clone(), triangle], Vec::new());
+    scene.nodes[1].transform[12] = 2.0;
+    let limits = Limits::default();
+    let texture = Some("colour.png");
+
+    let textured = parse(&write_binary(&scene, texture, &limits).unwrap()).unwrap();
+    assert_eq!(textured.external, ["colour.png"]);
+    assert_eq!(textured.meshes[0].uv_sets[0].len(), 6);
+    assert_eq!(textured.meshes[0].parts[0].faces().count(), 2);
+
+    let untextured = &mut scene.meshes[1];
+    untextured.uv_sets.clear();
+    for corner in &mut untextured.parts[0].corners {
+        *corner = Corner::at(corner.position);
+    }
+    assert!(matches!(write_binary(&scene, texture, &limits), Err(Error::Malformed(message)) if message.contains("TextureFile requires")));
+    let plain = parse(&write_binary(&scene, None, &limits).unwrap()).unwrap();
+    assert!(plain.external.is_empty());
+    assert!(plain.meshes[0].uv_sets.is_empty());
+    assert_eq!(plain.meshes[0].parts[0].faces().count(), 2);
+}
+
+#[test]
+fn written_normals_keep_the_rotated_direction_across_magnitudes() {
+    use crate::{IDENTITY, Mesh};
+
+    // Original synthetic points with normals whose squared lengths can underflow or overflow.
+    let mesh = Mesh {
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+        normals: vec![[1.0, 0.0, 0.0], [1e-200, 0.0, 0.0], [1e200, 0.0, 0.0]],
+        ..Mesh::default()
+    };
+    let mut scene = Scene::from_meshes(vec![mesh], Vec::new());
+    let mut quarter_turn = IDENTITY;
+    quarter_turn[0] = 0.0;
+    quarter_turn[1] = 1.0;
+    quarter_turn[4] = -1.0;
+    quarter_turn[5] = 0.0;
+    scene.nodes[0].transform = quarter_turn;
+
+    let bytes = write_binary(&scene, None, &Limits::default()).unwrap();
+    let restored = parse(&bytes).unwrap();
+    assert_eq!(restored.meshes[0].normals, [[0.0, 1.0, 0.0]; 3]);
+}
+
+#[test]
+fn write_keeps_point_clouds_and_checks_output_limits() {
+    use crate::Mesh;
+
+    let positions = vec![[0.125, 4.0, 0.0], [2.0, 3.0, -1.0]];
+    let mut scene = Scene::from_meshes(vec![Mesh { positions: positions.clone(), ..Mesh::default() }], Vec::new());
+    let limits = Limits::default();
+    let bytes = write_binary(&scene, None, &limits).unwrap();
+    let restored = parse(&bytes).unwrap();
+    assert_eq!(restored.meshes[0].positions, positions);
+    assert!(restored.meshes[0].parts.is_empty());
+    assert!(matches!(write_binary(&scene, None, &Limits { max_vertices: 1, ..limits.clone() }), Err(Error::TooLarge(_))));
+    assert!(matches!(write_binary(&scene, None, &Limits { max_data_bytes: bytes.len() - 1, ..limits.clone() }), Err(Error::TooLarge(_))));
+    assert!(matches!(write_binary(&scene, Some("bad\nname.png"), &limits), Err(Error::Malformed(_))));
+    scene.meshes[0].positions[0][0] = f64::NAN;
+    assert!(matches!(write_binary(&scene, None, &limits), Err(Error::Malformed(_))));
 }
 
 #[test]

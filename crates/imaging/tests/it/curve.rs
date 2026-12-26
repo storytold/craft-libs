@@ -266,7 +266,7 @@ fn an_accent_curve_draws_in_the_accent_apart_from_the_other_channels() {
     for (theme, tokens) in style::themes_at(Contrast::Standard) {
         style::with_cx(&ctx, &tokens, craft_theme::Variant::SECONDARY, craft_theme::ControlSize::Md, |cx| {
             let accent = ChannelColor::Accent.curve(cx);
-            assert_eq!(accent, cx.color(cx.tokens.color.accent.solid), "{theme}: the accent curve is the accent");
+            assert_eq!(accent, cx.color(cx.tokens.color.accent.indicator), "{theme}: the accent curve is the accent");
             let neutral = ChannelColor::Channel(DataChannel::Luma).curve(cx);
             assert_ne!(accent, neutral, "{theme}: the accent curve is not the neutral one");
         });

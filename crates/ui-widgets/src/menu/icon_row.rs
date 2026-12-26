@@ -109,7 +109,9 @@ impl Component for MenuIconRow<'_> {
         let mut metrics = control.metrics();
         metrics.padding = Insets::new(tokens.space.pad.regular, tokens.space.pad.regular, 0.0, 0.0);
         // The cells show the face of an icon button: its hover plate, glyph side and ink.
-        let face = crate::buttons::face::icon_face(cx);
+        let mut face = crate::buttons::face::icon_face(cx);
+        // The inner line marks a button that is on, which the row never is: the cells need no room for it (`parts`).
+        face.surface.inner = None;
         MenuIconRowStyle {
             surface: face.surface,
             metrics,
@@ -210,6 +212,10 @@ impl Component for MenuIconRow<'_> {
             let ink = cx.resolve_part(part, &cx.style.glyph.color);
             let spec = if icon.icon.color.is_some() { icon.icon.clone() } else { icon.icon.clone().color(ink) };
             draw.icon(Rect::from_center_size(cell.center(), Vec2::splat(side)), &spec);
+            // The icons of a disabled row lie inside the row's own outline.
+            if cx.resolved.enabled {
+                draw.disabled_outline(cell, cx.style.surface.radius, &cx.part_state(part));
+            }
         }
     }
 

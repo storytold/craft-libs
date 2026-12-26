@@ -8,7 +8,8 @@
 //! feature, the files the platform's font service knows ([`system`]): CoreText on macOS,
 //! DirectWrite on Windows, fontconfig on Linux and FreeBSD. On Windows it also reads the
 //! registry's font list. The scan reads each file's table directory and its `name`, `OS/2` and
-//! `fvar` tables, never whole files, and a rescan reads only files that changed.
+//! `fvar` tables, never whole files, and a rescan reads only files that changed. With a saved font list
+//! ([`Catalog::set_saved_list_dir`]), so does the first scan of a later launch.
 //!
 //! ```no_run
 //! use craft_font_catalog::{Catalog, Match};
@@ -22,6 +23,7 @@
 
 pub mod app;
 mod catalog;
+mod confined;
 mod embedding;
 mod env;
 mod face_data;
@@ -34,6 +36,7 @@ mod metric;
 mod outline;
 mod plan_cache;
 mod registry;
+mod saved;
 mod scan;
 mod segments;
 /// Bounded SFNT face metadata discovery over caller-provided random-access readers.
@@ -45,7 +48,8 @@ pub mod system;
 mod visual_order;
 
 pub use catalog::{
-    Catalog, Changes, FontData, FontFileError, Limits, Lister, LoadedFace, Match, Watch, is_private_family, read_faces, read_single_face,
+    Catalog, Changes, FontData, FontFileError, Limits, Lister, LoadedFace, Match, Watch, is_private_family, open_font_file, read_faces,
+    read_single_face, read_suitcase_fonts,
 };
 pub use embedding::{SubsetEmbedding, subset_embedding};
 pub use env::{FontEnv, Os, font_dirs, font_store_dir, office_font_dirs};

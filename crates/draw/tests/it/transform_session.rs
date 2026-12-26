@@ -374,6 +374,22 @@ fn a_grouped_preset_run_returning_to_its_start_creates_no_step() {
     assert_eq!(*s.state(), start.moved(doc(8.0, 0.0)));
 }
 
+/// The rounding of two flips of a straight line, whose corners then differ from the start's in the last digit, is no
+/// change either.
+#[trial]
+fn a_straight_line_flipped_back_creates_no_step() {
+    let mut s = TransformSession::<()>::new(Rect::new(67.2, 229.1, 323.0, 229.1));
+    let start = *s.state();
+    s.apply_grouped_preset(TransformPreset::FlipHorizontal);
+    assert_ne!(*s.state(), start, "the flip swaps the ends");
+    let flipped = s.state().scaled_about_pivot(-1.0, 1.0);
+    assert_ne!(flipped, start, "this line's flips round");
+    s.apply_grouped_preset(TransformPreset::FlipHorizontal);
+    s.settle(1.0, false);
+    assert_eq!(*s.state(), start);
+    assert!(s.is_untouched() && !s.can_undo());
+}
+
 #[trial]
 fn four_grouped_quarter_turns_restore_the_exact_box_and_keep_the_redo_branch() {
     let mut s = TransformSession::<()>::new(Rect::new(0.0, 0.0, 200.0, 100.0));

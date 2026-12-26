@@ -16,3 +16,4 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 craft-testkit = { workspace = true }
+png = "0.18"

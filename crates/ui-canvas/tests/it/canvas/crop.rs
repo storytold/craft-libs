@@ -113,6 +113,7 @@ impl Setup {
 struct Seen {
     applied: Option<CropApply>,
     discarded: bool,
+    revealed: bool,
     straightened: Option<f64>,
     snapped: Vec<SnapLine>,
     picked: Option<BoxPart>,
@@ -287,6 +288,7 @@ impl Rig {
                 }
                 seen.applied = out.apply.or(seen.applied);
                 seen.discarded |= out.discard;
+                seen.revealed |= out.reveal;
                 seen.straightened = out.straightened.or(seen.straightened);
                 seen.snapped = out.snapped;
                 seen.picked = out.picked;
@@ -800,6 +802,22 @@ fn escape_ends_an_armed_straighten_before_it_discards_the_crop() {
     rig.frame(vec![input::key_press(egui::Key::Escape, Modifiers::NONE)]);
     assert!(rig.seen.borrow().discarded, "with no Straighten armed Escape discards the started crop");
     assert_eq!(rig.seen.borrow().straighten_ended, 0);
+}
+
+// A click reveals only when its press found the frame hidden: a frame the host hides under the held button stays hidden.
+#[trial]
+fn a_click_reveals_only_a_frame_that_was_hidden_at_its_press() {
+    for hidden_at_press in [false, true] {
+        let mut setup = Setup::new();
+        setup.hidden = hidden_at_press;
+        let mut rig = Rig::new(CropBox::upright(RECT), setup);
+        let at = rig.at(200.0, 150.0);
+        rig.press(at);
+        rig.setup.borrow_mut().hidden = true;
+        rig.frame(Vec::new());
+        rig.release(at);
+        assert_eq!(rig.seen.borrow().revealed, hidden_at_press, "hidden at the press: {hidden_at_press}");
+    }
 }
 
 #[trial]

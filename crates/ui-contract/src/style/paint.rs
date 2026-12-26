@@ -2,7 +2,7 @@
 //! read from tokens.
 
 use super::tokens::UiTokens;
-use craft_theme::{Rgba, Stateful};
+use craft_theme::{Rgba, Stateful, contrast_ratio, ensure_contrast, non_text_contrast_min, over, relative_luminance};
 use egui::Color32;
 
 use super::look::StyleColor;
@@ -81,7 +81,7 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
         RuleKind::Edge => RuleLook { color: color(c.line.border), width: thin },
         // A grid over the document stays finer than the chrome around it.
         RuleKind::Grid => RuleLook { color: color(c.overlay.grid), width: RuleWidth::Hairline },
-        RuleKind::DropMark => RuleLook { color: color(c.accent.solid), width: RuleWidth::Points(tokens.stroke.thick) },
+        RuleKind::DropMark => RuleLook { color: color(c.accent.indicator), width: RuleWidth::Points(tokens.stroke.thick) },
     }
 }
 
@@ -105,7 +105,7 @@ pub struct ResizeLineLook {
 /// The resize divider's line, read from `tokens`.
 pub fn resize_line_look(tokens: &UiTokens) -> ResizeLineLook {
     let c = &tokens.color;
-    let (rest, accent, clear) = (style_color(c.line.border), style_color(c.accent.solid), style_color(Rgba::TRANSPARENT));
+    let (rest, accent, clear) = (style_color(c.line.border), style_color(c.accent.indicator), style_color(Rgba::TRANSPARENT));
     let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
     ResizeLineLook {
         line: Stateful::new(rest).off(craft_theme::States::new(rest, accent, accent, rest)),
@@ -134,12 +134,12 @@ pub(crate) fn handle_look(tokens: &UiTokens, hover: super::HandleHover) -> Handl
     let c = &tokens.color;
     let rest = style_color(c.overlay.handle_fill);
     let (hovered, pressed) = match hover {
-        super::HandleHover::Tint => (style_color(c.accent.hover), style_color(c.accent.pressed)),
+        super::HandleHover::Tint => (style_color(c.accent.indicator_hover), style_color(c.accent.indicator_pressed)),
         super::HandleHover::Plain => (rest, rest),
     };
     let fill = Stateful::new(rest)
         .off(craft_theme::States::new(rest, hovered, pressed, style_color(c.state.disabled_fill)))
-        .when(craft_theme::Flags::SELECTED, style_color(c.accent.solid));
+        .when(craft_theme::Flags::SELECTED, style_color(c.accent.indicator));
     HandleLook { side: tokens.size.handle.md, fill, stroke: style_color(c.overlay.handle_stroke), stroke_width: tokens.stroke.thin }
 }
 
@@ -244,19 +244,13 @@ pub(crate) fn scroll_bar_look(tokens: &UiTokens, rest: super::ScrollBarRest) -> 
     match rest {
         super::ScrollBarRest::Thin => look,
         super::ScrollBarRest::Solid => {
-            // A bar that always shows stays quiet as the docked bar's thumb does, on a tinted track.
-            ScrollBarLook {
-                track: solid_track(tokens),
-                thumb: scroll_bar_look_of(tokens, ScrollBarKind::Docked).thumb,
-                thumb_width: Stateful::new(look.thickness),
-                ..look
-            }
+            ScrollBarLook { track: solid_track(tokens), thumb: solid_thumb(tokens), thumb_width: Stateful::new(look.thickness), ..look }
         }
     }
 }
 
 /// A bar of `kind` at the app's `rest` and `size`: under [`ScrollBarRest::Solid`](super::ScrollBarRest) a docked bar (a
-/// timeline's zoom bar) lies on the same tinted track as a scroll area's bar, so the app's bars share one track.
+/// timeline's zoom bar) has the track and thumb colours of a scroll area's bar, so the app's bars look alike.
 pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: super::ScrollBarRest, size: super::ScrollBarSize) -> ScrollBarLook {
     let mut look = scroll_bar_look_of(tokens, kind);
     if (kind, size) == (ScrollBarKind::Docked, super::ScrollBarSize::Slim) {
@@ -264,7 +258,7 @@ pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: s
         look = ScrollBarLook { thickness, thumb_width: Stateful::new(thickness), ..look };
     }
     match (kind, rest) {
-        (ScrollBarKind::Docked, super::ScrollBarRest::Solid) => ScrollBarLook { track: solid_track(tokens), ..look },
+        (ScrollBarKind::Docked, super::ScrollBarRest::Solid) => ScrollBarLook { track: solid_track(tokens), thumb: solid_thumb(tokens), ..look },
         _ => look,
     }
 }
@@ -273,6 +267,31 @@ pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: s
 /// pointer only the thumb lights; the track stays at rest.
 fn solid_track(tokens: &UiTokens) -> Stateful<StyleColor> {
     Stateful::new(style_color(tokens.color.state.hover))
+}
+
+/// How much more a solid bar's thumb shows on its track under the pointer than at rest, and pressed than under the
+/// pointer, as a factor of its contrast.
+const THUMB_STEP: f64 = 1.2;
+
+/// The thumb on a [`solid_track`] over a panel. At rest it is `line.control_edge`, moved in lightness until it reaches
+/// the theme's non-text minimum: most themes have it close to the hover fill. Under the pointer it is `text.faint` and
+/// pressed `text.muted`, where that shows a [`THUMB_STEP`] more than the state before on the same side of the track;
+/// otherwise the state before, moved that far. In a theme with no room left on that side the move goes to the other
+/// side, or stops at black or white.
+fn solid_thumb(tokens: &UiTokens) -> Stateful<StyleColor> {
+    let c = &tokens.color;
+    let track = over(c.state.hover, c.surface.panel);
+    let shows = |ink: Rgba| contrast_ratio(ink, track);
+    let lighter = |ink: Rgba| relative_luminance(ink) > relative_luminance(track);
+    let stronger = |before: Rgba, ink: Rgba| {
+        let (ink, least) = (over(ink, track), shows(before) * THUMB_STEP);
+        if lighter(ink) == lighter(before) && shows(ink) >= least { ink } else { ensure_contrast(before, track, least) }
+    };
+    let rest = ensure_contrast(over(c.line.control_edge, track), track, non_text_contrast_min(tokens.contrast()));
+    let hover = stronger(rest, c.text.faint);
+    let pressed = stronger(hover, c.text.muted);
+    let rest = style_color(rest);
+    Stateful::new(rest).off(craft_theme::States::new(rest, style_color(hover), style_color(pressed), style_color(c.state.disabled_fill)))
 }
 
 pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> ScrollBarLook {
@@ -354,7 +373,7 @@ pub(crate) fn state_layer_look(tokens: &UiTokens) -> Stateful<StyleColor> {
 
 pub(crate) fn reset_mark_look(tokens: &UiTokens) -> ResetMarkLook {
     ResetMarkLook {
-        color: style_color(tokens.color.accent.solid),
+        color: style_color(tokens.color.accent.indicator),
         ring: style_color(tokens.color.text.disabled),
         ring_width: tokens.stroke.thin,
         diameter: tokens.size.handle.sm / 2.0,
@@ -378,7 +397,8 @@ pub fn ink_color(tokens: &UiTokens, ink: super::key::Ink) -> Color32 {
     let text = &tokens.color.text;
     color(match ink {
         super::key::Ink::OnPanel => text.normal,
-        super::key::Ink::OnDark => text.on_strong,
+        super::key::Ink::OnDark => text.on_picture,
+        super::key::Ink::OnAccentFill => text.on_accent_fill,
         super::key::Ink::Accent => tokens.color.accent.text,
         super::key::Ink::Muted => text.muted,
         super::key::Ink::Tone(tone) => tone.ink(tokens),

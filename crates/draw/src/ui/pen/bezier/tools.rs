@@ -1,12 +1,12 @@
 //! The Add Anchor Point, Delete Anchor Point, Auto Add/Delete and Curvature tools of [`BezierOverlay`](super::BezierOverlay):
 //! which parts each tool takes a press on, what a click reports and what the hover mark shows.
 
-use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
+use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, PointerButton, PressPhase, PressStart};
 use craft_keymap::Mods;
 use craft_ui::primitives::ToolIcon;
 use egui::Vec2;
 
-use super::{AnchorDelete, BezierHit, BezierTool, PathSelection, PathTool, Report};
+use super::{AnchorDelete, BezierHit, BezierTool, EditPath, PathSelection, PathTool, Report};
 use crate::ui::pen::anchor_tool::cursor_of;
 use crate::ui::pen::tool::ICON_BOX;
 
@@ -16,6 +16,26 @@ use crate::ui::pen::tool::ICON_BOX;
 pub(super) fn cursor_tool(tool: BezierTool, source: Option<PathTool>, hit: Option<&BezierHit>, mods: Mods) -> BezierTool {
     let converts = tool == BezierTool::DirectConvert && matches!(hit, Some(BezierHit::Anchor { .. } | BezierHit::Handle { .. }));
     if tool.direct() && !converts && source == Some(PathTool::DeleteAnchor) && mods.cmd { BezierTool::DeleteAnchor } else { tool }
+}
+
+/// The cursor off the parts while the overlay is Direct Selection, which covers the canvas there and so owns the cursor
+/// the host tool shows without a path: Delete Anchor's, and with the pens ⌘'s hollow arrow
+/// ([`PenTool`](crate::ui::pen::PenTool) shows the same). `None` keeps the default arrow, as ⌘⌥ and ⌘ on an open draft
+/// do with the pens. `drawing` is whether a draft is open; unset, a path that takes no copies is one.
+pub(super) fn marquee_cursor(
+    tool: BezierTool,
+    source: Option<PathTool>,
+    drawing: Option<bool>,
+    mods: Mods,
+    precise: bool,
+    paths: &[EditPath],
+) -> Option<PaintedCursor> {
+    if cursor_tool(tool, source, None, mods) == BezierTool::DeleteAnchor {
+        return Some(cursor_of(PathTool::DeleteAnchor, mods, precise, !paths.is_empty()));
+    }
+    let pens = matches!(source, Some(PathTool::Pen | PathTool::Curvature));
+    let directs = pens && mods.cmd && !mods.alt && !drawing.unwrap_or_else(|| paths.iter().any(|path| !path.copies));
+    directs.then(|| if precise { PaintedCursor::Crosshair } else { PaintedCursor::arrow(true) })
 }
 
 impl BezierTool {
@@ -198,6 +218,12 @@ pub(super) fn hover_cursor(tool: BezierTool, hit: BezierHit, mods: Mods, precise
         BezierHit::Anchor { .. } | BezierHit::Handle { .. } => PaintedCursor::arrow(false),
     };
     Some(Cursor::Painted(cursor))
+}
+
+/// The primary press `phase` is of, while the button is down.
+pub(super) fn open_press(phase: &PressPhase) -> Option<PressStart> {
+    let ended = matches!(phase, PressPhase::Release { .. } | PressPhase::Cancel { .. });
+    phase.start().filter(|start| !ended && start.button == PointerButton::Primary)
 }
 
 /// `t` clamped to the range the Curvature tool inserts at.

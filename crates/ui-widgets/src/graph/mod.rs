@@ -663,7 +663,7 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
 
     fn style(cx: &StyleCx<'_>, _: NodeGraphStyleKey<E>) -> NodeGraphStyle {
         let color = &cx.tokens.color;
-        let (rest, hover, accent) = (cx.color(color.line.mark), cx.color(color.text.normal), cx.color(color.accent.solid));
+        let (rest, hover, accent) = (cx.color(color.line.mark), cx.color(color.text.normal), cx.color(color.accent.indicator));
         let edge = cx.color(color.line.border);
         NodeGraphStyle {
             metrics: Metrics::new(),

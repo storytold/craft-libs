@@ -11,6 +11,7 @@ pub(crate) mod levels;
 pub(crate) mod nodes;
 pub(crate) mod part_focus;
 pub(crate) mod part_reports;
+pub(crate) mod pass_through;
 pub(crate) mod scope;
 pub(crate) mod scrolled;
 pub(crate) mod static_text;

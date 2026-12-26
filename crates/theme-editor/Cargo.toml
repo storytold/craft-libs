@@ -1,6 +1,6 @@
 [package]
 name = "craft-theme-editor"
-description = "The theme editor's panels: the token browser, token detail, problems list and app size overrides over an explained theme."
+description = "The theme editor's model: editing sessions of a theme and the icon pack and app-icon set it names, under one undo history; the library list the editor opens from; and the document commands (New, Open, Save, Save As, Export, Theme Info, Stroke Width), with the questions they ask as data. The `drafts` feature keeps unsaved drafts across runs. No egui."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,23 +9,44 @@ repository.workspace = true
 autotests = false
 
 [lib]
-# The lib's test target runs the stories registered by the crate.
+# Every test lives in the `it` integration binary, so `cargo test` builds the library once.
+test = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
 harness = false
 
 [features]
-suite = ["screen-testing", "craft-ui/suite"]
 default = []
-# The panels' stories.
-screen-testing = ["craft-ui/testing"]
+# Unsaved drafts across runs: the recovery folder, or the settings store on the web. The timer reads
+# craft-host's clock: on wasm32-unknown-unknown the binary turns on craft-host's `js` (craft-platform's
+# `browser` does), or the clock stands still and drafts are written only by `Drafts::flush`.
+drafts = ["dep:craft-platform", "dep:craft-settings", "dep:serde", "dep:serde_json"]
+# `drafts::testing`: a record store that reports each step and can hold a write, for trials of the order of writes.
+testing = ["drafts"]
 
 [dependencies]
 craft-behavior = { workspace = true }
+craft-host = { workspace = true }
+craft-platform = { workspace = true, optional = true }
+craft-quit = { workspace = true }
+craft-settings = { workspace = true, optional = true }
 craft-theme = { workspace = true }
-craft-ui = { workspace = true }
-egui = { workspace = true }
+craft-theme-store = { workspace = true }
+craft-tracked = { workspace = true }
+craft-ui-macros = { workspace = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
+craft-theme-editor = { path = ".", features = ["drafts", "testing"] }
+# The trial harness, as in craft-theme-store.
 craft-ui = { workspace = true, features = ["suite"] }
+# `MemoryFiles`, whose writes can be made to fail, for the settings-store trials.
+craft-settings = { workspace = true, features = ["testing"] }
+serde_json = { workspace = true }
+tempfile = "3"
 
 [lints]
 workspace = true

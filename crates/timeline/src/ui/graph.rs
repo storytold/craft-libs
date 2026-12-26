@@ -272,7 +272,7 @@ pub enum GraphInks {
     #[default]
     Axes,
     /// The dimensions in blue, green, red and yellow, a speed curve in yellow, and the playhead in the focus line's
-    /// ink, as a video editor's property graphs draw them (FilmCraft's). The other inks draw the playhead in the accent.
+    /// ink, as a video editor's property graphs draw them (FilmCraft's). The other inks draw the playhead in `data.playhead`.
     Video,
 }
 
@@ -927,13 +927,13 @@ impl Component for GraphEditor<'_> {
             focus: cx.focus_look(),
             well: cx.color(c.surface.sunken),
             key: {
-                let (normal, selected) = (cx.color(c.text.normal), cx.color(c.accent.solid));
+                let (normal, selected) = (cx.color(c.text.normal), cx.color(c.accent.indicator));
                 Stateful::new(normal).on(States::new(selected, selected, selected, selected))
             },
             handle: cx.color(c.data.yellow),
             playhead: match cx.env::<GraphInks>() {
                 GraphInks::Video => cx.color(c.line.focus),
-                _ => cx.color(c.accent.solid),
+                _ => cx.color(c.data.playhead),
             },
             marquee_fill: cx.color(c.accent.soft),
             marquee_edge: cx.color(c.accent.border),

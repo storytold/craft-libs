@@ -5,7 +5,7 @@
 use super::apply::ValueEdit;
 use crate::contract::cx::{CxCore, ValueCx, gesture_key};
 use crate::contract::{BindMut, Component, Cx, Scrub, Validity, ValueOf};
-use craft_behavior::{CancelReason, Gesture, GesturePhase, PartRef, PressState, Value, ValueDrag};
+use craft_behavior::{CancelReason, Gesture, GesturePhase, Mixed, PartRef, PressState, Value, ValueDrag};
 
 /// What a component lends the value steps of its value type: its binding and its scrub.
 pub(crate) trait Bound<V> {
@@ -47,7 +47,8 @@ pub(crate) trait ValueSteps<'a> {
     fn gesture(&self) -> Option<GesturePhase>;
     /// Whether the gesture stays canceled until its press is released.
     fn gesture_dead(&mut self) -> bool;
-    /// `Edit::begin`.
+    /// `Edit::begin` for a scrub's drag. A wheel run still running (a notch in the frame of the press) is committed
+    /// first, as a press ends one, so the drag's edit is its own and the wheel's end does not commit it.
     fn begin(&mut self);
     /// `Edit::commit`.
     fn commit(&mut self);
@@ -79,6 +80,8 @@ pub(crate) struct StepsOf<'r, 'a, V> {
     pub(crate) vals: ValueCx<'r, 'a, V>,
     pub(crate) applied: &'r mut usize,
     pub(crate) validity: &'r mut Validity<V>,
+    pub(crate) refused_set: &'r mut Option<Mixed<V>>,
+    pub(crate) settled: &'r mut Option<Mixed<V>>,
     pub(crate) comp: &'r mut dyn Bound<V>,
     scrub: Option<Scrub<V>>,
 }
@@ -87,9 +90,17 @@ impl<'a, C: Component> Cx<'a, C> {
     /// The value steps' view of this `Cx` and `comp`.
     pub(crate) fn steps<'r>(&'r mut self, comp: &'r mut C) -> StepsOf<'r, 'a, ValueOf<C>> {
         StepsOf {
-            vals: ValueCx { core: &mut *self.core, shown: &mut self.shown, mixed: &mut self.mixed, events: &mut self.events },
+            vals: ValueCx {
+                core: &mut *self.core,
+                shown: &mut self.shown,
+                mixed: &mut self.mixed,
+                events: &mut self.events,
+                shown_before_edits: &mut self.shown_before_edits,
+            },
             applied: &mut self.applied,
             validity: &mut self.validity,
+            refused_set: &mut self.refused_set,
+            settled: &mut self.settled,
             comp,
             scrub: None,
         }
@@ -115,6 +126,10 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
     }
 
     fn begin(&mut self) {
+        let slot = gesture_key(self.vals.core.id);
+        if self.vals.core.memory.shown::<Gesture<V>>(slot).wheel {
+            self.vals.commit();
+        }
         self.vals.begin();
     }
 
@@ -172,7 +187,7 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
         let adopted = std::mem::take(&mut self.vals.core.paint.borrow_mut().adopted);
         for event in adopted.into_iter().filter_map(|adopted| adopted.take::<V>()) {
             if let Some(event) = self.vals.absorb(event) {
-                self.vals.events.push(event);
+                self.vals.queue(event);
             }
         }
     }

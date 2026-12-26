@@ -421,6 +421,11 @@ impl LiquifyWorkspace {
         self.edit.cancel_gesture(Some(ctx), &mut self.view, CancelReason::Dismissed);
     }
 
+    /// Whether the tool host runs a gesture on the canvas.
+    fn in_gesture(&self, ctx: &Context) -> bool {
+        self.view.canvas_id.is_some_and(|id| ToolHost::in_gesture(ctx, id))
+    }
+
     /// The result OK answers.
     fn done(&self) -> LiquifyDone {
         LiquifyDone { steps: self.edit.session.steps().to_vec(), settings: self.edit.settings.clone() }
@@ -855,6 +860,30 @@ impl FullWindowWorkspace for LiquifyWorkspace {
                 let tool = std::mem::replace(&mut settings.tool, before.tool);
                 self.edit.settings = settings;
                 self.edit.pick(Some(ctx), &mut self.view, tool);
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the state the ones before it left. A refusal puts back the session, its undo
+    /// and redo steps, the settings and the Preview check as they were before the first, and drops the events of the
+    /// list. A gesture on the canvas goes on. One that a tool of the list ended stays canceled, as after any tool switch: a
+    /// resize or a Zoom drag is back where it began.
+    fn set_json_fields(&mut self, ctx: &Context, source: &Self::Source, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.edit.clone(), self.view.canvas.clone(), self.preview);
+        let held = self.in_gesture(ctx);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                let (hand, zoom) = (self.view.canvas.hand.clone(), self.view.canvas.zoom.clone());
+                (self.edit, self.view.canvas, self.preview) = before;
+                // A drag of the Hand or Zoom the list ended stays ended.
+                (self.view.canvas.hand, self.view.canvas.zoom) = (hand, zoom);
+                if held && !self.in_gesture(ctx) {
+                    // The tool host no longer runs the gesture put back with the canvas: it ends here, and the app hears of it.
+                    self.edit.cancel_gesture(None, &mut self.view, CancelReason::Removed);
+                    ctx.request_repaint();
+                }
+                return Err(refusal);
             }
         }
         Ok(())

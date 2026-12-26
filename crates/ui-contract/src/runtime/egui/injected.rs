@@ -298,6 +298,19 @@ impl Request {
             self.step(Modifiers::NONE, []);
         }
     }
+
+    /// Returns the modifiers to none in the last step, after its events, when the request leaves nothing held.
+    fn release_mods_with_last_step(&mut self) {
+        if self.held.holds() || self.held.mods == Modifiers::NONE {
+            return;
+        }
+        let released = modifiers_changed(Modifiers::NONE);
+        self.held.mods = Modifiers::NONE;
+        match self.steps.last_mut() {
+            Some(step) => step.events.push(released),
+            None => self.steps.push(Step::from(vec![released])),
+        }
+    }
 }
 
 /// The egui button for `button`; none for a button egui has no counterpart for.
@@ -647,33 +660,40 @@ pub(crate) fn inject_move(ctx: &Context, viewport: ViewportId, at: Pos2, mods: M
     queue(ctx, viewport, |request| request.step(mods, [pointer_moved(at)]).rest = rest.max(0.0));
 }
 
-/// Queues a move to `at`, then `count` presses and releases of `button`, one frame each, with `mods` held. With
-/// `hold` the last press stays down (and the modifiers held) until a release; otherwise the modifiers are let go
-/// after the last release. A button egui has no counterpart, or a non-finite `at`, queues nothing.
+/// Queues a move to `at`, then `count` presses and releases of `button`, with `mods` held. The first press is a step of
+/// its own; each later press goes in the step of the release before it, so the presses are one step apart, as in a
+/// quick real double click, and a client that paces its steps (one a quarter second, say) still gets a click count of
+/// `count`. The last release is a step of its own. With `hold` the last press stays down (and the modifiers held) until a release;
+/// otherwise the modifiers are let go after the last release. A button egui has no counterpart, or a non-finite `at`,
+/// queues nothing.
 pub(crate) fn inject_click(ctx: &Context, viewport: ViewportId, at: Pos2, button: PointerButton, count: u32, mods: Mods, hold: bool) {
     let (Some(pressed_button), Some(at)) = (egui_button(button), finite(at)) else { return };
     let mods = platform_modifiers(ctx, mods);
     queue(ctx, viewport, |request| {
         request.move_to(at, mods, None);
-        for nr in 1..=count {
+        if count > 0 {
             request.step(mods, [self::button(at, pressed_button, true, mods)]);
-            if !(hold && nr == count) {
-                request.step(mods, [self::button(at, pressed_button, false, mods)]);
-            }
+        }
+        for _ in 2..=count {
+            request.step(mods, [self::button(at, pressed_button, false, mods), self::button(at, pressed_button, true, mods)]);
+        }
+        if count > 0 && !hold {
+            request.step(mods, [self::button(at, pressed_button, false, mods)]);
         }
         request.release_mods_unless_holding();
     });
 }
 
-/// Queues `key` pressed with `mods` held. Without `hold` it is released in the next step and the modifiers with
-/// it; with `hold` both stay down until a release.
+/// Queues `key` pressed with `mods` held. Without `hold` it is released in the next step, and the modifiers in that
+/// same step after it when nothing else stays down, as a quick chord lets go of them: a chord takes two passes, so
+/// chords sent one after another each arrive in their own pair of frames. With `hold` both stay down until a release.
 pub(crate) fn inject_key(ctx: &Context, viewport: ViewportId, key: Key, mods: Mods, hold: bool) {
     let (key, mods) = Chord::new(mods, key).to_egui_input(craft_keymap::egui::platform(ctx));
     queue(ctx, viewport, |request| {
         request.step(mods, [key_press(key, mods)]);
         if !hold {
             request.step(mods, [key_release(key, mods)]);
-            request.release_mods_unless_holding();
+            request.release_mods_with_last_step();
         }
     });
 }
@@ -953,16 +973,17 @@ fn give_files(input: &mut egui::RawInput, files: &InjectedFiles) {
     }
 }
 
-/// Queues one AccessKit action request on `node` as one step, behind earlier injected input: a click, a focus or a
-/// context menu request, the actions that carry no data. Any other action queues nothing. The step addresses its node:
-/// a target change drops it only when the node is gone, named by its number and its name in the kept tree.
+/// Queues one AccessKit action request on `node` as one step, behind earlier injected input: a click, a focus, a
+/// context menu or a scroll into view request, the actions that carry no data. Any other action queues nothing. The
+/// step addresses its node: a target change drops it only when the node is gone, named by its number and its name in
+/// the kept tree.
 ///
 /// A click is followed by a step with no event. The click acts in its pass after the widgets drawn above its node, so
 /// they show what it changed only in the next frame's first pass, which the empty step waits for: the request is
 /// processed once everything drawn shows the click, as a pointer click's trailing steps (its release, its modifiers
 /// let go) gave.
 pub(crate) fn inject_access(ctx: &Context, viewport: ViewportId, node: NodeKey, action: Declared) {
-    if !matches!(action, Declared::Click | Declared::Focus | Declared::ContextMenu) {
+    if !matches!(action, Declared::Click | Declared::Focus | Declared::ContextMenu | Declared::ScrollIntoView) {
         return;
     }
     let named = match super::access::kept_tree(ctx, viewport).as_ref().and_then(|tree| super::access::name(tree, node)) {
@@ -978,7 +999,8 @@ pub(crate) fn inject_access(ctx: &Context, viewport: ViewportId, node: NodeKey, 
     queue(ctx, viewport, move |writing| {
         let mods = writing.held.mods;
         writing.step(mods, [Event::AccessKitActionRequest(request)]).node = Some((node, named));
-        if matches!(action, Declared::Click) {
+        // A reveal moves the view at the scroll owner's next pass, so a step queued behind it waits for that pass.
+        if matches!(action, Declared::Click | Declared::ScrollIntoView) {
             writing.step(mods, []);
         }
     });

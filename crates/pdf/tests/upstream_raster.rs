@@ -177,6 +177,39 @@ fn one_page(page: &str, content: &[u8], objects: &[u8]) -> Vec<u8> {
     pdf
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn packed_gray_image_draws_like_the_same_eight_bit_image() {
+    let page = |bits: u8, decode: &str, data: &[u8]| {
+        let mut image = format!(
+            "5 0 obj << /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent {bits} {decode} /Length {} >> stream\n",
+            data.len()
+        )
+        .into_bytes();
+        image.extend_from_slice(data);
+        image.extend_from_slice(b"\nendstream endobj");
+        one_page("/MediaBox [0 0 4 2] /Resources << /XObject << /Im0 5 0 R >> >>", b"q 4 0 0 2 0 0 cm /Im0 Do Q", &image)
+    };
+    let packed = [0xAF, 0x51];
+    let levels = [255, 0, 255, 0, 0, 255, 0, 255];
+    for decode in ["", "/Decode [1 0]"] {
+        let packed_pdf = page(1, decode, &packed);
+        let one_bit = render(&packed_pdf);
+        let eight_bit = render(&page(8, decode, &levels));
+        assert_eq!((one_bit.width, one_bit.height), (4, 2));
+        assert_eq!(one_bit.rgba, eight_bit.rgba, "{decode}");
+
+        let pdf = open_slice(&packed_pdf, None).unwrap();
+        let opts = Options { scale: [0.5; 2], background: [255; 4], ..Default::default() };
+        let small = raster::render(&pdf.pages()[0], &RenderCache::new(), &Default::default(), &opts).unwrap();
+        assert_eq!((small.width, small.height), (2, 1));
+        for px in small.bytes().as_chunks::<4>().0 {
+            assert!(px[0] > 0 && px[0] < 255 && px[0] == px[1] && px[1] == px[2] && px[3] == 255, "{px:?}");
+        }
+        println!("Minified packed gray pixels {decode}: {:?}", small.bytes());
+    }
+}
+
 fn type4_mesh_page(data: &[u8]) -> Pixels {
     let mut objects = format!(
         "5 0 obj << /ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 \

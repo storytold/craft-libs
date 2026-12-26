@@ -285,9 +285,9 @@ mod tests {
         assert!(replace_unreadable_connection(dir.path(), &mine).unwrap());
         assert_eq!(read_connection(dir.path()).unwrap(), Some(mine.clone()));
 
-        let live = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let live_port = live.local_addr().unwrap().port();
-        let newer = Connection { pid: mine.pid.wrapping_add(1), ..Connection::new(live_port, dir.path().join(TOKEN_FILE), "newer") };
+        let reserved = craft_testkit::port::ReservedPort::new().unwrap();
+        let live = reserved.listen().unwrap();
+        let newer = Connection { pid: mine.pid.wrapping_add(1), ..Connection::new(reserved.port(), dir.path().join(TOKEN_FILE), "newer") };
         write_connection(dir.path(), &newer).unwrap();
         assert!(!replace_unreadable_connection(dir.path(), &mine).unwrap());
         assert_eq!(read_connection(dir.path()).unwrap(), Some(newer.clone()));

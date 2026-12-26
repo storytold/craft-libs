@@ -2,7 +2,8 @@
 //! itself, and the drop a release would make, reported while the drag is held.
 
 use super::kit::{Dismissed, List, ROW_H, Row, Words};
-use craft_ui::contract::{CollectionEvent, CollectionResponse, PendingDrop, Props as _, SelectMode, ShowCollection as _};
+use craft_behavior::Selection;
+use craft_ui::contract::{Bind, CollectionEvent, CollectionResponse, PendingDrop, Props as _, SelectMode, ShowCollection as _};
 use craft_ui::runtime::drag;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::pointer::{moved, press, release};
@@ -115,6 +116,52 @@ fn a_group_does_not_drop_inside_itself() {
     assert!(drag::mark(&frames.ctx).is_none(), "no drop spot inside the dragged group's rows");
     release_at(&mut frames, at, &mut show);
     assert!(run.moves().is_empty());
+}
+
+/// A copy of the only group released on its own row lands beside it, unless its rows may not lie at the top level; a move
+/// there does nothing.
+#[trial]
+fn a_copy_of_the_only_group_lands_beside_it_where_the_top_level_takes_it() {
+    for (copies, nested_only) in [(true, false), (true, true), (false, false)] {
+        let mut words = Words::flat(&["G"]);
+        words.tree = vec![(0, true)];
+        let run = Run::default();
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| show_grove(ui, List::new(SelectMode::Single).tree().copy_into_groups().nested_only(nested_only), &words, &run);
+        frames.idle(3, &mut show);
+        if copies {
+            frames.hold(egui::Modifiers::ALT);
+        }
+        let at = point(&run, 0, DEEP, ROW_H * 0.6);
+        drag_to(&mut frames, &run, 0, at, &mut show);
+        let lands = copies && !nested_only;
+        assert_eq!(drag::mark(&frames.ctx).is_some(), lands, "a mark with Alt {copies}, nested only {nested_only}");
+        release_at(&mut frames, at, &mut show);
+        assert_eq!(run.moves().len(), usize::from(lands), "a drop with Alt {copies}, nested only {nested_only}");
+    }
+}
+
+/// A `siblings_only` rule keeps a copy between the siblings of the grabbed row: where that row's parent is dragged too and
+/// the drag carries every top-level row, the copy does not go beside the parent.
+#[trial]
+fn a_sibling_copy_does_not_leave_the_grabbed_rows_parent() {
+    let mut words = Words::flat(&["G", "c"]);
+    words.tree = vec![(0, true), (1, false)];
+    words.open = RefCell::new(vec![true, false]);
+    let selection = RefCell::new(Selection::new(vec![0, 1], Some(1), Some(1)));
+    let run = Run::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut selected = selection.borrow_mut();
+        show_grove(ui, List::new(SelectMode::Multi).tree().copy_among_siblings().selection(Bind::bound(&mut selected)), &words, &run);
+    };
+    frames.idle(3, &mut show);
+    frames.hold(egui::Modifiers::ALT);
+    let at = point(&run, 1, DEEP, ROW_H * 0.6);
+    drag_to(&mut frames, &run, 1, at, &mut show);
+    assert!(drag::mark(&frames.ctx).is_none(), "no drop spot beside the dragged parent");
+    release_at(&mut frames, at, &mut show);
+    assert!(run.moves().is_empty(), "no copy outside the grabbed row's parent");
 }
 
 /// While rows are held over the list, the response carries the move a release would make; the release reports that

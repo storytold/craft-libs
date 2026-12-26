@@ -73,6 +73,7 @@ impl TimelineModel for Model {
                 source_patch: None,
                 actions: &[],
                 detail: None,
+                custom: None,
             })
             .collect()
     }

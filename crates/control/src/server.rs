@@ -1570,8 +1570,9 @@ mod tests {
     fn a_stopped_listener_closes_its_port_and_its_connections() {
         use std::io::Read;
         let token = "0123456789abcdef0123456789abcdef";
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let reserved = craft_testkit::port::ReservedPort::new().unwrap();
+        let listener = reserved.listen().unwrap();
+        let port = reserved.port();
         let (tx, rx) = channel::<ControlRequest>();
         std::thread::spawn(move || {
             for req in rx {
@@ -1598,7 +1599,7 @@ mod tests {
             }
         }
         // `stop` returns once the port is closed.
-        let bound = TcpListener::bind(("127.0.0.1", port));
+        let bound = reserved.listen();
         assert!(bound.is_ok(), "the port is free again: {:?}", bound.err());
     }
 }
