@@ -93,7 +93,7 @@ On Cinnamon and GNOME the desktop's own schemas answer contrast where the portal
 nothing, and reduced motion beside the portal. `gsettings` reads them, and the text size the portal has no
 value for, off the UI thread: at the start, on each `set_active(true)`, and after the portal changed one
 of them. A read that fails keeps the last answer, unless the portal's contrast changed since: then
-the portal's answer counts.
+the portal's answer counts, and the contrast is `None` when the portal has none.
 On macOS and Windows a worker polls the system's contrast and reduced-motion settings once a second
 (`NSWorkspace`; `AccessibilitySettings` and `UISettings`) and runs the wake callback when it changes. On the web, `browser_contrast()` and `browser_reduced_motion()` evaluate the
 `prefers-contrast: more` and `prefers-reduced-motion: reduce` media queries on each call, with
