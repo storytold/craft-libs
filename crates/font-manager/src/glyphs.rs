@@ -53,6 +53,9 @@ craft_ui::words! {
         selected: template "glyphs.selected" = "U+{code}  ·  {count}";
         /// `{char}` the glyph, `{code}` its code point.
         cell: template "glyphs.cell" = "{char}, U+{code}";
+        /// `{char}` the glyph, `{code}` its code point, `{family}` and `{style}` the font it is shown in, for a
+        /// recent glyph in another font than the panel's.
+        recent_cell: template "glyphs.recentCell" = "{char}, U+{code}, {family} {style}";
         /// `{code}` the lead character's code point, `{gid}` its glyph id, `{count}` the count word.
         selected_glyph: template "glyphs.selectedGlyph" = "U+{code}  glyph {gid}  ·  {count}";
         /// `{gid}` the lead glyph's id, `{count}` the count word.
@@ -161,7 +164,7 @@ pub struct CellInfo {
 }
 
 /// Where glyph cells come from: the app's text engine draws a glyph of a face at a pixel size and lists the
-/// cells a face has. Apps plug in their own.
+/// cells a face has. Apps plug in their own. Besides the panel's face it is asked for the faces of the recent glyphs.
 pub trait GlyphSource: Send + Sync {
     /// The cells of a category: characters in code point order, then unencoded glyphs. `"Entire Font"` is every
     /// cell; any other id is a [`CATEGORIES`] id or one of the source's [`categories`](GlyphSource::categories).
@@ -207,12 +210,13 @@ pub struct GlyphsPanelSettings {
     /// The cell size as a multiple of the medium thumbnail, within [`ZOOM`]; a missing or unusable value is the
     /// zoom's default.
     pub zoom: f32,
-    /// Most recent first, at most 25, each with the font it was picked from.
+    /// Most recent first, at most 25, each with the font it was picked from, if known.
     pub recent: Vec<RecentGlyph>,
 }
 
 /// The font of a glyph cell: family and style name.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
 #[non_exhaustive]
 pub struct GlyphFont {
     /// The family name.
@@ -295,7 +299,8 @@ pub struct GlyphsPanelOutput {
     pub activated: Option<GlyphCell>,
     /// A pick in a cell's alternates popup.
     pub alternate: Option<AlternatePick>,
-    /// The font the `activated` or `alternate` glyph was shown in: a recent glyph's own, else the panel's.
+    /// The font the `activated` or `alternate` glyph was shown in: a recent glyph's own, else the panel's. The host
+    /// inserts the glyph in it.
     pub font: Option<GlyphFont>,
     /// The family or style changed in the panel's own pickers.
     pub font_changed: bool,
@@ -420,7 +425,7 @@ struct Marked {
 
 /// The glyph a context menu was opened on, and the face it was opened in. Later passes keep this glyph: the grid
 /// remembers the row, and another glyph of a same-length list must not take the menu over. A glyph id names a glyph
-/// only in its own face, so the menu holds the cell only while that face is shown: the same family and style, and
+/// only in its own face, so the menu holds the cell only while the panel shows the face it showed at the click: the same family and style, and
 /// for a glyph id the same source revision, since the source can replace a face under the same names.
 #[derive(Clone, Default)]
 struct HeldMenu(Option<MenuCell>);
@@ -501,10 +506,10 @@ impl craft_behavior::DisplayOrder<usize> for Cells<'_> {
 impl craft_behavior::ItemSource<usize> for Cells<'_> {}
 
 /// The tooltip of a cell the source described with a glyph id or a name, a fact per line; a recent cell also names its
-/// font. `None` for any other cell: the note, else the tile's name, is the tooltip.
+/// font. `None` for any other cell: the note, if any, else the tile's name, is the tooltip.
 fn cell_tip(words: &GlyphsWords, cell: GlyphCell, info: &CellInfo, recent_font: Option<&str>) -> Option<String> {
     if info.gid.is_none() && info.name.is_none() {
-        return None;
+        return info.note.clone();
     }
     let mut lines: Vec<String> = info.gid.map(|gid| words.tip_gid.fill(&[("gid", &gid.to_string())])).into_iter().collect();
     // Only a glyph without a code point says that it has no name.
@@ -521,8 +526,7 @@ fn cell_tip(words: &GlyphsWords, cell: GlyphCell, info: &CellInfo, recent_font: 
     Some(lines.join("\n"))
 }
 
-/// The tile of one glyph cell: its name for assistive tech, its tooltip and the glyph picture. `recent`: the cell is a
-/// recently used glyph.
+/// The tile of one glyph cell: its name for assistive tech, its tooltip and the glyph picture.
 fn cell_tile<'s>(
     ctx: &Context,
     source: &'s dyn GlyphSource,
@@ -530,19 +534,50 @@ fn cell_tile<'s>(
     (family, style): (&str, &str),
     cell: GlyphCell,
     info: &CellInfo,
-    recent: bool,
+) -> Tile<'s> {
+    named_tile(ctx, source, (family, style), cell, cell_name(words, cell, info), cell_tip(words, cell, info, None))
+}
+
+/// The tile of a recent glyph: its name also gives its font where that is not the panel's `face`.
+fn recent_tile<'s>(
+    ctx: &Context,
+    source: &'s dyn GlyphSource,
+    words: &GlyphsWords,
+    face: (&str, &str),
+    (cell, font): &(GlyphCell, GlyphFont),
+    info: &CellInfo,
 ) -> Tile<'s> {
     let name = match cell {
+        GlyphCell::Char(c) if font.face() != face => {
+            words.recent_cell.fill(&[("char", &c.to_string()), ("code", &code(*c)), ("family", &font.family), ("style", &font.style)])
+        }
+        cell => cell_name(words, *cell, info),
+    };
+    named_tile(ctx, source, font.face(), *cell, name, cell_tip(words, *cell, info, Some(&font.family)))
+}
+
+fn named_tile<'s>(
+    ctx: &Context,
+    source: &'s dyn GlyphSource,
+    (family, style): (&str, &str),
+    cell: GlyphCell,
+    name: String,
+    tip: Option<String>,
+) -> Tile<'s> {
+    let tile = Tile::new(name).thumb(ThumbAspect::SQUARE, glyph_painter(ctx, source, family, style, cell));
+    match tip {
+        Some(tip) => tile.tooltip(tip),
+        None => tile,
+    }
+}
+
+fn cell_name(words: &GlyphsWords, cell: GlyphCell, info: &CellInfo) -> String {
+    match cell {
         GlyphCell::Char(c) => words.cell.fill(&[("char", &c.to_string()), ("code", &code(c))]),
         GlyphCell::Glyph(id) => {
             let gid = id.to_string();
             words.glyph_cell.fill(&[("name", info.name.as_deref().unwrap_or(gid.as_str())), ("gid", gid.as_str())])
         }
-    };
-    let tile = Tile::new(name).thumb(ThumbAspect::SQUARE, glyph_painter(ctx, source, family, style, cell));
-    match cell_tip(words, cell, info, recent.then_some(family)).or_else(|| info.note.clone()) {
-        Some(tip) => tile.tooltip(tip),
-        None => tile,
     }
 }
 
@@ -554,7 +589,7 @@ fn cell_tile<'s>(
 ///   one's font; with neither id nor name from the source, its character and code point.
 /// - A click selects a cell, in the grid and in the recently used row; a double-click inserts it.
 /// - A recently used glyph keeps the font it was picked from: it is drawn and reported in that font, whatever font
-///   the panel shows.
+///   the panel shows. One saved without a font takes the panel's.
 /// - A cell is drawn from [`GlyphSource::glyph`] at the zoom size, cached per face and cell. The grid shows
 ///   only the current category; a cell the source returns no image for stays empty.
 /// - A cell the source says has alternates shows a corner action that opens a popup of them; a pick is reported
@@ -767,9 +802,8 @@ impl<'a> GlyphsPanel<'a> {
                 .surface(SurfaceKind::Sunken)
                 .pad(Pad::Control)
                 .show_items(ui, &Cells(&recent_chars), &mut |key, _| {
-                    let (cell, font) = &recent[*key];
-                    let info = source.describe(&font.family, &font.style, *cell);
-                    cell_tile(&ctx, source, &words, font.face(), *cell, &info, true)
+                    let entry = &recent[*key];
+                    recent_tile(&ctx, source, &words, face, entry, &source.describe(&entry.1.family, &entry.1.style, entry.0))
                 })
                 .response
                 .events;
@@ -793,7 +827,11 @@ impl<'a> GlyphsPanel<'a> {
             // The face a grid row is shown in: a recent glyph's own, else the panel's.
             let face_at = |key: usize| recent.get(key).filter(|_| shows_recent).map_or(face, |(_, font)| font.face());
             let font_at = |key: usize| GlyphFont::new(face_at(key).0, face_at(key).1);
-            let index_of = |cell: GlyphCell| cells.iter().position(|c| *c == cell);
+            // Of a recent character in several fonts, the one in the panel's.
+            let index_of = |cell: GlyphCell| {
+                let in_panel_font = (0..cells.len()).find(|&at| cells[at] == cell && face_at(at) == face);
+                in_panel_font.or_else(|| cells.iter().position(|c| *c == cell))
+            };
             let mut marked = cx.memory::<Marked>().clone();
             let host = marked_cell.and_then(|cell| index_of(cell).map(|at| (cell, at)));
             if let Some((_, at)) = host
@@ -821,7 +859,10 @@ impl<'a> GlyphsPanel<'a> {
                         let cell = cells[*key];
                         let shown_in = face_at(*key);
                         let info = source.describe(shown_in.0, shown_in.1, cell);
-                        let mut tile = cell_tile(&ctx, source, &words, shown_in, cell, &info, shows_recent);
+                        let mut tile = match recent.get(*key).filter(|_| shows_recent) {
+                            Some(entry) => recent_tile(&ctx, source, &words, face, entry, &info),
+                            None => cell_tile(&ctx, source, &words, face, cell, &info),
+                        };
                         if info.dimmed {
                             tile = tile.dimmed();
                         }
@@ -882,7 +923,7 @@ impl<'a> GlyphsPanel<'a> {
                             let alternate = popup.cells[*key];
                             let shown_in = popup.font.face();
                             let info = source.describe(shown_in.0, shown_in.1, alternate);
-                            cell_tile(&ctx, source, &words, shown_in, alternate, &info, false)
+                            cell_tile(&ctx, source, &words, shown_in, alternate, &info)
                         })
                         .response
                         .events;
@@ -922,7 +963,8 @@ impl<'a> GlyphsPanel<'a> {
                     // The entry this glyph replaces is the one shown in the same font.
                     let same = |g: &RecentGlyph| g.glyph.starts_with(c) && g.font.as_ref().map_or(face, GlyphFont::face) == picked_from.face();
                     state.recent.retain(|g| !same(g));
-                    state.recent.insert(0, RecentGlyph::new(c, picked_from.clone()));
+                    let font = (!picked_from.family.is_empty()).then(|| picked_from.clone());
+                    state.recent.insert(0, RecentGlyph { glyph: c.to_string(), font });
                     state.recent.truncate(RECENT_LIMIT);
                 }
                 if can_insert {
