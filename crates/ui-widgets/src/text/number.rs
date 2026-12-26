@@ -248,9 +248,12 @@ fn whole_bounds(low: f64, high: f64) -> (f64, f64) {
     }
     let near_integer = |value: f64| {
         let integer = value.round();
-        if (value - integer).abs() <= 4.0 * f64::EPSILON * value.abs().max(1.0) { integer } else { value }
+        // The cap keeps a half that a huge number still holds from counting as rounding.
+        let lost = (4.0 * f64::EPSILON * value.abs().max(1.0)).min(0.25);
+        if (value - integer).abs() <= lost { integer } else { value }
     };
-    (near_integer(low).ceil(), near_integer(high).floor())
+    // Adding zero turns the -0 that `ceil` gives for a low end between -1 and 0 into 0.
+    (near_integer(low).ceil() + 0.0, near_integer(high).floor())
 }
 
 /// The whole popup step in shown units, falling back to one when a step is fractional or invalid.
@@ -552,7 +555,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     offset_precision: OffsetPrecision,
     /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
     /// reported like one past the range ([`NumberOutput::out_of_range`]): it commits rounded to the nearest whole
-    /// number, half away from zero, then held to the range. The Enter that commits a reported value stays with the
+    /// number, half away from zero, then held to the whole numbers in the range (101 in 0 to 100.6 commits 100); a
+    /// range with no whole number in it holds it to its own ends. The Enter that commits a reported value stays with the
     /// field, so an enclosing dialog's default button waits until the host has shown its alert.
     #[prop]
     whole_only: bool,
@@ -688,6 +692,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     stepped: bool,
     /// A key, a step button or an assistive step ran this pass ([`NumberOutput::stepped`]).
     step_ran: bool,
+    /// The popup slider made this pass's edit ([`NumberOutput::slid`]).
+    slid: bool,
     /// The text a step of this pass put in, in the shown unit, for a field that applies on commit: the next step of
     /// the same pass starts from it, as the draft changes only in the next pass.
     drafted: Option<f64>,
@@ -842,6 +848,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             preset_preview: Preview::Unchanged,
             stepped: false,
             step_ran: false,
+            slid: false,
             drafted: None,
             leading: Vec::new(),
             trailing: Vec::new(),
@@ -2482,6 +2489,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         NumberOutput {
             edit,
             stepped: self.step_ran,
+            slid: self.slid,
             preset: self.picked,
             preset_preview: self.preset_preview,
             typed_unit: committed.and_then(|note| note.unit).and_then(UnitKind::from_tag),

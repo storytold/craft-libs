@@ -264,6 +264,8 @@ pub struct SliderField<'a> {
     blank_when_disabled: bool,
     /// The number field's size from this pass's measure, which runs before `paint`.
     field_size: Vec2,
+    /// The slider made this pass's edit, which `finish` reports.
+    slid: bool,
     /// The field's range alert of this pass, which `finish` reports.
     out_of_range: Option<RangeAlert>,
     /// The field refused a typed entry that is not a number this pass, which `finish` reports.
@@ -281,6 +283,8 @@ pub struct SliderField<'a> {
 pub struct SliderFieldOutput {
     /// The edit response of the value.
     pub edit: EditResponse<f64>,
+    /// The slider made this pass's last edit, which `edit` lands on, not the number field.
+    pub slid: bool,
     /// A value typed into the field outside the range and clamped, in the pass it committed; never for a slider drag
     /// or a step.
     pub out_of_range: Option<RangeAlert>,
@@ -369,6 +373,7 @@ impl<'a> SliderField<'a> {
             edit_target: None,
             blank_when_disabled: false,
             field_size: Vec2::ZERO,
+            slid: false,
             out_of_range: None,
             rejected: false,
             invalid: false,
@@ -932,6 +937,7 @@ impl Component for SliderField<'_> {
             });
             frame::request_repaint(&cx.core.ctx);
         }
+        self.slid = !dragged.events.is_empty();
         self.out_of_range = typed.out_of_range.clone();
         self.rejected = typed.rejected;
         self.invalid = typed.invalid;
@@ -958,6 +964,7 @@ impl Component for SliderField<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> SliderFieldOutput {
         SliderFieldOutput {
             edit: cx.edit_response(),
+            slid: self.slid,
             out_of_range: self.out_of_range,
             rejected: self.rejected,
             invalid: self.invalid,

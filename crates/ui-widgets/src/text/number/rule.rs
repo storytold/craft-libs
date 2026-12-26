@@ -1,7 +1,7 @@
 //! The range, step and rounding a number field holds values to, and the ruled codec.
 
 use super::value::NumberValue;
-use super::{DEFAULT_STEP, ON_GRID};
+use super::{DEFAULT_STEP, ON_GRID, whole_bounds};
 use craft_behavior::nav::{LARGE_STEPS, ValueSteps, snap_to_step};
 use craft_behavior::{Codec, MoveMods, NotAValue, NumberCodec, ParseNote, decimals_for_step};
 use std::borrow::Cow;
@@ -429,8 +429,11 @@ impl<V: NumberValue> Ruled<V> {
     }
 
     fn held(&self, number: f64) -> f64 {
+        // A whole-only field stops at the last whole number inside a fractional end. A range with no whole number in it
+        // keeps its own ends.
+        let whole = self.whole_only.then(|| whole_bounds(self.rule.low, self.rule.high)).filter(|(low, high)| low <= high);
         // With exact ends, an unsnapped typed value at or past a range end keeps that exact end instead of rounding first.
-        if let Some(range) = self.stored_range.as_ref().filter(|_| self.exact_ends && !self.snap) {
+        if let Some(range) = self.stored_range.as_ref().filter(|_| self.exact_ends && !self.snap && whole.is_none()) {
             if number <= self.rule.low || number >= self.rule.high {
                 return self.rule.settle(number);
             }
@@ -444,7 +447,8 @@ impl<V: NumberValue> Ruled<V> {
             _ => number,
         };
         let snapped = if self.snap { self.rule.snap(number) } else { number };
-        self.rule.settle(self.decimals.map_or(snapped, |decimals| round_to(snapped, decimals)))
+        let rounded = self.decimals.map_or(snapped, |decimals| round_to(snapped, decimals));
+        whole.map_or_else(|| self.rule.settle(rounded), |(low, high)| rounded.clamp(low, high))
     }
 
     /// The stored number in the field's units, before display clamping.

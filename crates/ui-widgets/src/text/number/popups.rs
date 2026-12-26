@@ -29,7 +29,8 @@ struct SliderTarget {
     key: Option<egui::IdSalt>,
 }
 
-/// Whether a keep-last slider has an adopted gesture still running in its number field.
+/// Whether the popup slider has a gesture still running in its number field: one adopted from a keep-last slider, or
+/// the one a restoring slider's proposals make.
 #[derive(Clone, Default)]
 struct AdoptedSliderGesture(bool);
 
@@ -141,6 +142,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
         // A session is one opening of the slider: a snapshot never outlives it, however the slider closed.
         let open = popup.is_open(cx);
+        // The slider's gesture can end in a pass in which the slider itself reports nothing. A restoring slider notes
+        // its gesture again below in each pass it runs on.
+        let gesture = cx.memory::<AdoptedSliderGesture>();
+        self.slid = gesture.0;
+        if self.popup_slider_escape == PopupSliderEscape::Restore {
+            gesture.0 = false;
+        }
         let held = cx.value().cloned();
         let session = cx.memory::<SliderStep<V>>();
         let opening = open && !session.open;
@@ -247,6 +255,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         } else {
             ui.show(popup, overlay, slider)
         };
+        self.slid |= edit.as_ref().is_some_and(|edit| !edit.events.is_empty());
         let closes_on_enter = self.popup_slider_close_on_enter && ui.closing(popup) == Some(CloseReason::Enter);
         if closes_on_enter {
             // The field has already updated this pass. Return focus and select its text on the next pass.
@@ -339,6 +348,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             return;
         }
         Self::settle_slider_close(ui, cx, popup);
+        let running = matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update));
+        cx.memory::<AdoptedSliderGesture>().0 = self.slid && running && popup.is_open(cx);
     }
 
     fn finish_slider_without_bounds(&mut self, cx: &mut Cx<'_, Self>, restores: bool, overlay_escape: bool, cancellation: Option<CancelReason>) {

@@ -3373,6 +3373,34 @@ fn an_extended_range_keeps_fractional_physical_slider_endpoints() {
     }
 }
 
+/// Rounding a slider stop to the row's decimals never leaves the track, though the number field takes a wider range: the
+/// stop at 1.6 would round to 2. A typed 1.6 rounds to 2, which the field's own range holds.
+#[trial]
+fn an_extended_range_rounds_a_slider_stop_within_its_track() {
+    for popup in [false, true] {
+        let row = Param::new("offset", "Offset", ParamKind::range(0.6, 1.9, 1.0, SliderScale::Linear))
+            .arrow_step(1.0)
+            .decimals(0)
+            .typed_decimals(2)
+            .numeric_range(-10.0..=10.0);
+        let row = if popup { row.popup_slider() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("1.6").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("offset"), Some(2.0), "a typed number rounds in the field's own range, popup={popup}");
+        if popup {
+            let arrow = fixture.by_label("Slider").expect("the popup arrow");
+            fixture.click(&arrow).settle();
+        }
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        fixture.click_at(slider.rect.left_center() + Vec2::new(slider.rect.width() * 0.75, 0.0)).settle();
+        let landed = values.borrow().number("offset").expect("the track click lands");
+        assert!((1.0..=1.9).contains(&landed), "a slider edit stays on its track, popup={popup}: {landed}");
+    }
+}
+
 /// A whole row stores an `Int` only where an `i64` holds the value: typing past that keeps the number, as automation does.
 #[trial]
 fn a_whole_extended_range_keeps_numbers_past_the_integer_storage() {

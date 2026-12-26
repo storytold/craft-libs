@@ -1263,10 +1263,12 @@ impl<'p> Pass<'p> {
             let shown = slider.show(ui);
             let value = shown.edit.events.landed().copied();
             self.unparsed |= shown.edit.unparsed;
-            self.note(&shown.edit.events, |v| Some(line.param.range_value(v)));
+            let slid = shown.slid;
+            let stored = |v: f64| if slid { line.param.slid_value_at(v, places) } else { line.param.range_value_at(v, places) };
+            self.note(&shown.edit.events, |v| Some(stored(v)));
             self.alert(shown.out_of_range);
             if let Some(v) = value {
-                self.work.set(line.key, line.param.range_value(v));
+                self.work.set(line.key, stored(v));
             }
         };
         match layout {
@@ -1405,7 +1407,8 @@ impl<'p> Pass<'p> {
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 // A whole shown value keeps the precision the stored unit needs, so the row's decimals do not round it again.
-                let stored = |v: f64| line.param.range_value_at(v, places);
+                let slid = shown.slid;
+                let stored = |v: f64| if slid { line.param.slid_value_at(v, places) } else { line.param.range_value_at(v, places) };
                 self.note(&shown.edit.events, |v| v.map(stored));
                 if let Some(value) = shown.edit.value().copied().flatten() {
                     self.work.set(line.key, stored(value));

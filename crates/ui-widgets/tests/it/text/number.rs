@@ -811,6 +811,37 @@ fn a_whole_only_field_rounds_a_typed_fraction_and_reports_it() {
     assert_eq!(whole_typed(Some(region_host("en")), "42"), (Some(42.0), None), "a whole number in range reports nothing");
 }
 
+/// A whole-only field with a fractional range end commits the last whole number inside that end, also where the field
+/// keeps exact ends for its steps. A range with no whole number in it holds the entry to its own ends.
+#[trial]
+fn a_whole_only_field_commits_a_whole_number_at_a_fractional_range_end() {
+    use craft_ui::testing::Fixture;
+
+    let committed = |range: RangeInclusive<f64>, text: &str, exact: bool| {
+        let value = std::rc::Rc::new(Cell::new(Some(*range.start())));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::new("Amount", Bind::bound(&mut now)).range(range.clone()).whole_only(true);
+            let field = if exact { field.stored_offsets(Some(0)) } else { field };
+            field.show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Amount").expect("the field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+        value.get().expect("the committed value")
+    };
+    for exact in [false, true] {
+        assert_eq!(committed(0.0..=100.6, "101", exact), 100.0, "past the high end, exact={exact}");
+        assert_eq!(committed(0.0..=100.6, "100.55", exact), 100.0, "rounded past the high end, exact={exact}");
+        assert_eq!(committed(-20.4..=0.0, "-21", exact), -20.0, "past the low end, exact={exact}");
+        let zero = committed(-0.4..=5.0, "-3", exact);
+        assert!(zero == 0.0 && zero.is_sign_positive(), "a low end above -1 commits 0, exact={exact}: {zero:?}");
+        assert_eq!(committed(0.2..=0.8, "3", exact), 0.8, "no whole number to hold, exact={exact}");
+    }
+}
+
 /// A field that refuses a typed decimal separator ignores ".", "," and the Arabic "\u{66b}": "5.5" typed is 55, with
 /// nothing to report. A pasted "33,6" still reads whole and rounds to 34 with the alert, and a field that does not
 /// refuse it keeps the separator it is typed. The refusal is the option's, not `whole_only`'s: a fractional field that
