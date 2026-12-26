@@ -23,7 +23,7 @@ use crate::choice::Segmented;
 use crate::contract::{
     Bind, BodyCx, CollectionEvent, ColumnSpec, DragPayload, DragPicture, DropAt, DropKind, DropMark, DropPayload, DropPlace, DropTarget, DropZone,
     Entry, ListDrag, MemoProps, MemoView, OpenChange, Outbox, Pattern, Props, Rename, ReorderMove, ReorderRule, RowHeight, RowPreview, SelectMode,
-    Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn, ToggleEdit, TooltipSpec, request_rename,
+    Show as _, ShowCollection as _, ShowContainer as _, SpaceAction, ToggleColumn, ToggleEdit, TooltipSpec, request_rename,
 };
 use crate::display::Divider;
 use crate::layout_components::Stack;
@@ -421,6 +421,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// How picks select: `Single` by default; `Multi` gives the collection rules in both views.
     #[prop]
     select: SelectMode,
+    /// With `SelectMode::Multi`, Select All on the focused presets selects them all (on by default); off, it stays with
+    /// the commands around the browser.
+    #[prop]
+    select_all: bool,
     /// Lets selection interactions include titled groups in both views. Group disclosure remains a separate control.
     #[prop]
     select_groups: bool,
@@ -463,6 +467,12 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     group_search: bool,
     /// Keep selection in the view. Seed it from the host when its selection changes or the selected rows are removed.
     /// Editing the search clears the view and reports the change without writing to the host binding.
+    /// A pick that holds no preset (a group's row) leaves the selection. The host does not hold it, so the
+    /// Delete keys on a selected preset, the row menu's Delete on a selected preset and the footer's Delete report
+    /// `PresetEvent::Delete` for each selected preset that is shown (not in a closed group). The Delete keys on a preset
+    /// that is not selected, such as one the arrow keys moved to, report that preset alone. The Delete keys on a group
+    /// and the row menu's Delete Group report that group alone. Space on the focused preset picks it alone (Ctrl+Space
+    /// toggles it), and Escape leaves the selection and stays with the commands around the browser.
     #[prop]
     view_selection: bool,
     /// The host's controls at the reading end of the toolbar.
@@ -625,6 +635,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             source,
             selection: None,
             select: SelectMode::Single,
+            select_all: true,
             select_groups: false,
             toggle_picked_groups: false,
             reveal: None,
@@ -1007,6 +1018,9 @@ struct BrowserMemory<K> {
     local: PresetState<K>,
     host_selection: Selection<K>,
     view_selection: Selection<K>,
+    /// The keys of the rows the presets view showed in its last run (under `view_selection`): a selected preset in a
+    /// closed group is none of them.
+    shown_keys: Vec<K>,
 }
 
 impl<K> Default for BrowserMemory<K> {
@@ -1017,8 +1031,51 @@ impl<K> Default for BrowserMemory<K> {
             local: PresetState::new(),
             host_selection: Selection::default(),
             view_selection: Selection::default(),
+            shown_keys: Vec::new(),
         }
     }
+}
+
+/// The rows [`PresetBrowser::rekey_selection`] says have a new key, until the browser's next pass takes them. A session
+/// slot of the browser's `rekeyed_id`.
+#[derive(Clone)]
+struct Rekeyed<K>(Moves<K>);
+
+/// Old keys with the row's new one, `None` for a row that is gone.
+type Moves<K> = Vec<(K, Option<K>)>;
+
+impl<K> Default for Rekeyed<K> {
+    fn default() -> Self {
+        Rekeyed(Vec::new())
+    }
+}
+
+/// The slot of the moves the browser with the rows `rows` has not taken yet.
+fn rekeyed_id(rows: Id) -> Id {
+    rows.with("rekeyed")
+}
+
+/// Where `moves` takes `key`.
+fn rekeyed<K: Clone + Eq>(moves: &[(K, Option<K>)], key: K) -> Option<K> {
+    match moves.iter().find(|(from, _)| *from == key) {
+        Some((_, to)) => to.clone(),
+        None => Some(key),
+    }
+}
+
+/// Adds the moves `next`, which name the keys `moves` leaves, to `moves`, so one lookup makes both.
+fn chain_moves<K: Clone + Eq>(moves: &mut Moves<K>, next: Moves<K>) {
+    for (_, to) in moves.iter_mut() {
+        *to = to.take().and_then(|key| rekeyed(&next, key));
+    }
+    let new: Vec<_> = next.into_iter().filter(|(from, _)| moves.iter().all(|(known, _)| known != from)).collect();
+    moves.extend(new);
+}
+
+fn rekey_selection<K: Clone + Eq>(selection: &mut Selection<K>, moves: &[(K, Option<K>)]) {
+    selection.items = std::mem::take(&mut selection.items).into_iter().filter_map(|key| rekeyed(moves, key)).collect();
+    selection.lead = selection.lead.take().and_then(|key| rekeyed(moves, key));
+    selection.anchor = selection.anchor.take().and_then(|key| rekeyed(moves, key));
 }
 
 type StateBind<'a, K> = RefCell<Bind<'a, PresetState<K>>>;
@@ -1044,6 +1101,19 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
         request_rename(ctx, rows_id(browser), &BrowserKey::of(key.clone()));
     }
 
+    /// Tells the browser with the id `browser` (as in [`request_rename`](Self::request_rename)) that rows have a new
+    /// key, so that the selection the view keeps (`view_selection`) stays on the rows the user selected. A host whose
+    /// keys count positions, such as the second preset of a shared name, calls it before the browser shows the changed
+    /// rows. `moves` pairs each old key with the row's new one, `None` for a row that is gone; all pairs apply at once,
+    /// so two rows can swap keys. Calls before the browser's next pass add up in order.
+    pub fn rekey_selection(ctx: &egui::Context, browser: Id, moves: Vec<(K, Option<K>)>) {
+        if moves.is_empty() || !crate::runtime::measure::effect(ctx, "rekey_selection") {
+            return;
+        }
+        crate::runtime::memory::with_session::<Rekeyed<K>, _>(ctx, rekeyed_id(rows_id(browser)), |pending| chain_moves(&mut pending.0, moves));
+        ctx.request_repaint();
+    }
+
     /// Shows the browser across the available width and reports what the user did, in order.
     pub fn show(self, ui: &mut Ui) -> PresetOutput<K> {
         let PresetBrowser {
@@ -1053,6 +1123,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             source,
             selection,
             select,
+            select_all,
             select_groups,
             toggle_picked_groups,
             reveal,
@@ -1115,7 +1186,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
         let state = RefCell::new(state);
         let after = after.map(RefCell::new);
         let selection = RefCell::new(selection);
-        let footer_events: RefCell<Vec<PresetFooterEvent<K>>> = RefCell::new(Vec::new());
+        let footer_events: RefCell<Vec<PresetEvent<K>>> = RefCell::new(Vec::new());
         let kept = source.rows(ui.ctx(), &env);
         let rows = kept.as_slice();
 
@@ -1126,8 +1197,20 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             };
             let mut local = before.clone();
             local.zoom = local.zoom_in(&thumb_range);
+            // A measuring run writes no memory back and may not read the moves: they wait for the pass that shows the browser.
+            let measuring = ui.is_sizing_pass() || crate::runtime::measure::active(ui.ctx());
+            let moves = if measuring {
+                Vec::new()
+            } else {
+                crate::runtime::memory::with_session::<Rekeyed<K>, _>(ui.ctx(), rekeyed_id(list_id), |pending| std::mem::take(&mut pending.0))
+            };
             let menu_target = {
                 let memory = cx.keep::<BrowserMemory<K>>();
+                if !moves.is_empty() {
+                    rekey_selection(&mut memory.host_selection, &moves);
+                    rekey_selection(&mut memory.view_selection, &moves);
+                    memory.menu_target = memory.menu_target.take().and_then(|key| rekeyed(&moves, key));
+                }
                 memory.before = before;
                 memory.local = local.clone();
                 memory.menu_target.clone()
@@ -1235,6 +1318,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 zoom: local.zoom,
                 selection: held.clone(),
                 select,
+                select_all,
+                view_selection,
                 select_groups,
                 toggle_picked_groups,
                 reveal: reveal.clone(),
@@ -1291,7 +1376,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             };
             let _ = MemoView::new("presets", props, list_view::<K>).show(ui);
             let mut menu_target = cx.keep::<BrowserMemory<K>>().menu_target.clone();
+            let mut shown_keys = None;
             for run in sent {
+                shown_keys = Some(run.shown_keys);
                 for event in run.events {
                     match event {
                         // A bound selection takes the change; a given one reports it.
@@ -1318,6 +1405,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             let memory = cx.keep::<BrowserMemory<K>>();
             memory.local = local;
             memory.menu_target = menu_target;
+            // A pass that does not run the view (its props are as they were) leaves the rows it showed.
+            if let Some(shown_keys) = shown_keys {
+                memory.shown_keys = shown_keys;
+            }
             let mut announcement = None;
             if view_selection && memory.view_selection != held {
                 // The selection's lead or anchor can change without changing which presets are selected.
@@ -1344,7 +1435,22 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             let mut zoom = cx.keep::<BrowserMemory<K>>().local.zoom;
             let count = rows.iter().filter(|row| !row.is_group()).count();
             let bar = PresetFooter::new(Bind::bound(&mut zoom)).range(thumb_range).count(count).options(options.clone());
-            *footer_events.borrow_mut() = bar.show(ui).events;
+            let pressed = bar.show(ui).events;
+            let mut reported = footer_events.borrow_mut();
+            for event in pressed {
+                // The host does not hold the view's own selection, so the button names the presets itself.
+                let deletes = if view_selection && matches!(event, PresetFooterEvent::Delete) {
+                    let memory = cx.keep::<BrowserMemory<K>>();
+                    selected_deletes(&memory.view_selection, rows, source, &memory.shown_keys)
+                } else {
+                    Vec::new()
+                };
+                if deletes.is_empty() {
+                    reported.push(PresetEvent::Footer(event));
+                } else {
+                    reported.extend(deletes);
+                }
+            }
             cx.keep::<BrowserMemory<K>>().local.zoom = zoom;
             commit(cx, &state, rows, &name);
         };
@@ -1363,7 +1469,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 announce(ctx, message, Politeness::Polite);
             }
         }
-        events.extend(footer_events.take().into_iter().map(PresetEvent::Footer));
+        events.extend(footer_events.take());
         let drag = crate::runtime::drag::active::<ListDrag<K>>(ui.ctx()).filter(|drag| drag.list == list_id).map(|drag| (*drag).clone());
         PresetOutput::new(shown.output.clone(), events, drag)
     }
@@ -1419,6 +1525,9 @@ struct ListProps<'p, 'a, K: 'static> {
     zoom: f64,
     selection: Selection<K>,
     select: SelectMode,
+    select_all: bool,
+    /// The selection is the view's own, seeded from the host's.
+    view_selection: bool,
     select_groups: bool,
     toggle_picked_groups: bool,
     reveal: Option<K>,
@@ -1463,6 +1572,8 @@ struct ListProps<'p, 'a, K: 'static> {
 struct ListRun<K> {
     events: Vec<PresetEvent<K>>,
     menu_target: Option<K>,
+    /// The keys of the rows the view showed, which the browser's Delete keeps to; only under `view_selection`.
+    shown_keys: Vec<K>,
 }
 
 /// The presets view: the grid or the list of the shown rows, the drop zone and the row menu. The pointer is read only
@@ -1543,6 +1654,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let query = props.query.clone();
     let matcher = (!query.is_empty()).then(|| Matcher::new(&env.folder(), &query));
     let shown = shown_rows(rows, &open_flags, matcher.as_ref(), props.group_search);
+    let shown_keys: Vec<K> = if props.view_selection { shown.iter().map(|&at| rows[at].key.clone()).collect() } else { Vec::new() };
     let counted = |at: usize| rows[at].count.map(|n| words.group_count.text(n as u64, &env.format().integer(n as u64)));
     let ruled_heads = group_heads == GroupHeads::Rule;
     let select_groups = props.select_groups && !ruled_heads && !names && select != SelectMode::None;
@@ -1607,6 +1719,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         let grid = TileGrid::<BrowserKey>::new(label.clone())
             .id(list_id)
             .select(select)
+            .select_all(props.select_all)
+            .escape_clears(!props.view_selection)
+            .space(if props.view_selection { SpaceAction::PickLead } else { SpaceAction::default() })
             .arrows_select(false)
             .selection(Bind::given(shown_selection))
             .aspect(aspect);
@@ -1714,10 +1829,15 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .tree(!names)
             .group_heads(group_heads)
             .select(select)
+            .select_all(props.select_all)
+            .escape_clears(!props.view_selection)
+            .space(if props.view_selection { SpaceAction::PickLead } else { SpaceAction::default() })
             .arrows_select(false)
             .selection(Bind::given(shown_selection))
             .rename(true)
             .label_double_click_rename(label_double_click_rename)
+            // A preset's thumbnail has no command of its own.
+            .thumb_modified_picks(true)
             .deletable(delete_keys)
             .rows_stamp(stamp)
             .can_rename(rename_row)
@@ -1927,6 +2047,13 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 }
                 Seen::Selection(change) => {
                     let selectable = |key: &K| row_of(key).is_some_and(|at| select_groups || !rows[at].is_group());
+                    // The view's own selection stands for the host's preset until a menu's click moves it: a pick that
+                    // holds no preset (a group's row) leaves it there.
+                    let picks_none =
+                        matches!(&change, SelectionChange::Set(keys) if !keys.iter().filter_map(BrowserKey::app).any(|key| selectable(&key)));
+                    if props.view_selection && !secondary && picks_none {
+                        continue;
+                    }
                     if let Some(change) = app_change(change, selectable) {
                         held.apply(change.clone());
                         events.push(PresetEvent::Selection(change));
@@ -1997,8 +2124,23 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 // Delete and Backspace give the same event as the row menu's Delete and the footer button; an
                 // open rename field takes the keys itself.
                 Seen::Delete(keys) => {
+                    // The keys name the lead alone when it is not selected, such as a preset the arrow keys moved to or one
+                    // just toggled off, and the selected rows when the lead is selected. The view's own selection is what
+                    // the user sees outlined, so Delete follows the row menu's rule: on a group it acts on that group
+                    // alone; on a preset it acts on that selection when it holds the preset, else on the preset alone.
+                    let lead_group = crate::contract::lead_position(ui.ctx(), list_id)
+                        .and_then(|at| map.displayed.get(at))
+                        .and_then(|&at| rows.get(at))
+                        .filter(|row| row.is_group())
+                        .map(|row| &row.key);
+                    let lead_held = keys.iter().filter_map(BrowserKey::app::<K>).any(|key| held.contains(&key));
+                    if props.view_selection && lead_group.is_none() && lead_held {
+                        events.extend(selected_deletes(&held, rows, source, &shown_keys));
+                        continue;
+                    }
                     for key in keys {
                         if let Some(key) = key.app::<K>()
+                            && (!props.view_selection || lead_group.is_none_or(|group| *group == key))
                             && source.can_delete(&key)
                         {
                             events.push(PresetEvent::Delete(key));
@@ -2060,7 +2202,12 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 });
             }
             if standard && MenuItem::command(delete).enabled(deletable).show(ui).ran {
-                ran.push(PresetEvent::Delete(target.clone()));
+                // Delete Group names its group alone, whatever else is selected with it.
+                if props.view_selection && !group && held.contains(&target) {
+                    ran.extend(selected_deletes(&held, rows, source, &shown_keys));
+                } else {
+                    ran.push(PresetEvent::Delete(target.clone()));
+                }
             }
             if standard && (!host_rows.is_empty() || row_body.is_some()) {
                 Divider::horizontal().show(ui);
@@ -2089,7 +2236,21 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
         events.extend(ran);
     }
-    props.sent.send(ListRun { events, menu_target });
+    props.sent.send(ListRun { events, menu_target, shown_keys });
+}
+
+/// A Delete for each preset of `held` that is among the `shown` keys and that `source` lets go, in the order of `rows`.
+/// A selected preset in a closed group is not shown and stays out, as it does from the collection's own Delete.
+fn selected_deletes<K: Clone + Eq + Hash + Send + Sync + 'static>(
+    held: &Selection<K>,
+    rows: &[PresetRow<K>],
+    source: &PresetSource<'_, K>,
+    shown: &[K],
+) -> Vec<PresetEvent<K>> {
+    rows.iter()
+        .filter(|row| held.contains(&row.key) && shown.contains(&row.key) && source.can_delete(&row.key))
+        .map(|row| PresetEvent::Delete(row.key.clone()))
+        .collect()
 }
 
 /// The row of the header `group` of the grid's plan over the shown rows.

@@ -790,6 +790,54 @@ fn pointer_commands_name_the_thumbnail_and_leave_the_selection() {
     assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Selection { .. })), "the selection is left alone");
 }
 
+/// A Shift click on a thumbnail that picks ranges as one on the row's label does. In a list whose picks are kept beside
+/// the current item, it leaves the lead, which the host follows, so the range starts at the current item.
+#[trial]
+fn a_shift_click_on_a_picking_thumbnail_ranges_from_before_the_press() {
+    use craft_behavior::SelectionChange;
+    use craft_ui::contract::SelectMode;
+    use craft_ui::list::ThumbSize;
+    use egui::{Modifiers, Rect};
+    use std::cell::Cell;
+    for beside in [false, true] {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let thumbs = Rc::new(RefCell::new([Rect::NOTHING; 3]));
+        let (held, painted) = (seen.clone(), thumbs.clone());
+        let current = Cell::new(0_usize);
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let mut list = List::new("Pages").select(SelectMode::Multi).thumb_modified_picks(true).picks_beside_current(beside);
+            if beside {
+                list = list.current(Some(current.get()));
+            }
+            let out = list.show_items(ui, &source, &mut |key, _| {
+                let (at, painted) = (*key, painted.clone());
+                ListRow::new(NAMES[*key]).thumb(ThumbSize::Medium, move |_, rect| painted.borrow_mut()[at] = rect)
+            });
+            for event in &out.events {
+                if let CollectionEvent::LeadMoved { key, .. } = event {
+                    current.set(*key);
+                }
+            }
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.settle();
+        let thumb = thumbs.borrow()[2].center();
+        fixture.hold(Modifiers::SHIFT).click_at(thumb).settle();
+        fixture.hold(Modifiers::NONE);
+        let picked: Vec<Vec<usize>> = seen
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => Some(keys.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(picked, [vec![0, 1, 2]], "beside current {beside}: the range starts before the row clicked");
+    }
+}
+
 /// A thumbnail that acts as a button (a layer's content, which opens its effect stack) takes keyboard focus as a
 /// button that reads out the expanded state its host gives; Enter there is its click, and the focus stays on it
 /// through the host's change; the menu key there asks for the row's menu and names the thumbnail, as a right-click on

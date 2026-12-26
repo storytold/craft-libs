@@ -528,6 +528,36 @@ fn space_previews_and_ctrl_space_toggles_the_lead() {
     assert_eq!(selection.borrow().items, vec![0], "Ctrl+Space again takes it out");
 }
 
+/// Where Space picks the lead (`SpaceAction::PickLead`), a multiple selection takes the lead alone, as a click does,
+/// where the default Space toggles it.
+#[trial]
+fn space_picks_the_lead_alone_in_a_multiple_selection() {
+    for (action, alone) in [(craft_ui::contract::SpaceAction::PickLead, true), (craft_ui::contract::SpaceAction::Activate, false)] {
+        let words = Words::flat(&labels());
+        let seen = Seen::default();
+        let selection = RefCell::new(Selection::<usize>::single(0));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            let mut held = selection.borrow().clone();
+            let list = List::new(SelectMode::Multi).space(action).selection(Bind::bound(&mut held));
+            show_words(ui, list, &words, &seen);
+            *selection.borrow_mut() = held;
+        };
+        frames.idle(2, &mut show);
+        focus_list(&mut frames, &seen, &mut show);
+        press(&mut frames, Key::ArrowDown, Modifiers::COMMAND, &mut show);
+        let lead = *seen.leads().last().expect("the lead moved");
+        press(&mut frames, Key::Space, Modifiers::NONE, &mut show);
+        let mut items = selection.borrow().items.clone();
+        items.sort_unstable();
+        if alone {
+            assert_eq!(items, vec![lead], "{action:?}: Space picks the lead alone");
+        } else {
+            assert_eq!(items, vec![0, lead], "{action:?}: Space adds the lead");
+        }
+    }
+}
+
 /// Space and Ctrl+Space toggle the lead's pick once however long they are held, and a Space that previews reports one
 /// preview. A desktop window sends the repeats as presses with no release between them and no repeat mark.
 #[trial]

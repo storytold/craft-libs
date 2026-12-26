@@ -352,11 +352,21 @@ pub(super) struct Drags<K> {
     /// The second press of a double click on a renamable item of a `label_double_click_rename` collection: its release
     /// renames when the press landed on the item's label, else activates the item.
     pub(super) label_rename: Option<LabelPress<K>>,
-    /// The row a press an item part won landed on, and whether the row held the lead when the press began.
-    pub(super) part_press: Option<(K, bool)>,
+    /// The press an item part won, while it is held and in the pass it ends.
+    pub(super) part_press: Option<ItemPartPress<K>>,
     /// The request the collection last made for a row's menu: the row shows as the menu's row, and the response
     /// reports the request (`CollectionResponse::menu`), while a menu hung from the collection is open.
     pub(super) menu: Option<ContextMenuRequest<K>>,
+}
+
+/// A press a part of an item won, on the row it landed on.
+#[derive(Clone)]
+pub(super) struct ItemPartPress<K> {
+    pub(super) key: K,
+    /// Whether the row held the lead when the press began.
+    pub(super) was_lead: bool,
+    /// The lead's key and position before the press: a click on the part that picks ranges from there.
+    pub(super) lead_before: (Option<K>, usize),
 }
 
 /// The second press of a double click that renames when it landed on the item's label.
