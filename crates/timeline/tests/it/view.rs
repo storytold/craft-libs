@@ -500,6 +500,53 @@ fn the_zoom_bar_shows_the_resize_cursor_over_its_thumb_ends_and_keeps_it_through
     rig.fixture.frame(vec![pointer::middle(at + vec2(24.0, 0.0), false)]);
 }
 
+/// A docked bar with zoom grips keeps its thumb at the drawn minimum, longer than the share of the sequence in view: a
+/// press anywhere on the drawn thumb pans or zooms and never pages, its two ends zoom and its middle third pans.
+#[trial]
+fn a_press_anywhere_on_a_thumb_held_at_its_drawn_minimum_never_pages() {
+    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 20.0)));
+    let shown = view.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = shown.borrow_mut();
+        let _ = TimelineView::new(AREA, Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), seconds(60.0))
+            .automation_key("program")
+            .bar_keys("program.zoomBar", "program.zoomBar.track")
+            .show(ui, |_, _| {});
+    });
+    fixture.root_value(TimelineLook::Video).root_value(craft_ui::style::ZoomEnds::Grips).room(vec2(600.0, 200.0)).settle();
+    for start in [0.0, 300.0] {
+        let held = TimeView::new(seconds(start), 20.0);
+        *view.borrow_mut() = held;
+        fixture.settle();
+        let tree = fixture.tree();
+        let thumb = tree.find_key("program.zoomBar");
+        assert_eq!(thumb.len(), 1, "the thumb is one node");
+        let thumb = tree.bounds_of(thumb[0]).expect("thumb bounds");
+        let page = f64::from(fixture.by_label(AREA).expect("the time area").rect.width()) / held.points_per_second;
+        let content = 60.0 + craft_timeline::time::VIEW_EXTENT_PAST_END.seconds();
+        let natural = f64::from(fixture.by_label(BAR).expect("the time bar").rect.width()) * page / content;
+        assert!(f64::from(thumb.width()) > natural + 4.0, "the thumb ({thumb:?}) is held above its share ({natural} pt)");
+        let third = thumb.width() / 3.0;
+        let mut along = 0.5;
+        while along < thumb.width() {
+            *view.borrow_mut() = held;
+            fixture.settle();
+            fixture.drag_at(pos2(thumb.left() + along, thumb.center().y), vec2(8.0, 0.0));
+            let after = *view.borrow();
+            let moved = after.start.seconds() - start;
+            let width = thumb.width();
+            assert!(moved.abs() < page / 2.0, "a press {along} pt into the {width} pt thumb at {start} s pages nothing: {held:?} to {after:?}");
+            let zoomed = !same_zoom(after.points_per_second, held.points_per_second);
+            if along < 3.0 || along > width - 3.0 {
+                assert!(zoomed, "a press {along} pt into the {width} pt thumb at {start} s zooms at its end: {after:?}");
+            } else if along > third + 1.0 && along < 2.0 * third - 1.0 {
+                assert!(!zoomed && moved > 0.0, "a press {along} pt into the {width} pt thumb at {start} s pans: {after:?}");
+            }
+            along += 1.0;
+        }
+    }
+}
+
 /// The view a fitted strip over a 10 s to 30 s source settles at, and the strip's width; with `origin` the fit starts
 /// there.
 fn fitted_strip(origin: Option<Tick>) -> (TimeView, f32) {

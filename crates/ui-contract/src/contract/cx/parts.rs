@@ -534,8 +534,10 @@ impl<C: Component> PartsCx<'_, C> {
         self.scroll_with(key, rect, axis, span, crate::style::min_thumb(self.measure.tokens));
     }
 
-    /// [`scroll`](Self::scroll) for a bar whose look keeps its thumb at least `min_thumb` long.
-    pub(crate) fn scroll_with(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan, min_thumb: f32) {
+    /// [`scroll`](Self::scroll) for a bar whose look keeps its thumb at least `min_thumb` long
+    /// (`ScrollBarLook::min_thumb`, raised for zoom grips): the thumb, its ends and its drag take the length the bar
+    /// draws.
+    pub fn scroll_with(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan, min_thumb: f32) {
         let rtl = self.flow.is_rtl();
         let thumb = crate::primitives::ScrollBar::thumb(min_thumb, rect, axis, rtl, &span);
         self.part(key, rect)
