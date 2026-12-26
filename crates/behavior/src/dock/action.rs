@@ -98,6 +98,18 @@ pub struct Location<P> {
     /// it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed_with: Vec<P>,
+    /// The height in points the panel's row below the canvas was shown at when it closed; `None` when the panel's group
+    /// was not alone in such a row, or kept other tabs. The row comes back at this height, and the canvas and the rows
+    /// that [grew](Self::grown) give the room. A panel without one that reopens at the place of another hidden panel
+    /// takes that panel's. A reopen before a dock area has drawn the workspace, or while several draw it, cannot use the
+    /// height: the split comes back at its recorded size, and the record ends as with every reopen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_height: Option<f32>,
+    /// The rows below the canvas that took part of the closed row's room, as Close Group gives it, each with the share of
+    /// its new height it had before. They go back to that share when the row comes back. A tab's entry goes when the
+    /// tab moves to another group, so no row that never got the room gives it up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grown: Vec<(P, f32)>,
 }
 
 /// Groups, columns and floating windows are named by a panel they contain.
@@ -373,7 +385,18 @@ pub enum Action<P> {
 impl<P> Location<P> {
     /// A location relative to `anchor` by `placement`, with no recorded sizes or siblings.
     pub fn new(anchor: Option<P>, placement: DockPlacement<P>) -> Self {
-        Self { floating: None, anchor, placement, size: None, stack: None, sibling: Vec::new(), group: None, closed_with: Vec::new() }
+        Self {
+            floating: None,
+            anchor,
+            placement,
+            size: None,
+            stack: None,
+            sibling: Vec::new(),
+            group: None,
+            closed_with: Vec::new(),
+            row_height: None,
+            grown: Vec::new(),
+        }
     }
 }
 

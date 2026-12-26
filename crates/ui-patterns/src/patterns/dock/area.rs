@@ -744,6 +744,8 @@ struct Scene<'s, P> {
     layout: &'s Layout<P>,
     /// The workspace's layout before the hidden-panel prune: the panels a close of a group acts on, hidden ones included.
     unpruned: &'s Layout<P>,
+    /// The workspace shown, which takes the note of the heights its groups are drawn at.
+    workspace: &'s Workspace<P>,
     /// Whether a panel shows in a floating window ([`hide::Prune::floating`]), also one a revealed dock shows now.
     floats: &'s dyn Fn(&P) -> bool,
     specs: &'s HashMap<P, PanelSpec>,
@@ -868,6 +870,25 @@ enum HostPart {
 }
 
 impl<'s, P: Clone + Eq + Hash> Scene<'s, P> {
+    /// The least and the most height the docked group `node` is drawn at: its panels' limits with the strips it shows.
+    fn height_limits(&self, node: &Node<P>) -> [f32; 2] {
+        let least = |panel: &P| self.spec(panel).limits.min.y.max(self.sizes.least_pane);
+        let most = |panel: &P| self.spec(panel).limits.max.map_or(f32::INFINITY, |max| max.y);
+        match node {
+            Node::Tabs { panels, .. } => {
+                let bare = matches!(&panels[..], [only] if self.spec(only).canvas);
+                let strip = if bare { 0.0 } else { self.sizes.strip };
+                let low = panels.iter().map(least).fold(0.0, f32::max);
+                [low + strip, panels.iter().map(most).fold(low, f32::max) + strip]
+            }
+            Node::Stack { entries, .. } => {
+                let low = entries.iter().map(|entry| self.sizes.strip + if entry.open { least(&entry.panel) } else { 0.0 }).sum();
+                [low, f32::INFINITY]
+            }
+            _ => [0.0, f32::INFINITY],
+        }
+    }
+
     /// [`Scene::flyout_check`] as props of the views whose columns ask it.
     fn flyout_check_props(&self) -> Option<&dyn MemoProps> {
         self.flyout_check.as_ref().map(|check| -> &dyn MemoProps { check })
@@ -1721,6 +1742,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         config,
         layout,
         unpruned: current.layout(),
+        workspace: current,
         floats: &floats,
         specs,
         unnamed,
@@ -3185,6 +3207,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             DockTargets::<P>::register_room(&ctx, scene.dock, split.rect);
             // The leaves of this run only: a measuring run of the area lays them out too, and registers nothing.
             let mut leaves: Vec<(Vec<bool>, Rect)> = Vec::new();
+            let mut heights: Vec<(P, f32, [f32; 2])> = Vec::new();
             // In body-only mode what is revealed starts below the revealed bars that cover the body, not under them.
             let room = at.shell.as_ref().filter(|_| body_only).map(ShellCx::reveal_room);
             let groups = split.group_frames::<P>();
@@ -3192,6 +3215,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             for (anchor, rect) in groups {
                 let Some(place) = scene.layout.place(&anchor) else { continue };
                 let Some(node) = scene.layout.node_of(&place) else { continue };
+                let limits = scene.height_limits(node);
+                heights.extend(tree_panels(node).into_iter().map(|panel| (panel.clone(), rect.height(), limits)));
                 if let PanelPlace::Node(path) = &place {
                     leaves.push((path.clone(), rect));
                     // A group over the canvas shows after it, as a dock over the canvas does.
@@ -3205,6 +3230,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     }
                 }
                 self.leaf(ui, split, node, rect);
+            }
+            // With panels hidden the canvas has their room too, so the last heights of the whole tree stay noted.
+            let panels = |layout: &Layout<P>| layout.root.as_ref().map(|root| tree_panels(root).into_iter().cloned().collect::<Vec<P>>());
+            if crate::runtime::measure::effect(ui.ctx(), "dock::row_heights") {
+                if panels(scene.layout) == panels(scene.unpruned) {
+                    scene.workspace.note_row_heights(scene.dock.value(), split.rect.height(), scene.sizes.gap, heights);
+                }
+                if let Some(pass) = crate::runtime::frame::running(ui.ctx()) {
+                    scene.workspace.note_area_shown(scene.dock.value(), pass.viewport.0.value(), pass.frame_nr);
+                }
             }
             let flow = Flow::new(split.rect, scene.rtl);
             let mut covered = Vec::new();
