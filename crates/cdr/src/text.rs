@@ -337,26 +337,41 @@ pub(crate) fn font_name(b: &[u8], version: u16, max: usize) -> Option<(u16, u16,
         }
         String::from_utf16_lossy(&units)
     } else {
-        name.iter().take_while(|c| **c != 0).take(max).map(|c| byte_char(charset, *c)).collect()
+        let bytes: Vec<u8> = name.iter().copied().take_while(|c| *c != 0).take(max.saturating_mul(2)).collect();
+        match multibyte_page(charset) {
+            Some(page) => multibyte_text(page, &bytes).0.chars().take(max).collect(),
+            None => bytes.iter().take(max).map(|c| byte_char(charset, *c)).collect(),
+        }
     };
     Some((id, charset, name))
 }
 
 /// A byte of text in character set `charset` (R85): the Windows character set numbers of fonts,
 /// such as 0 Latin, 204 Cyrillic and 238 Central European. The symbol set (2) reads its bytes from
-/// 0x80 as the private-use characters U+F080 to U+F0FF. A set of a multibyte code page (128
-/// Japanese, 129 Korean, 134 and 136 Chinese, see [`multibyte`]) and a set with no code page read
-/// as Windows-1252.
+/// 0x80 as the private-use characters U+F080 to U+F0FF. A set with no code page reads as
+/// Windows-1252. The sets of a multibyte code page (128 Japanese, 129 Korean, 134 and 136
+/// Chinese, see [`multibyte_page`]) are read a run of bytes at a time, by [`multibyte_text`].
 pub(crate) fn byte_char(charset: u16, b: u8) -> char {
     let page = craft_codepage::charset_code_page(i32::from(charset)).unwrap_or(1252);
     craft_codepage::code_page_byte(page, b)
 }
 
-/// Whether character set `charset` (R85) stores text in a multibyte code page, whose bytes from
-/// 0x80 [`byte_char`] does not decode: those bytes read as Windows-1252, with the
-/// unsupported-objects warning.
-pub(crate) fn multibyte(charset: u16) -> bool {
-    craft_codepage::charset_code_page(i32::from(charset)).is_some_and(craft_codepage::is_multibyte_code_page)
+/// The code page of character set `charset` (R85) when it stores text in a multibyte code page,
+/// whose bytes decode as runs, a lead byte together with its trail byte: 932, 949, 936 or 950.
+pub(crate) fn multibyte_page(charset: u16) -> Option<u16> {
+    craft_codepage::charset_code_page(i32::from(charset)).filter(|&page| craft_codepage::is_multibyte_code_page(page))
+}
+
+/// A run of bytes in multibyte code page `page` (see [`multibyte_page`]) as text, and whether
+/// some of them did not decode (they read as U+FFFD).
+pub(crate) fn multibyte_text(page: u16, bytes: &[u8]) -> (String, bool) {
+    match craft_codepage::multibyte_encoding_name(page).and_then(|name| encoding_rs::Encoding::for_label(name.as_bytes())) {
+        Some(encoding) => {
+            let (text, malformed) = encoding.decode_without_bom_handling(bytes);
+            (text.into_owned(), malformed)
+        }
+        None => (bytes.iter().map(|&b| craft_codepage::cp1252(b)).collect(), true),
+    }
 }
 
 /// The weight (100 to 900) and italic of style flags (R85): the highest of the low 18 bits set

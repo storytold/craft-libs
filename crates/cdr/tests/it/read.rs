@@ -3151,11 +3151,12 @@ fn artistic_text_opens_with_its_fonts_sizes_and_colors() {
     }
 }
 
-/// Bytes from 0x80 in a Japanese, Korean or Chinese character set, which are not decoded, give the
-/// unsupported-objects warning, in text and in a font name before version 12 (the font records are
-/// read when the drawing's first text is); ASCII in those sets reads without it (R85).
+/// Text in a Japanese, Korean or Chinese character set decodes in its multibyte code page, a lead
+/// byte together with its trail byte, in text and in a font name before version 12 (the font
+/// records are read when the drawing's first text is). Bytes that do not decode give the
+/// unsupported-objects warning (R85, #5764).
 #[test]
-fn multibyte_character_sets_are_reported_as_not_read() {
+fn multibyte_character_sets_decode_as_runs() {
     use synth::{CharStyle, TxChar, TxPara, TxText};
     let v = V(1100);
     let text_object = |charset: u16, bytes: &[u8]| {
@@ -3166,19 +3167,38 @@ fn multibyte_character_sets_are_reported_as_not_read() {
         synth::text_object(v, 4, &args, None, &t)
     };
     let text_in = |charset: u16, bytes: &[u8]| read(&text_drawing(1100, vec![text_object(charset, bytes)]), Limits::default()).unwrap();
-    for charset in [128, 129, 134, 136] {
-        let d = text_in(charset, &[0x82, 0xA0]);
-        assert_eq!(texts(&d).len(), 1, "{charset}");
+    let text_of = |d: &craft_cdr::Drawing| texts(d)[0].paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| r.text.clone())).collect::<String>();
+    for (charset, encoding, sample) in [
+        (128, encoding_rs::SHIFT_JIS, "日本語のテキスト"),
+        (129, encoding_rs::EUC_KR, "한국어 텍스트"),
+        (134, encoding_rs::GBK, "简体中文文本"),
+        (136, encoding_rs::BIG5, "繁體中文文字"),
+    ] {
+        let bytes = encoding.encode(sample).0;
+        assert!(!bytes.is_ascii(), "{charset}");
+        let d = text_in(charset, &bytes);
+        assert_eq!(text_of(&d), sample, "{charset}");
+        assert_eq!(d.warnings, Vec::<Warning>::new(), "{charset}");
+        // A lead byte with no trail byte does not decode.
+        let d = text_in(charset, &[b'a', bytes[0]]);
+        assert!(text_of(&d).starts_with('a'), "{charset}");
         assert_eq!(d.warnings, vec![Warning::UnsupportedObjects], "{charset}");
         let d = text_in(charset, b"ab");
+        assert_eq!(text_of(&d), "ab", "{charset}");
         assert_eq!(d.warnings, Vec::<Warning>::new(), "{charset}");
     }
     let named = |name: &str| {
         let fonts = list(b"fntt", vec![synth::font_record(v, 9, 128, name)]);
         read(&text_drawing_with(1100, vec![fonts], vec![text_object(0, b"ab")]), Limits::default()).unwrap()
     };
-    assert_eq!(named("G\u{e9}").warnings, vec![Warning::UnsupportedObjects]);
+    assert_eq!(named("ＭＳ ゴシック").warnings, Vec::<Warning>::new());
     assert_eq!(named("Gothic").warnings, Vec::<Warning>::new());
+    // A character the code page lacks is written as `?`, not as a character reference.
+    let synth::Node::Chunk(_, record) = synth::font_record(v, 9, 128, "A😀ゴB") else { unreachable!() };
+    let mut want = b"A?".to_vec();
+    want.extend(encoding_rs::SHIFT_JIS.encode("ゴ").0.iter());
+    want.extend(b"B\0");
+    assert!(record.ends_with(&want), "{record:?}");
 }
 
 /// Underline in a character style and script position in a paragraph font entry are reported
