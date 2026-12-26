@@ -940,6 +940,13 @@ impl<'a> TransformBox<'a> {
         self.move_only().is_some() || self.rotate_zone.rotates_at(quad, at)
     }
 
+    /// Whether the part `reference` is hit exactly as declared, never grown to the pointer's target size: the control
+    /// bands, and the strips of a rotate-only reach, which must stay within their configured reach and off the frame's
+    /// inside.
+    fn hits_exactly(&self, reference: PartRef) -> bool {
+        self.uses_control_bands() || (reference.key == MOVE_RING && matches!(self.reach, TransformReach::RotateOnly { .. }))
+    }
+
     /// The width of the strips outside the frame, when they are parts.
     fn ring_reach(&self) -> Option<f32> {
         self.move_only().filter(|&points| points > 0.0 && self.rules.allows(self.ring_part()))
@@ -1232,7 +1239,9 @@ impl<'a> TransformBox<'a> {
             return Vec::new();
         }
         if self.move_only().is_some() {
-            let parts = if self.ring_reach().is_some() { 0..8 } else { 0..0 };
+            // The strips are polled while they have a width, declared or not: a press already on one still reads its
+            // release when a mode change stops declaring them mid-drag, so the gesture ends with a commit.
+            let parts = if self.move_only().is_some_and(|points| points > 0.0) { 0..8 } else { 0..0 };
             return parts.map(|part| (MOVE_RING.at(part), self.ring_part())).collect();
         }
         let mut parts: Vec<_> = self.keyboard_parts().into_iter().map(|part| (BOX.at(part.index()), part)).collect();
@@ -1516,7 +1525,7 @@ impl TransformBox<'_> {
         self.screen_parts(state, view, within, &look, |reference, part, shape, priority| {
             shapes.push(
                 craft_behavior::Shape::new(shape, Sense::DRAG | Sense::CLICK, part, Some(reference), priority, 0)
-                    .min_across(if self.uses_control_bands() { 0.0 } else { style.tokens.size.hit.target }),
+                    .min_across(if self.hits_exactly(reference) { 0.0 } else { style.tokens.size.hit.target }),
             );
         });
         craft_behavior::resolve(&shapes, at, craft_behavior::ResolveFor::Press).and_then(|winner| winner.owner)
@@ -1979,8 +1988,8 @@ impl Component for TransformBox<'_> {
         self.screen_parts(&state, &space.view, rect, style, |reference, part, shape, priority| {
             let sense = Sense::DRAG | Sense::CLICK | context | part.map_or(Sense::empty(), slop_sense);
             let builder = cx.part(reference, shape).sense(sense).priority(priority);
-            // Explicit measured bands must not grow into adjacent resize/rotate zones.
-            let builder = if self.uses_control_bands() { builder.exact_hit() } else { builder };
+            // Explicit measured bands and rotate-only strips must not grow past their reach.
+            let builder = if self.hits_exactly(reference) { builder.exact_hit() } else { builder };
             if reference.key == BOX {
                 let focus = if part == Some(BoxPart::Inside) { FocusShape::Rect } else { FocusShape::Circle };
                 builder.sense(sense | Sense::TAKE_FOCUS).focus_shape(focus).focusable();
