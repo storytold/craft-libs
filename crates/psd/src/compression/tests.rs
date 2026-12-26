@@ -142,9 +142,9 @@ fn checked_zip_validates_trailer_size_and_padding_budget() {
         assert!(decode_planes(compression, &corrupt, &layout).is_err());
         assert!(validate_planes(compression, &corrupt, &layout).is_err());
     }
-    let padded = zip_compress(&[1, 2, 3, 0]);
+    let padded = zip_compress(&[1, 2, 3, 0]).unwrap();
     assert_eq!(decode_planes(Compression::Zip, &padded, &layout).unwrap(), [1, 2, 3]);
-    let bomb = zip_compress(&vec![0; (1 << 20) + 4]);
+    let bomb = zip_compress(&vec![0; (1 << 20) + 4]).unwrap();
     assert!(decode_planes(Compression::Zip, &bomb, &layout).is_err());
     assert!(validate_planes(Compression::Zip, &bomb, &layout).is_err());
 }
@@ -233,7 +233,7 @@ fn packbits_block_scan_preserves_scalar_packets() {
 
 #[test]
 fn zip_absurd_declared_size_is_an_error() {
-    let z = zip_compress(&[7u8; 64]);
+    let z = zip_compress(&[7u8; 64]).unwrap();
     for expected in [1usize << 40, usize::MAX / 2, usize::MAX] {
         assert!(zip_decompress(&z, expected).is_err(), "expected {expected}");
     }
@@ -251,7 +251,7 @@ fn zip_absurd_declared_size_is_an_error() {
 #[test]
 fn zip_decompress_exact_and_truncated() {
     let src: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
-    let z = zip_compress(&src);
+    let z = zip_compress(&src).unwrap();
     assert_eq!(zip_decompress(&z, src.len()).unwrap(), src);
     // Asking for fewer bytes returns exactly that many.
     assert_eq!(zip_decompress(&z, 1000).unwrap(), &src[..1000]);
@@ -559,7 +559,7 @@ fn fused_prediction_matches_shuffled_byte_deltas() {
 
 #[test]
 fn zip_bomb_is_bounded() {
-    let big = zip_compress(&vec![0u8; 1 << 20]);
+    let big = zip_compress(&vec![0u8; 1 << 20]).unwrap();
     let out = zip_decompress(&big, 10).unwrap();
     assert_eq!(out.len(), 10);
 }
@@ -584,7 +584,7 @@ fn zip_output_matches_the_growing_writer() {
     for bytes in [Vec::new(), vec![0; 131072], (0..131072).map(|i| (i * 31 + i / 173) as u8).collect(), noise].iter().cycle().take(12) {
         let mut old = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         old.write_all(bytes).unwrap();
-        let packed = zip_compress(bytes);
+        let packed = zip_compress(bytes).unwrap();
         assert_eq!(packed, old.finish().unwrap());
         #[cfg(not(target_arch = "wasm32"))]
         assert_eq!(packed.capacity(), packed.len());
@@ -609,7 +609,7 @@ fn zip_encoder_reuse_is_private_and_retains_no_output() {
                                 if byte == 0 { 0 } else { seed as u8 }
                             })
                             .collect();
-                        let packed = zip_compress(&bytes);
+                        let packed = zip_compress(&bytes).unwrap();
                         if byte == 1 && len == 1_048_577 {
                             assert!(packed.len() > 256 << 10, "the retention oracle must exercise multiple output blocks");
                         }
@@ -618,11 +618,11 @@ fn zip_encoder_reuse_is_private_and_retains_no_output() {
                         assert_eq!(encoder.total_out(), packed.len() as u64);
                         assert_eq!(encoder.get_ref().blocks.capacity(), 0);
                         assert_eq!(encoder.get_ref().current.capacity(), 0);
-                        assert_eq!(zip_decompress(&zip_compress(b"nested"), 6).unwrap(), b"nested");
+                        assert_eq!(zip_decompress(&zip_compress(b"nested").unwrap(), 6).unwrap(), b"nested");
                         ZIP_ENCODER.with(|slot| slot.set(Some(encoder)));
                         let mut fresh = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
                         fresh.write_all(&bytes).unwrap();
-                        assert_eq!(zip_compress(&bytes), fresh.finish().unwrap());
+                        assert_eq!(zip_compress(&bytes).unwrap(), fresh.finish().unwrap());
                     }
                 })
             })
@@ -648,7 +648,7 @@ fn zip_compression_survives_thread_local_teardown() {
             let unavailable = ZIP_ENCODER.try_with(|_| ()).is_err();
             let mut fresh = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
             fresh.write_all(b"teardown").unwrap();
-            let same = zip_compress(b"teardown") == fresh.finish().unwrap();
+            let same = zip_compress(b"teardown").unwrap() == fresh.finish().unwrap();
             self.0.0.store(same, Ordering::SeqCst);
             self.0.1.store(unavailable, Ordering::SeqCst);
         }
@@ -658,7 +658,7 @@ fn zip_compression_survives_thread_local_teardown() {
     let flag = checked.clone();
     std::thread::spawn(move || {
         AFTER_CODEC.with(|slot| slot.set(Some(OnDrop(flag))));
-        zip_compress(b"first");
+        zip_compress(b"first").unwrap();
     })
     .join()
     .unwrap();
@@ -688,7 +688,7 @@ fn zip_output_blocks_stay_bounded_across_writes() {
 #[test]
 fn compressible_zip_does_not_retain_a_raw_sized_allocation() {
     let raw = vec![0; 1 << 20];
-    let packed = zip_compress(&raw);
+    let packed = zip_compress(&raw).unwrap();
     assert!(packed.len() < 1 << 14);
     assert!(packed.capacity() < 1 << 16);
     assert_eq!(zip_decompress(&packed, raw.len()).unwrap(), raw);
@@ -889,7 +889,7 @@ fn rle_row_counts_parse_psd_and_psb_and_reject_short_tables() {
 #[test]
 fn zip_decompress_up_to_enforces_limit_and_verifies_trailer() {
     let payload: Vec<u8> = (0..1024).map(|i| (i * 17 % 251) as u8).collect();
-    let compressed = zip_compress(&payload);
+    let compressed = zip_compress(&payload).unwrap();
 
     assert_eq!(zip_decompress_up_to(&compressed, payload.len()).unwrap(), payload);
     assert_eq!(zip_decompress_up_to(&compressed, payload.len() * 2).unwrap(), payload);
@@ -923,7 +923,7 @@ fn plane_stream_stages_raw_rle_and_zip_planes() {
     rle_stream.next_rle_plane_into(1, 2, 2, false, &mut plane1).unwrap();
     assert_eq!(plane1, vec![7, 7, 6, 6]);
 
-    let zip_src = zip_compress(&[10, 20, 30, 40]);
+    let zip_src = zip_compress(&[10, 20, 30, 40]).unwrap();
     let refused = PlaneStream::open(Compression::Zip, &zip_src, 2, 1, Version::Psd, 4, |_| Err(PsdError::LimitExceeded("budget")));
     assert!(matches!(refused, Err(PsdError::LimitExceeded("budget"))));
 

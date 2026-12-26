@@ -116,7 +116,7 @@ fn huge_declared_dimensions_small_data() {
     assert!(PsdFile::from_bytes(&b).is_err());
     // ZIP over `MAX_DECODED_BYTES` is not inflated at parse time (photocraft#2926); decoding refuses it.
     f.image_data.compression = Compression::Zip;
-    f.image_data.data = compression::zip_compress(&[0; 100]);
+    f.image_data.data = compression::zip_compress(&[0; 100]).unwrap();
     let b = f.to_bytes().unwrap();
     assert!(matches!(PsdFile::from_bytes(&b).and_then(|f| f.decode_merged()), Err(PsdError::LimitExceeded(_))));
 }

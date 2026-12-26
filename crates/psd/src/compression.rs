@@ -418,11 +418,11 @@ pub fn encode_planes(compression: Compression, decoded: &[u8], layout: &PlaneLay
     match compression {
         Compression::Raw => Ok(decoded.to_vec()),
         Compression::Rle => encode_rle(decoded, layout),
-        Compression::Zip => Ok(zip_compress(decoded)),
+        Compression::Zip => zip_compress(decoded),
         Compression::ZipPrediction => {
             let mut v = decoded.to_vec();
             predict(&mut v, layout)?;
-            Ok(zip_compress(&v))
+            zip_compress(&v)
         }
         Compression::Unknown(c) => Err(PsdError::Unsupported(format!("compression method {c}"))),
     }
@@ -633,26 +633,23 @@ fn map_chunks<T: Send, R: Send>(threads: usize, items: Vec<T>, f: impl Fn(T) -> 
 }
 
 /// zlib-compresses `data` at the default level.
-pub fn zip_compress(data: &[u8]) -> Vec<u8> {
+pub fn zip_compress(data: &[u8]) -> Result<Vec<u8>> {
     #[cfg(not(target_arch = "wasm32"))]
     let mut e = zip_encoder();
     #[cfg(target_arch = "wasm32")]
     let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    // The in-memory output always accepts the complete write.
-    let _ = e.write_all(data);
+    e.write_all(data).map_err(|_| PsdError::LimitExceeded("zip compression failed"))?;
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if e.try_finish().is_err() {
-            return Vec::new();
-        }
+        e.try_finish().map_err(|_| PsdError::LimitExceeded("zip compression failed"))?;
         let output = std::mem::take(e.get_mut());
         // Return only the finished codec; the slot stays empty during compression.
         let _ = ZIP_ENCODER.try_with(|slot| slot.set(Some(e)));
-        output.into_vec()
+        Ok(output.into_vec())
     }
     #[cfg(target_arch = "wasm32")]
     {
-        e.finish().unwrap_or_default()
+        e.finish().map_err(|_| PsdError::LimitExceeded("zip compression failed"))
     }
 }
 
