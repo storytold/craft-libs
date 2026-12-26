@@ -881,6 +881,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The number is that of the page in the app's PDF, on the XPS and the GDI raster route. When `craft-print` arranges the
   copies itself, the copy comes first: "Copy 2 of 3: Page 1 could not be drawn", or "Copy 1 of 3, the blank back of
   page 3: ..." for a blank back between two copies. The GDI raster route counted the pages from 0.
+- An error of a page that has no page number itself, such as a page that could not be read, starts with the page that
+  was being printed: "Page 2: Render error: ...", after the copy when there is one.
 
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 

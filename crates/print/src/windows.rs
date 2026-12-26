@@ -747,6 +747,8 @@ pub(crate) fn submit_observing(
             // first progress report (on the GDI route, before its ticket hook), which releases
             // the guard.
             let mut provider = first.take().or_else(|| Some(print_ticket_provider()));
+            // The page of the file that is being printed, for the errors that have no page number.
+            let mut printing = None;
             let printer = match &printer {
                 RoutePrinter::Xps(printer) => printer,
                 RoutePrinter::Gdi(printer) => {
@@ -755,12 +757,13 @@ pub(crate) fn submit_observing(
                         ticket.clone(),
                         || drop(provider.take()),
                         |processed, total| {
+                            printing = windows_route::page_after(processed, total);
                             let (processed, total) = (processed as usize, total as usize);
                             let _ = sender.send((copy * total + processed, jobs * total));
                         },
                     );
                     if let Err(mut e) = result {
-                        let place = name_gdi_page(&mut e, count, repeat);
+                        let place = name_gdi_page(&mut e, printing, count, repeat);
                         return Err(windows_route::gdi_failure(gdi_stage(&e), place + &error_chain(&e), gdi_status(&e), copy, jobs));
                     }
                     continue;
@@ -773,6 +776,7 @@ pub(crate) fn submit_observing(
                 ticket.clone(),
                 |processed, total| {
                     drop(provider.take());
+                    printing = windows_route::page_after(processed, total);
                     // Page acceptance is distinct from terminal job success. The callback
                     // drains on the submitter's thread, so it can retain non-Send UI state.
                     let (processed, total) = (processed as usize, total as usize);
@@ -795,7 +799,7 @@ pub(crate) fn submit_observing(
             let latest = latest.lock().unwrap_or_else(PoisonError::into_inner).take().map(|(_, receipt)| receipt);
             if let Err(mut e) = result {
                 let status = native_status(&e).or_else(|| latest.as_ref().and_then(|receipt| receipt.status));
-                let message = name_page(&mut e, count, repeat) + &error_chain(&e);
+                let message = name_page(&mut e, printing, count, repeat) + &error_chain(&e);
                 let receipt = latest.filter(|receipt| receipt.job_id.is_some()).or(accepted);
                 return Err(if receipt.is_some() || copy > 0 {
                     let receipt =
@@ -883,10 +887,17 @@ enum RoutePrinter {
 }
 
 /// Give the page that `error` names its number in the caller's document of `pages` pages, and
-/// return the text that goes before the message ([`windows_route::document_page`]). Empty when the
-/// error names no page.
-fn name_page(error: &mut WinPdfPrinterError, pages: usize, repeat: Option<sheets::Repeat>) -> String {
-    let WinPdfPrinterError::RenderAtResolution { page, .. } = error else { return String::new() };
+/// return the text that goes before the message ([`windows_route::document_page`]). A page's error
+/// that has no number of its own is one of the page `printing`
+/// ([`windows_route::unnumbered_page`]). Empty for an error that is not a page's.
+fn name_page(error: &mut WinPdfPrinterError, printing: Option<u32>, pages: usize, repeat: Option<sheets::Repeat>) -> String {
+    let page = match error {
+        WinPdfPrinterError::RenderAtResolution { page, .. } => page,
+        WinPdfPrinterError::RenderError(_) | WinPdfPrinterError::PageSize { .. } => {
+            return windows_route::unnumbered_page(printing, pages, repeat);
+        }
+        _ => return String::new(),
+    };
     let (number, place) = windows_route::document_page(page.saturating_sub(1), pages, repeat);
     *page = number;
     place
@@ -894,14 +905,15 @@ fn name_page(error: &mut WinPdfPrinterError, pages: usize, repeat: Option<sheets
 
 /// [`name_page`] for the GDI route, whose errors count the file's pages from 0. The number they
 /// have afterwards counts from 1, as on the XPS route.
-fn name_gdi_page(error: &mut GdiPdfPrinterError, pages: usize, repeat: Option<sheets::Repeat>) -> String {
-    let (GdiPdfPrinterError::UnusableSize(page)
-    | GdiPdfPrinterError::AllocationFailed(page, _)
-    | GdiPdfPrinterError::StartPageFailed(page, ..)
-    | GdiPdfPrinterError::DrawFailed(page, ..)
-    | GdiPdfPrinterError::EndPageFailed(page, ..)) = error
-    else {
-        return String::new();
+fn name_gdi_page(error: &mut GdiPdfPrinterError, printing: Option<u32>, pages: usize, repeat: Option<sheets::Repeat>) -> String {
+    let page = match error {
+        GdiPdfPrinterError::UnusableSize(page)
+        | GdiPdfPrinterError::AllocationFailed(page, _)
+        | GdiPdfPrinterError::StartPageFailed(page, ..)
+        | GdiPdfPrinterError::DrawFailed(page, ..)
+        | GdiPdfPrinterError::EndPageFailed(page, ..) => page,
+        GdiPdfPrinterError::RenderError(_) => return windows_route::unnumbered_page(printing, pages, repeat),
+        _ => return String::new(),
     };
     let (number, place) = windows_route::document_page(*page, pages, repeat);
     *page = number;
@@ -1068,19 +1080,32 @@ pub(crate) mod tests {
                 render_size_px: (2550, 3300),
                 source: std::io::Error::from_raw_os_error(5).into(),
             };
-            let text = name_page(&mut error, if repeat.is_some() { 2 } else { 4 }, repeat) + &error_chain(&error);
+            let text = name_page(&mut error, Some(3), if repeat.is_some() { 2 } else { 4 }, repeat) + &error_chain(&error);
             assert!(text.starts_with(message), "{text}");
         }
         // The GDI route counts from 0.
         let gdi = |repeat, pages| {
             let mut error = GdiPdfPrinterError::UnusableSize(3);
-            name_gdi_page(&mut error, pages, repeat) + &error_chain(&error)
+            name_gdi_page(&mut error, Some(3), pages, repeat) + &error_chain(&error)
         };
         assert_eq!(gdi(repeat, 2), "Copy 2 of 3: Unusable page or printer size for page 2");
         assert_eq!(gdi(None, 4), "Unusable page or printer size for page 4");
-        // An error that names no page keeps its message.
+        // An error of the whole job keeps its message.
         let mut error = GdiPdfPrinterError::JobStalled { job_id: 9, status: 0x8 };
-        assert_eq!(name_gdi_page(&mut error, 2, repeat), "");
+        assert_eq!(name_gdi_page(&mut error, Some(3), 2, repeat), "");
+    }
+
+    #[trial]
+    fn a_page_error_without_a_number_is_named_by_the_page_being_printed_on_both_routes() {
+        let repeat = Some(sheets::Repeat { copies: 3, two_sided: false, collate: true });
+        let failed = || std::io::Error::from_raw_os_error(5).into();
+        for (printing, repeat, place) in [(Some(3), repeat, "Copy 2 of 3: Page 2: "), (Some(1), None, "Page 2: "), (None, repeat, "")] {
+            assert_eq!(name_page(&mut WinPdfPrinterError::RenderError(failed()), printing, 2, repeat), place);
+            assert_eq!(name_page(&mut WinPdfPrinterError::PageSize { dips: 1.0, scale: 1.0 }, printing, 2, repeat), place);
+            assert_eq!(name_gdi_page(&mut GdiPdfPrinterError::RenderError(failed()), printing, 2, repeat), place);
+        }
+        // Opening the document is not a page's failure.
+        assert_eq!(name_page(&mut WinPdfPrinterError::FailedToOpenDocument(failed()), Some(3), 2, repeat), "");
     }
 
     #[trial]

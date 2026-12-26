@@ -19,6 +19,22 @@ pub(crate) fn document_page(index: u32, pages: usize, repeat: Option<Repeat>) ->
     if page < pages { (number, format!("{place}: ")) } else { (number, format!("{place}, the blank back of page {number}: ")) }
 }
 
+/// The page, counted from 0, that winprint prints after it reports `processed` of `total` pages, or
+/// `None` once it has reported them all. It reports 0 pages before the first one, so an error that
+/// comes between two reports is an error of this page.
+pub(crate) fn page_after(processed: u32, total: u32) -> Option<u32> {
+    (processed < total).then_some(processed)
+}
+
+/// The text that goes before an error that has no page number itself, for the page `printing`
+/// ([`page_after`]) that was being printed when it came: "Page 2: ", after the copy as in
+/// [`document_page`]. Empty when no page was being printed.
+pub(crate) fn unnumbered_page(printing: Option<u32>, pages: usize, repeat: Option<Repeat>) -> String {
+    let Some(index) = printing else { return String::new() };
+    let (number, place) = document_page(index, pages, repeat);
+    format!("{place}Page {number}: ")
+}
+
 /// The path a Windows job takes to the driver, settled before anything is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
@@ -133,6 +149,19 @@ pub(crate) mod tests {
     fn a_page_of_a_job_without_arranged_copies_keeps_its_number() {
         assert_eq!(document_page(0, 3, None), (1, String::new()));
         assert_eq!(document_page(2, 3, None), (3, String::new()));
+    }
+
+    #[trial]
+    fn an_error_without_a_page_number_gets_the_page_that_was_being_printed() {
+        assert_eq!(page_after(0, 2), Some(0));
+        assert_eq!(page_after(1, 2), Some(1));
+        assert_eq!(page_after(2, 2), None, "every page has been printed");
+
+        let repeat = Some(Repeat { copies: 2, two_sided: true, collate: true });
+        assert_eq!(unnumbered_page(Some(1), 3, None), "Page 2: ");
+        assert_eq!(unnumbered_page(Some(3), 3, repeat), "Copy 1 of 2, the blank back of page 3: Page 3: ");
+        assert_eq!(unnumbered_page(Some(4), 3, repeat), "Copy 2 of 2: Page 1: ");
+        assert_eq!(unnumbered_page(None, 3, repeat), "");
     }
 
     #[trial]
