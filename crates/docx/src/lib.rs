@@ -59,6 +59,13 @@ pub use write::{WriteOptions, write, write_as, write_as_with_options};
 /// Largest `.xml` file read as a Word XML document.
 pub const MAX_XML_FILE: usize = 1 << 30;
 
+/// Whether an incomplete move-stamp index prevented verification on read.
+/// Adapters must keep the original opaque evidence and its registrations in passthrough
+/// so an unchanged document can reuse the original package, when available.
+pub fn has_unresolved_move_stamps(doc: &craft_wordmodel::Document) -> bool {
+    doc.passthrough.contains_key(package::UNRESOLVED_MOVE_STAMPS)
+}
+
 /// Read a Word XML file (`.xml`): a Word XML Document (Flat OPC, the whole package in one XML
 /// file) or a Word 2003 XML Document (WordprocessingML 2003), told apart by the root element.
 /// Any other XML gives [`DocxError::NotWordXml`].
