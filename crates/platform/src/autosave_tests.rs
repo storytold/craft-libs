@@ -61,6 +61,30 @@ fn a_failed_discard_comes_back_at_the_next_interval() {
     assert!(timer.deadline().is_none());
 }
 
+#[test]
+fn a_forced_pass_retries_writes_and_discards_without_clock_progress() {
+    let now = Instant::now();
+    let mut timer = Autosave::new(Some(DEFAULT_INTERVAL));
+    let docs = [doc(1, 1, true)];
+    timer.mark_autosaved(2, 1); // The second document has closed.
+    timer.autosave_now();
+    let first = timer.due(now, docs);
+    assert_eq!(first.save, vec![1]);
+    assert_eq!(first.discard, vec![2]);
+    timer.finished(1, 1, Err("write failed".into()));
+    timer.discarded(2, Err("discard failed".into()));
+
+    assert_eq!(timer.due(now, docs), AutosaveDue::default());
+    timer.autosave_now();
+    assert_eq!(timer.due(now, docs), first);
+
+    timer.finished(1, 1, Ok(()));
+    timer.forget(1);
+    timer.discarded(2, Err("still in use".into()));
+    timer.autosave_now();
+    assert_eq!(timer.due(now, []).discard, vec![2]);
+}
+
 // Nothing is due before the interval; then only dirty documents with a new revision and no
 // autosave in flight; a failure returns "Autosave failed: …".
 #[test]

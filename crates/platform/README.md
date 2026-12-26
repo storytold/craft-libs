@@ -31,6 +31,18 @@ pull in heavier dependencies.
 | `apple-events` | Apple Events requests on macOS (`open::apple_events`), through `fmv-macos-events`. |
 
 
+## Autosave when the clock stands still
+
+If a host passes the same instant to `due(now, docs)` on every wake, it never reaches a future
+`deadline()`. With autosave enabled, the app must schedule saves and retries using its own timer
+or events. On each scheduled wake, call `autosave_now()` and then `due(now, docs)` with the current
+documents. Process both the `save` and `discard` lists.
+
+Report each write through `finished` and each recovery copy removal through `discarded`.
+After either fails, schedule another pass. It retries a write if the document still needs saving
+and a removal if the document is still clean or closed. Pass an empty document list if the last
+document has closed so cleanup can still run.
+
 ## Native dialogs
 
 `dialogs::wait_prepared(create, deliver)` reserves the worker first. Call it on the native UI thread.
