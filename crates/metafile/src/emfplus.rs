@@ -1169,11 +1169,14 @@ impl Painter {
                 },
                 Item::Pattern { segs, even_odd, tile, .. } => {
                     // Brush tiles stay upright on the device; gradients and textures turn with the
-                    // picture. A turned one gets about four times its own pixels at most, so many
-                    // thin shapes stay within the byte limit.
+                    // picture. A turned one, whose cells are square, gets at most about four times the
+                    // cells that its own tile would have with square cells of its shorter cell side,
+                    // so many thin shapes stay within the byte limit.
                     let turned = m[1] != 0.0 || m[2] != 0.0;
                     if turned && let Some(shade) = nested_shade(tile, m) {
-                        cv.shade_device(ops(segs), *even_odd, region, tile.rgba.len(), &shade);
+                        let [across, down] = tile.cell.map(f64::from);
+                        let most = tile.rgba.len() as f64 * (across.max(down) / across.min(down));
+                        cv.shade_device(ops(segs), *even_odd, region, most as usize, &shade);
                         continue;
                     }
                     let shared = tiles.get(&Arc::as_ptr(tile)).cloned();

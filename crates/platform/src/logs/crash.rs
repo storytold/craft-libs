@@ -1,5 +1,6 @@
 //! Panics: a panic anywhere (UI pass, frame workers, background jobs) is logged with its thread
-//! and location, written to a crash log with a backtrace, and kept for the app's error window.
+//! and location, written to a crash log with a backtrace, and, unless [`catch`] returns it, kept for
+//! the app's error window.
 //!
 //! Code returns errors and never panics; this is the net for one that escapes anyway. Without it
 //! a panic on the UI thread closes a desktop launch silently, and one in a worker leaves a view
@@ -18,9 +19,11 @@
 //! if let Some(summary) = crash::take_last() { error_window.show(summary); }
 //! ```
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::thread::ThreadId;
 
 /// The app name, version and crash log directory the hook reads.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "the file side is native only"))]
@@ -31,8 +34,14 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
-/// The most recent panic summary.
-static LAST: Mutex<Option<String>> = Mutex::new(None);
+static KEPT: Mutex<Panics> = Mutex::new(Panics { kept: Vec::new(), gone: Vec::new(), running: Vec::new() });
+/// The number of panics [`Panics::kept`] has before older ones give way to a newer one of the same [`catch`], or of none:
+/// code can recover from any number of panics itself.
+const MAX_KEPT: usize = 16;
+/// The number of panics [`Panics::gone`] has before the oldest gives way: more than a pool has workers.
+const MAX_GONE: usize = 1024;
+/// The number of the next panic or [`catch`], in the order they start.
+static NEXT_NUMBER: AtomicU64 = AtomicU64::new(0);
 /// What the hook reported last.
 static REPORTED: Mutex<Option<Report>> = Mutex::new(None);
 /// The number of the next report.
@@ -42,6 +51,62 @@ const REPEAT_SECS: f64 = 60.0;
 /// The seconds after a failed write of a report in which no repeat tries the crash log again.
 #[cfg(not(target_arch = "wasm32"))]
 const RETRY_SECS: f64 = 1.0;
+
+thread_local! {
+    /// The number of the innermost [`catch`] this thread runs.
+    static RUNNING: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// The panics of the process and the [`catch`] calls that can return one of them.
+struct Panics {
+    /// The panics no [`catch`] returned and [`take_last`] has not shown, oldest first.
+    kept: Vec<Kept>,
+    /// The panics [`take_last`] no longer has, without their summaries, while a [`catch`] from before them runs: when it
+    /// returns one, it still takes back those of the other workers. One for each address of a text.
+    gone: Vec<Kept>,
+    /// The numbers of the [`catch`] calls that run, on any thread.
+    running: Vec<u64>,
+}
+
+/// A panic for [`take_last`].
+struct Kept {
+    number: u64,
+    /// The thread it started on.
+    thread: ThreadId,
+    /// The number of the [`catch`] running there: until it returns, it may be about to return this panic.
+    catch: Option<u64>,
+    /// The text of its payload.
+    text: Text,
+    /// The redacted message, as in [`Panicked`].
+    message: String,
+    summary: String,
+    /// [`take_last`] returned a newer one while this one waited for its `catch`.
+    superseded: bool,
+}
+
+/// Where the text of a panic's payload is, which tells the panic from others with the same message: std moves the text
+/// from the hook to the payload a `catch_unwind` returns, and `resume_unwind` passes that payload on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Text {
+    /// The address of a `String`'s buffer. No later panic has it while the payload lives; an earlier one can have had it.
+    Owned(usize),
+    /// The address of a literal, the same in each of its panics.
+    Literal(usize),
+    /// The payload has no text.
+    None,
+}
+
+impl Text {
+    fn of(payload: &(dyn std::any::Any + Send)) -> Text {
+        if let Some(text) = payload.downcast_ref::<String>() {
+            Text::Owned(text.as_ptr().addr())
+        } else if let Some(text) = payload.downcast_ref::<&str>() {
+            Text::Literal(text.as_ptr().addr())
+        } else {
+            Text::None
+        }
+    }
+}
 
 /// The panic the hook reported last and when.
 struct Report {
@@ -73,6 +138,70 @@ fn unix_secs() -> u64 {
 
 fn monotonic_secs() -> f64 {
     crate::clock::monotonic_ms() / 1000.0
+}
+
+impl Panics {
+    /// Drops the oldest panics over [`MAX_KEPT`] that a newer one follows. The newest of each running [`catch`] and of
+    /// none stay, so there are never more than those.
+    fn trim(&mut self) {
+        while self.kept.len() > MAX_KEPT {
+            let kept = &self.kept;
+            let followed = kept.iter().enumerate().position(|(i, old)| kept.iter().skip(i + 1).any(|newer| newer.catch == old.catch));
+            let Some(followed) = followed else { return };
+            let panic = self.kept.remove(followed);
+            self.let_go(panic);
+        }
+    }
+
+    /// Remembers where a `panic` that left [`Panics::kept`] started, for a [`catch`] from before it that returns it later.
+    /// The panics of one literal have one address, so a newer one still kept stands for it.
+    fn let_go(&mut self, panic: Kept) {
+        if matches!(panic.text, Text::Owned(_)) && self.running.iter().any(|catch| *catch < panic.number) {
+            // An older one with the address had it before: its payload is dropped.
+            self.gone.retain(|older| older.text != panic.text || older.number > panic.number);
+            self.gone.push(Kept { summary: String::new(), ..panic });
+            if self.gone.len() > MAX_GONE {
+                self.gone.remove(0);
+            }
+        }
+    }
+
+    /// Lets the panics go that are older than one [`take_last`] returned and wait for no [`catch`].
+    fn let_go_superseded(&mut self) {
+        let superseded: Vec<_> = self.kept.extract_if(.., |panic| panic.superseded && panic.catch.is_none()).collect();
+        for panic in superseded {
+            self.let_go(panic);
+        }
+    }
+
+    /// Removes the panic with this text and `message` that the [`catch`] of `number` returns. When it was resumed from
+    /// another thread that panicked since the `catch` started, the ones of the same message on other threads since then go
+    /// too, also when [`take_last`] no longer has the returned one itself.
+    fn take_back(&mut self, number: u64, text: Text, message: &str) {
+        let is_it = |panic: &&Kept| panic.text == text && panic.message == message;
+        let newest = |catch: Option<u64>| self.kept.iter().rfind(|panic| is_it(panic) && panic.catch == catch);
+        let returned = match text {
+            // An older one with the address had it before.
+            Text::Owned(_) => self.kept.iter().chain(&self.gone).filter(is_it).max_by_key(|panic| panic.number),
+            // Any of them can be the one: rather one that started in this `catch`, then one that waits for no other.
+            Text::Literal(_) | Text::None => newest(Some(number)).or_else(|| newest(None)).or_else(|| self.kept.iter().rfind(is_it)),
+        };
+        let Some(returned) = returned else { return };
+        let here = std::thread::current().id();
+        let meanwhile = |panic: &Kept| panic.catch.is_none() && panic.number > number && panic.thread != here && panic.message == message;
+        let (returned, resumed) = (returned.number, meanwhile(returned));
+        self.kept.retain(|panic| panic.number != returned && !(resumed && meanwhile(panic)));
+    }
+}
+
+/// Keeps the panic that starts on this thread for [`take_last`].
+fn keep(text: Text, message: String, summary: String) {
+    // Where a panic ends the process instead of unwinding, no `catch` returns it.
+    let catch = if cfg!(panic = "unwind") { RUNNING.try_with(Cell::get).ok().flatten() } else { None };
+    let number = NEXT_NUMBER.fetch_add(1, Ordering::Relaxed);
+    let mut panics = lock(&KEPT);
+    panics.kept.push(Kept { number, thread: std::thread::current().id(), catch, text, message, summary, superseded: false });
+    panics.trim();
 }
 
 /// The number of the report the hook makes of the panic `summary` at the Unix time `unix` and the monotonic time `now`,
@@ -161,12 +290,13 @@ impl Panicked {
 /// The hook stores `<message> (at <file>:<line>, thread <name>)` for [`take_last`], with the
 /// message's backticked spans replaced by `…` (std quotes the text it was handling there, which
 /// can be the user's), and appends it with a forced backtrace
-/// to the crash log. It reports the summary once as `<app> internal error: …`: through
+/// to the crash log. [`take_last`] has a panic on a thread that runs a [`catch`] once that has returned
+/// something else. The hook reports the summary once as `<app> internal error: …`: through
 /// `log::error!` when a logger takes errors (the app's logger also prints it to standard error),
 /// otherwise straight to standard error. On the web it logs and then calls the previous hook, so
 /// the panic still reaches the browser console.
 ///
-/// A panic that repeats the last reported one within a minute is only kept for [`take_last`]: work an app catches and
+/// A panic that repeats the last reported one within a minute is not reported again, only stored: work an app catches and
 /// runs again in each frame can panic in each frame, and one report and backtrace say all of it. When the crash log could
 /// not take that report, a repeat tries the log again once a second until it does. [`install`] called again reports the
 /// next panic whatever it is, so the new directory's log has it.
@@ -183,7 +313,7 @@ pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
             let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
             let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
             let summary = format!("{message} (at {at}, thread {thread})");
-            *lock(&LAST) = Some(summary.clone());
+            keep(Text::of(info.payload()), message, summary.clone());
             #[cfg_attr(target_arch = "wasm32", allow(unused_variables, reason = "the file side is native only"))]
             let Some(number) = report_now(&summary, unix_secs(), monotonic_secs()) else {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -242,10 +372,24 @@ pub fn record(message: &str) {
 }
 
 /// Take the last panic summary that [`catch`] did not turn into an error; the app's error window
-/// shows it once.
+/// shows it once, and no older one after it.
+///
+/// A panic on a thread that runs a [`catch`] is left out until that returns; on the thread itself, only
+/// until the code in `catch` has recovered from it.
 pub fn take_last() -> Option<String> {
     // filmcraft: crates/ui-egui/src/crash.rs:50
-    lock(&LAST).take()
+    let recovered = (!std::thread::panicking()).then(|| std::thread::current().id());
+    let mut panics = lock(&KEPT);
+    let newest = panics.kept.iter().rposition(|panic| !panic.superseded && (panic.catch.is_none() || Some(panic.thread) == recovered))?;
+    let mut last = panics.kept.remove(newest);
+    let summary = std::mem::take(&mut last.summary);
+    // An older one whose `catch` still runs stays until that returns: it may be the one returned.
+    for older in panics.kept.iter_mut().take(newest) {
+        older.superseded = true;
+    }
+    panics.let_go_superseded();
+    panics.let_go(last);
+    Some(summary)
 }
 
 /// Today's crash log file, when [`install`] was given a directory.
@@ -262,18 +406,49 @@ pub fn log_path() -> Option<PathBuf> {
 
 /// Run `f`; a panic inside it is logged by the hook and comes back as [`Panicked`], its message
 /// redacted as the hook redacts it. The caller reports that error, so the panic is not kept for
-/// [`take_last`] as well.
+/// [`take_last`] as well. Every other panic is: one kept before, one on another thread meanwhile, and
+/// one `f` recovered from itself, which other threads get from `take_last` when `catch` returns. So a
+/// thread that runs jobs wraps each job in `catch`, not its loop.
+///
+/// That holds for a panic on another thread too, unless `f` resumes it on this one
+/// (`std::panic::resume_unwind`): then `catch` returns it and takes it back, with the panics of the
+/// same message that other threads had meanwhile, as the workers of a pool do. `std::thread::scope`
+/// panics with a message of its own instead, so the thread's panic stays: it names the cause.
+///
+/// The panics of one literal message (`panic!("no page")`, `None.unwrap()`) cannot be told apart. When `f` recovers from
+/// one and resumes another of them, `catch` takes back the one that started on its own thread. Pass `resume_unwind` the
+/// payload the panic came with: `catch` does not know the panic by a copy of its text, so the panic stays.
 pub fn catch<T>(f: impl FnOnce() -> T) -> Result<T, Panicked> {
     // pc: apps/photocraft/src/crash_guard.rs:20
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| {
-        // The hook stored the redacted message; comparing the raw one would keep a quoted panic.
-        let panicked = Panicked::of(&*payload);
-        let mut last = lock(&LAST);
-        if last.as_deref().is_some_and(|summary| summary.starts_with(&panicked.message)) {
-            *last = None;
-        }
-        panicked
-    })
+    let number = NEXT_NUMBER.fetch_add(1, Ordering::Relaxed);
+    // Where a panic does not unwind, nothing would end this one.
+    if cfg!(panic = "unwind") {
+        lock(&KEPT).running.push(number);
+    }
+    let outer = RUNNING.replace(Some(number));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    RUNNING.set(outer);
+    let result = result.map_err(|payload| (Panicked::of(&*payload), payload));
+    settle(number, result.as_ref().err().map(|(panicked, payload)| (Text::of(&**payload), panicked.message.as_str())));
+    // The payload goes last, with no lock held: its drop is the panicking code's.
+    result.map_err(|(panicked, _payload)| panicked)
+}
+
+/// Ends the [`catch`] of `number`: the panic it `returned`, by the text of its payload and its redacted message, is taken
+/// back, and the others that started in it wait no longer.
+fn settle(number: u64, returned: Option<(Text, &str)>) {
+    let mut panics = lock(&KEPT);
+    if let Some((text, message)) = returned {
+        panics.take_back(number, text, message);
+    }
+    let Panics { kept, gone, running } = &mut *panics;
+    running.retain(|catch| *catch != number);
+    for panic in kept.iter_mut().chain(&mut *gone).filter(|panic| panic.catch == Some(number)) {
+        panic.catch = None;
+    }
+    gone.retain(|panic| running.iter().any(|catch| *catch < panic.number));
+    panics.let_go_superseded();
+    panics.trim();
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

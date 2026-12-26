@@ -10,7 +10,7 @@ use craft_ui::choice::{Checkbox, Rating, Segmented, Swatch, SwatchShape, Switch,
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowCollection as _};
 use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::layout_components::Stack;
-use craft_ui::list::{ListRow, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart};
+use craft_ui::list::{List, ListRow, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart};
 use craft_ui::menu::{MenuFieldRow, MenuIcon, MenuIconRow, MenuItem};
 use craft_ui::notices::{Notice, NoticeAction};
 use craft_ui::pickers::{Anchor9, Calendar, CalendarView, DatePrecision, PickedDate, ReferencePoint, ReferencePointLook};
@@ -516,6 +516,18 @@ fn the_ring_around_today_is_broken_on_a_day_that_cannot_be_picked() {
     };
     assert_eq!(ring(None), (true, false), "today can be picked");
     assert_eq!(ring(Some(PickedDate::day(2026, 2, 5))), (false, true), "today is out of range");
+}
+
+/// Every row of a disabled list has a broken outline, as a row that is disabled itself does.
+#[trial]
+fn a_row_of_a_disabled_list_has_a_broken_outline() {
+    for enabled in [true, false] {
+        let (_, shapes, rect) = frame(Mode::Dark, Contrast::High, NAME, move |ui| {
+            let source = keyed(&[0_usize], |key: &usize| *key);
+            let _ = List::new("Presets").enabled(enabled).show_items(ui, &source, &mut |_, _| ListRow::new(NAME));
+        });
+        assert_eq!(dashes(&shapes, rect).is_empty(), enabled, "a row of a list that is enabled: {enabled}");
+    }
 }
 
 /// The disabled parts of a selected row read on the selection's fill, also in the theme whose fill is nearly as dark as

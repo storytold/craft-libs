@@ -1279,8 +1279,10 @@ fn a_swept_disc_paints_its_footprint_once_and_nothing_past_it() {
         let (inner, outer) = ((radius - feather / 2.0).max(0.0), (radius - feather / 2.0).max(0.0) + feather);
         let (min, max) = points.iter().fold((pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
         let mut y = min.y - outer - 1.0 + 0.0529;
+        #[expect(clippy::while_float, reason = "four turns for each point of a small shape's height")]
         while y < max.y + outer + 1.0 {
             let mut x = min.x - outer - 1.0 + 0.0371;
+            #[expect(clippy::while_float, reason = "four turns for each point of a small shape's width")]
             while x < max.x + outer + 1.0 {
                 let at = pos2(x, y);
                 let (count, covered, alpha) = mesh_at(&mesh, at);

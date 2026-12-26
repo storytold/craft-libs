@@ -615,6 +615,22 @@ impl StackDialog for CreateShapeDialog {
         Ok(())
     }
 
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values and the
+    /// units as they were before the first: a size goes in by the unit its field shows, so the listed sizes cannot be
+    /// set back while the units of the list still stand.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        // The values to put back are the remembered ones, as the first set reads them.
+        self.recall(ctx);
+        let before = (self.options, self.units);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.options, self.units) = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     /// Answers the shape OK makes and remembers the kind's values as OK does; `None` while OK is refused.
     fn confirm(&mut self, ctx: &egui::Context) -> Option<Self::Result> {
         self.recall(ctx);
