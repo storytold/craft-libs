@@ -655,11 +655,20 @@ fn detail_input_axis(d: &Detail, output: std::ops::Range<usize>, limit: usize) -
         }
     }
     if let Some(noise) = &d.luminance {
+        // Luminance Contrast blurs the guided filter's result, so its radii widen the range first.
+        if let Some((radii, _)) = &noise.contrast {
+            luminance = box_input_axis(luminance, radii, limit);
+        }
         // The guided filter averages the input and then the coefficient field.
         luminance = box_input_axis(luminance, &[noise.radius; 2], limit);
     }
     if let Some(chroma) = &d.color {
-        luminance = union(luminance, box_input_axis(output, &chroma.radii, limit));
+        // Color Smoothness blurs the reduced chroma again, wider: its radii first, then the reduction's.
+        let wide = match &chroma.smooth {
+            Some((radii, _)) => box_input_axis(output, radii, limit),
+            None => output,
+        };
+        luminance = union(luminance, box_input_axis(wide, &chroma.radii, limit));
     }
     luminance
 }
@@ -1444,12 +1453,19 @@ fn detail(px: &mut [[f32; 4]], region: DevelopRegion, d: &Detail) {
     // Work in Y + chroma (BT.709 luma, B−Y, R−Y).
     let mut y: Vec<f32> = px.iter().map(|q| luma([q[0], q[1], q[2]])).collect();
     // Run the guided filter before allocating chroma. Both chroma planes still use the original luminance.
-    let luminance = d.luminance.as_ref().map(|n| (guided_on_grid(&y, &y, w, h, n.radius, n.eps, origin), n.keep));
+    let luminance = d.luminance.as_ref().map(|n| (guided_on_grid(&y, &y, w, h, n.radius, n.eps, origin), n.keep, &n.contrast));
     let mut cb: Vec<f32> = px.iter().zip(&y).map(|(q, l)| q[2] - l).collect();
     let mut cr: Vec<f32> = px.iter().zip(&y).map(|(q, l)| q[0] - l).collect();
-    if let Some((smooth, keep)) = luminance {
+    if let Some((smooth, keep, contrast)) = luminance {
         for i in 0..w * h {
             y[i] = smooth[i] + (y[i] - smooth[i]) * keep;
+        }
+        // Luminance Contrast: the filtered Y's own mid-sized contrast, which the smoothing flattened, comes back.
+        if let Some((radii, amount)) = contrast {
+            let wide = box_means_on_grid(&smooth, w, h, radii, origin);
+            for i in 0..w * h {
+                y[i] += (smooth[i] - wide[i]) * amount;
+            }
         }
     }
     if let Some(c) = &d.color {
@@ -1457,6 +1473,14 @@ fn detail(px: &mut [[f32; 4]], region: DevelopRegion, d: &Detail) {
         for i in 0..w * h {
             cb[i] = bcb[i] + (cb[i] - bcb[i]) * c.keep;
             cr[i] = bcr[i] + (cr[i] - bcr[i]) * c.keep;
+        }
+        // Color Smoothness above the middle: the reduced chroma moves towards a wider blur, evening out larger blotches.
+        if let Some((radii, amount)) = &c.smooth {
+            let (wcb, wcr) = (box_means_on_grid(&cb, w, h, radii, origin), box_means_on_grid(&cr, w, h, radii, origin));
+            for i in 0..w * h {
+                cb[i] += (wcb[i] - cb[i]) * amount;
+                cr[i] += (wcr[i] - cr[i]) * amount;
+            }
         }
     }
     if let Some(s) = &d.sharpen {
@@ -1627,7 +1651,9 @@ mod tests {
 
     #[test]
     fn padded_region_detail_matches_the_whole_frame() {
-        let [width, height] = [432, 413];
+        // Every box pass reaches back to the previous restart, so Color Smoothness's three wide passes before the
+        // reduction's need the crops this far in for their input to start inside the frame too.
+        let [width, height] = [624, 605];
         let frame: Vec<_> = (0..width * height)
             .map(|i| {
                 let hash = (i as u32).wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -1645,11 +1671,13 @@ mod tests {
             region.axis(1).flat_map(|y| img[y * width + x.start..y * width + x.end].iter().copied()).collect::<Vec<_>>()
         };
 
-        for p in [detail.clone(), cr! { detail => whites: 32.0, blacks: -28.0, contrast: 25.0 }] {
+        // Luminance Contrast and Color Smoothness above the middle blur again, wider: their reach is in the input too.
+        let wider = cr! { detail.clone() => noise_luminance_contrast: 100.0, noise_color_smoothness: 90.0 };
+        for p in [detail.clone(), cr! { detail => whites: 32.0, blacks: -28.0, contrast: 25.0 }, wider] {
             let points = PreparedRegionDevelop::new(&frame, frame_size, &p, &inputs);
             let mut whole = frame.clone();
             super::develop(&mut whole, width, height, &p, &inputs, false);
-            for (origin, size) in [([385, 377], [27, 22]), ([410, 388], [22, 25])] {
+            for (origin, size) in [([577, 569], [27, 22]), ([602, 580], [22, 25])] {
                 let output = DevelopRegion { frame_size, origin, size };
                 let input = output.required_input(&p, &inputs).unwrap();
                 assert!(input.origin.iter().all(|&x| x > 0), "this crop must exercise nonzero origins");
@@ -2147,11 +2175,29 @@ mod tests {
         let mut nr = noisy.clone();
         develop(&mut nr, w, h, &cr! { noise_luminance: 80.0}, false);
         assert!(var(&nr) < var(&noisy) * 0.5);
+        // Luminance Contrast brings back some of what the smoothing took.
+        let mut contrast = noisy.clone();
+        develop(&mut contrast, w, h, &cr! { noise_luminance: 80.0, noise_luminance_contrast: 100.0}, false);
+        assert!(var(&contrast) > var(&nr), "{} {}", var(&contrast), var(&nr));
         // Out-of-range noise settings are held to their 0..=100 range, not turned into huge radii.
         let mut wild = noisy.clone();
-        let hostile = cr! { noise_luminance: 1.0e30, noise_color: 1.0e30, noise_luminance_detail: 1.0e30, noise_color_detail: 1.0e30};
+        let hostile = cr! { noise_luminance: 1.0e30, noise_color: 1.0e30, noise_luminance_detail: 1.0e30, noise_color_detail: 1.0e30,
+        noise_luminance_contrast: f32::NAN, noise_color_smoothness: 1.0e30};
         develop(&mut wild, w, h, &hostile, false);
         assert!(wild.iter().all(|q| q[0].is_finite()));
+        // Out of range, Luminance Contrast and Color Smoothness read as at rest (0 and 50); 100 stays 100.
+        let detail = |v: f32| {
+            Detail::new(
+                &cr! { noise_luminance: 80.0, noise_color: 80.0, noise_luminance_contrast: v, noise_color_smoothness: v},
+                &DevelopInputs::default(),
+            )
+        };
+        for v in [101.0, -1.0, f32::NAN] {
+            let d = detail(v).unwrap();
+            assert!(d.luminance.unwrap().contrast.is_none() && d.color.unwrap().smooth.is_none(), "{v} reads as at rest");
+        }
+        let d = detail(100.0).unwrap();
+        assert!(d.luminance.unwrap().contrast.is_some() && d.color.unwrap().smooth.is_some(), "100 is kept");
         let mut sh = noisy.clone();
         develop(&mut sh, w, h, &cr! { sharpen_amount: 100.0}, false);
         assert!(var(&sh) > var(&noisy));
