@@ -278,6 +278,8 @@ pub(crate) struct KeyboardState {
     pub key: Option<Key>,
     /// A key of the live pane selected a command after the table was drawn: the next pass brings its row into view.
     pub reveal: bool,
+    /// The dialog took an Undo or Redo step this pass: the press that asked for it is no key of the live pane.
+    pub stepped: bool,
     /// Where the live pane's toggles' row and keys were drawn last.
     rects: Option<[Rect; 2]>,
     /// Every binding by effective chord, rebuilt when the overrides change.
@@ -385,6 +387,11 @@ struct KeyCaps {
     live: bool,
     /// A shortcut is being recorded: a press on a key leaves the focus with the recorder.
     recording: bool,
+    /// [`KeyboardState::stepped`].
+    stepped: bool,
+    /// Control is held on a live pane on a Mac, where a Control-click arrives as a secondary click: the caps take that
+    /// too. Only then, so that they offer no context menu otherwise.
+    control_click: bool,
     key: Option<Key>,
     toggled: Option<Mod>,
 }
@@ -399,6 +406,8 @@ impl KeyCaps {
             names: CapNames::Elided,
             live: false,
             recording: false,
+            stepped: false,
+            control_click: false,
             key: None,
             toggled: None,
         }
@@ -492,7 +501,8 @@ impl Component for KeyCaps {
         let unit = Self::unit(rect);
         for (at, view) in self.caps.iter().enumerate().filter(|(_, view)| Self::interactive(view)) {
             let focus = if self.live && !self.recording { Sense::FOCUS | Sense::TAKE_FOCUS } else { Sense::FOCUS };
-            let part = cx.part(Self::part(at, view), Self::cell(rect, unit, view)).sense(Sense::CLICK | focus).focusable();
+            let context = if self.control_click { Sense::CONTEXT_CLICK } else { Sense::CLICK };
+            let part = cx.part(Self::part(at, view), Self::cell(rect, unit, view)).sense(Sense::CLICK | context | focus).focusable();
             if view.marked {
                 part.selected();
             }
@@ -511,7 +521,7 @@ impl Component for KeyCaps {
                 Some(EditCommand::Paste) => Some(if shift_only { Key::Insert } else { Key::V }),
                 _ => None,
             };
-            self.key = edited.or_else(|| self.pressed_key(&cx.response.ctx));
+            self.key = edited.or_else(|| self.pressed_key(&cx.response.ctx).filter(|_| !self.stepped));
         }
         for (at, view) in self.caps.iter().enumerate().filter(|(_, view)| Self::interactive(view)) {
             if cx.part_activated(Self::part(at, view)).is_some() {
@@ -797,6 +807,8 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
                     names: env.options.cap_names,
                     live,
                     recording,
+                    stepped: state.keyboard.stepped,
+                    control_click: live && mac && ui.input(|i| i.modifiers.ctrl),
                     key: None,
                     toggled: None,
                 };

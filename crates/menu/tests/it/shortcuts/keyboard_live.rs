@@ -303,6 +303,62 @@ fn undo_still_undoes_with_the_focus_on_a_drawn_key() {
     assert_eq!(rig.bindings("timeline.loop"), ["L"]);
 }
 
+/// An app binds Cmd+Z to its Undo command: a press the dialog takes for its own Undo or Redo is not looked up too.
+#[trial]
+fn the_dialogs_undo_and_redo_keys_leave_the_selection_and_the_search() {
+    let command = |id: &str, label: &str, key: &str| {
+        let binding = Binding::parse(key).unwrap_or_else(|e| panic!("{key}: {e}"));
+        CommandDef::new(id, label, Scope::app()).with_default(binding)
+    };
+    let catalog = vec![command("edit.undo", "Undo", "Cmd+Z"), command("edit.redo", "Redo", "Cmd+Shift+Z"), command("timeline.loop", "Loop", "L")];
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Mac), fixture::options().with(live), None);
+    let search = rig.fixture.by_role(Role::TEXT_INPUT).into_iter().next().expect("the search field");
+    rig.fixture.click(&search);
+    for (key, text) in [(Key::L, "l"), (Key::O, "o"), (Key::O, "o"), (Key::P, "p")] {
+        rig.fixture.type_key(key, text);
+    }
+    rig.pass();
+    record_loop(&mut rig);
+    click_cap(&mut rig, "F9");
+    assert_eq!(rig.bindings("timeline.loop"), ["L", "F9"], "premise");
+    click_cap(&mut rig, "Q");
+    let shown = |rig: &Rig| (selected(rig), rig.shared.borrow().state.snapshot(&rig.shared.borrow().km).expect("shown").query);
+    let before = shown(&rig);
+    assert_eq!(before, (Some("timeline.loop".to_owned()), "loop".to_owned()), "premise");
+    rig.press(cmd(), Key::Z);
+    assert_eq!(rig.bindings("timeline.loop"), ["L"], "the dialog undid");
+    assert_eq!(shown(&rig), before, "Undo");
+    rig.press(Modifiers { shift: true, ..cmd() }, Key::Z);
+    assert_eq!(rig.bindings("timeline.loop"), ["L", "F9"], "the dialog redid");
+    assert_eq!(shown(&rig), before, "Redo");
+}
+
+/// macOS hands a Control-click on as a secondary click: on a drawn key with Control held it is a click all the same.
+#[trial]
+fn a_control_click_on_a_drawn_key_is_recorded_on_a_mac() {
+    let control = Modifiers { ctrl: true, ..Modifiers::NONE };
+    for (held, cap_name, recorded) in [(control, "\u{2303}K", "Ctrl+K"), (Modifiers { shift: true, ..control }, "\u{2303}\u{21e7}K", "Ctrl+Shift+K")]
+    {
+        let mut rig = rig(|_| {});
+        record_loop(&mut rig);
+        rig.fixture.hold(held);
+        rig.fixture.idle(2);
+        click_cap(&mut rig, cap_name);
+        assert!(!recording(&rig), "{recorded}");
+        assert_eq!(rig.bindings("timeline.loop"), ["L", recorded]);
+    }
+}
+
+#[trial]
+fn a_control_click_on_a_drawn_key_selects_its_command_on_a_mac() {
+    let catalog = vec![CommandDef::new("on.k", "On K", Scope::app()).with_default(Binding::parse("Ctrl+K").expect("Ctrl+K"))];
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Mac), fixture::options().with(live), None);
+    rig.fixture.hold(Modifiers { ctrl: true, ..Modifiers::NONE });
+    rig.fixture.idle(2);
+    click_cap(&mut rig, "\u{2303}K");
+    assert_eq!(selected(&rig).as_deref(), Some("on.k"));
+}
+
 #[trial]
 fn a_key_clicked_while_searching_by_key_is_the_key_searched_for() {
     let mut rig = rig(|_| {});

@@ -591,10 +591,9 @@ pub struct Options {
     /// and while a shortcut is being recorded, a click on a drawn key presses it with the modifiers shown. A Mouse cell
     /// ([`ClickCells::Column`]) records buttons, so a drawn key puts nothing into it.
     ///
-    /// Some pressed keys work the dialog or move the focus and are not looked up; click their drawn key instead. These
-    /// are Escape (also with Shift or Alt), Tab (also with Shift), Space, Enter (also with modifiers), Shift+F10, the
-    /// arrows (except Alt+Left and Alt+Right off macOS), and Home, End, Page Up and Page Down (also with Shift and some
-    /// other modifiers).
+    /// Keys the window or the dialog uses keep that work and are not looked up; click their drawn key instead. Among
+    /// them are Escape, Tab, Space, Enter, F6, Shift+F10, the arrows, Home, End, Page Up and Page Down, also with some
+    /// modifiers. A press the dialog takes to undo or redo one of its own edits is not looked up either.
     pub keyboard_live: bool,
     /// true: the keyboard pane offers Assign to Selected under the clicked key. An app with
     /// [`keyboard_live`](Self::keyboard_live) may leave it out, as a drawn key clicked while recording assigns too.
@@ -1084,6 +1083,7 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<st
             let mut guard = session.borrow_mut();
             let Session { env, state } = &mut *guard;
             let redoes = state.toggle_redoes();
+            state.keyboard.stepped = false;
             loop {
                 // Each step can change what the next may do: in Toggle mode an undo turns the next step into a redo.
                 let (undo, redo) = match env.options.undo {
@@ -1092,6 +1092,7 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<st
                 };
                 let (undo, redo) = (!state.modal() && undo, !state.modal() && redo);
                 let Some(step) = cx.take_step(undo, redo) else { break };
+                state.keyboard.stepped = true;
                 // A step queued before the last one ran is still handed over: drop it when it is no longer allowed.
                 match step {
                     Step::Undo if undo => state.undo(env),
