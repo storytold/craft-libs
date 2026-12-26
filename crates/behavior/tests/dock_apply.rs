@@ -808,6 +808,13 @@ fn every_workspace_mutator_moves_the_revision() {
         workspace.forget_hidden(|panel| *panel == 5);
         assert_ne!(workspace.revision(), revision, "`forget_hidden` moves the revision by itself");
     });
+    moves("restore_sizes", &|workspace| {
+        let (start, resize) = (workspace.clone(), Action::resize_group(2, Some(140.0)));
+        workspace.apply(resize.clone(), false, allow).unwrap();
+        let revision = workspace.revision();
+        workspace.restore_sizes(&start, &[resize]);
+        assert_ne!(workspace.revision(), revision, "`restore_sizes` moves the revision by itself");
+    });
     walked.sort_unstable();
     assert_eq!(walked, mutating_methods(include_str!("../src/dock/workspace.rs")), "every `&mut self` method of `Workspace` is walked");
 
