@@ -848,7 +848,11 @@ impl<'a> GlyphsPanel<'a> {
                 let in_panel_font = (0..cells.len()).find(|&at| cells[at] == cell && face_at(at) == face);
                 in_panel_font.or_else(|| cells.iter().position(|c| *c == cell))
             };
-            let host = marked_cell.and_then(|cell| index_of(cell).map(|at| (cell, at)));
+            // Among the recents an unchanged mark keeps its entry: another panel font only prefers another entry of the
+            // same character, which must not take the selection.
+            let held =
+                marked.host.filter(|&(cell, at)| shows_recent && reveal_cell.is_none() && marked_cell == Some(cell) && cells.get(at) == Some(&cell));
+            let host = held.or_else(|| marked_cell.and_then(|cell| index_of(cell).map(|at| (cell, at))));
             if let Some((_, at)) = host
                 && (marked.host != host || reveal_cell == marked_cell)
                 && marked.selection.lead != Some(at)
