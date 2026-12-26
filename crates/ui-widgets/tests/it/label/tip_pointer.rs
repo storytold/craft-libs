@@ -189,6 +189,8 @@ fn a_palettes_tooltip_as_tall_as_its_room_stands_clear_of_the_pointer() {
         let frame = |events| {
             windows.frame(vec![], events, |ui| {
                 Floating::palette().show(ui, |ui, _| {
+                    // The window is as large as its content, and a control shown at a rect takes no room in it.
+                    allocate(ui, palette.size());
                     let _ = Button::new("S").show_at_with_tip(ui, button, |ui| {
                         let room = ui.available_height();
                         allocate(ui, Vec2::new(80.0, room));
