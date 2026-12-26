@@ -401,7 +401,7 @@ impl<S: Sample> Job<S> {
         let free = lock(&self.free).pop();
         match free {
             Some(mut w) => {
-                w.reset_window(unit.rows.0, unit.rows.1, false);
+                w.reset_window(unit.rows.0, unit.rows.1);
                 w
             }
             None => self.new_window(unit),
@@ -579,7 +579,7 @@ impl<S: Sample> Job<S> {
         let mut w = PicState::window(self.frame.clone(), self.sps.clone(), self.pps.clone(), self.layout.clone(), self.scaling.clone(), 0, 0);
         let buffers = self.shared.scratch.take_bufs::<S>(self.sizes).unwrap_or_else(|| WinBufs::with_sizes(self.sizes));
         w.put_bufs(buffers);
-        w.reset_window(unit.rows.0, unit.rows.1, false);
+        w.reset_window(unit.rows.0, unit.rows.1);
         w.slices = self.info.clone();
         w.deblocking_enabled_anywhere = self.deblocking;
         w.draft = self.draft;
