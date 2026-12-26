@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas: a rotation gesture turns the view after 5° and about the pointer
+
+- With `NavigationOptions::trackpad_rotate`, a trackpad rotation or a twist of touch fingers turns a `Canvas` view only
+  once the gesture has turned 5°, so a pinch that twists a little only zooms. The view then turns by the whole rotation
+  and follows the rest of the gesture. A trackpad gesture ends `GESTURE_GAP` after its last rotation, and a touch
+  gesture ends when the fingers lift or the canvas is not shown for a frame.
+- The view turns about the pointer for a trackpad, also while fingers rest on a touch screen, and about the middle of
+  the fingers for a touch. Before, it turned about the middle of the view. Off the document it turns about the
+  document's nearest point, as a pinch zooms, unless `zoom_at_pointer_off_document` is on. The view's `center` now
+  changes with its `rotation`, so an app that keeps the view a canvas reports has to keep both.
+- `Wheel::touch_center` is the middle of a touch's fingers.
+- `PageView` ignores `trackpad_rotate`: its pages do not turn.
+
 ### craft-theme: text contrast counts the alpha of a translucent color
 
 - `ensure_contrast` measures a translucent color as it shows over its background. One that is too faint there
