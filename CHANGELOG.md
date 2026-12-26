@@ -4,12 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-timeline: a short time typed in audio samples fills from the right
-
-- In the audio samples display, `parse_time`, `parse_frames` and so `TimecodeField` take fewer than four fields: `480`
-  is 480 samples, `1:00` is one second and `+480` is 480 samples later. They refused anything but
-  hours:minutes:seconds:samples. No call changes.
-
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
@@ -1900,6 +1894,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `write` refuses a drawing with arrowheads, as before, so one of versions 3 to 5 or from a `.cmx` file that names them
   on a line is refused until the caller clears `Shape::arrowheads`. `write_cmx` leaves them out and sets
   `Written::left_out`.
+
+### craft-timeline: a short time typed in audio samples fills from the right
+
+- In the audio samples display, `parse_time`, `parse_frames` and so `TimecodeField` take fewer than four fields: `480`
+  is 480 samples, `1:00` is one second and `+480` is 480 samples later. They refused anything but
+  hours:minutes:seconds:samples. No call changes.
 
 ### craft-cdr: two-color pattern, color bitmap and texture fills read as tiles
 
