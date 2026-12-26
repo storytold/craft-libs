@@ -17,6 +17,9 @@
 //! | `failed` | app → host | `error`, `id?` |
 //! | `handoff` | app → host | `name`, and `bytes` or `file` + `size` |
 //! | `handoff-done` | host → app | `name`, `app` |
+//! | `cmd` | host → app | `id`, `params?` (JSON string), `requestId?` |
+//! | `response` | app → host | `id`, `requestId?`, `ok`, `value?` / `error?` |
+//! | `docClosed` | app → host | — |
 //!
 //! `fonts` hands the app font indexes in craft-font-index format (RFC-0034, storytold/craft-libs#2331).
 //! The host is trusted (RFC-0034 section 7). Its message is plain data, as structured clone gives in
@@ -185,6 +188,27 @@ pub(crate) fn check_font_index_len(len: usize) -> Result<(), FontsProblem> {
     }
 }
 
+/// Largest `id`/`requestId` accepted from the host.
+pub const MAX_ID_BYTES: usize = 1024;
+
+/// Largest `params` string accepted from the host.
+pub const MAX_PARAMS_BYTES: usize = 1 << 20;
+
+/// Most commands waiting for the next frame.
+pub const MAX_PENDING_COMMANDS: usize = 256;
+
+/// Most `params` text waiting for the next frame, all commands together.
+pub const MAX_PENDING_PARAMS_BYTES: usize = 8 << 20;
+
+/// Whether a command whose `params` text is `incoming_bytes` long fits in a queue that already
+/// holds `pending` commands with `pending_bytes` of `params` text and `pending_id_bytes` of
+/// identifier text.
+pub fn has_room(pending: usize, pending_bytes: usize, pending_id_bytes: usize, incoming_bytes: usize, incoming_id_bytes: usize) -> bool {
+    pending < MAX_PENDING_COMMANDS
+        && pending_bytes.saturating_add(incoming_bytes) <= MAX_PENDING_PARAMS_BYTES
+        && pending_id_bytes.saturating_add(incoming_id_bytes) <= MAX_PENDING_PARAMS_BYTES
+}
+
 /// How a page hosts the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -223,6 +247,10 @@ pub enum Outgoing {
     Failed,
     /// The app hands a file off to another app through the host.
     Handoff,
+    /// The answer to a `cmd`, echoing `id` and any `requestId`.
+    Response,
+    /// The document the host opened has closed.
+    DocClosed,
 }
 
 /// What a host sends to an app.
@@ -240,6 +268,8 @@ pub enum Incoming {
     Saved,
     /// The host confirms a hand-off is complete.
     HandoffDone,
+    /// The host sends a command for the app to run on its next frame.
+    Cmd,
 }
 
 impl Outgoing {
@@ -251,13 +281,15 @@ impl Outgoing {
             Self::Dirty => "dirty",
             Self::Failed => "failed",
             Self::Handoff => "handoff",
+            Self::Response => "response",
+            Self::DocClosed => "docClosed",
         }
     }
 }
 
 impl Incoming {
     /// Every incoming kind.
-    pub const ALL: [Self; 6] = [Self::Host, Self::Open, Self::AttachPdf, Self::Fonts, Self::Saved, Self::HandoffDone];
+    pub const ALL: [Self; 7] = [Self::Host, Self::Open, Self::AttachPdf, Self::Fonts, Self::Saved, Self::HandoffDone, Self::Cmd];
 
     /// The message kind, the part of the `type` field after `<app>:`.
     pub const fn kind(self) -> &'static str {
@@ -268,6 +300,7 @@ impl Incoming {
             Self::Fonts => "fonts",
             Self::Saved => "saved",
             Self::HandoffDone => "handoff-done",
+            Self::Cmd => "cmd",
         }
     }
 
@@ -472,6 +505,21 @@ mod tests {
         assert_eq!(file_name(Some(&"a".repeat(MAX_NAME_CHARS)), "x").chars().count(), MAX_NAME_CHARS);
         assert_eq!(file_name(Some(&"a".repeat(MAX_NAME_CHARS + 1)), "x").chars().count(), MAX_NAME_CHARS);
         assert_eq!(file_name(Some(&"\u{1F4C4}".repeat(300)), "x"), "\u{1F4C4}".repeat(MAX_NAME_CHARS));
+    }
+
+    #[test]
+    fn cmd_is_an_incoming_kind() {
+        assert_eq!(Incoming::parse("pdfcraft", "pdfcraft:cmd"), Some(Incoming::Cmd));
+        assert!(Incoming::ALL.contains(&Incoming::Cmd));
+    }
+
+    #[test]
+    fn has_room_enforces_count_and_byte_budgets() {
+        assert!(has_room(0, 0, 0, 10, 5));
+        assert!(!has_room(MAX_PENDING_COMMANDS, 0, 0, 1, 1));
+        assert!(!has_room(0, MAX_PENDING_PARAMS_BYTES, 0, 1, 1));
+        assert!(!has_room(0, 0, MAX_PENDING_PARAMS_BYTES, 1, 1));
+        assert!(has_room(255, MAX_PENDING_PARAMS_BYTES - 10, 0, 10, 0));
     }
 
     #[test]
