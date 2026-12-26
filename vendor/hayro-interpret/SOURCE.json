@@ -182,7 +182,7 @@
       "path": "src/color.rs",
       "source_sha256": "799ce29bb5e59c8fc94db202873e48c2047dd35962e6f26efd215156c47158c1",
       "source_git_blob": "56bb04f24c04ba33ab6bf99c02a24735670959ad",
-      "sha256": "6c8b8d97625fa72257913e14a3c493e35b458ff24a3de4b4dad67ef9ba336a0d"
+      "sha256": "e1583f8bf89b7aaf370ade4cdd378b521a44b8ab866320885ff1e67c57164e05"
     },
     {
       "path": "src/context.rs",
@@ -326,25 +326,25 @@
       "path": "src/function/mod.rs",
       "source_sha256": "59bdcc7a8491882c22154621e0d3eac3a1eeada9b572430f7a2f682b0cbfc9c6",
       "source_git_blob": "005ab0bfe385724c5c85f524ce628d19a1be2089",
-      "sha256": "2160a7d46765279786ce75b9c9fd463b76c82af66128245999486b15c9306eeb"
+      "sha256": "59e71356cfca339c9d2ca61fbd686151dc154d904b027e7f8789e27e09fd6141"
     },
     {
       "path": "src/function/type0.rs",
       "source_sha256": "a10a3a8c2154c19c5c637d5ff70b87b4d28a8bb857d82f2b06de68414ef93be7",
       "source_git_blob": "9a82c5978657170c44a2e2b771f2610ade5fb292",
-      "sha256": "4a9a1f3d6da0c13bc359a8eb5fcbb2591e21d0944ba676d48ac58b6b565366fa"
+      "sha256": "015f68248a698fdaa902c7d11a989dd983d62c00702190bf5cf6f728e9d8a82f"
     },
     {
       "path": "src/function/type2.rs",
       "source_sha256": "93fc9da845ad3f4090846a49a49ab2de1e3bda74ee4f6f2d039c2043de8237c5",
       "source_git_blob": "3e12fdaf54e30519ba2a4f0d955fad06e06d6bfb",
-      "sha256": "93fc9da845ad3f4090846a49a49ab2de1e3bda74ee4f6f2d039c2043de8237c5"
+      "sha256": "644e0e0c75da376d4f36af9687522fc0d052adca524387a41635d12f3204f858"
     },
     {
       "path": "src/function/type3.rs",
       "source_sha256": "2153a517d8365fabf8b43d867572d7463cabcdbcdee28eea7f23e122af1bd0cc",
       "source_git_blob": "37950f89c912865e05d849526dbf0c04d4439099",
-      "sha256": "186db1a2fbbb8769c596857fc937dd5bfcbb742fecb6116ec8c1b0fa276a5957"
+      "sha256": "e44ec4090ea33ad9d770221924745db83f7955e7336c557f0d294afde6c6f106"
     },
     {
       "path": "src/function/type4.rs",
@@ -422,7 +422,7 @@
       "path": "src/shading.rs",
       "source_sha256": "5d541a2d52f69c88e87a40580bf28afa4b8a6a2d62a3385009087264384ead32",
       "source_git_blob": "2e619e47f2800d7fc7cbdae77c66c58f012c84c2",
-      "sha256": "861ad2a40d1d3f09dc1fdb4a240a36f2873ffe2b5bedf54bb601f6ac8e5b05bb"
+      "sha256": "7e4b426ab2adc5d6de6a9050abfacacd9cc67c6a38d1d84cc01bd422edea46b3"
     },
     {
       "path": "src/soft_mask.rs",
