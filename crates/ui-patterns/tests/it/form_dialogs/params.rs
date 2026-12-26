@@ -2157,6 +2157,25 @@ fn whole_popup_arrow_steps_stay_inside_whole_bounds_and_recover_from_fractional_
     }
 }
 
+/// A number row steps from the value as it is only when it opts in, and still stops at its bounds (photocraft#29457).
+#[trial]
+fn a_number_row_steps_from_the_value_as_it_is_when_it_opts_in() {
+    for (opted_in, start, key, expected) in [
+        (true, 101.0, Key::ArrowUp, 201.0),
+        (true, 12.5, Key::ArrowUp, 112.5),
+        (true, 50.0, Key::ArrowDown, 0.0),
+        (false, 101.0, Key::ArrowUp, 200.0),
+    ] {
+        let row = Param::number("width", "Width", start, 100.0, 1).bounds(Some(0.0), None);
+        let row = if opted_in { row.step_keeps_decimals() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_label("Width").expect("the number row");
+        fixture.click(&field).key(key, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("width"), Some(expected), "{key:?} from {start}, opted in: {opted_in}");
+    }
+}
+
 // A length row reads typed text with the row's codec when it has one, as a plain number row does.
 #[trial]
 fn a_length_row_reads_with_its_codec() {

@@ -1442,6 +1442,9 @@ impl<'p> Pass<'p> {
             if let Some(arrows) = option.step_arrows() {
                 field = field.step_arrows(arrows);
             }
+            if option.step_keeps_decimals() {
+                field = field.step_keeps_decimals();
+            }
             if option.whole_only() {
                 field = field.whole_only(true);
             }
