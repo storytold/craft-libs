@@ -174,8 +174,7 @@ impl Strip<'_> {
         let KeyEvent::Press { key, input, .. } = raw_input::key_event(&chord, self.os, latin, Mods::NONE) else { return None };
         let typed_symbol = key.is_symbol() && input.physical.is_some_and(|physical| physical != key);
         let taken = || {
-            self.records
-                || !matches!(self.use_of(key, &input), PressUse::Press)
+            !matches!(self.use_of(key, &input), PressUse::Press)
                 || self.layout.candidates(&input).iter().any(|chord| (self.bound_any)(chord) || (self.app_bound)(chord))
                 || (self.hold_bound)(self.layout, &input)
         };

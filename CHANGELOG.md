@@ -1239,8 +1239,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - On a Windows layout with AltGr, a key pressed with AltGr outside typing runs the command of Ctrl+Alt and that key, and
   a shortcut recorder records that chord. Before, it ran the command of the bare key. Fields and document editors still
-  type the layout's characters with it. A symbol the layout types with AltGr is still the symbol's own key while nothing
-  binds the Ctrl+Alt chord.
+  type the layout's characters with it. A symbol the layout types with AltGr is still the symbol's own key, for the
+  shortcut recorder too, while nothing binds the Ctrl+Alt chord.
 
 ### craft-ui-contract: floating palettes stay shown on Windows while their window shows a dialog
 
