@@ -34,6 +34,7 @@ pub(crate) mod hidden;
 pub(crate) mod rail_look;
 pub(crate) mod source_keys;
 pub(crate) mod sources;
+pub(crate) mod undocked_rail;
 
 pub(crate) mod app_modal;
 pub(crate) mod columns;
@@ -51,6 +52,7 @@ pub(crate) mod native;
 pub(crate) mod native_drag;
 pub(crate) mod native_float;
 pub(crate) mod panes;
+pub(crate) mod tool_window_keys;
 
 /// The docking sizes of the default theme with the given divider gap, least pane and strip height.
 fn sizes(gap: f32, least_pane: f32, strip: f32) -> DockSizes {

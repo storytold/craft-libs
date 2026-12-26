@@ -3,7 +3,7 @@
 use craft_behavior::{EditEvents, Flow, HitLevel, HitPriority, HitShape, Metrics, Mixed, NavShape, PartKey, PressPhase, Proposal, Roving, Sense};
 use craft_theme::{Srgba, WellShape};
 use craft_ui::buttons::IconButton;
-use craft_ui::choice::{ChoiceWords, Swatch, SwatchMetrics, SwatchStyle};
+use craft_ui::choice::{ChoiceWords, RingWell, Swatch, SwatchMetrics, SwatchStyle};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DragPreview, DropMark, DropOperation, DropTarget, Edit as _, EditResponse, Focus as _, MeasureCx,
     Meta as _, Name, Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
@@ -11,11 +11,12 @@ use craft_ui::contract::{
 use craft_ui::primitives::{Glyph, IconSpec, MixedMark, PaintShape, StrokeWidth};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, State, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens};
 use egui::emath::GuiRounding as _;
-use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Response, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use egui::{Color32, CornerRadius, Painter, Pos2, Rangef, Rect, Response, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use std::f32::consts::FRAC_1_SQRT_2;
 
-use super::paint_chip::{WellLook, paint_well};
+use super::paint_chip::{WellLook, paint_mixed_ring_well, paint_well};
 use super::popover::compact_picker;
 use super::{ColorPicker, Paint, PaintWords, PickedColor, ScreenPickGesture};
 
@@ -95,14 +96,15 @@ impl PairWell {
     }
 
     /// Draws the well as a ring (a stroke, as DesignCraft's stroke well) instead of a filled square. The middle shows
-    /// what is behind it.
+    /// what is behind it. A mixed well is a neutral ring with its [`mixed_mark`](Self::mixed_mark) in the middle.
     #[must_use]
     pub fn ring(mut self, ring: bool) -> Self {
         self.ring = ring;
         self
     }
 
-    /// The mark the well shows while its paint is `Mixed`: the dash (the default), or a question mark.
+    /// The mark the well shows while its paint is `Mixed`: the dash (the default), or a question mark. It is in the middle
+    /// of the well in front, and in the part of the well behind that the front one leaves in view.
     #[must_use]
     pub fn mixed_mark(mut self, mark: MixedMark) -> Self {
         self.mixed_mark = mark;
@@ -182,6 +184,11 @@ impl<'a> PickerSetup<'a> {
 #[derive(Clone, Copy, Default)]
 struct Opened(Option<u64>);
 
+/// The start time of the last press that began a payload drag. Kept to that press's release, whose own phase does not
+/// say that it dragged; the time tells it from the release of a later press.
+#[derive(Clone, Copy, Default)]
+struct Dragged(Option<f64>);
+
 /// What a swatch pair reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -197,6 +204,10 @@ pub struct SwatchPairOutput<P = ()> {
     pub clicked: Option<Well>,
     /// The well double-clicked in this pass.
     pub double_clicked: Option<Well>,
+    /// The well whose press ended in this pass away from it, over the other well or outside both, and was no click. A
+    /// press let go within the click tolerance of where it went down can be a click wherever that is: it then reports
+    /// `clicked`, not this. A press that dragged the well's payload (`drags`) reports none.
+    pub released_away: Option<Well>,
     /// The edits of the picker in the popup, in order; empty while no popup is open.
     pub events: EditEvents<PickedColor>,
     /// The well `events` belong to: the one whose popup is open.
@@ -264,6 +275,10 @@ pub struct SwatchPair<'a, P: Clone + Send + Sync + 'static = ()> {
     /// The Default Colours button's name; without it there is no button.
     #[prop(into)]
     default_button: Option<Label>,
+    /// The front and back colours of the Default Colours button's glyph. A missing colour draws a No Color mark.
+    /// Without this prop, the glyph shows the traditional black square over white.
+    #[prop]
+    default_button_colors: Option<[Option<Srgba>; 2]>,
     /// Whether a double-click or Enter opens the popup; off, the pair is in host-picker mode.
     #[prop]
     popover: bool,
@@ -299,6 +314,7 @@ pub struct SwatchPair<'a, P: Clone + Send + Sync + 'static = ()> {
     over: Option<Well>,
     clicked: Option<Well>,
     double_clicked: Option<Well>,
+    released_away: Option<Well>,
     activated: bool,
     swap: bool,
     defaults: bool,
@@ -316,6 +332,7 @@ impl<'a> SwatchPair<'a, ()> {
             active,
             swap_button: None,
             default_button: None,
+            default_button_colors: None,
             popover: true,
             click_activates: true,
             frame_active: false,
@@ -328,6 +345,7 @@ impl<'a> SwatchPair<'a, ()> {
             over: None,
             clicked: None,
             double_clicked: None,
+            released_away: None,
             activated: false,
             swap: false,
             defaults: false,
@@ -347,6 +365,7 @@ impl<'a> SwatchPair<'a, ()> {
             active: self.active,
             swap_button: self.swap_button,
             default_button: self.default_button,
+            default_button_colors: self.default_button_colors,
             popover: self.popover,
             click_activates: self.click_activates,
             frame_active: self.frame_active,
@@ -359,6 +378,7 @@ impl<'a> SwatchPair<'a, ()> {
             over: None,
             clicked: self.clicked,
             double_clicked: self.double_clicked,
+            released_away: self.released_away,
             activated: self.activated,
             swap: self.swap,
             defaults: self.defaults,
@@ -556,7 +576,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             let mut flags = Flags::empty();
             flags.set(Flags::MIXED, self.wells[i].paint.same().is_none());
             flags.set(Flags::CHECKED, well == active);
-            let shape = if cx.style.round { HitShape::circle(at.center(), at.width() / 2.0) } else { HitShape::Rect(at) };
+            let shape = well_shape(cx.style, at);
             let part = cx
                 .part(WELL.at(i as u64), shape)
                 .sense(sense)
@@ -590,10 +610,23 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         for i in 0..2u64 {
             let well = Well::of(i);
             let press = cx.part(WELL.at(i)).press;
-            if matches!(press.phase, PressPhase::DragStart { .. })
+            if let PressPhase::DragStart { start, .. } = press.phase
                 && let Some(payload) = self.payload(i as usize)
             {
+                cx.memory::<Dragged>().0 = Some(start.time);
                 cx.start_drag(payload.clone(), DragPreview::None);
+            }
+            if let PressPhase::Release { start, pos, click: false, .. } = press.phase
+                && cx.memory::<Dragged>().0 != Some(start.time)
+            {
+                let rects = self.placed(cx.style, cx.rect, cx.flow.is_rtl());
+                let front = self.front(active);
+                // A well's clipped-away part is off the well, as it is for the press.
+                let under =
+                    [front, front.other()].into_iter().find(|w| cx.visible.contains(pos) && well_shape(cx.style, rects[w.index() as usize]).hit(pos));
+                if under != Some(well) {
+                    self.released_away = Some(well);
+                }
             }
             if let PressPhase::Release { start, click: true, .. } = press.phase {
                 self.clicked = Some(well);
@@ -610,7 +643,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                     popup.open(cx);
                 }
             }
-            if cx.part_activated(WELL.at(i)) == Some(FireSource::Key) {
+            if matches!(cx.part_activated(WELL.at(i)), Some(FireSource::Key | FireSource::Access)) {
                 if self.popover {
                     cx.memory::<Opened>().0 = Some(i);
                     let popup = cx.popup("picker");
@@ -720,23 +753,33 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                 if well == front {
                     ui.draw().surface_styled(at.expand(style.gap), &ground);
                 }
+                let look = WellLook {
+                    none_fill: style.none_fill,
+                    none_mark: style.none_mark,
+                    edge: style.edge,
+                    height: at.height(),
+                    radius: corners,
+                    ring: shown.ring,
+                    swatch: style.swatch.clone(),
+                };
+                // The back well's mixed mark goes where the front well leaves it whole.
+                let pixel = ui.draw().width(StrokeWidth::Hairline);
+                let covered = cover(rects[front.index() as usize], style, self.frame_active && front == active, pixel);
+                let room = |inside: Rect| if well == front { None } else { mark_room(inside, covered, style.round, shown.mixed_mark) };
                 match shown.paint.same() {
-                    Some(paint) => {
-                        let look = WellLook {
-                            none_fill: style.none_fill,
-                            none_mark: style.none_mark,
-                            edge: style.edge,
-                            height: at.height(),
-                            radius: corners,
-                            ring: shown.ring,
-                            swatch: style.swatch.clone(),
-                        };
-                        paint_well(ui, cx, at, paint, &look);
+                    Some(paint) => paint_well(ui, cx, at, paint, &look),
+                    None if shown.ring => {
+                        let state = if cx.resolved.enabled { State::Rest } else { State::Disabled };
+                        let hole = RingWell::new(&ui.draw(), at).hole;
+                        paint_mixed_ring_well(ui, at, shown.mixed_mark, room(hole.unwrap_or(at)), &look, state);
                     }
-                    None => ui.draw().swatch_well(at, corners, shown.mixed_mark.fill()),
+                    None => match room(at.shrink(style.outline)) {
+                        Some(room) => ui.draw().mixed_well_in(at, corners, shown.mixed_mark, room),
+                        None => ui.draw().swatch_well(at, corners, shown.mixed_mark.fill()),
+                    },
                 }
                 // A ring well draws its own outlines.
-                if shown.paint.same().is_none() || !shown.ring {
+                if !shown.ring {
                     let draw = ui.draw();
                     draw.stroke(&PaintShape::Rect(at, corners), StrokeWidth::Thin, style.mark);
                     draw.stroke(&outline(at, style), StrokeWidth::Thin, style.edge);
@@ -748,7 +791,9 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         }
         // The buttons' glyphs keep the control size whatever glyph role the pair's scope sets (a tool rail's).
         if let Some(name) = self.default_button.clone() {
-            ui.face(DEFAULT, IconButton::new(IconSpec::glyph(&PairGlyph::Defaults)).label(name).glyphs(GlyphRole::Control));
+            let colors = self.default_button_colors.unwrap_or([Some(Srgba::BLACK), Some(Srgba::WHITE)]);
+            let glyph = PairGlyph::Defaults(colors);
+            ui.face(DEFAULT, IconButton::new(IconSpec::glyph(&glyph)).label(name).glyphs(GlyphRole::Control));
         }
         if let Some(name) = self.swap_button.clone() {
             ui.face(SWAP, IconButton::new(IconSpec::glyph(&PairGlyph::Swap)).label(name).glyphs(GlyphRole::Control));
@@ -764,6 +809,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             activated: self.activated,
             clicked: self.clicked,
             double_clicked: self.double_clicked,
+            released_away: self.released_away,
             events: self.edit,
             well: self.edited.unwrap_or_default(),
             swap: self.swap,
@@ -775,6 +821,11 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             over: self.over,
         }
     }
+}
+
+/// Where a well drawn in `at` takes the pointer.
+fn well_shape(style: &SwatchPairStyle, at: Rect) -> HitShape {
+    if style.round { HitShape::circle(at.center(), at.width() / 2.0) } else { HitShape::Rect(at) }
 }
 
 /// The one drop target of a pair: it takes a payload on the well under the pointer, the front well first where they
@@ -845,21 +896,58 @@ fn outline(at: Rect, style: &SwatchPairStyle) -> PaintShape {
     PaintShape::Rect(at.expand(style.outline), UiTokens::corner(f32::from(style.corners(at.width()).nw) + style.outline))
 }
 
+/// The least share of the back well, or of its open middle, that the strip or the crescent beside the front well takes
+/// for the back well's mixed mark to move there. A framed pair with a ring behind leaves about a third at the themes'
+/// sizes, and less where a fractional display scale rounds the open middle and the gap to whole pixels.
+const LEAST_ROOM: f32 = 0.25;
+
+/// What the front well `at` covers of the back one: the gap round it, which is a surface on whole pixels (`pixel` points
+/// each), its outline, and its frame where it is `framed`.
+fn cover(at: Rect, style: &SwatchPairStyle, framed: bool, pixel: f32) -> Rect {
+    let lines = at.expand(if framed { style.outline + style.gap } else { style.outline });
+    at.expand(style.gap).round_to_pixels(1.0 / pixel).union(lines)
+}
+
+/// The part of `inside`, the back well or its open middle, that holds its mixed `mark` clear of `cover`, what the front
+/// well covers. The wells are offset alike on both axes, so a square front well leaves a strip along a side of the back
+/// one and a strip along its top or bottom. The upright question mark takes the first and the level dash the second,
+/// each as large as in a well of its own where the strip is wide enough. A `round` front well leaves a crescent, and the
+/// mark takes the largest square on its middle. `None` where the front well leaves less than [`LEAST_ROOM`], in which the
+/// mark could not be read: it stays in the middle, as on a front well.
+fn mark_room(inside: Rect, cover: Rect, round: bool, mark: MixedMark) -> Option<Rect> {
+    let square_in = |circle: Rect| Rect::from_center_size(circle.center(), circle.size() * FRAC_1_SQRT_2);
+    let (inside, cover) = if round { (square_in(inside), square_in(cover)) } else { (inside, cover) };
+    let beside = |inside: Rangef, cover: Rangef| {
+        if cover.center() < inside.center() {
+            Rangef::new(inside.min.max(cover.max), inside.max)
+        } else {
+            Rangef::new(inside.min, inside.max.min(cover.min))
+        }
+    };
+    let (x, y) = (beside(inside.x_range(), cover.x_range()), beside(inside.y_range(), cover.y_range()));
+    let room = match mark {
+        _ if round => Rect::from_x_y_ranges(x, y),
+        MixedMark::Dash => Rect::from_x_y_ranges(inside.x_range(), y),
+        _ => Rect::from_x_y_ranges(x, inside.y_range()),
+    };
+    (room.is_positive() && room.size().min_elem() >= inside.size().min_elem() * LEAST_ROOM).then_some(room)
+}
+
 /// The glyphs of the pair's buttons, drawn on a square grid of `GRID` units; they picture the pair, so they mirror
 /// with it.
 #[derive(Clone, Copy, craft_ui::contract::MemoProps)]
 enum PairGlyph {
-    /// Default colours: a black square over a white one, as the wells stand.
-    Defaults,
+    /// Default colours: overlapping front and back squares, as the wells stand.
+    Defaults([Option<Srgba>; 2]),
     /// Swap colours: a shaft curving from the primary well's place to the secondary one's, with a head at each end.
     Swap,
 }
 
 /// The side of a pair glyph's grid, in units.
 const GRID: f32 = 13.0;
-/// Defaults: the black square's start-top corner and the white square's, and the side of each.
-const BLACK_AT: f32 = 1.0;
-const WHITE_AT: f32 = 5.0;
+/// Defaults: the front and back squares' start-top corners, and the side of each.
+const FRONT_AT: f32 = 1.0;
+const BACK_AT: f32 = 5.0;
 const SQUARE: f32 = 7.0;
 /// Swap: the shaft's ends and its control point (it leaves the start across and ends going down), and each head's
 /// length and half width.
@@ -880,21 +968,28 @@ impl Glyph for PairGlyph {
         let unit = rect.width() / GRID;
         let at = |x: f32, y: f32| rect.min + vec2(if mirrored { GRID - x } else { x }, y) * unit;
         match self {
-            PairGlyph::Defaults => {
+            PairGlyph::Defaults([front, back]) => {
                 let square = |from: f32, to: f32| Rect::from_two_pos(at(from, from), at(to, to));
                 let corner = CornerRadius::from(unit);
                 let edge = Stroke::new(tokens.stroke.thin, color);
-                let black = square(BLACK_AT, BLACK_AT + SQUARE);
-                // The white square shows only outside the black one and a unit's gap round it: two strips, each
+                let draw_square = |painter: &Painter, rect: Rect, paint: Option<Srgba>| {
+                    painter.rect(rect, corner, paint.map_or(Color32::TRANSPARENT, Color32::from), edge, StrokeKind::Inside);
+                    if paint.is_none() {
+                        let points = if mirrored { [rect.right_bottom(), rect.left_top()] } else { [rect.left_bottom(), rect.right_top()] };
+                        painter.line_segment(points, edge);
+                    }
+                };
+                let front_rect = square(FRONT_AT, FRONT_AT + SQUARE);
+                // The back square shows only outside the front one and a unit's gap round it: two strips, each
                 // painted through a clip, so its outline runs along its outer sides only.
-                let clear = BLACK_AT + SQUARE + 1.0;
-                let white = square(WHITE_AT, WHITE_AT + SQUARE);
+                let clear = FRONT_AT + SQUARE + 1.0;
+                let back_rect = square(BACK_AT, BACK_AT + SQUARE);
                 let strips = [Rect::from_two_pos(at(clear, 0.0), at(GRID, GRID)), Rect::from_two_pos(at(0.0, clear), at(clear, GRID))];
                 for strip in strips {
                     let painter = painter.with_clip_rect(strip);
-                    painter.rect(white, corner, Color32::from(Srgba::WHITE), edge, StrokeKind::Inside);
+                    draw_square(&painter, back_rect, *back);
                 }
-                painter.rect(black, corner, Color32::from(Srgba::BLACK), edge, StrokeKind::Inside);
+                draw_square(painter, front_rect, *front);
             }
             PairGlyph::Swap => {
                 let point = |(x, y): (f32, f32)| pos2(x, y);

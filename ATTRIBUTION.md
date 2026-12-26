@@ -14,12 +14,44 @@ under MIT OR Apache-2.0.
 Apache-2.0 like this repository. It was made generic over the app (the `AgentTools` and
 `AgentContext` traits) and its panel rebuilt on craft-ui components.
 
+## Font library data
+
+`crates/font-marks` (`craft-font-marks`) takes the stored types, face identity and marks index from
+FontCraft's library crate, storytold/fontcraft `crates/library/src/id.rs` and
+`crates/library/src/marks/{data,ids,index}.rs` at commit
+`edb80a5e25f00508b16aca0c1eed45003dd118c2`, by @aiongg and @bornmedia, licensed MIT OR Apache-2.0
+like this repository. The reader and the matching to installed fonts are new.
+
+## Barcode symbols
+
+`crates/barcode` (`craft-barcode`) uses the unmodified
+[`qrcodegen` 1.8.0](https://crates.io/crates/qrcodegen/1.8.0) dependency by Project Nayuki, licensed MIT, to build
+QR Code symbols. Its Code 128 encoder is new code. The table of bar and space widths in
+`crates/barcode/src/code128.rs` holds the symbology's published values (ISO/IEC 15417), taken from
+Wikipedia's [Code 128 article](https://en.wikipedia.org/w/index.php?title=Code_128&oldid=1380899430).
+
 ## UFO filename comparison
 
 `craft-font-source` uses the unmodified [`caseless` 0.2.2](https://crates.io/crates/caseless/0.2.2)
 dependency by Simon Sapin, licensed MIT, including its Unicode 16.0 case-folding tables
 (Unicode, Inc., Unicode-3.0). The [source and licence](https://github.com/unicode-rs/rust-caseless/tree/f77d542c5439252f75d8da2f0cb4a13d3a13c5ea)
 and Unicode [terms of use](https://www.unicode.org/terms_of_use.html) accompany it.
+
+## Open font file paths
+
+`craft-font-catalog` uses the unmodified [`rustix` 1.1.6](https://crates.io/crates/rustix/1.1.6)
+(Unix; Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) and
+[`winx` 0.36.4](https://crates.io/crates/winx/0.36.4) (Windows; Apache-2.0 WITH LLVM-exception)
+dependencies by Dan Gohman and Jakub Konka.
+
+## PPTX aspect-lock regression input
+
+`crates/pptx/tests/fixtures/aspect-locks.pptx` is an original synthetic
+fixture prepared for [DeckCraft #2385](https://github.com/storytold/deckcraft/issues/2385)
+using DeckCraft Web 0.20.0, with two rectangles, two pictures sharing one
+generated JPEG, and test-authored lock attributes. It is licensed MIT OR
+Apache-2.0 with this repository. The fixture SHA-256 is
+`eb76b6c2c6edb741e34e5709998d1d14f7d1efadf67ca741b1124ab1d606d165`.
 
 ## Vendored bzip2 decoder
 

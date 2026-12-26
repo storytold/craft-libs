@@ -1,11 +1,13 @@
 //! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, making a
 //! window handle from its raw value, copying an enhanced metafile's records, the displays with their colour profiles
-//! (the `display` module), and the pointer message hooks and pen flags for pen tablet input (`pointer_hooks`). Windows
-//! only; the crate is empty elsewhere.
+//! (the `display` module), the pointer message hooks and pen flags for pen tablet input (`pointer_hooks`), the
+//! owner and access list of files (`security`), and the text caret's blink time. Windows only; the crate is empty
+//! elsewhere.
 //!
-//! This is the only crate (besides the benchmark's allocator) that allows `unsafe`; the design-lint rule
-//! `contract/unsafe-allow` names it. Every block says why it is sound.
+//! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
+//! block says why it is sound.
 #![warn(missing_docs)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![cfg(windows)]
 #![allow(unsafe_code)]
 
@@ -18,6 +20,7 @@ use winsafe::{self as w, co, msg};
 pub mod display;
 pub mod keyboard;
 pub mod pointer_hooks;
+pub mod security;
 
 /// Tells this crate's subclass from another one on the same window.
 const SUBCLASS_ID: usize = 0x4352_5733;
@@ -51,6 +54,14 @@ pub fn handle(raw: isize) -> w::HWND {
 /// The raw value of `window`.
 pub fn raw(window: &w::HWND) -> isize {
     window.ptr() as isize
+}
+
+/// The user's caret blink time (`GetCaretBlinkTime`): the milliseconds between two inversions of the caret, `u32::MAX`
+/// (`INFINITE`) when it doesn't blink, and 0 when the call failed. winsafe's wrapper reports `INFINITE` as the
+/// failure.
+pub fn caret_blink_time() -> u32 {
+    // SAFETY: the call takes no arguments and reads a setting of the user.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() }
 }
 
 /// Puts a subclass on the window `raw` that offers every message to `handler` first. Returns whether the window is

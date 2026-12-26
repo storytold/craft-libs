@@ -24,6 +24,7 @@
 //! The interchange modules do no file I/O: documents are text or bytes, and media references are
 //! strings. Each format module gives the document as the format writes it; mapping it onto an
 //! application's own timeline is the caller's.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod ale;
 pub mod build;
@@ -37,6 +38,7 @@ pub mod fcp7;
 pub mod fcpxml;
 pub mod frames;
 pub mod fx;
+pub mod grid;
 pub mod interchange;
 pub mod markers;
 pub mod model;
@@ -57,14 +59,15 @@ pub mod ui;
 
 pub use build::Imported;
 pub use cache::{FrameCache, FrameCacheKey, FramePlayhead, FrameSize};
-pub use clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, selection_trim, snap_time, snap_time_except};
+pub use clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, selection_trim, snap_floor, snap_time, snap_time_except};
 pub use clock::{ClockEvent, Follow, FollowMode, PlaybackClock, PlaybackState};
 pub use frames::{CancelToken, FrameRenderer, FrameServer, FrameStats, PlaybackRequest, playback_plan, prefetch_depth};
+pub use grid::{Division, Phrase, TimeDivisions};
 pub use interchange::{Error, ExportOptions, FcpxmlVersion, Format, ImportOptions, Result, decode_text, detect_text};
 pub use markers::{Marker, MarkerColor, MarkerId, Srgb8};
 pub use model::{
-    ActionId, ActionKind, ClipId, ClipInfo, EditPointInfo, MasterVolume, SourcePatch, TimelineModel, TrackAction, TrackId, TrackInfo, TrackKind,
-    TrackPane, ValueKey, ValueLineInfo,
+    ActionId, ActionKind, ClipHandles, ClipId, ClipInfo, EditPointInfo, LineInk, MasterVolume, SourcePatch, TimelineModel, TrackAction, TrackId,
+    TrackInfo, TrackKind, TrackPane, ValueBend, ValueKey, ValueLineInfo,
 };
 pub use rates::{FrameRate, PixelAspect, SampleRate};
 pub use report::{Level, Report, ReportEntry};

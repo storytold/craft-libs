@@ -7,6 +7,7 @@
 //! stitches is capped ([`MAX_STITCHES`]) and coordinates are kept within ±[`MAX_EXTENT_MM`].
 //! Coordinates are millimetres with y down (the files store 0.1 mm steps; DST, EXP and JEF
 //! count y upwards, PEC downwards).
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use kurbo::{BezPath, Point};
 

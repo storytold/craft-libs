@@ -15,7 +15,7 @@ mod link;
 mod par;
 
 pub use link::black_point;
-pub(crate) use link::link_stages;
+pub(crate) use link::{fits_shadows, link_stages, same_tables};
 use par::{par_inplace, par_rows};
 
 /// Sample storage of a byte buffer for [`Transform::convert_bytes_many`].

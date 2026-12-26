@@ -234,6 +234,44 @@ impl Reader {
         Err(StrictReadError::WrongDecimalSeparator { leading })
     }
 
+    /// The number `text` begins with, in the reader's base unit using its bare factor: what a field that restores the
+    /// number in front of text it cannot read goes back to ("50%" is 50 where no unit is written `%`, "12abc" is 12).
+    /// `None` when the text begins with none ("abc", "a7b"). As in [`read_tagged_strict`](Self::read_tagged_strict) the
+    /// other of `.` and `,` ends the number, a leading plus adds to `start`, and the rest cannot change the unit.
+    pub fn leading_number(&self, text: &str, start: Option<f64>) -> Option<f64> {
+        let raw: Vec<char> = text.trim().chars().collect();
+        let sign = raw.first().copied().filter(|c| matches!(c, '+' | '-'));
+        // A sign may stand apart from its number ("+ 5"), as in `squeeze`.
+        let unsigned = raw.get(usize::from(sign.is_some())..)?;
+        let digits = unsigned.get(unsigned.iter().take_while(|c| c.is_whitespace()).count()..)?;
+        let other = match self.decimal {
+            '.' => Some(','),
+            ',' => Some('.'),
+            _ => None,
+        };
+        let mut chars = Vec::new();
+        for (at, &c) in digits.iter().enumerate() {
+            if c.is_whitespace() {
+                // One space between a digit and exactly three more groups them, as in `squeeze`; any other ends the number.
+                let after_digit = at.checked_sub(1).and_then(|before| digits.get(before)).is_some_and(|c| digit(*c).is_some());
+                if !after_digit || !three_digits_after(digits, at) {
+                    break;
+                }
+            } else if Some(c) != other && (digit(c).is_some() || c == self.decimal || Some(c) == self.group) {
+                chars.push(c);
+            } else {
+                break;
+            }
+        }
+        let number = Parse { reader: self, chars: &chars, at: 0, tag: None, depth: 0 }.number().ok()?;
+        let value = if sign == Some('-') { -number } else { number } * self.bare;
+        let leading = match (sign, start) {
+            (Some('+'), Some(start)) if !self.leading_plus_absolute => start + value,
+            _ => value,
+        };
+        leading.is_finite().then_some(leading)
+    }
+
     /// The fraction a lone percentage writes (`50%` is 0.5): a number and `%`, with no sign, unit or operator;
     /// `None` for any other text.
     pub fn share(&self, text: &str) -> Option<f64> {
@@ -494,6 +532,34 @@ mod tests {
         assert_eq!(swiss.read_tagged_strict("1'200", None), Ok((1200.0, None)));
         let arabic = Reader::new().decimal('\u{066b}').group('\u{066c}');
         assert_eq!(arabic.read_tagged_strict("١٢٫٥", None), Ok((12.5, None)));
+    }
+
+    #[test]
+    fn a_leading_number_ends_at_the_first_text_that_is_no_part_of_it() {
+        for (decimal, other) in [('.', ','), (',', '.')] {
+            let reader = Reader::new().decimal(decimal).group(other).bare(2.0).unit_tagged("px", 1.0, 1);
+            for (text, number) in [
+                ("50%".to_owned(), Some(50.0)),
+                (" 12abc".to_owned(), Some(12.0)),
+                ("-3 foo".to_owned(), Some(-3.0)),
+                ("- 3%".to_owned(), Some(-3.0)),
+                (format!("2{decimal}5?"), Some(2.5)),
+                (format!("1{other}000x"), Some(1.0)),
+                (format!("12{other}"), Some(12.0)),
+                ("1 234x".to_owned(), Some(1234.0)),
+                ("12 5".to_owned(), Some(12.0)),
+                ("abc".to_owned(), None),
+                ("a7b".to_owned(), None),
+                ("-".to_owned(), None),
+                (String::new(), None),
+            ] {
+                assert_eq!(reader.leading_number(&text, Some(100.0)), number.map(|n| n * 2.0), "{decimal}: {text:?}");
+            }
+            for text in ["+5x", "+ 5%"] {
+                assert_eq!(reader.leading_number(text, Some(100.0)), Some(110.0), "{text:?}: a leading plus adds to the start");
+            }
+        }
+        assert_eq!(Reader::new().leading_number(&"9".repeat(400), None), None, "a number past the largest is none");
     }
 
     #[test]

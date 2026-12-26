@@ -114,7 +114,7 @@ pub struct TextColors {
     pub muted: Rgba,
     /// Placeholders and hints; still held to the text minimum.
     pub faint: Rgba,
-    /// Disabled text; exempt from contrast minimums.
+    /// Disabled text; exempt from contrast minimums at standard contrast, held to 4.5:1 at high contrast.
     pub disabled: Rgba,
     /// The check, dash and dot marks on `accent.indicator`, `accent.indicator_hover` and `accent.indicator_pressed`:
     /// white or black, whichever reads better, unless pinned. No text stands on the indicator accent, so the marks are
@@ -315,6 +315,12 @@ pub struct DataColors {
     pub yellow: Rgba,
     /// The plot behind an RGB histogram: dark in every theme.
     pub scope: Rgba,
+    /// A piano's white keys: light in every theme and mode, as a piano's are, whatever the theme's knobs and panels.
+    pub key_white: Rgba,
+    /// A piano's black keys: dark in every theme and mode, standing over `key_white`.
+    pub key_black: Rgba,
+    /// A timeline's playhead: its line, its head and its mark in an overview. Follows `accent.indicator` unless pinned.
+    pub playhead: Rgba,
 }
 
 /// Custom window caption (title bar) colours: the window's close button, a real per-theme value.
@@ -463,7 +469,20 @@ impl ColorTokens {
                 checker_light: c,
                 checker_dark: c,
             },
-            data: DataColors { series: [c; 8], red: c, green: c, blue: c, luma: c, cyan: c, magenta: c, yellow: c, scope: c },
+            data: DataColors {
+                series: [c; 8],
+                red: c,
+                green: c,
+                blue: c,
+                luma: c,
+                cyan: c,
+                magenta: c,
+                yellow: c,
+                scope: c,
+                key_black: c,
+                key_white: c,
+                playhead: c,
+            },
             caption: CaptionColors { close_hover: c, close_text: c },
             bevel: BevelColors { light: c, midlight: c, shadow: c, dark: c },
         }
@@ -746,6 +765,12 @@ color_tokens! {
     DataYellow = "data.yellow" => data.yellow;
     /// `data.scope`
     DataScope = "data.scope" => data.scope;
+    /// `data.key_white`
+    DataKeyWhite = "data.key_white" => data.key_white;
+    /// `data.key_black`
+    DataKeyBlack = "data.key_black" => data.key_black;
+    /// `data.playhead`
+    DataPlayhead = "data.playhead" => data.playhead;
     /// `caption.close_hover`
     CaptionCloseHover = "caption.close_hover" => caption.close_hover;
     /// `caption.close_text`

@@ -13,8 +13,9 @@ pub struct ToggleColumn {
     pub sweepable: bool,
     /// Turning a cell on turns every other cell of the column off (solo).
     pub exclusive: bool,
-    /// A chord that flips the column on the selected rows (or the lead's row) while the collection has focus, as one
-    /// gesture: the app's command for it where it has one (PhotoCraft's Hide Layers on the eye column).
+    /// A chord that flips the column on the selected rows (or the lead's row) while the collection has focus: the app's
+    /// command for it where it has one (PhotoCraft's Hide Layers on the eye column). Every row takes the value of the
+    /// lead's cell, or of the first selected row's open cell when the lead's is closed.
     pub key: Option<Chord>,
     /// The automation part of the column's cells: a keyed row keys each cell `<row key>.<part>`. `None` uses the
     /// column's key.

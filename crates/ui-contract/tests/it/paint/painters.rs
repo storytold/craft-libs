@@ -1106,6 +1106,60 @@ fn a_hovered_solid_bar_lights_its_thumb_between_the_grips_and_leaves_its_track_a
     }
 }
 
+/// Under an app's `ScrollBarRest::Solid` the thumb can be seen on its track without the pointer on it, and shows more
+/// under the pointer and no less pressed: a scroll area's bar and a docked one, in every built-in theme. In a user's
+/// theme, whatever its track, edge and text colours, no state shows less than the one before.
+#[trial]
+fn a_solid_bars_thumb_shows_on_its_track_at_rest_and_more_under_the_pointer() {
+    use craft_theme::{Contrast, ControlSize, Mode, Rgba, Size, Variant, contrast_ratio, non_text_contrast_min, over};
+    use craft_ui::runtime::env::AppValues;
+    use craft_ui::style::{Flags, ScrollBarKind, ScrollBarRest, State, StateMix, StateSet, StyleColor, UiTokens};
+
+    let mut sets = Vec::new();
+    for contrast in [Contrast::Standard, Contrast::High] {
+        sets.extend(craft_ui::testing::style::themes_at(contrast).into_iter().map(|(theme, tokens)| (theme, true, contrast, tokens)));
+        let base = craft_ui::testing::style::tokens(Mode::Dark, contrast);
+        let grey = |level: u8| Rgba([level, level, level, 255]);
+        for track in [0, 98, 117, 128, 255].map(grey).into_iter().chain([Rgba([255, 255, 255, 31])]) {
+            for edge in [0, 98, 122, 255] {
+                for (faint, muted) in [(0, 0), (122, 255), (200, 160), (255, 0)] {
+                    let mut tokens = (*base).clone();
+                    tokens.color.state.hover = track;
+                    tokens.color.line.control_edge = grey(edge);
+                    tokens.color.text.faint = grey(faint);
+                    tokens.color.text.muted = grey(muted);
+                    let name = format!("track {:?}, edge {edge}, faint {faint}, muted {muted}", track.0);
+                    sets.push((name, false, contrast, UiTokens::new(std::sync::Arc::new(tokens), Mode::Dark, contrast, Size::Compact)));
+                }
+            }
+        }
+    }
+    let mut values = AppValues::default();
+    values.set(ScrollBarRest::Solid);
+    let ctx = egui::Context::default();
+    let rgba = |color: StyleColor| Rgba(color.egui().to_srgba_unmultiplied());
+    for (theme, built_in, contrast, tokens) in sets {
+        let bars = craft_ui::testing::style::with_cx_values(&ctx, &tokens, &values, Variant::SECONDARY, ControlSize::Md, |cx| {
+            [("scroll area", cx.scroll_bar()), ("docked", cx.scroll_bar_of(ScrollBarKind::Docked))]
+        });
+        for (bar, look) in bars {
+            let at = format!("{theme} {contrast:?}, {bar}");
+            let states =
+                [(State::Rest, StateMix::REST), (State::Hover, StateMix::new(1.0, 0.0, 0.0)), (State::Pressed, StateMix::new(1.0, 1.0, 0.0))];
+            let [rest, hover, pressed] = states.map(|(state, mix)| {
+                let state = StateSet::new(state, Flags::empty(), mix);
+                let track = over(rgba(state.resolve(&look.track)), tokens.color.surface.panel);
+                contrast_ratio(over(rgba(state.resolve(&look.thumb)), track), track)
+            });
+            let least = non_text_contrast_min(contrast);
+            assert!(rest >= least, "{at}: the resting thumb has {rest:.2} on its track, not {least}");
+            assert!(hover >= rest, "{at}: the thumb shows no less under the pointer: {hover:.2} after {rest:.2}");
+            assert!(!built_in || hover > rest, "{at}: the thumb shows more under the pointer: {hover:.2} after {rest:.2}");
+            assert!(pressed >= hover, "{at}: the pressed thumb shows no less: {pressed:.2} after {hover:.2}");
+        }
+    }
+}
+
 /// Under an app's `ScrollBarSize::Slim` a docked bar is thinner than the standard one and its thumb still fills it, and
 /// a scroll area's bar, thinner yet, keeps its size.
 #[trial]
@@ -1225,8 +1279,10 @@ fn a_swept_disc_paints_its_footprint_once_and_nothing_past_it() {
         let (inner, outer) = ((radius - feather / 2.0).max(0.0), (radius - feather / 2.0).max(0.0) + feather);
         let (min, max) = points.iter().fold((pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
         let mut y = min.y - outer - 1.0 + 0.0529;
+        #[expect(clippy::while_float, reason = "four turns for each point of a small shape's height")]
         while y < max.y + outer + 1.0 {
             let mut x = min.x - outer - 1.0 + 0.0371;
+            #[expect(clippy::while_float, reason = "four turns for each point of a small shape's width")]
             while x < max.x + outer + 1.0 {
                 let at = pos2(x, y);
                 let (count, covered, alpha) = mesh_at(&mesh, at);

@@ -4,8 +4,8 @@
 use craft_i18n::Word;
 
 /// A message with `{name}`-style placeholders the app fills after looking `id` up (the
-/// English is the fallback). The open, clipboard, watch, default-app and temp services and
-/// craft-dialogs' save flow word their messages with these, so every app shows the same text.
+/// English is the fallback). The open, clipboard, drag-out, watch, default-app and temp
+/// services and craft-dialogs' save flow word their messages with these, so every app shows the same text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PlatformText {
     /// The catalog id.
@@ -35,6 +35,8 @@ pub fn texts() -> Vec<PlatformText> {
         crate::clipboard::TEXTS,
         #[cfg(not(target_arch = "wasm32"))]
         crate::default_app::TEXTS,
+        #[cfg(feature = "drag-out")]
+        crate::drag_out::TEXTS,
         crate::open::TEXTS,
         #[cfg(not(target_arch = "wasm32"))]
         crate::temp::TEXTS,
