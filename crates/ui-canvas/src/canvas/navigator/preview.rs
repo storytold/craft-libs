@@ -336,14 +336,14 @@ impl Component for Navigator<'_> {
         if self.collapsed {
             return;
         }
-        cx.part(WELL, rect).sense(Sense::CLICK | Sense::DRAG).pointer_only(POINTER_ONLY);
+        cx.part(WELL, rect).sense(Sense::CLICK | Sense::DRAG).cursor(CursorIcon::PointingHand).pointer_only(POINTER_ONLY);
         let Some(view) = cx.value().copied() else { return };
         let quad = self.quad(&view, rect, cx.style.inset);
         if quad.len() >= 3 {
             cx.part(PROXY, HitShape::Polygon(quad))
                 .sense(Sense::DRAG)
                 .priority(HitPriority::new(HitLevel::Handle, 0))
-                .cursor(CursorIcon::Grab)
+                .cursor(CursorIcon::PointingHand)
                 .drag_cursor(CursorIcon::Grabbing)
                 .pointer_only(POINTER_ONLY);
         }
