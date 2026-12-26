@@ -13,6 +13,7 @@ use craft_ui::contract::{
     Bind, CommandSet, Gap, Held, LabelScheme, NoValue, Outcome, Pattern, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, Sizing,
     clicked,
 };
+use craft_ui::display::Divider;
 use craft_ui::form::FieldGroup;
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::{Row, Stack};
@@ -1574,8 +1575,14 @@ impl Body<'_> {
         }
         Menu::context(self.words.color_ramp.clone(), &ramp.edit.response).show(ui, |ui, _| {
             for row in ColorPanelMenu::ramp_rows() {
-                if let PanelRow::Command(command) = row {
-                    MenuItem::command(command).show(ui);
+                match row {
+                    PanelRow::Command(command) => {
+                        MenuItem::command(command).show(ui);
+                    }
+                    PanelRow::Separator => {
+                        Divider::horizontal().show(ui);
+                    }
+                    _ => {}
                 }
             }
         });
