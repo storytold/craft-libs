@@ -158,7 +158,7 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
     let tables = Tables { uncentered: pattern, ..Tables::read(&chunks, unit, budget, &mut warn)? };
     // The pages read without the recovery go first, so that recovered pages spend only what the
     // limits leave after them; the pages keep the order of the file. A pattern shows its first page
-    // alone, and the ones after it take nothing from the limits.
+    // alone, and of the ones after it only the chunks count toward the limits, not what they hold.
     let mut order: Vec<&Chunk> = chunks.iter().filter(|c| c.id == *b"page").collect();
     if !pattern {
         order.sort_by_key(|c| c.recovered);
@@ -174,9 +174,15 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
         }
         // A recovered page is judged however much the recoveries spent. One that a limit stops,
         // or leaves without objects, is left out with the warning that says so; one the limits
-        // cut short is read as far as they allow, as the other pages are.
+        // cut short is read as far as they allow, as the other pages are. A pattern whose first page
+        // is left out at a limit is not read: a later page is not the one its tiles show. That page
+        // takes from the limits what it would take without the recovery.
         let read = match judgement(c, budget) {
             Ok((true, false, _)) => PageRead::new(&tables, unit, budget, &mut warn).read(c),
+            Ok((_, false, true)) | Err(Error::Limit(_)) if pattern => {
+                PageRead::new(&tables, unit, budget, &mut warn).read(c)?;
+                return Err(Error::Limit("first page of a pattern"));
+            }
             Ok((_, _, true)) | Err(Error::Limit(_)) => {
                 push(&mut warn, Warning::TooDeep);
                 continue;
@@ -185,7 +191,7 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
         };
         match read {
             Ok(page) => pages.push((c.start, page)),
-            Err(Error::Limit(_)) => push(&mut warn, Warning::TooDeep),
+            Err(Error::Limit(_)) if !pattern => push(&mut warn, Warning::TooDeep),
             Err(e) => return Err(e),
         }
     }

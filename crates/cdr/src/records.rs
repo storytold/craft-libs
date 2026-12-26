@@ -432,9 +432,13 @@ fn vector_tiles(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<Vect
                 Some((r.u32()?, first.flatten().or(own)))
             };
             // Only the later layout runs past its length, after a part without a size. At the other
-            // place an id made of two of its fields may name another chunk.
+            // place an id made of two of its fields may name another chunk. It has 8 zero bytes after
+            // the tile's size: a record with others there more likely has the first layout.
             let later = (first == Some(None) && len == VECTOR_LEN && rest.len() > len).then_some((rest, 18));
-            let drawings: Vec<_> = later.into_iter().chain([(body, 16)]).filter_map(layout).collect();
+            let zeros = body.get(8..16).is_some_and(|b| b.iter().all(|&b| b == 0));
+            let usual = Some((body, 16));
+            let layouts = if zeros { [later, usual] } else { [usual, later] };
+            let drawings: Vec<_> = layouts.into_iter().flatten().filter_map(layout).collect();
             return (!drawings.is_empty()).then_some(VectorFill { drawings, size, transforms });
         }
         let body = r.bytes(len.min(r.left()))?;

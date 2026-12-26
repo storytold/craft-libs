@@ -19,10 +19,16 @@ const PART: [i32; 4] = [-127_000, 127_000, 127_000, -127_000];
 
 /// A drawing of `version` whose fill record 1 is `fill`, with `patterns` and one layer of `objects`.
 fn drawing(version: u16, fill: Vec<u8>, patterns: Vec<Node>, objects: Vec<Node>) -> Vec<u8> {
+    drawing_of(version, vec![fill], patterns, objects)
+}
+
+/// [`drawing`] with several fill records.
+fn drawing_of(version: u16, fills: Vec<Vec<u8>>, patterns: Vec<Node>, objects: Vec<Node>) -> Vec<u8> {
     let v = V(version);
+    let fills = fills.into_iter().map(|fill| chunk(b"fild", fill)).collect();
     let body = [
         chunk(b"vrsn", version.to_le_bytes().to_vec()),
-        list(b"doc ", vec![list(b"filt", vec![chunk(b"fild", fill)]), list(b"vect", patterns)]),
+        list(b"doc ", vec![list(b"filt", fills), list(b"vect", patterns)]),
         synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "Art", objects)]),
     ];
     if version >= 1600 { synth::package16(version, &body, true, &[]) } else { synth::riff(version, &body) }
@@ -130,8 +136,82 @@ fn the_later_layout_does_not_take_the_drawing_two_fields_would_name() {
     assert_eq!(s.fill, Some(Color::Rgb([1.0, 0.0, 0.0])));
 }
 
-/// Only the first page of a pattern's drawing is shown: the ones after it take nothing from the
-/// limits.
+/// The later layout has 8 zero bytes after the tile's size. With flags among them, a record of the
+/// first layout with a part of no size and bytes after it keeps its own id, also when the end of
+/// the id and those bytes name another drawing.
+#[test]
+fn a_record_with_flags_after_the_size_keeps_the_id_of_the_first_layout() {
+    let begin = cmx::begin_page(Some((2_540_000, 2_540_000)));
+    let other = file(b'4', begin, &[cmx::square(&cmx::attrs(Some(3), None, false), 0, 0, 127_000)]);
+    let mut fill = V(1300).vector_pattern(1, Tile { size: [50, 100], flags: 4, ..TILE }, PART, false);
+    // The id, the head of the outer record, the type and the head of the record tagged 1600.
+    let first = 4 + 8 + 2 + 8;
+    fill[first..first + 16].fill(0);
+    fill.extend([7, 0]);
+    // The outer record's length takes in the two bytes.
+    fill[8] += 2;
+    let [_, _, a, b] = TILE.picture.to_le_bytes();
+    let patterns = vec![synth::vpat(u32::from_le_bytes([a, b, 7, 0]), &other), synth::vpat(9, &square())];
+    let d = filled(1300, fill, patterns);
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    let t = tiles(&d);
+    near(t.part, [-36.0, -36.0, 36.0, 36.0]);
+    let [Object::Shape(s)] = t.objects.as_slice() else { panic!("{:?}", t.objects) };
+    assert_eq!(s.fill, Some(Color::Rgb([1.0, 0.0, 0.0])));
+}
+
+/// The first page of this pattern is one that only the recovery after stray bytes reads. At a limit
+/// that leaves it out, the tiles do not show the short page after it.
+#[test]
+fn a_first_page_left_out_at_a_limit_does_not_give_its_place_to_the_next() {
+    let page = |fill: u16, objects: usize| {
+        let mut instructions = vec![cmx::begin_page(Some((2_540_000, 2_540_000))), cmx::begin_layer("Art", None)];
+        instructions.extend(vec![cmx::square(&cmx::attrs(Some(fill), None, false), 0, 0, 127_000); objects]);
+        instructions.extend([cmx::end_layer(), cmx::end_page()]);
+        cmx::page(&instructions)
+    };
+    // Letters spelling `page` whose length runs past the file, then the two pages.
+    let mut pages = b"page".to_vec();
+    pages.extend(0xFFFF_FF00u32.to_le_bytes());
+    pages.extend(page(1, 25));
+    pages.extend(page(3, 1));
+    let mut children = vec![cmx::cont(b'4', 1e-7), pages];
+    children.extend(cmx::tables());
+    let v = V(700);
+    let patterns = vec![synth::vpat(9, &cmx::riff(&children)), synth::vpat(10, &square())];
+    // The second shape shows a short pattern of its own.
+    let fills = vec![v.vector_pattern(1, TILE, PART, false), v.vector_pattern(2, Tile { picture: 10, ..TILE }, PART, false)];
+    let points = v.points(&[(0.0, 0.0, 0), (10.0, 0.0, 0x40), (10.0, 10.0, 0x40), (0.0, 0.0, 0x48)]);
+    let second = synth::object(v, 3, &[(20, 2u32.to_le_bytes().to_vec()), (30, points)], Some(AT));
+    let bytes = drawing_of(700, fills, patterns, vec![shape(v, 72.0, 36.0, AT), second]);
+    let shown = |d: &Drawing| -> Vec<Option<(usize, Option<Color>)>> {
+        let tiles = |o: &Object| {
+            let Object::Shape(s) = o else { panic!("{o:?}") };
+            let t = s.vector_tiles.as_ref()?;
+            let Some(Object::Shape(s)) = t.objects.first() else { panic!("{:?}", t.objects) };
+            Some((t.objects.len(), s.fill.clone()))
+        };
+        d.pages[0].layers[0].objects.iter().map(tiles).collect()
+    };
+    let red = Some(Color::Rgb([1.0, 0.0, 0.0]));
+    let whole = Some((25, red.clone()));
+    assert_eq!(shown(&read(&bytes, Limits::default()).unwrap()), [whole.clone(), Some((1, red))]);
+    let mut left_out = 0;
+    for chunks in 1..250 {
+        let Ok(d) = read(&bytes, Limits { chunks, ..Limits::default() }) else { continue };
+        let shown = shown(&d);
+        assert!(shown[0].is_none() || shown[0] == whole, "{chunks}: {shown:?}");
+        // The pattern stopped at the limit has taken what was left, so the second one is not read.
+        if shown[0].is_none() && d.warnings == [Warning::TooDeep] {
+            assert_eq!(shown[1], None, "{chunks}");
+            left_out += 1;
+        }
+    }
+    assert!(left_out > 0);
+}
+
+/// Only the first page of a pattern's drawing is shown: the objects of the ones after it do not
+/// count toward the limits.
 #[test]
 fn later_pages_of_a_patterns_drawing_are_not_read() {
     let red = cmx::square(&cmx::attrs(Some(1), None, false), 0, 0, 127_000);
@@ -316,6 +396,63 @@ fn objects_left_out_of_a_patterns_drawing_count_once() {
         let tiled = |o: &&Object| matches!(o, Object::Shape(s) if s.vector_tiles.is_some());
         assert_eq!(d.pages[0].layers[0].objects.iter().filter(tiled).count(), if shown { 2 } else { 0 });
     }
+}
+
+/// Whether a shape among `objects`, in groups and clips too, shows vector tiles.
+fn any_tiled(objects: &[Object]) -> bool {
+    objects.iter().any(|o| match o {
+        Object::Shape(s) => s.vector_tiles.is_some(),
+        Object::Group { objects, .. } => any_tiled(objects),
+        Object::Clip { container, objects } => container.vector_tiles.is_some() || any_tiled(objects),
+        _ => false,
+    })
+}
+
+/// A pattern's drawing left out whole at the chunk limit counts none of its objects by kind, as
+/// other content left out at a limit, wherever in the drawing the limit is met.
+#[test]
+fn a_patterns_drawing_left_out_at_the_chunk_limit_counts_none_of_its_objects() {
+    let v = V(700);
+    let bytes = drawing(700, v.vector_pattern(1, TILE, PART, false), vec![synth::vpat(9, &lossy(true))], vec![shape(v, 72.0, 36.0, AT)]);
+    let (mut cut, mut whole) = (0, 0);
+    for chunks in 1..200 {
+        let Ok(d) = read(&bytes, Limits { chunks, ..Limits::default() }) else { continue };
+        if any_tiled(&d.pages[0].layers[0].objects) {
+            assert_eq!((d.left_out, d.warnings), (LOST, vec![Warning::UnsupportedObjects]), "{chunks}");
+            whole += 1;
+        } else {
+            assert_eq!((d.left_out, d.warnings), (LeftOut::default(), vec![Warning::TooDeep]), "{chunks}");
+            cut += 1;
+        }
+    }
+    assert!(cut > 0 && whole > 0);
+}
+
+/// The last shape of a clipped group shows the pattern and clips a group of its own. At every
+/// limit, also one met while looking for the matrix of its fill, the pattern's losses count only
+/// when a shape that is kept shows the pattern.
+#[test]
+fn a_limit_met_at_a_pattern_in_nested_clips_leaves_no_counts_behind() {
+    let v = V(1100);
+    let points = || v.points(&[(0.0, 0.0, 0), (40.0, 0.0, 0x40), (40.0, 40.0, 0x40), (0.0, 0.0, 0x48)]);
+    let fill = (20, 1u32.to_le_bytes().to_vec());
+    let inner = synth::object(v, 3, &[fill, (30, points()), synth::container(0x78)], Some(AT));
+    let outer = synth::object(v, 3, &[(30, points()), synth::container(0x77)], Some(AT));
+    let clips = synth::clpt(vec![(0x77, vec![inner]), (0x78, vec![synth::object(v, 3, &[(30, points())], Some(AT))])]);
+    let bytes = drawing(1100, v.vector_pattern(1, TILE, PART, false), vec![synth::vpat(9, &lossy(true)), clips], vec![outer]);
+    let (mut without, mut with) = (0, 0);
+    for clipped_chunks in 1..60 {
+        let d = read(&bytes, Limits { clipped_chunks, ..Limits::default() }).unwrap();
+        let shown = any_tiled(&d.pages[0].layers[0].objects);
+        let counts = LeftOut { emptied_clips: 0, ..d.left_out };
+        assert_eq!(counts, if shown { LOST } else { LeftOut::default() }, "{clipped_chunks}");
+        if shown {
+            with += 1;
+        } else {
+            without += 1;
+        }
+    }
+    assert!(without > 0 && with > 0);
 }
 
 /// A clipped group cut off at its limit takes the counts of a pattern first shown in it along, and

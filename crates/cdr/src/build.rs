@@ -1016,6 +1016,11 @@ impl<'a, 'b> Ctx<'a, 'b> {
             Some(Fill::VectorTiles(t)) => vector_tiles = self.vector_tiles(t, list, &geometry, &matrix, around.linked),
             Some(Fill::None) | None => {}
         }
+        // Past the limit while looking for the fill's matrix, the group around this shape is left
+        // out. A group this shape clips would take the cut for its own.
+        if self.clip_cut {
+            return None;
+        }
         let outline = outline_id.and_then(|id| self.outline(id));
         let arrowheads = match outline_id {
             Some(id) if outline.is_some() && has_ends(&geometry) => self.arrowheads(id),
