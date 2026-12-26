@@ -246,6 +246,7 @@ impl Clipboard {
 
     /// As [`read`](Self::read), with its limits and gates, but the slow part of the read is the returned closure,
     /// which runs off the UI thread. A flavour over its limit, found only once the closure has made it, is `None`.
+    /// On macOS run the system clipboard's closure on the thread that draws: the pasteboard is not safe across threads.
     pub fn read_later(&mut self, mimes: &[&str]) -> Result<Option<LaterRead>, ClipboardError> {
         let Some(make) = self.backend.read_later(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
         let limits = self.limits;
@@ -257,7 +258,8 @@ impl Clipboard {
     /// [`ClipboardError::TooLarge`], as in [`read`](Self::read). On the system clipboard a bitmap the offer lists is
     /// decoded in the closure, and so are text and HTML read everywhere but Windows, where this call reads them. The
     /// closure reads what the clipboard holds when it runs, and gives `Ok(None)` when that is none of `mimes`. On
-    /// X11 a text or HTML read whose owner never answers is [`ClipboardError::TimedOut`].
+    /// X11 a text or HTML read whose owner never answers is [`ClipboardError::TimedOut`]. On macOS run the system
+    /// clipboard's closure on the thread that draws: the pasteboard is not safe across threads.
     pub fn try_read_later(&mut self, mimes: &[&str]) -> Result<Option<TryLaterRead>, ClipboardError> {
         let Some(make) = self.backend.try_read_later(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
         let limits = self.limits;
@@ -314,7 +316,8 @@ impl Clipboard {
     }
 
     /// Does the clipboard hold one of `mimes`? For Paste's enabled state on the web and in
-    /// tests; on the desktop a [`ClipboardProbe`](crate::clipboard::ClipboardProbe) asks off the UI thread.
+    /// tests; on the desktop a [`ClipboardProbe`](crate::clipboard::ClipboardProbe) asks: on its worker, or on macOS on
+    /// the thread that draws.
     pub fn has(&mut self, mimes: &[&str]) -> bool {
         self.backend.has(mimes)
     }

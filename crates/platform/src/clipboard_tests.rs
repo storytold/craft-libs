@@ -486,6 +486,147 @@ fn the_probe_worker_uses_the_background_check_through_a_boxed_backend() {
     drop(probe);
 }
 
+/// A clipboard that, like macOS's, may only be asked from the thread that draws: it records who asked and offers
+/// text while `offers` is set.
+#[cfg(not(target_arch = "wasm32"))]
+struct CallerOnly {
+    offers: Arc<std::sync::atomic::AtomicBool>,
+    asked: std::sync::mpsc::Sender<std::thread::ThreadId>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ClipboardBackend for CallerOnly {
+    fn write(&mut self, _flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        Ok(0)
+    }
+    fn read(&mut self, _mimes: &[&str], _limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        Ok(None)
+    }
+    fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        Ok(None)
+    }
+    fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        Ok(None)
+    }
+    fn has(&mut self, _mimes: &[&str]) -> bool {
+        self.asked.send(std::thread::current().id()).unwrap();
+        self.offers.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn caller_thread_only(&self) -> bool {
+        true
+    }
+}
+
+/// A probe for `backend`, and where its wakes arrive.
+#[cfg(not(target_arch = "wasm32"))]
+fn woken_probe(backend: CallerOnly) -> (ClipboardProbe, std::sync::mpsc::Receiver<()>) {
+    let (woken, wakes) = std::sync::mpsc::channel();
+    // Boxed, as a host that picks its backend at run time hands it over.
+    let backend: Box<dyn ClipboardBackend> = Box::new(backend);
+    let wake = craft_host::Wake::new(move || {
+        let _ = woken.send(());
+    });
+    (ClipboardProbe::start(Box::new(move || Box::new(backend)), vec![TEXT], wake).unwrap(), wakes)
+}
+
+/// Longer than a loaded machine lets a thread wait: a probe that went wrong fails its test and does not hang it.
+#[cfg(not(target_arch = "wasm32"))]
+const LONG: std::time::Duration = std::time::Duration::from_secs(20);
+
+// NSPasteboard is not safe to use from two threads, so a backend that says only its caller may ask it must never be
+// asked on a thread of the probe's own.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_caller_thread_clipboard_is_only_asked_by_the_caller() {
+    let offers = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (asked, askers) = std::sync::mpsc::channel();
+    let (mut probe, wakes) = woken_probe(CallerOnly { offers, asked });
+    assert!(probe.pasteable(true).is_some(), "the probe is there before it has the clipboard");
+    wakes.recv_timeout(LONG).expect("the app is woken to look");
+    assert_eq!(probe.pasteable(true), Some(true));
+    assert_eq!(probe.pasteable(false), Some(false));
+    drop(probe);
+    let here = std::thread::current().id();
+    let askers: Vec<_> = askers.try_iter().collect();
+    assert!(!askers.is_empty() && askers.iter().all(|asker| *asker == here), "the clipboard was asked off the calling thread");
+}
+
+// macOS counts a copy when the pasteboard is cleared, before its data is added: a look between the two must not be
+// kept until the next copy.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_answer_that_changes_without_a_new_copy_is_seen_at_the_next_look() {
+    let offers = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (asked, _askers) = std::sync::mpsc::channel();
+    let (mut probe, wakes) = woken_probe(CallerOnly { offers: offers.clone(), asked });
+    wakes.recv_timeout(LONG).expect("the app is woken to look");
+    assert_eq!(probe.pasteable(true), Some(false));
+    offers.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(probe.pasteable(true), Some(true));
+}
+
+// A wake draws a frame, and an idle window needs none: the probe looks in every frame drawn anyway. After the one wake
+// that hands the clipboard over, nothing is left that could call it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_caller_thread_probe_wakes_the_app_once() {
+    let (asked, _askers) = std::sync::mpsc::channel();
+    let (mut probe, wakes) = woken_probe(CallerOnly { offers: Arc::default(), asked });
+    wakes.recv_timeout(LONG).expect("the app is woken to look");
+    assert_eq!(probe.pasteable(true), Some(false));
+    // The wake is dropped with the worker, which ends the wait.
+    assert_eq!(wakes.recv_timeout(LONG), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+    assert_eq!(probe.pasteable(true), Some(false), "the probe goes on without its worker");
+}
+
+// A backend can take long to build: that is the worker's, and the window goes on drawing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_clipboard_that_is_slow_to_build_does_not_hold_the_caller() {
+    let (asked, _askers) = std::sync::mpsc::channel();
+    let (go, gone) = std::sync::mpsc::channel();
+    let (woken, wakes) = std::sync::mpsc::channel();
+    let make = move || -> Box<dyn ClipboardBackend> {
+        // Set once the caller went on after `start`.
+        let went_on = gone.recv_timeout(LONG).is_ok();
+        Box::new(CallerOnly { offers: Arc::new(went_on.into()), asked })
+    };
+    let wake = craft_host::Wake::new(move || {
+        let _ = woken.send(());
+    });
+    let mut probe = ClipboardProbe::start(Box::new(make), vec![TEXT], wake).unwrap();
+    let _ = go.send(());
+    assert!(probe.pasteable(true).is_some());
+    let _ = wakes.recv_timeout(LONG);
+    assert_eq!(probe.pasteable(true), Some(true), "`start` waited for the clipboard to be built");
+}
+
+// One that can't be built takes the worker down, not the window: the probe says it is gone, and the app asks in line.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_clipboard_that_fails_to_build_leaves_the_caller_running() {
+    let make = || -> Box<dyn ClipboardBackend> { panic!("no clipboard: this test wants the worker to end like this") };
+    let (woken, wakes) = std::sync::mpsc::channel();
+    let wake = craft_host::Wake::new(move || {
+        let _ = woken.send(());
+    });
+    let mut probe = ClipboardProbe::start(Box::new(make), vec![TEXT], wake).unwrap();
+    // The wake is dropped as the worker ends. Its side of the answers goes with it, but not in the same instant.
+    assert_eq!(wakes.recv_timeout(LONG), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+    let gone = (0..100_000).any(|_| {
+        std::thread::yield_now();
+        probe.pasteable(true).is_none()
+    });
+    assert!(gone, "the probe never says that its worker is gone");
+}
+
+// The rule above holds for the real clipboard only if it says it needs it. Asks no pasteboard.
+#[cfg(all(target_os = "macos", feature = "clipboard-system"))]
+#[test]
+fn the_macos_clipboard_asks_to_be_looked_at_by_the_caller() {
+    assert!(SystemClipboard::new().caller_thread_only());
+}
+
 /// A backend that takes longer to drop than the probe's old 250 ms wait, as an X11 handle does
 /// while it hands the copy to the clipboard manager.
 struct SlowToDrop(Arc<std::sync::atomic::AtomicBool>);
