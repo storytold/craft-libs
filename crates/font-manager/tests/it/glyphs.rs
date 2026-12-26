@@ -572,3 +572,67 @@ fn opening_and_resizing_build_the_tiles_in_view_however_many_glyphs_the_font_has
     assert_eq!(large_open, small_open, "opening over a font ten times larger builds the same tiles");
     assert_eq!(large_resize, small_resize, "resizing over a font ten times larger builds the same tiles");
 }
+
+/// A `Plain` that knows a glyph id for every cell and a name for every character.
+struct Named;
+
+impl GlyphSource for Named {
+    fn cells(&self, _: &str, _: &str, _: &str) -> Vec<GlyphCell> {
+        vec![GlyphCell::Char(FIRST), GlyphCell::Glyph(1)]
+    }
+
+    fn glyph(&self, _: &str, _: &str, _: GlyphCell, _: u32) -> Option<ColorImage> {
+        None
+    }
+
+    fn describe(&self, _: &str, _: &str, cell: GlyphCell) -> CellInfo {
+        let mut info = CellInfo::default();
+        match cell {
+            GlyphCell::Glyph(id) => info.gid = Some(id),
+            _ => (info.gid, info.name) = (Some(7), Some("A LETTER".to_owned())),
+        }
+        info
+    }
+}
+
+/// The text of the tooltip that resting the pointer on `at` shows.
+fn tooltip(fx: &mut Fixture, at: egui::Pos2) -> String {
+    fx.frame(vec![pointer::gone()]).settle();
+    fx.frame(vec![pointer::moved(at)]);
+    fx.advance(craft_ui::contract::tooltip::DELAY).settle();
+    let shown = fx.by_role(Role::TOOLTIP).into_iter().next().expect("a tooltip");
+    fx.texts().iter().filter(|run| shown.rect.contains(run.rect.center())).map(|run| run.text.as_str()).collect::<Vec<_>>().join("\n")
+}
+
+/// storytold/photocraft#30330.
+#[trial]
+fn glyph_cells_and_the_panels_controls_have_tooltips() {
+    let (mut family, mut style) = ("Plain".to_owned(), "Regular".to_owned());
+    // `€` is not in the grid, so its label names the recent cell only.
+    let mut settings =
+        GlyphsPanelSettings { recent: vec![RecentGlyph::new("€", GlyphFont::new("Other", "Bold"))], ..GlyphsPanelSettings::default() };
+    let lists = ["Plain".to_owned(), "Regular".to_owned()];
+    let mut fx = Fixture::new(move |ui| {
+        GlyphsPanel::new("Glyphs", &Named, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
+            .families(&lists)
+            .styles(&lists)
+            .show(ui);
+    });
+    fx.in_room(Room::Window).settle();
+
+    let expected = [
+        (name(FIRST), "GID: 7\nUnicode: 0100\nName: A LETTER"),
+        ("1, glyph 1".to_owned(), "GID: 1\nName: NULL"),
+        (name('€'), "GID: 7\nUnicode: 20AC\nName: A LETTER\nFont Name: Other"),
+        ("Font".to_owned(), "Set font family"),
+        ("Style".to_owned(), "Set font style"),
+        ("Category".to_owned(), "Set font category"),
+        ("Smaller Thumbnails".to_owned(), "Zoom out"),
+        ("Zoom".to_owned(), "Zoom slider"),
+        ("Larger Thumbnails".to_owned(), "Zoom in"),
+    ];
+    for (label, text) in expected {
+        let at = fx.by_label(&label).unwrap_or_else(|| panic!("no {label}")).rect.center();
+        assert_eq!(tooltip(&mut fx, at), text, "{label}");
+    }
+}

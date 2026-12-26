@@ -968,6 +968,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Breaking: `GlyphsPanelSettings::recent` holds `RecentGlyph` (character and font) instead of `String`.
   `RecentGlyph::from("…")` is an entry without a font.
 
+### craft-font-manager, craft-ui-widgets: tooltips in the Glyphs panel
+
+- A glyph cell whose `GlyphSource::describe` gives a glyph id has a tooltip of its glyph id, code point and name; a
+  recently used one also names its font. Without an id the tooltip stays the character and its code point.
+- The font, style and category lists and the zoom controls have tooltips.
+- `ThumbnailSlider::tooltips` gives the slider's two buttons and its track tooltips; without it they have none, as before.
+
 ### craft-font-manager: host sets grouped in a dropdown
 
 - `FamilySet::menu` lists a font picker's host set in a dropdown with the other sets of the same menu name, in both
