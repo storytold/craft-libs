@@ -198,6 +198,7 @@ impl Disk {
 
     /// The right to work on one job.
     pub fn lock_job(&self, id: &JobId) -> Result<Held, NoLock> {
+        self.forget_deleted(id);
         self.try_lock(&self.lock_file(id))
     }
 
@@ -210,6 +211,7 @@ impl Disk {
     /// Like [`Self::lock_job`], for something the person asked for. It waits a moment, since another
     /// window can hold the lock only to look at the job.
     pub fn lock_job_soon(&self, id: &JobId) -> Result<Held, Error> {
+        self.forget_deleted(id);
         self.lock_soon(&self.lock_file(id), &mut LockTime::new()).map_err(|refused| match refused {
             NoLock::Held => Error::new(ErrorKind::InvalidRequest, "another window is working on this picture"),
             NoLock::Failed(error) => error,
@@ -274,16 +276,35 @@ impl Disk {
 
     /// The newest copy of a record.
     fn current(&self, memory: &Memory, id: &JobId) -> Result<Option<Kept>, Error> {
-        Self::newest(memory, id, self.read_file(id))
+        self.newest(memory, id, self.read_file(id))
     }
 
     /// The newest copy of a record whose file has `on_disk`.
-    fn newest(memory: &Memory, id: &JobId, on_disk: Result<Option<Record>, Error>) -> Result<Option<Kept>, Error> {
+    fn newest(&self, memory: &Memory, id: &JobId, on_disk: Result<Option<Record>, Error>) -> Result<Option<Kept>, Error> {
         Ok(match memory.newer.get(id) {
             Some(None) => None,
+            Some(Some(newer)) if self.was_deleted(newer) => None,
             Some(Some(newer)) => Some(Kept { record: newer.with(on_disk.ok().flatten().as_ref()), unsaved: true }),
             None => on_disk?.map(|record| Kept { record, unsaved: false }),
         })
+    }
+
+    /// Another window deleted the record this change came from, as for a request that was not sent. Then the
+    /// lock file of the job is gone too. Without the record alone, the question about the request stays open.
+    /// A copy with a job is kept, since the paid picture may be known only here.
+    fn was_deleted(&self, newer: &Newer) -> bool {
+        let is_gone = |file: PathBuf| matches!(fs::exists(file), Ok(false));
+        let id = &newer.record.id;
+        newer.from.is_some() && newer.record.job.is_none() && is_gone(self.record_file(id)) && is_gone(self.lock_file(id))
+    }
+
+    /// Forgets a change of a record that another window deleted. A lock on the job creates its lock file
+    /// again, and [`Self::was_deleted`] could not tell after that.
+    fn forget_deleted(&self, id: &JobId) {
+        let mut memory = self.memory();
+        if matches!(memory.newer.get(id), Some(Some(newer)) if self.was_deleted(newer)) {
+            memory.newer.remove(id);
+        }
     }
 
     pub fn record(&self, id: &JobId) -> Result<Option<Kept>, Error> {
@@ -380,11 +401,11 @@ impl Disk {
             std::thread::sleep(LOCK_POLL);
         };
         let from = match &on_disk {
-            Ok(record) => record.clone(),
+            Ok(Some(record)) => Some(record.clone()),
             // What the file had is still known from the change before this one.
-            Err(_) => memory.newer.get(id).and_then(|newer| newer.as_ref()?.from.clone()),
+            Ok(None) | Err(_) => memory.newer.get(id).and_then(|newer| newer.as_ref()?.from.clone()),
         };
-        let before = Self::newest(&memory, id, on_disk)?.ok_or_else(no_such_job)?;
+        let before = self.newest(&memory, id, on_disk)?.ok_or_else(no_such_job)?;
         let mut record = before.record.clone();
         change(&mut record)?;
         if record == before.record && !before.unsaved {
@@ -461,6 +482,9 @@ impl Disk {
                 }
                 return !given || !self.delete_file(id);
             };
+            if self.was_deleted(newer) {
+                return false;
+            }
             self.write(&newer.with(on_disk.ok().flatten().as_ref())).is_err()
         });
         Some(unread)
