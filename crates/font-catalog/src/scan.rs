@@ -482,8 +482,15 @@ fn decode_legacy(bytes: &[u8], platform: u16, encoding: &'static encoding_rs::En
             return String::new();
         }
         let code = [high, low];
-        let Some(decoded) = decode(if high == 0 { &code[1..] } else { &code[..] }) else { return String::new() };
-        text.push_str(&decoded);
+        let bytes = if high == 0 { &code[1..] } else { &code[..] };
+        // A fresh decoder per code keeps the strict check, and the shared buffer saves a String per code.
+        let mut decoder = encoding.new_decoder_without_bom_handling();
+        let Some(room) = decoder.max_utf8_buffer_length_without_replacement(bytes.len()) else { return String::new() };
+        text.reserve(room);
+        let (result, _) = decoder.decode_to_string_without_replacement(bytes, &mut text, true);
+        if !matches!(result, encoding_rs::DecoderResult::InputEmpty) {
+            return String::new();
+        }
     }
     text
 }
@@ -1005,4 +1012,54 @@ pub(crate) fn sfnt_of(tables: &[(&[u8; 4], &[u8])]) -> Option<Vec<u8>> {
 /// the scan picks files in a folder.
 pub fn is_font_file(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["ttf", "otf", "ttc", "otc"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_legacy;
+
+    /// The per-code decoding as it was before the decoder was shared.
+    fn reference(bytes: &[u8], encoding: &'static encoding_rs::Encoding) -> String {
+        let decode = |bytes: &[u8]| encoding.decode_without_bom_handling_and_without_replacement(bytes).map(|text| text.into_owned());
+        if !bytes.contains(&0) {
+            return decode(bytes).unwrap_or_default();
+        }
+        let (codes, rest) = bytes.as_chunks::<2>();
+        if !rest.is_empty() {
+            return String::new();
+        }
+        let end = codes.iter().rposition(|code| *code != [0, 0]).map_or(0, |i| i + 1);
+        let mut text = String::new();
+        for &[high, low] in &codes[..end] {
+            if low == 0 {
+                return String::new();
+            }
+            let code = [high, low];
+            let Some(decoded) = decode(if high == 0 { &code[1..] } else { &code[..] }) else { return String::new() };
+            text.push_str(&decoded);
+        }
+        text
+    }
+
+    #[test]
+    fn windows_legacy_codes_decode_as_one_code_at_a_time() {
+        let cases: &[(&[u8], &'static encoding_rs::Encoding)] = &[
+            (&[0, b'A', 0, b'b', 0, b'1'], encoding_rs::GBK),
+            (&[0xB0, 0xA1, 0, b'A', 0xD6, 0xD0], encoding_rs::GBK),
+            (&[0, 0x81, 0, 0x40], encoding_rs::GBK),
+            (&[0, 0x81], encoding_rs::GBK),
+            (&[0xB0, 0xA1, 0xD6, 0], encoding_rs::GBK),
+            (&[0, b'A', 0, 0, 0, 0], encoding_rs::GBK),
+            (&[0x81, 0x40, 0xB0, 0xA1], encoding_rs::SHIFT_JIS),
+            (&[0, 0xB1, 0, 0xB2], encoding_rs::SHIFT_JIS),
+            (&[0xA4, 0x40, 0, b'x'], encoding_rs::BIG5),
+            (&[0xB0, 0xA1, 0, b'z'], encoding_rs::EUC_KR),
+            (&[0, b'A', 0xB0], encoding_rs::GBK),
+        ];
+        for (bytes, encoding) in cases {
+            assert_eq!(decode_legacy(bytes, 3, encoding), reference(bytes, encoding), "{bytes:02X?}");
+        }
+        assert_eq!(decode_legacy(&[0xB0, 0xA1, 0, b'A'], 3, encoding_rs::GBK), "\u{554A}A");
+        assert_eq!(decode_legacy(&[0, 0x81, 0, 0x40], 3, encoding_rs::GBK), "");
+    }
 }
