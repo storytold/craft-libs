@@ -2225,6 +2225,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   serves them resolved. A Windows network path goes in a URI list as `file://server/share/f` and reads back as the
   same path. GNOME Files' list ends its lines with a line feed alone.
 
+### craft-timeline: Shift keeps a dragged value-line key to time or value
+
+- With Shift held, a drag on a key of a value line moves it in time only or in value only, the way the pointer goes, and
+  turns to the other when the pointer swipes across. Letting go of Shift frees the key.
+- It is on for every line. An app that already gives Shift a meaning of its own on a line's keys turns it off with
+  `ValueLineInfo::shift_locks_axis(false)`.
+
 ### craft-wayland: a clipboard read ends at the caller's deadline (breaking)
 
 - `WaylandClipboard::read(mime, limit, end)` gives up at `end`: a transfer not finished by then is

@@ -221,6 +221,10 @@ pub struct ValueLineInfo<'a> {
     pub name: Option<&'a str>,
     /// The line's automation key.
     pub key: &'a str,
+    /// Shift held during a drag of one of the line's keys keeps the key to one axis, its time or its value, as the
+    /// pointer is going, across or up and down. `false` leaves Shift to a host that gives it a meaning of its
+    /// own on this line (moving the level of several lines together): the key then moves both ways.
+    pub shift_locks_axis: bool,
     /// The curve the host works out from the points and their bends, drawn (and pressed) in place of the straight
     /// segments between the points; none by default, which draws the segments.
     pub trace: Option<&'a [(Tick, f32)]>,
@@ -253,7 +257,24 @@ pub enum LineInk {
 impl<'a> ValueLineInfo<'a> {
     /// A line through `points` with `keys`, automation key `key`.
     pub const fn new(points: &'a [(Tick, f32)], keys: &'a [ValueKey], key: &'a str) -> Self {
-        ValueLineInfo { points, keys, name: None, key, trace: None, heard: None, selected: &[], bends: &[], ink: LineInk::Data }
+        ValueLineInfo {
+            points,
+            keys,
+            name: None,
+            key,
+            shift_locks_axis: true,
+            trace: None,
+            heard: None,
+            selected: &[],
+            bends: &[],
+            ink: LineInk::Data,
+        }
+    }
+
+    /// Whether Shift keeps a dragged key to one axis (the default); `false` leaves Shift to the host on this line.
+    pub const fn shift_locks_axis(mut self, locks: bool) -> Self {
+        self.shift_locks_axis = locks;
+        self
     }
 
     /// The ink of a track's line.
