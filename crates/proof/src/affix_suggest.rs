@@ -471,9 +471,9 @@ pub(crate) fn suggest_in(d: &AffixDict, word: &str, max: usize, t: &Tuning) -> V
     }
     let mut found: Vec<(String, (u32, usize))> = col.found.into_iter().collect();
     // Among equal costs, the change nearest the word's start is the likelier intent
-    // (the first changed letter breaks ties). A word more than one typo away differs in two
-    // places, and where the first one is says little: those keep the scan's order, the stem most
-    // like the word first.
+    // (the first changed letter breaks ties). For scan results, use this tie-break
+    // when the weighted distance is at most 2 (which can mean two MAP slips).
+    // Above 2, keep the scan's order, with the most similar stems first.
     let diff_at = |text: &str| chars.iter().zip(text.chars()).position(|(a, b)| *a != b).unwrap_or(n);
     found.sort_by_key(|(text, (cost, seq))| (*cost, if *cost <= COST_SCAN_ONE_TYPO { diff_at(text) } else { 0 }, *seq));
     let mut out: Vec<String> = Vec::new();
