@@ -952,6 +952,41 @@ fn a_service_goes_on_using_a_forgotten_account_whose_last_use_has_no_room() {
     }
 }
 
+/// The service uses Sam's account and used Lee's before it. Lee's row has no time once it is forgotten,
+/// and is still the next one when Sam's is gone, not Pat's, whose token is there. Lee's and Pat's last
+/// uses can also be the same, and the order of the rows then decides. A list another program wrote can
+/// have times before 0.
+#[test]
+fn a_forgotten_account_whose_last_use_has_no_room_keeps_its_place_behind_the_one_in_use() {
+    for (sam_used, lee_used, pat_used) in [(NOW, NOW - 10, NOW - 20), (NOW, NOW - 10, NOW - 10), (-10, -20, -30)] {
+        let case = format!("last uses {sam_used}, {lee_used} and {pat_used}");
+        let computer = Computer::new();
+        let store = computer.installed();
+        let [pat, lee] = ["pat", "lee"].map(|user| {
+            let person = NewAccount { service: SERVICE.to_owned(), user: user.to_owned(), ..NewAccount::default() };
+            plain_row(store.sign_in(&person, &secret("another-session"), NOW).unwrap())
+        });
+        let sam = plain_row(store.sign_in(&sam(), &secret("a-session"), NOW).unwrap());
+        let mut rows = vec![
+            Account { last_used: pat_used, ..pat.clone() },
+            Account { last_used: lee_used, ..lee.clone() },
+            Account { last_used: sam_used, ..sam.clone() },
+        ];
+        if lee_used == pat_used {
+            rows.swap(0, 1);
+        }
+        leave_room_for_the_generation_alone(&store, rows, &lee.id);
+
+        store.forget(&lee.id).unwrap();
+        let mut left = store.accounts().unwrap();
+        let times = [&sam, &lee, &pat].map(|account| left.get(&account.id).unwrap().last_used);
+        assert_eq!(times, [sam_used.max(0), 0, 0], "{case}");
+        assert_eq!(left.current_for_service(SERVICE).unwrap().id, sam.id, "{case}: the account in use");
+        left.remove_with_tombstone(&sam.id, 9).unwrap();
+        assert_eq!(left.current_for_service(SERVICE).unwrap().id, lee.id, "{case}: the next account");
+    }
+}
+
 /// Another program wrote the rows without all their fields, so not even the smallest form of the list
 /// fits. A refresh could go through once another change makes room.
 #[test]

@@ -856,8 +856,8 @@ impl<S: TokenStore> Store<S> {
     ///
     /// In a list so close to the size limit that a longer generation does not fit, the row is without its
     /// name, address, link and the time it was added until the next sign-in. When the time of its last use
-    /// does not fit either and is the latest at its service, no account of the service has one, and the
-    /// row used last is the first of them.
+    /// does not fit either, the accounts of its service that were used before it can lose theirs too, and
+    /// their rows follow it in the order of their last use.
     pub fn forget(&self, id: &str) -> Result<(), Error> {
         let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
         let path = paths::file(dir);

@@ -399,24 +399,36 @@ impl Accounts {
 
     /// The list for a write that has no room for the `last_used` of `id`, with that time at 0.
     ///
-    /// Where the account is the one its service used last, the other accounts there have no time either,
-    /// and the order of the rows says which one was used last. That holds too when `active` or
-    /// [`Accounts::active_by_service`] names the account, because an earlier build can change the one and
-    /// drop the other; see [`Accounts::place_first`]. No row takes more room than it did.
+    /// The accounts of its service that were used before it have no time either then, and the order of
+    /// their rows says which one was used last. The service's accounts so keep their order, which decides
+    /// the account it uses, and the next one after [`Accounts::remove_with_tombstone`]. That holds too when
+    /// `active` or [`Accounts::active_by_service`] names the account in use, because an earlier build can
+    /// change the one and drop the other; see [`Accounts::place_first`]. No row takes more room than it did.
     fn without_last_use(&self, id: &str) -> Accounts {
         let mut list = self.clone();
         let Some(row) = list.accounts.iter_mut().find(|a| a.id == id) else { return list };
         row.last_used = 0;
         let service = normalise(&row.service);
-        if list.last_used_at(&service).map(|a| &a.id) == self.last_used_at(&service).map(|a| &a.id) {
+        let before = self.latest_first(&service);
+        if list.latest_first(&service).iter().map(|(at, _)| at).eq(before.iter().map(|(at, _)| at)) {
             return list;
         }
-        let mut latest_first: Vec<&Account> = self.accounts.iter().filter(|a| base(&a.service) == service).collect();
-        latest_first.sort_by_key(|a| std::cmp::Reverse(a.last_used));
-        for (row, account) in list.accounts.iter_mut().filter(|a| base(&a.service) == service).zip(latest_first) {
+        // A time before 0 would come after the ones that are 0 now.
+        let earlier: Vec<(usize, &Account)> = before.into_iter().skip_while(|(_, a)| a.id != id && a.last_used > 0).collect();
+        let places: BTreeSet<usize> = earlier.iter().map(|(at, _)| *at).collect();
+        let rows = list.accounts.iter_mut().enumerate().filter(|(at, _)| places.contains(at));
+        for ((_, row), (_, account)) in rows.zip(earlier) {
             *row = Account { last_used: 0, ..account.clone() };
         }
         list
+    }
+
+    /// The accounts at a service with their places on the list, the most recently used one first, in the
+    /// order of the list among equals. `service` is as [`base`] gives it.
+    fn latest_first(&self, service: &str) -> Vec<(usize, &Account)> {
+        let mut accounts: Vec<(usize, &Account)> = self.accounts.iter().enumerate().filter(|(_, a)| base(&a.service) == service).collect();
+        accounts.sort_by_key(|(_, a)| std::cmp::Reverse(a.last_used));
+        accounts
     }
 }
 
