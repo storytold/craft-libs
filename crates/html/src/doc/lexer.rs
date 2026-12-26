@@ -1,11 +1,20 @@
 //! The crate's tokenizer ([`crate::Lexer`]) as the document reader takes its tokens: text and
 //! attribute values decoded, element and attribute names in lower case.
 
-use crate::{Token, unescape, unescape_attr};
+use std::ops::Range;
+
+use crate::entity::unescape_in;
+use crate::{Token, unescape_attr};
+
+/// Where [`Tok::Text`] has spaces and tabs written as character references (`&#32;`, `&#9;`): byte ranges, in
+/// order. Unlike literal source white space they are kept, as Word keeps them on paste. They are told apart out of
+/// band, so the text is exactly what the source says and no character of it can pass for a mark. Paragraph text is
+/// what keeps them: titles and ruby still collapse referenced white space like any other.
+pub(super) type Kept = Vec<Range<usize>>;
 
 #[derive(Debug)]
 pub(super) enum Tok {
-    Text(String),
+    Text(String, Kept),
     Start { name: String, attrs: Vec<(String, String)>, self_close: bool },
     End(String),
 }
@@ -38,7 +47,18 @@ impl<'a> Lexer<'a> {
 
     pub(super) fn next(&mut self) -> Option<Tok> {
         Some(match self.inner.next()? {
-            Token::Text(t) => Tok::Text(unescape(t)),
+            Token::Text(t) => {
+                let mut kept = Kept::new();
+                let text = unescape_in(t, false, |at, c| {
+                    if matches!(c, ' ' | '\t') {
+                        match kept.last_mut() {
+                            Some(last) if last.end == at => last.end += 1,
+                            _ => kept.push(at..at + 1),
+                        }
+                    }
+                });
+                Tok::Text(text, kept)
+            }
             Token::Start(tag) => Tok::Start {
                 attrs: tag.attrs.iter().map(|(n, v)| (n.to_ascii_lowercase(), unescape_attr(v))).collect(),
                 name: tag.name,

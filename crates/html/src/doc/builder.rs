@@ -1,5 +1,6 @@
 use super::css::{OwnBackground, ParentStyle, apply_style, css_len_pt, strip_important};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
+use super::lexer::Kept;
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
     parse_color,
@@ -186,6 +187,8 @@ pub(super) struct Builder<'r> {
     /// (CSS `white-space: pre…`): those edge spaces are kept when the paragraph ends.
     pre_lead: Option<bool>,
     pre_tail: bool,
+    /// Where the current paragraph's referenced white space ([`Kept`]) first starts and last ends.
+    kept_span: Option<[TextPos; 2]>,
     meta: Meta,
     title: Option<String>,
     /// Rules of the page's `style` elements.
@@ -216,6 +219,24 @@ fn is_void(n: &str) -> bool {
             | "basefont"
             | "frame"
     )
+}
+
+/// A place in a paragraph's text: the index of a text inline and a byte offset in it. It stays true while the
+/// paragraph is read, as inlines and their text are only ever appended until [`Builder::flush`].
+type TextPos = (usize, usize);
+
+/// Stands before and after a paragraph's referenced white space while [`Builder::flush`] trims it, so that no
+/// trimming reaches it. A field's end, which this reader never makes otherwise.
+const KEPT_EDGE: Inline = Inline::FieldEnd;
+
+/// Split the text at `pos` and put [`KEPT_EDGE`] there.
+fn mark_edge(inlines: &mut Vec<Inline>, (index, offset): TextPos) {
+    let Some(Inline::Text(t, f)) = inlines.get_mut(index) else { return };
+    if !t.is_char_boundary(offset) {
+        return;
+    }
+    let tail = Inline::Text(t.split_off(offset), f.clone());
+    inlines.splice(index + 1..index + 1, [KEPT_EDGE, tail]);
 }
 
 pub(super) fn block_kind(n: &str) -> Option<ElKind> {
@@ -593,6 +614,7 @@ impl<'r> Builder<'r> {
             pending_page_break: false,
             pre_lead: None,
             pre_tail: false,
+            kept_span: None,
             meta: Meta::default(),
             title: None,
             sheet: Sheet::default(),
@@ -726,15 +748,31 @@ impl<'r> Builder<'r> {
     fn flush(&mut self) {
         let Some(mut p) = self.para.take() else { return };
         let (pre_lead, pre_tail) = (self.pre_lead.take().unwrap_or(false), std::mem::take(&mut self.pre_tail));
+        let kept = self.kept_span.take();
         if p.kind != Kind::Code {
+            if let Some([start, end]) = kept {
+                // The later one first: splitting there leaves the earlier position where it is.
+                mark_edge(&mut p.inlines, end);
+                mark_edge(&mut p.inlines, start);
+            }
             // Preserved white space keeps its spaces and tabs at the edges; line breaks there
             // (source formatting) still go.
             const ALL: &[char] = &[' ', '\t', '\r', '\n'];
             const BREAKS: &[char] = &['\r', '\n'];
             p.trim_with(if pre_lead { BREAKS } else { ALL }, if pre_tail { BREAKS } else { ALL });
-            if p.text().trim().is_empty() {
+            if kept.is_none() && p.text().trim().is_empty() {
                 // Only white space (indentation between blocks): nothing to keep.
                 p.trim();
+            }
+            if kept.is_some() {
+                // Take the marks out and join the text they kept apart.
+                for inline in std::mem::take(&mut p.inlines) {
+                    match inline {
+                        KEPT_EDGE => {}
+                        Inline::Text(t, f) => p.push_text(&t, &f),
+                        other => p.inlines.push(other),
+                    }
+                }
             }
         }
         if p.inlines.len() == 1 && p.text() == "\u{00A0}" {
@@ -796,7 +834,23 @@ impl<'r> Builder<'r> {
         c.push(FBlock::Para(p));
     }
 
-    pub(super) fn text(&mut self, t: &str) {
+    /// Add `s` to the paragraph; `at` is where it starts in the text `kept` counts in. Trimming works from the
+    /// paragraph's ends, so only where its first referenced white space starts and its last ends is remembered.
+    fn push_keeping(&mut self, s: &str, at: usize, kept: &Kept, f: &Fmt) {
+        let p = self.start_para();
+        p.push_text(s, f);
+        let first = kept.partition_point(|r| r.end <= at);
+        let last = kept.partition_point(|r| r.start < at + s.len());
+        let (Some(a), Some(b)) = (kept.get(first), last.checked_sub(1).filter(|l| *l >= first).and_then(|l| kept.get(l))) else { return };
+        let Some((index, Inline::Text(t, _))) = p.inlines.iter().enumerate().next_back() else { return };
+        // `s` is the end of the last inline, merged into it or not.
+        let base = t.len().saturating_sub(s.len());
+        let start = (index, base + a.start.saturating_sub(at));
+        let end = (index, base + b.end.saturating_sub(at));
+        self.kept_span = Some([self.kept_span.map_or(start, |[first, _]| first), end]);
+    }
+
+    pub(super) fn text(&mut self, t: &str, kept: &Kept) {
         if let Some(title) = &mut self.title {
             title.push_str(t);
             return;
@@ -811,14 +865,22 @@ impl<'r> Builder<'r> {
             self.stack.iter().rev().find(|e| matches!(e.kind, ElKind::Table | ElKind::Tr | ElKind::Cell)).map(|e| e.kind),
             Some(ElKind::Table | ElKind::Tr)
         );
-        if inside_table_only && t.trim().is_empty() {
+        // Referenced white space is kept in a cell or a caption, but adds no paragraph between a table's parts.
+        let between_parts = || {
+            let block = self.stack.iter().rev().find(|e| e.kind != ElKind::Inline && !(e.kind == ElKind::Block && is_row_group(&e.name)));
+            self.para.as_ref().is_none_or(|p| p.inlines.is_empty()) && block.is_some_and(|e| matches!(e.kind, ElKind::Table | ElKind::Tr))
+        };
+        if inside_table_only && t.trim().is_empty() && (kept.is_empty() || between_parts()) {
             return;
         }
         let code = self.stack.iter().any(|e| e.kind == ElKind::Pre);
         let f = self.fmt();
         if code {
             let mut first = true;
+            let mut at = 0;
             for line in t.split('\n') {
+                let line_at = at;
+                at += line.len() + 1;
                 if !first {
                     // A newline right after <pre> is ignored.
                     let empty_start = self.para.as_ref().is_none_or(|p| p.inlines.is_empty()) && self.pre_fresh();
@@ -830,7 +892,7 @@ impl<'r> Builder<'r> {
                 first = false;
                 let line = line.trim_end_matches('\r');
                 if !line.is_empty() {
-                    self.start_para().push_text(line, &Fmt { code: false, ..f.clone() });
+                    self.push_keeping(line, line_at, kept, &Fmt { code: false, ..f.clone() });
                     self.mark_pre_used();
                 }
             }
@@ -838,18 +900,31 @@ impl<'r> Builder<'r> {
         }
         if self.preserve() {
             self.note_edge(true);
-            self.start_para().push_text(t, &f);
+            self.push_keeping(t, 0, kept, &f);
             return;
         }
         // Collapse whitespace.
         let mut s = String::with_capacity(t.len());
+        // A referenced space takes no literal one after it into itself.
+        let kept_end = self.kept_span.map(|[_, end]| end);
         let mut prev_space = self.para.as_ref().is_none_or(|p| match p.inlines.last() {
-            Some(Inline::Text(x, _)) => x.ends_with([' ', '\n']),
+            Some(Inline::Text(x, _)) => x.ends_with([' ', '\n']) && kept_end != Some((p.inlines.len() - 1, x.len())),
             Some(_) => false,
             None => true,
         });
-        for c in t.chars() {
-            if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{000C}') {
+        // Where the referenced white space lands in `s`.
+        let mut kept_in_s = Kept::new();
+        let mut referenced = kept.iter().peekable();
+        for (i, c) in t.char_indices() {
+            while referenced.next_if(|r| r.end <= i).is_some() {}
+            if referenced.peek().is_some_and(|r| r.start <= i) {
+                match kept_in_s.last_mut() {
+                    Some(last) if last.end == s.len() => last.end += 1,
+                    _ => kept_in_s.push(s.len()..s.len() + 1),
+                }
+                s.push(c);
+                prev_space = false;
+            } else if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{000C}') {
                 if !prev_space {
                     s.push(' ');
                     prev_space = true;
@@ -863,7 +938,7 @@ impl<'r> Builder<'r> {
             return;
         }
         self.note_edge(false);
-        self.start_para().push_text(&s, &f);
+        self.push_keeping(&s, 0, &kept_in_s, &f);
     }
 
     /// Record whether text about to be added keeps its white space (see `pre_lead`).
