@@ -48,7 +48,8 @@ impl<'a> GraphResize<'a> {
     }
 
     /// The height of an inline graph in `mode` for the one a host has `stored`: kept between a short plot and six
-    /// standard ones, and the mode's standard one where none is stored (0) or it is no number.
+    /// standard ones, and the mode's standard one where none is stored (0) or it is no number. It counts in the control
+    /// size of `ui`, as the graph, its scale and the grip do: give none of them a size of its own.
     pub fn height(ui: &Ui, mode: GraphMode, stored: f32) -> f32 {
         let control = StyleCx::of_env(ui.ctx(), &Env::of(ui)).control().height;
         let (low, high) = Self::range(control);
@@ -113,7 +114,13 @@ impl Component for GraphResize<'_> {
                 let from = cx.press_slot::<f32>().unwrap_or(height);
                 cx.propose((from + pos.y - start.origin.y).clamp(low, high));
             }
-            PressPhase::Release { click: false, .. } => cx.commit(),
+            // the button can come up further on than the last move this pass was told of
+            PressPhase::Release { start, pos, click: false, .. } => {
+                if let Some(from) = *cx.press_slot::<f32>() {
+                    cx.propose((from + pos.y - start.origin.y).clamp(low, high));
+                }
+                cx.commit();
+            }
             _ => {}
         }
         // a set value aimed at the grip's node does not reach `divider::keys`
@@ -128,8 +135,11 @@ impl Component for GraphResize<'_> {
         }
     }
 
-    fn paint(&mut self, ui: &mut PaintUi<'_>, _: &Cx<'_, Self>) {
-        ui.face(GRIP.at(0), Splitter::new(Axis::Y));
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        // a mixed height has no grip
+        if cx.value().is_some() {
+            ui.face(GRIP.at(0), Splitter::new(Axis::Y));
+        }
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {

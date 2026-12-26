@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_behavior::{PartKey, Selection};
+use craft_behavior::{Mixed, PartKey, Selection};
 use craft_timeline::ui::{
     GraphCurve, GraphEditor, GraphKey, GraphKeyDrag, GraphKeyMove, GraphLayout, GraphMode, GraphRange, GraphResize, GraphScale, HandleMove,
     KeyframeId, KeyframeInterpolation, TimelineView,
@@ -406,6 +406,12 @@ fn the_grip_under_a_graph_changes_its_height() {
     assert_eq!(seen.borrow().saved, from, "and there is nothing new to save");
     drag(&mut fixture, 30.0);
     assert!((height() - from - 30.0).abs() < 1.5, "the drag after it starts afresh: {}", height());
+    let from = height();
+    let grip = fixture.by_label("Graph Height").expect("the grip").center();
+    fixture.drag_hold_at(grip, vec2(0.0, 40.0)).release_at(grip + vec2(0.0, 55.0));
+    fixture.settle();
+    assert!((height() - from - 55.0).abs() < 1.5, "the height where the button came up: {from} to {}", height());
+    assert_eq!(seen.borrow().saved, height(), "which the host hears");
     for _ in 0..8 {
         fixture.key(Key::Tab, Modifiers::NONE);
         if fixture.focused_stop().and_then(|(_, part)| part).is_some_and(|part| part.key == PartKey::new("grip")) {
@@ -451,4 +457,18 @@ fn a_stored_graph_height_is_kept_in_range() {
         assert_eq!(height(GraphMode::Speed, between), between);
     });
     fixture.settle();
+}
+
+/// A grip for graphs of several heights shows none: it draws nothing and a drag on it changes nothing.
+#[trial]
+fn a_grip_with_a_mixed_height_draws_nothing() {
+    let shown = Rc::new(RefCell::new(Mixed::Mixed));
+    let bound = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        GraphResize::new("Graph Height", Bind::bound_mixed(&mut bound.borrow_mut())).show(ui);
+    });
+    fixture.settle();
+    let middle = fixture.shown().center();
+    fixture.drag_at(middle, vec2(0.0, 40.0)).settle();
+    assert_eq!(*shown.borrow(), Mixed::<f32>::Mixed);
 }
