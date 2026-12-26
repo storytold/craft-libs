@@ -1407,7 +1407,7 @@ fn stopless_part(ctx: &Context, node: &Node) -> bool {
 /// that acts on a disabled node is dropped before it moves focus.
 fn route_access(
     ctx: &Context,
-    request: &Action,
+    (request, place): (&Action, usize),
     nodes: &HashMap<u64, Node>,
     routed: &mut HashMap<Option<Id>, Routed>,
     activated: &mut IdMap<Id>,
@@ -1509,7 +1509,7 @@ fn route_access(
         ActionKind::Increment => push(routed, owner, Intent::Move(NavMove::Forward, MoveMods::PLAIN), false),
         ActionKind::Decrement => push(routed, owner, Intent::Move(NavMove::Back, MoveMods::PLAIN), false),
         ActionKind::ShowContextMenu => push(routed, owner, Intent::ContextMenu, false),
-        ActionKind::SetValue(value) => routed.entry(owner).or_default().set_value = Some((node.part, value)),
+        ActionKind::SetValue(value) => routed.entry(owner).or_default().set_values.push(super::SetValue { target: node.part, value, place }),
         ActionKind::Focus | ActionKind::Expand | ActionKind::Collapse | ActionKind::Other => {
             push(routed, owner, Intent::Access(request.request(node.part)), false)
         }
@@ -1528,7 +1528,7 @@ fn route_access_at(
     press_captured: bool,
 ) {
     let starts: HashMap<_, _> = routed.iter().map(|(owner, routed)| (*owner, routed.items.len())).collect();
-    route_access(ctx, request, nodes, routed, activated, scalar_rows, press_captured);
+    route_access(ctx, (request, *place), nodes, routed, activated, scalar_rows, press_captured);
     for (owner, routed) in routed.iter_mut() {
         for item in routed.items.iter_mut().skip(starts.get(owner).copied().unwrap_or(0)) {
             item.source = Some(Source { place: *place, shift: false, mods: Mods::NONE, keypad_enter: false });

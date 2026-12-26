@@ -49,7 +49,6 @@ pub(crate) use input::{
     any_held, claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, presses_history, queue_nav, queue_window_cycle, sent,
     stirred, take_menu_keys, take_nav,
 };
-pub use intents::Intents;
 #[doc(hidden)]
 pub use intents::intents_of;
 #[cfg(feature = "suite")]
@@ -58,6 +57,7 @@ pub(crate) use intents::lent_taken;
 pub use intents::settle;
 #[doc(hidden)]
 pub use intents::take_submit;
+pub use intents::{Intents, NumericAccess};
 pub(crate) use intents::{
     ContextSource, Lent, context_key_request, context_part, context_request, context_requests, discard_scroll_access, give_back, hand_on_cancel,
     lend, release_on_escape, request_context, route_whole_reset, scope_escape, take_cancel, take_every_escape, take_routed_input, take_window_cancel,
@@ -425,6 +425,14 @@ struct Source {
     keypad_enter: bool,
 }
 
+/// A numeric request keeps its native event place even when several parts share one owner.
+#[derive(Clone, Copy, Debug)]
+struct SetValue {
+    target: Option<PartRef>,
+    value: f64,
+    place: usize,
+}
+
 #[derive(Clone, Default)]
 struct Routed {
     items: Vec<Item>,
@@ -434,7 +442,7 @@ struct Routed {
     nudge: Option<Nudge>,
     /// The chords a recorder stop's presses spell this pass.
     chords: Vec<Chord>,
-    set_value: Option<(Option<PartRef>, f64)>,
+    set_values: Vec<SetValue>,
     /// The node an AccessKit Click named this pass: the component's own (`None`) or a part's.
     access_click: Option<Option<PartRef>>,
     /// A `Reset` the label step routed: it resets the whole binding, whatever part holds focus.
@@ -631,6 +639,51 @@ pub(crate) mod reset_scroll_tests {
         let mut next = intents_of(&ctx, Some(owner), false);
         assert_eq!(next.take_where(|intent| *intent == Intent::Activate), Some(Intent::Activate));
         assert!(next.take_scroll_access(false).is_none());
+    }
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod numeric_access_tests {
+    use super::{NumericAccess, current, intents_of, settle};
+    use crate::runtime::keys::SetValue;
+    use crate::testing::trial;
+    use craft_behavior::PartKey;
+    use egui::Context;
+
+    #[trial]
+    fn legacy_numeric_value_consumer_still_takes_only_the_last_owner_value() {
+        let left = PartKey::new("left").into();
+        let bottom = PartKey::new("bottom").into();
+        let ctx = Context::default();
+        let owner = crate::runtime::memory::unique("legacy numeric owner");
+        current(&ctx, |stage| {
+            stage.routed.entry(Some(owner)).or_default().set_values =
+                vec![SetValue { target: Some(left), value: 0.3, place: 0 }, SetValue { target: Some(bottom), value: 0.65, place: 1 }];
+        });
+        let mut intents = intents_of(&ctx, Some(owner), false);
+        assert_eq!(intents.take_set_value_at(left), None, "the old API does not search earlier addressed values");
+        assert_eq!(intents.take_set_value_at(bottom), Some(0.65));
+        assert_eq!(intents.take_set_value_at(left), None, "taking the last value discards earlier ones as before");
+    }
+
+    #[trial]
+    fn ordered_numeric_consumption_settles_only_the_addressed_requests_it_took() {
+        let ctx = Context::default();
+        let owner = crate::runtime::memory::unique("ordered numeric owner");
+        let left = PartKey::new("left").into();
+        let bottom = PartKey::new("bottom").into();
+        current(&ctx, |stage| {
+            stage.routed.entry(Some(owner)).or_default().set_values =
+                vec![SetValue { target: Some(left), value: 0.3, place: 0 }, SetValue { target: Some(bottom), value: 0.65, place: 1 }];
+        });
+        let mut first = intents_of(&ctx, Some(owner), false);
+        assert_eq!(first.take_numeric_access_where(|target| target == Some(left)), Some((Some(left), NumericAccess::SetValue(0.3))));
+        settle(&ctx, Some(owner), &first);
+        let mut next = intents_of(&ctx, Some(owner), false);
+        assert_eq!(next.take_numeric_access_where(|_| true), Some((Some(bottom), NumericAccess::SetValue(0.65))));
+        assert_eq!(next.take_numeric_access_where(|_| true), None);
+        settle(&ctx, Some(owner), &next);
+        assert_eq!(intents_of(&ctx, Some(owner), false).take_numeric_access_where(|_| true), None);
     }
 }
 

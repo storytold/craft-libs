@@ -5,3 +5,5 @@
 pub(crate) mod dialog;
 pub(crate) mod panel;
 pub(crate) mod print;
+
+pub(crate) mod selected_area;
