@@ -206,7 +206,7 @@ pub struct GlyphsPanelOutput {
     /// The panel's response.
     pub response: Response,
     /// Double-click or Enter on a cell (grid or recents) while `can_insert`; the host inserts or applies it. A
-    /// `Char` cell still enters the recents.
+    /// `Char` cell enters the recents with or without `can_insert`.
     pub activated: Option<GlyphCell>,
     /// A pick in a cell's alternates popup.
     pub alternate: Option<AlternatePick>,
@@ -780,16 +780,17 @@ impl<'a> GlyphsPanel<'a> {
             *cx.memory::<Marked>() = marked;
 
             state.zoom = size as f32;
-            if let Some(cell) = activated
-                && can_insert
-            {
+            if let Some(cell) = activated {
+                // A used glyph is recent also when there is no text to insert it into.
                 if let GlyphCell::Char(c) = cell {
                     let glyph = c.to_string();
                     state.recent.retain(|g| *g != glyph);
                     state.recent.insert(0, glyph);
                     state.recent.truncate(RECENT_LIMIT);
                 }
-                activated_out = Some(cell);
+                if can_insert {
+                    activated_out = Some(cell);
+                }
             }
             *pass.borrow_mut() = Some((state, info));
         });

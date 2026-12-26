@@ -148,6 +148,26 @@ fn a_held_host_mark_leaves_the_keyboard_selection_on_the_active_glyph() {
     assert!(selected(&fx, 'Ą'), "a new host mark selects its glyph");
 }
 
+/// storytold/photocraft#30282.
+#[trial]
+fn a_double_click_without_a_place_to_insert_only_makes_the_glyph_recent() {
+    let seen = Rc::new(RefCell::new((GlyphsPanelSettings::default(), None)));
+    seen.borrow_mut().0.recent = vec!["x".to_owned()];
+    let shown = Rc::clone(&seen);
+    let (mut family, mut style) = ("Plain".to_owned(), "Regular".to_owned());
+    let mut fx = Fixture::new(move |ui| {
+        let (settings, activated) = &mut *shown.borrow_mut();
+        let out = GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(settings)).show(ui);
+        *activated = out.activated.or(*activated);
+    });
+    fx.in_room(Room::Window).settle();
+    let cell = fx.by_label(&name(FIRST)).expect("the first cell");
+    fx.click(&cell).click(&cell).settle();
+    let (settings, activated) = &*seen.borrow();
+    assert_eq!(settings.recent, [FIRST.to_string(), "x".to_owned()], "the glyph goes to the front of the recent row");
+    assert_eq!(*activated, None, "the host is asked to insert nothing");
+}
+
 #[trial]
 fn a_corner_pick_reports_the_cell_and_the_glyph() {
     let (mut fx, seen) = rig();
