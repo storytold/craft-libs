@@ -1687,6 +1687,111 @@ fn a_framework_modal_takes_the_keyboard_from_the_window_it_blocks() {
     assert_eq!(sent, 1, "once");
 }
 
+/// A native dialog opens with a modal while the window the modal blocks still reports the focus. The modal's window does
+/// not come over the dialog. Once the dialog is closed it takes the keyboard, if the blocked window has it.
+#[trial]
+fn a_modal_takes_the_keyboard_only_once_a_native_dialog_is_closed() {
+    for (still_focused, asked) in [(true, 1), (false, 0)] {
+        let windows = on_x11();
+        windows.root_info(focus(true));
+        windows.child_info(focus(false));
+        windows.external_modal(true);
+        let requests = || (0..PAST_THE_WAIT).map(|_| focus_requests(&modal_frame(&windows), child())).sum::<usize>();
+        assert_eq!(requests(), 0, "the dialog is open");
+        windows.root_info(focus(still_focused));
+        windows.external_modal(false);
+        assert_eq!(requests(), asked, "the dialog is closed, and the blocked window has the focus: {still_focused}");
+    }
+}
+
+/// An app modal in the main window takes the keyboard from a blocked window the app opened with egui itself. If that
+/// window takes the focus while a native dialog is open, the main window asks for it once the dialog closes.
+#[trial]
+fn an_app_modal_takes_the_keyboard_from_an_egui_window() {
+    for dialog in [false, true] {
+        let windows = on_x11();
+        windows.root_info(focus(false));
+        windows.child_info(focus(!dialog));
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |_, _| {});
+            })
+        };
+        let requests = || (0..PAST_THE_WAIT).map(|_| focus_requests(&frame(), ViewportId::ROOT)).sum::<usize>();
+        frame();
+        windows.app_modal(Some(ViewportId::ROOT));
+        if dialog {
+            windows.external_modal(true);
+            assert_eq!(focus_requests(&frame(), ViewportId::ROOT), 0, "the modal and the native dialog open");
+            windows.focus(child());
+            assert_eq!(requests(), 0, "the blocked window took the focus while the native dialog is open");
+            windows.external_modal(false);
+        }
+        assert_eq!(requests(), 1, "the main window takes the focus once, native dialog opened: {dialog}");
+    }
+}
+
+/// A blocked window still reports the focus. The modal's window takes the keyboard once if the system reports the app
+/// active, and gives up its request if the system reports it inactive.
+#[trial]
+fn a_modal_gives_up_its_focus_request_while_the_app_is_inactive() {
+    for active in [false, true] {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system.clone()));
+        windows.root_info(focus(true));
+        windows.child_info(focus(false));
+        system.set_app_active(Some(active));
+        let requests = || (0..PAST_THE_WAIT).map(|_| focus_requests(&modal_frame(&windows), child())).sum::<usize>();
+        assert_eq!(requests(), usize::from(active), "the blocked window reports the focus while the app is active: {active}");
+        system.set_app_active(Some(true));
+        assert_eq!(requests(), 0, "the modal has used up its request");
+    }
+}
+
+/// The user turns to a window that a modal blocks: it gets the focus, a press or a request to close. A native dialog
+/// keeps the press from the app's windows and keeps the modal's window from coming forward. Once the dialog is closed
+/// the modal's window takes the keyboard from the blocked window that has it.
+#[trial]
+fn a_blocked_window_brings_no_modal_over_a_native_dialog() {
+    let at = Pos2::new(10.0, 10.0);
+    let close = || ViewportInfo { events: vec![ViewportEvent::Close], ..focus(false) };
+    let turns = [
+        ("the focus", focus(true), vec![], 1),
+        ("a press", focus(false), vec![moved(at), press(at), release(at)], 0),
+        ("a close", close(), vec![], 0),
+    ];
+    for (turn, info, events, after) in turns {
+        for dialog in [false, true] {
+            let case = format!("{turn}, native dialog: {dialog}");
+            let windows = on_x11();
+            let frame = |events: Vec<Event>| {
+                windows.frame(events, vec![], |ui| {
+                    ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| {
+                        let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                        Modal { common: Common::new(), props }.id_salt("modal").show(cui, |_, _| {});
+                    });
+                })
+            };
+            windows.root_info(focus(false));
+            windows.child_info(focus(true));
+            after_frames(PAST_THE_WAIT, || frame(vec![]));
+            windows.external_modal(dialog);
+            windows.child_info(focus(false));
+            frame(vec![]);
+            let requests = |out: &Out| focus_requests(out, child());
+            windows.root_info(info.clone());
+            let mut asked = requests(&frame(events.clone()));
+            craft_ui::runtime::windows::logic(&windows.ctx);
+            windows.root_info(ViewportInfo { events: vec![], ..info.clone() });
+            asked += (0..3).map(|_| requests(&frame(vec![]))).sum::<usize>();
+            assert_eq!(asked > 0, !dialog, "{case}: whether the modal's window comes forward");
+            windows.external_modal(false);
+            let closed: usize = (0..3).map(|_| requests(&frame(vec![]))).sum();
+            assert_eq!(closed, if dialog { after } else { 0 }, "{case}: the focus requests once no dialog is open");
+        }
+    }
+}
+
 /// A menu's layer hung from a place near its window's corner: opened in a palette it shows in a popup window.
 fn menu_layer() -> ContainerProps {
     use craft_behavior::overlay::{Align, Side};
@@ -5474,6 +5579,57 @@ fn a_press_blocked_by_a_windows_palettes_modal_restores_its_minimized_owner() {
     assert!(pressed.commands.contains(&(owner, ViewportCommand::Minimized(false))), "the blocked press restores the modal palette's document owner");
 }
 
+/// A refused close restores the minimized document that owns the Windows palette holding the modal once the native
+/// dialog closes and the app has the focus again, if the same modal is still on top.
+#[trial]
+fn a_refused_close_restores_the_modal_palettes_owner_after_a_native_dialog() {
+    let modal = Some("palette modal");
+    for (after, away) in [(modal, false), (None, false), (modal, true), (None, true), (Some("replacement modal"), false)] {
+        let windows = windows_on(Os::Windows);
+        windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+        windows.root_info(focus(false));
+        let frame = |modal: Option<&str>| {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("owner", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                        if let Some(salt) = modal {
+                            let props = ContainerProps::new().mount(Mount::FullWindow);
+                            Modal { common: Common::new(), props }.id_salt(salt).show(ui, |_, _| {});
+                        }
+                    });
+                });
+                craft_ui::runtime::windows::logic(ui.ctx());
+            })
+        };
+        let first = frame(modal);
+        let owner = builder_titled(&first, "owner").0;
+        let tool = builder_titled(&first, "tool").0;
+        windows.focus(tool);
+        windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(owner) });
+        after_frames(4, || frame(modal));
+
+        let restores = |out: &Out| out.commands.iter().filter(|(id, command)| *id == owner && *command == ViewportCommand::Minimized(false)).count();
+        windows.external_modal(true);
+        windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], ..focus(false) });
+        let refused = frame(modal);
+        assert!(refused.commands.contains(&(ViewportId::ROOT, ViewportCommand::CancelClose)), "the blocked close is refused");
+        assert_eq!(restores(&refused), 0, "the native dialog is open");
+        windows.root_info(focus(false));
+        assert_eq!(restores(&frame(after)), 0, "the native dialog is still open");
+
+        if away {
+            windows.focus(ViewportId::from_hash_of("another app"));
+        }
+        windows.external_modal(false);
+        if away {
+            assert_eq!(restores(&frame(after)), 0, "the native dialog is closed and the app is away");
+            windows.focus(tool);
+        }
+        assert_eq!(restores(&frame(after)), usize::from(after == modal), "the first frame with the focus and no native dialog, modal: {after:?}");
+        assert_eq!((0..4).map(|_| restores(&frame(after))).sum::<usize>(), 0, "later frames");
+    }
+}
+
 /// A popup has no shown window while its Windows taskbar palette is minimized. Its window shows again on restore.
 #[trial]
 fn a_windows_popup_hides_while_its_taskbar_palette_is_minimized() {
@@ -5665,27 +5821,31 @@ fn a_dialog_opened_from_a_dialogs_window_comes_in_front_of_it() {
     }
 }
 
-fn nested_dialog_in_front_on(os: Os) {
-    let windows = windows_on(os);
+/// An open dialog whose window can show another dialog.
+fn nested_dialog_bed(windows: Windows) -> Windows {
     let place = Some(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::splat(300.0)));
     windows.child_info(ViewportInfo { focused: Some(true), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
+    after_frames(10, || nested_dialog_frame(&windows, false));
+    windows
+}
+
+fn nested_dialog_frame(windows: &Windows, nested: bool) -> Out {
     let dialog = || ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
-    let frame = |nested: bool| {
-        windows.frame(vec![], vec![], |ui| {
-            Modal { common: Common::new(), props: dialog() }.label("opener").id_salt("opener").show(ui, |ui, _| {
-                if nested {
-                    Modal { common: Common::new(), props: dialog() }.label("nested").id_salt("nested").show(ui, |_, _| {});
-                }
-            });
-        })
-    };
-    for _ in 0..10 {
-        frame(false);
-    }
+    windows.frame(vec![], vec![], |ui| {
+        Modal { common: Common::new(), props: dialog() }.label("opener").id_salt("opener").show(ui, |ui, _| {
+            if nested {
+                Modal { common: Common::new(), props: dialog() }.label("nested").id_salt("nested").show(ui, |_, _| {});
+            }
+        });
+    })
+}
+
+fn nested_dialog_in_front_on(os: Os) {
+    let windows = nested_dialog_bed(windows_on(os));
     // What the two windows are told about their levels, whether they show and their focus, in order.
     let mut told = Vec::new();
     for _ in 0..30 {
-        let out = frame(true);
+        let out = nested_dialog_frame(&windows, true);
         let named = |id: ViewportId| {
             let title = out.builders.iter().find(|(own, _)| *own == id).and_then(|(_, builder)| builder.title.clone())?;
             ["opener", "nested"].into_iter().find(|name| *name == title)
@@ -5707,6 +5867,52 @@ fn nested_dialog_in_front_on(os: Os) {
         told.iter().rposition(|(name, _)| *name == "opener").is_none_or(|last| last < raised),
         "{os:?}: the nested dialog's window comes in front after the opener's window was last told anything: {told:?}"
     );
+}
+
+/// A dialog opened from another dialog's window comes forward once the native dialog closes and the app has the focus
+/// again, if it still shows.
+#[trial]
+fn a_nested_dialog_comes_forward_only_after_a_native_dialog_closes() {
+    for (closes, away) in [(false, false), (true, false), (false, true)] {
+        let system = Arc::new(FakeSystem::new());
+        let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+        let windows = nested_dialog_bed(Windows::with(InstallSpec::new(shell, system.clone())));
+        windows.external_modal(true);
+        let frame = |nested| nested_dialog_frame(&windows, nested);
+        let opening: Vec<_> = (0..10).map(|_| frame(true)).collect();
+        let nested = builder_titled(opening.last().unwrap(), "nested").0;
+        let raises = |out: &Out| {
+            out.commands
+                .iter()
+                .filter(|(id, command)| *id == nested && *command == ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop))
+                .count()
+        };
+        assert_eq!(opening.iter().map(raises).sum::<usize>(), 0, "the native dialog is open");
+        if closes {
+            assert_eq!(raises(&frame(false)), 0, "the nested dialog closes while the native dialog is open");
+        }
+        if away {
+            windows.root_info(focus(false));
+            windows.focus(ViewportId::from_hash_of("another app"));
+            assert_eq!((0..PAST_THE_WAIT).map(|_| raises(&frame(true))).sum::<usize>(), 0, "the native dialog is still open");
+        }
+        windows.external_modal(false);
+        // The windows can still report the focus in the frame in which the system first reports the app inactive.
+        system.set_app_active(Some(false));
+        assert_eq!(raises(&frame(!closes)), 0, "the app is inactive as the native dialog closes");
+        let idle = after_frames(8, || frame(!closes)).root_repaint;
+        let polls = idle < std::time::Duration::MAX;
+        assert_eq!(polls, !closes && !away, "a raise that waits has the system asked again while a window reports the focus: {idle:?}");
+        system.set_app_active(Some(true));
+        let active: usize = (0..2).map(|_| raises(&frame(!closes))).sum();
+        assert_eq!(active, usize::from(!closes && !away), "the app is active after the native dialog closes");
+        if away {
+            assert_eq!(raises(&frame(true)), 0, "the app is still away");
+            windows.focus(nested);
+            assert_eq!((0..4).map(|_| raises(&frame(true))).sum::<usize>(), 1, "the app has the focus again");
+        }
+        assert_eq!((0..4).map(|_| raises(&frame(!closes))).sum::<usize>(), 0, "later frames");
+    }
 }
 
 /// A dialog that opens in a window of its own stands above a palette within the frames the app asks for, so an idle app
@@ -5824,6 +6030,15 @@ fn a_dialogs_own_window_stays_above_palettes_lowered_after_it_opened() {
     assert_eq!(raises(8, true), 0, "nothing is raised while the app is away");
     windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
     assert_eq!(raises(8, true), 1, "raised once above the palettes as the app gets the focus back");
+    // The main window still reports the focus it lost to a native dialog, which the raise would cover.
+    windows.external_modal(true);
+    assert_eq!(raises(8, false), 0, "nothing is raised while a native dialog is open");
+    windows.external_modal(false);
+    assert_eq!(raises(8, false), 0, "no palette was lowered meanwhile");
+    windows.external_modal(true);
+    assert_eq!(raises(8, true), 0, "nor above a palette that opens while a native dialog is open");
+    windows.external_modal(false);
+    assert_eq!(raises(8, true), 1, "raised once above that palette as the native dialog closes");
 }
 
 #[trial]
@@ -5978,6 +6193,70 @@ fn a_palette_shown_again_after_a_restore_gives_the_focus_back_to_the_main_window
     windows.focus(tool);
     let back: usize = (0..4).map(|_| focus_to_root(&frame(&windows, false, false))).sum();
     assert_eq!(back, 0, "a palette the user focused with Ctrl+F6 keeps the focus");
+
+    // A native dialog opens as the palette takes the focus: the main window would come over it.
+    let (windows, frame, tool) = restored();
+    windows.external_modal(true);
+    windows.focus(tool);
+    let back: usize = (0..4).map(|_| focus_to_root(&frame(&windows, false, false))).sum();
+    assert_eq!(back, 0, "the main window leaves the focus to the native dialog");
+}
+
+/// A palette shown again after a restore gives the focus back to the window that had it, one the app opened with egui
+/// itself. While the document window that window's builder names as its owner is minimized, Windows hides it, and it gets no
+/// focus. The document's own pass tells that it is minimized when it runs before the palette's. When it runs after, the
+/// root's listing of it does.
+#[trial]
+fn a_window_hidden_by_its_minimized_owner_gets_no_focus_back_from_a_palette() {
+    let window = ViewportId::from_hash_of("egui window");
+    for (owned, minimized, document_first, asked) in
+        [(true, true, true, 0), (true, true, false, 0), (true, false, true, 1), (true, false, false, 1), (false, true, true, 1)]
+    {
+        let case = format!("owned: {owned}, minimized: {minimized}, the document's pass first: {document_first}");
+        let windows = windows_on(Os::Windows);
+        let owner = Cell::new(None);
+        let frame = |main_minimized: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(main_minimized), ..focus(false) });
+            let document = |ui: &mut egui::Ui| {
+                Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    // The body can run in the main window before the document's window opens.
+                    let document = ui.ctx().viewport_id();
+                    if document != ViewportId::ROOT {
+                        owner.set(Some(document));
+                    }
+                });
+            };
+            windows.frame(vec![], vec![], |ui| {
+                if document_first {
+                    document(ui);
+                }
+                Palette::new("host", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    let Some(document) = owner.get().filter(|_| ui.ctx().viewport_id() != ViewportId::ROOT) else { return };
+                    let builder = ViewportBuilder::default().with_title("egui window");
+                    let builder = if owned { builder.with_owner(document) } else { builder };
+                    ui.ctx().show_viewport_immediate(window, builder, |_, _| {});
+                });
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+                if !document_first {
+                    document(ui);
+                }
+            })
+        };
+        windows.focus(window);
+        let tool = builder_titled(&after_frames(4, || frame(false)), "tool").0;
+        after_frames(3, || frame(true));
+        let shown = (0..3).any(|_| frame(false).commands.contains(&(tool, ViewportCommand::Visible(true))));
+        assert!(shown, "premise: {case}: the main window restored: the palette is shown again");
+        // The windows opened from the main one share these facts, and the window nested in the host has its own.
+        windows.child_info(ViewportInfo { minimized: Some(minimized), ..ViewportInfo::default() });
+        if document_first {
+            windows.child_listed(Some(ViewportInfo { minimized: Some(false), ..ViewportInfo::default() }));
+        }
+        assert_ne!(windows.facts(window).minimized, Some(true), "premise: {case}: the egui window itself is not minimized");
+        windows.focus(tool);
+        let back: usize = (0..4).map(|_| focus_requests(&frame(false), window)).sum();
+        assert_eq!(back, asked, "{case}: how often the egui window asks for the focus");
+    }
 }
 
 /// Two palettes shown again after a restore: the one that takes the focus gives it back once, the other gives none
@@ -9132,6 +9411,27 @@ fn a_windows_dialog_comes_in_front_of_a_palette_that_a_click_raised() {
     assert_eq!(outs.iter().filter(|out| raised(out)).count(), 1, "the dialog's window is raised once for the click");
 }
 
+/// A lifted dialog comes in front of a palette that covered it once the native dialog closes.
+#[trial]
+fn a_windows_dialog_comes_in_front_of_a_palette_after_a_native_dialog_closes() {
+    let bed = DialogOverPalette::new(false);
+    let out = bed.open(bed.over());
+    let palette = bed.palette_in(&out);
+    let Some(dialog) = bed.lifted(&out, "Dialog") else { panic!("the dialog shows above the palette") };
+    let levels = || {
+        (0..8)
+            .map(|_| bed.frame().commands.iter().filter(|(id, command)| *id == dialog && matches!(command, ViewportCommand::WindowLevel(_))).count())
+            .sum::<usize>()
+    };
+    bed.windows.external_modal(true);
+    bed.windows.focus(palette);
+    assert!(bed.windows.in_front(palette, dialog), "the palette covers the lifted dialog");
+    assert_eq!(levels(), 0, "the native dialog is open");
+    bed.windows.external_modal(false);
+    assert_eq!(levels(), 2, "the lifted dialog leaves its level and comes back to it once");
+    assert!(bed.windows.in_front(dialog, palette), "the lifted dialog is in front of the palette again");
+}
+
 /// The dialog's window comes in front again after a click on a popover of the palette, after a second press on the
 /// palette that comes before the focus goes back, and after the app raises the palette.
 #[trial]
@@ -11182,6 +11482,59 @@ fn a_root_menu_above_a_palette_leaves_the_keys_with_the_main_window() {
     bed.frame(vec![]);
     bed.frame(vec![]);
     assert_eq!(bed.closed.borrow().first(), Some(&CloseReason::Escape), "a key pressed in the menu's window reaches the menu");
+}
+
+/// The window of a menu above a palette takes the focus while a native dialog is open: the main window asks for it back
+/// only once the dialog is closed and the app is active. So it does when the menu's window had the focus before the
+/// dialog and gets it again.
+#[trial]
+fn a_root_menu_above_a_palette_gives_the_focus_back_after_a_native_dialog() {
+    let system = Arc::new(FakeSystem::new());
+    system.set_app_active(Some(true));
+    let bed = MenuUnderPalette::in_windows(Windows::with(InstallSpec::new(linux_on(Backend::X11), system.clone())));
+    bed.open.set(true);
+    after_frames(2, || bed.frame(vec![]));
+    let window = bed.window();
+    let requests = || (0..3).map(|_| focus_requests(&bed.frame(vec![]), ViewportId::ROOT)).sum::<usize>();
+    bed.windows.external_modal(true);
+    bed.windows.focus(window);
+    let main = Rect::from_min_size(Pos2::ZERO + MenuUnderPalette::ORIGIN, Vec2::new(800.0, 600.0));
+    bed.windows.root_info(ViewportInfo { focused: Some(false), inner_rect: Some(main), ..ViewportInfo::default() });
+    assert_eq!(requests(), 0, "the dialog is open");
+    assert!(MenuUnderPalette::lifted(&bed.frame(vec![])).is_some(), "premise: the menu's window stays open");
+    system.set_app_active(Some(false));
+    bed.windows.external_modal(false);
+    let inactive = bed.frame(vec![]);
+    assert_eq!(MenuUnderPalette::lifted(&inactive).map(|(id, _)| id), Some(window), "premise: the same menu window stays open");
+    assert_eq!(bed.windows.facts(window).focused, Some(true), "premise: the menu's window still reports the focus");
+    assert_eq!(focus_requests(&inactive, ViewportId::ROOT), 0, "the dialog is closed and the system reports the app inactive");
+    system.set_app_active(Some(true));
+    assert_eq!(requests(), 1, "the system reports the app active again");
+
+    // The main window still reports the focus it lost to the native dialog.
+    bed.windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(main), ..ViewportInfo::default() });
+    bed.windows.external_modal(true);
+    bed.windows.focus(ViewportId::from_hash_of("the dialog"));
+    assert_eq!(requests(), 0, "the dialog has the focus");
+    bed.windows.external_modal(false);
+    bed.windows.focus(window);
+    assert_eq!(requests(), 1, "the menu's window has the focus again after the dialog");
+}
+
+/// On macOS a menu's window can open while the main window still reports the focus it lost to a native dialog. The
+/// main window sends no focus request.
+#[trial]
+fn a_root_menu_above_a_palette_leaves_the_focus_with_a_native_dialog_on_macos() {
+    let bed = MenuUnderPalette::in_windows(windows_on(Os::Mac));
+    bed.windows.external_modal(true);
+    bed.open.set(true);
+    let outs: Vec<Out> = (0..4).map(|_| bed.frame(vec![])).collect();
+    assert!(outs.iter().any(|out| MenuUnderPalette::lifted(out).is_some()), "premise: the menu's window opens");
+    assert_eq!(
+        outs.iter().map(|out| focus_requests(out, ViewportId::ROOT)).sum::<usize>(),
+        0,
+        "the main window leaves the focus to the native dialog"
+    );
 }
 
 /// macOS gives a window that appears the focus: the main window asks for it back in the frame its menu's window opens

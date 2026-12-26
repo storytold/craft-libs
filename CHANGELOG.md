@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a modal, a palette or a menu brings no app window over a native dialog
+
+- While a native dialog (`FrameInput::external_modal`) is open, the runtime sends no focus or raise for the window of an
+  app modal, a dialog window opened from another window of the app, or a menu's window above a palette. Once it closes,
+  a modal still open takes the keyboard from a blocked window that has it, a dialog still open comes in front of its
+  opener, and a menu gives the focus back to its owner. Apps that report their native dialogs change nothing.
+- A palette shown again after its app is restored gives no focus back while a native dialog is open or, on Windows, to a
+  window that a minimized owner hides.
+
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 
 - Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
