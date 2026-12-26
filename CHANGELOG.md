@@ -535,20 +535,40 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `parse`, `parse_bytes` and `write` read the same birthdays and write the same text as before. A jiff date
   ends at 9999-12-31, which is also the last birthday `write` gives a card.
 
+### craft-mime: message dates are checked with jiff instead of chrono
+
+- `parse_date`, `format_date` and `write_mbox_message` check a day and find its weekday with jiff, because chrono is
+  unmaintained (RUSTSEC-2026-0543). They read and write the same dates as before, and the public API is the same.
+
 ### craft-pcap: packet times are written with jiff instead of chrono
 
 - `iso8601` writes a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It returns the same text as
   before for every value, and the public API is the same.
+
+### craft-pkcs7: signature and certificate times are worked out with jiff instead of chrono
+
+- `Time::unix`, `Time::from_unix` and `Time::add_seconds` find the day with jiff, because chrono is unmaintained
+  (RUSTSEC-2026-0543). They return the same values as before for every input, and the public API is the same.
 
 ### craft-update: release times are read with jiff instead of chrono
 
 - `parse_rfc3339` reads a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It accepts the same texts
   and returns the same seconds as before, and the public API is the same.
 
+### craft-media: the dates of an MXF file are worked out with jiff instead of chrono
+
+- `mxf::Timestamp::from_unix` uses jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It returns the same values
+  as before for every number of seconds, and the public API is the same.
+
 ### craft-raw: the capture time of a CRW is checked with jiff instead of chrono
 
 - The check that leaves out a CRW capture time before 1970 or after 2200 uses jiff, because chrono is unmaintained
   (RUSTSEC-2026-0543). `Camera::capture_unix` has the same values as before, and the public API is the same.
+
+### craft-pdf: the text of a PDF date is worked out with jiff instead of chrono
+
+- `cos::pdf_date` and `cos::civil_from_days` find the day with jiff, because chrono is unmaintained (RUSTSEC-2026-0543).
+  They return the same values as before for every input, and the public API is the same.
 
 ### craft-cms: black point compensation fits the shadows of version 2 perceptual and saturation tables
 
@@ -1315,6 +1335,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   text that wraps there used to lose every line after the first.
 - A `Text` that is measured for a room of a given size wraps at the width of the room.
 
+### craft-text: the Paragraph controls report refused entries
+
+- `ParagraphControlsOutput::out_of_range` reports a number typed into an indent or space field that was clamped to its
+  range, for the host's alert. With `ParagraphControls::invalid_entries`, Enter also lets go of text that is no number
+  and `ParagraphControlsOutput::invalid_entry` reports it. A host that uses neither sees no change (photocraft#31463).
+
 ### craft-artcraft-ui: the ArtCraft account screens
 
 - New crate, `craft::artcraft_ui` behind the feature `artcraft-ui`. `SignInDialog` shows the code to compare with the
@@ -1505,6 +1531,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   because the accent can be the selection's own color.
 - `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
   component is such a face.
+
+### craft-ui-panels, craft-ui-patterns: the canvas's bottom edge resizes every row under it
+
+- Dragging the divider under the canvas of a `DockArea` makes all the rows below it taller or lower, each in proportion
+  to its height and within its limits. Before, only the row that touches the canvas grew. Columns side by side below
+  it change by the same height, each shared among its own rows. Rows beyond a side-by-side split that holds the canvas
+  keep their height. The keys and the divider's range follow. A divider between two rows moves as before.
+- `FrameRules::canvas` names the canvas for a host that builds its own rules. Without it nothing changes.
 
 ### craft-layers: a layer with Lock all on says why its blend mode, Opacity and Fill are greyed
 
@@ -1783,6 +1817,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Under `BezierTool::DeleteAnchor` a drag from an anchor with only ⌥ held moves a copy of the anchor's subpath, on a path
   that takes copies (`EditPath::copies`), reported as `PathEdit::DuplicateSubpath` with the anchor in `grabbed`. It used
   to do nothing. A click still picks the subpath.
+
+### craft-draw: Shift draws a square artboard
+
+- `ArtboardTool`: while a board is drawn, Shift makes it a square of the drag's shorter side. Under rules with
+  `multi_select`, where a Shift press draws a marquee, drawing is unchanged.
 
 ### craft-draw: Add Anchor's ⌥ drag from an anchor copies its subpath
 

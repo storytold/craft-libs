@@ -348,3 +348,32 @@ fn shift_pressed_during_a_label_drag_keeps_the_board_on_one_axis() {
     let by = drag_with_shift(&mut rig, content, false, &[(wide * 0.5, false), (wide, true)]);
     assert_eq!(by, free, "a drag of the content is not the label's");
 }
+
+/// Shift while drawing makes the board a square of the drag's shorter side, from the press towards the pointer, also
+/// from a press between pixels. Pressed or released while the pointer rests, it changes the board at once
+/// (photocraft#33115).
+#[trial]
+fn shift_draws_a_square_board_of_the_shorter_side() {
+    let (mut fixture, _, log) = shown(None);
+    let from = fixture.canvas().center() + Vec2::new(0.4, 0.0);
+    let to = from + Vec2::new(-60.3, 40.7);
+    let last = || match log.borrow().last() {
+        Some(ArtboardEvent::Draw(EditEvent::Update { value, .. })) => *value,
+        other => panic!("the drag draws a board, got {other:?}"),
+    };
+    fixture.press_at(from).move_to(to);
+    let free = last();
+    assert!(free.width() > free.height(), "without Shift the board follows the pointer: {free:?}");
+
+    fixture.fixture().hold(egui::Modifiers::SHIFT).frame(Vec::new());
+    let square = last();
+    assert_eq!(square.width(), square.height(), "{square:?}");
+    assert_eq!((square.x1, square.y0, square.y1), (free.x1, free.y0, free.y1), "the shorter side, from the press");
+    fixture.fixture().hold(egui::Modifiers::NONE).frame(Vec::new());
+    assert_eq!(last(), free, "Shift released at rest frees the board again");
+
+    fixture.fixture().hold(egui::Modifiers::SHIFT);
+    fixture.release_at(to);
+    let events = log.borrow();
+    assert!(matches!(events.last(), Some(ArtboardEvent::Draw(EditEvent::Commit { after, .. })) if *after == square), "{events:?}");
+}

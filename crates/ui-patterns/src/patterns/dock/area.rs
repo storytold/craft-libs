@@ -3427,8 +3427,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             DockEdge::End => at.claim[1],
             _ => None,
         };
-        let rules =
-            FrameRules::new(&limits).dock_width(&dock_width).dock_claim_width(&dock_claim).stripless(&stripless).dock_gap(scene.sizes.dock_gap);
+        let rules = FrameRules::new(&limits)
+            .dock_width(&dock_width)
+            .dock_claim_width(&dock_claim)
+            .stripless(&stripless)
+            .canvas(&stripless)
+            .dock_gap(scene.sizes.dock_gap);
         // Over the canvas the docks and the groups between them lie over it, and it keeps its place.
         let body_only = at.shell.as_ref().is_some_and(|shell| shell.body_mode() == BodyMode::Only);
         let rules = if at.over { rules.docks_over() } else { rules };
@@ -3569,7 +3573,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let limits = |panel: &P| scene.spec(panel).limits;
         let dock_width = |columns: &[Column<P>]| scene.natural(columns).iter().map(|(width, _)| *width).sum::<f32>();
         let stripless = |panel: &P| scene.spec(panel).canvas;
-        let rules = FrameRules::new(&limits).dock_width(&dock_width).stripless(&stripless).dock_gap(scene.sizes.dock_gap).docks_over();
+        let rules =
+            FrameRules::new(&limits).dock_width(&dock_width).stripless(&stripless).canvas(&stripless).dock_gap(scene.sizes.dock_gap).docks_over();
         if !scene.layout.root.as_ref().is_some_and(|root| rules.groups_over(root)) {
             return;
         }

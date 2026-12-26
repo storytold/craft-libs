@@ -3812,8 +3812,8 @@ dependencies = [
 name = "craft-media"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "craft-media-testkit",
+ "jiff",
  "libc",
  "proptest",
  "rustix 1.1.6",
@@ -3951,10 +3951,10 @@ name = "craft-mime"
 version = "0.1.0"
 dependencies = [
  "chardetng",
- "chrono",
  "craft-codepage",
  "craft-testkit",
  "encoding_rs",
+ "jiff",
  "proptest",
 ]
 
@@ -4169,7 +4169,6 @@ version = "0.1.0"
 dependencies = [
  "aes 0.9.4",
  "bytemuck",
- "chrono",
  "craft-stream-codecs",
  "craft-svg",
  "craft-testkit",
@@ -4178,6 +4177,7 @@ dependencies = [
  "hayro-cmap",
  "hayro-interpret",
  "hayro-syntax",
+ "jiff",
  "js-sys",
  "krilla",
  "krilla-svg",
@@ -4247,13 +4247,13 @@ dependencies = [
  "bp256",
  "bp384",
  "cbc",
- "chrono",
  "crypto-bigint",
  "des",
  "ecdsa",
  "ed25519-dalek",
  "getrandom 0.4.3",
  "hmac 0.13.0",
+ "jiff",
  "p256",
  "p384",
  "p521",
