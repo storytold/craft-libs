@@ -138,6 +138,9 @@ pub struct Scene3D {
 pub struct View3D {
     /// Rotation about the horizontal axis, Excel's −90…90 elevation.
     pub rot_x: i16,
+    /// Height as a percentage of the chart's width (`c:hPercent`, Excel 5…500); the 3-D renderer
+    /// takes the plot's size from the caller's rectangle.
+    pub height_percent: u16,
     /// Rotation about the vertical axis, Excel's 0…360.
     pub rot_y: i16,
     /// Depth as a percentage of the chart's width (Excel 20…2000).
@@ -151,7 +154,7 @@ pub struct View3D {
 impl Default for View3D {
     fn default() -> Self {
         // Excel's 3-D column default.
-        Self { rot_x: 15, rot_y: 20, depth_percent: 100, right_angle_axes: true, perspective: None }
+        Self { rot_x: 15, height_percent: 100, rot_y: 20, depth_percent: 100, right_angle_axes: true, perspective: None }
     }
 }
 
@@ -220,6 +223,7 @@ pub fn scene3d(e: &El) -> Scene3D {
 pub fn view3d(e: &El) -> View3D {
     View3D {
         rot_x: int_child(e, "rotX").unwrap_or(15).clamp(-90, 90) as i16,
+        height_percent: int_child(e, "hPercent").unwrap_or(100).clamp(5, 500) as u16,
         rot_y: int_child(e, "rotY").unwrap_or(20).clamp(0, 360) as i16,
         depth_percent: int_child(e, "depthPercent").unwrap_or(100).clamp(20, 2000) as u16,
         right_angle_axes: flag_child(e, "rAngAx", true),
@@ -324,6 +328,7 @@ pub fn write_scene3d(w: &mut Writer, s: &Scene3D) {
 pub fn write_view3d(w: &mut Writer, v: &View3D) {
     w.open("c:view3D", &[]);
     w.empty("c:rotX", &[("val", &v.rot_x.clamp(-90, 90).to_string())]);
+    w.empty("c:hPercent", &[("val", &v.height_percent.clamp(5, 500).to_string())]);
     w.empty("c:rotY", &[("val", &v.rot_y.clamp(0, 360).to_string())]);
     w.empty("c:depthPercent", &[("val", &v.depth_percent.clamp(20, 2000).to_string())]);
     w.empty("c:rAngAx", &[("val", if v.right_angle_axes { "1" } else { "0" })]);
@@ -388,11 +393,11 @@ mod tests {
     #[test]
     fn reads_excel_chart_3d() {
         let d = parse(
-            br#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:depthPercent val="120"/><c:rAngAx val="0"/><c:perspective val="30"/></c:view3D></c:chart><c:spPr><a:scene3d><a:camera prst="perspectiveAbove" fov="2700000" zoom="150%"><a:rot lat="600000" lon="1200000"/></a:camera><a:lightRig rig="flood" dir="t"/></a:scene3d><a:sp3d prstMaterial="legacyMetal" extrusionH="50800"><a:bevelT w="50800" h="50800" prst="circle"/><a:bevelB w="25400" h="25400" prst="softRound"/></a:sp3d></c:spPr></c:chartSpace>"#,
+            br#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:view3D><c:rotX val="15"/><c:hPercent val="150"/><c:rotY val="20"/><c:depthPercent val="120"/><c:rAngAx val="0"/><c:perspective val="30"/></c:view3D></c:chart><c:spPr><a:scene3d><a:camera prst="perspectiveAbove" fov="2700000" zoom="150%"><a:rot lat="600000" lon="1200000"/></a:camera><a:lightRig rig="flood" dir="t"/></a:scene3d><a:sp3d prstMaterial="legacyMetal" extrusionH="50800"><a:bevelT w="50800" h="50800" prst="circle"/><a:bevelB w="25400" h="25400" prst="softRound"/></a:sp3d></c:spPr></c:chartSpace>"#,
         )
         .unwrap();
         let view = view3d(d.path(&[Local("chart"), Local("view3D")]).unwrap());
-        assert_eq!(view, View3D { rot_x: 15, rot_y: 20, depth_percent: 120, right_angle_axes: false, perspective: Some(30) });
+        assert_eq!(view, View3D { rot_x: 15, height_percent: 150, rot_y: 20, depth_percent: 120, right_angle_axes: false, perspective: Some(30) });
         let sp = d.child(Local("spPr")).unwrap();
         let scene = scene3d(sp.child(Local("scene3d")).unwrap());
         assert_eq!(scene.camera.preset, "perspectiveAbove");
@@ -503,7 +508,9 @@ mod tests {
         let mut w = Writer::new();
         write_view3d(&mut w, &View3D::default());
         let x = w.finish();
-        assert!(x.starts_with("<c:view3D><c:rotX val=\"15\"/><c:rotY val=\"20\"/><c:depthPercent val=\"100\"/><c:rAngAx val=\"1\"/>"));
+        assert!(x.starts_with(
+            "<c:view3D><c:rotX val=\"15\"/><c:hPercent val=\"100\"/><c:rotY val=\"20\"/><c:depthPercent val=\"100\"/><c:rAngAx val=\"1\"/>"
+        ));
         let mut w = Writer::new();
         write_scene3d(&mut w, &Scene3D::default());
         let x = w.finish();

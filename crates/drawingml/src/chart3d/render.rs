@@ -515,7 +515,7 @@ pub fn area_faces(plot: Rect, view: &View3D, spans: &[Vec<(f64, f64)>], colors: 
         }
         let color = colors.get(si).copied().unwrap_or([64, 64, 64, 255]);
         let d = 0.02 + slot * (si as f64 + 0.4);
-        let mut points = Vec::with_capacity(n * 2);
+        let mut points = Vec::with_capacity(spans.len() * 2);
         for (j, &(_, top)) in spans.iter().enumerate() {
             points.push(projection.project((j as f64 + 0.5) / n as f64, top, d));
         }
@@ -550,8 +550,10 @@ pub fn pie_faces(plot: Rect, view: &View3D, values: &[f64], colors: &[Rgba], fir
     let radius = (plot.w * 0.36).min(plot.h * 0.45).max(8.0);
     let thickness = (plot.h * 0.06).clamp(4.0, 28.0) * (f64::from(view.depth_percent) / 100.0).clamp(0.4, 2.0);
     // A vertical thickness shows as `thickness * cos(elevation)` on screen, so an overhead view
-    // has no side wall at all.
+    // has no side wall at all; the near rim is the lower one when looking down and the upper one
+    // when looking up, so the band hangs away from the exposed face.
     let wall = thickness * pitch.cos();
+    let wall_shift = if pitch.sin() < 0.0 { -wall } else { wall };
     // A rim point at `a` radians clockwise from 12 o'clock on the horizontal disc: the view's
     // turn and elevation place it on the screen, and its far side recedes into the depth.
     let rim = |a: f64| -> (f64, f64, f64) {
@@ -607,7 +609,7 @@ pub fn pie_faces(plot: Rect, view: &View3D, values: &[f64], colors: &[Rgba], fir
                     let t = from + (to - from) * step as f64 / steps as f64;
                     let (u, v, d) = rim(t);
                     let p = projection.project(u, v, d);
-                    side.push([p[0], p[1] + wall]);
+                    side.push([p[0], p[1] + wall_shift]);
                 }
                 let depth = rim((from + to) / 2.0).2;
                 mesh.push(Face::Polygon { points: side, fill: color, stroke: None, depth: projection.depth(0.0, 0.0, depth) });
@@ -656,8 +658,10 @@ pub fn extrude_outline(outline: &[Point], depth: f64, shape: Option<&Shape3D>, s
         }
     }
     if let Some(bevel) = shape.and_then(|s| s.bevel_top.as_ref()).filter(|b| b.width > 0.0 && b.height > 0.0) {
-        let inset = (bevel.width.min(bevel.height) / 4.0).clamp(0.5, 6.0);
-        let rim = inward_offset(outline, inset);
+        // Keep the inset below half the outline's narrowest point, so a thin shape's rim cannot
+        // leave the front face.
+        let inset = (bevel.width.min(bevel.height) / 4.0).clamp(0.5, 6.0).min(narrowest_gap(outline) * 0.5);
+        let rim = if inset > 1e-6 { inward_offset(outline, inset) } else { Vec::new() };
         if rim.len() >= 3 {
             // The highlight is a rim band: one quad per outline edge joining it to the matching
             // inset edge, so the front face shows through the interior. It is nearer than the
@@ -674,6 +678,32 @@ pub fn extrude_outline(outline: &[Point], depth: f64, shape: Option<&Shape3D>, s
     }
     mesh.push(Face::Polygon { points: outline.to_vec(), fill: shading.color(fill, FaceKind::Front), stroke: None, depth: 0.0 });
     mesh.finish()
+}
+
+/// The distance from `p` to the segment `a`-`b`.
+fn distance_to_segment(p: Point, a: Point, b: Point) -> f64 {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    let q = [a[0] + t * dx, a[1] + t * dy];
+    (p[0] - q[0]).hypot(p[1] - q[1])
+}
+
+/// The narrowest gap between a vertex and a non-adjacent edge: how far the outline can be offset
+/// inward before it leaves the shape.
+fn narrowest_gap(points: &[Point]) -> f64 {
+    let n = points.len();
+    let mut smallest = f64::INFINITY;
+    for i in 0..n {
+        for j in 0..n {
+            if j == i || j == (i + n - 1) % n {
+                continue;
+            }
+            smallest = smallest.min(distance_to_segment(points[i], points[j], points[(j + 1) % n]));
+        }
+    }
+    smallest
 }
 
 /// Moves every vertex of a closed polygon inward by `inset`, following each edge's inward normal
@@ -735,7 +765,7 @@ mod tests {
 
     /// A perspective view (right-angle axes off).
     fn facing() -> View3D {
-        View3D { rot_x: 15, rot_y: 20, depth_percent: 100, right_angle_axes: false, perspective: Some(30) }
+        View3D { rot_x: 15, height_percent: 100, rot_y: 20, depth_percent: 100, right_angle_axes: false, perspective: Some(30) }
     }
 
     #[test]
@@ -773,7 +803,7 @@ mod tests {
     #[test]
     fn negative_elevation_mirrors_the_depth_offset() {
         let plot = Rect::new(10.0, 20.0, 400.0, 300.0);
-        let mut view = View3D { rot_x: 30, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
+        let mut view = View3D { rot_x: 30, height_percent: 100, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
         let up = depth_offset(&view, plot.w, plot.h);
         view.rot_x = -30;
         let down = depth_offset(&view, plot.w, plot.h);
@@ -839,7 +869,7 @@ mod tests {
     #[test]
     fn bars_stay_inside_the_reserved_depth_band() {
         let plot = Rect::new(0.0, 0.0, 300.0, 300.0);
-        let view = View3D { rot_x: 90, rot_y: 0, depth_percent: 200, right_angle_axes: true, perspective: None };
+        let view = View3D { rot_x: 90, height_percent: 100, rot_y: 0, depth_percent: 200, right_angle_axes: true, perspective: None };
         let spans = vec![vec![(0.0, 1.0)]];
         let mesh = bar_faces(&Bars {
             plot,
@@ -1049,7 +1079,7 @@ mod tests {
     #[test]
     fn negative_elevation_exposes_the_underside_caps() {
         let plot = Rect::new(0.0, 0.0, 400.0, 300.0);
-        let view = View3D { rot_x: -30, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
+        let view = View3D { rot_x: -30, height_percent: 100, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
         let shading = Shading::new(None, None);
         let spans = vec![vec![(0.0, 1.0)]];
         let top = shading.color(colored_series()[0], FaceKind::Top);
@@ -1086,7 +1116,7 @@ mod tests {
     #[test]
     fn overhead_pie_shows_the_full_disc_without_a_wall() {
         let plot = Rect::new(0.0, 0.0, 300.0, 240.0);
-        let view = View3D { rot_x: 90, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
+        let view = View3D { rot_x: 90, height_percent: 100, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
         let colors = colored_series();
         let mesh = pie_faces(plot, &view, &[1.0, 1.0, 1.0, 1.0], &colors, 0.0);
         let wall = |c: Rgba| shade(c, 0.62);
@@ -1108,6 +1138,57 @@ mod tests {
         assert!((w - h).abs() < 1.0, "overhead shows the full disc, got {w} x {h}");
     }
 
+    fn inside_polygon(p: Point, polygon: &[Point]) -> bool {
+        let n = polygon.len();
+        let mut inside = false;
+        let mut j = n - 1;
+        for i in 0..n {
+            let (a, b) = (polygon[i], polygon[j]);
+            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+                inside = !inside;
+            }
+            j = i;
+        }
+        inside
+    }
+
+    #[test]
+    fn pie_walls_follow_the_elevation_sign() {
+        let plot = Rect::new(0.0, 0.0, 300.0, 240.0);
+        let colors = colored_series();
+        let wall = |c: Rgba| shade(c, 0.62);
+        let is_wall = |fill: Rgba| fill == wall(colors[0]) || fill == wall(colors[1]);
+        for rot_x in [-30i16, 30] {
+            let view = View3D { rot_x, height_percent: 100, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
+            for values in [vec![1.0], vec![1.0, 1.0]] {
+                let mesh = pie_faces(plot, &view, &values, &colors, 0.0);
+                let tops: Vec<&[Point]> = mesh
+                    .faces
+                    .iter()
+                    .filter_map(|f| match f {
+                        Face::Polygon { points, fill, .. } if !is_wall(*fill) => Some(points.as_slice()),
+                        _ => None,
+                    })
+                    .collect();
+                let walls: Vec<&[Point]> = mesh
+                    .faces
+                    .iter()
+                    .filter_map(|f| match f {
+                        Face::Polygon { points, fill, .. } if is_wall(*fill) => Some(points.as_slice()),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(!walls.is_empty(), "rot_x={rot_x} values={values:?}: the near rim shows a wall");
+                for w in &walls {
+                    let half = w.len() / 2;
+                    for p in &w[half..] {
+                        assert!(!tops.iter().any(|t| inside_polygon(*p, t)), "rot_x={rot_x} values={values:?}: wall point {p:?} is inside the disc");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn area_categories_line_up_across_unequal_series() {
         let plot = Rect::new(0.0, 0.0, 500.0, 300.0);
@@ -1124,6 +1205,22 @@ mod tests {
             for (j, p) in points[..len].iter().enumerate() {
                 let u = (p[0] - plot.x - depth * dx) / plot.w;
                 assert!((u - (j as f64 + 0.5) / 5.0).abs() < 1e-9, "series {si} category {j} at u={u}");
+            }
+        }
+    }
+
+    #[test]
+    fn bevel_highlight_stays_inside_a_narrow_outline() {
+        let outline = [[0.0, 0.0], [1.0, 0.0], [1.0, 40.0], [0.0, 40.0]];
+        let shape = Shape3D { bevel_top: Some(Bevel::circle()), ..Shape3D::default() };
+        let mesh = extrude_outline(&outline, 4.0, Some(&shape), None, [200, 200, 200, 255]);
+        let rim: Vec<&Face> = mesh.faces.iter().filter(|f| f.depth() < 0.0).collect();
+        assert_eq!(rim.len(), outline.len());
+        for face in rim {
+            let Face::Polygon { points, .. } = face else { panic!() };
+            for p in points {
+                assert!(p[0] >= -1e-6 && p[0] <= 1.0 + 1e-6, "highlight vertex {p:?} leaves the 1 pt wide outline");
+                assert!(p[1] >= -1e-6 && p[1] <= 40.0 + 1e-6, "highlight vertex {p:?} leaves the outline");
             }
         }
     }
