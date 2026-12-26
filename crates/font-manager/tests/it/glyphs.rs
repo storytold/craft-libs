@@ -410,7 +410,11 @@ fn the_zoom_buttons_go_from_sixteen_columns_to_one_glyph_and_keep_the_highlighte
             let before = settings.borrow().zoom;
             let target = fx.by_label(button).expect("the zoom button");
             fx.click(&target).settle();
-            assert!(visible(&fx, FAR), "the highlighted glyph is in view after {press} presses of {button}");
+            // The grid keeps the highlighted cell built out of view, so its place in the grid says whether it shows.
+            let far = fx.by_label(&name(FAR)).expect("the highlighted cell").rect;
+            let grid = fx.by_role(Role::LIST_BOX).into_iter().map(|list| list.rect).max_by(|a, b| a.bottom().total_cmp(&b.bottom()));
+            let grid = grid.expect("the glyph grid");
+            assert!(grid.contains(far.center()), "{button}, press {press}: the highlighted glyph at {far:?} is in the grid {grid:?}");
             if settings.borrow().zoom == before {
                 break;
             }
