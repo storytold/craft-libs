@@ -4,13 +4,15 @@ use craft_behavior::geometry::{
     AspectHold, BoxPart, CropBox, CropGuide, GuideShow, SNAP_PX, SnapKind, SnapLine, SnapOptions, SnapTarget, SnapTargets, crop_view,
 };
 use craft_behavior::kurbo::{Point, Rect};
-use craft_behavior::{Axis, CancelReason, CanvasView, EditEvent};
+use craft_behavior::{Axis, CancelReason, CanvasView, EditEvent, RulerUnits, Ticks};
 use craft_ui::canvas::{
-    Canvas, CanvasTool, CropApply, CropOutside, CropOverlay, CropScope, Snap, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, tool_pass,
+    Canvas, CanvasTool, CropApply, CropOutside, CropOverlay, CropScope, RulerText, Snap, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer,
+    tool_pass,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::env::UnitKind;
 use craft_ui::testing::{Fixture, Frames, focus, input, layout, pointer, trial};
 use egui::{Event, Modifiers, Pos2, Vec2};
 use std::cell::{Cell, RefCell};
@@ -60,6 +62,8 @@ struct Setup {
     precise: bool,
     /// The frame cannot be turned.
     upright: bool,
+    /// The unit both of the canvas's rulers count in; pixels when unset.
+    rulers: Option<RulerText>,
 }
 
 impl Setup {
@@ -86,6 +90,7 @@ impl Setup {
             draw_icon: None,
             precise: false,
             upright: false,
+            rulers: None,
         }
     }
 
@@ -154,6 +159,35 @@ fn crop_body_shows_grab_and_grabbing_during_move() {
 /// `CropOutside::NewFrame`), the cursor is the crosshair with the tool's icon when the host names one; the precise
 /// cursors give the plain crosshair, and without an icon the system crosshair stays. The resize and grab cursors
 /// keep theirs (photocraft#16823).
+/// The size a crop drag shows follows the host's `value_decimals`, and the unit's own digits without it.
+#[trial]
+fn the_crop_size_readout_follows_the_hosts_decimals() {
+    let millimetres = RulerText::new(RulerUnits::new(25.4 / 72.0, Ticks::decimal(false)), UnitKind::Millimetres);
+    let digits = |text: RulerText| {
+        let mut setup = Setup::new();
+        setup.rulers = Some(text);
+        let mut rig = Rig::new(CropBox::upright(RECT), setup);
+        rig.frames.host(crate::english_numbers());
+        rig.frame(Vec::new());
+        // The right edge's handle, dragged to a width that is no round number of millimetres.
+        let from = rig.at(300.0, 150.0);
+        rig.press(from);
+        rig.move_to(rig.at(310.0, 150.0));
+        rig.move_to(rig.at(321.0, 150.0));
+        let painted = rig.painted_texts();
+        let sizes: Vec<usize> = painted
+            .iter()
+            .filter_map(|text| text.strip_suffix("mm"))
+            .map(|value| value.trim().split_once('.').map_or(0, |(_, rest)| rest.len()))
+            .collect();
+        assert_eq!(sizes.len(), 2, "the width and the height show: {painted:?}");
+        sizes
+    };
+    assert_eq!(digits(millimetres), [2, 2], "the unit's own digits");
+    assert_eq!(digits(millimetres.with_value_decimals(4)), [4, 4]);
+    assert_eq!(digits(millimetres.with_value_decimals(0)), [0, 0]);
+}
+
 /// A change to a test setup.
 type Tweak = fn(&mut Setup);
 
@@ -219,7 +253,11 @@ impl Rig {
                 targets.add(SnapTarget::new(Axis::X, y, SnapKind::Guide));
             }
             let snap = s.snap.unwrap_or_else(|| Snap::new(Arc::new(targets), SnapOptions::default()));
-            let _ = Canvas::new("Document").view(s.view).snap(snap).precise_cursors(s.precise).show(ui, |ui, body| {
+            let mut canvas = Canvas::new("Document").view(s.view).snap(snap).precise_cursors(s.precise);
+            if let Some(text) = s.rulers {
+                canvas = canvas.rulers(text, text);
+            }
+            let _ = canvas.show(ui, |ui, body| {
                 let mut value = c.borrow_mut();
                 let mut overlay = CropOverlay::new("Crop", Bind::bound(&mut *value)).guide_show(s.guide_show).outside(s.outside);
                 if let Some(area) = s.area {
@@ -326,6 +364,14 @@ impl Rig {
         let passes = self.frame(events);
         self.rerun.set(false);
         assert_eq!(passes, 2, "the frame ran twice");
+    }
+
+    /// The text one frame with no input paints.
+    fn painted_texts(&mut self) -> Vec<String> {
+        let room = egui::Rect::from_min_size(Pos2::ZERO, ROOM);
+        let show = &mut self.show;
+        let shapes = self.frames.frame_shapes(|ui| layout::in_region(ui, room, |ui| show(ui)));
+        shapes.iter().filter_map(|shape| if let egui::Shape::Text(text) = shape { Some(text.galley.text().to_owned()) } else { None }).collect()
     }
 
     /// What one frame with no input paints.
