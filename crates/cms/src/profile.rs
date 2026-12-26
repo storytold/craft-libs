@@ -493,7 +493,8 @@ impl Profile {
         [Intent::Perceptual, Intent::RelativeColorimetric, Intent::Saturation].into_iter().all(|i| self.pcs_to_device(i).is_ok())
     }
 
-    fn lut_for(luts: &[Option<Lut>; 3], intent: Intent) -> Option<&Lut> {
+    /// The table of `luts` that `intent` uses: its own, or the perceptual one.
+    pub(crate) fn lut_for(luts: &[Option<Lut>; 3], intent: Intent) -> Option<&Lut> {
         let i = match intent {
             Intent::Perceptual => 0,
             Intent::RelativeColorimetric | Intent::AbsoluteColorimetric => 1,
