@@ -24,7 +24,9 @@ jobs:
       # (1.4 GB in the benchmark) alongside the Workspace gate. Only main saves the cache.
       build-cache: ${{ vars.CRAFT_SONAR_BUILD_CACHE == 'true' }}
       # The codec and format code behind features that are off by default. Without these the
-      # coverage build never compiles it, and new code there reads as untested.
+      # coverage build never compiles it, and new code there reads as untested. Name them through the
+      # `craft` crate: `craft-video/vp8` also turns on every member's optional craft-video dependency
+      # without the member's feature that uses it, and cargo then warns about an unused dependency.
       cargo-features: >-
-        craft-image-codecs/avif,craft-image-codecs/avif-decode,craft-video/dnx,craft-video/vp8,craft-video/prores,craft-video/h264,craft-video/hevc,craft-video/vp9,craft-video/av1,craft-video/threads,craft-audio/decode,craft-audio/encode,craft-audio/peaks,craft-audio/rayon,craft-audio/serde,craft-media/matroska,craft-media/ogg,craft-media/bitstream,craft-media/serde,craft-mesh/stl,craft-mesh/obj,craft-mesh/ply,craft-mesh/gltf,craft-metafile/write,craft-image-codecs/sgi,craft-image-codecs/sunraster,craft-jsonrpc/async-lines
+        craft/image-codecs-avif,craft/image-codecs-avif-decode,craft/video-dnx,craft/video-vp8,craft/video-prores,craft/video-h264,craft/video-hevc,craft/video-vp9,craft/video-av1,craft/video-threads,craft/audio-decode,craft/audio-encode,craft/audio-peaks,craft/audio-rayon,craft/audio-serde,craft/media-matroska,craft/media-ogg,craft/media-bitstream,craft/media-serde,craft/mesh-stl,craft/mesh-obj,craft/mesh-ply,craft/mesh-gltf,craft/metafile-write,craft/image-codecs-sgi,craft/image-codecs-sunraster,craft/jsonrpc-async-lines
     secrets: inherit
