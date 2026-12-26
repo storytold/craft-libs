@@ -965,6 +965,55 @@ fn pixel(image: &CustomCursorImage, x: i32, y: i32) -> [u8; 4] {
     [image.rgba[at], image.rgba[at + 1], image.rgba[at + 2], image.rgba[at + 3]]
 }
 
+/// The stem, serifs and baseline tick all mirror across the hotspot, including their halos.
+#[trial]
+fn i_beam_bitmap_is_symmetric_about_the_hotspot() {
+    for scale in [0.5, 0.85, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+        let mut frames = frames(linux().os(Os::Windows), scale);
+        let image = painted(&mut frames, PaintedCursor::IBeam).image.unwrap();
+        let [hx, hy] = image.hotspot.map(i32::from);
+        for y in 0..i32::from(image.size[1]) {
+            for dx in 1..=hx {
+                assert_eq!(pixel(&image, hx - dx, y), pixel(&image, hx + dx, y), "{scale}: row {y}, offset {dx}");
+            }
+        }
+        // The two caps mirror vertically too. The baseline tick intentionally lies below the centre.
+        let top = (0..hy).find(|&y| pixel(&image, hx, y)[3] > 0).unwrap();
+        let bottom = (hy..i32::from(image.size[1])).rfind(|&y| pixel(&image, hx, y)[3] > 0).unwrap();
+        assert_eq!(hy - top, bottom - hy, "{scale}: cap distances");
+    }
+}
+
+/// A child window paints the pointer in the frame. Moving within a device pixel must not skew either cap.
+#[trial]
+fn painted_i_beam_stays_centred_between_pixels() {
+    for scale in [0.75, 1.0, 1.25, 1.33, 1.5, 1.75, 2.5] {
+        let mut frames = frames(linux().os(Os::Windows), scale);
+        frames.frame(Vec::new(), |_| {});
+        for fraction in [0.0, 0.25, 0.5, 0.75] {
+            let at = Vec2::splat((140.0 + fraction) / scale).to_pos2();
+            frames.frame_in_viewport(ViewportId::from_hash_of("child"), vec![moved(at)], |ui| {
+                cursor::request(ui.ctx(), Cursor::Painted(PaintedCursor::IBeam), CursorPriority::Tool);
+            });
+            let mut paint = frames.take_paint().unwrap();
+            paint.textures_delta.clear();
+            let rects = paint.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r) => Some(r.rect),
+                _ => None,
+            });
+            let centre = (at * scale).floor() + Vec2::splat(0.5);
+            let mut bounds = Rect::NOTHING;
+            for rect in rects {
+                let rect = Rect::from_min_max((rect.min * scale).round(), (rect.max * scale).round());
+                assert_eq!(rect.center().x, centre.x, "{scale} at {fraction}: {rect:?}");
+                bounds = bounds.union(rect);
+            }
+            assert!(bounds.is_positive());
+            assert_eq!(bounds.center().y, centre.y, "{scale} at {fraction}: cap distances");
+        }
+    }
+}
+
 /// The I-beam is two colours, so it shows on light and dark grounds, and its stem and serifs lie on whole device pixels
 /// at every scale: a stroke is never split over two pixels, which would show as grey fringes of its own.
 #[trial]

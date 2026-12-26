@@ -390,8 +390,8 @@ impl Pen {
 /// A line mark, in points from the pointer.
 enum Line {
     Segment(Vec2, Vec2),
-    /// An axis-aligned segment snapped to whole device pixels.
-    Rule(Vec2, Vec2),
+    /// A stem, serif or tick centred on the I-beam axis.
+    BeamRule(Vec2, Vec2),
     Circle(Vec2, f32),
     Rect(Rect),
     /// An open line through the points.
@@ -505,12 +505,13 @@ impl Pen {
             let stroke = Stroke::new(width, color);
             for line in lines {
                 match line {
-                    // A rule takes an odd number of pixels: it is the plain line where the fitted hairline is even.
-                    Line::Rule(a, b) if self.fit.is_none_or(Fit::odd) => {
+                    // Compact art already fits the ends and chooses the hairline's parity.
+                    Line::BeamRule(a, b) if self.fit.is_none() => self.push(Mark::BeamRule(*a, *b, stroke)),
+                    Line::BeamRule(a, b) if self.fit.is_some_and(Fit::odd) => {
                         let [a, b] = self.ends(*a, *b);
                         self.push(Mark::Rule(a, b, stroke));
                     }
-                    Line::Segment(a, b) | Line::Rule(a, b) => self.line(*a, *b, stroke),
+                    Line::Segment(a, b) | Line::BeamRule(a, b) => self.line(*a, *b, stroke),
                     Line::Circle(center, radius) => self.push(Mark::Ring(*center, *radius, stroke)),
                     Line::Rect(rect) => self.push(Mark::Frame(self.snapped(*rect), stroke)),
                     Line::Polyline(points) => self.push(Mark::Path(points.clone(), false, stroke)),
@@ -757,10 +758,10 @@ fn i_beam(pen: &Pen) -> [Line; 4] {
         None => (BEAM_HALF, SERIF_HALF, BASELINE_HALF),
     };
     [
-        Line::Rule(v([0.0, -b]), v([0.0, b])),
-        Line::Rule(v([-s, -b]), v([s, -b])),
-        Line::Rule(v([-s, b]), v([s, b])),
-        Line::Rule(v([-t, BASELINE_DROP]), v([t, BASELINE_DROP])),
+        Line::BeamRule(v([0.0, -b]), v([0.0, b])),
+        Line::BeamRule(v([-s, -b]), v([s, -b])),
+        Line::BeamRule(v([-s, b]), v([s, b])),
+        Line::BeamRule(v([-t, BASELINE_DROP]), v([t, BASELINE_DROP])),
     ]
 }
 
