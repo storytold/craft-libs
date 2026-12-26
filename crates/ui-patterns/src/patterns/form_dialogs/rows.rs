@@ -1249,6 +1249,12 @@ impl<'p> Pass<'p> {
             if option.explicit_plus() {
                 slider = slider.explicit_plus();
             }
+            if option.leading_plus_absolute() {
+                slider = slider.leading_plus_absolute();
+            }
+            if option.refuses_typed_decimal() {
+                slider = slider.refuse_typed_decimal();
+            }
             if !option.marks().is_empty() {
                 slider = slider.marks_labelled(option.marks().iter().cloned());
             }
@@ -1354,6 +1360,9 @@ impl<'p> Pass<'p> {
                 }
                 if option.explicit_plus() {
                     field = field.explicit_plus();
+                }
+                if option.leading_plus_absolute() {
+                    field = field.leading_plus_absolute(true);
                 }
                 if let Some(places) = option.truncated_range_display {
                     field = field.truncate_display(places);

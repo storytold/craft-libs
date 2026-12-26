@@ -2484,6 +2484,26 @@ fn a_whole_only_row_that_refuses_a_typed_decimal_ignores_it_and_rounds_a_paste()
     assert_eq!(opacity_of(&answered), Some(21.0), "and the next Enter answers it rounded");
 }
 
+// An inline range row types as its options say: a typed "." is dropped (1.5 is 15) and a leading plus is a sign
+// (+30 over 50 is 30), so the text of a row that shows its plus can be typed back. Without them the plus adds.
+#[trial]
+fn an_inline_range_row_refuses_a_typed_decimal_and_reads_a_leading_plus_as_a_sign() {
+    let row = || Param::new("bend", "Bend", ParamKind::range(-100.0, 100.0, 50.0, Default::default())).decimals(0).step(1.0);
+    for (row, typed, expected) in [
+        (row().refuse_typed_decimal(), "1.5", 15.0),
+        (row().explicit_plus().leading_plus_absolute(), "+30", 30.0),
+        (row().explicit_plus(), "+30", 80.0),
+    ] {
+        let (mut fixture, answered, _) = opacity_row(row, "en");
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(answered.borrow().as_ref().and_then(|fields| fields.number("bend")), Some(expected), "{typed}");
+    }
+}
+
 // Shift+Enter in a row's field confirms the dialog with the typed value.
 #[trial]
 fn shift_enter_in_a_row_answers_ok() {

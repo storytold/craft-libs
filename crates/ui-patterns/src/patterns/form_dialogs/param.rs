@@ -778,7 +778,9 @@ pub(crate) struct RowOptions {
     whole_only_inline_range: bool,
     /// A range row writes a positive value with its plus sign ([`Param::explicit_plus`]).
     explicit_plus: bool,
-    /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
+    /// A leading plus typed into a range row is a sign ([`Param::leading_plus_absolute`]).
+    leading_plus_absolute: bool,
+    /// A number or range row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
     refuse_typed_decimal: bool,
     numeric_only: bool,
     refuse_letters: bool,
@@ -877,7 +879,12 @@ impl RowOptions {
         self.explicit_plus
     }
 
-    /// Whether a number row ignores a typed decimal separator.
+    /// Whether a leading plus typed into a range row is a sign.
+    pub(crate) fn leading_plus_absolute(&self) -> bool {
+        self.leading_plus_absolute
+    }
+
+    /// Whether a number or range row ignores a typed decimal separator.
     pub(crate) fn refuses_typed_decimal(&self) -> bool {
         self.refuse_typed_decimal
     }
@@ -1575,14 +1582,22 @@ impl Param {
         self
     }
 
-    /// A number row (and a range row with a popup slider) ignores a typed ".", "," or the Arabic decimal separator
-    /// (`NumberField::refuse_typed_decimal`).
+    /// A leading `+` typed into a range row sets a positive number ("+30" is 30), where it otherwise adds to the
+    /// value: for a row whose field shows its plus sign ([`Param::explicit_plus`]), so its own text can be typed back.
+    /// Other rows do not take it.
+    #[must_use]
+    pub fn leading_plus_absolute(mut self) -> Self {
+        self.options.get_or_insert_default().leading_plus_absolute = true;
+        self
+    }
+
+    /// A number or range row ignores a typed ".", "," or the Arabic decimal separator
+    /// (`NumberField::refuse_typed_decimal`), so typing 1.5 leaves 15.
     /// A pasted fraction keeps its separator, so with [`Param::whole_only`] it still rounds on commit with the range
     /// alert. Not implied by `whole_only`: a whole-only row without this takes the typed separator and rounds it. It
     /// applies to a plain number row, one shown in a shared unit ([`Param::number_in_units`]), a row with a unit
-    /// menu of its own ([`Param::number_with_units`], through `UnitSelect::refuse_typed_decimal`) and a range row with a
-    /// popup slider; a range row without a popup slider (a `SliderField`) does not take it. A unit-menu row refuses the
-    /// typed separator but still ignores [`Param::whole_only`], so a pasted fraction there is not rounded.
+    /// menu of its own ([`Param::number_with_units`], through `UnitSelect::refuse_typed_decimal`) and a range row, with
+    /// or without a popup slider. A unit-menu row refuses the typed separator but still ignores [`Param::whole_only`], so a pasted fraction there is not rounded.
     #[must_use]
     pub fn refuse_typed_decimal(mut self) -> Self {
         self.options.get_or_insert_default().refuse_typed_decimal = true;
