@@ -59,6 +59,7 @@ fn full() -> Metadata {
         city: Some("Paris".into()),
         state: Some("Île-de-France".into()),
         country: Some("France".into()),
+        country_code: Some("FR".into()),
         keywords: vec!["tree".into(), "sky & sea".into()],
         hierarchical_keywords: vec!["Places|France|Paris".into()],
         rating: Some(-1),
@@ -175,6 +176,25 @@ fn rights_management_fields() {
     assert_eq!(read("").copyright_marked, None);
     assert_eq!(read("maybe").copyright_marked, None);
     assert_eq!(read("True").copyright_url.as_deref(), Some("https://example.org/c"));
+}
+
+/// Only a two-letter code is a country code: it reads upper-cased, and anything else is neither read
+/// nor written.
+#[test]
+fn country_code_is_two_letters() {
+    let read = |code: &str| {
+        let x = format!(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description
+                xmlns:c="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/" c:CountryCode="{code}"/></rdf:RDF>"#
+        );
+        parse_xmp(&x).unwrap().metadata.country_code
+    };
+    assert_eq!(read(" de ").as_deref(), Some("DE"));
+    for bad in ["DEU", "D1", "é", "dé", "", "  "] {
+        assert_eq!(read(bad), None, "{bad:?}");
+        let x = write_xmp(&Metadata { country_code: Some(bad.into()), ..Default::default() });
+        assert!(!x.contains("CountryCode"), "{bad:?} is not written: {x}");
+    }
 }
 
 /// A blank repeat of a property (here `photoshop:Credit` in two descriptions) doesn't hide a

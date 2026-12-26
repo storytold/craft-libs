@@ -1029,6 +1029,12 @@ fn iso_from_text(value: &str) -> Option<u32> {
     exact_u32_from_text(value).filter(|&iso| iso > 0)
 }
 
+/// Two ASCII letters, upper-cased (ISO 3166-1 alpha-2); anything else, alpha-3 included, is not one.
+fn country_code(value: &str) -> Option<String> {
+    let value = value.trim();
+    (value.len() == 2 && value.bytes().all(|b| b.is_ascii_alphabetic())).then(|| value.to_ascii_uppercase())
+}
+
 fn dimension_candidate(first: impl Fn(&str) -> Option<String>, key: &str) -> Option<u32> {
     first(key).and_then(|value| exact_u32_from_text(&value))
 }
@@ -1102,6 +1108,7 @@ fn project(props: &BTreeMap<String, Vec<String>>, values: &BTreeMap<String, XmpV
         city: first("photoshop:City"),
         state: first("photoshop:State"),
         country: first("photoshop:Country"),
+        country_code: first("Iptc4xmpCore:CountryCode").and_then(|value| country_code(&value)),
         copyright: first("dc:rights"),
         copyright_marked: first("xmpRights:Marked").and_then(|s| match s.to_ascii_lowercase().as_str() {
             "true" => Some(true),
@@ -1266,6 +1273,7 @@ pub fn write_xmp_with(meta: &Metadata, with: &XmpWrite) -> String {
     push("photoshop:City", meta.city.clone());
     push("photoshop:State", meta.state.clone());
     push("photoshop:Country", meta.country.clone());
+    push("Iptc4xmpCore:CountryCode", meta.country_code.as_deref().and_then(country_code));
     push("xmpRights:Marked", meta.copyright_marked.map(|m| if m { "True" } else { "False" }.to_string()));
     push("xmpRights:WebStatement", meta.copyright_url.clone());
     push("photoshop:Credit", meta.credit.clone());
