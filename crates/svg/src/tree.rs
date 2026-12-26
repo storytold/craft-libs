@@ -518,6 +518,20 @@ fn urls(value: &str) -> impl Iterator<Item = &str> {
 
 type XNode<'a, 'i> = roxmltree::Node<'a, 'i>;
 
+/// The most "work" the elements usvg converts may add up to, references followed: an element counts
+/// for 32 and its path data (`d`, `points`) for its bytes, and what a `<use>`, clip path, mask,
+/// pattern, marker or filter refers to counts again for each place that refers to it. 256 Mi lets a
+/// 64 MiB document (the byte limit) use its path data four times over, which no drawing needs;
+/// a small file that expands a shared path or group into billions of copies is refused before usvg
+/// builds them.
+pub const MAX_EXPANDED_WORK: u64 = 256 << 20;
+
+/// The work one element adds by itself: see [`MAX_EXPANDED_WORK`].
+fn own_work(n: XNode) -> u64 {
+    let data = n.attribute("d").map_or(0, str::len) + n.attribute("points").map_or(0, str::len);
+    32 + data as u64
+}
+
 /// How deep the elements of `xml` nest as usvg walks them (the root alone is 1); `None` past
 /// `most`. Without recursion.
 ///
@@ -530,6 +544,9 @@ type XNode<'a, 'i> = roxmltree::Node<'a, 'i>;
 /// An error when a style sheet names elements and cannot be read here as usvg reads it (a
 /// selector or at-rule this crate's cascade does not apply, a sheet for another medium, a sheet
 /// past its size or work limits): the nesting such a sheet makes cannot be measured.
+///
+/// An error as well when the references expand to more than [`MAX_EXPANDED_WORK`] of path data and
+/// elements, which usvg would otherwise build copy by copy.
 pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize>, Error> {
     let elements = || xml.descendants().filter(|n| n.is_element());
     // The first element of an id, as usvg resolves references: a later one of the same id would
@@ -578,6 +595,9 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
     // How deep each element's own tree goes, itself included; 0 while it is being worked out: a
     // reference back to it then is a loop, which usvg leaves out.
     let mut heights: HashMap<roxmltree::NodeId, usize> = HashMap::new();
+    // What each element's own tree adds up to ([`MAX_EXPANDED_WORK`]), a reference counted once for
+    // each place it is made: a shared target is measured once and its total reused.
+    let mut work: HashMap<roxmltree::NodeId, u64> = HashMap::new();
     enum Step {
         Enter(roxmltree::NodeId),
         Leave(roxmltree::NodeId, Vec<(roxmltree::NodeId, bool)>),
@@ -607,6 +627,20 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
                     return Ok(None);
                 }
                 heights.insert(id, height);
+                let cost = |id: roxmltree::NodeId| work.get(&id).copied().unwrap_or(0);
+                let total = n
+                    .children()
+                    .filter(|c| c.is_element())
+                    .map(|c| cost(c.id()))
+                    .chain(refs.iter().map(|(t, _)| cost(*t)))
+                    .fold(own_work(n), u64::saturating_add);
+                if total > MAX_EXPANDED_WORK {
+                    return Err(Error::Parse(format!(
+                        "the SVG's references expand to more than {} MiB of path data and elements",
+                        MAX_EXPANDED_WORK >> 20
+                    )));
+                }
+                work.insert(id, total);
             }
         }
     }

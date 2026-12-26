@@ -905,3 +905,28 @@ fn rewrite_root_viewport_output_stays_within_the_limits() {
     }
     assert!(refused_at_the_limit, "a source at the depth limit is refused, not wrapped past it");
 }
+
+/// `n` groups, each using the one before it twice: the root holds 2^n copies of a path.
+fn doubling(n: usize) -> String {
+    let mut body = String::from("<g id='g0'><path d='M0 0L1 1'/></g>");
+    for i in 1..=n {
+        body.push_str(&format!("<g id='g{i}'><use xlink:href='#g{}'/><use xlink:href='#g{}'/></g>", i - 1, i - 1));
+    }
+    body.push_str(&format!("<use xlink:href='#g{n}'/>"));
+    svg(&body)
+}
+
+// A small file whose references multiply one path into billions of copies is refused before usvg
+// builds any; the same shape a few levels deep, and one path used many times, still open.
+#[test]
+fn references_that_expand_past_the_work_limit_are_refused() {
+    let hostile = doubling(40);
+    assert!(hostile.len() < 4_000);
+    let err = height(&roxmltree::Document::parse(&hostile).unwrap(), DEPTH).unwrap_err();
+    assert!(matches!(err, Error::Parse(_)), "{err:?}");
+    assert!(try_parse(&hostile, &Limits::default()).is_err());
+
+    assert!(try_parse(&doubling(6), &Limits::default()).is_ok(), "64 uses of one path");
+    let many: String = (0..2000).map(|_| "<use xlink:href='#g0'/>").collect();
+    assert!(try_parse(&svg(&format!("<g id='g0'><path d='M0 0L1 1'/></g>{many}")), &Limits::default()).is_ok());
+}
