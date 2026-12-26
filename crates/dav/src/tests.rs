@@ -205,6 +205,24 @@ fn a_streamed_response_reads_at_exactly_its_node_limit() {
 }
 
 #[test]
+fn the_attribute_total_bounds_a_streamed_document() {
+    // Each response is far below the total; only the whole document reaches it.
+    let attrs: String = (0..MAX_ATTRS).map(|i| format!(" a{i}=''")).collect();
+    let listing =
+        |responses: usize, rest: &str| format!("<multistatus xmlns='DAV:'>{}{rest}</multistatus>", format!("<response{attrs}/>").repeat(responses));
+    let most = MAX_ATTRS_TOTAL / MAX_ATTRS;
+    let exact = listing(most, "");
+    assert!(parse_multistatus(exact.as_bytes()).is_ok());
+    assert_eq!(streamed(exact.as_bytes(), Limits::DEFAULT).map(|out| out.len()), Ok(most));
+    // One response more, or one attribute on what stays under the root, and both reads refuse it.
+    for past in [listing(most + 1, ""), listing(most, "<sync-token a=''/>")] {
+        let refused = Error::Xml(craft_xml::Error::TooManyAttrsTotal(MAX_ATTRS_TOTAL));
+        assert_eq!(parse_multistatus(past.as_bytes()).err(), Some(refused.clone()));
+        assert_eq!(streamed(past.as_bytes(), Limits::DEFAULT).err(), Some(refused));
+    }
+}
+
+#[test]
 fn only_the_responses_under_the_root_are_streamed() {
     let doc = "<d:multistatus xmlns:d='DAV:'>
   <d:response><d:href>/a</d:href></d:response>

@@ -150,14 +150,33 @@ pub fn for_each_response<E: From<Error>>(bytes: &[u8], limits: Limits, mut each:
     let mut options = Options { split_depth: 1, ..reader(bytes, limits)? };
     // The reader counts the root and the open `d:response` as elements; `max_nodes` counts what is inside.
     options.limits.max_elements = options.limits.max_elements.saturating_add(2);
-    let root = options.parse_streaming(bytes, &["d:response"], |response| each(response).map_err(Stop::Each)).map_err(|stop| match stop {
-        Stop::Xml(e) => E::from(Error::Xml(e)),
-        Stop::Each(e) => e,
-    })?;
+    // The reader forgets a response's attributes once it is handed out, so the document's total is kept here.
+    let too_many_attrs = || craft_xml::Error::TooManyAttrsTotal(MAX_ATTRS_TOTAL);
+    let mut attrs = 0usize;
+    let root = options
+        .parse_streaming(bytes, &["d:response"], |response| {
+            attrs = attrs.saturating_add(attributes(&response));
+            if attrs > MAX_ATTRS_TOTAL {
+                return Err(Stop::Xml(too_many_attrs()));
+            }
+            each(response).map_err(Stop::Each)
+        })
+        .map_err(|stop| match stop {
+            Stop::Xml(e) => E::from(Error::Xml(e)),
+            Stop::Each(e) => e,
+        })?;
+    if attrs.saturating_add(attributes(&root)) > MAX_ATTRS_TOTAL {
+        return Err(Error::Xml(too_many_attrs()).into());
+    }
     if root.name != "d:multistatus" {
         return Err(Error::NotMultistatus.into());
     }
     Ok(())
+}
+
+/// The attributes of `el` and everything inside it. The recursion is bounded by [`MAX_DEPTH`].
+fn attributes(el: &El) -> usize {
+    el.elements().map(attributes).fold(el.attrs.len(), usize::saturating_add)
 }
 
 /// Why [`for_each_response`] stopped: the reader refused the document, or `each` failed.
