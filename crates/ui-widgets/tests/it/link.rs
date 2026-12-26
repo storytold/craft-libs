@@ -86,8 +86,10 @@ fn a_link_in_a_sentence_takes_the_press_only_on_its_words() {
 
     let mut hits = Vec::new();
     let mut y = paragraph.min.y + 2.0;
+    #[expect(clippy::while_float, reason = "one turn for each 6 points of a paragraph's height")]
     while y < paragraph.max.y {
         let mut x = paragraph.min.x + 2.0;
+        #[expect(clippy::while_float, reason = "one turn for each 6 points of a paragraph's width")]
         while x < paragraph.max.x {
             let before = frames.opened().len();
             pointer::click(&mut frames, pos2(x, y), &mut show);

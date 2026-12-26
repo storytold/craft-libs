@@ -599,6 +599,10 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             .toggles("list");
     }
 
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_none()
+    }
+
     /// Enter and Space toggle the listbox, and F4 opens it on Windows and Linux where `opens_on_f4` says so; a press
     /// on the face toggles it through the part. While it is closed, typed letters open it on the first entry they begin,
     /// the arrow keys, Home and End step the pick through the stepped entries, and AccessKit sets it; the wheel steps it

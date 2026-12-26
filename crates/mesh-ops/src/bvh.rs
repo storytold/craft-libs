@@ -449,19 +449,22 @@ impl Bvh {
         self.traverse(o, d, tmax, true, &|_| true).is_some()
     }
 
-    /// The point nearest to `p` within `max_dist` on a triangle accepted by `filter` (original
-    /// index): a [`Hit`] with the distance in `t` and the barycentrics of vertices 1 and 2. A
-    /// zero, negative or NaN `max_dist` finds nothing, triangles with no area are never nearest, and a
-    /// distance that rounds to infinity finds nothing.
+    /// The point nearest to `p` and closer than `max_dist` on a triangle accepted by `filter`
+    /// (original index): a [`Hit`] with the distance in `t` and the barycentrics of vertices 1
+    /// and 2. A point exactly `max_dist` away is not found, as a ray does not hit at exactly
+    /// `tmax`, so a zero, negative or NaN `max_dist` finds nothing. The exact distance is compared,
+    /// so `t` can round up to `max_dist`. Triangles with no area are never nearest, and a distance
+    /// that rounds to infinity finds nothing.
     ///
     /// The nearest triangle is decided exactly, the first one visited winning a tie, and `t`, `u`
     /// and `v` are the exact values rounded once to `f32`. Exact comparisons run on at most
     /// [`MAX_NEAREST_CONTENDERS`] triangles per query: when more triangles than that lie within
     /// the `f64` rounding error of the nearest distance, the result is the nearest triangle by
     /// `f64` squared distance whose exact distance is below `max_dist`, with `t`, `u` and `v`
-    /// still the exact values for that triangle rounded once to `f32`. That search checks at most [`MAX_NEAREST_CONTENDERS`] triangles with
-    /// distinct corners exactly against `max_dist`, plus one exact evaluation of the triangle it
-    /// returns when that triangle was not among them, and finds nothing when none of them is within `max_dist`.
+    /// still the exact values for that triangle rounded once to `f32`. That search checks at most
+    /// [`MAX_NEAREST_CONTENDERS`] triangles with distinct corners exactly against `max_dist`, plus
+    /// one exact evaluation of the triangle it returns when that triangle was not among them, and
+    /// finds nothing when none of them is closer than `max_dist`.
     pub fn nearest(&self, p: Vec3, max_dist: f32, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
         if max_dist.is_nan() || max_dist <= 0.0 {
             return None;
@@ -1724,6 +1727,22 @@ mod tests {
         assert!(bvh.nearest(p, f32::NAN, &|_| true).is_none());
         assert!(bvh.nearest(Vec3::new(0.25, 0.25, 0.0), 0.0, &|_| true).is_none());
         assert_eq!(bvh.nearest(p, 2.0, &|_| true).map(|hit| hit.t), Some(1.0));
+    }
+
+    #[test]
+    fn a_point_exactly_at_the_cutoff_is_not_found() {
+        // The query is exactly 1 above the triangle. The second count takes the search past the cap.
+        let positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y];
+        let p = Vec3::new(0.25, 0.25, 1.0);
+        for count in [1, MAX_NEAREST_CONTENDERS + 1] {
+            let bvh = Bvh::new(&Mesh { positions: positions.clone(), indices: [0, 1, 2].repeat(count), ..Mesh::default() });
+            assert_eq!(bvh.nearest(p, 1.0, &|_| true), None, "count = {count}");
+            assert_eq!(bvh.nearest(p, 1.0_f32.next_up(), &|_| true).map(|hit| hit.t), Some(1.0), "count = {count}");
+        }
+        // A ray leaves its limit out too.
+        let bvh = review_triangle([Vec3::ZERO, Vec3::X, Vec3::Y]);
+        assert_eq!(bvh.closest(p, Vec3::NEG_Z, 1.0), None);
+        assert_eq!(bvh.closest(p, Vec3::NEG_Z, 1.0_f32.next_up()).map(|hit| hit.t), Some(1.0));
     }
 
     #[test]

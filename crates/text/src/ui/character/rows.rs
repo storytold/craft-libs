@@ -85,6 +85,8 @@ pub(crate) fn disabled_for<P: Props>(component: P, name: &Label, reason: Option<
 /// What a length row reports to its host to word as an alert.
 #[derive(Default)]
 pub(crate) struct RowAlerts {
+    /// Enter committed emptied text over a number; the row's events carry that commit without a number.
+    pub(crate) emptied: bool,
     /// A typed value committed outside the range and was clamped (the field's `out_of_range`).
     pub(crate) out_of_range: Option<RangeAlert>,
     /// Text with the other decimal mark committed the number in front of it, or Enter refused text that is no number
@@ -211,6 +213,7 @@ impl Lengths<'_> {
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, RowAlerts) {
         let Some(out) = self.row_output(ui, spec, key, decimals.paint, mode, RowLook { preview: false, auto }) else { return Default::default() };
         let alerts = RowAlerts {
+            emptied: out.edit.submitted && out.emptied.is_some(),
             out_of_range: at_decimals(out.out_of_range, decimals.report),
             invalid_entry: at_decimals(out.invalid_entry, decimals.report),
         };
@@ -296,6 +299,28 @@ impl Lengths<'_> {
             .show(ui)
             .edit
             .events
+        });
+        shown.inner.unwrap_or_default()
+    }
+
+    /// A percentage field that is blank while `value` is `None` and reports `None` once it is emptied. A typed number
+    /// commits as the whole number the field shows. The field fills its grid cell.
+    pub(super) fn blank_percent(
+        &self,
+        ui: &mut Ui,
+        (label, side): (Label, SideLabel),
+        value: Option<f32>,
+        range: RangeInclusive<f64>,
+    ) -> EditEvents<Option<f64>> {
+        let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
+            let field = NumberField::new(label.clone(), Bind::given(Mixed::Same(value.map(f64::from))))
+                .range(range.clone())
+                .unit_kind(UnitKind::Percent)
+                .step(UnitKind::Percent.step())
+                .commit_decimals(0)
+                .scrub_by_label()
+                .sizing(Sizing::FillWidth);
+            self.targeted(field).show(ui).edit.events
         });
         shown.inner.unwrap_or_default()
     }

@@ -2042,6 +2042,7 @@ dependencies = [
  "craft-y4m",
  "craft-zip",
  "egui",
+ "syn 2.0.119",
  "toml",
 ]
 
@@ -2164,6 +2165,7 @@ dependencies = [
  "craft-atomic",
  "craft-image-codecs",
  "craft-suite-account",
+ "craft-testkit",
  "getrandom 0.3.4",
  "jiff",
  "log",
@@ -2994,6 +2996,7 @@ dependencies = [
  "craft-font-instructions",
  "craft-font-os-fontconfig",
  "craft-font-os-windows",
+ "craft-i18n",
  "encoding_rs",
  "fontique",
  "harfrust 0.13.3",
@@ -3063,7 +3066,6 @@ dependencies = [
 name = "craft-font-manager"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "craft-behavior",
  "craft-font-catalog",
  "craft-font-cmap",
@@ -4118,7 +4120,7 @@ dependencies = [
 name = "craft-pcap"
 version = "0.1.0"
 dependencies = [
- "chrono",
+ "jiff",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4524,6 +4526,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "craft-publish",
+ "craft-testkit",
  "getrandom 0.3.4",
  "serde",
  "serde_json",
@@ -4571,11 +4574,11 @@ dependencies = [
 name = "craft-raw"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "craft-crw",
  "craft-metadata",
  "craft-testkit",
  "craft-tiff",
+ "jiff",
  "jpeg-encoder 0.7.1",
  "jxl-oxide",
  "miniz_oxide 0.9.1",
@@ -4879,6 +4882,7 @@ dependencies = [
  "quick-xml 0.41.0",
  "resvg 0.48.1",
  "roxmltree 0.21.2",
+ "simplecss",
  "thiserror 2.0.21",
  "toml",
  "usvg 0.48.1",
@@ -5424,7 +5428,6 @@ name = "craft-update"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "craft-host",
  "craft-testkit",
  "craft-theme",
@@ -5434,6 +5437,7 @@ dependencies = [
  "egui",
  "flate2",
  "image",
+ "jiff",
  "log",
  "plist",
  "rustix 1.1.6",
@@ -12656,8 +12660,6 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 [[package]]
 name = "simplecss"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a9c6883ca9c3c7c90e888de77b7a5c849c779d25d74a1269b0218b14e8b136c"
 dependencies = [
  "log",
 ]
@@ -13957,8 +13959,6 @@ dependencies = [
 [[package]]
 name = "usvg"
 version = "0.48.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "977d0a4abdef933f424a99fe09f95576e089b90aebc6f016a3bc813762493e91"
 dependencies = [
  "base64 0.23.1",
  "data-url",

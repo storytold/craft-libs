@@ -34,6 +34,7 @@ pub(crate) mod hidden;
 pub(crate) mod rail_look;
 pub(crate) mod source_keys;
 pub(crate) mod sources;
+pub(crate) mod undocked_rail;
 
 pub(crate) mod app_modal;
 pub(crate) mod columns;

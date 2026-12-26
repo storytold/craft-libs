@@ -261,6 +261,50 @@ fn a_base_character_style_takes_options_duplicate_and_redefine_but_not_delete() 
     assert_eq!(menu_ran(&mut fixture, &state, "Normal", "Delete Style"), vec![], "the menu does not delete it");
 }
 
+/// With `duplicate_none`, the footer, the row's menu and a drag onto New duplicate character style 0, which still takes
+/// no Style Options, Delete or Redefine and keeps its description.
+#[trial]
+fn duplicate_none_enables_only_duplicate_for_character_style_none() {
+    let state: Actions = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::new())));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis")];
+        let mut guard = shared.borrow_mut();
+        let (selection, actions) = &mut *guard;
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection))
+            .current(Some(0), true)
+            .target(true)
+            .duplicate_none(true)
+            .highlighting(true)
+            .show(ui);
+        actions.extend(out.action);
+    });
+    fixture.idle(10);
+    assert_eq!(description(&fixture, "None, overridden").as_deref(), Some("No character style"));
+
+    let mut press = |label: &str| {
+        let button = fixture.by_label(label).expect("the footer button");
+        fixture.click(&button).idle(4);
+        std::mem::take(&mut state.borrow_mut().1)
+    };
+    assert_eq!(press("Duplicate style"), vec![TextStyleAction::Duplicate(0)]);
+    for label in ["Style Options…", "Delete style", "Redefine style by current selection"] {
+        assert_eq!(press(label), vec![], "{label}");
+    }
+    assert_eq!(menu_ran(&mut fixture, &state, "None, overridden", "Duplicate Style"), vec![TextStyleAction::Duplicate(0)]);
+    for item in ["Style Options…", "Delete Style", "Redefine Style"] {
+        assert_eq!(menu_ran(&mut fixture, &state, "None, overridden", item), vec![], "{item}");
+    }
+
+    // A disabled item leaves its menu open, over the row the drag starts on.
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let none = fixture.by_label("None, overridden").expect("the None row is shown");
+    let new = fixture.by_label("Create new style (from the selected type)").expect("the New footer button");
+    fixture.advance(1.0).drag(&none, new.center() - none.center()).idle(4);
+    let taken = std::mem::take(&mut state.borrow_mut().1);
+    assert!(taken.contains(&TextStyleAction::Duplicate(0)), "a drag onto New duplicates it: {taken:?}");
+}
+
 /// A Character Styles panel with [`TextStylesPanel::layer_clicks`] and without the Alt-click tip: None, Emphasis (in use,
 /// overridden) and Strong.
 fn layer_panel() -> (Fixture, Actions) {
@@ -537,7 +581,8 @@ fn a_kept_selection_picks_one_row() {
 }
 
 /// The keyboard picks several rows too: Cmd+arrow moves without picking, Ctrl+Space adds the row. On macOS those are two
-/// keys, so Command is up before Control+Space.
+/// keys, so Command is up before Control+Space. The list takes the toggle only while Control or Command is held, so Control
+/// goes down a frame before Space, as on a keyboard.
 #[trial]
 fn picking_several_works_from_the_keyboard() {
     use craft_host::target::Os;
@@ -548,7 +593,8 @@ fn picking_several_works_from_the_keyboard() {
         assert_eq!(picked(&state), [2], "{os:?}");
         fixture.key(Key::ArrowDown, Modifiers::COMMAND).idle(2);
         assert_eq!(picked(&state), [2], "the arrow picked nothing, {os:?}");
-        fixture.chord(craft_behavior::keys::COLLECTION_TOGGLE_CHORD).idle(2);
+        let (space, control) = craft_behavior::keys::COLLECTION_TOGGLE_CHORD.to_egui_input(craft_keymap::egui::platform(fixture.ctx()));
+        fixture.hold(control).idle(1).key(space, control).hold(Modifiers::NONE).idle(2);
         assert_eq!(picked(&state), [2, 3], "{os:?}");
         assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![], "and applied nothing, {os:?}");
         fixture.key(Key::Delete, Modifiers::NONE).idle(4);
