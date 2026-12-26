@@ -130,13 +130,16 @@ enum Ends {
 /// button. The value is the factor `TileGrid::zoom` takes; a double click on the slider restores the binding's reset
 /// value, the zoom's default without one. The buttons step `Out` and `In` by the zoom; a `Range` zoom's step is also the slider's arrow and wheel
 /// step, unless [`ThumbnailSlider::button_step`] gives the buttons their own, and a `Ladder` zoom's rungs are the slider's marks. The label names the slider.
-#[derive(crate::contract::Component)]
+#[derive(crate::contract::Component, crate::contract::Props)]
 pub struct ThumbnailSlider<'a> {
     #[common]
     common: Common,
     value: Bind<'a, f64>,
     zoom: TileZoom,
-    /// What a step button adds or takes, when it is not the zoom's own step.
+    /// The factor a press of a step button adds or takes on a `Range` zoom, in place of the zoom's step, which stays
+    /// the slider's: a wide range takes few presses and keeps a fine slider. A `Ladder` steps by its rungs.
+    /// A step that is not a positive number is ignored.
+    #[prop(must_use, quantity = "step")]
     button_step: Option<f64>,
     ends: Ends,
     placed: Option<Placed>,
@@ -154,19 +157,10 @@ impl<'a> ThumbnailSlider<'a> {
         ThumbnailSlider { ends: Ends::Bare, ..Self::new(label, value, zoom) }
     }
 
-    /// The factor a press of a step button adds or takes on a `Range` zoom, in place of the zoom's step, which stays
-    /// the slider's: a wide range takes few presses and keeps a fine slider. A `Ladder` steps by its rungs.
-    /// A step that is not a positive number is ignored.
-    #[must_use]
-    pub fn button_step(mut self, step: f64) -> Self {
-        self.button_step = Some(step).filter(|step| step.is_finite() && *step > 0.0);
-        self
-    }
-
     /// The zoom the step buttons step by.
     fn button_zoom(&self) -> TileZoom {
         match (self.zoom, self.button_step) {
-            (TileZoom::Range { min, max, default, .. }, Some(step)) => TileZoom::Range { min, max, step, default },
+            (TileZoom::Range { min, max, default, .. }, Some(step)) if step.is_finite() && step > 0.0 => TileZoom::Range { min, max, step, default },
             (zoom, _) => zoom,
         }
     }

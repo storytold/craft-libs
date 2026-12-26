@@ -96,6 +96,7 @@ fn selected(fx: &Fixture, c: char) -> bool {
 #[trial]
 fn the_marked_cell_is_selected_and_revealed_only_in_the_pass_that_carries_reveal() {
     let (mut fx, seen) = rig();
+    fx.in_room(Room::Panel).settle();
     assert!(visible(&fx, FIRST), "the grid starts at its first cell");
     assert!(!visible(&fx, FAR), "a cell several screens down is out of view");
 

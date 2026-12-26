@@ -591,7 +591,7 @@ impl<'a> GlyphsPanel<'a> {
                 write_bind(&mut settings, cx, state, "Glyphs panel");
             }
         };
-        let shown = Stack::new().label(label).command_scope(GlyphsCommand::SCOPE).footer(footer).show(ui, |ui, cx| {
+        let shown = Stack::new().label(label).fill().command_scope(GlyphsCommand::SCOPE).footer(footer).show(ui, |ui, cx| {
             cx.publish(GlyphsCommand::Alternates, CommandState::new());
             let mut state = read_bind(&mut settings.borrow_mut(), cx).unwrap_or_default();
             if state.category.is_empty() {
