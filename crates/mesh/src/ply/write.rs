@@ -15,7 +15,9 @@ use super::{KIND, MAX_HEADER};
 /// output vertex has the attribute. Point clouds keep their points. PLY has no scene graph,
 /// part names, per-part materials or additional standard UV sets. `texture_file`, when present,
 /// names a single adjacent base-colour map through the `TextureFile` convention recognized by
-/// [`super::read`]. Textured polygon output requires first-set UVs for every emitted vertex.
+/// [`super::read`], which gives it to faces only: a point cloud read back has the UVs and no
+/// texture. Textured output, a point cloud's included, requires first-set UVs for every emitted
+/// vertex and is an error without them.
 /// No external files are opened or written.
 pub fn write_binary(scene: &Scene, texture_file: Option<&str>, limits: &Limits) -> Result<Vec<u8>> {
     if texture_file.is_some_and(|name| {
@@ -168,8 +170,8 @@ fn write_finite(out: &mut Vec<u8>, xyz: [f64; 3]) -> Result<()> {
 
 fn header(vertex_count: usize, face_count: usize, normals: bool, uvs: bool, colours: bool, texture_file: Option<&str>) -> Result<String> {
     let mut header = String::from("ply\nformat binary_little_endian 1.0\n");
-    if let Some(name) = texture_file.filter(|_| face_count > 0) {
-        if !uvs {
+    if let Some(name) = texture_file {
+        if vertex_count > 0 && !uvs {
             return Err(malformed(KIND, "TextureFile requires first-set UVs for every output vertex"));
         }
         if name.len() >= MAX_HEADER {
