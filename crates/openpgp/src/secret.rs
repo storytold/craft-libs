@@ -1,8 +1,9 @@
 //! A transferable secret key (RFC 9580 §10.2) read for the window to import: what it
 //! is (its fingerprint and addresses, its public half for the key ring), whether every secret
 //! part of it is protected by a passphrase, whether any part is RSA, and whether it can sign.
-//! Nothing secret is used here (an rPGP advisory concerns using an RSA private key, which this
-//! never does), and the secret bytes are not kept. The one thing decrypted is a trial: each
+//! Nothing is signed or decrypted with a private key here, and the secret bytes are not kept:
+//! an unprotected secret part is only read, its numbers checked against its public half, within
+//! the caps on parts and on the size of a file. The one thing decrypted is a trial: each
 //! secret part of a key with no RSA part is tried with an empty passphrase (the passphrase's key
 //! derivation and a symmetric decryption, within caps), so that a key "protected" by an empty
 //! one is told as unprotected. The file is hostile: the caps of the Public keys' reader hold, a
@@ -77,11 +78,12 @@ impl SigningKind {
 }
 
 /// Reads the transferable secret key in `bytes`: armoured (`-----BEGIN PGP PRIVATE KEY
-/// BLOCK-----`) or binary. [`Error::Unreadable`] when there is no secret key, or its
-/// self-signatures don't check; [`Error::TooLarge`] past the size of any key or past
-/// [`MAX_SECRET_PARTS`]; [`Error::SeveralKeys`] when the file holds more than one key (two
-/// armour blocks, two secret key packets, or anything after the key's packets): the whole file
-/// is what is kept, so the key checked must be all there is in it.
+/// BLOCK-----`) or binary. [`Error::Unreadable`] when there is no secret key, its
+/// self-signatures don't check, or a secret part of it can't be read or is bound by no
+/// signature; [`Error::TooLarge`] past the size of any key or past [`MAX_SECRET_PARTS`];
+/// [`Error::SeveralKeys`] when the file holds more than one key (two armour blocks, two secret
+/// key packets, or anything after the key's packets): the whole file is what is kept, so the
+/// key checked must be all there is in it.
 pub fn read(bytes: &[u8]) -> Result<SecretKeyInfo, Error> {
     if bytes.windows(15).filter(|w| *w == b"-----BEGIN PGP ").nth(1).is_some() {
         return Err(Error::SeveralKeys);
@@ -98,7 +100,8 @@ pub fn read(bytes: &[u8]) -> Result<SecretKeyInfo, Error> {
     if tags.iter().filter(|t| **t == SECRET_KEY).count() > 1 || end != block.len() {
         return Err(Error::SeveralKeys);
     }
-    if tags.iter().filter(|t| matches!(**t, SECRET_KEY | SECRET_SUBKEY)).count() > MAX_SECRET_PARTS {
+    let parts = tags.iter().filter(|t| matches!(**t, SECRET_KEY | SECRET_SUBKEY)).count();
+    if parts > MAX_SECRET_PARTS {
         return Err(Error::TooLarge);
     }
     let parsed = crate::guard(|| SignedSecretKey::from_bytes_many(block.as_slice()).map(|mut it| (it.next(), it.next().is_some())));
@@ -107,6 +110,11 @@ pub fn read(bytes: &[u8]) -> Result<SecretKeyInfo, Error> {
         Some(Ok((Some(Ok(_)), true))) => return Err(Error::SeveralKeys),
         _ => return Err(Error::Unreadable),
     };
+    // rPGP leaves out a packet cut short or of a kind it doesn't read. A secret part left out was
+    // never examined, and the whole file is what is kept: nothing can be said of its protection.
+    if key.secret_subkeys.len().saturating_add(1) != parts {
+        return Err(Error::Unreadable);
+    }
     crate::guard(|| info(&key)).flatten().ok_or(Error::Unreadable)
 }
 
@@ -144,7 +152,7 @@ fn opens_without_passphrase(key: &SignedSecretKey) -> bool {
 }
 
 /// Whether a passphrase's derivation is cheap enough to try.
-fn bounded(params: &S2kParams) -> bool {
+pub(crate) fn bounded(params: &S2kParams) -> bool {
     let s2k = match params {
         S2kParams::Unprotected => return false,
         S2kParams::LegacyCfb { .. } => return true,
