@@ -77,12 +77,14 @@ pub struct MetadataInventory {
     pub xmp: Vec<InventoryXmp>,
     /// Every TIFF-structured Exif block (without a JPEG/PNG `Exif\0\0` prefix), in file order.
     pub exif: Vec<Vec<u8>>,
+    /// Every IPTC-IIM stream found in the container, in file order.
+    pub iptc: Vec<Vec<u8>>,
 }
 
 impl MetadataInventory {
     /// Build an inventory from blocks read completely by another shared format crate.
     pub fn from_parts(embedded: Embedded, xmp: Vec<InventoryXmp>, exif: Vec<Vec<u8>>) -> Self {
-        Self { embedded, xmp, exif }
+        Self { embedded, xmp, exif, iptc: Vec::new() }
     }
 }
 
@@ -156,6 +158,16 @@ impl InventoryBuilder {
             self.charge(packet.len())?;
             self.inventory.embedded.xmp_extended = Some(packet.to_string());
             self.inventory.embedded.xmp_extended_guid = Some(guid.to_string());
+        }
+        Ok(())
+    }
+
+    fn add_iptc(&mut self, iptc: &[u8]) -> Result<(), InventoryError> {
+        self.charge(iptc.len())?;
+        self.inventory.iptc.push(iptc.to_vec());
+        if self.inventory.embedded.iptc.is_none() {
+            self.charge(iptc.len())?;
+            self.inventory.embedded.iptc = Some(iptc.to_vec());
         }
         Ok(())
     }
@@ -246,6 +258,7 @@ fn jpeg_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilde
     let mut standard: Vec<&[u8]> = Vec::new();
     let mut extensions: Vec<JpegExtension<'_>> = Vec::new();
     let mut exif_blocks: Vec<&[u8]> = Vec::new();
+    let mut iptc_blocks: Vec<Vec<u8>> = Vec::new();
     let mut mpf: Option<(&[u8], usize)> = None;
     let mut i = 2usize;
     let mut in_scan = false;
@@ -323,6 +336,11 @@ fn jpeg_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilde
                 exif_blocks.push(exif);
             }
         }
+        if marker == 0xed
+            && let Some(iptc) = payload.strip_prefix(b"Photoshop 3.0\0").and_then(crate::container::photoshop_iptc)
+        {
+            iptc_blocks.push(iptc);
+        }
         if marker == 0xe2
             && let Some(index) = payload.strip_prefix(b"MPF\0")
         {
@@ -398,6 +416,9 @@ fn jpeg_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilde
     }
     for exif in exif_blocks {
         builder.add_exif(exif)?;
+    }
+    for iptc in &iptc_blocks {
+        builder.add_iptc(iptc)?;
     }
 
     jpeg_mpf_into(bytes, eoi_at, mpf, depth, builder)
@@ -585,6 +606,15 @@ fn tiff_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     let mut builder = InventoryBuilder::new(bytes.len());
     for packet in packets {
         builder.add_xmp(packet, XmpKind::Standard)?;
+    }
+    for ifd in parsed.all_ifds() {
+        if let Some(value) = ifd.value(craft_tiff::tags::IPTC_NAA) {
+            let data = match value {
+                craft_tiff::Value::Byte(b) | craft_tiff::Value::Undefined(b) => b.clone(),
+                other => craft_tiff::writer::encode(parsed.order, other),
+            };
+            builder.add_iptc(&data)?;
+        }
     }
     builder.add_exif(bytes)?;
     builder.set_embedded_icc(crate::embedded(bytes).icc)?;

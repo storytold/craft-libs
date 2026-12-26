@@ -48,7 +48,7 @@ pub use fuji::{FujiRecipe, FujiRow, might_hold_fuji_recipe, read_recipe_file, re
 pub use geom::{Orientation, Point, Rect};
 pub use gpx::{GpxError, Match, TrackPoint, Tracklog, parse_gpx};
 pub use inventory::{InventoryError, InventoryXmp, MetadataInventory, XmpKind, inventory};
-pub use iptc::parse_iptc;
+pub use iptc::{iptc_has_location, parse_iptc};
 pub use tags::{TagRow, file_tag_rows, tag_rows};
 pub use xmp::{
     CRS_NS, XmpData, XmpError, XmpNamespace, XmpValue, XmpWrite, extended_xmp_reference, parse_gps_position, parse_xmp, parse_xmp_with, write_xmp,
