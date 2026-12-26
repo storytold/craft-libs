@@ -447,6 +447,12 @@ pub struct Insert {
     /// state), standard base64. Restored into a new instance before it first processes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// The plugin's own values of parameters the host was driving (from an automation lane or
+    /// `params`) when `state` was captured: the state holds the driven values. Sent to a new
+    /// instance right after the state, so a parameter the host lets go of returns to them. Only
+    /// values the plugin reported; a parameter that is not driven has none.
+    #[serde(default, deserialize_with = "finite_params", skip_serializing_if = "BTreeMap::is_empty")]
+    pub own_params: BTreeMap<String, f32>,
     /// The session audio source a sample-playing instrument (the built-in Sampler) plays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<SourceId>,
@@ -465,6 +471,7 @@ impl Insert {
             active: true,
             preset: String::from("<factory default>"),
             state: None,
+            own_params: BTreeMap::new(),
             sample: None,
         }
     }
@@ -474,8 +481,10 @@ impl Insert {
         self.state.as_deref().and_then(crate::b64::decode)
     }
 
-    /// Stores a plugin state blob (base64-encoded); an empty blob clears it.
+    /// Stores a plugin state blob (base64-encoded); an empty blob clears it. Clears `own_params`,
+    /// which belong to the state before it: a capture sets them after this.
     pub fn set_state_bytes(&mut self, data: &[u8]) {
+        self.own_params.clear();
         self.state = (!data.is_empty()).then(|| crate::b64::encode(data));
     }
 }
@@ -659,6 +668,18 @@ mod tests {
         // A hostile state string decodes to nothing rather than failing the load.
         let bad: Insert = serde_json::from_str(r#"{"plugin":"x","state":"!!!"}"#).unwrap();
         assert_eq!(bad.state_bytes(), None);
+    }
+
+    #[test]
+    fn own_params_are_saved_with_the_state_they_belong_to() {
+        let mut i = Insert::new("clap:x");
+        i.set_state_bytes(b"captured");
+        assert!(!serde_json::to_string(&i).unwrap().contains("own_params"), "an insert nothing drives saves as before");
+        i.own_params.extend([("cutoff".to_string(), 0.7), ("gain".to_string(), f32::NAN)]);
+        let mut back: Insert = serde_json::from_str(&serde_json::to_string(&i).unwrap()).unwrap();
+        assert_eq!(back.own_params, BTreeMap::from([("cutoff".to_string(), 0.7)]), "a value that is no number is left out");
+        back.set_state_bytes(b"a preset");
+        assert!(back.own_params.is_empty(), "another state replaces them");
     }
 
     #[test]

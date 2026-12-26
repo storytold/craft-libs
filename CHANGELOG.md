@@ -3696,6 +3696,18 @@ Breaking (migrate as shown):
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
 
+### craft-scraft-format: a plugin's own values of driven parameters
+
+- `Insert::own_params: BTreeMap<String, f32>`: the plugin's own values of parameters the host was driving when `state`
+  was captured, so an app can return a parameter to what the user set once no automation lane drives it, also after
+  reopening. This only stores the values: SoundCraft fills and applies them in its own change
+  (storytold/soundcraft#2917). `Insert::set_state_bytes` clears them, since they belong to the state it replaces.
+- It is skipped when empty, and sessions without it load as before. `format_version` does not change: a reader that
+  skips the field plays the session as it does today, and drops the values on its next save.
+- Breaking: `Insert` gains a public field, so struct literals and exhaustive patterns of it need the new field.
+  Affected app: SoundCraft (the literal in `window_view`, `crates/ui-egui/src/panels/plugins.rs`). There is no additive
+  form: the file is this struct's serde form.
+
 ### craft-behavior, craft-ui-canvas, craft-draw: a guide drawn across one board pulls only there
 
 - `SnapTarget::pulls_within` limits where along its line a target pulls, also with `SnapTargets::reach_past_spans`. A
