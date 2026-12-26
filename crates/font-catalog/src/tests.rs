@@ -1929,6 +1929,88 @@ fn a_folder_swapped_for_a_link_after_the_scan_gives_no_font_from_outside() {
     assert!(cat.load_family("Inside Face").is_empty(), "load_family");
 }
 
+/// How many times `load` opens a resource fork.
+fn fork_opens<T>(load: impl FnOnce() -> T) -> (T, usize) {
+    use crate::suitcase::tests::FORK_OPENS;
+    let before = FORK_OPENS.get();
+    let loaded = load();
+    (loaded, FORK_OPENS.get() - before)
+}
+
+#[test]
+fn the_faces_of_a_suitcase_load_from_one_read_of_its_fork() {
+    let root = temp("suitcase-one-read");
+    let _remove = RemoveOnDrop(root.clone());
+    let dir = root.join("fonts");
+    let fonts = [("Regular", 400), ("Medium", 500), ("Bold", 700)].map(|(style, weight)| font(&spec("Case", style, weight)));
+    let plain = font(&spec("Plain", "Regular", 400));
+    write(&dir.join("Plain.ttf"), &plain);
+    let size = crate::suitcase::tests::write_suitcase(&dir.join("Case"), &fonts);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![dir]);
+
+    // The first lookup scans, which reads the fork too.
+    assert_eq!(cat.styles("Case").len(), 3);
+    let (family, opens) = fork_opens(|| cat.load_family("Case"));
+    assert_eq!(opens, 1, "load_family");
+    assert_eq!(family.len(), 3);
+    for face in family.iter() {
+        assert_eq!(&*face.data.bytes, fonts[face.info.index as usize], "{}", face.info.style);
+        assert_eq!(face.data.index, 0);
+    }
+
+    // The faces keep their order, with a file that isn't a suitcase, a repeated face and one the suitcase doesn't hold.
+    let face = |family: &str, style: &str| cat.resolve(family, style).unwrap().0;
+    let bold = face("Case", "Bold");
+    let missing = FaceInfo { index: 3, ..bold.clone() };
+    let asked = [bold.clone(), face("Plain", "Regular"), missing, face("Case", "Regular"), bold];
+    let (loaded, opens) = fork_opens(|| cat.load_faces_within(&asked, size));
+    assert_eq!(opens, 1, "load_faces_within");
+    let [first, other, none, regular, again] = <[_; 5]>::try_from(loaded).unwrap();
+    let first = first.unwrap();
+    assert_eq!(&*first.bytes, fonts[2]);
+    assert_eq!(&*other.unwrap().bytes, plain);
+    assert!(matches!(none, Err(FontFileError::NotAFont)));
+    assert_eq!(&*regular.unwrap().bytes, fonts[0]);
+    assert!(Arc::ptr_eq(&first.bytes, &again.unwrap().bytes), "a face asked for twice has its bytes once");
+
+    // A fork one byte over the limit is refused for each of its faces, after one read.
+    let case = cat.styles("Case");
+    let (refused, opens) = fork_opens(|| cat.load_faces_within(&case, size - 1));
+    assert_eq!((refused.len(), opens), (3, 1));
+    for refused in refused {
+        assert!(matches!(refused, Err(FontFileError::TooLarge { size: s, max }) if s == size && max == size - 1));
+    }
+}
+
+/// The one read of a suitcase is checked against the confined folder, for each face it is for.
+#[cfg(unix)]
+#[test]
+fn the_faces_of_a_confined_suitcase_are_refused_together_once_a_link_takes_the_folders_place() {
+    let root = temp("confined-suitcase-faces");
+    let _remove = RemoveOnDrop(root.clone());
+    let (picked, elsewhere) = (root.join("picked"), root.join("elsewhere"));
+    let fonts = [("Regular", 400), ("Bold", 700)].map(|(style, weight)| font(&spec("Case", style, weight)));
+    for dir in [picked.join("sub"), elsewhere.clone()] {
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::suitcase::tests::write_suitcase(&dir.join("Case"), &fonts);
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    let faces = cat.styles("Case");
+    let (loaded, opens) = fork_opens(|| cat.load_faces_within(&faces, u64::MAX));
+    assert_eq!((loaded.iter().filter(|face| face.is_ok()).count(), opens), (2, 1));
+
+    std::fs::remove_dir_all(picked.join("sub")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, picked.join("sub")).unwrap();
+    let (refused, opens) = fork_opens(|| cat.load_faces_within(&faces, u64::MAX));
+    assert_eq!((refused.len(), opens), (2, 1));
+    for refused in refused {
+        assert!(matches!(refused, Err(FontFileError::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied));
+    }
+}
+
 /// A suitcase font keeps its bytes in the file's resource fork, which is read apart from the file's data.
 #[cfg(target_os = "macos")]
 #[test]
