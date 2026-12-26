@@ -234,3 +234,15 @@ fn a_flatpark_flatpak_is_externally_managed_without_asking_its_remotes() {
     assert!(found.externally_managed);
     assert_eq!(found.origin.as_deref(), Some("flatpark"));
 }
+
+/// An app redistributed under its own MSI publisher is found by that publisher, not by ours.
+#[trial]
+fn an_installer_entry_must_carry_the_apps_own_publisher() {
+    let official = App::by_id("photocraft").unwrap();
+    let own = App { publisher: "Someone Else Ltd", ..*official };
+    assert!(is_installer_entry(&own, own.name, "Someone Else Ltd"));
+    assert!(!is_installer_entry(&own, own.name, crate::app::PUBLISHER));
+    assert!(is_installer_entry(official, official.name, crate::app::PUBLISHER));
+    assert!(!is_installer_entry(official, official.name, "Someone Else Ltd"));
+    assert!(!is_installer_entry(&own, "Another App", "Someone Else Ltd"));
+}
