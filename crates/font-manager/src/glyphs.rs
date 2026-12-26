@@ -149,7 +149,7 @@ pub struct CellInfo {
 /// cells a face has. Apps plug in their own.
 pub trait GlyphSource: Send + Sync {
     /// The cells of a category: characters in code point order, then unencoded glyphs. `"Entire Font"` is every
-    /// cell; any other id is a [`CATEGORIES`] id or one of the source's [`categories`](GlyphSource::categories).
+    /// cell; any other id is one the source [offers](GlyphSource::category_groups).
     fn cells(&self, family: &str, style: &str, category: &str) -> Vec<GlyphCell>;
     /// The glyph of a character or glyph id in the face, `px` pixels tall, as an image for a texture; `None` when
     /// the face lacks it. The panel tints the image with the text colour, so a glyph is white with its coverage in
@@ -169,6 +169,13 @@ pub trait GlyphSource: Send + Sync {
         let _ = (family, style);
         Vec::new()
     }
+    /// The category list in groups of (id, shown name), with a separator between two groups. Read on every pass. It
+    /// always holds `"Entire Font"`, which the panel falls back to when the list no longer has the chosen category.
+    /// One group unless the source overrides it: [`CATEGORIES`], then [`categories`](GlyphSource::categories).
+    fn category_groups(&self, words: &GlyphsWords, family: &str, style: &str) -> Vec<Vec<(String, String)>> {
+        let shared = CATEGORIES.iter().map(|id| ((*id).to_owned(), words.category_name(id).to_owned()));
+        vec![shared.chain(self.categories(family, style)).collect()]
+    }
     /// Glyph id and name, a note line, dimmed, alternates; called for shown cells only.
     fn describe(&self, family: &str, style: &str, cell: GlyphCell) -> CellInfo {
         let _ = (family, style, cell);
@@ -186,7 +193,7 @@ pub trait GlyphSource: Send + Sync {
 #[serde(default)]
 #[non_exhaustive]
 pub struct GlyphsPanelSettings {
-    /// The chosen category, one of [`CATEGORIES`] or a category the source offers.
+    /// The chosen category, one the source [offers](GlyphSource::category_groups).
     pub category: String,
     /// The cell size as a multiple of the medium thumbnail, within [`ZOOM`]; a missing or unusable value is the
     /// zoom's default.
@@ -606,18 +613,20 @@ impl<'a> GlyphsPanel<'a> {
             let face = (face_family.as_str(), face_style.as_str());
 
             // A category the face no longer offers shows the whole font.
-            let extra = source.categories(face.0, face.1);
-            if !CATEGORIES.contains(&state.category.as_str()) && !extra.iter().any(|(id, _)| *id == state.category) {
+            let groups = source.category_groups(&words, face.0, face.1);
+            if !groups.iter().flatten().any(|(id, _)| *id == state.category) {
                 state.category = CATEGORIES[0].to_owned();
             }
             let mut category = state.category.clone();
             let mut category_controls = |ui: &mut Ui| {
                 Text::new(words.show.clone()).show(ui);
-                let entries: Vec<Entry<String>> = CATEGORIES
-                    .iter()
-                    .map(|name| Entry::new((*name).to_owned(), words.category_name(name).to_owned()))
-                    .chain(extra.iter().map(|(id, name)| Entry::new(id.clone(), name.clone())))
-                    .collect();
+                let mut entries: Vec<Entry<String>> = Vec::new();
+                for group in groups.iter().filter(|group| !group.is_empty()) {
+                    if !entries.is_empty() {
+                        entries.push(Entry::separator());
+                    }
+                    entries.extend(group.iter().map(|(id, name)| Entry::new(id.clone(), name.clone())));
+                }
                 Select::new(words.category.clone(), Bind::bound(&mut category), &entries)
                     .id(picker_ids.with("category"))
                     .sizing(Sizing::FillWidth)

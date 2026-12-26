@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use craft_font_manager::glyphs::{CellInfo, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings};
+use craft_font_manager::glyphs::{CellInfo, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings, GlyphsWords};
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::testing::pointer;
@@ -461,4 +461,45 @@ fn opening_and_resizing_build_the_tiles_in_view_however_many_glyphs_the_font_has
     assert!(small_open < 1000, "opening builds fewer tiles than the font's 1000 glyphs: {small_open}");
     assert_eq!(large_open, small_open, "opening over a font ten times larger builds the same tiles");
     assert_eq!(large_resize, small_resize, "resizing over a font ten times larger builds the same tiles");
+}
+
+/// Offers its categories in groups, one of them empty, in place of the shared list.
+struct Grouped;
+
+impl GlyphSource for Grouped {
+    fn cells(&self, _: &str, _: &str, category: &str) -> Vec<GlyphCell> {
+        if category == "Entire Font" { vec![GlyphCell::Char('A'), GlyphCell::Char('B')] } else { vec![GlyphCell::Char('B')] }
+    }
+
+    fn glyph(&self, _: &str, _: &str, _: GlyphCell, _: u32) -> Option<ColorImage> {
+        None
+    }
+
+    fn category_groups(&self, words: &GlyphsWords, _: &str, _: &str) -> Vec<Vec<(String, String)>> {
+        let entry = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+        vec![vec![entry("Entire Font", words.category_name("Entire Font"))], Vec::new(), vec![entry("feature:frac", "Fractions")]]
+    }
+}
+
+#[trial]
+fn a_source_replaces_the_category_list_and_a_category_it_lacks_shows_the_entire_font() {
+    let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));
+    settings.borrow_mut().category = "Ornaments".to_owned();
+    let held = Rc::clone(&settings);
+    let (mut family, mut style) = ("Plain".to_owned(), "Regular".to_owned());
+    let mut fx = Fixture::new(move |ui| {
+        let mut settings = held.borrow_mut();
+        GlyphsPanel::new("Glyphs", &Grouped, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *settings)).show(ui);
+    });
+    fx.in_room(Room::Window).settle();
+    assert_eq!(settings.borrow().category, "Entire Font", "a saved category that is no longer offered");
+    assert!(visible(&fx, 'A'));
+
+    let category = fx.by_label("Category").expect("the category list");
+    fx.click(&category).settle();
+    assert!(fx.by_label("Punctuation").is_none(), "the shared list is replaced");
+    let fractions = fx.by_label("Fractions").expect("the source's own category");
+    fx.click(&fractions).settle();
+    assert_eq!(settings.borrow().category, "feature:frac");
+    assert!(!visible(&fx, 'A') && visible(&fx, 'B'), "the grid shows the picked category's cells");
 }

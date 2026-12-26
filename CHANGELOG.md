@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: a Glyphs panel source can offer its own category list in groups
+
+- `GlyphSource::category_groups` returns the category list in groups; the panel draws a separator between them. Without
+  it the list stays as it was: `CATEGORIES`, then the source's `categories`.
+
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
