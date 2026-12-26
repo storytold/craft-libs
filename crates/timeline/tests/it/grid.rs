@@ -62,6 +62,114 @@ impl TimeDivisions for Noted {
     }
 }
 
+/// The time shift of a clip from 1 s to 3.4 s, so not a whole number of cells long, dragged right by `points` on a
+/// lane with one-second cells and a point target at each of `targets`.
+fn moved_on_the_grid(points: f32, targets: &[Tick]) -> Tick {
+    use craft_behavior::EditEvent;
+    use craft_timeline::ui::{ClipLane, TimelineTool, TimelineView};
+    use craft_timeline::{ClipEdit, ClipId, ClipInfo, FrameRate, TimeFormat, TrackId};
+    use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+
+    let committed = std::rc::Rc::new(std::cell::Cell::new(None));
+    let captured = committed.clone();
+    let targets = targets.to_vec();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut snap = SnapTargets::new();
+        snap.extend(targets.iter().copied());
+        snap.grid(Arc::new(super::track_groups::Seconds));
+        let clips = [ClipInfo {
+            id: ClipId(1),
+            track: TrackId(1),
+            range: TimeRange::from_bounds(seconds(1.0), seconds(3.4)),
+            name: "Take",
+            enabled: true,
+            ..Default::default()
+        }];
+        let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+        let shown = TimelineView::new("Time", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+            .strip()
+            .show(ui, |ui, _| ClipLane::new(&clips).tool(TimelineTool::Selection).snap(Some(&snap)).show(ui));
+        if let Some(EditEvent::Commit { after: ClipEdit::Move { delta, .. }, .. }) = shown.inner.and_then(|lane| lane.edit) {
+            captured.set(Some(delta));
+        }
+    });
+    fixture.room(egui::vec2(900.0, 160.0)).settle();
+    let from = fixture.by_label("Take").expect("the clip").center();
+    fixture.drag_at(from, egui::vec2(points, 0.0));
+    committed.get().expect("the drag commits a move")
+}
+
+/// A move with a grid leaves the clip's start on a grid line, whether the grid carried it there or the pointer did,
+/// though the clip's end then falls between two lines. A point target within reach of the end still wins over a start
+/// that the grid did not move.
+#[trial]
+fn a_moved_clip_keeps_its_start_on_the_grid_unless_its_end_reaches_a_target() {
+    let start = seconds(1.0);
+    let cell = seconds(1.0);
+    // 56 points are 0.7 s: the start is between two lines and the grid carries it to one.
+    let carried = moved_on_the_grid(56.0, &[]);
+    assert!(carried > Tick::ZERO && (start + carried).0 % cell.0 == 0, "carried to a line: {carried:?}");
+    // 80 points are one cell: the pointer itself leaves the start on a line.
+    assert_eq!(moved_on_the_grid(80.0, &[]), cell, "the start is on a line already: the end's cell edge does not pull it off");
+    // The end lands at 4.4 s, 4 points short of the target.
+    let target = seconds(4.45);
+    assert_eq!(moved_on_the_grid(80.0, &[target]), target - seconds(3.4), "the end is on the target");
+}
+
+/// The committed time shift and the snap a held drag reports, for a clip from 1 s to 3.4 s dragged by `points` on a
+/// lane with a point target at `target` and no grid.
+fn moved_to_a_target(points: f32, target: Tick) -> (Tick, Option<Tick>) {
+    use craft_behavior::EditEvent;
+    use craft_timeline::ui::{ClipLane, TimelineTool, TimelineView};
+    use craft_timeline::{ClipEdit, ClipId, ClipInfo, FrameRate, TimeFormat, TrackId};
+    use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+
+    let committed = std::rc::Rc::new(std::cell::Cell::new(None));
+    let snapped = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (captured, seen) = (committed.clone(), snapped.clone());
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut snap = SnapTargets::new();
+        snap.extend([target]);
+        let clips = [ClipInfo {
+            id: ClipId(1),
+            track: TrackId(1),
+            range: TimeRange::from_bounds(seconds(1.0), seconds(3.4)),
+            name: "Take",
+            enabled: true,
+            ..Default::default()
+        }];
+        let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+        let shown = TimelineView::new("Time", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+            .strip()
+            .show(ui, |ui, _| ClipLane::new(&clips).tool(TimelineTool::Selection).snap(Some(&snap)).show(ui));
+        let Some(lane) = shown.inner else { return };
+        seen.set(lane.events.snapped_at);
+        if let Some(EditEvent::Commit { after: ClipEdit::Move { delta, .. }, .. }) = lane.edit {
+            captured.set(Some(delta));
+        }
+    });
+    fixture.room(egui::vec2(900.0, 160.0)).settle();
+    let from = fixture.by_label("Take").expect("the clip").center();
+    let to = from + egui::vec2(points, 0.0);
+    fixture.drag_hold_at(from, to - from);
+    let held = snapped.get();
+    fixture.release_at(to);
+    (committed.get().expect("the drag commits a move"), held)
+}
+
+/// A move stops at zero. A snap it can then not reach is not reported, whether the clip's start or its end found it,
+/// so no snap line is drawn at a time where the clip is not.
+#[trial]
+fn a_move_stopped_at_zero_reports_no_snap_it_did_not_reach() {
+    let to_zero = -seconds(1.0);
+    // The end is 2 points from a target at 2 s, which would put the start 0.4 s before zero.
+    assert_eq!(moved_to_a_target(-110.0, seconds(2.0)), (to_zero, None), "the end's target");
+    // The start is 2 points from a target before zero.
+    assert_eq!(moved_to_a_target(-118.0, seconds(-0.5)), (to_zero, None), "the start's target");
+    // A target at zero is where the clip stops.
+    assert_eq!(moved_to_a_target(-78.0, Tick::ZERO), (to_zero, Some(Tick::ZERO)), "a target the clip is on");
+}
+
 /// The ruler hands the view's divisions the room its labels take, from its own type: a finite room wider than the gap
 /// its ticks keep, so a host's grid numbers its bars by the ruler's labels and keeps no size of its own.
 #[trial]

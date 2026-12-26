@@ -3297,14 +3297,16 @@ impl Lane<'_> {
                     let raw = if self.live_moves && self.snap.is_some_and(SnapTargets::quantises) { moved } else { self.rate_snap(moved) };
                     // The moved clips' own edges are no targets: they move with the drag.
                     let (start, start_hit) = self.snapped(first + raw, &pressed.moving);
-                    let (offset, hit) = if start != first + raw {
-                        (start - first, start_hit)
-                    } else {
-                        let (end, end_hit) = self.snapped(last + raw, &pressed.moving);
-                        (end - last, end_hit)
-                    };
+                    let (end, end_hit) = self.snapped(last + raw, &pressed.moving);
+                    // The end places the clips only where it found a target and the start neither found one nor moved
+                    // to the grid. A start on a target or a grid line has snapped without moving: a cut or cell edge
+                    // near the end would pull the clips off it.
+                    let by_end = end_hit.is_some() && start_hit.is_none() && start == first + raw;
+                    let (offset, hit) = if by_end { (end - last, end_hit) } else { (start - first, start_hit) };
+                    // A move stops at zero: a target it then does not reach is no snap.
+                    let stopped = offset.max(-first);
                     // Shift moves to another track only: the clips keep their time, and nothing snaps.
-                    let (delta, hit) = if mods.shift { (Tick::ZERO, None) } else { (offset.max(-first), hit) };
+                    let (delta, hit) = if mods.shift { (Tick::ZERO, None) } else { (stopped, hit.filter(|_| stopped == offset)) };
                     let edit = ClipEdit::Move {
                         clips: pressed.moving.clone(),
                         delta,

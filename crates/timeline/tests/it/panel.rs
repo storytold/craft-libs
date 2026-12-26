@@ -2673,6 +2673,34 @@ fn a_clip_move_keeps_its_origin_track_over_a_different_track() {
     assert_move_origin(&panel, V1);
 }
 
+/// How far after clip 1's end the snap trial's third clip starts, in seconds: within the snap reach at the panel's zoom.
+const NEAR_SECONDS: f64 = 0.2;
+
+/// The time shift of clip 1 dragged straight up from V1 to V2 with snapping on, where clip 2 (on A1) starts at
+/// `other_start` seconds and a third clip starts [`NEAR_SECONDS`] after clip 1's end.
+fn straight_up_shift(other_start: f64) -> Tick {
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.snap = true;
+        sequence.clips[1].2 = span(other_start, other_start + 1.0);
+        sequence.clips.push((ClipId(3), A1, span(6.0 + NEAR_SECONDS, 8.0)));
+    });
+    let (from, to) = (panel.at(V1, CLIP_START_SECONDS + 1.0), panel.at(V2, CLIP_START_SECONDS + 1.0));
+    panel.fixture.drag_hold_at(from, to - from);
+    panel.fixture.release_at(to);
+    let (delta, track_delta) = committed_shift(&panel).expect("the drag commits a move");
+    assert_ne!(track_delta, 0, "premise: the drag reaches another track");
+    delta
+}
+
+/// A clip that starts where another clip starts keeps its time when it is dragged straight to another track: its start
+/// is on a snap target already, so a cut within reach of its end does not pull it off.
+#[trial]
+fn a_clip_whose_start_is_on_a_target_is_not_pulled_to_one_near_its_end() {
+    assert_ne!(straight_up_shift(CLIP_START_SECONDS + 1.5), Tick::ZERO, "premise: with its start on no target, the end snaps to the cut near it");
+    assert_eq!(straight_up_shift(CLIP_START_SECONDS), Tick::ZERO, "the start is on the other clip's start: the clip keeps its time");
+}
+
 #[trial]
 fn a_shift_drag_moves_a_clip_to_another_track_without_changing_its_time() {
     let mut panel = panel();
