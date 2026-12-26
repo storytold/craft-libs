@@ -23,12 +23,12 @@ use super::types::{BITMAP, EMF, EPS, HTML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_
 use super::types::{ClipboardError, ClipboardImage, Flavor};
 
 /// The slow part of a read, run off the UI thread ([`ClipboardBackend::read_later`]); `None` when it reads nothing.
-/// On macOS [`SystemClipboard`]'s may ask the pasteboard, so there it must run on the thread that draws.
+/// On macOS `SystemClipboard`'s may ask the pasteboard, so there it must run on the thread that draws.
 pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
 
 /// The slow part of a read, run off the UI thread ([`ClipboardBackend::try_read_later`]); `Ok(None)` when it reads
 /// nothing, and the read's error (an image over the limit, a busy clipboard) when it fails. On macOS
-/// [`SystemClipboard`]'s may ask the pasteboard, so there it must run on the thread that draws.
+/// `SystemClipboard`'s may ask the pasteboard, so there it must run on the thread that draws.
 pub type TryLaterRead = Box<dyn FnOnce() -> Result<Option<Flavor>, ClipboardError> + Send>;
 
 /// A flavor and the clipboard text the backend observed when it acquired that flavor's bytes.
@@ -206,14 +206,14 @@ pub trait ClipboardBackend: Send {
     /// As [`read`](Self::read), but the slow part (the Wayland pipe, a DIB conversion) is left in the returned
     /// closure, which runs off the UI thread. Reads now and wraps the result by default.
     ///
-    /// On macOS run [`SystemClipboard`]'s closure on the thread that draws: the pasteboard is not safe across threads.
+    /// On macOS run `SystemClipboard`'s closure on the thread that draws: the pasteboard is not safe across threads.
     fn read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<LaterRead>, ClipboardError> {
         Ok(self.read(mimes, limit)?.map(|flavor| Box::new(move || Some(flavor)) as LaterRead))
     }
     /// As [`read_later`](Self::read_later), but the closure returns the read's error (an image over `limit`, a busy
     /// clipboard) instead of `None`, so a paste can report it. Reads now and wraps the result by default.
     ///
-    /// On macOS run [`SystemClipboard`]'s closure on the thread that draws: the pasteboard is not safe across threads.
+    /// On macOS run `SystemClipboard`'s closure on the thread that draws: the pasteboard is not safe across threads.
     fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
         Ok(self.read(mimes, limit)?.map(|flavor| Box::new(move || Ok(Some(flavor))) as TryLaterRead))
     }

@@ -518,8 +518,8 @@ impl ClipboardBackend for CallerOnly {
     }
 }
 
-// NSPasteboard is not safe to use from two threads: a probe asking on its worker while the app pasted crashed
-// EffectCraft.
+// NSPasteboard is not safe to use from two threads, so a backend that says only its caller may ask it must never be
+// asked on a thread of the probe's own.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_caller_thread_clipboard_is_only_asked_by_the_caller() {
