@@ -927,12 +927,18 @@ pub(crate) struct UnitChoices {
 
 /// The pixel or length unit whose serialized name is `id`, the form a [`Param::keep_typed_unit`] row keeps it in.
 fn length_unit(id: &str) -> Option<UnitKind> {
-    let kind: UnitKind = serde_json::from_value(id.into()).ok()?;
-    (kind == UnitKind::Pixels || kind.per_inch(UnitKind::POINTS_PER_INCH).is_some()).then_some(kind)
+    serde_json::from_value(id.into()).ok().filter(|kind| is_length(*kind))
 }
 
-/// `kind` as [`length_unit`] reads it back.
+fn is_length(kind: UnitKind) -> bool {
+    kind == UnitKind::Pixels || kind.per_inch(UnitKind::POINTS_PER_INCH).is_some()
+}
+
+/// `kind` as [`length_unit`] reads it back; `None` for a kind that is no length, which a host's codec can report.
 pub(crate) fn unit_value(kind: UnitKind) -> Option<FieldValue> {
+    if !is_length(kind) {
+        return None;
+    }
     serde_json::to_value(kind).ok()?.as_str().map(|id| FieldValue::Text(id.to_owned()))
 }
 
@@ -1504,7 +1510,8 @@ impl Param {
     }
 
     /// The most decimals a `Number` row with a [`length`](Param::length) shows, without trailing zeros, in place of its
-    /// shown unit's own. The value keeps what was typed. Other rows are unchanged.
+    /// shown unit's own. The value keeps what was typed. A row with a [`codec`](Param::codec) shows the codec's decimals.
+    /// Other rows are unchanged.
     #[must_use]
     pub fn length_decimals(mut self, places: usize) -> Self {
         self.options.get_or_insert_default().length_decimals = Some(places);
