@@ -396,3 +396,31 @@ fn the_auto_collapse_row_follows_the_setting_and_reports_the_event() {
     fixture.click(&auto).idle(3);
     assert_eq!(*events.borrow(), vec![DockEvent::ToggleAutoCollapse], "the row reports the host's event");
 }
+
+/// With the option on, the menu of a docked column's bar ends with the host's tab rows and names its first row as the
+/// tab and icon menus do; that row still collapses or expands the column. With the option off it keeps its own two rows
+/// (storytold/photocraft#27817).
+#[trial]
+fn a_column_bar_s_menu_ends_with_the_host_s_tab_rows() {
+    let collapsed = |workspace: &Held| {
+        matches!(&workspace.borrow().layout().root, Some(Node::Split { first, .. })
+        if matches!(&**first, Node::Dock { columns, .. } if columns[0].iconic))
+    };
+    let open_menu = |fixture: &mut Fixture| {
+        let bar = fixture.by_label("Move panel column").expect("the column's bar");
+        right_click(fixture, bar.center());
+        fixture.by_role(Role::MENU_ITEM).into_iter().filter_map(|row| fixture.tree().name_of(row.node).map(str::to_owned)).collect::<Vec<_>>()
+    };
+    for (iconic, first) in [(false, "Collapse to Icons"), (true, "Expand Panels")] {
+        let (mut fixture, workspace, _flyout, _events) = bed(option_on(), Specs::default(), iconic, false);
+        assert_eq!(open_menu(&mut fixture), [first, "Auto-Collapse Iconic Panels", HOST_ROW]);
+        let row = fixture.by_label(first).expect("the menu's first row");
+        fixture.click(&row).idle(3);
+        assert_eq!(collapsed(&workspace), !iconic, "{first} acts on the column");
+
+        let (mut fixture, ..) = bed(DockConfig::default(), Specs::default(), iconic, false);
+        let rows = open_menu(&mut fixture);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(!rows.iter().any(|row| row == first || row == HOST_ROW), "the bar keeps its own menu without the option: {rows:?}");
+    }
+}

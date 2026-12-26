@@ -2,8 +2,8 @@
 
 use super::divider::{self, Divider, Drag};
 use super::dock_column::{
-    BarRecord, CHEVRON, ColumnArrow, ColumnBar, bar_band, bar_slots, card_bar_style, card_rect, card_style, column_grip, describe_chevron,
-    paint_card, paint_chevron, register_edges, show_bar,
+    BarRecord, CHEVRON, ColumnArrow, ColumnBar, ColumnRowsFn, bar_band, bar_slots, card_bar_style, card_rect, card_style, column_grip,
+    describe_chevron, paint_card, paint_chevron, register_edges, show_bar,
 };
 use super::group::GripMarks;
 use super::{
@@ -350,6 +350,11 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// the menu is open.
     #[prop]
     icon_menu_after: Option<IconRowsFn<'a, P>>,
+    /// The rows the host puts at the end of the menu of the column's own bar, whose first row then has the name it has
+    /// in the tab menu (Collapse to Icons, Expand Panels). Command rows run by themselves; the rows are built only while
+    /// the menu is open.
+    #[prop]
+    column_menu_after: Option<ColumnRowsFn<'a>>,
     /// Whether the host lets a dock command run on the icon's panel: `false` greys the column's own row for it in the
     /// icon's menu (`CollapseToIcons`, `AutoCollapse`). Every command runs without one.
     #[prop]
@@ -435,6 +440,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             front: None,
             icon_menu: None,
             icon_menu_after: None,
+            column_menu_after: None,
             icon_command_enabled: None,
             icon_picked: None,
         }
@@ -1170,6 +1176,7 @@ impl<P: Value + Hash + Debug + 'static> Container for IconicColumn<'_, P> {
         }
         let (column, spec, auto_collapse) = (self.column, self.spec, self.auto_collapse);
         let band = bar_band(ui, self.bar_rect, self.edge);
-        self.record = show_bar(ui, band, self.expanded(), auto_collapse, ColumnArrow::Collapse, true, column_grip(column, spec, cx));
+        let after = self.column_menu_after;
+        self.record = show_bar(ui, band, self.expanded(), auto_collapse, ColumnArrow::Collapse, true, after, column_grip(column, spec, cx));
     }
 }
