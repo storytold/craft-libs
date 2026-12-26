@@ -1902,6 +1902,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   on a line is refused until the caller clears `Shape::arrowheads`. `write_cmx` leaves them out and sets
   `Written::left_out`.
 
+### craft-timeline: a short time typed in audio samples fills from the right
+
+- In the audio samples display, `parse_time`, `parse_frames` and so `TimecodeField` take fewer than four fields: `480`
+  is 480 samples, `1:00` is one second and `+480` is 480 samples later. They refused anything but
+  hours:minutes:seconds:samples. No call changes.
+
 ### craft-cdr: two-color pattern, color bitmap and texture fills read as tiles
 
 - `Shape::tiles` (`Tiles`) holds such a fill of a `.cdr` drawing from version 6: the picture, the matrix of the first tile
