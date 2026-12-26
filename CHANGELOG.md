@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas: a middle drag can pan over controls
+
+- `MiddlePress::CanvasOverControls`: a middle drag also pans the view where it begins on a control over the artwork that
+  would hold the press, such as a guide. For an app whose controls there do nothing with the middle button. Scroll bars
+  keep the press, and a middle-button autoscroll is unchanged. The default, `MiddlePress::Canvas`, is as before.
+
 ### craft-suite-account, craft-atomic: a lock file is not opened through a link
 
 - A symbolic link in place of a lock file is refused, so the file it names is neither opened nor created. The account

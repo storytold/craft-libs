@@ -5,9 +5,9 @@ use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{Axis, CancelReason, CanvasView, GESTURE_GAP, MotionMode, PixelSize, ZoomFloor, ZoomScheme};
 use craft_keymap::{Mods, Platform};
 use craft_ui::canvas::{
-    Autoscroll, Canvas, CanvasSpace, CanvasTool, Guide, GuideKey, MiddleAutoscrollFeel, MiddleButton, Momentary, MomentaryCommands, MomentaryTool,
-    NavigationOptions, PixelRect, RasterSource, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, ViewCommands, ViewRequest, WheelAction,
-    WheelNavigation, WheelScheme, tool_pass,
+    Autoscroll, Canvas, CanvasSpace, CanvasTool, Guide, GuideKey, MiddleAutoscrollFeel, MiddleButton, MiddlePress, Momentary, MomentaryCommands,
+    MomentaryTool, NavigationOptions, PixelRect, RasterSource, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, ViewCommands, ViewRequest,
+    WheelAction, WheelNavigation, WheelScheme, tool_pass,
 };
 use craft_ui::canvas_controls::Guides;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -648,9 +648,10 @@ type LatchRig = (Fixture, Rc<Cell<CanvasView>>, Rc<Cell<Option<egui::Id>>>);
 
 /// A canvas over a large document whose middle button latches a scroll: the fixture, the view it shows and the
 /// canvas's id.
-fn latch_rig() -> LatchRig {
+fn latch_rig(middle_press: MiddlePress) -> LatchRig {
     let mut options = NavigationOptions::default();
     options.middle_button = MiddleButton::AutoScroll;
+    options.middle_press = middle_press;
     let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
     let canvas = Rc::new(Cell::new(None));
     let (shown, seen) = (Rc::clone(&view), Rc::clone(&canvas));
@@ -735,17 +736,19 @@ fn scrolls(fixture: &mut Fixture, view: &Cell<CanvasView>) -> bool {
 
 #[trial]
 fn middle_press_move_and_release_in_one_frame_latches_at_the_press() {
-    let (mut fixture, view, _) = latch_rig();
-    let at = view.get().rect.center();
-    let below = at + Vec2::new(0.0, 80.0);
-    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: Modifiers::NONE };
-    fixture.frame(vec![pointer::moved(at), button(at, true), pointer::moved(below), button(below, false)]);
-    assert!(scrolls(&mut fixture, &view), "the pointer remains below the initial anchor");
+    for middle_press in [MiddlePress::Canvas, MiddlePress::CanvasOverControls] {
+        let (mut fixture, view, _) = latch_rig(middle_press);
+        let at = view.get().rect.center();
+        let below = at + Vec2::new(0.0, 80.0);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: Modifiers::NONE };
+        fixture.frame(vec![pointer::moved(at), button(at, true), pointer::moved(below), button(below, false)]);
+        assert!(scrolls(&mut fixture, &view), "{middle_press:?}: the pointer remains below the initial anchor");
+    }
 }
 
 #[trial]
 fn a_latched_middle_scroll_ends_on_escape_a_second_press_or_the_wheel_and_a_held_press_scrolls_until_its_release() {
-    let (mut fixture, view, canvas) = latch_rig();
+    let (mut fixture, view, canvas) = latch_rig(MiddlePress::Canvas);
     let anchor = view.get().rect.center();
     let below = anchor + Vec2::new(0.0, 80.0);
     // A middle click latches the scroll; the pointer resting below the anchor, past the dead zone, scrolls the view.
@@ -2907,6 +2910,44 @@ fn middle_pan_reaches_the_release_position_on_background_and_content() {
         assert_eq!(view.get().center, expected, "the drag ends at the release point (content: {over_content})");
         fixture.idle(2);
         assert_eq!(view.get().center, expected, "the release displacement is applied once");
+    }
+}
+
+/// A guide over the artwork holds a middle press it does nothing with, so the view stays. Where the canvas's
+/// navigation says such controls let the pan through, the same drag pans the view and the guide stays where it is.
+#[trial]
+fn a_middle_drag_begun_on_a_control_pans_where_the_navigation_says_so() {
+    for (middle_press, pans) in [(MiddlePress::Canvas, false), (MiddlePress::CanvasOverControls, true)] {
+        let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+        let guides = Rc::new(RefCell::new(vec![Guide::new(GuideKey::new(1), Axis::Y, 2000.0)]));
+        let (shown, held) = (Rc::clone(&view), Rc::clone(&guides));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut given = shown.get();
+            given.rect = ui.available_rect_before_wrap();
+            let mut navigation = NavigationOptions::default();
+            navigation.middle_press = middle_press;
+            let id = egui::Id::unique("canvas");
+            let canvas = Canvas::new("Canvas").id(id).document(Size::new(4000.0, 4000.0)).view(given).navigation(navigation);
+            let canvas = canvas.show(ui, |ui, body| {
+                Guides::new("Guides", id, Bind::bound(&mut *held.borrow_mut())).interactive(true).show_at(ui, body.rect);
+            });
+            shown.set(canvas.output.view.unwrap_or(given));
+        });
+        fixture.settle();
+        let start = view.get();
+        // The guide runs down the middle of the view.
+        let at = start.rect.center();
+        let travel = Vec2::new(40.0, 20.0);
+        middle(&mut fixture, at, true);
+        for step in 1..=4 {
+            fixture.frame(vec![pointer::moved(at + travel * (step as f32 / 4.0))]);
+        }
+        middle(&mut fixture, at + travel, false);
+        fixture.idle(2);
+        let dragged = start.center - craft_behavior::kurbo::Vec2::new(f64::from(travel.x), f64::from(travel.y));
+        let expected = if pans { dragged } else { start.center };
+        assert_eq!(view.get().center, expected, "{middle_press:?}");
+        assert_eq!(guides.borrow()[0].position, 2000.0, "{middle_press:?}: the guide stays");
     }
 }
 

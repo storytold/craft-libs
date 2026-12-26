@@ -1176,7 +1176,8 @@ impl<'a> Canvas<'a> {
     }
 
     /// A middle press over content may not reach the background arena. The innermost canvas at the press
-    /// origin can own the fallback, but not a bar or a control that actually holds the middle press.
+    /// origin can own the fallback, but not a bar, or, except under [`MiddlePress::CanvasOverControls`], a control that
+    /// actually holds the middle press.
     fn middle_drag_over_content(&self, cx: &Cx<'_, Self>, motion: &mut ViewMotion) -> (Vec2, bool) {
         let ctx = &cx.response.ctx;
         let input = crate::runtime::pointer::frame(ctx);
@@ -1229,8 +1230,12 @@ impl<'a> Canvas<'a> {
         let (Some(content), Some(at)) = (motion.middle_content.as_mut(), input.pos) else {
             return (released / scale, false);
         };
-        // A part holding this button owns it even when it doesn't belong to the canvas background.
-        if content.last_drag_pos.is_none() && content.hit_owners.iter().any(|id| crate::runtime::pointer::pressed_part(ctx, *id).is_some()) {
+        // A part holding this button owns it even when it doesn't belong to the canvas background, unless the navigation
+        // says such controls do nothing with it.
+        if self.navigation.middle_press != MiddlePress::CanvasOverControls
+            && content.last_drag_pos.is_none()
+            && content.hit_owners.iter().any(|id| crate::runtime::pointer::pressed_part(ctx, *id).is_some())
+        {
             motion.middle_content = None;
             return (released / scale, false);
         }
@@ -1263,13 +1268,13 @@ impl<'a> Canvas<'a> {
     /// autoscroll instead, and under [`MiddlePress::Tool`] every middle press is the tool's. Only `settle` asks, which
     /// runs for a canvas with a view only, so a canvas without one never pans and never starts an autoscroll.
     fn middle_pans(&self, on_region: bool) -> bool {
-        self.navigation.middle_press == MiddlePress::Canvas && (on_region || self.navigation.middle_button != MiddleButton::AutoScroll)
+        self.navigation.middle_press.is_canvas() && (on_region || self.navigation.middle_button != MiddleButton::AutoScroll)
     }
 
     /// Whether a middle press on the background, or on a tool region when `on_region`, starts the autoscroll: under
     /// [`MiddleButton::AutoScroll`], away from the tool regions, while the middle button is the canvas's.
     fn middle_autoscrolls(&self, on_region: bool) -> bool {
-        self.navigation.middle_press == MiddlePress::Canvas && !on_region && self.navigation.middle_button == MiddleButton::AutoScroll
+        self.navigation.middle_press.is_canvas() && !on_region && self.navigation.middle_button == MiddleButton::AutoScroll
     }
 
     /// The tool press on the background part or on the tool region that holds it.
@@ -1279,7 +1284,7 @@ impl<'a> Canvas<'a> {
     fn background_press(&self, cx: &Cx<'_, Self>) -> PressState {
         let (press, _) = self.pressed(cx);
         let middle = self.view.is_some()
-            && self.navigation.middle_press == MiddlePress::Canvas
+            && self.navigation.middle_press.is_canvas()
             && press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
         if middle { PressState::IDLE } else { press }
     }
