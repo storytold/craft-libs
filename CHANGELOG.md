@@ -85,6 +85,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   is longer than 0.000001 and 1/10,000 of the gap length searched for, as they did before outlines that touch got a
   shared anchor. They left out every such gap up to 0.000014 long.
 
+### craft-doc-binary: a cropped inline picture keeps its size
+
+- `read` shows a cropped inline picture at the size its file gives. The `mx` and `my` of [MS-DOC] `PICMID` are the ratio
+  of the final size to the uncropped one, so they count the crop already. The crop was taken off a second time, and a
+  picture with half its width cropped came out at half the width it should have.
+- `read` takes an `mx` or `my` under 1 % as it stands, for every inline picture. It was raised to 1 %. The least size
+  `read` and `write` give an inline picture is the 15 twips of the format in place of one point.
+- `write` stores that ratio for a cropped picture. It stored 100 %, which tells other apps to stretch what is left after
+  the crop over the uncropped size. A crop whose uncropped picture is larger than 22 inches no longer shrinks the
+  picture.
+- A crop that leaves less than 1 % of a side counts as it stands in `read` and `write`.
+- A cropped picture in a `.doc` file that an earlier `write` saved now opens at its uncropped size, which is the size
+  that file gives.
+
 ### craft-font-manager: the date of a font list comes from craft-i18n instead of chrono
 
 - The fonts panel and the font sources work out the day a font list was issued with `craft_i18n::DateTime`, which uses
@@ -226,6 +240,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   units.
 - What the list asked of the app is dropped with it: a chosen printer, a preset to apply, a contour to edit, a new
   spelling search. A shown refusal of OK stays in Hyperlink and Paragraph.
+
+### craft-behavior: a copy of an `EditHistory` shares the values of its steps
+
+- Cloning an `EditHistory` copies none of the values it keeps for undo and redo. Before, each `ui.dialog.set` list sent to
+  a full-window workspace copied every kept session, up to 100 undo steps with all their strokes, also when the list was
+  taken.
 
 ### craft-testkit: a loopback port a test can close and open again
 
@@ -429,6 +449,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New crate, `craft`'s `barcode` feature. `code128` gives the dark bars of an ASCII text and `qr` the dark modules of a
   QR Code, both on a grid of modules with the quiet zone included, so an app draws them as its own shapes at any size.
   Text a symbol cannot carry is an error that says why.
+
+### craft-artcraft-account: an app can erase the picture records of an account
+
+- `Records::erase` deletes an account's records of pictures, with their descriptions, while no other window can change
+  one and write it back. It returns how many records stay: those of pictures that are not done yet or that a window
+  works on, and damaged ones. An app that deleted the files in the records folder itself calls this instead.
+- A window that could not save its last change of a finished picture's record no longer writes that record back after
+  another window deleted it.
+- `Records::erase` and `Records::open` also delete the staging files that a crash left in the records folder. Such a
+  file could keep a description for good. `Records::open` leaves them, without an error, while another window changes
+  a record or when they cannot be deleted.
 
 ### craft-artcraft-account: making a picture from a description
 
