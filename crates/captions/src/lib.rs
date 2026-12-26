@@ -4,7 +4,7 @@
 //! - **Files:** [SubRip](srt) (`.srt`), [WebVTT](vtt) (`.vtt`), [Scenarist SCC](scc) (`.scc`,
 //!   CEA-608 pop-on, roll-up and paint-on on read; pop-on on write), [MacCaption MCC](mcc)
 //!   (`.mcc`, SMPTE ST 334-2 packets with CEA-608 and CEA-708), [EBU STL](stl) (`.stl`, EBU
-//!   Tech 3264), [ASS/SSA](ass) (`.ass`, `.ssa`), the legacy text formats [MicroDVD](microdvd) (`.sub`), [MPL2](mpl2) (`.mpl`), [SubViewer 2](subviewer) (`.sub`), [VPlayer](vplayer) (`.vpl`) and [SAMI](sami) (`.smi`) and [TTML](ttml) (`.ttml` IMSC1 Text profile, `.dfxp` DFXP) parse into a
+//!   Tech 3264), [ASS/SSA](ass) (`.ass`, `.ssa`), the legacy text formats [MicroDVD](microdvd) (`.sub`), [MPL2](mpl2) (`.mpl`), [SubViewer 2](subviewer) (`.sub`), [VPlayer](vplayer) (`.vpl`) and [SAMI](sami) (`.smi`), [LRC lyrics](lrc) (`.lrc`) and [TTML](ttml) (`.ttml` IMSC1 Text profile, `.dfxp` DFXP) parse into a
 //!   [`Document`] of [`Cue`]s and write back. Readers are forgiving (BOM, UTF-16, Windows-1252
 //!   fallback, CRLF/CR, missing SRT indexes, `,` or `.` milliseconds, missing hours, no blank
 //!   line between cues); writers are strict. WebVTT cue identifiers, cue settings, `<v Speaker>`
@@ -35,6 +35,7 @@ struct ReadmeExamples;
 pub mod ass;
 pub mod cea608;
 pub mod jacosub;
+pub mod lrc;
 pub mod mcc;
 pub mod microdvd;
 #[cfg(feature = "mov-text")]
@@ -98,10 +99,12 @@ pub enum Format {
     RealText,
     /// JACOsub scriptable subtitles.
     JacoSub,
+    /// LRC lyrics (start times only).
+    Lrc,
 }
 
 impl Format {
-    pub const ALL: [Format; 16] = [
+    pub const ALL: [Format; 17] = [
         Format::Srt,
         Format::WebVtt,
         Format::Scc,
@@ -118,6 +121,7 @@ impl Format {
         Format::Pjs,
         Format::RealText,
         Format::JacoSub,
+        Format::Lrc,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -137,6 +141,7 @@ impl Format {
             Format::Pjs => "PJS",
             Format::RealText => "RealText",
             Format::JacoSub => "JACOsub",
+            Format::Lrc => "LRC lyrics",
         }
     }
     pub fn extension(self) -> &'static str {
@@ -158,6 +163,7 @@ impl Format {
             Format::Pjs => "pjs",
             Format::RealText => "rt",
             Format::JacoSub => "jss",
+            Format::Lrc => "lrc",
         }
     }
     pub fn from_name(s: &str) -> Option<Format> {
@@ -178,6 +184,7 @@ impl Format {
             "pjs" => Some(Format::Pjs),
             "rt" | "realtext" => Some(Format::RealText),
             "jss" | "js" | "jacosub" => Some(Format::JacoSub),
+            "lrc" | "lyrics" => Some(Format::Lrc),
             _ => None,
         }
     }
@@ -339,6 +346,9 @@ pub fn detect(bytes: &[u8], ext: Option<&str>) -> Option<Format> {
     if realtext::is_realtext(head) {
         return Some(Format::RealText);
     }
+    if lrc::is_lrc(head) {
+        return Some(Format::Lrc);
+    }
     let ext = ext.map(|e| e.trim_start_matches('.').to_ascii_lowercase());
     let has_arrow_timing = head.lines().take(40).any(|l| srt::parse_timing_line(l).is_some());
     let first_lines: Vec<&str> = head.lines().map(str::trim).filter(|l| !l.is_empty()).take(3).collect();
@@ -373,7 +383,7 @@ pub fn detect(bytes: &[u8], ext: Option<&str>) -> Option<Format> {
         Some("vtt") if has_arrow_timing => Some(Format::WebVtt),
         Some(
             "srt" | "vtt" | "scc" | "mcc" | "stl" | "ttml" | "dfxp" | "xml" | "ass" | "ssa" | "sub" | "mpl" | "vpl" | "smi" | "sami" | "pjs" | "rt"
-            | "jss" | "js",
+            | "jss" | "js" | "lrc",
         ) => None,
         _ if has_arrow_timing => Some(Format::Srt),
         _ => None,
@@ -417,6 +427,7 @@ fn parse_unbounded(bytes: &[u8], format: Format) -> Result<Document> {
         Format::Pjs => pjs::parse(&text),
         Format::RealText => realtext::parse(&text),
         Format::JacoSub => jacosub::parse(&text),
+        Format::Lrc => lrc::parse(&text),
         Format::Stl => stl::parse(bytes),
     }
 }
@@ -465,6 +476,7 @@ pub fn write(doc: &Document, format: Format, opts: WriteOptions) -> Vec<u8> {
         Format::Pjs => pjs::write(doc).into_bytes(),
         Format::RealText => realtext::write(doc).into_bytes(),
         Format::JacoSub => jacosub::write(doc).into_bytes(),
+        Format::Lrc => lrc::write(doc).into_bytes(),
     }
 }
 
