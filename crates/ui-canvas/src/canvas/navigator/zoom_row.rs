@@ -41,8 +41,8 @@ impl Outcome for NavigatorZoomRowOutput {
 /// When the field and the other controls cannot share one line, the buttons and slider move below it. In a narrower
 /// room those controls also stack, with the slider taking the available width.
 ///
-/// - The field is the canvas view's zoom field: percent, the document's range widened to the current zoom, ladder
-///   steps. A typed value applies without animation; Escape in the field restores the zoom from before the edit.
+/// - The percent field applies an edit on commit. Up and Down step the draft by one percentage point or ten
+///   with Shift. Escape cancels the edit. An out-of-range entry reports the range and applies the nearer limit.
 /// - Zoom Out and Zoom In are the [`ViewCommands::ZoomOut`] and [`ViewCommands::ZoomIn`] commands: label, chord, enabled
 ///   state and action come from the active canvas, which steps its view and reports the ease under Animated Zoom in
 ///   [`CanvasOutput`](crate::canvas::CanvasOutput).
@@ -140,7 +140,8 @@ impl<'a> NavigatorZoomRow<'a> {
                 let (field_width, group_width) = if one_line { (control.number, width - control.number - gap) } else { (width, width) };
                 let group_height = if stack_controls { minus.y + track.y + plus.y + 2.0 * gap } else { minus.y.max(plus.y).max(track.y) };
                 let field_rect = place_in_flow(ui, Vec2::new(field_width, control.height));
-                let field = ZoomField::new(zoom_label.clone(), Some(current), document).stepper(true).show_at(ui, field_rect);
+                let field =
+                    ZoomField::new(zoom_label.clone(), Some(current), document).commit_percent().clamp_out_of_range(true).show_at(ui, field_rect);
                 if focus_field {
                     focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
                 }
