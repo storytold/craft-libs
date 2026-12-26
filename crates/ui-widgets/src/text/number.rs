@@ -370,6 +370,12 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The change per point of scrub, in shown units. An omitted, non-positive or non-finite rate uses the field step.
     #[prop(quantity = "step")]
     scrub_step: Option<f64>,
+    /// What Up and Down add to the value as it is, in the shown unit; Shift+Up and Shift+Down add ten times that. Both
+    /// stay in the range: by 0.05, 40 goes to 40.05 and with Shift to 40.5. Every other way to step, and an arrow with
+    /// Alt or Ctrl, keeps the field's own step. A step that is not a positive number changes nothing, and so does any
+    /// step on a field with a stepper of its own.
+    #[prop(quantity = "step")]
+    arrow_step: Option<f64>,
     /// The decimal precision of a scrub, in the shown unit, when the field needs different precision
     /// for its displayed text. The default uses the display and step precision.
     #[prop]
@@ -682,8 +688,6 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     bar_steps: bool,
     /// Shift+Up and Shift+Down add ten steps to the value as it is ([`shift_adds_ten`](Self::shift_adds_ten)).
     shift_adds_ten: bool,
-    /// What Up and Down add to the value as it is, in the shown unit ([`arrow_step`](Self::arrow_step)).
-    arrow_step: Option<f64>,
     /// Only the side label scrubs ([`label_scrub_only`](Self::label_scrub_only)).
     label_scrub_only: bool,
     preset_preview: Preview<NumberPick>,
@@ -984,16 +988,6 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     #[must_use]
     pub fn shift_adds_ten(mut self) -> Self {
         self.shift_adds_ten = true;
-        self
-    }
-
-    /// Up and Down add `step`, in the shown unit, to the value as it is and Shift+Up and Shift+Down ten times that, held
-    /// to the range: by 0.05, 40 goes to 40.05 and with Shift to 40.5. Every other way to step, and an arrow with Alt or
-    /// Ctrl, keeps the field's own step. A step that is not a positive number changes nothing, and so does any step on a
-    /// field with a stepper of its own.
-    #[must_use]
-    pub fn arrow_step(mut self, step: f64) -> Self {
-        self.arrow_step = (step.is_finite() && step > 0.0).then_some(step);
         self
     }
 
@@ -1845,7 +1839,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             }
             let Some((notches, mut scale)) = self.move_step(mv, mods, keyed, key_fine) else { continue };
             let plain = vertical && !(mods.fine || ctrl);
-            let own = self.arrow_step.filter(|_| plain);
+            let own = self.arrow_step.filter(|step| plain && step.is_finite() && *step > 0.0);
             if let Some(step) = own {
                 scale = step * if mods.extend { LARGE_STEPS } else { 1.0 } / self.rule().step;
             }

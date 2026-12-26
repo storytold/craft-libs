@@ -10,11 +10,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
-### craft-text: style options without include checks
-
-- `TextStyleOptions::unchecked` shows the rows without include checks: every field shows its value and takes input, and
-  an edit alone includes its attribute (photocraft#29166).
-
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
@@ -34,6 +29,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a conjunct (क्ष), a half form, a reph or a consonant with a nukta. An app that writes new text in such a font can use
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
+
+### craft-text: style options without include checks
+
+- `TextStyleOptions::unchecked` shows the rows without include checks: every field shows its value and takes input, and
+  an edit alone includes its attribute (photocraft#29166).
 
 ### craft-host: background jobs have a larger stack
 
