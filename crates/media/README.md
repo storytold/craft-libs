@@ -543,6 +543,7 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
 | `V_PRORES` | `ProRes` | FourCC; frames get the 8-byte `size` + `icpf` header re-added |
 | `V_MJPEG`, `V_MS/VFW/FOURCC` (MJPG) | `Mjpeg` | |
 | `V_MS/VFW/FOURCC` (other) | `VfwFourcc` | BITMAPINFOHEADER |
+| `V_QUICKTIME` | `Other` | QuickTime sample description; `isobmff::SampleEntry::from_quicktime_private` reads it |
 | `A_AAC`, legacy `A_AAC/MPEG{2,4}/...` | `Aac` | AudioSpecificConfig (synthesized for legacy IDs, SBR included) |
 | `A_OPUS` | `Opus` | OpusHead |
 | `A_VORBIS` | `Vorbis` | three headers split from the Xiph-laced CodecPrivate |

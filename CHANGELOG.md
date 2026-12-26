@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-media: a Matroska `V_QUICKTIME` track names its codec
+
+- `isobmff::SampleEntry::from_quicktime_private` reads the `CodecPrivate` of a `V_QUICKTIME` track into the entry a
+  QuickTime file has for the same video, so an app opens it with the decoder it uses for MOV. ffmpeg stores DNxHR,
+  Cinepak and Hap in Matroska this way. `matroska::Codec` does not change.
+
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
