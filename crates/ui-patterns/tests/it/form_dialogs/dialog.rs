@@ -646,6 +646,51 @@ fn the_stacked_layout_stacks_sliders_and_puts_the_buttons_across_the_foot() {
     assert!(above(ok, preview), "the Preview box is under the buttons");
 }
 
+#[trial]
+fn extra_footer_content_follows_preview_in_the_side_layout() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let pressed = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&pressed);
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), move |fields| {
+        let pressed = Arc::clone(&observed);
+        blur(fields).previews(true).layout(ParamLayout::Below).footer_note("Output estimate").footer_extra(move |ui| {
+            if clicked(&Button::new("More options").show(ui)) {
+                pressed.store(true, Ordering::Relaxed);
+            }
+        })
+    }));
+    fixture.settle();
+
+    let ok = fixture.by_label("OK").expect("OK button");
+    let cancel = fixture.by_label("Cancel").expect("Cancel button");
+    let preview = fixture.by_label("Preview").expect("Preview check box");
+    let note = fixture.by_label("Output estimate").expect("footer note stays visible");
+    let options = fixture.by_label("More options").expect("extra footer control");
+    assert!(above(ok.rect, cancel.rect) && above(cancel.rect, preview.rect));
+    assert!(above(preview.rect, note.rect) && above(note.rect, options.rect));
+
+    fixture.click(&preview).settle();
+    assert_eq!(on_dialog(&host, |dialog| dialog.is_previewing()), Some(false));
+    for _ in 0..8 {
+        if fixture.tree().focused_key() == preview.node {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+    }
+    assert_eq!(fixture.tree().focused_key(), preview.node, "Tab reaches Preview");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().focused_key(), options.node, "the extra control follows Preview on Tab");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert!(pressed.load(Ordering::Relaxed));
+    assert_eq!(on_dialog(&host, |dialog| dialog.is_previewing()), Some(false));
+    fixture.click(&ok).settle();
+    assert!(!host.borrow().is_open::<HostedParamDialog>());
+}
+
 /// A form dialog with a radio row whose options follow its caption, then a number row captioned `caption`. Returns the
 /// tops of the radio options, the number field's rect and OK's rect.
 fn radio_then_number(caption: &'static str) -> (Vec<f32>, egui::Rect, egui::Rect) {
