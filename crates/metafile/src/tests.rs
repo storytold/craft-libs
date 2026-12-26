@@ -8,6 +8,7 @@ mod clips;
 mod limits;
 mod model;
 mod played;
+mod regions;
 
 fn h16(v: i32) -> Vec<u8> {
     (v as i16).to_le_bytes().to_vec()

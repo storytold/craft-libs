@@ -335,6 +335,156 @@ mod resource_limit_usage {
         (found, resolver.usage())
     }
 
+    /// The embedded documents read, left out for a limit, left out for a resource limit, and invalid.
+    fn counts(usage: ImageUsage) -> (usize, usize, usize, usize) {
+        (usage.embedded_svg_count, usage.svg_limit_images, usage.svg_resource_limit_images, usage.invalid_svg_images)
+    }
+
+    #[test]
+    fn embedded_svgs_share_what_their_entities_may_expand_to() {
+        // Each document's entity expands to 100 bytes.
+        let document = |body: &str| {
+            let text = svg(&format!("<title>&a;</title><rect width='1' height='1'/>{body}"));
+            format!("<!DOCTYPE svg [<!ENTITY a '{}'>]>{text}", "x".repeat(100))
+        };
+        let one = embed(&document(""));
+        let nested = format!("{}{one}", embed(&document(&one)));
+        let three = one.repeat(3);
+        // One that is refused before a reader expands anything takes nothing from the next.
+        let nesting = embed(&document(&groups(30)));
+        let deep = format!("{nesting}{one}");
+        let late_deep = format!("{one}{nesting}");
+        // References make this one's tree too deep, which shows once a reader has expanded its entities.
+        let chain: String = (0..DEPTH).map(|i| format!("<g id='g{i}'><use href='#g{}'/></g>", i + 1)).collect();
+        let referring = format!("{}{one}", embed(&document(&format!("<defs>{chain}</defs>"))));
+        for (body, entity_bytes, allow_dtd, expected) in [
+            (&one, 100, true, (1, 0, 0, 0)),
+            // Over the limit on its own.
+            (&one, 99, true, (0, 0, 0, 1)),
+            (&three, 300, true, (3, 0, 0, 0)),
+            (&three, 299, true, (2, 1, 1, 0)),
+            (&nested, 300, true, (3, 0, 0, 0)),
+            (&nested, 299, true, (2, 1, 1, 0)),
+            (&deep, 100, true, (1, 1, 0, 0)),
+            // Too deep in its text, whatever the ones before it left.
+            (&late_deep, 100, true, (1, 1, 0, 0)),
+            // Left out, but its entities were expanded: that much is gone for the next one.
+            (&referring, 200, true, (1, 1, 0, 0)),
+            (&referring, 199, true, (0, 2, 1, 0)),
+            // A reader that takes no document type expands nothing.
+            (&three, 100, false, (0, 0, 0, 3)),
+        ] {
+            let limits = Limits { entity_bytes, allow_dtd, ..shallow() };
+            let (found, usage) = resolved(&svg(body), limits, 1);
+            assert_eq!(found, vec![true; expected.0], "{entity_bytes}");
+            assert_eq!(counts(usage), expected, "{entity_bytes}");
+            #[cfg(feature = "tree-render")]
+            {
+                let resolver = ValidatedImageResolver::new(limits);
+                resolver.parse_preflight(preflight(&svg(body), &limits).unwrap(), usvg::Options::default()).unwrap();
+                assert_eq!(counts(resolver.usage()), expected, "{entity_bytes}");
+            }
+        }
+    }
+
+    /// The attribute work and the XML nodes of `text`.
+    fn work_and_nodes(text: &str) -> (usize, usize) {
+        let work = guard::document_attribute_work(text, usize::MAX, usize::MAX).unwrap();
+        (work, roxmltree::Document::parse(text).unwrap().descendants().count())
+    }
+
+    #[test]
+    fn embedded_svgs_share_the_attribute_work_and_the_nodes() {
+        // More of both than the outer drawings have.
+        let attributes: String = (0..10).map(|i| format!(" a{i}='1'")).collect();
+        let document = |body: &str| svg(&format!("<g{attributes}/>{}{body}", "<rect width='1' height='1'/>".repeat(10)));
+        let plain = document("");
+        let parent = document(&embed(&plain));
+        let (work, nodes) = work_and_nodes(&plain);
+        let (parent_work, parent_nodes) = work_and_nodes(&parent);
+        let one = embed(&plain);
+        let three = one.repeat(3);
+        let nested = embed(&parent);
+        // Without its last tag it is malformed, and counts two nodes for each `<` and one for the document.
+        let malformed = plain.strip_suffix("</svg>").unwrap();
+        let after_malformed = format!("{}{one}", embed(malformed));
+        let spent = malformed.matches('<').count() * 2 + 1;
+        let no_limit = (usize::MAX, u32::MAX as usize);
+        for (body, (attribute_work, xml_nodes), expected) in [
+            // Over a limit on its own.
+            (&one, (work - 1, no_limit.1), (0, 0, 0, 1)),
+            (&one, (no_limit.0, nodes - 1), (0, 0, 0, 1)),
+            (&three, (work * 3, nodes * 3), (3, 0, 0, 0)),
+            (&three, (work * 3 - 1, no_limit.1), (2, 1, 1, 0)),
+            (&three, (no_limit.0, nodes * 3 - 1), (2, 1, 1, 0)),
+            (&nested, (parent_work + work, parent_nodes + nodes), (2, 0, 0, 0)),
+            (&nested, (parent_work + work - 1, no_limit.1), (1, 1, 1, 0)),
+            (&nested, (no_limit.0, parent_nodes + nodes - 1), (1, 1, 1, 0)),
+            (&after_malformed, (no_limit.0, spent + nodes), (1, 0, 0, 1)),
+            (&after_malformed, (no_limit.0, spent + nodes - 1), (0, 1, 1, 1)),
+        ] {
+            let limits = Limits { attribute_work, xml_nodes: u32::try_from(xml_nodes).unwrap(), ..shallow() };
+            let (_, usage) = resolved(&svg(body), limits, 1);
+            assert_eq!(counts(usage), expected, "{attribute_work} {xml_nodes}");
+            #[cfg(feature = "tree-render")]
+            {
+                let resolver = ValidatedImageResolver::new(limits);
+                resolver.parse_preflight(preflight(&svg(body), &limits).unwrap(), usvg::Options::default()).unwrap();
+                assert_eq!(counts(resolver.usage()), expected, "{attribute_work} {xml_nodes}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_allowance_for_other_resolvers_says_which_limit_the_documents_reached() {
+        let plain = svg("<rect width='1' height='1'/>");
+        let (work, nodes) = work_and_nodes(&plain);
+        let second = |limits: Limits| {
+            let mut allowance = EmbeddedAllowance::new(limits);
+            allowance.check_text(&plain, None).unwrap();
+            allowance.check_text(&plain, None)
+        };
+        assert_eq!(second(Limits { attribute_work: work * 2, ..shallow() }), Ok(()));
+        assert_eq!(second(Limits { attribute_work: work * 2 - 1, ..shallow() }), Err(Error::TooWide(guard::MAX_ATTRIBUTES)));
+        let twice = u32::try_from(nodes * 2).unwrap();
+        assert_eq!(second(Limits { xml_nodes: twice, ..shallow() }), Ok(()));
+        assert!(matches!(second(Limits { xml_nodes: twice - 1, ..shallow() }), Err(Error::Xml(_))));
+    }
+
+    #[test]
+    fn a_document_that_cannot_be_read_takes_the_nodes_it_may_have_built() {
+        let plain = svg("<rect width='1' height='1'/>");
+        let nodes = u32::try_from(work_and_nodes(&plain).1).unwrap();
+        // Whether `plain` is read after `refused`, with `xml_nodes` for both.
+        let read_after = |refused: &str, allow_dtd: bool, xml_nodes: u32| {
+            let mut allowance = EmbeddedAllowance::new(Limits { allow_dtd, xml_nodes, ..shallow() });
+            assert!(matches!(allowance.check_text(refused, None), Err(Error::Xml(_))), "{refused}");
+            allowance.check_text(&plain, None).is_ok()
+        };
+        // The document itself, a comment and an instruction, up to the document type that is refused.
+        let typed = format!("<!--<!DOCTYPE a>--> <?b?><!DOCTYPE svg>{plain}<!--<!DOCTYPE c>-->");
+        assert!(read_after(&typed, false, 3 + nodes));
+        assert!(!read_after(&typed, false, 2 + nodes));
+        // Where its XML declaration ends isn't clear: two for that and the document itself, and one for each `<` after it.
+        let unclear = format!("<?xml version='1.0' encoding='?>'?><!--a--><!DOCTYPE svg>{plain}");
+        let written = 2 + 2 + u32::try_from(plain.matches('<').count()).unwrap();
+        assert!(read_after(&unclear, false, written + nodes));
+        assert!(!read_after(&unclear, false, written + nodes - 1));
+        // It has read no attribute.
+        let attribute_work = guard::document_attribute_work(&typed, usize::MAX, usize::MAX).unwrap();
+        let mut allowance = EmbeddedAllowance::new(Limits { allow_dtd: false, attribute_work, ..shallow() });
+        assert!(matches!(allowance.check_text(&typed, None), Err(Error::Xml(_))));
+        assert_eq!(allowance.check_text(&plain, None), Ok(()));
+        // Two nodes for each `<`, one for the document, and one for each byte of the references to markup.
+        let markup =
+            |references: &str| format!("<!DOCTYPE svg [<!ENTITY a '<g/><g/><g/><g/>'>]><svg xmlns='http://www.w3.org/2000/svg'>{references}");
+        let written = 7 * 2 + 1;
+        for (references, spent) in [("", written), ("&a;&a;", written + 2 * 16)] {
+            assert!(read_after(&markup(references), true, spent + nodes), "{references}");
+            assert!(!read_after(&markup(references), true, spent + nodes - 1), "{references}");
+        }
+    }
+
     fn expanding_encoded_children() -> Vec<(&'static str, Vec<u8>)> {
         let latin =
             format!("<?xml version='1.0' encoding='ISO-8859-1'?>{}", svg(&format!("<title>{}</title><rect width='1' height='1'/>", "é".repeat(100))));

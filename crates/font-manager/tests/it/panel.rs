@@ -747,6 +747,36 @@ fn a_source_update_the_host_drops_says_so_and_can_be_repeated() {
 
 const NOT_STARTED: &str = "the background job couldn't start";
 
+/// The font sources show the UTC day the font list was issued, whatever this computer's time zone: both seconds at a
+/// midnight, a leap day, both sides of the year 9999, and nothing for a day past the last one written.
+#[trial]
+fn the_font_list_is_dated_by_its_utc_day() {
+    let mut rig = setup("issued-date");
+    let panel = Rc::clone(&rig.panel);
+    rig.fx = Fixture::new(move |ui| {
+        FontSources::new(&mut panel.borrow_mut()).show(ui);
+    });
+    rig.fx.in_room(Room::Window).host(host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs))).settle();
+    for (issued, date) in [
+        (0, "1970-01-01"),
+        (1_709_164_800, "2024-02-29"),
+        (1_767_225_599, "2025-12-31"),
+        (1_767_225_600, "2026-01-01"),
+        (253_402_300_799, "9999-12-31"),
+        (253_402_300_800, "+10000-01-01"),
+        (8_210_266_876_799, "+262142-12-31"),
+        (8_210_266_876_800, ""),
+        (i64::MAX.cast_unsigned(), ""),
+        (u64::MAX, ""),
+    ] {
+        rig.panel.borrow_mut().set_index(Ok(index().with_issued(Some(issued))));
+        rig.fx.settle();
+        let expected = format!("Font list from {date}");
+        let shown = rig.shown_texts().into_iter().find(|text| text.starts_with("Font list from"));
+        assert_eq!(shown.as_deref().map(str::trim_end), Some(expected.trim_end()), "issued at {issued}");
+    }
+}
+
 #[trial]
 fn host_settings_update_preserves_panel_state_and_persists() {
     let sections = Arc::new(MemorySections::default());
@@ -1642,6 +1672,8 @@ struct FakeService {
     no_ascii: AtomicBool,
     /// Answers every subset with HTTP 500.
     failing: AtomicBool,
+    /// Panics for every subset.
+    panics: AtomicBool,
     /// After a failure, fails every request until the user asks again, as the client's pause does.
     pauses: AtomicBool,
     paused: AtomicBool,
@@ -1659,6 +1691,7 @@ impl Fetch for FakeService {
             return Err(FetchError::Cancelled);
         }
         self.answered.lock().unwrap_or_else(PoisonError::into_inner).push(url.to_owned());
+        assert!(!self.panics.load(Ordering::SeqCst), "the fetch fails");
         if self.no_samples.load(Ordering::SeqCst) && url.contains("/sample-") {
             return Err(FetchError::Failed("HTTP 404".into()));
         }
@@ -1953,6 +1986,60 @@ fn a_failing_preview_service_is_named_and_previews_are_offered() {
     assert!(rig.offers("Family 01", "Preview"), "the card offers the whole-family preview");
     rig.open("Family 01");
     rig.named(Role::BUTTON, "Preview");
+}
+
+/// A preview whose load panicked offers the whole-family preview and is not asked for again with time, which would add
+/// to the app's crash log each time. It is asked for again once the previews setting changes.
+#[trial]
+fn a_preview_whose_load_panicked_is_not_asked_for_again_with_time() {
+    let service = Arc::new(FakeService::default());
+    service.panics.store(true, Ordering::SeqCst);
+    let mut rig = service_rig("previews-panic", &service, latin_index());
+    rig.set_previews(true);
+    rig.load();
+    assert!(!service.urls().is_empty());
+    assert!(rig.offers("Family 01", "Preview"), "the card offers the whole-family preview");
+
+    service.panics.store(false, Ordering::SeqCst);
+    rig.fx.advance(60.0);
+    rig.load();
+    assert!(service.urls().is_empty(), "time alone asks for nothing");
+
+    rig.set_previews(false);
+    rig.set_previews(true);
+    rig.load();
+    // The rows around the screen are asked for too.
+    let (shown, samples) = (rig.numbers(), FakeService::numbers(&service.urls(), "sample-"));
+    assert!(!shown.is_empty() && shown.iter().all(|n| samples.contains(n)), "{shown:?} {samples:?}");
+}
+
+/// A failure that waits for the panel while the user sets another preview service says nothing about the new one.
+#[trial]
+fn a_failure_from_before_a_change_of_the_service_is_ignored() {
+    const OTHER: &str = "http://127.0.0.1:8";
+    let service = Arc::new(FakeService::default());
+    service.panics.store(true, Ordering::SeqCst);
+    service.held.store(true, Ordering::SeqCst);
+    let root = root("previews-service-change");
+    std::fs::create_dir_all(root.join("store")).unwrap();
+    let store = Arc::new(FakeStore::new(root.join("store"), HashMap::new()));
+    let previews = service.previews(&store).with_cache(None).with_workers(1);
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(latin_index()))).with_previews(previews);
+    let mut rig = show_reporting(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)), service.reports.clone());
+    rig.set_previews(true);
+
+    // No pass runs meanwhile. The one worker starts a request once the result of the one before it waits in the pool.
+    service.held.store(false, Ordering::SeqCst);
+    rig.reports.wait_until(|| service.started() >= 2);
+    let urls = service.urls();
+    let failed = urls.first().and_then(|url| url.strip_prefix(SERVICE)).unwrap();
+
+    service.panics.store(false, Ordering::SeqCst);
+    rig.store.set_preview_service(Some(OTHER)).unwrap();
+    rig.panel.borrow_mut().reload_preview_settings();
+    rig.load();
+    let urls = service.urls();
+    assert!(urls.contains(&format!("{OTHER}{failed}")), "the new service is asked for it: {urls:?}");
 }
 
 /// A variable upright file with three named instances and a static italic.

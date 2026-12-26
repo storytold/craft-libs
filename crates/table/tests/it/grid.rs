@@ -9,7 +9,7 @@ use craft_table::ui::{
     CellAt, CellEdit, CellGrid, CellProblem, CellRange, ColumnEdges, ColumnFilter, GridEdit, GridModel, GridState, LineIndex, SHEET_COLUMNS,
     SHEET_ROWS, SheetGeometry,
 };
-use craft_ui::contract::PaintUi;
+use craft_ui::contract::{PaintUi, Props as _};
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::focus::AccessActionKind;
@@ -185,6 +185,29 @@ fn end_arms_a_jump_and_ctrl_end_goes_to_the_last_used_cell() {
 
 fn selected_block() -> CellSelection<u32> {
     CellSelection::range(CellRange::cells(CellAt::new(1, 1), CellAt::new(2, 2)))
+}
+
+/// A disabled grid still shows which cells are selected.
+#[trial]
+fn a_disabled_grid_keeps_the_tint_of_its_selected_cells() {
+    let enabled = Rc::new(Cell::new(true));
+    let gate = enabled.clone();
+    let mut rig = rig_with(None, selected_block(), 1.0, move |grid| grid.enabled(gate.get()));
+    let mut fills = |on: bool, at: CellAt<u32>| {
+        enabled.set(on);
+        rig.fixture.settle();
+        let geometry = rig.geometry.borrow().clone().expect("the grid showed");
+        let cell = geometry.mirror_rect(geometry.cell_rect(at));
+        let shapes = rig.fixture.frame_shapes();
+        let fill = |shape: &egui::Shape| match shape {
+            egui::Shape::Rect(rect) if rect.rect.center().distance(cell.center()) < 1.0 && rect.fill.a() > 0 => Some(rect.fill),
+            _ => None,
+        };
+        shapes.iter().filter_map(fill).collect::<Vec<_>>()
+    };
+    let (selected, plain) = (CellAt::new(2, 2), CellAt::new(4, 2));
+    assert_ne!(fills(true, selected), fills(true, plain), "premise: the selection tints its cells");
+    assert_eq!(fills(false, selected), fills(true, selected), "a selected cell of a disabled grid");
 }
 
 #[trial]
