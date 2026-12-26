@@ -96,7 +96,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   is raised in front of its opener once the app is back, not as it opens. Where a dialog was opened from another one, the
   opener is raised a frame before it.
 - A palette shown again after its app is restored gives no focus back while a native dialog is open or, on Windows, to a
-  window that a minimized owner hides.
+  window that a minimized owner hides. When that owner is restored within half a second and the palette still has the
+  focus, the window gets it back.
 
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 

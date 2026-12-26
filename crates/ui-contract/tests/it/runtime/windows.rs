@@ -6716,6 +6716,106 @@ fn a_window_hidden_by_its_minimized_owner_gets_no_focus_back_from_a_palette() {
     }
 }
 
+/// The document window that the builder of an egui window names as its owner is restored as a palette, shown again after a
+/// restore of the main window, takes the focus. The palette's pass runs before the document's, whose last pass still told
+/// that it is minimized. The egui window gets the focus back once the document's own pass tells that it is restored, but
+/// not if it stays minimized, a modal blocks the egui window or the palette lost the focus meanwhile.
+#[trial]
+fn a_window_gets_the_focus_back_from_a_palette_once_its_owner_is_restored() {
+    let window = ViewportId::from_hash_of("egui window");
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Owner {
+        /// The root's input lists it as restored before its own pass runs.
+        Restored,
+        /// Its own pass runs restored while the root's input still lists it as minimized.
+        ListedLate,
+        /// It is restored a frame after the palette took the focus.
+        RestoredLater,
+        /// As `RestoredLater`, and the palette loses the focus as it is restored, and gets it again.
+        FocusLost,
+        /// As `RestoredLater`, and another window opens with an app modal in the same frame.
+        BehindModal,
+        /// The root's input lists it as restored, but its own passes find it minimized.
+        StaysMinimized,
+    }
+    let cases = [
+        (Owner::Restored, 1),
+        (Owner::ListedLate, 1),
+        (Owner::RestoredLater, 1),
+        (Owner::FocusLost, 0),
+        (Owner::BehindModal, 0),
+        (Owner::StaysMinimized, 0),
+    ];
+    for host_first in [true, false] {
+        for (case, asked) in cases {
+            let windows = windows_on(Os::Windows);
+            let owner = Cell::new(None);
+            let modal = Cell::new(false);
+            let frame = |main_minimized: bool| {
+                windows.root_info(ViewportInfo { minimized: Some(main_minimized), ..focus(false) });
+                let host = |ui: &mut egui::Ui| {
+                    Palette::new("host", Some(WindowSpec::document())).show(ui, |ui, _| {
+                        let Some(document) = owner.get().filter(|_| ui.ctx().viewport_id() != ViewportId::ROOT) else { return };
+                        let builder = ViewportBuilder::default().with_title("egui window").with_owner(document);
+                        ui.ctx().show_viewport_immediate(window, builder, |_, _| {});
+                    });
+                };
+                windows.frame(vec![], vec![], |ui| {
+                    if host_first {
+                        host(ui);
+                    }
+                    Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+                    if !host_first {
+                        host(ui);
+                    }
+                    Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                        // The body can run in the main window before the document's window opens.
+                        let document = ui.ctx().viewport_id();
+                        if document != ViewportId::ROOT {
+                            owner.set(Some(document));
+                        }
+                    });
+                    if modal.get() {
+                        ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| {
+                            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                            Modal { common: Common::new(), props }.id_salt("modal").show(cui, |_, _| {});
+                        });
+                    }
+                })
+            };
+            let case_text = format!("{case:?}, the egui window's pass first: {host_first}");
+            let minimized = |on: bool| ViewportInfo { minimized: Some(on), ..ViewportInfo::default() };
+            windows.focus(window);
+            let tool = builder_titled(&after_frames(4, || frame(false)), "tool").0;
+            after_frames(3, || frame(true));
+            let shown = (0..3).any(|_| frame(false).commands.contains(&(tool, ViewportCommand::Visible(true))));
+            assert!(shown, "premise: {case_text}: the main window restored: the palette is shown again");
+            windows.child_info(minimized(true));
+            frame(false);
+            assert_ne!(windows.facts(window).minimized, Some(true), "premise: {case_text}: the egui window itself is not minimized");
+
+            let at_once = matches!(case, Owner::Restored | Owner::ListedLate);
+            windows.child_info(minimized(!at_once));
+            windows.child_listed(Some(minimized(!matches!(case, Owner::Restored | Owner::StaysMinimized))));
+            windows.focus(tool);
+            let mut back = focus_requests(&frame(false), window);
+            assert_eq!(back, usize::from(at_once), "{case_text}: whether the egui window asks for the focus in the first frame");
+            if case != Owner::StaysMinimized {
+                windows.child_info(minimized(false));
+                windows.child_listed(None);
+            }
+            if case == Owner::FocusLost {
+                windows.focus(ViewportId::from_hash_of("no window"));
+                back += focus_requests(&frame(false), window);
+                windows.focus(tool);
+            }
+            modal.set(case == Owner::BehindModal);
+            back += (0..4).map(|_| focus_requests(&frame(false), window)).sum::<usize>();
+            assert_eq!(back, asked, "{case_text}: how often the egui window asks for the focus");
+        }
+    }
+}
+
 /// Two palettes shown again after a restore: the one that takes the focus gives it back once, the other gives none
 /// back when it takes the focus later, and a third window that takes the focus ends the wait for the main window.
 #[trial]
