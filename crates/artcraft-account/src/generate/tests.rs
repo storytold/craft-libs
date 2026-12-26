@@ -549,8 +549,11 @@ fn erasing_keeps_a_deleted_record_whose_picture_another_window_found() {
         let desk = Desk::new(|_| {});
         let file = desk.stopped_while_the_lock_is_held();
         let asks = Record::from_json(&fs::read(&file).unwrap()).unwrap();
-        let theirs = Record { stage, private, job: Some("job_1".to_owned()), ..asks };
+        let is_saved = stage == Stage::Saved;
+        let (media, picture) = (is_saved.then(|| "m_1".to_owned()), is_saved.then(|| PathBuf::from("picture.png")));
+        let theirs = Record { stage, private, job: Some("job_1".to_owned()), media, file: picture, ..asks };
         fs::write(&file, theirs.to_json()).unwrap();
+        assert!(Record::from_json(&fs::read(&file).unwrap()).as_ref() == Some(&theirs), "{stage:?} is a whole record");
         assert!(desk.records.disk.record(&theirs.id).unwrap().is_none(), "it counts as deleted here");
         assert_eq!(desk.records.erase().unwrap(), left, "{stage:?}");
         assert_eq!(file.exists(), left == 1, "{stage:?}");

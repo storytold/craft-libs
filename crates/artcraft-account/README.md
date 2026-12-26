@@ -173,7 +173,9 @@ match generator.submit(approval, &cancel)? {
 - `Records::erase` deletes the descriptions of an account, for example after signing out, and returns how many records
   stay. Those are the pictures that are not done yet, for which `Records::remove` is refused, the pictures that a
   window works on at this moment, and the damaged records. The pictures and the saved permission stay. An app calls
-  this and does not delete the files itself.
+  this and does not delete the files itself. A picture that could not be saved or marked private cannot be tried again
+  without its record. `Generator::unfinished` lists the jobs with work left, so an app can tell the person before it
+  deletes the records.
 - A made picture has up to 128 MiB and 100 megapixels.
 - `submit`, `models` and all other calls send nothing while the log records whole web addresses.
 

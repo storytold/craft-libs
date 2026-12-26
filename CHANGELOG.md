@@ -324,7 +324,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A window that could not save its last change of a finished picture's record no longer writes that record back after
   another window deleted it.
 - `Records::erase` and `Records::open` also delete the staging files that a crash left in the records folder. Such a
-  file could keep a description for good.
+  file could keep a description for good. `Records::open` leaves them, without an error, while another window changes
+  a record or when they cannot be deleted.
 
 ### craft-artcraft-account: making a picture from a description
 

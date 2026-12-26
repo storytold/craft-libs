@@ -158,9 +158,16 @@ impl Records {
     /// an unsaved change of a deleted record writes it back only when the picture is not done by that change.
     /// A picture that is started during this call gets its record all the same, and that one stays.
     ///
+    /// Without its record a picture that could not be saved cannot be downloaded again, one with
+    /// [`super::Privacy::Failed`] cannot be marked private again, and one that ArtCraft did not find is not
+    /// looked for again. [`crate::generate::Generator::unfinished`] lists such jobs, so an app
+    /// can tell the person before this call. A press that was stopped here is not listed, also when another
+    /// window found its picture.
+    ///
     /// Returns how many pictures were left out: those for which [`Self::remove`] is refused, those that a
     /// [`crate::generate::Generator`] of any window starts or works on at this moment, and records that
-    /// cannot be used, as [`JobList::unreadable`] counts them. With 0 no description from before the call is left.
+    /// cannot be used, as [`JobList::unreadable`] counts them. With 0 no file here holds a
+    /// description from before the call. Another window can still write one back with an unsaved change, as above.
     ///
     /// # Errors
     /// [`ErrorKind::Storage`] when another window holds the records up, and then nothing is deleted. Also
