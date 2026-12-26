@@ -253,14 +253,12 @@ pub(super) enum Picked {
 pub(super) fn show_picker(ui: &mut Ui, picking: &mut Picking, source: Shown<'_>, words: &RawDevelopWords, common: &CommonWords) -> Option<Picked> {
     let sync = picking.purpose == Purpose::Sync;
     let (title, accept) = if sync { (words.sync_title.clone(), common.ok.clone()) } else { (words.copy_title.clone(), words.copy.clone()) };
-    let mut buttons = vec![
+    let buttons = vec![
         FooterButton::new(accept, DialogRole::Accept).enabled(!picking.chosen.is_empty()),
         FooterButton::new(common.cancel.clone(), DialogRole::Cancel),
+        FooterButton::new(words.check_all.clone(), DialogRole::Other).stays_open(true),
+        FooterButton::new(words.check_none.clone(), DialogRole::Other).stays_open(true),
     ];
-    if sync {
-        buttons.push(FooterButton::new(words.check_all.clone(), DialogRole::Other).stays_open(true));
-        buttons.push(FooterButton::new(words.check_none.clone(), DialogRole::Other).stays_open(true));
-    }
     let mut open = true;
     let shown = Dialog::new(title).opened(Bind::bound(&mut open)).buttons(buttons).show(ui, |ui, _| {
         let subset = Subset::of(&picking.chosen, source);
@@ -328,8 +326,8 @@ pub(super) fn show_picker(ui: &mut Ui, picking: &mut Picking, source: Shown<'_>,
         });
     });
     match shown.output.picked {
-        Some(2) if sync => picking.chosen = all_fields(),
-        Some(3) if sync => picking.chosen.clear(),
+        Some(2) => picking.chosen = all_fields(),
+        Some(3) => picking.chosen.clear(),
         _ => {}
     }
     match shown.output.closed {

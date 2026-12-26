@@ -309,7 +309,6 @@ fn copy_selected_copies_only_the_ticked_groups() {
     let mut harness = Harness::new(open());
     harness.key(Key::C, Modifiers::COMMAND | Modifiers::ALT);
     assert!(harness.shows("Copy Edit Settings"), "Cmd+Alt+C opens the Copy Edit Settings window");
-    assert!(harness.named(Role::BUTTON, "Check All").is_none(), "it has Copy and Cancel only");
     harness.click(Role::CHECK_BOX, "Light");
     harness.click(Role::BUTTON, "Copy");
     let copied = harness.fields()["copiedGroups"].clone();
