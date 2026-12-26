@@ -49,7 +49,7 @@ fn the_title_bar_and_the_start_screen_open_the_one_list() {
         // The app opens the list for the command, wherever it was run from.
         open.set(take_output(fixture.ctx()).fired.iter().any(|fired| fired.command == CommandRef::from(WhatsNewCommand::Open)));
         assert!(open.get(), "the button runs the command (title bar: {from_title_bar})");
-        fixture.idle(30);
+        fixture.idle(3).advance(1.0).idle(3);
         assert!(fixture.by_label("Feature a").is_some(), "the list shows (title bar: {from_title_bar})");
         assert!(fixture.by_label("1 new feature").is_none(), "the shown list left nothing unread");
         if from_title_bar {

@@ -91,6 +91,17 @@ pub(crate) fn place([left, top, w, h]: [f64; 4], raster: &Raster) -> Matrix {
 
 /// The box of `g` as `m` places it: left, bottom, right and top. `None` for an empty path.
 fn bounds(g: &Geometry, m: &Matrix) -> Result<Option<[f64; 4]>, TooFar> {
+    let b = measure(g, m);
+    if b.too_far { Err(TooFar) } else { Ok(b.sides) }
+}
+
+/// The box [`bounds`] gives, also for a shape past what an f64 holds: its sides may then be
+/// infinite, and a coordinate that is not a number reaches nowhere.
+pub(crate) fn reach(g: &Geometry, m: &Matrix) -> Option<[f64; 4]> {
+    measure(g, m).sides
+}
+
+fn measure(g: &Geometry, m: &Matrix) -> Bounds {
     let mut b = Bounds::default();
     match g {
         Geometry::Path(p) => path_bounds(p, m, &mut b),
@@ -109,7 +120,7 @@ fn bounds(g: &Geometry, m: &Matrix) -> Result<Option<[f64; 4]>, TooFar> {
         }
         Geometry::Ellipse { w, h } => ellipse_bounds(Pt { x: w / 2.0, y: h / 2.0 }, w / 2.0, h / 2.0, m, &mut b),
     }
-    if b.too_far { Err(TooFar) } else { Ok(b.sides) }
+    b
 }
 
 /// The quarter circle of radius `r` that rounds `corner`, where `out_x` and `out_y` (1 or -1) point
