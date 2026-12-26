@@ -111,8 +111,8 @@ fn foreshorten(view: &View3D) -> f64 {
     if view.right_angle_axes {
         return 1.0;
     }
-    // Excel's `c:perspective` defaults to 30 degrees when right-angle axes are off.
-    1.0 + f64::from(view.perspective.unwrap_or(30)).clamp(0.0, 120.0) / 120.0
+    // Excel's `c:perspective` (0…240) defaults to 30 degrees when right-angle axes are off.
+    1.0 + f64::from(view.perspective.unwrap_or(30)).clamp(0.0, 240.0) / 240.0
 }
 
 fn signed_pow(d: f64, p: f64) -> f64 {
@@ -501,15 +501,16 @@ pub fn line_faces(plot: Rect, view: &View3D, series: &[LineSeries], width: f64) 
 pub fn area_faces(plot: Rect, view: &View3D, spans: &[Vec<(f64, f64)>], colors: &[Rgba], shading: Shading) -> Mesh {
     let mut mesh = Mesh::default();
     let nser = spans.len();
-    if nser == 0 {
+    // Categories line up across series, so every series uses the longest one's pitch.
+    let n = spans.iter().map(Vec::len).max().unwrap_or(0);
+    if nser == 0 || n == 0 {
         return mesh;
     }
     let projection = Projection::new(view, plot);
     let slot = projection.depth_extent() / nser as f64;
     for si in (0..nser).rev() {
         let spans = &spans[si];
-        let n = spans.len();
-        if n == 0 {
+        if spans.is_empty() {
             continue;
         }
         let color = colors.get(si).copied().unwrap_or([64, 64, 64, 255]);
@@ -530,35 +531,43 @@ pub fn area_faces(plot: Rect, view: &View3D, spans: &[Vec<(f64, f64)>], colors: 
 /// Projected pie or doughnut wedges, back to front. `values` are non-negative slice sizes; the
 /// first slice starts at `first_slice_deg` clockwise from 12 o'clock.
 ///
-/// The pie is a flat disc drawn in the chart plane and tilted by the view: `c:rotY` foreshortens
-/// it horizontally, `c:rotX` (the elevation) foreshortens it vertically and tips its far side
-/// into the depth, so the near rim shows the pie's side wall. The depth percentage sets that
-/// wall's thickness.
+/// The pie is a flat horizontal disc seen from the view's elevation: `c:rotX` is how high the
+/// chart is viewed from (0 is edge-on, 90 is directly overhead and shows the full disc),
+/// `c:rotY` turns the disc, and the depth percentage sets how thick the side wall the near rim
+/// shows is.
 pub fn pie_faces(plot: Rect, view: &View3D, values: &[f64], colors: &[Rgba], first_slice_deg: f64) -> Mesh {
     let mut mesh = Mesh::default();
-    let total: f64 = values.iter().copied().filter(|v| v.is_finite() && *v > 0.0).sum();
-    if total <= 0.0 {
+    // Scale by the largest slice first, so a sum of huge finite values cannot overflow.
+    let largest = values.iter().copied().filter(|v| v.is_finite() && *v > 0.0).fold(0.0f64, f64::max);
+    if largest <= 0.0 {
         return mesh;
     }
+    let total: f64 = values.iter().copied().filter(|v| v.is_finite() && *v > 0.0).map(|v| v / largest).sum();
     let projection = Projection::new(view, plot);
     let [cx, cy] = plot.center();
     let yaw = f64::from(view.rot_y).to_radians();
     let pitch = f64::from(view.rot_x).to_radians();
     let radius = (plot.w * 0.36).min(plot.h * 0.45).max(8.0);
     let thickness = (plot.h * 0.06).clamp(4.0, 28.0) * (f64::from(view.depth_percent) / 100.0).clamp(0.4, 2.0);
-    let depth_len = projection.depth_len();
-    // A rim point at `a` radians clockwise from 12 o'clock: its front-plane position, and how far
-    // the view's rotation has tipped it into the depth (bounded to a quarter of the depth axis).
+    // A vertical thickness shows as `thickness * cos(elevation)` on screen, so an overhead view
+    // has no side wall at all.
+    let wall = thickness * pitch.cos();
+    // A rim point at `a` radians clockwise from 12 o'clock on the horizontal disc: the view's
+    // turn and elevation place it on the screen, and its far side recedes into the depth.
     let rim = |a: f64| -> (f64, f64, f64) {
         let x = radius * a.cos();
-        let y = -radius * a.sin();
-        let u = (cx + x * yaw.cos() - plot.x) / plot.w;
-        let v = 1.0 - (cy - y * pitch.cos() - plot.y) / plot.h;
-        let tipped = -x * yaw.sin() * pitch.cos() + y * pitch.sin();
-        let d = if radius > 0.0 { 0.25 * tipped / radius } else { 0.0 };
+        let z = -radius * a.sin();
+        let turned = x * yaw.cos() + z * yaw.sin();
+        let deep = -x * yaw.sin() + z * yaw.cos();
+        let up = deep * pitch.sin();
+        let u = (cx + turned - plot.x) / plot.w;
+        let v = 1.0 - (cy - up - plot.y) / plot.h;
+        let d = 0.25 * deep * pitch.cos() / radius;
         (u, v, d)
     };
-    let mut a = first_slice_deg.to_radians() - std::f64::consts::FRAC_PI_2;
+    // Reduce the starting angle to one turn before it reaches the period bounds below.
+    let start = if first_slice_deg.is_finite() { first_slice_deg.rem_euclid(360.0) } else { 0.0 };
+    let mut a = start.to_radians() - std::f64::consts::FRAC_PI_2;
     let mut wedges = Vec::with_capacity(values.len());
     for (j, v) in values.iter().enumerate() {
         // Keep the slice's original index for its colour; a non-finite or empty slice has no
@@ -566,18 +575,16 @@ pub fn pie_faces(plot: Rect, view: &View3D, values: &[f64], colors: &[Rgba], fir
         if !(v.is_finite() && *v > 0.0) {
             continue;
         }
-        let sweep = (v / total) * std::f64::consts::TAU;
+        let sweep = (v / largest / total) * std::f64::consts::TAU;
         wedges.push((j, a, a + sweep));
         a += sweep;
     }
-    // The visible walls: the half of each wedge's outer arc whose edge faces the viewer, split at
-    // the visibility boundary so a rear wall never paints over an exposed front one. The near
-    // half is where `A cos a + B sin a > 0`, i.e. `a` within a quarter turn of `delta`.
-    let wall_depth = if depth_len > 1e-9 { thickness / depth_len } else { 0.0 };
-    let turn = yaw.sin() * pitch.cos();
-    let delta = pitch.sin().atan2(turn);
-    let has_wall = turn.hypot(pitch.sin()) > 1e-6 && wall_depth > 0.0;
-    if has_wall {
+    // The visible walls: the near half of each wedge's outer arc (the half toward the viewer),
+    // split at the visibility boundary so a rear wall never paints over an exposed front one.
+    // With the disc horizontal the near half is `sin(a + yaw) > 0`, i.e. `a` within a quarter
+    // turn of `delta`.
+    let delta = std::f64::consts::FRAC_PI_2 - yaw;
+    if wall > 1e-6 {
         for &(j, a0, a1) in &wedges {
             let color = shade(colors.get(j).copied().unwrap_or([64, 64, 64, 255]), 0.62);
             let k0 = ((a0 - delta) / std::f64::consts::TAU).floor() as i64 - 1;
@@ -599,14 +606,15 @@ pub fn pie_faces(plot: Rect, view: &View3D, values: &[f64], colors: &[Rgba], fir
                 for step in (0..=steps).rev() {
                     let t = from + (to - from) * step as f64 / steps as f64;
                     let (u, v, d) = rim(t);
-                    side.push(projection.project(u, v, d - wall_depth));
+                    let p = projection.project(u, v, d);
+                    side.push([p[0], p[1] + wall]);
                 }
                 let depth = rim((from + to) / 2.0).2;
                 mesh.push(Face::Polygon { points: side, fill: color, stroke: None, depth: projection.depth(0.0, 0.0, depth) });
             }
         }
     }
-    // Top faces, painted from the back of the tilted disc to the front.
+    // Top faces, painted from the back of the disc to the front.
     let mut order: Vec<(f64, usize)> = wedges.iter().enumerate().map(|(i, &(_, a0, a1))| (rim((a0 + a1) / 2.0).2, i)).collect();
     order.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     for (_, i) in order {
@@ -648,18 +656,8 @@ pub fn extrude_outline(outline: &[Point], depth: f64, shape: Option<&Shape3D>, s
         }
     }
     if let Some(bevel) = shape.and_then(|s| s.bevel_top.as_ref()).filter(|b| b.width > 0.0 && b.height > 0.0) {
-        let [cx, cy] = centroid(outline);
         let inset = (bevel.width.min(bevel.height) / 4.0).clamp(0.5, 6.0);
-        let rim: Vec<Point> = outline
-            .iter()
-            .map(|p| {
-                let dx = p[0] - cx;
-                let dy = p[1] - cy;
-                let len = (dx * dx + dy * dy).sqrt().max(1e-6);
-                let k = (len - inset) / len;
-                [cx + dx * k, cy + dy * k]
-            })
-            .collect();
+        let rim = inward_offset(outline, inset);
         if rim.len() >= 3 {
             // The highlight is a rim band: one quad per outline edge joining it to the matching
             // inset edge, so the front face shows through the interior. It is nearer than the
@@ -678,9 +676,52 @@ pub fn extrude_outline(outline: &[Point], depth: f64, shape: Option<&Shape3D>, s
     mesh.finish()
 }
 
-fn centroid(points: &[Point]) -> Point {
-    let n = points.len().max(1) as f64;
-    [points.iter().map(|p| p[0]).sum::<f64>() / n, points.iter().map(|p| p[1]).sum::<f64>() / n]
+/// Moves every vertex of a closed polygon inward by `inset`, following each edge's inward normal
+/// and mitring the corners, so concave outlines keep the offset inside the shape.
+fn inward_offset(points: &[Point], inset: f64) -> Vec<Point> {
+    let n = points.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let mut twice = 0.0;
+    for i in 0..n {
+        let j = (i + 1) % n;
+        twice += points[i][0] * points[j][1] - points[j][0] * points[i][1];
+    }
+    let sign = if twice >= 0.0 { 1.0 } else { -1.0 };
+    let normal = |a: Point, b: Point| -> Option<Point> {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let len = dx.hypot(dy);
+        if !(len > 0.0 && len.is_finite()) {
+            return None;
+        }
+        Some([-dy / len * sign, dx / len * sign])
+    };
+    (0..n)
+        .map(|i| {
+            let cur = points[i];
+            let prev = points[(i + n - 1) % n];
+            let next = points[(i + 1) % n];
+            match (normal(prev, cur), normal(cur, next)) {
+                (Some(a), Some(b)) => {
+                    let bx = a[0] + b[0];
+                    let by = a[1] + b[1];
+                    let len = bx.hypot(by);
+                    if len < 0.25 {
+                        [cur[0] + a[0] * inset, cur[1] + a[1] * inset]
+                    } else {
+                        let dot = ((bx / len) * a[0] + (by / len) * a[1]).max(0.25);
+                        let miter = (inset / dot).min(inset * 4.0);
+                        [cur[0] + bx / len * miter, cur[1] + by / len * miter]
+                    }
+                }
+                (Some(a), None) => [cur[0] + a[0] * inset, cur[1] + a[1] * inset],
+                (None, Some(b)) => [cur[0] + b[0] * inset, cur[1] + b[1] * inset],
+                (None, None) => cur,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1028,6 +1069,83 @@ mod tests {
         let finite = pie_faces(plot, &view, &[1.0], &colored_series(), 0.0);
         let with_inf = pie_faces(plot, &view, &[1.0, f64::INFINITY, f64::NAN], &colored_series(), 0.0);
         assert_eq!(finite, with_inf);
+    }
+
+    #[test]
+    fn pie_scales_extreme_slices_and_angles() {
+        let plot = Rect::new(0.0, 0.0, 300.0, 240.0);
+        let view = View3D::default();
+        let colors = colored_series();
+        // Two huge equal slices sum past the float range; scaled by the largest they are two
+        // semicircles, the same as [1, 1].
+        assert_eq!(pie_faces(plot, &view, &[1e308, 1e308], &colors, 0.0), pie_faces(plot, &view, &[1.0, 1.0], &colors, 0.0));
+        // A huge starting angle is reduced to one turn instead of overflowing the period bounds.
+        assert_eq!(pie_faces(plot, &view, &[1.0, 1.0], &colors, 1e24), pie_faces(plot, &view, &[1.0, 1.0], &colors, 1e24_f64.rem_euclid(360.0)));
+    }
+
+    #[test]
+    fn overhead_pie_shows_the_full_disc_without_a_wall() {
+        let plot = Rect::new(0.0, 0.0, 300.0, 240.0);
+        let view = View3D { rot_x: 90, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
+        let colors = colored_series();
+        let mesh = pie_faces(plot, &view, &[1.0, 1.0, 1.0, 1.0], &colors, 0.0);
+        let wall = |c: Rgba| shade(c, 0.62);
+        assert!(
+            !mesh.faces.iter().any(|f| matches!(f, Face::Polygon { fill, .. } if *fill == wall(colors[0]) || *fill == wall(colors[1]))),
+            "an overhead view has no exposed side wall"
+        );
+        let (mut x0, mut x1, mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for face in &mesh.faces {
+            let Face::Polygon { points, .. } = face else { panic!() };
+            for p in points {
+                x0 = x0.min(p[0]);
+                x1 = x1.max(p[0]);
+                y0 = y0.min(p[1]);
+                y1 = y1.max(p[1]);
+            }
+        }
+        let (w, h) = (x1 - x0, y1 - y0);
+        assert!((w - h).abs() < 1.0, "overhead shows the full disc, got {w} x {h}");
+    }
+
+    #[test]
+    fn area_categories_line_up_across_unequal_series() {
+        let plot = Rect::new(0.0, 0.0, 500.0, 300.0);
+        let view = View3D::default();
+        let spans = vec![vec![(0.0, 0.5); 5], vec![(0.0, 0.4); 3]];
+        let colors = colored_series();
+        let shading = Shading::new(None, None);
+        let mesh = area_faces(plot, &view, &spans, &colors, shading);
+        let [dx, _] = Projection::new(&view, plot).offset();
+        for (si, len) in [(0usize, 5usize), (1, 3)] {
+            let fill = mix(shading.color(colors[si], FaceKind::Front), [255, 255, 255, 255], 0.05);
+            let face = mesh.faces.iter().find(|f| matches!(f, Face::Polygon { fill: f, .. } if *f == fill)).unwrap();
+            let Face::Polygon { points, depth, .. } = face else { panic!() };
+            for (j, p) in points[..len].iter().enumerate() {
+                let u = (p[0] - plot.x - depth * dx) / plot.w;
+                assert!((u - (j as f64 + 0.5) / 5.0).abs() < 1e-9, "series {si} category {j} at u={u}");
+            }
+        }
+    }
+
+    #[test]
+    fn bevel_highlight_stays_inside_a_concave_outline() {
+        let outline = [[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [10.0, 10.0], [10.0, 40.0], [0.0, 40.0]];
+        let shape = Shape3D { bevel_top: Some(Bevel { width: 2.0, height: 2.0, preset: "circle".into() }), ..Shape3D::default() };
+        let mesh = extrude_outline(&outline, 4.0, Some(&shape), None, [200, 200, 200, 255]);
+        let rim: Vec<&Face> = mesh.faces.iter().filter(|f| f.depth() < 0.0).collect();
+        assert_eq!(rim.len(), outline.len());
+        // The L-shaped outline is [0,40]x[0,10] together with [0,10]x[0,40].
+        let inside = |p: Point| -> bool {
+            let e = 1e-6;
+            (p[0] >= -e && p[0] <= 40.0 + e && p[1] >= -e && p[1] <= 10.0 + e) || (p[0] >= -e && p[0] <= 10.0 + e && p[1] >= -e && p[1] <= 40.0 + e)
+        };
+        for face in rim {
+            let Face::Polygon { points, .. } = face else { panic!() };
+            for p in points {
+                assert!(inside(*p), "highlight vertex {p:?} leaves the outline");
+            }
+        }
     }
 
     #[test]

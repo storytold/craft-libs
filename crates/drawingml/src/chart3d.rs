@@ -144,7 +144,7 @@ pub struct View3D {
     pub depth_percent: u16,
     /// Right-angle axes: no perspective.
     pub right_angle_axes: bool,
-    /// Perspective in degrees (0…120), used when `right_angle_axes` is false.
+    /// Perspective in degrees (0…240), used when `right_angle_axes` is false.
     pub perspective: Option<u16>,
 }
 
@@ -223,7 +223,7 @@ pub fn view3d(e: &El) -> View3D {
         rot_y: int_child(e, "rotY").unwrap_or(20).clamp(0, 360) as i16,
         depth_percent: int_child(e, "depthPercent").unwrap_or(100).clamp(20, 2000) as u16,
         right_angle_axes: flag_child(e, "rAngAx", true),
-        perspective: int_child(e, "perspective").filter(|v| (0..=120).contains(v)).map(|v| v as u16),
+        perspective: int_child(e, "perspective").filter(|v| (0..=240).contains(v)).map(|v| v as u16),
     }
 }
 
@@ -231,13 +231,16 @@ fn num(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 { format!("{}", v as i64) } else { format!("{v}") }
 }
 
+/// A rotation attribute's whole 1/60 000 degrees in the schema's [0, 360) range.
+fn angle_units(deg: f64) -> f64 {
+    let units = (deg * 60_000.0).round();
+    if units.is_finite() { units.rem_euclid(21_600_000.0) } else { 0.0 }
+}
+
 fn write_rotation(w: &mut Writer, r: &Rotation3D) {
-    // `a:rot` takes whole 1/60 000 degrees, so a fractional degree rounds to one.
-    w.tag("a:rot")
-        .attr("lat", num((r.x * 60_000.0).round()))
-        .attr("lon", num((r.y * 60_000.0).round()))
-        .attr("rev", num((r.z * 60_000.0).round()))
-        .empty();
+    // `a:rot` takes whole 1/60 000 degrees in [0, 21 600 000): a fractional degree rounds, and a
+    // negative or over-full turn wraps.
+    w.tag("a:rot").attr("lat", num(angle_units(r.x))).attr("lon", num(angle_units(r.y))).attr("rev", num(angle_units(r.z))).empty();
 }
 
 fn write_bevel(w: &mut Writer, tag: &str, b: &Bevel) {
@@ -324,7 +327,7 @@ pub fn write_view3d(w: &mut Writer, v: &View3D) {
     w.empty("c:rotY", &[("val", &v.rot_y.clamp(0, 360).to_string())]);
     w.empty("c:depthPercent", &[("val", &v.depth_percent.clamp(20, 2000).to_string())]);
     w.empty("c:rAngAx", &[("val", if v.right_angle_axes { "1" } else { "0" })]);
-    if let Some(p) = v.perspective.filter(|p| *p <= 120) {
+    if let Some(p) = v.perspective.filter(|p| *p <= 240) {
         w.empty("c:perspective", &[("val", &p.to_string())]);
     }
     w.close();
@@ -439,6 +442,24 @@ mod tests {
         assert!(x.contains("lat=\"469\""), "{x}");
         assert!(x.contains("lon=\"600000\""), "{x}");
         assert!(!x.contains(".75") && !x.contains("."), "{x}");
+        // A negative or over-full turn wraps into the schema's [0, 360) range.
+        assert!(x.contains("rev=\"21599999\""), "{x}");
+        let mut w = Writer::new();
+        write_rotation(&mut w, &Rotation3D { x: -30.0, y: 360.0, z: 725.0 });
+        let x = w.finish();
+        assert!(x.contains("lat=\"19800000\" lon=\"0\" rev=\"300000\""), "{x}");
+    }
+
+    #[test]
+    fn perspective_keeps_the_full_schema_range() {
+        let d = parse(br#"<c:view3D xmlns:c="c"><c:perspective val="180"/></c:view3D>"#).unwrap();
+        let view = view3d(&d);
+        assert_eq!(view.perspective, Some(180));
+        let mut w = Writer::new();
+        write_view3d(&mut w, &view);
+        let x = w.finish();
+        assert!(x.contains("<c:perspective val=\"180\"/>"), "{x}");
+        assert_eq!(view3d(&parse(x.as_bytes()).unwrap()).perspective, Some(180));
     }
 
     #[test]
