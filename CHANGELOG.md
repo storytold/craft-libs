@@ -2385,6 +2385,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   names every field of either no longer compiles. This needs a minor release (0.1.x to 0.2.0); see
   [the versioning policy](docs/versioning.md).
 
+### craft-theme: new motion fields and a new easing curve (breaking)
+
+- Breaking: `craft_theme::MotionTokens` gains the public fields `zoom_step` and `slide`, so a consumer that builds it
+  with a struct literal or destructures it without `..` no longer compiles.
+- Breaking: `craft_theme::Easing` gains the variant `Accelerate`, so a consumer that matches `Easing` exhaustively no
+  longer compiles. Neither type is `#[non_exhaustive]`, so this needs a minor release (0.1.x to 0.2.0); see
+  [the versioning policy](docs/versioning.md).
+
 ### craft-develop: a Highlights/Shadows detail radius that follows a wide source's pixel scale
 
 - New `local::base_detail_radius_capped(px_per_long, short_over_long)` and `local::BASE_DETAIL_ASPECT_MAX` (1.5):
