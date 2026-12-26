@@ -2804,6 +2804,37 @@ fn a_utf16_budget_keeps_the_selected_text_it_takes_no_replacement_for() {
     }
 }
 
+/// A composition over a selection that a `ReplaceSelectedText` request ends does not delete the characters it was shown
+/// in place of when the request's text is refused: they stay selected. Text that fits replaces them.
+#[trial]
+fn a_refused_replacement_during_a_composition_keeps_the_text_it_started_over() {
+    let long = format!("abcde{}", "o".repeat(300));
+    let composed = Event::Ime(egui::ImeEvent::Preedit { text: "ka".into(), active_range_chars: None });
+    for same_frame in [false, true] {
+        for (selected, expected) in [(5, long.clone()), (100, format!("XY{}", &long[100..]))] {
+            for (anchor, focus) in [(0, selected), (selected, 0)] {
+                let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(240), ..TextOptions::default() }, false);
+                *value.borrow_mut() = long.clone();
+                fixture.settle();
+                fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+                fixture.frame(select(&fixture, id, anchor, focus)).settle();
+                let mut events = vec![composed.clone()];
+                if !same_frame {
+                    fixture.frame(std::mem::take(&mut events)).settle();
+                }
+                events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("XY")));
+                fixture.frame(events).settle();
+                let wanted = format!("{selected} characters, {anchor}..{focus}, same frame {same_frame}");
+                assert_eq!(&*value.borrow(), &expected, "{wanted}");
+                if selected == 5 {
+                    let selection = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+                    assert_eq!(selection, Some((anchor, focus)), "the refused text leaves the selection: {wanted}");
+                }
+            }
+        }
+    }
+}
+
 /// Ctrl+Y is egui's own redo: it puts back a value longer than the budget whole (photocraft#28441).
 #[trial]
 fn redo_with_ctrl_y_does_not_cut_a_value_past_a_utf16_budget() {

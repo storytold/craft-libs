@@ -1629,6 +1629,18 @@ pub(crate) fn drop_replaced(ctx: &Context, preedit: &Preedit, text: &mut String,
     true
 }
 
+/// Selects again in `widget` the characters of the draft `text` the composing text of the ended composition `preedit` was
+/// shown in place of, with the direction the composition started over, and returns them. The draft keeps them: what is
+/// entered next replaces them, or leaves them selected when it is refused.
+pub(crate) fn select_replaced(ctx: &Context, preedit: &Preedit, text: &str, widget: Id) -> std::ops::Range<usize> {
+    let replaced = preedit.replaced(text);
+    if !replaced.is_empty() {
+        let (caret, anchor) = if preedit.backwards { (replaced.start, replaced.end) } else { (replaced.end, replaced.start) };
+        text_edit::select(ctx, widget, anchor, caret);
+    }
+    replaced
+}
+
 /// The draft with the composing text at its place, instead of the characters it is shown in place of.
 pub(crate) fn displayed_text(draft: &str, preedit: Option<&Preedit>) -> String {
     let mut display = draft.to_owned();
