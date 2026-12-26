@@ -13,7 +13,7 @@ workspace = true
 [target.'cfg(any(unix, windows))'.dependencies]
 craft-audio = { workspace = true, features = ["decode-native", "pcm-encode"] }
 craft-media = { workspace = true, features = ["mxf"] }
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 blake3 = "1"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

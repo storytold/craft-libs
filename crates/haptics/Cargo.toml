@@ -17,4 +17,4 @@ workspace = true
 [target.'cfg(target_os = "windows")'.dependencies]
 hidapi = { version = "=2.6.7", default-features = false, features = ["windows-native"] }
 log = { workspace = true }
-winreg = "0.55"
+winreg = "0.56"
