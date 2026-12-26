@@ -2771,3 +2771,100 @@ fn a_start_override_sets_the_ol_start() {
     assert_eq!(html.matches("<ol").count(), 2, "{html}");
     assert!(html.contains("<ol start=\"5\">"), "{html}");
 }
+
+/// A PNG `w` by `h` pixels: the signature and header are all that sizing and sniffing read.
+fn png_header(w: u32, h: u32) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend(w.to_be_bytes());
+    png.extend(h.to_be_bytes());
+    png.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    png
+}
+
+/// A document of one paragraph holding a 120 by 60 pt inline picture with this crop.
+fn picture_doc(crop: [f32; 4]) -> Document {
+    let mut d = Document::new();
+    let media = d.add_media(png_header(320, 160), "png");
+    let image = craft_wordmodel::para::InlineObject::Image {
+        media,
+        w: 120.0,
+        h: 60.0,
+        alt: "bands".into(),
+        float: Default::default(),
+        crop,
+        fx: Default::default(),
+        ole: None,
+    };
+    let mut p = craft_wordmodel::Paragraph::with_text("", Default::default());
+    p.insert_object(0, image, &Default::default()).unwrap();
+    d.body = vec![craft_wordmodel::para_block(p)];
+    d
+}
+
+/// The number after `key` in `html`, up to `px` or a closing quote.
+fn px_after(html: &str, key: &str) -> f32 {
+    let rest = html.split_once(key).unwrap_or_else(|| panic!("no {key} in {html}")).1;
+    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).unwrap_or(rest.len());
+    rest[..end].parse().unwrap_or_else(|_| panic!("no number after {key} in {html}"))
+}
+
+/// A cropped picture shows only the part its crop leaves, at the picture's display size: the
+/// whole picture is larger than the box that clips it and moved up and left by what is cut off
+/// there, so what sticks out right and below is what the crop cuts off those sides. A picture
+/// without a crop is written as it always was. In a document, a fragment and a code block.
+#[test]
+fn a_cropped_picture_shows_only_its_visible_part() {
+    let tag = |html: &str| {
+        let from = html.find("<img").unwrap_or_else(|| panic!("no picture in {html}"));
+        let from = html[..from].rfind("<span").filter(|s| !html[*s..from].contains("</span>")).unwrap_or(from);
+        let rest = &html[from..];
+        let end = if rest.starts_with("<span") { rest.find("</span>").unwrap() + 7 } else { rest.find('>').unwrap() + 1 };
+        rest[..end].to_string()
+    };
+    let plain = tag(&export(&picture_doc([0.0; 4])));
+    assert_eq!(
+        plain,
+        format!("<img src=\"data:image/png;base64,{}\" alt=\"bands\" width=\"160\" height=\"80\">", base64_encode(&png_header(320, 160)))
+    );
+    // Values that are no crop (as `to_doc` reads them) leave the picture whole too.
+    for none in [[f32::NAN; 4], [-0.5, 0.0, 0.0, -1.0], [0.5, 0.0, 0.5, 0.0], [0.0, 0.7, 0.0, 0.7]] {
+        let img = model::Img { crop: none, ..model::make_img(png_header(320, 160), Some(120.0), Some(60.0), "bands").unwrap() };
+        assert_eq!(inlines_html(&[Inline::Image(img)]), plain, "{none:?}");
+    }
+
+    let [l, t, r, b] = [0.125, 0.05, 0.25, 0.1];
+    let doc = picture_doc([l, t, r, b]);
+    let cropped = tag(&export(&doc));
+    assert_ne!(cropped, plain);
+    let code = Para {
+        kind: Kind::Code,
+        inlines: model::from_doc_with(&doc, model::FlowOpts { paras: true, ..Default::default() })
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                FBlock::Para(p) => Some(p.inlines.clone()),
+                _ => None,
+            })
+            .unwrap(),
+        ..Default::default()
+    };
+    let in_code = export_flow(&Flow { blocks: vec![FBlock::Para(code)], meta: Meta::default() }, "en");
+    assert!(in_code.contains("<pre><code>"), "{in_code}");
+    for html in [cropped.clone(), tag(&export_fragment(&doc)), tag(&in_code)] {
+        assert_eq!(html, cropped, "every path writes the same picture");
+        let (clip, picture) = html.split_once("<img").unwrap();
+        assert!(clip.contains("overflow:hidden"), "{html}");
+        // The box is the picture's display size, the uncropped picture's too.
+        let (box_w, box_h) = (px_after(clip, "width:"), px_after(clip, "height:"));
+        assert_eq!((box_w, box_h), (160.0, 80.0), "{html}");
+        let (w, h) = (px_after(picture, ";width:"), px_after(picture, ";height:"));
+        let margin = picture.split_once("margin:").unwrap().1;
+        let (up, left) = (px_after(margin, ""), px_after(margin, " 0 0 "));
+        let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+        assert!(near(-left, l * w) && near(-up, t * h), "left and top: {html}");
+        assert!(near(w + left - box_w, r * w) && near(h + up - box_h, b * h), "right and bottom: {html}");
+        // Without CSS the attributes show the whole picture at that size, not squeezed.
+        assert!((px_after(picture, "width=\"") - w).abs() <= 0.5 && (px_after(picture, "height=\"") - h).abs() <= 0.5, "{html}");
+        assert!(picture.contains(&base64_encode(&png_header(320, 160))), "the bytes are the picture's own");
+    }
+}

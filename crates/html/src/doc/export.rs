@@ -215,16 +215,7 @@ pub fn inlines_html(inlines: &[Inline]) -> String {
                     o.push_str(c);
                 }
             }
-            Inline::Image(img) => {
-                o.push_str(&format!(
-                    "<img src=\"data:{};base64,{}\" alt=\"{}\" width=\"{}\" height=\"{}\">",
-                    mime_of(&img.ext),
-                    base64_encode(&img.data),
-                    esc(&img.alt),
-                    (img.w / 0.75).round(),
-                    (img.h / 0.75).round()
-                ));
-            }
+            Inline::Image(img) => o.push_str(&img_html(img)),
             Inline::Anchor(a) => o.push_str(&format!("<a id=\"{}\"></a>", esc(a))),
             Inline::Note { .. }
             | Inline::Comment { .. }
@@ -256,6 +247,37 @@ pub fn inlines_html(inlines: &[Inline]) -> String {
     o
 }
 
+/// A picture as an `<img>` of its display size, CSS pixels. HTML has no crop, so a cropped
+/// picture ([`model::Img::crop`]: fractions of the whole picture, whose visible part is `w` by
+/// `h`) is the whole picture at the size that gives the visible part its display size, moved up
+/// and left behind a box of the display size that hides the rest. The picture's bytes are the
+/// same either way.
+fn img_html(img: &model::Img) -> String {
+    let (w, h) = ((img.w / 0.75).round(), (img.h / 0.75).round());
+    let src = format!("src=\"data:{};base64,{}\" alt=\"{}\"", mime_of(&img.ext), base64_encode(&img.data), esc(&img.alt));
+    // A crop of finite fractions that leaves something of the picture, as `to_doc` keeps it.
+    let [l, t, r, b] = img.crop.map(|c| if c.is_finite() { c.clamp(0.0, 0.99) } else { 0.0 });
+    let cropped = l + t + r + b > 0.0 && l + r < 0.99 && t + b < 0.99 && w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite();
+    if !cropped {
+        return format!("<img {src} width=\"{w}\" height=\"{h}\">");
+    }
+    let (full_w, full_h) = (w / (1.0 - l - r), h / (1.0 - t - b));
+    let up_left = |v: f32| if v > 0.0 { format!("-{}px", trim_num(v)) } else { "0".to_string() };
+    // The `width` and `height` attributes are for a reader without CSS, which then shows the
+    // whole picture in proportion. `max-width` keeps a host page's style sheet from fitting the
+    // picture into the box.
+    format!(
+        "<span style=\"display:inline-block;overflow:hidden;width:{w}px;height:{h}px\"><img {src} width=\"{}\" height=\"{}\" \
+         style=\"display:block;max-width:none;width:{}px;height:{}px;margin:{} 0 0 {}\"></span>",
+        full_w.round(),
+        full_h.round(),
+        trim_num(full_w),
+        trim_num(full_h),
+        up_left(t * full_h),
+        up_left(l * full_w)
+    )
+}
+
 /// Formatted code inline spans inside `<pre><code>`: preserves formatting tags while keeping
 /// raw whitespace semantics (spaces and tabs are preserved, not converted to `&nbsp;` or `<br>`).
 fn code_inlines_html(inlines: &[Inline]) -> String {
@@ -279,16 +301,7 @@ fn code_inlines_html(inlines: &[Inline]) -> String {
                 }
             }
             Inline::Anchor(a) => o.push_str(&format!("<a id=\"{}\"></a>", esc(a))),
-            Inline::Image(img) => {
-                o.push_str(&format!(
-                    "<img src=\"data:{};base64,{}\" alt=\"{}\" width=\"{}\" height=\"{}\">",
-                    mime_of(&img.ext),
-                    base64_encode(&img.data),
-                    esc(&img.alt),
-                    (img.w / 0.75).round(),
-                    (img.h / 0.75).round()
-                ));
-            }
+            Inline::Image(img) => o.push_str(&img_html(img)),
             Inline::Field { result, fmt, .. } | Inline::Control { text: result, fmt, .. } => {
                 let (open, close) = fmt_tags(fmt);
                 o.push_str(&open);
