@@ -297,10 +297,9 @@ struct DesktopSettings {
     /// Whether the first portal attempt has got as far as the schemas.
     started: Cell<bool>,
     known: Cell<Known>,
-    /// Which settings the schemas have been asked for since the portal last answered them itself.
+    /// Which settings a read of the schemas was taken for, with or without an answer, since the portal last answered them
+    /// itself and, for the contrast, since the portal's last changed.
     asked: Cell<Left>,
-    /// Whether the portal's contrast changed since the last read, which makes the schemas' older contrast void.
-    contrast_changed: Cell<bool>,
     /// The tick of the portal's last change or of the start of the read taken last, whichever is later.
     taken_at: Cell<u64>,
     clock: Cell<u64>,
@@ -313,7 +312,6 @@ impl DesktopSettings {
             started: Cell::default(),
             known: Cell::default(),
             asked: Cell::default(),
-            contrast_changed: Cell::default(),
             taken_at: Cell::default(),
             clock: Cell::default(),
         }
@@ -359,7 +357,7 @@ impl DesktopSettings {
             self.taken_at.set(self.tick());
         }
         if known.portal_contrast != before.portal_contrast {
-            self.contrast_changed.set(true);
+            self.asked.set(Left { contrast: false, ..self.asked.get() });
         }
         self.set(known);
         self.started.set(true);
@@ -414,7 +412,7 @@ impl DesktopSettings {
             text_scale: asked.text_scale || left.text_scale,
         });
         let mut known = self.known.get();
-        if self.contrast_changed.replace(false) || contrast.is_some() {
+        if !asked.contrast || contrast.is_some() {
             known.desktop_contrast = contrast;
         }
         known.desktop_motion = motion.or(known.desktop_motion);
@@ -432,7 +430,7 @@ impl DesktopSettings {
     }
     /// Takes the contrast the portal changed to.
     fn contrast_changed(&self, shared: &Shared, contrast: Contrast) {
-        self.contrast_changed.set(true);
+        self.asked.set(Left { contrast: false, ..self.asked.get() });
         self.portal_changed(shared, |known| known.portal_contrast = Some(contrast));
     }
     /// Takes a change of the portal's, publishes it, and has the schemas read again.
@@ -445,8 +443,8 @@ impl DesktopSettings {
         // A full channel already holds a message for a read that has not begun.
         let _ = shared.schemas_due.0.try_send(());
     }
-    /// Publishes each setting that has an answer, and that the contrast has none any more. A contrast left to schemas that
-    /// have not been read since waits for them.
+    /// Publishes each setting that has an answer, and that the contrast has none any more. A contrast left to the schemas
+    /// waits until a read of theirs is taken.
     fn publish(&self, shared: &Shared) {
         let known = self.known.get();
         let waits = self.schemas != Schemas::Other && self.left(&known).contrast && !self.asked.get().contrast;
@@ -1197,6 +1195,37 @@ mod tests {
         assert!(send.try_send("true").is_ok());
         assert_eq!(block_on(poll_once(follow.as_mut())), None);
         assert_eq!(contrast(&shared), 2, "and the schemas are read again");
+    }
+    // When a new portal session omits contrast, the published contrast stands until the new schema read is taken.
+    #[test]
+    fn the_published_contrast_stands_until_the_new_sessions_read_is_taken() {
+        use futures_lite::future::{block_on, poll_once};
+        let shared = Shared::new(false, Box::new(|| {}));
+        let (send, sent) = async_channel::unbounded::<Option<&'static str>>();
+        let ask: Ask = Box::new(move |schema, key| {
+            let sent = sent.clone();
+            Box::pin(async move { if (schema, key) == GNOME_SWITCH { sent.recv().await.ok().flatten().map(str::to_owned) } else { None } })
+        });
+        let desktop = DesktopSettings::new(Schemas::Gnome, ask);
+        assert!(send.try_send(None).is_ok());
+        block_on(desktop.begin(Some(Known { portal_contrast: Some(Contrast::Standard), ..Known::default() })));
+        desktop.publish(&shared);
+        assert_eq!(contrast(&shared), 1);
+
+        assert!(shared.schemas_due.0.try_send(()).is_ok());
+        let mut follow = std::pin::pin!(desktop.follow(&shared));
+        assert_eq!(block_on(poll_once(follow.as_mut())), None);
+        let mut begin = std::pin::pin!(desktop.begin(Some(Known::default())));
+        assert_eq!(block_on(poll_once(begin.as_mut())), None);
+
+        assert!(send.try_send(Some("false")).is_ok());
+        assert_eq!(block_on(poll_once(follow.as_mut())), None);
+        assert_eq!(contrast(&shared), 1, "the older read is dropped and the new one has not answered");
+
+        assert!(send.try_send(Some("true")).is_ok());
+        assert_eq!(block_on(poll_once(begin.as_mut())), Some(()));
+        desktop.publish(&shared);
+        assert_eq!(contrast(&shared), 2, "the new session's read counts");
     }
     // Only what the portal leaves to the schemas is asked for: once at the start, then on each message, never per retry.
     #[test]
