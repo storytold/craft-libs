@@ -1266,6 +1266,15 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         Some(self.value.reborrow())
     }
 
+    /// A host that keeps the row in `f32` writes proposals back rounded to it: elementwise, that
+    /// is the gesture's own value, not a change under it (Slider's rule).
+    fn same_value(&self, proposed: &[Mixed<f64>; N], host: &[Mixed<f64>; N]) -> bool {
+        proposed.iter().zip(host.iter()).all(|(p, h)| match (p, h) {
+            (Mixed::Same(a), Mixed::Same(b)) => craft_behavior::same_in_f32(*a, *b) || (a.is_nan() && b.is_nan()),
+            _ => p == h,
+        })
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         // `rules` borrows `self`, so the press is collected here and stored once the rules are done.
         let mut pressed = self.pressed;

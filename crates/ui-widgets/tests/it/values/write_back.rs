@@ -111,6 +111,44 @@ fn a_slider_fields_drag_survives_a_float32_write_back() {
     assert!((f64::from(*doc.borrow()) - 0.5).abs() > 0.01, "the drag moved the value");
 }
 
+/// A thumb row whose host keeps the row in float32 (a levels gamma stored by the engine at that
+/// precision) gets each proposal back rounded to it: the drag runs on and ends with one commit,
+/// with no host-change cancel (photocraft#23843).
+#[trial]
+fn a_thumb_rows_drag_survives_a_float32_write_back() {
+    use craft_behavior::Mixed;
+    use craft_ui::runtime::access::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::value_drag::{Thumb, ThumbRow};
+    use egui::Rect;
+    use std::rc::Rc;
+    let doc = Rc::new(RefCell::new([0.0_f32, 1.0, 255.0]));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (held, seen) = (Rc::clone(&doc), Rc::clone(&events));
+    let mut fixture = Fixture::new(move |ui| {
+        let given: [Mixed<f64>; 3] = Mixed::each(held.borrow().map(f64::from));
+        let out = ThumbRow::new(Bind::given(given), 0.0..=255.0).thumbs([Thumb::new("Black"), Thumb::new("Gamma"), Thumb::new("White")]).show(ui);
+        for event in &out.edit.events {
+            if let Some(value) = event.landed() {
+                *held.borrow_mut() = value.map(|v| match v {
+                    Mixed::Same(x) => x as f32,
+                    Mixed::Mixed => f32::NAN,
+                });
+            }
+            seen.borrow_mut().push(event.clone());
+        }
+    });
+    fixture.settle();
+    let thumbs: Vec<Rect> = fixture.by_role(Role::SLIDER).iter().map(|t| t.rect).collect();
+    let middle = thumbs.get(1).copied().expect("the middle thumb");
+    fixture.drag_at(middle.center(), Vec2::new(40.0, 0.0));
+    fixture.idle(3);
+    let events = events.borrow();
+    assert!(!events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "no cancel: {events:?}");
+    assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1, "one commit: {events:?}");
+    assert!((f64::from(doc.borrow()[1]) - 1.0).abs() > 0.01, "the drag moved the middle thumb: {:?}", doc.borrow());
+}
+
 #[trial]
 fn typed_slider_value_keeps_precision_independent_of_step() {
     use craft_ui::form::SliderField;
