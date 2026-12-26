@@ -300,9 +300,10 @@ fn match_src_keeps_a_word_chunks_own_formatting() {
         // Ours stays ours either way.
         assert_eq!(look(0), (12.4, 11.0, false));
         if match_src {
-            // The chunk's own Normal (its 12 pt, Word's no space after) and its Subtitle (not italic).
-            assert_eq!(look(1), (0.0, 12.0, false));
-            assert_eq!(look(2), (0.0, 12.0, false));
+            // The chunk's own Normal (its 12 pt, and Word's 8 pt after, as it has no paragraph
+            // defaults) and its Subtitle (not italic).
+            assert_eq!(look(1), (8.0, 12.0, false));
+            assert_eq!(look(2), (8.0, 12.0, false));
         } else {
             // Without it the chunk takes our styles (our Subtitle stands on our defaults).
             assert_eq!(look(1), (12.4, 11.0, false));
