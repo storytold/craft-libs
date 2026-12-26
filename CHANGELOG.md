@@ -1533,6 +1533,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A bar docked at the top and dragged out to float lands where it was dropped. It landed its own height higher, because
   its corner was kept relative to the body before the body grew over the band the bar left.
 
+### craft-draw: Convert Point can move an anchor that is not drawn
+
+- `BezierOverlay::hidden_anchor_move` (off by default): under `BezierTool::Convert` a drag from an anchor the selection
+  does not show moves it and draws the path's anchors, and a click on empty canvas hides them. A click still converts.
+
 ### craft-ui-shell: a dragged options bar follows the pointer
 
 - While an options bar is dragged by its grip, the bar with its controls follows the pointer, with the point it was
