@@ -1167,7 +1167,11 @@ pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
 /// leaves the dialog's viewport usable. In the pass a drag begins there, returns where its press went down, so the
 /// host can still move the window by a caption area.
 #[doc(hidden)]
-pub fn block_behind_window(ctx: &Context) -> Option<Pos2> {
+pub fn block_behind_window(ctx: &Context, place: usize) -> Option<Pos2> {
+    // A modal above this opening in the document already blocks the document. Covering it again would block the child too.
+    if with_pass(ctx, |pass| pass.current.iter().any(|entry| entry.place.is_some_and(|p| p > place) && entry.blocks_window() && !entry.exiting)) {
+        return None;
+    }
     let (layer, press) = areas::show_window_block(ctx);
     let mut entry = OpenEntry::new(layer.id, Rank::modal(Backdrop::None), OwnerClass::Dialog, ctx.content_rect(), layer);
     entry.document_only = true;
