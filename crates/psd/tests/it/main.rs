@@ -33,6 +33,7 @@ fn tests_build_with_the_test_support_feature() {
     let _sample: fn(u32, u32, u32, bool) -> u8 = craft_psd::fixtures::sample;
 }
 
+mod ahu;
 mod atn_sidecar;
 mod csh;
 mod metadata_resources;

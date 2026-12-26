@@ -1935,6 +1935,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A narrow channel that runs from a near approach to a place where the contours touch is already closed and gets no
   bridge, nor does a channel that an open path already runs across.
 
+### craft-psd: Hue/Saturation presets (`.ahu`)
+
+- New module `ahu`: `read` and `write` a Hue/Saturation preset file as plain values (`HueSaturationPreset`): the
+  Colorize flag, the Colorize and master values, and the six colour ranges. A file of another length or version, or
+  with a value out of range, is an error.
+
 ### craft-behavior: a corner that shears a box which refuses distorting
 
 - `BoxAllow::with_corner_shear`: in Free Transform, ⌘ on a corner of a box that refuses distorting moves the whole
