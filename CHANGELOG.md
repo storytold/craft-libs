@@ -19,6 +19,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `TransformEdit::Fields` holds a `Box<EditEvent<TransformRow>>`. An app that builds one wraps the event in `Box::new`,
   and one that passes the bar's edits to `TransformSession::apply` changes nothing.
 
+### craft-color-ui: None, Black and White swatches in the Color Guide
+
+- `HarmonyPanel::plain_colors` adds None, Black and White swatches at the end of the rule's row or under it in a narrow
+  panel. A click reports `HarmonyPanelOutput::plain`, a `PlainColor`, and leaves the base, the rule and the picked cells
+  as they are. An app that does not call it shows the panel as before.
+- `HarmonyPanelState::plain_colors`, on by default, shows or hides the swatches. `HarmonyMenu::rows_with_plain_colors`
+  adds Show None, Black and White (`HarmonyCommand::PlainColors`) to the panel menu. `states_with_plain_colors`
+  enables the command and checks it when the swatches are visible. `states` disables the command.
+- `HarmonyPanel::plain_drawn` sets the color Black and White draw, and `plain_payload` sets what each swatch drags.
+
 ### craft-ui-contract: page keys scroll a dialog from its buttons
 
 - Page Up, Page Down, Home and End scroll the body of a dialog or another layer while a control of its header, end
@@ -844,6 +854,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
   or needs a port nothing listens on, no longer loses the number to another program. The craft-automation and
   craft-control tests use it.
+
+### craft-draw: Convert Point's handles snap to guides only
+
+- The handles `BezierTool::Convert` and `BezierTool::DirectConvert` pull out of an anchor, and a shown handle they drag,
+  no longer snap to layers, the document's bounds and centre or the selection. Guides and the grid still pull them
+  (photocraft#33382).
 
 ### craft-pdf: an ASCII85 string in a CMap may end over two lines
 
@@ -1838,6 +1854,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `ArtboardTool`: while a board is drawn, Shift makes it a square of the drag's shorter side. Under rules with
   `multi_select`, where a Shift press draws a marquee, drawing is unchanged.
 
+### craft-draw: Alt draws an artboard from its centre
+
+- `ArtboardTool`: while a board is drawn, Alt makes the press point the board's centre. With Shift as well, the board is
+  a square round that point, except under rules with `multi_select`, where a Shift press draws a marquee.
+
 ### craft-draw: Add Anchor's ⌥ drag from an anchor copies its subpath
 
 - Under `BezierTool::AddAnchor` a drag from an anchor with only ⌥ held moves a copy of the anchor's subpath, as one from
@@ -1964,6 +1985,20 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - In an open `CellGrid` cell, Shift+arrows that ended where they began, then Backspace, used to leave the deleted stretch
   marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
   character.
+
+### craft-font-store: a failed install leaves the files of other programs, and keeps the fonts it replaced
+
+- When an install failed after another program had put its own file in a new font's place, undoing the install deleted or
+  replaced that file. It now stays. The font that was installed before is then kept under `.removing/`, and the error
+  names the path. When `.removing/` can't be used, the font stays under `.staging/`, and the error says to move it soon,
+  because a later install deletes that folder. Before, a font that could not go back was deleted with the temporary
+  folder. The check and the move are separate steps, so a file that another program puts there between them can still be
+  lost, for example one with the same bytes and time as the new font.
+- A failed removal no longer puts a file back over one that another program made in its place meanwhile. The file taken
+  out stays under `.removing/`, and the error names the path.
+- Files also go back without replacing anything on volumes that have no hard links, where the system has a rename that
+  never replaces: on Windows, and on most file systems on Linux, Android and Apple systems. Elsewhere such a file stays
+  in the folder that the error names.
 
 ### craft-font-store: a Language pack can be removed from a store on a Windows network share
 

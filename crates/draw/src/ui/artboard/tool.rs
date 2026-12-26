@@ -19,8 +19,8 @@ use egui::Pos2;
 ///
 /// - A drag on the pasteboard draws a board ([`drawn_rect`]); a drag under the click slop (3 screen points) draws
 ///   nothing. Shift makes the board a square of the drag's shorter side, except under the rules where a Shift press is
-///   a marquee ([`ArtboardRules::multi_select`]). Esc cancels the drag; Cmd held is the app's momentary Move tool
-///   (`ToolHost::momentary`).
+///   a marquee ([`ArtboardRules::multi_select`]). Alt makes the press the board's centre. Esc cancels the drag; Cmd
+///   held is the app's momentary Move tool (`ToolHost::momentary`).
 /// - Under [`ArtboardRules::move_by_label`] a press inside a board off its [`content`](ArtboardItem::content) reports
 ///   `HandOff` and keeps the press open with nothing more to do, so the app's move tool, made current, takes its drag.
 /// - Illustrator's rules add: Shift-drag on the pasteboard is a marquee that selects the boards it touches, a click on
@@ -56,13 +56,16 @@ struct Drag {
     at: Point,
     /// The new board is a square (Shift).
     square: bool,
+    /// The press is the new board's centre (Alt).
+    centre: bool,
 }
 
 impl Drag {
-    /// The new board in whole pixels, with [`square`](Self::square) of the drag's shorter side. The points are rounded
-    /// first, so a press between pixels cannot make one side a pixel longer.
+    /// The new board in whole pixels, with [`square`](Self::square) of the drag's shorter side and with
+    /// [`centre`](Self::centre) as far to the press's other side as to the pointer. The points are rounded first, so a
+    /// press between pixels cannot make one side a pixel longer.
     fn board(&self) -> Rect {
-        let (a, b) = Constraint::Free.marquee_corners(self.start.round(), self.at.round(), self.square, false);
+        let (a, b) = Constraint::Free.marquee_corners(self.start.round(), self.at.round(), self.square, self.centre);
         drawn_rect(a, b)
     }
 }
@@ -174,7 +177,7 @@ impl CanvasTool for ArtboardTool {
         cx.add_snapped(std::mem::take(&mut self.overlay_snapped));
         let (Some(drag), Some(pointer)) = (self.drag.as_ref(), cx.pointer) else { return };
         let Some(at) = Self::point(&pointer, cx) else { return };
-        if let Some(rect) = Self::drawn(&Drag { at, square: self.square(&pointer), ..drag.clone() }, cx.slop, pointer.pos) {
+        if let Some(rect) = Self::drawn(&Drag { at, square: self.square(&pointer), centre: pointer.mods.alt, ..drag.clone() }, cx.slop, pointer.pos) {
             cx.add_aligned(rect);
         }
     }
@@ -204,7 +207,7 @@ impl CanvasTool for ArtboardTool {
             let label = label(&cx.words::<ArtboardToolWords>().new_board);
             Some(Run::new(self.fresh(), label, Rect::from_origin_size(at, (0.0, 0.0))))
         };
-        self.drag = Some(Drag { run, press: pointer.pos, start: at, at, square: self.square(pointer) });
+        self.drag = Some(Drag { run, press: pointer.pos, start: at, at, square: self.square(pointer), centre: pointer.mods.alt });
         ToolAction::Claimed
     }
 
@@ -213,6 +216,7 @@ impl CanvasTool for ArtboardTool {
         let Some(mut drag) = self.drag.take() else { return };
         drag.at = at;
         drag.square = self.square(pointer);
+        drag.centre = pointer.mods.alt;
         if let Some(rect) = Self::drawn(&drag, cx.slop, pointer.pos)
             && let Some(run) = drag.run.as_mut()
         {
@@ -225,6 +229,7 @@ impl CanvasTool for ArtboardTool {
         let Some(mut drag) = self.drag.take() else { return };
         drag.at = Self::point(pointer, cx).unwrap_or(drag.at);
         drag.square = self.square(pointer);
+        drag.centre = pointer.mods.alt;
         let rect = drag.board();
         let moved = pointer.pos.distance(drag.press) > cx.slop;
         let mods: Mods = pointer.mods;
@@ -243,6 +248,10 @@ impl CanvasTool for ArtboardTool {
                     // A board dragged to nothing wide or tall is no board.
                     self.events.extend(run.cancel(CancelReason::Dismissed).map(ArtboardEvent::Draw));
                 }
+            }
+            // Out past the slop and back: the board that was shown is not drawn, and this is no click.
+            Some(run) if run.began() => {
+                self.events.extend(run.cancel(CancelReason::Dismissed).map(ArtboardEvent::Draw));
             }
             _ => {
                 // A click with no drag: place a board while placing, else the product's fit rule.

@@ -3164,6 +3164,7 @@ dependencies = [
  "flate2",
  "log",
  "pkcs8",
+ "rustix 1.1.6",
  "ruzstd",
  "serde",
  "serde_json",
@@ -3174,6 +3175,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "ureq",
+ "winapi-util",
  "write-fonts 0.54.1",
  "wuff",
 ]
