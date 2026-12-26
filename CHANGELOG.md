@@ -4,20 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-panels, craft-ui-patterns: the menu of a dock column's bar holds the host's tab rows
+### craft-draw: a transform box left at a width of 0 opens again after an undo and in other fields
 
-- With `DockConfig::tab_context_menu`, a right click on the bar of a docked column opens a menu that ends with the host's
-  `DockPanels::tab_rows`, asked for the column's first panel, and whose first row reads Collapse to Icons or Expand
-  Panels, as in the tab and icon menus. The double arrow keeps its name. A column that does not collapse, as a
-  toolbar's, keeps its menu, and so does every column with the option off.
-- `DockColumn::column_menu_after` and `IconicColumn::column_menu_after` give the rows to a column shown without a
-  `DockArea`. A dock row picked among them comes back in the new `after_picked` of `DockColumnOutput` and
-  `IconicColumnOutput`, apart from the bar's own rows in `picked`, and a dock command (`DockCommands`) in their new
-  `after_commands`. The new `column_menu_command_states` of both columns enables, checks and titles those command rows.
-  `DockArea` gives them the first panel's states and runs both kinds on that panel, under the host's hold on it,
-  whichever group has the focus.
-- New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
-  above them, as between the bar's rows and the host's.
+- A `TransformRow` that a W or H of 0 left in `TransformFields` carries the open box, and so does each undo step of a
+  `TransformSession`. A new value typed into the field of the flat side opens it from the size, angle and skew the box
+  had. This now works after an undo or redo to that row, after the fields were hidden or showed another edit target, and
+  in the bar when the panel form left the side at 0. The box stayed flat in those cases, or opened with the angle of a
+  later flat box.
+- A new value of 0, or one too small to scale back up from, does not open the side. A value in the other field does not
+  open it either, unless one edit flattened both sides and the two still scale together. Where the box had no length
+  along a side before the transform, that side's field opens nothing unless it shows percent.
+- An app has to keep the whole `TransformRow` for this. For one that keeps only `state` and `skew_v`, the fields open the
+  flat boxes they remember as before.
+- `TransformEdit::Fields` holds a `Box<EditEvent<TransformRow>>`. An app that builds one wraps the event in `Box::new`,
+  and one that passes the bar's edits to `TransformSession::apply` changes nothing.
 
 ### craft-color-ui: None, Black and White swatches in the Color Guide
 
@@ -1103,6 +1103,21 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `offset_path` and `try_offset_path` no longer drop a whole island of an inset when its middle lies in the space a
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
+
+### craft-ui-panels, craft-ui-patterns: the menu of a dock column's bar holds the host's tab rows
+
+- With `DockConfig::tab_context_menu`, a right click on the bar of a docked column opens a menu that ends with the host's
+  `DockPanels::tab_rows`, asked for the column's first panel, and whose first row reads Collapse to Icons or Expand
+  Panels, as in the tab and icon menus. The double arrow keeps its name. A column that does not collapse, as a
+  toolbar's, keeps its menu, and so does every column with the option off.
+- `DockColumn::column_menu_after` and `IconicColumn::column_menu_after` give the rows to a column shown without a
+  `DockArea`. A dock row picked among them comes back in the new `after_picked` of `DockColumnOutput` and
+  `IconicColumnOutput`, apart from the bar's own rows in `picked`, and a dock command (`DockCommands`) in their new
+  `after_commands`. The new `column_menu_command_states` of both columns enables, checks and titles those command rows.
+  `DockArea` gives them the first panel's states and runs both kinds on that panel, under the host's hold on it,
+  whichever group has the focus.
+- New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
+  above them, as between the bar's rows and the host's.
 
 ### craft-ui-panels: a right click on an icon group's grip opens the column menu
 
