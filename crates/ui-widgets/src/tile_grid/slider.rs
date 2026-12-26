@@ -129,7 +129,7 @@ enum Ends {
 /// The tile size slider: a small picture glyph button, a `Slider` over [`TileZoom::range`] and a large picture glyph
 /// button. The value is the factor `TileGrid::zoom` takes; a double click on the slider restores the binding's reset
 /// value, the zoom's default without one. The buttons step `Out` and `In` by the zoom; a `Range` zoom's step is also the slider's arrow and wheel
-/// step, and a `Ladder` zoom's rungs are the slider's marks. The label names the slider.
+/// step, unless [`ThumbnailSlider::button_step`] gives the buttons their own, and a `Ladder` zoom's rungs are the slider's marks. The label names the slider.
 #[derive(crate::contract::Component)]
 pub struct ThumbnailSlider<'a> {
     #[common]
@@ -156,9 +156,10 @@ impl<'a> ThumbnailSlider<'a> {
 
     /// The factor a press of a step button adds or takes on a `Range` zoom, in place of the zoom's step, which stays
     /// the slider's: a wide range takes few presses and keeps a fine slider. A `Ladder` steps by its rungs.
+    /// A step that is not a positive number is ignored.
     #[must_use]
     pub fn button_step(mut self, step: f64) -> Self {
-        self.button_step = Some(step);
+        self.button_step = Some(step).filter(|step| step.is_finite() && *step > 0.0);
         self
     }
 
