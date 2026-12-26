@@ -10,7 +10,7 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider as _};
 
-use super::{CATEGORIES, CellInfo, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings};
+use super::{CATEGORIES, CellInfo, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings, RecentGlyph};
 
 const UBUNTU: &[u8] = epaint_default_fonts::UBUNTU_LIGHT;
 const HACK: &[u8] = epaint_default_fonts::HACK_REGULAR;
@@ -29,7 +29,7 @@ fn show_panel(ui: &mut Ui, data: &mut StoryData, editing: bool, marked: Option<G
     let init = Demo {
         family: "Ubuntu".to_owned(),
         style: "Light".to_owned(),
-        settings: GlyphsPanelSettings { recent: ["€", "→", "ß"].map(str::to_owned).to_vec(), ..GlyphsPanelSettings::default() },
+        settings: GlyphsPanelSettings { recent: ["€", "→", "ß"].map(RecentGlyph::from).to_vec(), ..GlyphsPanelSettings::default() },
     };
     let Demo { family, style, settings } = data.value("glyphs", init);
     let families = ["Ubuntu".to_owned(), "Hack".to_owned()];
