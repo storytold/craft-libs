@@ -440,6 +440,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   is longer than 0.000001 and 1/10,000 of the gap length searched for, as they did before outlines that touch got a
   shared anchor. They left out every such gap up to 0.000014 long.
 
+### craft-docx: the dates of a chart are worked out with jiff instead of chrono
+
+- `read` turns the serial days of a chart's categories and axes into dates with jiff, because chrono is unmaintained
+  (RUSTSEC-2026-0543). The charts show the same text as before, and the public API is the same.
+
 ### craft-pathops: the gap search finishes on more art with long lines drawn over each other
 
 - The gap searches (`find_gaps`, `try_find_gaps`, `find_gaps_with_report`, Live Paint and Shape Builder) count little of
@@ -758,6 +763,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   a conjunct (क्ष), a half form, a reph or a consonant with a nukta. An app that writes new text in such a font can use
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
+
+### craft-draw: Space moves the anchor during a Convert Point drag
+
+- Holding Space while `BezierTool::Convert` or `DirectConvert` drags handles out of an anchor moves the anchor with its
+  handles, as Add Anchor's drag does. The move is `PathEdit::Convert`'s new field `by` (`PathEdit::convert_moved`). A
+  host that applies the edit itself must first move the anchor and both handles by `by`; `out` includes that move.
 
 ### craft-font-catalog, craft-font-manager: a family's names keep their languages, and Traditional Chinese its own
 
@@ -1816,6 +1827,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - In an open `CellGrid` cell, Shift+arrows that ended where they began, then Backspace, used to leave the deleted stretch
   marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
   character.
+
+### craft-font-store: a Language pack can be removed from a store on a Windows network share
+
+- `remove_language_pack` gave an error on Windows when the font store was on a network share, also on one with a drive
+  letter, and the pack stayed. The later cleanup of a removed pack's files did not work there either.
 
 ### craft-font-store: files are read and moved in the folder the store holds
 
@@ -4284,6 +4300,12 @@ Breaking (migrate as shown):
   Metrics, and emptying the leading, or passing it empty with Tab, sets Auto. The switches are checkboxes with their
   names. Without the option nothing changes.
 - `Swatch::mixed_label` is what a mixed well reads to assistive technology in place of "Mixed".
+
+### craft-text: the style options editor can switch OpenType features
+
+- `StyleAttribute::OpenType` is a row of ten checkboxes in two columns, from Standard Ligatures to Fractions, which an app
+  lists in its rows. They have no include check: a box is ticked while its tag is in `CharacterValues::opentype`, and a
+  click reports `CharacterChange::OpenType`.
 
 ### Windows tool windows
 

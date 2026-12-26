@@ -134,3 +134,15 @@ fn page_whose_unset_attributes_look_blank(ui: &mut Ui, _: &mut StoryData) -> Sto
         .show(ui)
         .into()
 }
+
+#[story(TextStyleOptions<'static>, covers = [], drive = Drive::Never)]
+fn page_with_the_opentype_features(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let mut character = character_values();
+    character.opentype = vec!["liga", "onum", "frac"];
+    let values = StyleOptionValues::new("Emphasis", character);
+    let (families, styles) = (families(), styles());
+    TextStyleOptions::new("Character Style Options", &values, &[StyleAttribute::OpenType], &families, &styles)
+        .page("OpenType Features")
+        .show(ui)
+        .into()
+}
