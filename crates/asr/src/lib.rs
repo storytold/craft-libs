@@ -10,7 +10,8 @@
 //!   before anything is converted or allocated.
 //! - [`manifest`]: a model manifest (id, revision, files, sizes, SHA-256, licence and source
 //!   URL), verification that refuses a wrong size or digest, the directory states a model can
-//!   be in, and the [`whisper_tiny`] manifest. Model weights are never shipped.
+//!   be in, and the pinned [`whisper_tiny`] and [`parakeet_tdt_v3`] manifests. Model weights are
+//!   never shipped.
 //! - [`consent`]: the disclosure shown before a download and the state machine behind an
 //!   explicit accept. [`Consent::permits`] is false until the user accepted *that* manifest.
 //! - [`download`]: the verified download loop. It refuses to run without consent, writes every
@@ -19,13 +20,12 @@
 //!
 //! Optional features:
 //!
-//! - `candle` adds `WhisperEngine` and `WhisperRecognizer` (streaming) and
-//!   `transcribe::whisper` (whole-file, with word timings): Whisper inference through
-//!   [candle](https://github.com/huggingface/candle) on the CPU, following the model of
-//!   Radford et al., *Robust Speech Recognition via Large-Scale Weak Supervision*
-//!   ([arXiv:2212.04356](https://arxiv.org/abs/2212.04356)). Both run one engine: the same
-//!   network, token decoder and log-mel front end. The capture device and the worker thread
-//!   stay with the app.
+//! - `candle` adds `WhisperEngine` and `WhisperRecognizer` (streaming), `transcribe::whisper`
+//!   (whole-file Whisper with cross-attention word timings), and `transcribe::parakeet`
+//!   (whole-file NVIDIA Parakeet TDT with native token durations) on the CPU through
+//!   [candle](https://github.com/huggingface/candle). Whisper streaming and whole-file run one
+//!   engine: the same network, token decoder and log-mel front end. The capture device and the
+//!   worker thread stay with the app.
 //! - `download` adds `HttpTransport`, the HTTPS transport for model files. The manifest only
 //!   accepts `https://` URLs on the model host it names.
 //!
@@ -55,8 +55,8 @@ pub use consent::{Acceptance, Consent, Decision, Disclosure, FileDisclosure, fin
 pub use download::HttpTransport;
 pub use download::{DownloadError, Transport, TransportError, download_with};
 pub use manifest::{
-    MAX_FIELD_CHARS, MAX_FILE_BYTES, MAX_FILES, ModelFile, ModelManifest, ModelState, ModelStatus, SIDECAR, VerifyError, WHISPER_TINY_ID,
-    WHISPER_TINY_REVISION, check_dir, check_dir_files, check_dir_until, model_url_allowed, sha256_file, sha256_file_until, sha256_hex, verify_file,
-    verify_file_until, whisper_tiny, write_sidecar,
+    MAX_FIELD_CHARS, MAX_FILE_BYTES, MAX_FILES, ModelFile, ModelManifest, ModelState, ModelStatus, PARAKEET_TDT_V3_ID, PARAKEET_TDT_V3_REVISION,
+    SIDECAR, VerifyError, WHISPER_TINY_ID, WHISPER_TINY_REVISION, check_dir, check_dir_files, check_dir_until, model_url_allowed, parakeet_tdt_v3,
+    sha256_file, sha256_file_until, sha256_hex, verify_file, verify_file_until, whisper_tiny, write_sidecar,
 };
 pub use provider::{AsrError, FakeRecognizer, MAX_SEGMENT_CHARS, Recognizer, Segment, State, Status};
