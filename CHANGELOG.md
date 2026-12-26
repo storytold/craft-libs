@@ -2362,6 +2362,12 @@ even when the embedding binary disables defaults.
   first applies a valid typed but uncommitted value as its own edit, so the scrub steps from it and not from the
   applied value, and a preset pick ends a typed but uncommitted entry. Fields without `commit_typed` are unchanged.
 
+### craft-timeline: an app's own marker palette
+
+- New `craft_timeline::ui::MarkerPalette`, an app value with the sixteen colours markers show in, their names, and the
+  colours the Marker dialog offers, in order. `MarkerStrip` paints markers in it and the Marker dialog's swatches use
+  its colours and names. Without it markers keep the label palette, its names and all sixteen colours, as before.
+
 ### craft-draw: several paths can be selected in the Paths panel
 
 - `PathsPanel::multi_select` lets the user select several rows with Cmd/Ctrl-click and Shift-click; off by default. The

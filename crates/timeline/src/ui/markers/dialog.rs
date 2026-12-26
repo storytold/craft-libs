@@ -26,7 +26,7 @@ use crate::interchange::MarkerKind;
 use crate::markers::{Marker, MarkerColor, MarkerId, Srgb8};
 use crate::time::Tick;
 use crate::timecode::{TimeFormat, format_time};
-use crate::ui::{LabelPalette, TimecodeField, TimelineWords, label_palette};
+use crate::ui::{MarkerPalette, TimecodeField, TimelineWords, label_palette};
 
 /// The Comments field's height in lines (EffectCraft `markers_ui.rs:151`).
 const COMMENT_ROWS: usize = 3;
@@ -78,7 +78,7 @@ pub struct MarkerDraft {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum MarkerFields {
-    /// Name, time, duration, comments and the label colours.
+    /// Name, time, duration, comments and the marker colours.
     #[default]
     Basic,
     /// Basic plus Author, Range, Type, URL with Open Link, custom swatches, the owner line and the start time in the
@@ -408,8 +408,10 @@ impl StackDialog for MarkerDialog {
         let shown = dialog.show(ui, |ui, form, draft| {
             unparsed = false;
             let timeline_words = Env::of(ui).words::<TimelineWords>();
-            let palette = label_palette(&form.env);
-            let swatches = Swatches { palette: &palette, words: &timeline_words, presets: &presets, customs: &customs, custom_colors };
+            let (labels, palette) = (label_palette(&form.env), crate::ui::marker_palette(&form.env));
+            let colors = palette.colors_or(&labels);
+            let swatches =
+                Swatches { colors: &colors, palette: &palette, words: &timeline_words, presets: &presets, customs: &customs, custom_colors };
             FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
                 if let Some(owner) = owner.as_ref().filter(|_| review) {
                     Text::new(owner.clone()).shade(Shade::Muted).show(ui);
@@ -530,9 +532,10 @@ impl StackDialog for MarkerDialog {
     }
 }
 
-/// The colour swatches of one pass: the label colours, then with the Review fields the custom ones.
+/// The colour swatches of one pass: the marker palette's colours, then with the Review fields the custom ones.
 struct Swatches<'s> {
-    palette: &'s LabelPalette,
+    colors: &'s [Color32; 16],
+    palette: &'s MarkerPalette,
     words: &'s TimelineWords,
     presets: &'s [Option<Arc<str>>],
     customs: &'s [Option<Arc<str>>],
@@ -542,15 +545,15 @@ struct Swatches<'s> {
 impl Swatches<'_> {
     /// The swatches as one radio group named `name`, choosing the draft's colour. With the Review fields they are a
     /// palette's square wells, not the app's lone colour button, wrap to the room, and the custom swatches follow the
-    /// labels; the Basic fields keep the swatches' own look on one row.
+    /// palette's; the Basic fields keep the swatches' own look on one row.
     fn show(&self, ui: &mut Ui, name: &Label, draft: &mut MarkerDraft, review: bool) {
         let before = chosen_member(draft, self.custom_colors);
         let mut chosen = before;
         RadioGroup::new(name.clone(), Bind::bound(&mut chosen)).show(ui, |ui, _| {
             Row::new().wrap(review).show(ui, |ui, _| {
-                for n in 0..LABELS {
-                    let Some(&color) = self.palette.0.get(usize::from(n)) else { continue };
-                    let swatch = Swatch::new(self.words.label_name(MarkerColor(n)).to_owned(), srgba(color));
+                for MarkerColor(n) in self.palette.offered() {
+                    let Some(&color) = self.colors.get(usize::from(n)) else { continue };
+                    let swatch = Swatch::new(self.palette.name(self.words, MarkerColor(n)).to_owned(), craft_theme::Srgba::from(color));
                     let swatch = if review { swatch.cell().well() } else { swatch };
                     keyed(swatch, self.presets.get(usize::from(n)).cloned().flatten()).member(u16::from(n)).show(ui);
                 }

@@ -26,6 +26,7 @@
 //! - [`script`] has [`LinedScript`], rows of script text beside the setups and the takes shot for them.
 //!
 //! The label colours are an app value, [`LabelPalette`]; a component reads them with [`label_palette`].
+//! An app may give markers colours of their own, [`MarkerPalette`]; a component reads them with [`marker_palette`].
 
 pub mod angles;
 pub mod cell_cursor;
@@ -207,4 +208,56 @@ impl LabelPalette {
 /// The label palette of the app values `env` carries.
 pub fn label_palette(env: &EnvView<'_>) -> LabelPalette {
     env.get::<LabelPalette>()
+}
+
+/// The colours markers show in and the names the Marker dialog gives them, by [`MarkerColor`](crate::MarkerColor)
+/// index, when an app gives markers colours of their own, apart from the clip labels. Without it, the root value,
+/// markers show in the label colours under the label names, and the dialog offers all sixteen.
+#[derive(Clone, Debug, Default, PartialEq, EnvValue, craft_ui::contract::MemoProps)]
+#[non_exhaustive]
+pub struct MarkerPalette {
+    own: Option<OwnMarkerColors>,
+}
+
+#[derive(Clone, Debug, PartialEq, craft_ui::contract::MemoProps)]
+struct OwnMarkerColors {
+    colors: [egui::Color32; 16],
+    names: Vec<std::sync::Arc<str>>,
+    offered: Vec<u8>,
+}
+
+impl MarkerPalette {
+    /// Markers' own colours and names, in [`MarkerColor`](crate::MarkerColor) order, and the indices the Marker
+    /// dialog offers, in its order.
+    pub fn new(colors: [egui::Color32; 16], names: Vec<String>, offered: Vec<u8>) -> Self {
+        let names = names.into_iter().map(std::sync::Arc::from).collect();
+        Self { own: Some(OwnMarkerColors { colors, names, offered }) }
+    }
+
+    /// The sixteen colours markers show in: the app's own, or `labels`'.
+    pub fn colors_or(&self, labels: &LabelPalette) -> [egui::Color32; 16] {
+        self.own.as_ref().map_or(labels.0, |own| own.colors)
+    }
+
+    /// The app's own sixteen colours, the label palette's root value without them.
+    pub fn colors(&self) -> [egui::Color32; 16] {
+        self.colors_or(&LabelPalette::default())
+    }
+
+    /// The name of `color`: the app's, or the label name `words` give it.
+    pub fn name<'a>(&'a self, words: &'a TimelineWords, color: crate::MarkerColor) -> &'a str {
+        self.own.as_ref().and_then(|own| own.names.get(usize::from(color.0))).map_or_else(|| words.label_name(color), |name| name)
+    }
+
+    /// The colours the Marker dialog offers, in order: the app's, or all sixteen.
+    pub fn offered(&self) -> Vec<crate::MarkerColor> {
+        self.own
+            .as_ref()
+            .map_or_else(|| (0..16).map(crate::MarkerColor).collect(), |own| own.offered.iter().copied().map(crate::MarkerColor).collect())
+    }
+}
+
+/// The marker palette of the app values `env` carries.
+pub fn marker_palette(env: &EnvView<'_>) -> MarkerPalette {
+    env.get::<MarkerPalette>()
 }

@@ -1477,3 +1477,107 @@ fn a_marker_end_dragged_to_no_length_still_commits() {
     });
     assert_eq!(committed.map(|span| span.duration), Some(Tick::ZERO), "the drag commits the marker with no length: {spans:?}");
 }
+
+/// The app's own marker colours: slot 13 (Green) bright green, slot 6 (Rose) named "Red", the other slots named as
+/// their labels; only slots 6 and 13 offered.
+fn marker_palette() -> craft_timeline::ui::MarkerPalette {
+    let mut colors = craft_timeline::ui::LabelPalette::default().0;
+    colors[13] = egui::Color32::from_rgb(0x3d, 0xdc, 0x5a);
+    colors[6] = egui::Color32::from_rgb(0xfe, 0x6c, 0x66);
+    let words = craft_timeline::ui::TimelineWords::default();
+    let names: Vec<String> = (0..16).map(|n| if n == 6 { "Red".into() } else { words.label_name(craft_timeline::MarkerColor(n)).into() }).collect();
+    craft_timeline::ui::MarkerPalette::new(colors, names, vec![6, 13])
+}
+
+/// Fill colours of every shape drawn, nested ones included.
+fn fills(shapes: &[egui::Shape]) -> Vec<egui::Color32> {
+    let mut out = Vec::new();
+    for shape in shapes {
+        match shape {
+            egui::Shape::Vec(inner) => out.extend(fills(inner)),
+            egui::Shape::Rect(rect) => out.push(rect.fill),
+            egui::Shape::Path(path) => out.push(path.fill),
+            egui::Shape::Mesh(mesh) => out.extend(mesh.vertices.iter().map(|v| v.color)),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A marker paints in the app's marker colour for its slot, not in the label colour of the same slot: an app's
+/// marker colours are its own, apart from the clip labels.
+#[trial]
+fn a_marker_paints_in_the_apps_marker_colour_not_its_label_colour() {
+    let markers = vec![Marker { id: MarkerId(1), start: secs(2.0), name: "Hit".into(), color: craft_timeline::MarkerColor(13), ..Marker::default() }];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let format = TimeFormat::timecode(FrameRate::FPS_30);
+        with_env(
+            ui,
+            |scope| {
+                scope.values.set(marker_palette());
+            },
+            |ui| {
+                TimelineView::new("Time", Bind::bound(&mut view), format, secs(20.0)).strip().show(ui, |ui, _| {
+                    MarkerStrip::new("Markers", &markers).show(ui);
+                });
+            },
+        );
+    });
+    fixture.room(vec2(600.0, 120.0));
+    fixture.settle();
+    let drawn = fills(&fixture.frame_shapes());
+    let (own, label) = (marker_palette().colors()[13], craft_timeline::ui::LabelPalette::default().0[13]);
+    assert!(drawn.contains(&own), "the marker shows in its marker colour {own:?}: {drawn:?}");
+    assert!(!drawn.contains(&label), "not in the label colour of its slot {label:?}");
+}
+
+/// The Marker dialog offers the app's marker colours only, by the app's names for them.
+#[trial]
+fn the_marker_dialog_offers_the_apps_marker_colours_by_their_names() {
+    let point = Marker { id: MarkerId(1), start: secs(1.0), color: craft_timeline::MarkerColor(13), ..Marker::default() };
+    let held = Rc::new(RefCell::new(MarkerDialog::new(&point, TimeFormat::timecode(FrameRate::FPS_30))));
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |scope| {
+                scope.values.set(marker_palette());
+            },
+            |ui| {
+                let _ = held.borrow_mut().show(ui, &DialogStack::default());
+            },
+        );
+    });
+    fixture.room(vec2(900.0, 900.0));
+    fixture.settle();
+    assert!(fixture.by_label("Red").is_some(), "Red is offered");
+    assert!(fixture.by_label("Green").is_some(), "Green is offered");
+    assert!(fixture.by_label("Violet").is_none(), "a colour the app does not offer is not");
+}
+
+/// A translucent marker colour fills its dialog swatch as it fills the marker, not darkened by a second
+/// premultiplication.
+#[trial]
+fn the_marker_dialog_shows_a_translucent_marker_colour_as_markers_show_it() {
+    let sheer = egui::Color32::from_rgba_unmultiplied(0xfe, 0x6c, 0x66, 0x80);
+    let mut colors = craft_timeline::ui::LabelPalette::default().0;
+    colors[6] = sheer;
+    let palette = craft_timeline::ui::MarkerPalette::new(colors, Vec::new(), vec![6]);
+    let point = Marker { id: MarkerId(1), start: secs(1.0), color: craft_timeline::MarkerColor(6), ..Marker::default() };
+    let held = Rc::new(RefCell::new(MarkerDialog::new(&point, TimeFormat::timecode(FrameRate::FPS_30))));
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |scope| {
+                scope.values.set(palette.clone());
+            },
+            |ui| {
+                let _ = held.borrow_mut().show(ui, &DialogStack::default());
+            },
+        );
+    });
+    fixture.room(vec2(900.0, 900.0));
+    fixture.settle();
+    let drawn = fills(&fixture.frame_shapes());
+    assert!(drawn.contains(&sheer), "the swatch fills with the marker's colour {sheer:?}: {drawn:?}");
+}

@@ -690,8 +690,8 @@ impl Component for MarkerStrip<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
         let (style, rect) = (cx.style, cx.rect);
-        let palette = label_palette(&cx.env);
-        let tint = |color: MarkerColor| palette.0[usize::from(color.0) % palette.0.len()];
+        let palette = super::marker_palette(&cx.env).colors_or(&label_palette(&cx.env));
+        let tint = |color: MarkerColor| palette[usize::from(color.0) % palette.len()];
         // A marker's own colour takes the place of its label's.
         let paint_of = |marker: &Marker| marker.custom.map_or_else(|| tint(marker.color), |[r, g, b]| Color32::from_rgb(r, g, b));
         let dragged = cx.recall::<Pulled>().dragged;

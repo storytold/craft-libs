@@ -11,7 +11,8 @@ pub struct MarkerId(pub u64);
 /// A colour label by index into the app's label palette: Premiere's sixteen labels (Violet, Iris,
 /// Caribbean, Lavender, Cerulean, Forest, Rose, Mango, Purple, Blue, Teal, Magenta, Tan, Green,
 /// Brown, Yellow), which the user can rename and recolour (FilmCraft `crates/project/src/label.rs:5`).
-/// Tracks and clips use the same labels.
+/// Tracks and clips use the same labels. An app may give markers colours and names of their own at these
+/// indices (`ui::MarkerPalette`, with the `ui` feature).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
 pub struct MarkerColor(pub u8);
