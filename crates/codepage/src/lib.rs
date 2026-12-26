@@ -8,12 +8,18 @@
 //!
 //! Keyed by Windows code page number. Readers that name code pages otherwise (a DXF file's
 //! `$DWGCODEPAGE`, a MIME charset label) map their names to these numbers.
+//!
+//! [`compose_vietnamese_nfc`] canonically composes decomposed Vietnamese text and Windows-1258
+//! combining sequences into Unicode NFC with zero runtime dependencies.
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeExamples;
 
 pub mod dos;
+mod vietnamese_nfc;
+
+pub use vietnamese_nfc::compose_vietnamese_nfc;
 
 /// Windows-1252 code points for 0x80..=0x9F.
 const CP1252: [u16; 32] = [
