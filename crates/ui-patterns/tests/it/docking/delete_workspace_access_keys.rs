@@ -60,25 +60,33 @@ fn underlined(fixture: &mut Fixture) -> Vec<(String, String)> {
     found
 }
 
+/// Saved workspaces whose names start with the letters, so a letter that reached the list would pick one of them.
+const SAVED: &[&str] = &["Alpha", "Draft", "Web", "Mine"];
+
 #[trial]
 fn alt_w_focuses_the_list_and_only_alt_d_deletes() {
-    let (mut fixture, answers) = dialog(Os::Windows, &["Review", "Mine"]);
-    focus_cancel(&mut fixture);
-    press(&mut fixture, Key::W, Modifiers::NONE, "w");
-    press(&mut fixture, Key::D, Modifiers::NONE, "d");
-    assert_eq!(focused(&fixture).as_deref(), Some("Cancel"), "a bare letter moves nothing");
-    assert!(answers.borrow().is_empty(), "and deletes nothing");
-    press(&mut fixture, Key::W, Modifiers::ALT, "w");
-    assert_eq!(focused(&fixture).as_deref(), Some("Workspace"), "Alt+W focuses the list");
-    assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "and leaves it closed");
-    focus_cancel(&mut fixture);
-    press(&mut fixture, Key::D, Modifiers::ALT, "d");
-    assert_eq!(*answers.borrow(), ["review"], "Alt+D is Delete, with Cancel focused too");
+    for os in [Os::Windows, Os::Linux] {
+        let (mut fixture, answers) = dialog(os, SAVED);
+        focus_cancel(&mut fixture);
+        press(&mut fixture, Key::W, Modifiers::NONE, "w");
+        press(&mut fixture, Key::D, Modifiers::NONE, "d");
+        assert_eq!(focused(&fixture).as_deref(), Some("Cancel"), "{os:?}: a bare letter moves nothing");
+        assert!(answers.borrow().is_empty(), "{os:?}: and deletes nothing");
+        // Alt goes down before the letter, as on a keyboard. The second Alt+W finds the list focused.
+        fixture.hold(Modifiers::ALT).idle(10);
+        for _ in 0..2 {
+            press(&mut fixture, Key::W, Modifiers::ALT, "w");
+            assert_eq!(focused(&fixture).as_deref(), Some("Workspace"), "{os:?}: Alt+W focuses the list");
+            assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "{os:?}: and leaves it closed");
+        }
+        press(&mut fixture, Key::D, Modifiers::ALT, "d");
+        assert_eq!(*answers.borrow(), ["alpha"], "{os:?}: Alt+D deletes the pick, which no letter changed");
+    }
 }
 
 #[trial]
 fn alt_d_does_nothing_where_delete_is_greyed_or_on_macos() {
-    for (os, saved) in [(Os::Windows, &["Mine"][..]), (Os::Mac, &["Review", "Mine"][..])] {
+    for (os, saved) in [(Os::Windows, &["Mine"][..]), (Os::Mac, SAVED)] {
         let (mut fixture, answers) = dialog(os, saved);
         focus_cancel(&mut fixture);
         press(&mut fixture, Key::D, Modifiers::ALT, "d");
@@ -92,10 +100,13 @@ fn alt_d_does_nothing_where_delete_is_greyed_or_on_macos() {
 
 #[trial]
 fn the_letters_are_underlined_while_alt_is_held() {
-    let (mut fixture, _) = dialog(Os::Windows, &["Review", "Mine"]);
+    let (mut fixture, _) = dialog(Os::Windows, SAVED);
     assert!(underlined(&mut fixture).is_empty(), "no underline without Alt");
-    fixture.hold(Modifiers::ALT);
-    let shown = underlined(&mut fixture);
+    fixture.hold(Modifiers::ALT).idle(10);
     let expected = [("D", "Delete"), ("W", "Workspace")].map(|(letter, label)| (letter.to_owned(), label.to_owned()));
-    assert_eq!(shown, expected, "Cancel has no letter");
+    assert_eq!(underlined(&mut fixture), expected);
+    assert!(fixture.by_label("Cancel").is_some(), "Cancel stays, without a letter");
+    let (mut mac, _) = dialog(Os::Mac, SAVED);
+    mac.hold(Modifiers::ALT).idle(10);
+    assert!(underlined(&mut mac).is_empty(), "macOS shows no letters");
 }

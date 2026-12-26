@@ -353,6 +353,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
 
     /// The letter that presses the accepting button with Alt on Windows and Linux, underlined in its label while Alt is
     /// held (`FooterButton::access_key`). The bare letter does nothing. Without it the button has no letter.
+    /// Under [`FormButtons::Close`], which has no such button, it does nothing.
     pub fn ok_access_key(mut self, letter: char) -> Self {
         self.ok_access_key = Some(letter);
         self

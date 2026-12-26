@@ -37,7 +37,7 @@ fn delete_workspace_opens_on_its_list_and_enter_answers_the_arrowed_pick() {
     press(&mut fixture, Key::ArrowDown);
     assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "an arrow key picks without opening the list");
     press(&mut fixture, Key::Enter);
-    assert_eq!(*answers.borrow(), ["zulu"], "Down skips the current workspace, and Enter is OK");
+    assert_eq!(*answers.borrow(), ["zulu"], "Down skips the current workspace, and Enter is Delete");
 }
 
 #[trial]

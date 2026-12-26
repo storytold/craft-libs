@@ -162,7 +162,7 @@ pub struct DeleteWorkspaceDialogOutput {
     pub response: Response,
     /// How the dialog closed in this pass; `None` while it stays open.
     pub closed: Option<CloseReason>,
-    /// The id of the saved workspace to delete, the pass the dialog closed as OK.
+    /// The id of the saved workspace to delete, the pass Delete closed the dialog.
     pub accepted: Option<String>,
 }
 
@@ -184,8 +184,8 @@ impl Outcome for DeleteWorkspaceDialogOutput {
 ///   cancels.
 /// - It opens with the list focused: the arrow keys, Home and End change the pick without opening the list, Space opens
 ///   it, and Enter on the closed list presses Delete.
-/// - On Windows and Linux Alt+W focuses the list and Alt+D presses Delete; their labels underline the letters while Alt
-///   is held.
+/// - On Windows and Linux Alt+W focuses the list and Alt+D presses Delete. While Alt is held their labels underline the
+///   letters, where the shown words have them, and Cancel stays Cancel.
 /// - The host deletes the answer with `WorkspaceSet::delete_live`, passing its live workspace, which switches to the
 ///   first built-in when the answer is the current workspace (`WorkspaceSet::delete` where the current one is never
 ///   offered).
@@ -226,12 +226,12 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
             Some(bound) => FormDialog::new(words.delete_title.clone(), bound),
             None => FormDialog::<String>::own(words.delete_title.clone()),
         };
-        // The body has no text field, so the default first focus would go to OK.
+        // The body has no text field, so the default first focus would go to Delete.
         form = form.initial_focus(Initial::Control);
         if let Some(open) = open {
             form = form.opened(open);
         }
-        form = form.ok_label(Env::of(ui).words::<ListManagerWords>().delete.clone()).ok_access_key('D');
+        form = form.ok_label(Env::of(ui).words::<ListManagerWords>().delete.clone()).ok_access_key('D').alt_resets(false);
         let label: Label = words.workspace.clone();
         let shown = form.show(ui, |ui, cx, value| {
             if owns
@@ -406,7 +406,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedNewWorkspace<P
 }
 
 /// A [`DeleteWorkspaceDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns, over a copy of the workspace set. It
-/// answers with the id of the picked workspace at OK.
+/// answers with the id of the picked workspace at Delete.
 pub struct HostedDeleteWorkspace<P> {
     id: DialogId,
     set: WorkspaceSet<P>,
@@ -441,7 +441,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
         Some(DELETE_KEY)
     }
 
-    /// The answer OK gives: the picked id while it is a saved workspace the set lets go.
+    /// The answer Delete gives: the picked id while it is a saved workspace the set lets go.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
         can_delete(&self.set, &self.value).then(|| self.value.clone())
     }
