@@ -6,48 +6,48 @@ workflows:
     '.github/workflows/atomic.yml':
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@stable'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
     '.github/workflows/audio.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
         - 'step-security/rust-cache@v2.9.3'
-        - 'storytold/craft-common-actions@18fba6c22626f6eab1745e9059375e57a446eb45'
+        - 'storytold/craft-common-actions@8d86be4ed8cf1b6fb2371e99e197ae07bd132319'
     '.github/workflows/cms.yml':
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@stable'
     '.github/workflows/crw.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
     '.github/workflows/dialogs.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
     '.github/workflows/docs.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
         - 'step-security/rust-cache@v2.9.3'
     '.github/workflows/formats.yml':
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@stable'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/harden-runner@v2.24.1'
     '.github/workflows/full-validation.yml': []
     '.github/workflows/house-rules.yml': []
     '.github/workflows/keymap.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
     '.github/workflows/lockfile.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/harden-runner@v2.24.1'
     '.github/workflows/media.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
     '.github/workflows/menu.yml':
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@stable'
@@ -56,54 +56,54 @@ workflows:
     '.github/workflows/pdf.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-python@v7.1.0'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
         - 'step-security/taiki-e-install-action@v2.90.11'
     '.github/workflows/proof.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
     '.github/workflows/sonarcloud.yml': []
     '.github/workflows/theme.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
     '.github/workflows/update.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
     '.github/workflows/vector-kernel.yml':
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@stable'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
     '.github/workflows/video.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
     '.github/workflows/wasm-checks.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
         - 'step-security/rust-cache@v2.9.3'
         - 'step-security/taiki-e-install-action@v2.90.11'
     '.github/workflows/web-api.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
         - 'step-security/taiki-e-install-action@v2.90.11'
     '.github/workflows/web-host.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
         - 'step-security/taiki-e-install-action@v2.90.11'
     '.github/workflows/window.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
-        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.1'
+        - 'step-security/harden-runner@v2.24.1'
     '.github/workflows/workspace.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/harden-runner@v2.24.0'
-        - 'storytold/craft-common-actions@499a258815b97a710bbb4c87179d9779c01a7345'
+        - 'step-security/harden-runner@v2.24.1'
+        - 'storytold/craft-common-actions@8d86be4ed8cf1b6fb2371e99e197ae07bd132319'
 dependencies:
     'actions/cache@caa296126883cff596d87d8935842f9db880ef25':
         ref: 'v5.1.0'
@@ -130,14 +130,14 @@ dependencies:
         commit: 'sha1-e3de266d830a87de7ef0d2a8fd0427848d6e58f1'
         owner_id: 1940490
         repo_id: 260749683
-    'step-security/dtolnay-rust-toolchain@v1.0.0':
-        ref: 'v1.0.0'
-        commit: 'sha1-8dd607977d06adf4ed49b190381e74c17a9dd25f'
+    'step-security/dtolnay-rust-toolchain@v1.0.1':
+        ref: 'v1.0.1'
+        commit: 'sha1-b359fd585504ce357228f3cd44e1f2b184083459'
         owner_id: 88700172
         repo_id: 1249865941
-    'step-security/harden-runner@v2.24.0':
-        ref: 'v2.24.0'
-        commit: 'sha1-a0aec960f8e7f7f2a0335a089fb53d28a4bedeab'
+    'step-security/harden-runner@v2.24.1':
+        ref: 'v2.24.1'
+        commit: 'sha1-2729a7c62761011636927c1fdd6ae297c79cf96c'
         owner_id: 88700172
         repo_id: 422287306
     'step-security/rust-cache@v2.9.3':
@@ -150,15 +150,10 @@ dependencies:
         commit: 'sha1-2918670274e9ac3f5d8d56832c877ff0aaf089e4'
         owner_id: 88700172
         repo_id: 1382753260
-    'storytold/craft-common-actions@18fba6c22626f6eab1745e9059375e57a446eb45':
+    'storytold/craft-common-actions@8d86be4ed8cf1b6fb2371e99e197ae07bd132319':
         ref: 'main'
-        commit: 'sha1-18fba6c22626f6eab1745e9059375e57a446eb45'
+        commit: 'sha1-8d86be4ed8cf1b6fb2371e99e197ae07bd132319'
         owner_id: 76897702
         repo_id: 1414429108
         uses:
             - 'actions/cache@caa296126883cff596d87d8935842f9db880ef25'
-    'storytold/craft-common-actions@499a258815b97a710bbb4c87179d9779c01a7345':
-        ref: 'main'
-        commit: 'sha1-499a258815b97a710bbb4c87179d9779c01a7345'
-        owner_id: 76897702
-        repo_id: 1414429108
