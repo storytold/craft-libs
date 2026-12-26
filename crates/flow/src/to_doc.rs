@@ -907,6 +907,12 @@ impl<'a> Builder<'a> {
         tb.rows.clear();
         if let Some(x) = &t.extra {
             tb.props.align = x.align;
+            if let Some(i) = x.indent.filter(|i| i.is_finite()) {
+                tb.props.indent = Some(i.clamp(-1584.0, 1584.0));
+            }
+            if let Some(m) = x.cell_margins.filter(|m| m.iter().all(|v| v.is_finite())) {
+                tb.props.cell_margins = Some(m.map(|v| v.clamp(0.0, 1584.0)));
+            }
             tb.props.width_pct = x.width_pct.filter(|p| p.is_finite() && *p > 0.0).map(|p| p.min(100.0));
             tb.props.width = x.width.filter(|w| w.is_finite() && *w > 0.0).map(|w| w.min(1584.0));
             tb.props.fixed |= x.fixed;

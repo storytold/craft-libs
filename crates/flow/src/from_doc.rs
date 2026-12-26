@@ -1481,6 +1481,8 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
             })
             .collect::<Vec<_>>();
         super::types::TableExtra {
+            indent: t.props.indent,
+            cell_margins: t.props.cell_margins,
             align: t.props.align,
             width: t.props.width,
             width_pct: t.props.width_pct,

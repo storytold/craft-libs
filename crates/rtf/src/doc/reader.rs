@@ -102,6 +102,8 @@ pub(super) struct Reader {
     pub(super) defs: Vec<CellDef>,
     pub(super) def_cur: CellDef,
     pub(super) row_header: bool,
+    pub(super) row_geometry: super::state::RowGeometry,
+    pub(super) table_geometry: super::state::RowGeometry,
     /// `\taprtl` (or `\rtlrow`) in the row definition: its cells run right to left.
     pub(super) row_rtl: bool,
     /// The table being read runs right to left (its first row does).
@@ -155,6 +157,8 @@ impl Reader {
         std::mem::swap(&mut o.defs, &mut self.defs);
         std::mem::swap(&mut o.def_cur, &mut self.def_cur);
         std::mem::swap(&mut o.row_header, &mut self.row_header);
+        std::mem::swap(&mut o.row_geometry, &mut self.row_geometry);
+        std::mem::swap(&mut o.table_geometry, &mut self.table_geometry);
         std::mem::swap(&mut o.row_rtl, &mut self.row_rtl);
         std::mem::swap(&mut o.table_rtl, &mut self.table_rtl);
         std::mem::swap(&mut o.rule_pending, &mut self.rule_pending);
@@ -632,6 +636,12 @@ impl Reader {
             rights.truncate(out.len());
             if self.table.is_empty() {
                 self.table_rtl = self.row_rtl;
+                self.table_geometry = self.row_geometry;
+            } else if self.table_geometry.margins() != self.row_geometry.margins() {
+                let margins = self.row_geometry.margins();
+                for cell in &mut out {
+                    cell.margins = Some(margins);
+                }
             }
             self.table.push(out);
             self.table_rights.push(rights);
@@ -649,9 +659,17 @@ impl Reader {
         if !self.table.is_empty() {
             let mut rows = std::mem::take(&mut self.table);
             let rights = std::mem::take(&mut self.table_rights);
-            let widths = column_grid(&mut rows, &rights);
+            let geom = std::mem::take(&mut self.table_geometry);
+            let widths = column_grid(&mut rows, &rights, geom.left);
+            let margins = geom.margins();
+            let extra = Some(Box::new(model::TableExtra {
+                header_rows: rows.iter().take_while(|row| !row.is_empty() && row.iter().all(|cell| cell.header)).count(),
+                indent: Some(geom.left as f32 / 20.0 + margins[1]),
+                cell_margins: Some(margins),
+                rtl: std::mem::take(&mut self.table_rtl),
+                ..Default::default()
+            }));
             // Word draws only the borders the cells name: no grid style, each cell its own.
-            let extra = std::mem::take(&mut self.table_rtl).then(|| Box::new(model::TableExtra { rtl: true, ..Default::default() }));
             self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra, kept: None, wrap: None }));
         }
     }

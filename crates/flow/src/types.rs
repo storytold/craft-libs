@@ -1014,6 +1014,9 @@ pub struct FTable {
 /// A table's placement and row heights ([`FTable::extra`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TableExtra {
+    /// Table indent and default cell margins (top, left, bottom, right), in points.
+    pub indent: Option<f32>,
+    pub cell_margins: Option<[f32; 4]>,
     pub align: Option<craft_wordmodel::Align>,
     /// Width, points.
     pub width: Option<f32>,
