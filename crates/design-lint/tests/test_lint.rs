@@ -10,21 +10,22 @@ use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
     COMMITTED_TEXT, CONTROL_CLICK, NAME_COUNT, NO_ASSERTION, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS,
-    VISIBLE_CENTER, WINDOW_OS, analyze_tests, check_tests,
+    VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
-const RULES: [(&str, &str, &[usize]); 10] = [
+const RULES: [(&str, &str, &[usize]); 11] = [
     (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
     (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 38, 43]),
     (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
     (CONTROL_CLICK, "control-click.rs", &[14, 25, 33, 41, 51, 58, 69]),
     (NO_ASSERTION, "no-assertion.rs", &[8, 13, 22, 25, 30, 38, 43, 48, 57, 63]),
     (SLEEP, "sleep.rs", &[7, 13, 17, 22, 32, 33, 43, 52]),
-    (SAVE_KEY, "save-key.rs", &[8, 17, 18, 19, 26, 28, 33]),
-    (NAME_COUNT, "name-count.rs", &[8, 19, 20, 26, 28, 37, 39, 40, 42]),
-    (VISIBLE_CENTER, "visible-center.rs", &[11, 20, 25, 27, 28, 29, 30, 31, 33, 35]),
+    (SAVE_KEY, "save-key.rs", &[8, 17, 18, 19, 26, 28, 33, 39, 46, 51, 58]),
+    (NAME_COUNT, "name-count.rs", &[8, 19, 20, 26, 28, 37, 39, 40, 42, 52, 54, 58, 66, 68, 73, 75]),
+    (VISIBLE_CENTER, "visible-center.rs", &[11, 20, 25, 27, 28, 29, 30, 31, 33, 35, 42, 44, 46, 48, 50, 52]),
     (WINDOW_OS, "window-os.rs", &[6, 15, 22, 29, 54, 70, 79, 88, 105, 113, 123]),
+    (WHEEL_FOCUS, "wheel-focus.rs", &[10, 22, 32, 40, 50, 82, 106, 119, 122, 137, 142, 153, 191]),
 ];
 
 fn fixture(dir: &str, name: &str) -> String {
@@ -58,6 +59,22 @@ fn accept_fixtures_give_no_finding() {
     for (_, name, _) in RULES {
         assert_eq!(hits(&fixture("accept", name), &[]), [], "{name}");
     }
+}
+
+#[test]
+fn a_root_that_sends_the_wheel_by_the_pointer_passes() {
+    let src = fixture("accept", "wheel-focus-by-pointer.rs");
+    assert_eq!(hits(&src, &[]), []);
+    assert_eq!(hits(&src.replace(".pointer_scoped_field_wheel(true)", ""), &[]), [(WHEEL_FOCUS, 8)]);
+    assert_eq!(hits(&src.replace("(true)", "(false)"), &[]), [(WHEEL_FOCUS, 8)]);
+    assert_eq!(hits(&src.replace("(true)", "(pointer_scoped)"), &[]), []);
+}
+
+#[test]
+fn a_file_that_scrolls_with_a_trackpad_alone_is_checked() {
+    let src = fixture("accept", "wheel-focus-by-pointer.rs").replace(".pointer_scoped_field_wheel(true)", "");
+    let src = src.replace("wheel_lines", "trackpad").replace("wheel", "scroll");
+    assert_eq!(hits(&src, &[]), [(WHEEL_FOCUS, 8)]);
 }
 
 #[test]

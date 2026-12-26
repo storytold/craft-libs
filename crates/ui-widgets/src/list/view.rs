@@ -3,12 +3,12 @@
 //! drag with drop marks, rename lifecycle and the context-menu request. The list adds the item layout and the editor
 //! the rename lifecycle shows.
 
-use super::predicate::{DragTest, DropTest, MoveTest, RowNameCheck, RowTest, RowText};
+use super::predicate::{DragTest, DropTest, MoveTest, RowNameCheck, RowTab, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
-    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, ReorderMove, Role,
-    RowHeight, RowState, SelectMode, Show as _, Sizing,
+    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, RenameTab, ReorderMove,
+    Role, RowHeight, RowState, SelectMode, Show as _, Sizing,
 };
 use crate::fonts::FontRef;
 use crate::primitives::HAlign;
@@ -90,6 +90,10 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Which rows may be renamed; a rename request on another row does nothing.
     #[prop(func = "Fn(&K) -> bool")]
     can_rename: Option<RowTest<'a, K>>,
+    /// What Tab and Shift+Tab in an open rename do at a row: they commit, select the next row to stop at and open its
+    /// field where the row says so. Without it they keep the selection and open the field of the next renamable row.
+    #[prop(func = "Fn(&K) -> RenameTab")]
+    rename_tab: Option<RowTab<'a, K>>,
     /// A refusal for the proposed name in the inline editor.
     #[prop(func = "Fn(&K, &str) -> Option<Label>")]
     rename_check: Option<RowNameCheck<'a, K>>,
@@ -189,6 +193,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             tree: false,
             tree_leaves: TreeLeaves::Compact,
             can_rename: None,
+            rename_tab: None,
             rename_check: None,
             rename_draft: None,
             can_drag: None,
@@ -484,6 +489,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn can_rename(&self, key: &K) -> bool {
         self.can_rename.as_ref().is_none_or(|test| test.passes(key))
+    }
+
+    fn rename_tab(&self, key: &K) -> Option<RenameTab> {
+        self.rename_tab.as_ref().map(|tab| tab.at(key))
     }
 
     fn can_drag(&self, key: &K) -> bool {

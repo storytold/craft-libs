@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use crate::accounts::{self, Account, Accounts};
 use crate::lock;
@@ -384,6 +385,373 @@ fn a_sign_out_that_fails_changes_every_computer_or_none() {
     }
 }
 
+/// A keychain that, once it has removed an entry, puts a folder in the place of the account list, so
+/// that the list cannot be written again. It keeps the list as it was then.
+struct ListLost {
+    tokens: Memory,
+    path: PathBuf,
+    list: RefCell<Vec<u8>>,
+}
+
+impl TokenStore for ListLost {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        self.tokens.get(handle)
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.tokens.put(handle, token)
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.tokens.remove(handle)?;
+        *self.list.borrow_mut() = std::fs::read(&self.path).unwrap();
+        std::fs::remove_file(&self.path).unwrap();
+        std::fs::create_dir(&self.path).unwrap();
+        std::fs::write(self.path.join("in the way"), b"").unwrap();
+        Ok(())
+    }
+}
+
+/// The list as it is after the token is removed is also what an application that ends there leaves.
+#[test]
+fn a_refresh_does_not_undo_a_sign_out_that_could_not_write_the_list() {
+    for (place, earlier) in [("installed", false), ("usb", false), ("usb", true)] {
+        let computer = Computer::new();
+        let dir = if place == "installed" { computer.installed_dir() } else { computer.portable_dir(place) };
+        let store = computer.open(dir.clone());
+        let account =
+            if earlier { computer.earlier_build_signs_in(&dir, "a-session") } else { store.sign_in(&sam(), &secret("a-session"), NOW).unwrap() };
+        assert_eq!(token(&store), some("a-session"), "{place}, earlier: {earlier}");
+        cut_short_a_sign_out(&computer, &dir, &account.id);
+        assert_eq!(token(&store), None, "{place}, earlier: {earlier}");
+
+        // A build that does not look at the tombstone of a listed account compares only this number.
+        let left = accounts::read(&store.path().unwrap()).unwrap().accounts[0].generation;
+        assert_eq!(left, account.generation + 1, "{place}, earlier: {earlier}");
+        assert_eq!(store.accounts().unwrap().accounts[0].generation, account.generation, "{place}, earlier: {earlier}: what a caller reads");
+        // A refresh with the number in the file is refused too.
+        for generation in [account.generation, left] {
+            let refreshed = store.update_token(&account.id, generation, &secret("refreshed"), NOW + 10);
+            assert!(matches!(refreshed, Err(Error::StaleGeneration { .. })), "{place}, earlier: {earlier}: {refreshed:?}");
+        }
+        assert_eq!(token(&store), None, "{place}, earlier: {earlier}: the refresh stored nothing");
+
+        store.discard(&account.id).unwrap();
+        assert!(store.accounts().unwrap().accounts.is_empty(), "{place}, earlier: {earlier}: the next sign-out removes the row");
+    }
+}
+
+/// The list is full, so a refresh of the account is refused for its size. The other account then goes,
+/// and there is room for one.
+#[test]
+fn room_in_a_full_list_does_not_let_a_refresh_undo_a_sign_out_that_was_cut_short() {
+    let computer = Computer::new();
+    let store = computer.installed();
+    // Long enough that the list fits with its line breaks once this row is gone.
+    let long = NewAccount { display: "Sam".repeat(100), ..sam() };
+    let account = store.sign_in(&long, &secret("a-session"), NOW).unwrap();
+    let lee = NewAccount { user: "lee".to_owned(), ..sam() };
+    let lee = store.sign_in(&lee, &secret("lee"), NOW + 1).unwrap().id;
+    let full = fill_the_list(&store, 0);
+    assert_eq!(full.accounts[0].id, lee, "the other account takes the room");
+    cut_short_a_sign_out(&computer, &computer.installed_dir(), &account.id);
+
+    store.discard(&lee).unwrap();
+    let refreshed = store.update_token(&account.id, account.generation, &secret("refreshed"), NOW + 10);
+    assert!(matches!(refreshed, Err(Error::StaleGeneration { .. })), "{refreshed:?}");
+    assert_eq!(computer.keychain.count(), 0, "the refresh stored nothing");
+
+    // The row was left without its details, and the file has a name.
+    let file = session_file(&computer);
+    let adopted = crate::migrate::adopt(&store, &file, NOW + 20);
+    let Ok(Adopted::Taken(again)) = adopted else { panic!("expected the session to be taken over, got {adopted:?}") };
+    assert_eq!((again.display.as_str(), again.added), (USER, NOW + 20));
+}
+
+/// Signs the account out with a [`ListLost`] keychain, and puts the list back as it was then.
+fn cut_short_a_sign_out(computer: &Computer, dir: &Path, id: &str) {
+    let path = paths::file(dir);
+    let store = Store::at(Some(dir.to_path_buf()), ListLost { tokens: computer.keychain.clone(), path: path.clone(), list: RefCell::default() });
+    let result = store.discard(id);
+    assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::write(&path, &*store.tokens.list.borrow()).unwrap();
+}
+
+#[test]
+fn a_sign_in_or_a_session_file_works_after_a_sign_out_that_was_cut_short() {
+    for from_file in [false, true] {
+        let computer = Computer::new();
+        let store = computer.installed();
+        let first = store.sign_in(&sam(), &secret("first"), NOW).unwrap();
+        cut_short_a_sign_out(&computer, &computer.installed_dir(), &first.id);
+
+        let again = if from_file {
+            let file = session_file(&computer);
+            match crate::migrate::adopt(&store, &file, NOW + 10).unwrap() {
+                Adopted::Taken(account) => account,
+                other => panic!("expected the session to be taken over, got {other:?}"),
+            }
+        } else {
+            store.sign_in(&sam(), &secret("again"), NOW + 10).unwrap()
+        };
+        assert_eq!(token(&store), some(if from_file { "from-file" } else { "again" }));
+        assert_eq!(again.generation, first.generation + 2, "one for the tombstone and one for the sign-in");
+        store.update_token(&again.id, again.generation, &secret("refreshed"), NOW + 20).unwrap();
+        assert_eq!(token(&store), some("refreshed"), "from a file: {from_file}");
+    }
+}
+
+#[test]
+fn a_session_file_for_a_row_a_sign_out_left_does_not_change_the_account_in_use() {
+    let computer = Computer::new();
+    let store = computer.installed();
+    let id = store.sign_in(&sam(), &secret("first"), NOW).unwrap().id;
+    let lee = NewAccount { user: "lee".to_owned(), ..sam() };
+    store.sign_in(&lee, &secret("lee"), NOW + 1).unwrap();
+    cut_short_a_sign_out(&computer, &computer.installed_dir(), &id);
+
+    let file = session_file(&computer);
+    assert!(matches!(crate::migrate::adopt(&store, &file, NOW + 10), Ok(Adopted::Taken(account)) if account.display == "Sam"));
+    assert_eq!(token(&store), some("lee"));
+    store.set_active(&id).unwrap();
+    assert_eq!(token(&store), some("from-file"));
+}
+
+#[test]
+fn a_session_file_does_not_replace_a_sign_in_that_lands_after_a_cut_short_sign_out() {
+    let computer = Computer::new();
+    let store = computer.installed();
+    let id = store.sign_in(&sam(), &secret("first"), NOW).unwrap().id;
+    cut_short_a_sign_out(&computer, &computer.installed_dir(), &id);
+
+    let file = session_file(&computer);
+    let adopting = computer.installed();
+    let gate = adopting.arm_race_hook();
+    let session = file.clone();
+    let adopt = std::thread::spawn(move || crate::migrate::adopt(&adopting, &session, NOW + 10));
+    gate.arrived.recv().unwrap();
+    store.sign_in(&sam(), &secret("newer"), NOW + 5).unwrap();
+    gate.go.send(()).unwrap();
+    let adopted = adopt.join().unwrap();
+    assert!(matches!(adopted, Err(Error::StaleGeneration { .. })), "{adopted:?}");
+    assert_eq!(token(&store), some("newer"));
+    assert!(file.exists(), "the next start looks at it again");
+}
+
+/// Another application signs the account in, or in and out again, after the start of a session file's
+/// sign-in and before it takes the lock. The account has been signed out before, or was never there.
+#[test]
+fn a_session_file_does_not_undo_a_change_to_an_account_with_no_row() {
+    for (signed_out_before, signs_out) in [(false, false), (false, true), (true, false), (true, true)] {
+        let shown = format!("signed out before: {signed_out_before}, signs out: {signs_out}");
+        let computer = Computer::new();
+        let store = computer.installed();
+        if signed_out_before {
+            let id = store.sign_in(&sam(), &secret("first"), NOW).unwrap().id;
+            store.discard(&id).unwrap();
+        }
+
+        let file = session_file(&computer);
+        let adopting = computer.installed();
+        let gate = adopting.arm_race_hook();
+        let session = file.clone();
+        let adopt = std::thread::spawn(move || crate::migrate::adopt(&adopting, &session, NOW + 10));
+        gate.arrived.recv().unwrap();
+        let id = store.sign_in(&sam(), &secret("newer"), NOW + 5).unwrap().id;
+        if signs_out {
+            store.discard(&id).unwrap();
+        }
+        gate.go.send(()).unwrap();
+        let adopted = adopt.join().unwrap();
+        assert!(matches!(adopted, Err(Error::StaleGeneration { .. })), "{shown}: {adopted:?}");
+        assert_eq!(token(&store), (!signs_out).then(|| "newer".to_owned()), "{shown}");
+        assert!(file.exists(), "{shown}");
+    }
+}
+
+/// The sign-out ends while the keychain is asked about the account: one that was on the list, or one
+/// that was signed in only after the list was read.
+#[test]
+fn a_session_file_does_not_undo_a_sign_out_that_ends_while_the_keychain_is_read() {
+    for listed in [true, false] {
+        let computer = Computer::new();
+        let file = session_file(&computer);
+        let entry = accounts::handle(SERVICE, USER);
+        if listed {
+            computer.installed().sign_in(&sam(), &secret("a-session"), NOW).unwrap();
+        } else {
+            computer.keychain.put(&entry, &secret("no row")).unwrap();
+        }
+        let meanwhile = || {
+            let store = computer.installed();
+            let account = store.sign_in(&sam(), &secret("newer"), NOW + 1).unwrap();
+            store.discard(&account.id).unwrap();
+        };
+        let tokens = DuringRead { tokens: computer.keychain.clone(), entry, reads: Cell::new(0), meanwhile: Box::new(meanwhile) };
+        let store = Store::at(Some(computer.installed_dir()), tokens);
+        let adopted = crate::migrate::adopt(&store, &file, NOW + 10);
+        assert!(matches!(adopted, Err(Error::StaleGeneration { .. })), "listed: {listed}: {adopted:?}");
+        assert_eq!(token(&computer.installed()), None, "listed: {listed}");
+        assert_eq!(computer.keychain.count(), 0, "listed: {listed}");
+        assert!(file.exists(), "listed: {listed}");
+    }
+}
+
+/// The sign-out removes the token after the keychain has said that it is there, and ends before the row
+/// is off the list. The file then holds the only session.
+#[test]
+fn a_session_file_stays_when_a_sign_out_is_cut_short_after_the_keychain_was_read() {
+    let computer = Computer::new();
+    let dir = computer.installed_dir();
+    let id = computer.installed().sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+    let file = session_file(&computer);
+    let meanwhile = || cut_short_a_sign_out(&computer, &dir, &id);
+    let tokens = DuringRead { tokens: computer.keychain.clone(), entry: id.clone(), reads: Cell::new(0), meanwhile: Box::new(meanwhile) };
+    let store = Store::at(Some(dir.clone()), tokens);
+    let adopted = crate::migrate::adopt(&store, &file, NOW + 10);
+    assert!(matches!(adopted, Err(Error::StaleGeneration { .. })), "{adopted:?}");
+    assert!(file.exists(), "the next start looks at it again");
+
+    assert!(matches!(crate::migrate::adopt(&store, &file, NOW + 20), Ok(Adopted::Taken(_))));
+    assert_eq!(token(&store), some("from-file"));
+    assert!(!file.exists());
+}
+
+/// The application ended before it removed the token. The one in the file can be older.
+#[test]
+fn a_session_file_does_not_replace_a_token_a_sign_out_did_not_get_to() {
+    let computer = Computer::new();
+    let store = computer.installed();
+    let account = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap();
+    let mut list = store.accounts().unwrap();
+    list.bury(&account.id, account.generation).unwrap();
+    accounts::write(&store.path().unwrap(), &list).unwrap();
+
+    let file = session_file(&computer);
+    assert_eq!(crate::migrate::adopt(&store, &file, NOW + 10).unwrap(), Adopted::Taken(account));
+    assert_eq!(token(&store), some("a-session"));
+    assert!(!file.exists());
+}
+
+/// A keychain that, asked to remove an entry, lets a refresh start, and refuses once the refresh has
+/// read the list.
+struct RefusesDuringRefresh {
+    tokens: Memory,
+    start: Sender<()>,
+    arrived: Receiver<()>,
+}
+
+impl TokenStore for RefusesDuringRefresh {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        self.tokens.get(handle)
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.tokens.put(handle, token)
+    }
+    fn remove(&self, _: &str) -> Result<(), String> {
+        self.start.send(()).unwrap();
+        // An error here is a refresh that ended before it asked for the lock. Its result says why.
+        let _ = self.arrived.recv();
+        Err("the keychain refuses".to_owned())
+    }
+}
+
+/// A list that is `full` has no room for the tombstone beside the whole row, and none for the refresh
+/// either. The refresh is then refused for the size, and not for the generation.
+#[test]
+fn a_refresh_that_starts_during_a_refused_sign_out_is_stored() {
+    for full in [false, true] {
+        let computer = Computer::new();
+        let store = computer.installed();
+        let account = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap();
+        if full {
+            fill_the_list(&store, account.generation);
+        }
+
+        let refreshing = computer.installed();
+        let gate = refreshing.arm_race_hook();
+        let (start, started) = channel();
+        let refresh = std::thread::spawn(move || {
+            started.recv().unwrap();
+            let listed = refreshing.accounts().unwrap().accounts[0].generation;
+            let Shared::Session { account, .. } = refreshing.shared() else { panic!("the token is still there") };
+            let refreshed = refreshing.update_token(&account.id, account.generation, &secret("refreshed"), NOW + 10);
+            (listed, account.generation, refreshed)
+        });
+        let refusing =
+            Store::at(Some(computer.installed_dir()), RefusesDuringRefresh { tokens: computer.keychain.clone(), start, arrived: gate.arrived });
+        assert!(matches!(refusing.discard(&account.id), Err(Error::Keychain(_))), "full: {full}");
+        let _ = gate.go.send(());
+        let (listed, shared, refreshed) = refresh.join().unwrap();
+        assert_eq!((listed, shared), (account.generation, account.generation), "full: {full}: the generation the list goes back to");
+        if full {
+            assert!(matches!(refreshed, Err(Error::Malformed(_))), "{refreshed:?}");
+        } else {
+            assert_eq!(refreshed.map(|account| account.generation), Ok(account.generation + 1));
+            assert_eq!(token(&store), some("refreshed"));
+        }
+    }
+}
+
+/// The person is still signed in then, so the refresh that is under way has to be stored.
+#[test]
+fn a_sign_out_the_keychain_refuses_leaves_the_account_and_its_refresh_as_they_were() {
+    for dir in ["installed", "usb"] {
+        let computer = Computer::new();
+        let dir = if dir == "installed" { computer.installed_dir() } else { computer.portable_dir(dir) };
+        let store = computer.open(dir.clone());
+        let account = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap();
+        let before = store.accounts().unwrap();
+
+        let refusing = Store::at(Some(dir), Refusing { tokens: computer.keychain.clone(), puts: true });
+        assert!(matches!(refusing.discard(&account.id), Err(Error::Keychain(_))));
+        assert_eq!(store.accounts().unwrap(), before);
+        store.update_token(&account.id, account.generation, &secret("refreshed"), NOW + 10).unwrap();
+        assert_eq!(token(&store), some("refreshed"));
+    }
+}
+
+/// A list that only fits once the account is gone is no reason to keep the account. The next
+/// generation after 9 takes one more byte.
+#[test]
+fn an_account_whose_row_is_too_large_to_write_again_can_be_signed_out() {
+    for generation in [0, 9] {
+        let computer = Computer::new();
+        let store = computer.installed();
+        let id = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+        let list = fill_the_list(&store, generation);
+        assert_eq!(token(&store), some("a-session"), "generation {generation}");
+
+        let refusing = Store::at(Some(computer.installed_dir()), Refusing { tokens: computer.keychain.clone(), puts: true });
+        let refused = refusing.discard(&id);
+        assert!(matches!(refused, Err(Error::Keychain(_))), "generation {generation}: {refused:?}");
+        assert_eq!(store.accounts().unwrap(), list, "generation {generation}: a refused sign-out leaves the row as it was");
+
+        store.discard(&id).unwrap();
+        let after = store.accounts().unwrap();
+        assert!(after.accounts.is_empty(), "generation {generation}");
+        assert_eq!(after.tombstone_generation(&id), Some(generation + 1));
+        assert_eq!(computer.keychain.count(), 0, "generation {generation}");
+    }
+}
+
+/// Makes the list exactly as large as a list can be, with its first account at `generation`.
+/// It is stored without line breaks, which every write adds.
+fn fill_the_list(store: &Store<Memory>, generation: u32) -> Accounts {
+    let mut list = store.accounts().unwrap();
+    list.accounts[0].generation = generation;
+    list.accounts[0].display.clear();
+    let room = usize::try_from(accounts::MAX_BYTES).unwrap() - serde_json::to_vec(&list).unwrap().len();
+    list.accounts[0].display = "x".repeat(room);
+    std::fs::write(store.path().unwrap(), serde_json::to_vec(&list).unwrap()).unwrap();
+    list
+}
+
 /// The earlier entry was already gone when the portable folder first looked.
 #[test]
 fn a_token_the_installed_applications_store_later_is_not_taken() {
@@ -529,8 +897,7 @@ fn a_change_during_the_copy_wins() {
 #[test]
 fn a_session_file_moves_to_the_portable_folders_own_entry() {
     let computer = Computer::new();
-    let file = computer.root.path().join("session.json");
-    std::fs::write(&file, format!(r#"{{"service":"{SERVICE}","token":"from-file","user":"{USER}"}}"#)).unwrap();
+    let file = session_file(&computer);
     let id = computer.installed().sign_in(&sam(), &secret("installed"), NOW).unwrap().id;
     let portable = computer.portable();
     assert!(!portable.has_token(&id).unwrap(), "the installed applications' token is not this folder's");
@@ -538,6 +905,213 @@ fn a_session_file_moves_to_the_portable_folders_own_entry() {
     assert!(!file.exists());
     assert_eq!(token(&portable), some("from-file"));
     assert_eq!(token(&computer.installed()), some("installed"));
+}
+
+/// A session file of the account, as an application wrote it beside its own settings.
+fn session_file(computer: &Computer) -> PathBuf {
+    let file = computer.root.path().join("session.json");
+    std::fs::write(&file, format!(r#"{{"service":"{SERVICE}","token":"from-file","user":"{USER}"}}"#)).unwrap();
+    file
+}
+
+/// The installed applications sign out before anything has read the portable folder's sign-in.
+#[test]
+fn a_session_file_goes_once_the_portable_folder_has_its_own_token() {
+    let computer = Computer::new();
+    let file = session_file(&computer);
+    computer.earlier_build_signs_in(&computer.installed_dir(), "earlier");
+    let account = computer.earlier_build_signs_in(&computer.portable_dir("usb"), "earlier");
+    let portable = computer.portable();
+
+    assert_eq!(crate::migrate::adopt(&portable, &file, NOW), Ok(Adopted::Taken(account.clone())));
+    assert!(!file.exists());
+    computer.installed().discard(&account.id).unwrap();
+    assert!(!computer.keychain.has(&account.id));
+    assert_eq!(token(&portable), some("earlier"));
+}
+
+/// The portable folder has a sign-in of its own already, and the file is an old one.
+#[test]
+fn a_session_file_does_not_replace_the_portable_folders_own_token() {
+    let computer = Computer::new();
+    let file = session_file(&computer);
+    let (installed, portable) = (computer.installed(), computer.portable());
+    installed.sign_in(&sam(), &secret("installed"), NOW).unwrap();
+    let account = portable.sign_in(&sam(), &secret("portable"), NOW).unwrap();
+    assert_eq!(crate::migrate::adopt(&portable, &file, NOW + 1), Ok(Adopted::Taken(account)));
+    assert!(!file.exists());
+    assert_eq!(token(&portable), some("portable"));
+    assert_eq!(token(&installed), some("installed"));
+}
+
+/// The installed applications sign in to the account again after the update and before the portable
+/// folder first uses it.
+#[test]
+fn the_copy_is_of_the_token_the_installed_applications_have_now() {
+    let computer = Computer::new();
+    let id = computer.earlier_build_signs_in(&computer.portable_dir("usb"), "earlier").id;
+    let installed = computer.installed();
+    installed.sign_in(&sam(), &secret("newer"), NOW).unwrap();
+    let portable = computer.portable();
+    assert_eq!(token(&portable), some("newer"));
+    installed.discard(&id).unwrap();
+    assert_eq!(token(&portable), some("newer"));
+}
+
+/// The folder's id can't be put on disk. A token under an id that no later start can read would be lost.
+#[test]
+fn a_session_file_stays_when_the_folders_id_cannot_be_written() {
+    let computer = Computer::new();
+    let file = session_file(&computer);
+    let dir = computer.portable_dir("usb");
+    let earlier = computer.earlier_build_signs_in(&dir, "earlier").id;
+    let keychain = BlocksIdFile { tokens: computer.keychain.clone(), earlier, copying: Cell::new(false), id_file: dir.join(own_entries::FILE) };
+    let store = Store::at(Some(dir), keychain);
+    let refused = crate::migrate::adopt(&store, &file, NOW);
+    assert!(matches!(refused, Err(Error::Io(_))), "{refused:?}");
+    assert!(file.exists());
+    assert_eq!(computer.keychain.count(), 1, "only the earlier entry is there");
+}
+
+/// A keychain during whose reads a folder takes the place of the file with the suite folder's id. That
+/// happens after the earlier entry is read, when the copy looks at the folder's own entry again.
+struct BlocksIdFile {
+    tokens: Memory,
+    earlier: String,
+    copying: Cell<bool>,
+    id_file: PathBuf,
+}
+
+impl TokenStore for BlocksIdFile {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        if handle == self.earlier {
+            self.copying.set(true);
+        } else if self.copying.get() {
+            std::fs::create_dir(&self.id_file).unwrap();
+        }
+        self.tokens.get(handle)
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.tokens.put(handle, token)
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.tokens.remove(handle)
+    }
+}
+
+/// The keychain refuses the write, or the lock for the copy can't be taken.
+#[test]
+fn a_session_file_stays_when_the_portable_folder_gets_no_token_of_its_own() {
+    for puts in [false, true] {
+        let computer = Computer::new();
+        let file = session_file(&computer);
+        let dir = computer.portable_dir("usb");
+        let account = computer.earlier_build_signs_in(&dir, "earlier");
+        let entries = dir.join(own_entries::FILE);
+        let lock = dir.join("accounts.json.lock");
+        if puts {
+            std::fs::create_dir(&lock).unwrap();
+        }
+        let refusing = Store::at(Some(dir), Refusing { tokens: computer.keychain.clone(), puts });
+        let refused = crate::migrate::adopt(&refusing, &file, NOW);
+        assert!(matches!((&refused, puts), (Err(Error::Keychain(_)), false) | (Err(Error::Io(_)), true)), "puts: {puts}, got {refused:?}");
+        assert!(file.exists(), "puts: {puts}");
+        assert_eq!(computer.keychain.count(), 1, "puts: {puts}: only the earlier entry is there");
+        assert!(!puts || !entries.exists(), "nothing is written without the lock");
+
+        // The installed applications sign out, and the next start finds the session in the file.
+        computer.keychain.remove(&account.id).unwrap();
+        if puts {
+            std::fs::remove_dir(&lock).unwrap();
+        }
+        let portable = computer.portable();
+        assert!(matches!(crate::migrate::adopt(&portable, &file, NOW), Ok(Adopted::Taken(_))), "puts: {puts}");
+        assert!(!file.exists(), "puts: {puts}");
+        assert_eq!(token(&portable), some("from-file"), "puts: {puts}");
+    }
+}
+
+/// Another application signs in while the keychain is read for an account that was not on the list.
+#[test]
+fn a_session_file_does_not_replace_a_sign_in_that_lands_meanwhile() {
+    let computer = Computer::new();
+    let file = session_file(&computer);
+    let entry = accounts::handle(SERVICE, USER);
+    computer.keychain.put(&entry, &secret("no row")).unwrap();
+    let meanwhile = || drop(computer.installed().sign_in(&sam(), &secret("newer"), NOW).unwrap());
+    let tokens = DuringRead { tokens: computer.keychain.clone(), entry, reads: Cell::new(0), meanwhile: Box::new(meanwhile) };
+    let store = Store::at(Some(computer.installed_dir()), tokens);
+    assert!(matches!(crate::migrate::adopt(&store, &file, NOW), Ok(Adopted::Taken(_))));
+    assert!(!file.exists());
+    assert_eq!(token(&computer.installed()), some("newer"));
+}
+
+/// Another application of the folder clears its token after the earlier entry was read and before it
+/// is copied.
+#[test]
+fn a_session_file_goes_only_for_a_token_that_is_still_there() {
+    let computer = Computer::new();
+    let file = session_file(&computer);
+    let dir = computer.portable_dir("usb");
+    let account = computer.earlier_build_signs_in(&dir, "earlier");
+    let meanwhile = || computer.portable().forget(&account.id).unwrap();
+    let tokens = DuringRead { tokens: computer.keychain.clone(), entry: account.id.clone(), reads: Cell::new(0), meanwhile: Box::new(meanwhile) };
+    let store = Store::at(Some(dir), tokens);
+    assert!(matches!(crate::migrate::adopt(&store, &file, NOW), Ok(Adopted::Taken(_))));
+    assert_eq!(store.tokens.reads.get(), 1, "a keychain can ask the person at each read");
+    assert!(!file.exists());
+    assert_eq!(token(&computer.portable()), some("from-file"));
+}
+
+/// The bytes of the earlier entry are not a token, or the keychain refuses one read or both.
+#[test]
+fn a_session_file_replaces_a_damaged_entry_and_waits_for_a_refused_one() {
+    let refused = || Err("the keychain is locked".to_owned());
+    for (holds, damaged) in [(Ok(false), true), (Ok(true), false), (refused(), false)] {
+        let computer = Computer::new();
+        let file = session_file(&computer);
+        let dir = computer.portable_dir("usb");
+        let account = computer.earlier_build_signs_in(&dir, "earlier");
+        let shown = format!("{holds:?}");
+        let store = Store::at(Some(dir), Unreadable { tokens: computer.keychain.clone(), entry: account.id, holds });
+        let adopted = crate::migrate::adopt(&store, &file, NOW);
+        if damaged {
+            assert!(matches!(adopted, Ok(Adopted::Taken(_))), "{shown}: {adopted:?}");
+            assert_eq!(token(&store), some("from-file"), "{shown}");
+        } else {
+            assert!(matches!(adopted, Err(Error::Keychain(_))), "{shown}: {adopted:?}");
+            assert_eq!(computer.keychain.count(), 1, "{shown}: only the earlier entry is there");
+        }
+        assert_eq!(file.exists(), !damaged, "{shown}");
+    }
+}
+
+/// A keychain that does not hand out one entry, and answers `holds` when asked whether it is a token.
+struct Unreadable {
+    tokens: Memory,
+    entry: String,
+    holds: Result<bool, String>,
+}
+
+impl TokenStore for Unreadable {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        if handle == self.entry { Err("the entry can't be read".to_owned()) } else { self.tokens.get(handle) }
+    }
+    fn holds_token(&self, handle: &str) -> Result<bool, String> {
+        if handle == self.entry { self.holds.clone() } else { self.tokens.holds_token(handle) }
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.tokens.put(handle, token)
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.tokens.remove(handle)
+    }
 }
 
 // ---- the file ----------------------------------------------------------------

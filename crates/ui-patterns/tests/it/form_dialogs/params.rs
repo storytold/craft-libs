@@ -1657,6 +1657,36 @@ fn a_resettable_row_shows_its_dot_only_while_changed_and_its_press_restores_the_
     assert_eq!(log.borrow().len(), 1, "as one edit: {:?}", log.borrow());
 }
 
+// A resettable range row with stacked sliders has its reset dot after its caption, as an inline one does: a click on it
+// restores the default as one edit. A row that is not resettable has no dot.
+#[trial]
+fn a_stacked_resettable_range_row_restores_its_default_from_its_dot() {
+    for resettable in [false, true] {
+        let row = Param::new("radius", "Radius", ParamKind::range(0.0, 100.0, 10.0, SliderScale::Linear));
+        let params = vec![if resettable { row.resettable() } else { row }];
+        let values = Rc::new(RefCell::new(DialogFields::from_pairs([("radius", 40.0)])));
+        let log: Rc<RefCell<Vec<EditEvent<DialogFields>>>> = Rc::default();
+        let (shown, out) = (values.clone(), log.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let layout = craft_ui::form::SliderFieldLayout::Stacked;
+            let shown = ParamRows::new("Form", &params, Bind::bound(&mut *shown.borrow_mut())).sliders(layout).show(ui);
+            out.borrow_mut().extend(shown.events);
+        });
+        fixture.settle();
+        let caption = fixture.texts().iter().find(|text| text.text == "Radius").map(|text| text.rect).expect("the row's caption");
+        // The slider's round thumb is on the line below.
+        let dot = fixture.frame_shapes().into_iter().find_map(|shape| match shape {
+            Shape::Circle(circle) if caption.y_range().contains(circle.center.y) => Some(circle.center),
+            _ => None,
+        });
+        assert_eq!(dot.is_some(), resettable, "a stacked row shows the dot only when it is resettable");
+        let Some(dot) = dot else { continue };
+        fixture.click_at(dot).settle();
+        assert_eq!(values.borrow().number("radius"), Some(10.0), "the dot restores the default");
+        assert_eq!(log.borrow().len(), 1, "as one edit: {:?}", log.borrow());
+    }
+}
+
 /// What a probe row saw: nothing yet, its key unmarked or its key marked mixed.
 const UNSEEN: u8 = 0;
 const SEEN_PLAIN: u8 = 1;
@@ -3370,6 +3400,34 @@ fn an_extended_range_keeps_fractional_physical_slider_endpoints() {
         let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
         fixture.drag(&slider, Vec2::new(slider.rect.width() * 2.0, 0.0)).settle();
         assert_eq!(values.borrow().number("offset"), Some(1.75), "the actual slider reaches its exact fractional endpoint, popup={popup}");
+    }
+}
+
+/// Rounding a slider stop to the row's decimals never leaves the track, though the number field takes a wider range: the
+/// stop at 1.6 would round to 2. A typed 1.6 rounds to 2, which the field's own range holds.
+#[trial]
+fn an_extended_range_rounds_a_slider_stop_within_its_track() {
+    for popup in [false, true] {
+        let row = Param::new("offset", "Offset", ParamKind::range(0.6, 1.9, 1.0, SliderScale::Linear))
+            .arrow_step(1.0)
+            .decimals(0)
+            .typed_decimals(2)
+            .numeric_range(-10.0..=10.0);
+        let row = if popup { row.popup_slider() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("1.6").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("offset"), Some(2.0), "a typed number rounds in the field's own range, popup={popup}");
+        if popup {
+            let arrow = fixture.by_label("Slider").expect("the popup arrow");
+            fixture.click(&arrow).settle();
+        }
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        fixture.click_at(slider.rect.left_center() + Vec2::new(slider.rect.width() * 0.75, 0.0)).settle();
+        let landed = values.borrow().number("offset").expect("the track click lands");
+        assert!((1.0..=1.9).contains(&landed), "a slider edit stays on its track, popup={popup}: {landed}");
     }
 }
 

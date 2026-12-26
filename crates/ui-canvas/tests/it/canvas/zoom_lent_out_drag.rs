@@ -31,6 +31,11 @@ struct Dragged {
 
 impl Rig {
     fn new() -> Self {
+        Rig::at(1.0)
+    }
+
+    /// The view starts at `zoom`.
+    fn at(zoom: f64) -> Self {
         let options: NavigationOptions = options(|o| (o.animated_zoom, o.scrubby_zoom) = (false, false));
         let view = Rc::new(Cell::new(None));
         let shown = Rc::clone(&view);
@@ -39,7 +44,7 @@ impl Rig {
         set.hand_selected(true);
         let mut fixture = Fixture::new(move |ui| {
             let room = ui.available_rect_before_wrap();
-            let current = shown.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 1.0));
+            let current = shown.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), zoom));
             let mut reply = None;
             let canvas = Canvas::new("Document").document(Size::new(1200.0, 900.0)).view(current).show(ui, |ui, body| {
                 if let Some(pass) = tool_pass(&body.env) {
@@ -88,6 +93,14 @@ fn an_alt_drag_of_the_hand_shows_no_rectangle_and_steps_out_about_the_press_poin
         assert_eq!(drag.after.zoom, click.after.zoom, "{by}: by the one step a click takes");
         let moved = (drag.after.to_screen(drag.before.to_doc(drag.press)) - drag.press).length();
         assert!(moved < 0.5, "{by}: the pressed point stays under the press, moved by {moved}");
+    }
+}
+
+#[trial]
+fn an_alt_drag_of_the_hand_below_the_least_zoom_keeps_the_view() {
+    for by in [Vec2::new(100.0, 60.0), Vec2::new(100.0, 0.0)] {
+        let drag = Rig::at(1e-5).drag(Modifiers::ALT, by);
+        assert_eq!(drag.after, drag.before, "{by}: a zoom out never raises the zoom");
     }
 }
 

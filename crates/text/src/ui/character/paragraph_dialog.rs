@@ -1016,6 +1016,19 @@ impl StackDialog for ParagraphDialog {
         self.held.clear_refusal();
         Ok(())
     }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the format and the
+    /// page as they were before the first, and with them the app's reason for refusing the held OK, when it shows one.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.format.clone(), self.tab, self.held.clone());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.format, self.tab, self.held) = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The preview's style: a sunken well holding the sample lines, the paragraph being edited in the text colour and the
