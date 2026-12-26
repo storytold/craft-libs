@@ -2275,6 +2275,30 @@ fn gap_detection_bridges_the_shortest_gaps_a_shared_anchor_leaves() {
 }
 
 #[test]
+fn gap_detection_bridges_loose_ends_the_map_would_join() {
+    // A square open by less and by more than the 1.6e-5 within which the map gives outlines one
+    // anchor, drawn as one path and as two.
+    for side in [1.0, 100.0] {
+        for apart in [1.1e-6, 5e-6, 1.3e-5, 1.55e-5, 2e-5] {
+            let (from, to) = ((apart, 0.0), (0.0, 0.0));
+            let one = vec![open(&[from, (side, 0.0), (side, side), (0.0, side), to], 0)];
+            let two = vec![open(&[from, (side, 0.0), (side, side)], 0), open(&[(side, side), (0.0, side), to], 1)];
+            for s in [one, two] {
+                let bridge = [Point::new(from.0, from.1), Point::new(to.0, to.1)];
+                let (faces, _, gaps) = live_paint_with_gaps(&s, 0.01);
+                assert_eq!(gaps, [bridge], "side {side}, {apart} apart");
+                assert_eq!(faces.len(), 1, "side {side}, {apart} apart: {faces:?}");
+                assert!((area(&faces[0]).abs() - side * side).abs() < 1e-3 * side, "{}", area(&faces[0]));
+                assert_eq!(try_find_gaps(&s, 1.1 * apart), Ok(vec![bridge]), "side {side}, {apart} apart");
+            }
+        }
+        // Ends 0.000001 apart or less are one point.
+        let shut = open(&[(9e-7, 0.0), (side, 0.0), (side, side), (0.0, side), (0.0, 0.0)], 0);
+        assert_eq!(find_gaps(&[shut], 0.005), Vec::<[Point; 2]>::new());
+    }
+}
+
+#[test]
 fn nearly_equal_curves_leave_the_gap_search_its_budget() {
     let s = [circle(0.0, 0.0, 40.0, 0), circle(0.0, 0.0, 40.0002, 1), rect(60.0, 0.0, 70.0, 10.0, 2), rect(71.0, 0.0, 80.0, 10.0, 3)];
     let (gaps, [closed, _]) = gap_search_work(&s, 3.0);
