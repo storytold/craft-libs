@@ -759,6 +759,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
   set whole after it.
 
+### craft-color-ui: a No Color paint chip lists the recent colours and swatches
+
+- The popover of a `PaintChip` with no paint shows the host's `recent` colours and `swatches`, as it does for a solid
+  paint, and a pick sets that colour. Its No Color page was empty. Apps change nothing.
+
 ### craft-theme, craft-ui-contract, craft-ui-widgets, craft-color-ui, craft-layers: disabled controls stand apart at high contrast
 
 - At high contrast a disabled control has a broken outline in place of its solid edge, and no solid fill. That covers

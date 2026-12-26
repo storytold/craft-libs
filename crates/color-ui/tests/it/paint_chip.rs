@@ -501,6 +501,43 @@ fn a_none_swatch_in_the_popover_sets_no_color_where_it_is_offered() {
     }
 }
 
+/// The popover of a No Color chip lists the recent colors and the swatches, and picking one sets that color and keeps
+/// the popover open with the focus in it (photocraft#33937).
+#[trial]
+fn a_no_color_chip_offers_the_recent_colors_and_swatches() {
+    use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup};
+    use craft_color_ui::ui::SwatchKey;
+    use craft_ui::patterns::presets::PresetState;
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    for (pick, expected) in [("Red, #ff0000", Srgba::rgb(1.0, 0.0, 0.0)), ("#0000ff", Srgba::rgb(0.0, 0.0, 1.0))] {
+        let groups = vec![SwatchGroup { name: String::new(), entries: vec![SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]))] }];
+        let host = Rc::new(RefCell::new(Paint::None));
+        let held = Rc::clone(&host);
+        let mut state = PresetState::<SwatchKey>::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut paint = held.borrow().clone();
+            let _ = PaintChip::new("Stroke", Bind::bound(&mut paint), Srgba::WHITE)
+                .recent(&[Srgba::rgb(0.0, 0.0, 1.0)])
+                .swatches(&groups, Bind::bound(&mut state))
+                .show(ui);
+            *held.borrow_mut() = paint;
+        });
+        fixture.room(egui::vec2(480.0, 720.0)).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        let cell = fixture.by_label(pick).unwrap_or_else(|| panic!("the No Color page lists {pick}"));
+        fixture.access(AccessActionKind::Focus, &cell).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*host.borrow(), Paint::Solid(expected), "picking {pick} sets its color");
+        assert!(!fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the popover stays open");
+        // The chip and its popover are all there is: focus on neither the root nor the chip is in the popover.
+        let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well");
+        let focused = fixture.tree().focused_key();
+        assert!(Some(focused) != fixture.tree().root_key() && focused != chip.node, "the focus stays in the popover");
+    }
+}
+
 /// A None swatch pick leaves the popover open if the binding refuses No Color or substitutes a solid paint.
 #[trial]
 fn a_none_swatch_pick_keeps_the_popover_open_when_the_binding_requires_a_solid() {
