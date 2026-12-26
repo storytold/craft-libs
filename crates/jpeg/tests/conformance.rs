@@ -122,3 +122,13 @@ fn baseline_images_decode_in_bands_as_whole() {
         assert!(&bands == px, "{name}: bands differ from the whole-image decode");
     }
 }
+
+/// jpegtran's progressive transcode of testorig.jpg keeps every coefficient, but codes them
+/// with successive approximation: DC and AC refinement scans, with zero runs of 16 in the
+/// refinement. It must decode whole to exactly the samples of the sequential file.
+#[test]
+fn progressive_refinement_scans_match_their_sequential_source() {
+    let reference = decode_fixture("testorig.jpg");
+    let progressive = decode_fixture("testorig-huffman-progressive-refine.jpg");
+    assert!(progressive.samples == reference.samples, "refinement scans decode differently from the sequential source");
+}
