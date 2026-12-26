@@ -523,7 +523,7 @@ fn end_time(e: &Eff) -> u32 {
         u32::MAX => 1,
         n => n.min(100),
     };
-    e.a.delay_ms.saturating_add(e.a.duration_ms.saturating_mul(rep)).min(3_600_000)
+    e.a.delay_ms.saturating_add(crate::anim::played_ms(e.a).saturating_mul(rep)).min(3_600_000)
 }
 
 /// click groups → after-groups → effects
