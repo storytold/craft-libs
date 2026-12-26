@@ -188,3 +188,85 @@ impl Harness {
         self.fixture.key(Key::Escape, Modifiers::NONE);
     }
 }
+
+/// A click on another control leaves the stepped value in the field.
+#[trial]
+fn the_focused_field_is_read_after_a_click() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    assert!(close(h.number("X position"), 131.0));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    click_and_check(&mut h);
+}
+
+fn click_and_check(h: &mut Harness) {
+    h.fixture.click(&h.target("Height"));
+    check_x(h);
+}
+
+/// The test reads the X of the fixture whose wheel it turned, by itself or in a copy of its tree.
+#[trial]
+fn one_of_two_fixtures() {
+    let mut left = harness();
+    let mut right = harness();
+    right.type_into("X position", "130");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_x(&left);
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    let seen = left.fixture.tree();
+    assert!(close(number(&seen, "X position"), 131.0));
+}
+
+/// A read on one branch counts for a wheel before the branches.
+#[trial]
+fn a_read_on_one_branch() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    if linked {
+        assert!(close(h.number("X position"), 131.0));
+    }
+}
+
+/// The function reads X after each of its wheels.
+#[trial]
+fn a_function_checks_each_wheel() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center())]);
+    step_and_check_twice(&mut h);
+}
+
+fn step_and_check_twice(h: &mut Harness) {
+    h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    check_x(h);
+    h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    assert!(close(h.number("X position"), 132.0));
+}
+
+/// The second wheel of the function goes to a fixture of its own.
+#[trial]
+fn a_function_with_another_fixture() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center())]);
+    step_both(&mut h);
+}
+
+fn step_both(h: &mut Harness) {
+    h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    check_x(h);
+    let mut other = harness();
+    other.fixture.frame(vec![moved(other.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(other.number("Width"), 100.0));
+}
+
+/// The digit goes after the stepped value.
+#[trial]
+fn text_after_the_stepped_value() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.type_text("5");
+    assert!(close(h.number("X position"), 1315.0));
+}

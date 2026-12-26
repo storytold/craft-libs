@@ -190,3 +190,99 @@ fn step_1(h: &mut Harness) {
     h.type_into("X position", "130");
     h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
 }
+
+/// The test reads the X of another fixture that it built and drove.
+#[trial]
+fn a_read_of_another_fixture() {
+    let mut left = harness();
+    let mut right = harness();
+    right.type_into("X position", "130");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_x(&right);
+    assert!(close(left.number("Width"), 2.0));
+}
+
+fn check_x(h: &Harness) {
+    assert!(close(h.number("X position"), 131.0));
+}
+
+/// Only the branch without the wheel reads X.
+#[trial]
+fn a_read_on_another_branch() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center())]);
+    if linked {
+        h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+        assert!(close(h.number("Width"), 2.0));
+    } else {
+        assert!(close(h.number("X position"), 130.0));
+    }
+}
+
+/// The pointer moves over X, and nothing reads the value.
+#[trial]
+fn a_pointer_over_the_focused_field() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.frame(vec![moved(h.target("X position").center())]);
+    assert!(close(h.number("Width"), 2.0));
+}
+
+/// The function reads X between its two wheels, and nothing reads it after the second one.
+#[trial]
+fn a_function_turns_the_wheel_twice() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center())]);
+    step_check_step(&mut h);
+    assert!(close(h.number("Width"), 2.0));
+}
+
+fn step_check_step(h: &mut Harness) {
+    h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    check_x(h);
+    h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+}
+
+/// X takes another value before the test reads it.
+#[trial]
+fn a_field_typed_over() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.click(&h.target("Height"));
+    h.type_into("X position", "5");
+    assert!(close(h.number("X position"), 5.0));
+}
+
+/// The message of an assertion checks nothing.
+#[trial]
+fn only_the_message_reads_the_focused_field() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(h.number("Width"), 2.0), "X is {}", h.number("X position"));
+}
+
+/// The function turns the wheel on one branch and reads X on the other, or types over X after its wheel.
+#[trial]
+fn functions_that_check_no_wheel() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center())]);
+    step_or_check(&mut h);
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center())]);
+    step_and_type_over(&mut h);
+    assert!(close(h.number("X position"), 5.0));
+}
+
+fn step_or_check(h: &mut Harness) {
+    if linked {
+        h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    } else {
+        check_x(h);
+    }
+}
+
+fn step_and_type_over(h: &mut Harness) {
+    h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    h.type_into("X position", "5");
+}
