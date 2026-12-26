@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
     COMMITTED_TEXT, CONTROL_CLICK, NAME_COUNT, NO_ASSERTION, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS,
-    VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -110,6 +110,18 @@ fn a_save_key_outside_tests_is_checked() {
     let src = "pub fn place() -> SaveKey {\n    SaveKey::new(\"place\")\n}\n\npub fn kept() -> SaveKey {\n    // test/save-key: allow(the caller expects the panic)\n    SaveKey::new(\"kept\")\n}\n";
     let found: Vec<_> = analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect();
     assert_eq!(found, [(SAVE_KEY, 2)]);
+}
+
+/// The rule reads code outside tests, except that of `craft_atomic` itself.
+#[test]
+fn an_atomic_write_whose_flush_is_not_considered_is_checked() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "unflushed.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), [9, 13, 23, 29, 34, 35, 40].map(|line| (UNFLUSHED, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    assert_eq!(found("reject", "crates/atomic/src/lib.rs"), []);
+    assert_eq!(hits(&fixture("reject", "unflushed.rs"), &[]), []);
 }
 
 #[test]

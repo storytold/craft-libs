@@ -409,6 +409,7 @@ pub(crate) fn write(dir: &Path, bytes: &[u8]) -> io::Result<()> {
         let gives_access = !keeps_no_permissions && std::fs::symlink_metadata(target).is_ok_and(|meta| is_open_to_others(&meta));
         if is_list && !gives_access { Ok(()) } else { Err(io::Error::other("something else was put in the place of the font list")) }
     };
+    // atomic/unflushed: allow(the next scan writes the list again)
     craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private).atomic_write_checked(
         &path,
         |file| io::Write::write_all(file, bytes),

@@ -6,6 +6,12 @@
 ["crates/cloud-local/tests/it/save_path_regressions.rs"]
 "test/sleep" = 1
 
+["crates/control/src/agents/connection.rs"]
+"atomic/unflushed" = 1
+
+["crates/dialogs/src/service.rs"]
+"atomic/unflushed" = 1
+
 ["crates/draw/tests/it/paint_bar.rs"]
 "test/thread-jobs" = 1
 
@@ -20,6 +26,9 @@
 
 ["crates/platform/src/watch_tests.rs"]
 "test/sleep" = 1
+
+["crates/settings/src/profiles.rs"]
+"atomic/unflushed" = 1
 
 ["crates/ui-patterns/tests/it/form_dialogs/save_for_web.rs"]
 "test/control-click" = 1
