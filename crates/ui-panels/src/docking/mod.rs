@@ -76,9 +76,10 @@ use crate::runtime::commands::CommandRef;
 use crate::runtime::derived::derived;
 use crate::runtime::env::{AppValues, EnvValue, Label};
 use crate::runtime::focus::{ActivateKeys, KeyUse};
+use crate::runtime::memory::sub;
 use crate::style::{ComponentStyle, FocusLook, StyleCx};
 use craft_behavior::dock::{DockEdge, Layout, Node, SplitSize};
-use craft_behavior::{Axis, EditEvents, Flow, HitLevel, HitPriority, Metrics, PartKey, Sense};
+use craft_behavior::{Axis, EditEvents, Flow, GesturePhase, HitLevel, HitPriority, Metrics, PartKey, Sense};
 use divider::{Divider, Drag};
 use egui::{Pos2, Rect, Response, Vec2};
 use std::fmt::Debug;
@@ -93,6 +94,22 @@ pub(crate) type SourceHintFn<'a, P> = &'a dyn Fn(&SourceKind<P>) -> Option<Label
 const HANDLE: PartKey = PartKey::new("handle");
 /// The fold button at the centre of a pair's handle (`SplitArea::fold_second`).
 const FOLD: PartKey = PartKey::new("fold");
+
+/// Where a divider's pointer drag started. Each move of the drag is measured from it, so a pane a move pushed gets its
+/// room back when the pointer returns. The divider's place is not kept: each move takes it from where `layout` puts the
+/// divider now, as the area's rect, the fold and the rules can change during the drag. When `alone` changes, the layout
+/// shown is another one, so the drag starts over from it. A layout the host changes cancels the drag's gesture, and a
+/// release in that pass moves nothing.
+#[derive(Clone)]
+struct DragStart<P> {
+    /// Whether the first body showed alone.
+    alone: bool,
+    /// The layout as shown.
+    layout: Layout<P>,
+}
+
+/// The memory slot of a handle's [`DragStart`] under the area's id.
+const DRAG_START: &str = "divider_drag_start";
 
 /// The stable key of a panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, crate::contract::MemoProps, crate::contract::PlainData)]
@@ -821,31 +838,47 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
             // Folded, the pair's handle has no travel: the folded body has no size to give. The first body's own dividers
             // still move.
             let dragged = divider::pointer(cx, HANDLE, at as u64, &divider).filter(|_| !(folded && handle.path.is_empty()));
+            let slot = sub(cx.core.id, (DRAG_START, at));
             if let Some(Drag::Start(_)) = dragged {
                 cx.begin();
+                // A drag that ended without a release leaves its start behind.
+                *cx.core.memory.shown::<Option<DragStart<P>>>(slot) = None;
             }
             // The drag's start moves the handle as each later move does, in the same pass.
-            match dragged {
-                Some(Drag::Start(coord) | Drag::To(coord)) => {
-                    if let Some(next) = frames.moved(shown, rect, &sizes, &rules, handle, coord - divider.at) {
-                        cx.propose(whole(next));
-                        edited = true;
+            let coord = match dragged {
+                Some(Drag::Start(coord) | Drag::To(coord)) => Some(coord),
+                // The final moves can share a pass with the release. In that case the press reports
+                // only Release, at the button-up position even if the pointer has since moved away. A gesture this pass
+                // cancelled takes no position, so the release leaves the host's layout as it is.
+                Some(Drag::Release) if cx.gesture().is_some_and(|phase| phase != GesturePhase::Cancel) => {
+                    match cx.part(HANDLE.at(at as u64)).press.phase {
+                        craft_behavior::PressPhase::Release { pos, .. } => Some(divider.along(rect, rtl, pos)),
+                        _ => None,
                     }
                 }
-                Some(Drag::Release) => {
-                    // The final moves can share a pass with the release. In that case the press reports
-                    // only Release, at the button-up position even if the pointer has since moved away.
-                    let press = cx.part(HANDLE.at(at as u64)).press;
-                    if cx.gesture().is_some()
-                        && let craft_behavior::PressPhase::Release { pos, .. } = press.phase
-                        && let Some(next) = frames.moved(shown, rect, &sizes, &rules, handle, divider.along(rect, rtl, pos) - divider.at)
-                    {
-                        cx.propose(whole(next));
-                        edited = true;
-                    }
-                    cx.commit();
+                _ => None,
+            };
+            // Every move applies the pointer's whole travel to the layout the press found, not to the one the last move
+            // left.
+            if let Some(coord) = coord {
+                let start = cx.core.memory.recall::<Option<DragStart<P>>>(slot).filter(|start| start.alone == alone.is_some());
+                let start = start.unwrap_or_else(|| {
+                    let start = DragStart { alone: alone.is_some(), layout: shown.clone() };
+                    *cx.core.memory.shown::<Option<DragStart<P>>>(slot) = Some(start.clone());
+                    start
+                });
+                // Where the press's layout puts the divider under this pass's rect, fold and rules.
+                let pressed = SplitFrames::of(&start.layout, rect, &sizes, &rules, rtl, folded);
+                let from = pressed.handles.get(at).map_or(divider.at, |(handle, range)| divider_of(handle, *range, rect, &sizes, rtl).at);
+                let next = frames.moved(&start.layout, rect, &sizes, &rules, handle, coord - from).unwrap_or(start.layout);
+                if next != *shown {
+                    cx.propose(whole(next));
+                    edited = true;
                 }
-                None => {}
+            }
+            if let Some(Drag::Release) = dragged {
+                cx.commit();
+                *cx.core.memory.shown::<Option<DragStart<P>>>(slot) = None;
             }
         }
         let focused = cx.active_part().filter(|part| part.key == HANDLE).and_then(|part| part.index);
