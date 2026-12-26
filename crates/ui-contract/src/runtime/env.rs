@@ -558,7 +558,7 @@ impl Deref for Scoped {
 }
 
 /// The shrink step of an unwrapped `Row` or a `Stack` body, as its direct children shown in flow see it. In a row
-/// each leaf, and each body that does not fill the row, is a unit the row narrows to fit.
+/// each leaf, and each body that does not fill a width the row gives it, is a unit the row narrows to fit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Shrink {
     /// The first sweep of a measuring run of the row: each unit reports its widths to the row (`layout::report_shrink`),

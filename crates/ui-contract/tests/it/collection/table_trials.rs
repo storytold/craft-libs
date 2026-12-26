@@ -332,6 +332,74 @@ fn a_toggle_column_key_flips_the_column_on_the_selected_rows() {
     assert!(columns(&scene).iter().all(|(_, column)| *column == SOLO) && !columns(&scene).is_empty(), "Space flips the first toggle column");
 }
 
+/// The repeats of a held key as the platforms send them: marked, or as presses with no release between them.
+fn repeats(key: Key, mods: Modifiers) -> [(&'static str, egui::Event); 2] {
+    [("marked", input::key_repeat(key, mods)), ("unmarked", input::key_press(key, mods))]
+}
+
+/// Holds `key` down: its press, one repeat in a frame of its own and two in one frame, with no release.
+fn hold(frames: &mut Frames, key: Key, mods: Modifiers, repeat: &egui::Event, show: &mut impl FnMut(&mut Ui)) {
+    frames.frame(vec![input::key_press(key, mods)], &mut *show);
+    frames.frame(vec![repeat.clone()], &mut *show);
+    frames.frame(vec![repeat.clone(), repeat.clone()], &mut *show);
+}
+
+/// A toggle column's key and a Space that toggles the lead's cell flip once however long they are held, and flip again at
+/// the next press.
+#[trial]
+fn a_held_toggle_key_flips_its_column_once() {
+    let rows: Vec<(usize, bool)> = vec![(10, false), (11, false)];
+    let props = || {
+        CollectionProps::new().select(craft_ui::contract::SelectMode::Multi).space(craft_ui::contract::SpaceAction::ToggleCell).columns(vec![
+            ColumnSpec::new(NAME, "Name", ColumnWidth::Fixed(COL)),
+            ColumnSpec::new(MUTE, "Mute", ColumnWidth::Fixed(COL))
+                .kind(ColumnKind::Toggle(ToggleColumn::sweepable().key(craft_keymap::Chord::new(craft_keymap::Mods::ALT, craft_keymap::Key::L)))),
+        ])
+    };
+    for (key, mods) in [(Key::L, Modifiers::ALT), (Key::Space, Modifiers::NONE)] {
+        for (how, repeat) in repeats(key, mods) {
+            let scene = Scene::default();
+            let mut frames = Frames::new();
+            let mut show = |ui: &mut Ui| {
+                let source = keyed(&rows, |row| row.0).with_toggled(|row, column| *column == MUTE && row.1);
+                show_table(ui, props(), &source, &scene);
+            };
+            frames.idle(3, &mut show);
+            pointer::click(&mut frames, Pos2::new(ORIGIN.x + COL / 2.0, scene.row(11).center().y), &mut show);
+            scene.events.borrow_mut().clear();
+            hold(&mut frames, key, mods, &repeat, &mut show);
+            assert_eq!(scene.toggles(), [(11, true)], "{key:?} held with {how} repeats flips the cell once");
+            frames.frame(vec![craft_ui::testing::focus::key_release(key, mods)], &mut show);
+            frames.frame(vec![input::key_press(key, mods)], &mut show);
+            assert_eq!(scene.toggles(), [(11, true), (11, true)], "the next press of {key:?} flips the cell again");
+        }
+    }
+}
+
+/// Enter on a sortable header sorts once however long it is held, so the order does not flip back, and sorts again at the
+/// next press.
+#[trial]
+fn a_held_enter_on_a_header_sorts_once() {
+    for (how, repeat) in repeats(Key::Enter, Modifiers::NONE) {
+        let scene = Scene::default();
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| show_table(ui, file_columns(COL), &Count(4), &scene);
+        frames.idle(3, &mut show);
+        // Tab enters the rows and Shift+Tab goes back to the header row, on its first column.
+        for mods in [Modifiers::NONE, Modifiers::SHIFT] {
+            frames.frame(vec![input::key_press(Key::Tab, mods)], &mut show);
+            frames.frame(vec![craft_ui::testing::focus::key_release(Key::Tab, mods)], &mut show);
+        }
+        frames.idle(2, &mut show);
+        scene.events.borrow_mut().clear();
+        hold(&mut frames, Key::Enter, Modifiers::NONE, &repeat, &mut show);
+        assert_eq!(scene.sorts(), [(NAME, false)], "Enter held with {how} repeats sorts once");
+        frames.frame(vec![craft_ui::testing::focus::key_release(Key::Enter, Modifiers::NONE)], &mut show);
+        frames.frame(vec![input::key_press(Key::Enter, Modifiers::NONE)], &mut show);
+        assert_eq!(scene.sorts().len(), 2, "the next press of Enter sorts again");
+    }
+}
+
 /// Four rows, the third a sub-row of the second (`ItemSource::sub_row`) without indent.
 struct WithSubRow;
 

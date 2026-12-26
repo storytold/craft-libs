@@ -1121,6 +1121,20 @@ impl<S: DocumentSettings> StackDialog for HostedNewDocument<S> {
         }
     }
 
+    /// Sets the fields in turn, each over the settings the ones before it left. A refusal puts back the settings, the
+    /// shown tab and what the dialog remembers beside the settings (the resolution of a custom size) as they were before
+    /// the first.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.options.clone(), self.tab.clone(), self.memory.clone());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.options, self.tab, self.memory) = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }
