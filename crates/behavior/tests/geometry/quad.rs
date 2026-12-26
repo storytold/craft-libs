@@ -445,6 +445,33 @@ fn a_box_flattened_or_mirrored_while_turned_keeps_its_direction() {
     assert!(near(mirrored.quad[1], line.pivot - direction(40.0) * 50.0), "a flip and an angle set together: {mirrored:?}");
 }
 
+/// Beyond a quarter turn a mirrored W reads as a mirrored H half a turn on. Setting it must not turn the box by that half.
+#[test]
+fn a_negative_factor_mirrors_a_box_in_place_at_any_angle() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    for degrees in [30.0f64, 90.0, 100.0, 180.0, -91.0, -135.0] {
+        for skew in [0.0, 20.0] {
+            let level = BoxState { pivot: p(10.0, 5.0), ..session() };
+            let mut to = level.parts(rect, 0.0);
+            to.skew_h = skew;
+            let start = level.with_parts(rect, 0.0, to).turned_about_pivot(degrees.to_radians());
+            for (kx, ky) in [(-1.0, 1.0), (1.0, -1.0), (-0.5, 2.0)] {
+                let mut to = start.parts(rect, 0.0);
+                (to.w, to.h) = (to.w * kx, to.h * ky);
+                let (got, want) = (start.with_parts(rect, 0.0, to), start.scaled_about_pivot(kx, ky));
+                assert!((0..4).all(|i| near(got.quad[i], want.quad[i])), "{degrees} leaned {skew} by {kx}, {ky}: {got:?} for {want:?}");
+            }
+        }
+        // The left and right are equally long, so the flipped box is read from the one that leans the other way.
+        let trapezoid = [p(20.0, 0.0), p(80.0, 0.0), p(100.0, 50.0), p(0.0, 50.0)];
+        let start = BoxState::new(trapezoid, p(50.0, 25.0)).turned_about_pivot(degrees.to_radians());
+        let mut to = start.parts(rect, 0.0);
+        to.w = -to.w;
+        let (got, q) = (start.with_parts(rect, 0.0, to), start.quad);
+        assert!([q[1], q[0], q[3], q[2]].iter().zip(got.quad).all(|(want, got)| near(*want, got)), "{degrees}: {got:?} for {start:?}");
+    }
+}
+
 #[test]
 fn a_side_that_reads_no_length_takes_no_factor() {
     let rect = Rect::new(0.0, 0.0, 100.0, 50.0);

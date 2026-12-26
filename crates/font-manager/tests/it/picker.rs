@@ -22,7 +22,7 @@ use craft_ui::fonts::FontRef;
 use craft_ui::runtime::env::{Label, RootEnv, with_env};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::{moved, secondary, wheel_lines};
+use craft_ui::testing::pointer::{moved, secondary, trackpad, wheel_lines};
 use craft_ui::testing::{Fixture, Room, last_frame_derived_builds, trial};
 use egui::{Color32, Event, Key, Modifiers, Shape};
 
@@ -657,6 +657,269 @@ fn the_closed_fields_wheel_steps_one_family_per_line_through_the_filtered_order_
     assert_eq!(seen.borrow().picks, [(all[2].clone(), None)]);
 }
 
+/// The wheel over the closed field steps one family a whole notch: part notches of lines or points add up across a
+/// gesture's shares, and the part a gesture leaves goes with it.
+#[trial]
+fn part_notches_over_the_closed_field_add_up_to_one_family() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    // A quarter of a line, and a quarter of the 40 points of a notch.
+    for quarter in [wheel_lines(-0.25), trackpad(-10.0)] {
+        let (mut fx, seen) = rig(three_faces(), vec![]);
+        seen.borrow_mut().family = all[0].clone();
+        aim_at_field(&mut fx);
+        for _ in 0..3 {
+            fx.frame(vec![quarter.clone()]);
+        }
+        assert_eq!(seen.borrow().family, all[0], "part of a notch steps nothing: {quarter:?}");
+        fx.frame(vec![quarter.clone()]);
+        assert_eq!(seen.borrow().family, all[1], "four quarters step one family: {quarter:?}");
+        fx.frame(vec![quarter.clone()]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        for _ in 0..3 {
+            fx.frame(vec![quarter.clone()]);
+        }
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(seen.borrow().family, all[1], "a new gesture starts without the last one's part: {quarter:?}");
+        assert_eq!(seen.borrow().picks, [(all[1].clone(), None)], "only the whole notch picks: {quarter:?}");
+    }
+}
+
+/// A gesture that begins with part of a notch, in the pass that ends the one before, commits that one, and the notch
+/// it completes later is an edit of its own.
+#[trial]
+fn a_gesture_that_begins_with_part_of_a_notch_commits_the_one_before() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let (mut fx, seen) = rig(three_faces(), vec![]);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert_eq!(seen.borrow().family, all[1]);
+    assert!(seen.borrow().picks.is_empty(), "the first gesture is open");
+
+    fx.advance(GESTURE_GAP * 2.0);
+    fx.frame(vec![wheel_lines(-0.5)]);
+    assert_eq!(seen.borrow().family, all[1], "half a notch steps nothing");
+    assert_eq!(seen.borrow().picks, [(all[1].clone(), None)], "and the first gesture is committed");
+    fx.frame(vec![wheel_lines(-0.5)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[2], "the halves make one notch");
+    assert_eq!(seen.borrow().picks, [(all[1].clone(), None), (all[2].clone(), None)], "each gesture picks once");
+}
+
+/// While the notch of an earlier gesture waits for font information, a gesture that begins with part of a notch in the
+/// pass of an arrow ends that one before the arrow steps, so the notch and the arrow each pick a family.
+#[trial]
+fn an_arrow_beside_part_of_a_notch_keeps_the_waiting_gestures_pick() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let mut filters = FontFilters::default();
+    filters.script = Some(FontScript::Latin);
+    let (mut fx, seen) = rig_with(three_faces(), vec![], FontPickerSettings::default(), Some(filters));
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.settle();
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert!(jobs.waiting() > 0, "the notch waits for font information");
+
+    fx.advance(GESTURE_GAP * 2.0);
+    let arrow = |pressed| Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed, repeat: false, modifiers: Modifiers::NONE };
+    fx.frame(vec![arrow(true), wheel_lines(-0.5)]);
+    fx.frame(vec![arrow(false)]);
+    assert_eq!(seen.borrow().family, all[0], "both wait");
+    jobs.run_all();
+    fx.settle();
+    assert_eq!(seen.borrow().family, all[2], "the arrow steps on from the notch's family");
+    assert_eq!(seen.borrow().picks, [(all[1].clone(), None), (all[2].clone(), None)], "the notch and the arrow each pick once");
+}
+
+/// The queue of steps that wait for font information is full when a gesture ends. The end is kept, so the gesture is
+/// committed once the information is there, and a gesture that began with part of a notch meanwhile, in the pass of the
+/// end or in a later one, picks a family of its own.
+#[trial]
+fn a_gesture_whose_end_finds_the_queue_full_is_an_edit_of_its_own() {
+    for (ended_before, wheel_again) in [(true, false), (false, true), (true, true)] {
+        let case = format!("ended before: {ended_before}, wheel again: {wheel_again}");
+        let (all, mut fx, seen, jobs) = waiting_wheel_gesture(PAST_THE_QUEUE);
+        fx.advance(GESTURE_GAP * 2.0);
+        if ended_before {
+            fx.idle(3);
+        }
+        if wheel_again {
+            fx.frame(vec![wheel_lines(0.5)]);
+        }
+        assert_eq!(seen.borrow().family, all[0], "both wait ({case})");
+        jobs.run_all();
+        fx.settle();
+        assert_eq!(seen.borrow().family, all[2], "the queued notches step to the last family ({case})");
+        assert_eq!(seen.borrow().picks, [(all[2].clone(), None)], "and their gesture is committed ({case})");
+        if wheel_again {
+            fx.frame(vec![wheel_lines(0.5)]);
+            fx.advance(GESTURE_GAP * 2.0).idle(3);
+            assert_eq!(seen.borrow().family, all[1], "the halves make one notch ({case})");
+            assert_eq!(seen.borrow().picks, [(all[2].clone(), None), (all[1].clone(), None)], "each gesture picks once ({case})");
+        }
+    }
+}
+
+/// The families of [`three_faces`], and a rig of them under a script filter whose font information waits in the jobs,
+/// with the first family set and `notches` passes of a wheel gesture queued over the closed field.
+fn waiting_wheel_gesture(notches: usize) -> (Vec<String>, Fixture, Rc<RefCell<Seen>>, Arc<craft_host::ManualJobs>) {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let mut filters = FontFilters::default();
+    filters.script = Some(FontScript::Latin);
+    let (mut fx, seen) = rig_with(three_faces(), vec![], FontPickerSettings::default(), Some(filters));
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.settle();
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    for _ in 0..notches {
+        fx.frame(vec![wheel_lines(-1.0)]);
+    }
+    assert!(jobs.waiting() > 0, "the notches wait for font information");
+    assert_eq!(seen.borrow().family, all[0], "nothing steps meanwhile");
+    (all, fx, seen, jobs)
+}
+
+/// More passes of input than the closed field's queue holds.
+const PAST_THE_QUEUE: usize = 70;
+
+/// A host replaces the family while an earlier gesture waits for font information and part of a notch of the next one
+/// has turned: the rest of that gesture does not step from the replacement, whether it began in the pass that ended the
+/// earlier one or later, and also when the queue was full.
+#[trial]
+fn a_host_family_change_discards_the_gesture_that_runs_behind_a_waiting_one() {
+    for (notches, ended_before) in [(1, false), (1, true), (PAST_THE_QUEUE, false), (PAST_THE_QUEUE, true)] {
+        let case = format!("{notches} notches, ended before: {ended_before}");
+        let (all, mut fx, seen, jobs) = waiting_wheel_gesture(notches);
+        fx.advance(GESTURE_GAP * 2.0);
+        if ended_before {
+            fx.idle(3);
+        }
+        fx.frame(vec![wheel_lines(0.5)]);
+        seen.borrow_mut().family = all[1].clone();
+        fx.frame(Vec::new());
+        jobs.run_all();
+        fx.settle();
+        fx.frame(vec![wheel_lines(0.5)]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(seen.borrow().family, all[1], "the host's family stays ({case})");
+        assert!(seen.borrow().picks.is_empty(), "nothing is picked ({case}): {:?}", seen.borrow().picks);
+
+        fx.frame(vec![wheel_lines(1.0)]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(seen.borrow().picks, [(all[0].clone(), None)], "the next gesture steps from it ({case})");
+    }
+}
+
+/// A host replaces the family while a gesture has stepped nothing yet, with half a notch turned or a notch past the first
+/// family: the rest of the gesture does not step from the replacement, and the next gesture does.
+#[trial]
+fn a_host_family_change_discards_the_rest_of_a_gesture_that_stepped_nothing() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    for (turn, idle) in [(-0.5, 0), (-0.5, 2), (1.0, 0), (1.0, 2)] {
+        let case = format!("{turn} lines, {idle} idle frames");
+        let (mut fx, seen) = rig(three_faces(), vec![]);
+        seen.borrow_mut().family = all[0].clone();
+        aim_at_field(&mut fx);
+        fx.frame(vec![wheel_lines(turn)]);
+        fx.idle(idle);
+        assert_eq!(seen.borrow().family, all[0], "nothing steps ({case})");
+        seen.borrow_mut().family = all[1].clone();
+        fx.frame(vec![wheel_lines(turn)]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(seen.borrow().family, all[1], "the host's family stays ({case})");
+        assert!(seen.borrow().picks.is_empty(), "nothing is picked ({case}): {:?}", seen.borrow().picks);
+
+        fx.frame(vec![wheel_lines(-1.0)]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(seen.borrow().picks, [(all[2].clone(), None)], "the next gesture steps from it ({case})");
+    }
+}
+
+/// The list opens and closes while a gesture runs, which drops the gesture's queued notch. An arrow then waits for font
+/// information, and the host replaces the family: neither the arrow nor the rest of the gesture steps from it.
+#[trial]
+fn a_gesture_that_outlives_its_dropped_steps_is_discarded_by_a_host_family_change() {
+    let (all, mut fx, seen, jobs) = waiting_wheel_gesture(1);
+    fx.frame(vec![wheel_lines(-0.5)]);
+    fx.key(Key::ArrowDown, Modifiers::ALT);
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(seen.borrow().family, all[0], "the arrow waits");
+    seen.borrow_mut().family = all[1].clone();
+    fx.frame(vec![wheel_lines(-0.5)]);
+    jobs.run_all();
+    fx.settle();
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[1], "the host's family stays");
+    assert!(seen.borrow().picks.is_empty(), "nothing is picked: {:?}", seen.borrow().picks);
+}
+
+/// The host replaces the family under the open list while a gesture with half a notch turned goes on: the other half, over
+/// the field closed again, steps nothing.
+#[trial]
+fn a_host_family_change_under_the_open_list_discards_the_rest_of_the_gesture() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let (mut fx, seen) = rig(three_faces(), vec![]);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-0.5)]);
+    fx.key(Key::ArrowDown, Modifiers::ALT);
+    seen.borrow_mut().family = all[1].clone();
+    fx.idle(1);
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.frame(vec![wheel_lines(-0.5)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[1], "the host's family stays");
+    assert!(seen.borrow().picks.is_empty(), "nothing is picked: {:?}", seen.borrow().picks);
+}
+
+/// The host replaces the family in the pass that opens the list, and the wheel gesture that ran ends under the open list.
+/// The next gesture, over the closed field, steps from the replacement.
+#[trial]
+fn a_discarded_gesture_that_ends_under_the_open_list_leaves_the_next_one_alone() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let (mut fx, seen) = rig(three_faces(), vec![]);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-0.5)]);
+    seen.borrow_mut().family = all[1].clone();
+    fx.key(Key::ArrowDown, Modifiers::ALT);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.settle();
+    assert_eq!(seen.borrow().family, all[1], "the host's family stays");
+    fx.frame(vec![wheel_lines(-1.0)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().picks, [(all[2].clone(), None)], "the next gesture steps from it");
+}
+
+/// A gesture that the device cancels while it waits takes back its own notches only: the one before it, which its start
+/// ended, is still committed, also when the queue was full.
+#[trial]
+fn a_canceled_waiting_gesture_leaves_the_one_before_it_committed() {
+    for (notches, reached) in [(1, 1), (PAST_THE_QUEUE, 2)] {
+        let (all, mut fx, seen, jobs) = waiting_wheel_gesture(notches);
+        fx.advance(GESTURE_GAP * 2.0);
+        fx.frame(vec![wheel_lines(1.0)]);
+        fx.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::Vec2::ZERO,
+            phase: egui::TouchPhase::Cancel,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        jobs.run_all();
+        fx.settle();
+        assert_eq!(seen.borrow().family, all[reached], "the canceled notch steps nothing ({notches} notches)");
+        assert_eq!(seen.borrow().picks, [(all[reached].clone(), None)], "the first gesture is committed ({notches} notches)");
+    }
+}
+
 /// Escape during a wheel run over the closed field puts the family back, and the notches left in that wheel gesture
 /// neither step a family nor reach a host row; the next gesture does.
 #[trial]
@@ -846,6 +1109,36 @@ fn a_host_family_change_discards_the_deferred_wheel_notch_after_an_arrow() {
     fx.advance(GESTURE_GAP * 2.0).idle(3);
     assert_eq!(seen.borrow().family, all[2]);
     assert_eq!(seen.borrow().picks, [(all[1].clone(), None)], "only the arrow picks a family");
+}
+
+/// An arrow steps in the pass that turns the first half of a notch. The other half steps on from the arrow's family, but
+/// not from a family the host replaced it with.
+#[trial]
+fn a_host_family_change_after_an_arrow_discards_the_rest_of_the_gesture() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let arrow = |pressed| Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed, repeat: false, modifiers: Modifiers::NONE };
+    for (replaced, idle) in [(false, 0), (false, 2), (true, 0), (true, 2)] {
+        let case = format!("replaced: {replaced}, {idle} idle frames");
+        let (mut fx, seen) = rig(three_faces(), vec![]);
+        seen.borrow_mut().family = all[0].clone();
+        aim_at_field(&mut fx);
+        fx.frame(vec![arrow(true), wheel_lines(-0.5)]);
+        assert_eq!(seen.borrow().family, all[1], "the arrow steps, half a notch does not ({case})");
+        if replaced {
+            seen.borrow_mut().family = all[0].clone();
+        }
+        fx.idle(idle);
+        fx.frame(vec![arrow(false), wheel_lines(-0.5)]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        let mut picks = vec![(all[1].clone(), None)];
+        if replaced {
+            assert_eq!(seen.borrow().family, all[0], "the host's family stays ({case})");
+        } else {
+            assert_eq!(seen.borrow().family, all[2], "the halves make one notch ({case})");
+            picks.push((all[2].clone(), None));
+        }
+        assert_eq!(seen.borrow().picks, picks, "each edit picks once ({case})");
+    }
 }
 
 #[trial]

@@ -187,7 +187,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     });
     let (window_state, recreated) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let owner_recreated = os == Os::Windows && record.owner_recreations.is_some_and(|previous| previous != owner_recreations);
-        let recreated = builder_recreated(&mut record.builder, &builder, os) || owner_recreated;
+        let recreated = record.patch_builder(&builder, os, owner_recreated);
         record.owner_recreations = owned.then_some(owner_recreations);
         if recreated {
             record.recreations += 1;
@@ -361,7 +361,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             // the palette takes it.
             let to = crate::runtime::egui::root::target(ctx, focused.unwrap_or(owner));
             let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
-            PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = Some(FocusBack { to, due, waits: false }));
+            // The next root pass can come after the user has switched to another app.
+            let active_at = (active_now(ctx) == Some(true)).then(|| shared(ctx, |shared| shared.activity_reports));
+            PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = Some(FocusBack { to, due, active_at, waits: false }));
         }
         viewports::set_visible(ctx, viewport, true);
     }
@@ -369,8 +371,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     // window system keeps it above, and a window that appears is not always put in front of the one it was opened
     // from: Windows left such a dialog hidden behind its opener. The end of the root pass raises it ([`raise_appeared`]).
     let raises_on_appearance = spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner);
-    PerViewport::<Record>::with(ctx, viewport, |record| {
-        let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
+    let stood_at = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let stood_at = record.stood_at.replace(standing.level);
+        let leveled = stood_at != Some(standing.level);
         if record.stood_away.is_some_and(|(stood, _)| stood != away) {
             record.stood_away = Some((away, Some(frame)));
         }
@@ -383,7 +386,13 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         };
         let appeared = before.is_none();
         record.pending_appearance_raise = record.in_front_since.is_some() && raises_on_appearance && (appeared || record.pending_appearance_raise);
+        stood_at
     });
+    if recreated {
+        shared(ctx, |shared| shared.sunk.retain(|(window, _)| *window != viewport));
+    } else if let Some(before) = stood_at {
+        super::note_levels(ctx, viewport, before, &[standing.level]);
+    }
     // After the visibility above, so a window that stays hidden is not looked for and one just shown is.
     super::native::own_on_x11(ctx, viewport);
 }
@@ -540,8 +549,9 @@ pub(super) struct Settling<'a> {
 
 /// Gives the focus back to the window that had it when the app's state showed `viewport` again, once `viewport`
 /// reports the focus within [`super::FOCUS_HANDOFF_WAIT`] of being shown. A third window that reports the focus first
-/// ends the wait. A return that waits for a minimized window ([`return_focus`]) is decided only at the end of the root
-/// pass, which gives `settling`, and also ends once `viewport` loses the focus or the app becomes inactive.
+/// ends the wait, and so does a press in `viewport`. A return that waits for a minimized window or a new report of the
+/// app's activity ([`return_focus`]) is decided only at the end of the root pass, which gives `settling`, and also ends
+/// once `viewport` loses the focus or the app is inactive.
 fn hand_focus_back(ctx: &Context, viewport: ViewportId, settling: Option<Settling<'_>>) {
     let waits = settling.is_some();
     let decides = |record: &mut Record| record.focus_back.is_some_and(|back| back.waits == waits);
@@ -567,20 +577,25 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId, settling: Option<Settlin
             reported.push((*id, facts));
         }
     }
-    // The system can report the app inactive while the palette still reports the focus.
-    let inactive = waits && shared(ctx, |shared| shared.system_active == Some(false));
+    let pressed = pressed_lately(ctx, viewport);
+    // The root pass that ends asked the system: the palette still reports a focus it lost to another app. When the app
+    // became active after that, the next root pass decides.
+    let reports = shared(ctx, |shared| shared.activity_reports);
+    let reported_away = reported_inactive(ctx);
     let newest = reported.iter().find(|(id, _)| *id == viewport).map(|(_, facts)| *facts);
     let back = PerViewport::<Record>::with(ctx, viewport, |record| {
-        let FocusBack { to, due, .. } = record.focus_back?;
+        let FocusBack { to, due, active_at, .. } = record.focus_back?;
         let elsewhere = reported.iter().any(|(id, facts)| *id != viewport && *id != to && facts.focus_reported);
+        // Before the palette took the focus, only a report after an active one ends the return: the app may be coming back.
+        let inactive = reported_away && active_at.map_or(waits, |at| at < reports);
         let focused = newest.or(record.facts).is_some_and(|facts| facts.focus_reported);
-        if now > due || elsewhere || inactive || (waits && !focused) {
+        if now > due || elsewhere || pressed || inactive || (waits && !focused) {
             record.focus_back = None;
             return None;
         }
         record.focus_back.take_if(|_| focused)
     });
-    let Some(FocusBack { to, due, .. }) = back else { return };
+    let Some(FocusBack { to, due, active_at, .. }) = back else { return };
     // A window that closed gets no focus.
     let Some((_, facts)) = reported.iter().find(|(id, _)| *id == to) else { return };
     // Neither does one blocked by a modal that opened in this frame.
@@ -600,18 +615,37 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId, settling: Option<Settlin
         crate::runtime::egui::repaint::request_of(ctx, to);
         return;
     }
-    return_focus(ctx, to, viewport, facts, due);
+    return_focus(ctx, to, viewport, facts, (due, active_at));
+}
+
+/// Whether the system reported the app inactive in the last root pass. In the pass of a deferred window the report can be
+/// old.
+fn reported_inactive(ctx: &Context) -> bool {
+    shared(ctx, |shared| shared.system_active == Some(false))
+}
+
+/// Whether the app is active now, or `None` where the system does not tell. The user can switch to another app after the
+/// report of the last root pass, before the pass of a deferred window. Asks the system outside the shared lock.
+fn active_now(ctx: &Context) -> Option<bool> {
+    shared(ctx, |shared| shared.system.clone())?.app_active()
+}
+
+/// Whether the user pressed in `window` in this root frame or the last: a palette pressed before it gave the focus back is
+/// the window the user chose.
+fn pressed_lately(ctx: &Context, window: ViewportId) -> bool {
+    let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+    shared(ctx, |shared| shared.presses.iter().any(|(pressed, _, (at, _))| *pressed == window && at + 1 >= frame))
 }
 
 /// The pass of `viewport` runs with its current `facts`: a focus return decided before it ran ([`hand_focus_back`])
-/// gives it the focus now, if the palette still has the focus, no third window took it and the app is not inactive. This
-/// pass's input tells whether a window has the focus that did not run in this root pass, in a deferred window for example.
+/// gives it the focus now, if the palette still has the focus, no third window took it and the user has not pressed the
+/// palette. This pass's input tells whether a window has the focus that did not run in this root pass, in a deferred window
+/// for example. While the app is inactive, the return is left to the end of a root pass ([`return_focus`]).
 pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
     let now = crate::runtime::egui::pass::now(ctx);
     let pending = shared(ctx, |shared| {
         let at = shared.focus_return_pending.iter().position(|(to, _, _)| *to == viewport)?;
-        let pending = shared.focus_return_pending.remove(at);
-        (shared.system_active != Some(false)).then_some(pending)
+        Some(shared.focus_return_pending.remove(at))
     });
     let Some((_, from, due)) = pending.filter(|(_, _, due)| now <= *due) else { return };
     let ran: Vec<ViewportId> = shared(ctx, |shared| shared.immediate.iter().map(|(window, _)| *window).collect());
@@ -621,25 +655,48 @@ pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, fac
     // Another window can have taken the focus from the palette since the palette's pass.
     let elsewhere = newest.iter().any(|(window, facts)| ![viewport, from].contains(window) && facts.focus_reported);
     let palette = newest.iter().find(|(window, _)| *window == from).map(|(_, facts)| *facts).or_else(|| recorded(from));
-    if !elsewhere && palette.is_some_and(|facts| facts.focus_reported) {
-        return_focus(ctx, viewport, from, facts, due);
+    if !elsewhere && palette.is_some_and(|facts| facts.focus_reported) && !pressed_lately(ctx, from) {
+        return_focus(ctx, viewport, from, facts, (due, None));
     }
 }
 
-/// Decides the focus returns of the palettes that wait for a minimized window ([`return_focus`]). Runs at the end of the
-/// root pass, when the windows' own passes of the frame have told whether they are minimized. `windows` lists the windows
-/// shown since the last one. A palette in a deferred window is not shown in every frame: the root's input lists it.
+/// Decides the focus returns of the palettes that wait for a minimized window or a new report of the app's activity
+/// ([`return_focus`]). Runs at the end of the root pass, which began with a new report of the app's activity, when the
+/// windows' own passes of the frame have told whether they are minimized. `windows` lists the windows shown since the last
+/// one. A palette in a deferred window is not shown in every frame: the root's input lists it. While the app is inactive,
+/// no return stays pending for the own pass of its window. One whose palette has not taken the focus yet ends once the
+/// app was active with the palette shown and is not any more: the app may not be active yet as it is restored. A report of
+/// an inactive app from before the palette was shown in this pass ends none. A press in the palette ends the pending return
+/// here too: the window's own pass can come frames later.
 pub(super) fn settle_focus_returns(ctx: &Context, windows: &[ViewportId], settling: Settling<'_>) {
+    let pending: Vec<ViewportId> = shared(ctx, |shared| shared.focus_return_pending.iter().map(|(_, from, _)| *from).collect());
+    let pressed: Vec<ViewportId> = pending.into_iter().filter(|from| pressed_lately(ctx, *from)).collect();
+    let (active, reports) = shared(ctx, |shared| {
+        shared.focus_return_pending.retain(|(_, from, _)| !pressed.contains(from));
+        if shared.system_active == Some(false) {
+            shared.focus_return_pending.clear();
+        }
+        (shared.system_active, shared.activity_reports)
+    });
     let listed = viewports::reported(ctx).into_iter().map(|(window, _)| window).filter(|window| !windows.contains(window));
     for window in windows.iter().copied().chain(listed) {
+        PerViewport::<Record>::with_existing(ctx, window, |record| {
+            let Some(back) = &mut record.focus_back else { return };
+            match active {
+                Some(true) => back.active_at = Some(reports),
+                Some(false) if back.active_at.is_some_and(|at| at < reports) => record.focus_back = None,
+                _ => {}
+            }
+        });
         hand_focus_back(ctx, window, Some(settling));
     }
 }
 
 /// Gives the focus back to `to`, whose current facts are `facts`, from the palette `from` if no modal blocks it and no
-/// native dialog holds the input. While a minimized window hides `to`, the return waits for the end of a root pass
-/// ([`settle_focus_returns`]), until the pass time `due`.
-fn return_focus(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewports::Facts, due: f64) {
+/// native dialog holds the input. While a minimized window hides `to` or the last root pass found the app inactive, the
+/// return waits for the end of a root pass ([`settle_focus_returns`]), until the pass time `due`. It ends when the app
+/// became inactive after that root pass, or after it was active at `active_at` ([`FocusBack::active_at`]).
+fn return_focus(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewports::Facts, (due, active_at): (f64, Option<u64>)) {
     // A window minimized again gets no focus: the focus would restore it.
     if facts.minimized {
         return;
@@ -652,10 +709,17 @@ fn return_focus(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewpor
     if shell_of(ctx, to).backend == Backend::Wayland {
         return;
     }
+    // The user has switched to another app since the last root pass: a palette that has the focus once the app is active
+    // again is the window the user chose.
+    let (active, reports) = (active_now(ctx), shared(ctx, |shared| shared.activity_reports));
+    if active == Some(false) && (!reported_inactive(ctx) || active_at == Some(reports)) {
+        return;
+    }
     // The focus would restore the minimized window too. One that is just being restored tells it in its own pass, which may
-    // still come in this frame.
-    if minimized_with_owner(ctx, crate::runtime::egui::root::target(ctx, to)) {
-        PerViewport::<Record>::with(ctx, from, |record| record.focus_back = Some(FocusBack { to, due, waits: true }));
+    // still come in this frame. While the app is inactive, the palette can report a focus it lost to another app.
+    if reported_inactive(ctx) || minimized_with_owner(ctx, crate::runtime::egui::root::target(ctx, to)) {
+        let active_at = (active == Some(true)).then_some(reports);
+        PerViewport::<Record>::with(ctx, from, |record| record.focus_back = Some(FocusBack { to, due, active_at, waits: true }));
         crate::runtime::egui::repaint::request_after(ctx, ViewportId::ROOT, super::FOCUS_RETURN_POLL_SECONDS);
         return;
     }
@@ -831,7 +895,9 @@ pub(super) fn os_owners(ctx: &Context, window: ViewportId) -> Vec<ViewportId> {
 /// closed window own none. On X11 a window marked as belonging to the root window has that one, and elsewhere no window
 /// has any.
 pub(super) fn owners_below(ctx: &Context, window: ViewportId) -> Vec<ViewportId> {
-    let (os, windowless, open) = (os_of(ctx), super::windowless_root(ctx), viewports::reported(ctx));
+    let (os, windowless) = (os_of(ctx), super::windowless_root(ctx));
+    // Only on Windows do the owners that builders name count.
+    let open = if os == Os::Windows { viewports::reported(ctx) } else { Vec::new() };
     let has_window = |owner: &ViewportId| if *owner == ViewportId::ROOT { !windowless } else { open.iter().any(|(id, _)| id == owner) };
     owner_chain(ctx, window, |record| {
         let built = || record.built?.owner.filter(|owner| os == Os::Windows && has_window(owner));
@@ -983,11 +1049,135 @@ pub(crate) fn place_popup(ctx: &Context, id: Id, rect: Rect) {
     PerViewport::<Record>::with(ctx, viewport, |record| record.known = Some(rect));
 }
 
+/// Keeps the popup windows of each palette, and the windows shown from inside them, in front of the palette and in the
+/// order they last came forward in, a window shown from another above it. The window system puts a palette in front of
+/// its own popups when a press or the focus reaches it or the app raises it, as they share a level. Runs at the end of
+/// the root pass. `windows` lists the windows shown through mounts and the root window, if any. `stacked` also lists
+/// the windows the app opened with egui itself.
+///
+/// What one frame's output tells several windows reaches them in no set order, so one window of a palette comes in front
+/// in each frame, the lowest covered one first, and the ones above it follow. None takes the focus. Nothing is sent to a
+/// window the window system keeps above the one beneath it or that stands at another level, nor while another app or a
+/// native dialog is in front. If a discarded pass left out a window, restacking waits for its replacement pass.
+pub(super) fn stack_popups(ctx: &Context, windows: &[ViewportId], stacked: &[ViewportId]) {
+    if shared(ctx, |shared| !shared.left_out.is_empty()) {
+        return;
+    }
+    let times = |window: ViewportId| {
+        PerViewport::<Record>::with_existing(ctx, window, |record| (record.in_front_since, record.came_forward.max(record.pressed_in)))
+    };
+    let came = |window: ViewportId| {
+        let (since, forward) = times(window)?;
+        since.map(|since| forward.map_or(since, |forward| since.max(forward)))
+    };
+    let owner_of = |window: ViewportId| PerViewport::<Record>::with_existing(ctx, window, |record| record.owner).flatten();
+    let of_popup = |window: ViewportId| owner_of(window).is_some_and(|owner| in_popup(ctx, window, owner));
+    let shown: Vec<(ViewportId, u64)> =
+        windows.iter().filter(|window| of_popup(**window)).filter_map(|window| Some((*window, came(*window)?))).collect();
+    let mut stack = shared(ctx, |shared| std::mem::take(&mut shared.popup_stack));
+    stack.retain(|(window, _)| shown.iter().any(|(id, _)| id == window));
+    if shown.is_empty() {
+        return;
+    }
+    let opened = shown.iter().filter(|(window, _)| stack.iter().all(|(id, _)| id != window)).copied();
+    let known = stack.iter().filter_map(|held| shown.iter().find(|(id, _)| *id == held.0).filter(|now| **now != *held).copied());
+    let mut forward: Vec<(ViewportId, u64)> = known.chain(opened).collect();
+    forward.sort_by_key(|(_, at)| *at);
+    for (window, at) in forward {
+        // The windows shown from inside it stay above it.
+        let (inside, others): (Vec<_>, Vec<_>) =
+            stack.into_iter().filter(|(id, _)| *id != window).partition(|(id, _)| owner_chain(ctx, *id, |record| record.owner).contains(&window));
+        stack = others;
+        stack.push((window, at));
+        stack.extend(inside);
+    }
+    let blocked = crate::runtime::frame::external_modal_open(ctx) || shared(ctx, |shared| shared.app.away) || reported_inactive(ctx);
+    if !blocked {
+        // The root's listing has a window the app opened with egui itself only from the frame after its first pass.
+        let mut stacked = stacked.to_vec();
+        let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+        PerViewport::<Record>::each_viewport(ctx, |window, record| {
+            if record.kind.is_none() && record.facts_frame == Some(frame) && window != ViewportId::ROOT && !stacked.contains(&window) {
+                stacked.push(window);
+            }
+        });
+        raise_covered_popups(ctx, windows, &stacked, &mut stack, times, of_popup);
+    }
+    shared(ctx, |shared| shared.popup_stack = stack);
+}
+
+/// Brings the lowest covered window of each palette in `stack` in front ([`stack_popups`]), unless a press, the focus or
+/// an app raise brought a shown topmost window outside that palette's family forward after the window that covers it.
+/// In the same root frame, the window that reports focus takes precedence over one that does not.
+/// `times` gives the root frame in which a window last appeared, took its level or was restacked, and the frame of its
+/// last press, focus gain or app raise. `of_popup` identifies popup windows and windows shown from inside them.
+fn raise_covered_popups(
+    ctx: &Context,
+    windows: &[ViewportId],
+    stacked: &[ViewportId],
+    stack: &mut [(ViewportId, u64)],
+    times: impl Fn(ViewportId) -> Option<(Option<u64>, Option<u64>)>,
+    of_popup: impl Fn(ViewportId) -> bool,
+) {
+    let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+    let focused = |record: &Record| record.focus_in_pass == Some(true);
+    let topmost = |window: ViewportId| applied_level(ctx, window) == egui::WindowLevel::AlwaysOnTop;
+    let palette_of = |window: ViewportId| owner_chain(ctx, window, |record| record.owner).into_iter().find(|owner| !of_popup(*owner));
+    let mut settled: Vec<ViewportId> = Vec::new();
+    for at in 0..stack.len() {
+        let (window, own) = stack[at];
+        let Some(palette) = palette_of(window).filter(|palette| topmost(window) && !settled.contains(palette)) else { continue };
+        // The root frame in which `beneath` came in front of the window, if it did. One that appeared or took its level in
+        // the window's own frame may stand above it; a press or a focus of that frame came before the window did.
+        let covered_in = |beneath: ViewportId| {
+            let (leveled, forward) = times(beneath)?;
+            let since = leveled.filter(|since| *since >= own).max(forward.filter(|since| *since > own))?;
+            let has_focus = PerViewport::<Record>::with_existing(ctx, beneath, |record| focused(record)) == Some(true);
+            Some((since, has_focus))
+        };
+        let kept_above = owners_below(ctx, window);
+        let family = stack[..at].iter().map(|(below, _)| *below).filter(|below| palette_of(*below) == Some(palette));
+        let beneath = std::iter::once(palette).chain(family).filter(|below| topmost(*below) && !kept_above.contains(below));
+        let Some((covered, covering_focused)) = beneath.filter_map(covered_in).max() else { continue };
+        settled.push(palette);
+        // A repair here would also cover a topmost window that a press, the focus or the app brought forward since.
+        let elsewhere = |other: &ViewportId| *other != palette && palette_of(*other) != Some(palette) && topmost(*other);
+        let newer = |other: &ViewportId| {
+            PerViewport::<Record>::with_existing(ctx, *other, |record| {
+                let shown = record.in_front_since.is_some() || (!windows.contains(other) && !record.hidden_by_app());
+                let forward = record.came_forward.max(record.pressed_in);
+                let won = shown && forward == Some(covered) && focused(record) && !covering_focused;
+                if won {
+                    // It stays the later one when the focus moves on.
+                    record.pressed_in = Some(covered + 1);
+                }
+                won || (shown && forward > Some(covered))
+            }) == Some(true)
+        };
+        if stacked.iter().any(|other| elsewhere(other) && newer(other)) {
+            continue;
+        }
+        // On Windows a window that leaves the topmost level takes the windows it owns and its owners out of it too.
+        let linked = |other: &ViewportId| topmost(*other) && (kept_above.contains(other) || owners_below(ctx, *other).contains(&window));
+        if os_of(ctx) == Os::Windows && windows.iter().any(linked) {
+            continue;
+        }
+        if covered < frame {
+            stack[at].1 = frame;
+            PerViewport::<Record>::with(ctx, window, |record| record.in_front_since = Some(frame));
+            viewports::restack(ctx, window, egui::WindowLevel::AlwaysOnTop);
+            super::note_raised(ctx, window, egui::WindowLevel::AlwaysOnTop);
+        }
+        // This window comes in front in the next frame, or the one above it does.
+        crate::runtime::egui::repaint::request_of(ctx, ViewportId::ROOT);
+    }
+}
+
 /// The layer `id` is hidden: when it showed in a popup window that still has the OS focus, the window it was opened
 /// from takes the focus back, unless a native dialog holds the input or that window is minimized or hidden by a minimized
 /// one ([`minimized_with_owner`]). A focus still on its way to the popup window, which has not reported one since it
-/// opened, is settled at the end of the frame ([`settle_owed_focus`]). Once per close; a layer that never showed in a
-/// popup does nothing.
+/// opened, is settled at the end of the frame ([`settle_owed_focus`]), and so is the focus of one that closes while the
+/// system reports the app inactive. Once per close; a layer that never showed in a popup does nothing.
 pub(crate) fn close_popup(ctx: &Context, id: Id) {
     let viewport = viewports::viewport_id(id);
     let now = crate::runtime::egui::pass::now(ctx);
@@ -1007,26 +1197,48 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
         if crate::runtime::frame::external_modal_open(ctx) || minimized_with_owner(ctx, crate::runtime::egui::root::target(ctx, opener)) {
             return;
         }
+        // The popup window can report a focus it lost to another app. The window the user comes back to keeps the focus.
+        if active_now(ctx) == Some(false) {
+            return;
+        }
+        if reported_inactive(ctx) {
+            shared(ctx, |shared| shared.focus_owed.push((opener, Some((viewport, shared.activity_reports)))));
+            crate::runtime::egui::repaint::request_of(ctx, ViewportId::ROOT);
+            return;
+        }
         act(ctx, opener, WindowAction::Focus);
         shared(ctx, |shared| shared.focus_handoff = Some((Some(opener), now + super::FOCUS_HANDOFF_WAIT)));
     } else if opening {
-        shared(ctx, |shared| shared.focus_owed.push(opener));
+        shared(ctx, |shared| shared.focus_owed.push((opener, None)));
     }
 }
 
 /// Gives the focus that was on its way to popup windows closed in this frame ([`close_popup`]) to the popup windows they
-/// were opened from (a submenu's to its menu), which would otherwise close as if the user had left the app. `open` are
-/// the app's open windows. The end of the frame decides it, when each window's own pass has read its focus and every
-/// popup window that opens or closes in the frame is known. The focus stays where it is when the opener closed too or is
-/// no popup window, when the user presses another window, when another popup window is taking the focus, when a window the
-/// popup was not opened from has it, when a native dialog holds the input, or when the system reports the app inactive.
-/// The window of a modal that blocks the opener gets the focus in its place. A minimized window, or one that a
-/// minimized opener or OS owner hides, gets none: the focus would restore it.
+/// were opened from (a submenu's to its menu), which would otherwise close as if the user had left the app. A popup window
+/// that had the focus and closed under an old report of an inactive app gives it to the window it was opened from, popup
+/// or not. `open` are the app's open windows. The end of the frame decides it, when each window's own pass has read its
+/// focus and every popup window that opens or closes in the frame is known. The focus stays where it is when the opener
+/// closed too, when the opener of a popup window that had no focus yet is no popup window, when the user presses another
+/// window, when another popup window is taking the focus, when a window the popup was not opened from has it, when a native
+/// dialog holds the input, or when the system reports the app inactive. When the app became active after the report under
+/// which the popup window closed, the next root pass decides with a new report. The window of a modal that blocks the
+/// opener gets the focus in its place. A minimized window, or one that a minimized opener or OS owner hides, gets none: the
+/// focus would restore it.
 pub(super) fn settle_owed_focus(ctx: &Context, open: &[ViewportId]) {
-    let owed = shared(ctx, |shared| std::mem::take(&mut shared.focus_owed));
+    let mut owed = shared(ctx, |shared| std::mem::take(&mut shared.focus_owed));
     // A native dialog is none of the `open` windows, so its focus shows in none of their reports.
     let native_dialog = crate::runtime::frame::external_modal_open(ctx);
-    if owed.is_empty() || native_dialog || shared(ctx, |shared| shared.system_active == Some(false)) {
+    // The user can have switched to another app since the report this root pass began with.
+    if owed.is_empty() || native_dialog || active_now(ctx) == Some(false) {
+        return;
+    }
+    if reported_inactive(ctx) {
+        let reports = shared(ctx, |shared| shared.activity_reports);
+        owed.retain(|(_, had)| had.is_some_and(|(_, at)| at == reports));
+        if !owed.is_empty() {
+            shared(ctx, |shared| shared.focus_owed.extend(owed));
+            crate::runtime::egui::repaint::request_of(ctx, ViewportId::ROOT);
+        }
         return;
     }
     let now = crate::runtime::egui::pass::now(ctx);
@@ -1039,19 +1251,22 @@ pub(super) fn settle_owed_focus(ctx: &Context, open: &[ViewportId]) {
         let pressed: Vec<ViewportId> = recent.map(|(window, _, _)| *window).collect();
         (opening, pressed)
     });
+    // A deferred window can have taken the focus since its own last pass.
+    let listed = viewports::reported(ctx);
     // Only an open popup window has an opener.
     let opener_of = |window: ViewportId| PerViewport::<Record>::with_existing(ctx, window, |record| record.opener).flatten();
-    for opener in owed.into_iter().filter(|opener| open.contains(opener) && opener_of(*opener).is_some()) {
+    for (opener, had) in owed.into_iter().filter(|(opener, had)| open.contains(opener) && (had.is_some() || opener_of(*opener).is_some())) {
         let mut openers = Vec::new();
         let mut next = Some(opener);
         while let Some(window) = next.filter(|window| !openers.contains(window)) {
             openers.push(window);
             next = opener_of(window);
         }
-        let has_focus = |window: &ViewportId| {
-            PerViewport::<Record>::with_existing(ctx, *window, |record| record.facts.is_some_and(|facts| facts.focus_reported)).unwrap_or(false)
-        };
-        let elsewhere = open.iter().any(|window| !openers.contains(window) && (opening.contains(window) || has_focus(window)));
+        let has_focus = |window: &ViewportId| super::newest_facts(ctx, *window, &listed).is_some_and(|facts| facts.focus_reported);
+        // The closed popup window's last report of the focus is no other window's. One that opened again since counts.
+        let closed = had.map(|(popup, _)| popup).filter(|popup| opener_of(*popup).is_none());
+        let mut others = open.iter().filter(|window| !openers.contains(window) && closed != Some(**window));
+        let elsewhere = others.any(|window| opening.contains(window) || has_focus(window));
         let to = crate::runtime::overlay::modal_viewport_among(ctx, opener, open).unwrap_or(opener);
         if minimized_with_owner(ctx, crate::runtime::egui::root::target(ctx, to))
             || elsewhere
@@ -1060,7 +1275,7 @@ pub(super) fn settle_owed_focus(ctx: &Context, open: &[ViewportId]) {
             continue;
         }
         act(ctx, to, WindowAction::Focus);
-        shared(ctx, |shared| shared.focus_handoff = Some((None, now + super::FOCUS_HANDOFF_WAIT)));
+        shared(ctx, |shared| shared.focus_handoff = Some((had.map(|_| to), now + super::FOCUS_HANDOFF_WAIT)));
     }
 }
 

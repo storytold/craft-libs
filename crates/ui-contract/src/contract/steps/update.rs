@@ -67,6 +67,15 @@ pub(crate) fn update_inputs(core: &mut CxCore<'_>, flips: bool) {
     }
 }
 
+/// Turns Expand and Collapse on a part whose click opens and closes (`SubNode::expands_by_click`) into its click. The
+/// component may have turned read-only, dropped the part, or opened or closed it since the node offered them, so this
+/// pass's state decides.
+pub(crate) fn expand_clicks<C: Component>(comp: &C, core: &mut CxCore<'_>) {
+    let (takes, results) = (takes_activation(core.resolved), &core.results);
+    core.intents
+        .settle_expand_clicks(|part, shown| takes && results.contains_key(&(part.key, part.index)) && comp.part_expanded(part, shown) == Some(shown));
+}
+
 /// Step 9, before the component: a gesture cancelled under its press is live again once the press is released.
 pub(crate) fn gesture_gate<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
     gesture_gate_in(&mut cx.steps(comp));

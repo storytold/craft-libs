@@ -1221,6 +1221,7 @@ impl<'p> Pass<'p> {
         let after = self.after_slider;
         let default = line.param.default_value().and_then(number_of);
         let short = option.short_slider();
+        let helped = option.help_link().is_some() && !line.bare;
         let mut show = |ui: &mut Ui| {
             let mut slider =
                 SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout).after_slider(after);
@@ -1269,9 +1270,18 @@ impl<'p> Pass<'p> {
                 slider = slider.unit(text.clone());
             }
             if layout == SliderFieldLayout::Stacked {
-                slider = slider.id_salt(line.key).enabled(line.enabled).reset_dot(option.resettable());
+                // Beside its help button the row's own id holds the key: a row keyed "help" would share the button's id.
+                let salt = if helped { "slider" } else { line.key };
+                slider = slider.id_salt(salt).enabled(line.enabled).reset_dot(option.resettable());
                 if let Some(tip) = line.param.tooltip_text() {
                     slider = slider.tooltip(tip.clone());
+                }
+                // A bare row takes none of these, as an inline one does not.
+                if let Some(icon) = option.caption_icon.as_ref().filter(|_| !line.bare) {
+                    slider = slider.caption_icon(icon.clone());
+                }
+                if let Some((letter, at)) = line.param.access().filter(|_| !line.bare) {
+                    slider = slider.caption_access_key(letter, at);
                 }
             }
             let shown = slider.show(ui);
@@ -1292,6 +1302,14 @@ impl<'p> Pass<'p> {
             }
         };
         match layout {
+            SliderFieldLayout::Stacked if helped => {
+                let row = Row::new().id_salt(line.key).enabled(line.enabled);
+                let row = if line.compact { row } else { row.fill_width() };
+                row.show(ui, |ui, _| {
+                    show(ui);
+                    line.help_button(ui);
+                });
+            }
             SliderFieldLayout::Stacked => show(ui),
             // A short row is as wide as its content, as a row in a shared line is.
             _ if short => {

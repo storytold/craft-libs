@@ -148,8 +148,11 @@ pub fn read(path: &Path) -> Result<Option<Legacy>, Error> {
 /// A file that stays, after an error or [`Adopted::Kept`], is still the application's own sign-in. An
 /// application that signs the person out removes the file too, or the next call signs them in again.
 ///
-/// When another application signs the account in or out while this runs, that can be
-/// [`Error::StaleGeneration`]. Nothing is stored then, and the file stays for the next call.
+/// When another application signs the account in or out, or clears its token with [`Store::forget`],
+/// while this runs, that can be [`Error::StaleGeneration`]. Nothing is stored then, and the file stays
+/// for the next call. A sign-out or a [`Store::forget`] that comes after this has looked at the list for the
+/// last time is not noticed. The answer is then [`Adopted::Taken`] and the file goes, as when it comes
+/// after this has returned.
 ///
 /// An account that is already on the list does not become the one in use, so [`Store::shared`] can
 /// answer with another account, or with nobody, after [`Adopted::Taken`]. The application can offer
@@ -185,7 +188,7 @@ pub fn adopt<S: TokenStore>(store: &Store<S>, path: &Path, now: i64) -> Result<A
         // `has_token` is also true for a token that is only in the entry of an earlier build, which
         // the installed applications can remove. `keeps_token` copies that one first.
         // A sign-out can have removed the token since, so `kept` looks again before the file goes.
-        Some(listed) if store.keeps_token(&listed)? => store.kept(&id)?,
+        Some(listed) if store.keeps_token(&listed)? => store.kept(&listed)?,
         // A sign-out that was cut short after it removed the token left the row, and a refresh of it
         // is refused. The row can be without a name and an address, and the file has them then.
         Some(mut listed) if leaving => {

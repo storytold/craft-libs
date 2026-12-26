@@ -6,7 +6,7 @@ use crate::display::Shade;
 use crate::primitives::{Span, TextLayout, TextRun, Wrap};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, Stateful, StyleCx, TextLook, TypeRole};
-use craft_behavior::{CursorIcon, Flow, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
+use craft_behavior::{CursorIcon, Flow, Metrics, PartKey, PartRef, PointerButton, PressPhase, Proposal, Sense};
 use craft_theme::States;
 use craft_theme::variant::Tone;
 use egui::{Pos2, Rect, Vec2};
@@ -299,6 +299,10 @@ impl Component for Link {
         }
     }
 
+    fn part_expanded(&self, _: PartRef, _: bool) -> Option<bool> {
+        self.expanded
+    }
+
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
         if self.sentence.is_some() {
             // The paragraph is named by its text, so the link's name is its own `Link` node's alone.
@@ -332,10 +336,9 @@ impl Component for Link {
             if let Some(kind) = self.popup {
                 node.has_popup(kind);
             }
-            // Expand and Collapse act only on the row that holds the link's Tab stop, so only that row reports the
-            // open state; a click on any row opens the popup.
-            if let Some(open) = self.expanded.filter(|_| piece == 0) {
-                node.expanded(open);
+            // A click on any row opens and closes the popup, and so do Expand and Collapse there.
+            if let Some(open) = self.expanded {
+                node.expanded(open).expands_by_click();
             }
             piece += 1;
         }
