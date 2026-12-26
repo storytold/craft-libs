@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
+    paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', '.config/cargo-dev.toml', '.config/cargo-ci.toml', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
   pull_request:
-    paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
+    paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', '.config/cargo-dev.toml', '.config/cargo-ci.toml', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
 
 permissions:
   contents: read
@@ -35,12 +35,12 @@ jobs:
           toolchain: stable
       - name: PathOps properties, 1024 cases
         if: github.event_name != 'workflow_dispatch'
-        run: cargo test --locked -p craft-pathops --test it -- 'props::' 'prop_pathops::'
+        run: cargo test --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml -p craft-pathops --test it -- 'props::' 'prop_pathops::'
         env:
           PROPTEST_CASES: "1024"
       - name: Full kernel suites with default features
         if: github.event_name == 'workflow_dispatch'
-        run: cargo test --locked -p craft-geom -p craft-pathops -p craft-trace
+        run: cargo test --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml -p craft-geom -p craft-pathops -p craft-trace
         env:
           PROPTEST_CASES: "1024"
 
