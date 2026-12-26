@@ -105,6 +105,7 @@ craft-preview-policy = { path = "crates/preview-policy" }
 craft-crs = { path = "crates/crs" }
 craft-crw = { path = "crates/crw" }
 craft-csv = { path = "crates/csv" }
+craft-conic = { path = "crates/conic" }
 craft-dav = { path = "crates/dav" }
 craft-automation = { path = "crates/automation" }
 craft-browse = { path = "crates/browse" }
