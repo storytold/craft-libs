@@ -488,3 +488,27 @@ fn a_paragraph_style_steps_its_left_indent_finely() {
     assert_eq!(stepped(40.0, "Indent right margin", &[(Key::ArrowUp, none)]).0, Some(41.0));
     assert_eq!(stepped(40.0, "Font size", &[(Key::ArrowUp, shift)]).0, Some(30.0), "the next multiple of ten");
 }
+
+/// photocraft#29166: a paragraph style's options have no include checks.
+#[trial]
+fn unchecked_rows_take_input_without_an_include_check() {
+    let mut character = CharacterValues::default();
+    (character.size, character.underline) = (Some(12.0), Some(false));
+    let values = StyleOptionValues::new("Heading", character);
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let rows = [StyleAttribute::Size, StyleAttribute::Underline];
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TextStyleOptions::new("Style Options", &values, &rows, &[], &[]).unchecked().show(ui);
+        sink.borrow_mut().extend(out.edits.into_iter().filter(|edit| matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })));
+    });
+    fixture.idle(10);
+    assert!(fixture.by_label("Include Font size").is_none(), "no include check");
+    let size = fixture.by_label("Font size").expect("the Size field");
+    fixture.click(&size).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("20").key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(changes(&edits).last(), Some(&StyleOptionsChange::Character(CharacterChange::Size(20.0))));
+    let underline = fixture.by_label("Underline").expect("the Underline checkbox");
+    fixture.click(&underline).idle(4);
+    assert_eq!(changes(&edits).last(), Some(&StyleOptionsChange::Character(CharacterChange::Underline(true))));
+}
