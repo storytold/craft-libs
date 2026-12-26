@@ -29,7 +29,7 @@ pub(crate) const MAX_RETAINED_VALUE_BYTES: usize = 64 << 20;
 /// Budget for copied XML names: namespace prefixes and URIs, element names and attribute names.
 /// It is apart from the value budget, so long values never cost a later element its name.
 const MAX_RETAINED_NAME_BYTES: usize = 64 << 20;
-/// Longest part of an element name quoted in a warning (characters).
+/// Longest part of an element or type name quoted in a warning (characters).
 const MAX_WARNING_NAME: usize = 64;
 /// Base budget for decoded string bytes; larger chunks allow at most three times their size.
 const BASE_POOL_BYTES: usize = MAX_RETAINED_VALUE_BYTES;
@@ -295,15 +295,14 @@ fn utf16_string(r: &Reader<'_>, at: usize, end: usize) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
-/// Record that a string pool was capped or omitted recovery entries.
-pub(crate) fn report_partial_string_pool(pool: &StringPool, prefix: &str, truncated: &mut bool, warnings: &mut Vec<String>) {
+/// Pass `warn` a warning when a string pool was capped, and one when it omitted recovery entries.
+/// Each means that the result is truncated.
+pub(crate) fn report_partial_string_pool(pool: &StringPool, prefix: &str, mut warn: impl FnMut(String)) {
     if pool.strings.len() < pool.declared {
-        *truncated = true;
-        warnings.push(format!("{prefix} was capped at {} of {} strings", pool.strings.len(), pool.declared));
+        warn(format!("{prefix} was capped at {} of {} strings", pool.strings.len(), pool.declared));
     }
     if pool.recovery_omitted > 0 {
-        *truncated = true;
-        warnings.push(format!("{prefix} omitted {} strings after the UTF-8 recovery budget was exhausted", pool.recovery_omitted));
+        warn(format!("{prefix} omitted {} strings after the UTF-8 recovery budget was exhausted", pool.recovery_omitted));
     }
 }
 
@@ -355,14 +354,24 @@ impl ValueBudget {
 
 /// What is left of the budget for copied names. One pool entry can name every element and
 /// attribute of a file, so the copies can take far more memory than the file does.
-struct NameBudget {
+pub(crate) struct NameBudget {
     left: usize,
 }
 
 impl NameBudget {
+    pub(crate) fn new(max_bytes: usize) -> Self {
+        Self { left: max_bytes }
+    }
+
+    /// Charge `bytes`, or `None` with nothing charged when they do not fit in what is left.
+    pub(crate) fn take(&mut self, bytes: usize) -> Option<()> {
+        self.left = self.left.checked_sub(bytes)?;
+        Some(())
+    }
+
     /// A copy of `name`, or `None` when it does not fit in what is left.
-    fn copy(&mut self, name: &str) -> Option<String> {
-        self.left = self.left.checked_sub(name.len())?;
+    pub(crate) fn copy(&mut self, name: &str) -> Option<String> {
+        self.take(name.len())?;
         Some(name.to_string())
     }
 
@@ -380,8 +389,8 @@ impl NameBudget {
     }
 }
 
-/// `name` as quoted in a warning: a long one is cut, since each element can add a warning.
-fn warning_name(name: &str) -> String {
+/// `name` as quoted in a warning: a long one is cut, since each element or type can add a warning.
+pub(crate) fn warning_name(name: &str) -> String {
     match name.char_indices().nth(MAX_WARNING_NAME) {
         Some((end, _)) => format!("{}…", &name[..end]),
         None => name.to_string(),
@@ -421,6 +430,15 @@ impl ResValue {
             0x1e => "color-argb4",
             0x1f => "color-rgb4",
             _ => "unknown",
+        }
+    }
+
+    /// The human form, with a string borrowed from `pool`, so a budget can be checked before it is
+    /// copied.
+    pub(crate) fn text<'a>(&self, pool: &'a StringPool) -> Cow<'a, str> {
+        match self.data_type {
+            0x03 => Cow::Borrowed(pool.get(self.data).unwrap_or("")),
+            _ => Cow::Owned(self.format(pool)),
         }
     }
 
@@ -554,7 +572,7 @@ fn parse_with_limits(data: &[u8], max_nodes: usize, max_depth: usize, max_value_
     let mut pos = h;
     let mut depth = 0usize;
     let mut value_budget = ValueBudget::new(max_value_bytes);
-    let mut names = NameBudget { left: max_name_bytes };
+    let mut names = NameBudget::new(max_name_bytes);
     'events: while pos < size {
         let Some((ct, ch, cs)) = chunk(&r, pos) else {
             doc.truncated = true;
@@ -580,7 +598,10 @@ fn parse_with_limits(data: &[u8], max_nodes: usize, max_depth: usize, max_value_
         match ct {
             RES_STRING_POOL => match StringPool::parse(data, pos) {
                 Ok(p) => {
-                    report_partial_string_pool(&p, "string pool", &mut doc.truncated, &mut doc.warnings);
+                    report_partial_string_pool(&p, "string pool", |warning| {
+                        doc.truncated = true;
+                        doc.warnings.push(warning);
+                    });
                     doc.pool = p;
                 }
                 Err(e) => doc.warnings.push(format!("string pool: {e}")),
@@ -1303,6 +1324,26 @@ mod tests {
                 "{label}: {:?}",
                 table.warnings
             );
+        }
+    }
+
+    #[test]
+    fn a_partial_string_pool_adds_no_warning_to_a_full_list() {
+        let parse_table = |chunks: &[u8]| crate::arsc::parse(&pool_container(2, 12, chunks), crate::arsc::Limits::default()).unwrap();
+        // String pools whose header is too short, each of which adds a warning until the list is full.
+        let damaged = [1u8, 0, 8, 0, 8, 0, 0, 0].repeat(2000);
+        let full = parse_table(&damaged);
+        assert!(full.warnings.len() < 2000, "{} warnings", full.warnings.len());
+
+        let (pool, _) = utf8_recovery_exhausted_pool();
+        let package = |field: usize| {
+            let mut package = pool_container(0x0200, 288, &pool);
+            package[field..field + 4].copy_from_slice(&288u32.to_le_bytes());
+            package
+        };
+        for (what, partial) in [("global", pool.clone()), ("type", package(268)), ("key", package(276))] {
+            assert!(!parse_table(&partial).warnings.is_empty(), "{what}: the pool alone is reported");
+            assert_eq!(parse_table(&[damaged.clone(), partial].concat()).warnings, full.warnings, "{what}");
         }
     }
 
