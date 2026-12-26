@@ -1479,8 +1479,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let host_text = chosen.map(|text| text.text).or(picker.preview_text);
     // The library picker always shows the banner, with the sample word when the host gives no text.
     let banner_text = host_text.or((!plain).then_some(words.sample.as_str()));
-    // Every row's sample is the banner's text: the host's text, else the sample word.
-    let sample_text = host_text.unwrap_or(words.sample.as_str());
+    // The rows show the sample word: the preview text shows in the banner only. A chosen sample text shows in both.
+    let sample_text = chosen.map_or(words.sample.as_str(), |text| text.text);
     let name = words.list.clone();
     let mut stars: Vec<(String, bool)> = Vec::new();
     let mut over_rows = false;
@@ -1531,7 +1531,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     face: &info.regular,
                 });
                 let label = words.preview_of.fill(&[("family", shown_name.as_str())]);
-                // What the family's row shows: the text, or its name or first glyphs when the face can't draw it.
+                // As in a row: the text, or the family's name or first glyphs when the face can't draw it.
                 let shown_text = row_text(faces_at, catalog, &infos, &banner_family, text, &shown_name);
                 FontPreviewBanner::new(label, &shown_name, &shown_text, face, &mut unavailable).on_white(on_white).open(open).show(ui);
             }

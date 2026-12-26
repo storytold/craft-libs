@@ -2660,7 +2660,7 @@ fn library_rig_with_host(served: Vec<String>, host: Vec<HostFontRow>) -> (Fixtur
 /// "أبجد هوز", which neither Inter nor Hack draws.
 const ARABIC_TEXT: &str = "\u{623}\u{628}\u{62C}\u{62F} \u{647}\u{648}\u{632}";
 
-/// An open library list over Inter and Hack, with Gotham served, `family` current and `text` as the preview text.
+/// An open library list over Inter and Hack, with Gotham served, `family` current and `text` as the sample text.
 fn sample_rig(family: &'static str, text: &'static str) -> Fixture {
     let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
     let served = vec!["Gotham".to_owned()];
@@ -2670,7 +2670,7 @@ fn sample_rig(family: &'static str, text: &'static str) -> Fixture {
         FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
             .settings(Bind::bound(&mut settings))
             .served(&served)
-            .preview_text(text)
+            .sample_texts(&[SampleText::new("text", "Text", text)])
             .show(ui);
     });
     fx.in_room(Room::Window);
@@ -2682,10 +2682,10 @@ fn sample_rig(family: &'static str, text: &'static str) -> Fixture {
 /// Each row has one sample, the picker's sample text, in its own face; a face that lacks the text's letters shows its
 /// name instead, in its row and in the banner; and a family without a face shows no sample at all, not the text in the interface face.
 #[trial]
-fn each_row_samples_the_preview_text_and_a_face_without_it_shows_its_name() {
+fn each_row_samples_the_sample_text_and_a_face_without_it_shows_its_name() {
     let fx = sample_rig("Inter", "Hello");
     for family in ["Inter", "Hack"] {
-        assert!(fx.by_label(&format!("{family}: Hello")).is_some(), "{family}'s sample is the preview text");
+        assert!(fx.by_label(&format!("{family}: Hello")).is_some(), "{family}'s sample is the sample text");
         assert!(fx.by_label(&format!("{family}: Sample")).is_none(), "{family} has no sample word");
     }
 
@@ -2820,7 +2820,7 @@ fn sample_texts_rig_with(settings: Rc<RefCell<FontPickerSettings>>, offered: boo
 /// The host's sample texts make a Sample Text dropdown beside the preview size: the rows and the banner show the
 /// chosen text (the first while none is chosen), a choice from the dropdown is kept in the settings and every row
 /// follows it, and a stored choice the host no longer offers falls back to the first. Without sample texts there is
-/// no dropdown and the preview text shows.
+/// no dropdown, and the preview text shows in the banner only.
 #[trial]
 fn the_sample_text_dropdown_picks_what_every_sample_shows() {
     let settings = Rc::new(RefCell::new(FontPickerSettings::default()));
@@ -2850,7 +2850,7 @@ fn the_sample_text_dropdown_picks_what_every_sample_shows() {
 
     let fx = sample_texts_rig(stored("word"), false);
     assert!(fx.by_label("Sample Text").is_none(), "without the host's sample texts there is no dropdown");
-    assert!(fx.by_label("Inter: Hello").is_some(), "without sample texts the rows show the preview text");
+    assert!(fx.by_label("Inter: Sample").is_some(), "without sample texts the rows show the sample word");
 }
 
 /// A library list in the `Chips` layout without bound filters still offers the Sample Text dropdown, and a choice
@@ -2894,7 +2894,7 @@ const CJK_SUBSET: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoS
 /// "中文", which the subset draws and Inter lacks.
 const CJK_TEXT: &str = "\u{4E2D}\u{6587}";
 
-/// An open library list at Large over Inter and the CJK subset, with `family` current and the preview text `text`
+/// An open library list at Large over Inter and the CJK subset, with `family` current and the sample text `text`
 /// holds at each pass.
 fn cjk_rig(family: &'static str, text: Rc<Cell<Option<&'static str>>>) -> Fixture {
     let catalog = catalog_of(&[INTER_REGULAR, CJK_SUBSET]);
@@ -2903,8 +2903,9 @@ fn cjk_rig(family: &'static str, text: Rc<Cell<Option<&'static str>>>) -> Fixtur
     settings.preview = FontPreviewSize::Large;
     let mut fx = Fixture::new(move |ui| {
         let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).settings(Bind::bound(&mut settings));
-        if let Some(text) = text.get() {
-            picker = picker.preview_text(text);
+        let texts = text.get().map(|text| [SampleText::new("text", "Text", text)]);
+        if let Some(texts) = &texts {
+            picker = picker.sample_texts(texts);
         }
         picker.show(ui);
     });
@@ -2914,7 +2915,7 @@ fn cjk_rig(family: &'static str, text: Rc<Cell<Option<&'static str>>>) -> Fixtur
     fx
 }
 
-/// The host's text can arrive while the list is open (a selection made after the menu opened): every row follows it,
+/// The host's sample text can arrive while the list is open (a selection made after the menu opened): every row follows it,
 /// in a CJK face too, and no row keeps the sample word.
 #[trial]
 fn rows_sample_the_host_text_that_arrives_after_the_list_opened() {

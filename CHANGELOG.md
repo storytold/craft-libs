@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: the font list's rows show the sample word
+
+- `FontPicker::preview_text` shows in the banner over the list only. Every row shows "Sample", or the chosen one of
+  `sample_texts`. A host that wants its own text in the rows offers it through `sample_texts`.
+
 ### craft-ui-widgets: large document tabs are only taller
 
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,

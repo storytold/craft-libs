@@ -563,7 +563,7 @@ pub struct FontPickerSource<'a> {
     pub settings: Option<Bind<'a, FontPickerSettings>>,
     /// The picker's filters; `None` for a caller without them.
     pub filters: Option<Bind<'a, FontFilters>>,
-    /// The text the previews show; the family's name when `None`.
+    /// The text of the preview above the picker's list; the sample word when `None`.
     pub preview_text: Option<&'a str>,
     /// The selectable sample texts offered by the host.
     pub sample_texts: &'a [SampleText<'a>],
@@ -647,7 +647,7 @@ impl<'a> FontPickerSource<'a> {
         self
     }
 
-    /// The text the previews show.
+    /// The text of the preview above the picker's list.
     pub fn preview_text(mut self, text: &'a str) -> Self {
         self.preview_text = Some(text);
         self

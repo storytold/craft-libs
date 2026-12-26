@@ -1,0 +1,40 @@
+//! The rows' sample word beside the preview text over the list (storytold/photocraft#32329).
+
+use craft_font_manager::picker::{FontPicker, FontPickerSettings, FontPreviewSize};
+use craft_ui::contract::{Bind, Show as _};
+use craft_ui::testing::{Fixture, Room, trial};
+
+use super::picker::{catalog_of, open};
+
+/// The host's preview text, as long as the text of a type layer: no row has room for it.
+const LAYER_TEXT: &str = "Hello World, a longer line of a type layer";
+
+/// The host's preview text shows over the list, and every row shows the whole sample word at each preview size.
+#[trial]
+fn the_rows_show_the_sample_word_and_the_banner_the_preview_text() {
+    let faces: [&[u8]; 2] = [epaint_default_fonts::HACK_REGULAR, epaint_default_fonts::UBUNTU_LIGHT];
+    let sizes = [FontPreviewSize::Small, FontPreviewSize::Medium, FontPreviewSize::Large, FontPreviewSize::ExtraLarge, FontPreviewSize::Huge];
+    for preview in sizes {
+        let catalog = catalog_of(&faces);
+        let mut family = "Hack".to_owned();
+        let mut settings = FontPickerSettings::default();
+        settings.preview = preview;
+        let mut fx = Fixture::new(move |ui| {
+            FontPicker::new("Font family", Bind::bound(&mut family), &catalog).settings(Bind::bound(&mut settings)).preview_text(LAYER_TEXT).show(ui);
+        });
+        fx.in_room(Room::Window);
+        fx.settle();
+        open(&mut fx);
+
+        let banner = fx.by_label("Font preview: Hack").expect("the banner names the current family").rect;
+        let texts = fx.texts();
+        assert!(texts.iter().any(|text| text.text == LAYER_TEXT && banner.contains(text.rect.center())), "{preview:?}: the banner shows the text");
+        for family in ["Hack", "Ubuntu"] {
+            let sample =
+                fx.by_label(&format!("{family}: Sample")).unwrap_or_else(|| panic!("{preview:?}: {family}'s row shows the sample word")).rect;
+            let word = texts.iter().find(|text| text.text == "Sample" && sample.contains(text.rect.center()));
+            let word = word.unwrap_or_else(|| panic!("{preview:?}: {family}'s sample word is painted")).rect;
+            assert!(sample.expand(0.5).contains_rect(word), "{preview:?}: {family}'s word {word:?} is whole in its place {sample:?}");
+        }
+    }
+}
