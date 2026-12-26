@@ -458,14 +458,17 @@ impl MenuLevel {
                 return false;
             }
             let row = hovered.map(|row| row.id);
+            // Passing over the keyboard's current row does not hand selection to the pointer.
+            if state.active == row {
+                return false;
+            }
             // Preserve the active path while crossing the gap into a submenu.
             if row.is_none() && (!state.pointer_lead || state.open_submenu.is_some()) {
                 return false;
             }
-            let changed = state.active != row;
             state.active = row;
             state.pointer_lead = row.is_some();
-            changed
+            true
         })
     }
 
