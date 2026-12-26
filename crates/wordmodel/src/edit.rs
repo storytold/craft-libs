@@ -232,7 +232,9 @@ fn block_cost(b: &Block) -> (usize, bool) {
         // the mark and the paragraph's properties.
         let runs = p.runs.iter().filter(|r| !r.props.is_empty()).fold(0usize, |n, r| n.saturating_add(serialized_len(&r.props)));
         let props = serialized_len(&p.props).saturating_add(serialized_len(&p.mark)).saturating_add(p.section.as_ref().map_or(0, serialized_len));
-        cost = cost.saturating_add(runs).saturating_add(props);
+        // And the source-run hints, which a clone copies whole.
+        let hints = p.source_runs.as_deref().map_or(0, crate::para::SourceRuns::heap_len);
+        cost = cost.saturating_add(runs).saturating_add(props).saturating_add(hints);
         boxes |= box_ids(p).next().is_some();
     });
     (cost, boxes)

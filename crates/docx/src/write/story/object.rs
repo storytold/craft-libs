@@ -5,7 +5,9 @@ use super::{Anchor, CharProps, Fill, Float, InlineObject, MAX_DEPTH, NoteKind, P
 
 impl Writer<'_> {
     /// Write an inline object (`Bookmark`, `Comment`, `Equation`, `Field`, `Shape`, etc.).
-    pub(super) fn object(&mut self, w: &mut W, o: &InlineObject, props: &CharProps, rels: &mut PartRels, depth: usize) {
+    /// `source` is the `w:rsidR`/`w:rsidRPr` of the run the object was read in, written where
+    /// the object is that one run again.
+    pub(super) fn object(&mut self, w: &mut W, o: &InlineObject, props: &CharProps, source: &[(&str, &str)], rels: &mut PartRels, depth: usize) {
         match o {
             // Written by `para_content` (inline) or `blocks` (around paragraphs).
             InlineObject::ControlStart { .. } | InlineObject::ControlEnd => {}
@@ -101,7 +103,7 @@ impl Writer<'_> {
                     p.vert_align = Some(craft_wordmodel::props::VertAlign::Superscript);
                 }
                 self.rev_open(w, props);
-                w.open("w:r", &[]);
+                w.open("w:r", source);
                 self.rpr(w, &p);
                 let tag = if foot { "w:footnoteReference" } else { "w:endnoteReference" };
                 if custom.is_empty() {
@@ -157,7 +159,7 @@ impl Writer<'_> {
             }
             InlineObject::PositionalTab { align, relative_to, leader } => {
                 self.rev_open(w, props);
-                w.open("w:r", &[]);
+                w.open("w:r", source);
                 self.rpr(w, props);
                 w.empty(
                     "w:ptab",
