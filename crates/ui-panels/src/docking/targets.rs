@@ -890,6 +890,9 @@ pub struct GroupDrag<P> {
     /// The size of the group, window or column where the drag started, which a float of it takes; `None` where
     /// that size is not the unit's own (an iconic column's cells).
     pub source: Option<Vec2>,
+    /// The size under its chrome of the window a float of a toolbar opens ([`FloatSpace::fitted`](super::FloatSpace::fitted)),
+    /// which it takes instead of `source`; `None` for a unit whose window takes the size it is given.
+    pub fitted: Option<Vec2>,
     /// The size of the icons the drag started on, for a unit dragged out of a collapsed column
     /// ([`start_icon_drag`](super::start_icon_drag)): a float of it lands collapsed, its strip under the pointer.
     pub strip: Option<Vec2>,
@@ -905,4 +908,12 @@ pub struct GroupDrag<P> {
     /// window that took over a panel's drag ([`FloatingGroup::continue_move`](super::FloatingGroup::continue_move))
     /// docks as that drag would.
     pub title_row: bool,
+}
+
+impl<P> GroupDrag<P> {
+    /// Whether the drag started in the dock area `dock`. Areas that share a panel type see each other's drags.
+    #[doc(hidden)]
+    pub fn started_in(&self, dock: egui::Id) -> bool {
+        self.started.is_some_and(|started| started.dock == dock)
+    }
 }
