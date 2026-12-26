@@ -760,10 +760,16 @@ struct Pass<'p, 'r, 'a> {
     injected: Option<commands::FireSource>,
 }
 
-/// A component wider than its room widens the flow `Ui` it was placed in, toward the end of the line.
-fn expand_for_overflow(ui: &mut Ui, at: ShowAt, rect: Rect, overflow: f32, rtl: bool) {
+/// A component wider than its room widens the flow `Ui` it was placed in under `place`, toward the end of the line, or the
+/// `Grid` that counts its cells itself (`layout::report_overhang`).
+fn expand_for_overflow(ui: &mut Ui, (at, place): (ShowAt, &Env), rect: Rect, overflow: f32, rtl: bool) {
     if overflow > 0.0 && matches!(at, ShowAt::Flow) {
-        ui.expand_to_include_x(if rtl { rect.min.x - overflow } else { rect.max.x + overflow });
+        let end = if rtl { rect.min.x - overflow } else { rect.max.x + overflow };
+        let mut content = rect;
+        content.extend_with_x(end);
+        if !crate::layout::report_overhang(ui.ctx(), place, content) {
+            ui.expand_to_include_x(end);
+        }
     }
 }
 
@@ -1252,7 +1258,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // root, or a fill-width one held at its measured width. A root that fills the flow keeps to the room it fills, and
     // a unit its row dropped takes no place.
     let overflow = if !p.dropped && (held || !p.p.fills_width()) { p.p.overflow() } else { 0.0 };
-    expand_for_overflow(ui, host_at.unwrap_or(p.at), rect, overflow, rtl);
+    expand_for_overflow(ui, (host_at.unwrap_or(p.at), place), rect, overflow, rtl);
     // The component sits where the interface puts it; a component whose axis keeps its order flows its content left to right.
     let rtl = rtl && !resolved.ltr_axis;
     // A sizing pass of the parent or host `Ui` allocates the size and stops: no parts, no body, and the stage
