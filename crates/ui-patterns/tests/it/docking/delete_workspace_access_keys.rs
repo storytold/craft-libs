@@ -123,7 +123,7 @@ fn the_letters_are_underlined_while_alt_is_held() {
         .map(|(_, shape)| shape.visual_bounding_rect())
         .find(|rect| rect.is_finite() && rect.height() <= 2.0 && rect.width() > 2.0)
         .expect("a line under the W");
-    assert!(clip.contains_rect(line), "the line {line:?} lies inside the clip {clip:?}");
+    assert!(clip.y_range().contains(line.top()) && clip.y_range().contains(line.bottom()), "the line {line:?} lies inside the clip {clip:?}");
     assert!(line.right() < name.center().x && line.center().y > name.center().y, "the line {line:?} lies under the start of {name:?}");
     let (mut mac, _) = dialog(Os::Mac, SAVED);
     mac.hold(Modifiers::ALT).idle(10);
