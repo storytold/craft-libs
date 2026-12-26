@@ -2,7 +2,7 @@
 
 use super::paint::surface_ink;
 use crate::contract::run::ErasedPass;
-use crate::contract::{Component, Cx, Hover, Validity};
+use crate::contract::{Component, Cx, Hover, Validity, ValueOf};
 use crate::runtime::access::scope;
 use crate::runtime::motion::{Drives as _, spec};
 use crate::style::{Flags, Ink, StateSet, StyleView};
@@ -21,13 +21,20 @@ pub(crate) fn register_reset<C: Component>(comp: &mut C, cx: &Cx<'_, C>) {
     scope::register_reset(&cx.core.ctx, cx.core.id, differs, default);
 }
 
-/// The eased hover, press and on values of a component, kept in its `Shown` record; a face shows its targets.
+/// The eased hover, press and on values of a component, kept in its `Shown` record; a face shows its targets. In the
+/// pass that enables or disables the component the on value is at its target: the enabled and the disabled looks do
+/// not blend, so easing it would paint the old value in the new look.
 fn ease(p: &mut dyn ErasedPass<'_>, targets: [bool; 3]) -> StateMix {
     let [hover, press, on] = targets;
     if p.core().face_mode {
         return StateMix::new(f32::from(u8::from(hover)), f32::from(u8::from(press)), f32::from(u8::from(on)));
     }
     let mut tweens = p.shown_state().tweens.take();
+    if p.core().enabled_changed
+        && let Some(tweens) = &mut tweens
+    {
+        tweens.set_on(on);
+    }
     let [hover, press, on] = p.core().driver().state_anims(&mut tweens, [hover, press, on], [spec::HOVER, spec::HOVER, spec::CHECK]);
     p.shown_state().tweens = tweens;
     StateMix::new(hover, press, on)
@@ -36,6 +43,11 @@ fn ease(p: &mut dyn ErasedPass<'_>, targets: [bool; 3]) -> StateMix {
 /// The component's shown value when it is a `bool`: a two-state value, on or off.
 pub(crate) fn shown_bool<C: Component>(cx: &Cx<'_, C>) -> Option<bool> {
     cx.shown.as_deref().and_then(|value| (value as &dyn std::any::Any).downcast_ref::<bool>()).copied()
+}
+
+/// Whether the component shows a `bool`, or several that differ.
+pub(crate) fn shows_two_states<C: Component>(cx: &Cx<'_, C>) -> bool {
+    (cx.shown.is_some() || cx.mixed) && std::any::TypeId::of::<ValueOf<C>>() == std::any::TypeId::of::<bool>()
 }
 
 /// The flags of step 12 that the component's own inputs give, for a run, a face and a collection member alike: its
@@ -95,7 +107,8 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
     if visible {
         flags |= Flags::FOCUS_VISIBLE;
     }
-    let core_live = core.looks_enabled() && core.resolved.enabled;
+    let enabled = core.resolved.enabled;
+    let core_live = core.looks_enabled() && enabled;
     let state = if !core.looks_enabled() {
         State::Disabled
     } else if !core.resolved.enabled {
@@ -116,9 +129,11 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
     // no click (a second pass of a frame gets no input) keeps what the first pass held.
     shown.clicked_over = hovered && (clicked || shown.clicked_over);
     let report = Hover { over: hovered, entered: hovered && !was, left: was && !hovered, clicked: shown.clicked_over };
+    let enabled_changed = shown.enabled.replace(enabled).is_some_and(|was| was != enabled);
     // A face shows a look, not a stay of the pointer: it keeps no report.
     if !face {
         p.core().hover_report = report;
+        p.core().enabled_changed = enabled_changed;
     }
     // An open control (`Flags::OPEN`) shows the press it counts as.
     let open = flags.contains(Flags::OPEN) && core_live;

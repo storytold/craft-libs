@@ -1025,11 +1025,12 @@ fn portal_copy_refuses_a_hidden_name_and_keeps_recovery_bytes() -> io::Result<()
 
 #[cfg(target_os = "linux")]
 #[test]
-fn portal_write_new_preserves_the_name_error_on_link_and_copy() -> io::Result<()> {
-    for refuse_hard_links in [false, true] {
+fn portal_write_new_preserves_the_name_error_on_link_rename_and_copy() -> io::Result<()> {
+    for (refuse_hard_links, refuse_renames) in [(false, false), (true, false), (true, true)] {
         let d = TempDir::new("portal_create");
         let target = d.0.join("edit.psd");
-        let fs = Faulty { refuse_hard_links, portal_names: Some((target.clone(), PathBuf::from("/host/.xdp-staging"))), ..Default::default() };
+        let portal_names = Some((target.clone(), PathBuf::from("/host/.xdp-staging")));
+        let fs = Faulty { refuse_hard_links, refuse_renames, portal_names, ..Default::default() };
         let err = write_new_custom(&fs, &target, b"new content").unwrap_err();
         assert!(err.to_string().contains("document portal"), "{err}");
         assert!(!read_only_location(&err));
@@ -2232,7 +2233,7 @@ fn a_refused_check_is_not_retried_as_a_held_file() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_new_file_canceled_before_its_copy_is_not_created() {
+fn a_new_file_canceled_after_its_hard_link_fails_is_not_created() {
     let d = TempDir::new("checked_new_copy");
     let p = d.0.join("doc.craft");
     let fs = Faulty { refuse_hard_links: true, ..Default::default() };
@@ -2251,15 +2252,141 @@ fn a_new_file_canceled_before_its_copy_is_not_created() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_checked_new_file_is_copied_where_hard_links_fail() {
-    let d = TempDir::new("checked_new_copied");
+fn a_checked_new_file_is_renamed_or_copied_where_hard_links_fail() {
+    for refuse_renames in [false, true] {
+        let d = TempDir::new("checked_new_unlinked");
+        let p = d.0.join("doc.craft");
+        let fs = Faulty { refuse_hard_links: true, refuse_renames, ..Default::default() };
+        let (cancel, calls) = (Cell::new(false), Cell::new(0));
+        let check = cancel_check(&cancel, &calls);
+        assert!(create_with_options(&fs, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check)).is_ok());
+        assert_eq!(calls.get(), 3);
+        assert_eq!(std::fs::read(&p).ok(), Some(b"new".to_vec()));
+        // Only the copy flushes a second file.
+        assert_eq!(fs.events.borrow().iter().filter(|e| **e == "sync_file").count(), if refuse_renames { 2 } else { 1 });
+        assert_no_temp(&d.0);
+    }
+}
+
+/// Where hard links fail, the name holds an empty file until the finished one is renamed over it, so no reader sees a
+/// part of it. A file another writer has there first, or fills by then, stays.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_new_file_without_hard_links_is_never_partly_written_and_replaces_nothing() {
+    let d = TempDir::new("new_unlinked");
     let p = d.0.join("doc.craft");
-    let fs = Faulty { refuse_hard_links: true, ..Default::default() };
-    let (cancel, calls) = (Cell::new(false), Cell::new(0));
-    assert!(create_with_options(&fs, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&cancel_check(&cancel, &calls))).is_ok());
-    assert_eq!(calls.get(), 3);
+    let refusing = || Hooked::new(Faulty { refuse_hard_links: true, ..Default::default() });
+
+    let before_rename = std::cell::RefCell::new(None);
+    let mut fs = refusing();
+    fs.renaming = Box::new(|from, to| {
+        *before_rename.borrow_mut() = Some((std::fs::read(from).ok(), std::fs::read(to).ok()));
+        None
+    });
+    assert!(write_new_custom(&fs, &p, b"new").is_ok());
+    assert_eq!(before_rename.take(), Some((Some(b"new".to_vec()), Some(Vec::new()))), "the finished file, then the empty one it replaces");
+    assert_eq!(std::fs::read(&p).ok(), Some(b"new".to_vec()));
+
+    std::fs::remove_file(&p).unwrap();
+    let mut first = refusing();
+    first.linking = Box::new(|to| std::fs::write(to, b"theirs").unwrap());
+    let mut filled = refusing();
+    filled.created = Box::new(|path, _| {
+        if path == p {
+            std::fs::write(path, b"theirs").unwrap();
+        }
+    });
+    let mut filled_during_rename = refusing();
+    filled_during_rename.renaming = Box::new(|_, to| {
+        std::fs::write(to, b"theirs").unwrap();
+        Some(Err(io::Error::from(io::ErrorKind::Unsupported)))
+    });
+    for fs in [first, filled, filled_during_rename] {
+        let e = write_new_custom(&fs, &p, b"new").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+        assert_eq!(std::fs::read(&p).ok(), Some(b"theirs".to_vec()));
+        std::fs::remove_file(&p).unwrap();
+        assert_no_temp(&d.0);
+    }
+}
+
+/// A volume that never renames over a file reports the empty file as existing: the content is copied into it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_rename_refused_for_the_empty_file_itself_falls_back_to_the_copy() {
+    let d = TempDir::new("new_no_replace");
+    let p = d.0.join("doc.craft");
+    let mut fs = Hooked::new(Faulty { refuse_hard_links: true, ..Default::default() });
+    fs.renaming = Box::new(|_, _| Some(Err(io::Error::from(io::ErrorKind::AlreadyExists))));
+    write_new_custom(&fs, &p, b"new").unwrap();
     assert_eq!(std::fs::read(&p).ok(), Some(b"new".to_vec()));
     assert_no_temp(&d.0);
+}
+
+/// The name can be lost before the copy, when a refused rename removes the empty file, which is then created again, or
+/// during it: content copied into a file without the name is not reported as saved, and another file there stays.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_new_file_that_loses_its_name_is_created_again_or_reported() {
+    let d = TempDir::new("new_lost_name");
+    let (p, other) = (d.0.join("doc.craft"), d.0.join("other"));
+    let refusing = || Hooked::new(Faulty { refuse_hard_links: true, refuse_renames: true, ..Default::default() });
+    let mut before = refusing();
+    before.renaming = Box::new(|_, to| {
+        std::fs::remove_file(to).unwrap();
+        Some(Err(io::Error::from(io::ErrorKind::Unsupported)))
+    });
+    write_new_custom(&before, &p, b"new").unwrap();
+    assert_eq!(std::fs::read(&p).ok(), Some(b"new".to_vec()));
+    std::fs::remove_file(&p).unwrap();
+
+    for replaced in [false, true] {
+        let mut during = refusing();
+        // The flush of the stage comes before the file exists.
+        during.syncing = Box::new(|_| {
+            if std::fs::remove_file(&p).is_ok() && replaced {
+                std::fs::write(&other, b"theirs").unwrap();
+                std::fs::rename(&other, &p).unwrap();
+            }
+        });
+        assert!(write_new_custom(&during, &p, b"new").is_err());
+        assert_eq!(std::fs::read(&p).ok(), replaced.then(|| b"theirs".to_vec()));
+        assert_no_temp(&d.0);
+    }
+}
+
+/// The folder can be replaced while the rename is refused: the file is not created again in the replacement.
+#[cfg(unix)]
+#[test]
+fn a_new_file_is_not_created_again_in_a_replacement_of_its_folder() {
+    let d = TempDir::new("new_folder_replaced");
+    let (dir, moved) = (d.0.join("docs"), d.0.join("moved"));
+    std::fs::create_dir(&dir).unwrap();
+    let mut fs = Hooked::new(Faulty { refuse_hard_links: true, ..Default::default() });
+    fs.renaming = Box::new(|_, _| {
+        std::fs::rename(&dir, &moved).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        None
+    });
+    let target = dir.join("doc.craft");
+    assert!(create_with_options(&fs, &target, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&|_: &Path| Ok(()))).is_err());
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing is left in the replacement folder");
+}
+
+/// A server can mark the dot-named staging file hidden and keep the mark through the rename.
+#[cfg(windows)]
+#[test]
+fn a_new_file_renamed_into_place_is_not_left_hidden() {
+    use std::os::windows::fs::MetadataExt as _;
+    let d = TempDir::new("new_hidden");
+    let p = d.0.join("doc.craft");
+    let mut fs = Hooked::new(Faulty { refuse_hard_links: true, ..Default::default() });
+    fs.renaming = Box::new(|from, _| {
+        assert!(std::process::Command::new("attrib").arg("+h").arg(from).status().unwrap().success());
+        None
+    });
+    write_new_custom(&fs, &p, b"new").unwrap();
+    assert_eq!(std::fs::metadata(&p).unwrap().file_attributes() & KEPT_ATTRIBUTES, 0);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2508,8 +2635,8 @@ fn a_refused_checked_write_leaves_a_same_named_file_in_the_replacement_folder() 
 }
 
 /// Fails the flush numbered `fail_at` (from 0) after replacing the resolved folder and putting a
-/// file at every path created so far, in the replacement folder. With `no_links`, hard links are
-/// unsupported, so a new file is copied.
+/// file at every path created so far, in the replacement folder. With `no_links`, hard links and
+/// renames are unsupported, so a new file is copied.
 #[cfg(unix)]
 struct FailingInReplacement {
     dir: PathBuf,
@@ -2540,7 +2667,7 @@ impl AtomicFs for FailingInReplacement {
         Err(io::Error::other("flush failed"))
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        RealFs.rename(from, to)
+        if self.no_links { Err(io::Error::from(io::ErrorKind::Unsupported)) } else { RealFs.rename(from, to) }
     }
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
         if self.no_links { Err(io::Error::from(io::ErrorKind::Unsupported)) } else { RealFs.hard_link(from, to) }
@@ -2562,7 +2689,7 @@ impl AtomicFs for FailingInReplacement {
 #[cfg(unix)]
 #[test]
 fn a_failed_checked_write_leaves_files_in_a_replacement_folder() {
-    // (replace, fail at, no hard links): a failed stage flush, and a failed flush of a copy.
+    // (replace, fail at, no hard links or renames): a failed stage flush, and a failed flush of a copy.
     for (replace, fail_at, no_links) in [(true, 0, false), (false, 0, false), (false, 1, true)] {
         let d = TempDir::new("checked_failed_planted");
         let dir = d.0.join("checked");
@@ -2881,6 +3008,29 @@ fn a_checked_write_keeps_permissions_changed_while_it_fills() {
     atomic_write_checked(&path, fill, under(&root)).unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(std::fs::read(&path).unwrap(), b"new");
+}
+
+/// A new file written with the private policy is owner-only before its first byte; one without it is made as any new file.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_makes_a_new_file_with_the_permissions_asked_for() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, root, _) = checked_folders("anchored_new_mode");
+    let mode = |m: std::fs::Metadata| m.permissions().mode() & 0o777;
+    let ordinary = root.join("ordinary.txt");
+    std::fs::write(&ordinary, b"any").unwrap();
+    let ordinary = mode(std::fs::metadata(&ordinary).unwrap());
+    let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private);
+    for (name, options, expected) in [("private.txt", private, 0o600), ("default.txt", WriteOptions::default(), ordinary)] {
+        let path = root.join(name);
+        let fill = |f: &mut File| {
+            assert_eq!(mode(f.metadata()?), expected, "{name} before its first byte");
+            f.write_all(b"new")
+        };
+        options.atomic_write_checked(&path, fill, under(&root)).unwrap();
+        assert_eq!(mode(std::fs::metadata(&path).unwrap()), expected, "{name}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
 }
 
 /// A path written as a folder is refused, and no file is made under the name before the slash.
@@ -3281,4 +3431,59 @@ fn a_dangling_link_and_the_file_it_names_share_a_lock() {
     drop(WriteLock::hold(&locks, &alias).unwrap());
     drop(WriteLock::hold(&locks, &doc).unwrap());
     assert_eq!(std::fs::read_dir(&locks).unwrap().count(), 1, "the link and its file took different locks");
+}
+
+/// Puts a symbolic link to `target` at `link`; `false` where Windows does not let this user create one.
+#[cfg(any(unix, windows))]
+fn link_to(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_file(target, link) {
+        eprintln!("skipped: creating a symbolic link needs Developer Mode or administrator rights ({e})");
+        return false;
+    }
+    true
+}
+
+/// A lock file is opened under its own name only: a link there is refused, and the file it names is neither opened
+/// nor created.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_link_in_place_of_a_lock_file_is_refused() {
+    let d = TempDir::new("lock_file_link");
+    let (other, missing) = (d.0.join("other.txt"), d.0.join("missing.txt"));
+    std::fs::write(&other, ORIGINAL).unwrap();
+    for (name, target) in [("a.lock", &other), ("b.lock", &missing)] {
+        let lock = d.0.join(name);
+        if !link_to(target, &lock) {
+            return;
+        }
+        assert_eq!(open_lock_file(&lock).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{name}");
+        assert!(std::fs::symlink_metadata(&lock).unwrap().file_type().is_symlink(), "{name} stays a link");
+    }
+    assert_eq!(std::fs::read(&other).unwrap(), ORIGINAL);
+    assert!(!missing.exists(), "the open must not create the file a link names");
+}
+
+/// Opening a lock file that is there keeps its content, and a second name of it is seen.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_lock_file_keeps_its_content_and_shows_its_other_names() {
+    let d = TempDir::new("lock_file_names");
+    let lock = d.0.join("a.lock");
+    assert!(is_only_name(&lock, &open_lock_file(&lock).unwrap()));
+    std::fs::write(&lock, ORIGINAL).unwrap();
+    let other = d.0.join("other.txt");
+    std::fs::hard_link(&lock, &other).unwrap();
+    let file = open_lock_file(&lock).unwrap();
+    assert!(!is_only_name(&lock, &file));
+    assert_eq!(std::fs::read(&lock).unwrap(), ORIGINAL);
+    // The open file's one name is now the other one.
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&lock).unwrap();
+        assert!(!is_only_name(&lock, &file));
+        assert!(is_only_name(&other, &file));
+    }
 }

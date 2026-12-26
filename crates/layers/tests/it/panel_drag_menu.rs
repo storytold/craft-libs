@@ -5,19 +5,24 @@
 
 use craft_behavior::EditEvent;
 use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, SelectionChange};
+use craft_host::target::Os;
 use craft_layers::testing;
 use craft_layers::ui::filter::{FilterBy, LayerFilter};
 use craft_layers::ui::mock::{FakeLayers, sub_row};
+use craft_layers::ui::options::LayersSettings;
 use craft_layers::ui::panel::{
-    LayerDrop, LayerMove, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove, MenuTarget,
+    LayerDrop, LayerMove, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, LayersPanelCommands, MaskMove,
+    MenuTarget,
 };
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree as _, SubRow, SubRows};
 use craft_theme::LabelColor;
 use craft_ui::contract::{Bind, Entry, ListDrag, Tracked};
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Modifiers, Pos2, Rect, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 type Seen = Rc<RefCell<Vec<LayersEvent<u32>>>>;
@@ -161,6 +166,151 @@ fn a_mask_thumbnail_dropped_on_another_layer_moves_the_mask_there() {
     assert_eq!(mask_drops(&seen), [MaskMove::new(MASKED, LayerPart::LayerMask, 4, true)], "Alt copies");
     drag_onto(&mut fixture, from, "Levels 1");
     assert_eq!(mask_drops(&seen), [], "Levels 1 has a layer mask already");
+}
+
+/// The same named slot is legal with the group's children open or closed.
+#[trial]
+fn a_host_rule_applies_to_the_resolved_layer_move() {
+    for expanded in [false, true] {
+        let mut tree = FakeLayers::sample();
+        tree.layers[0].open = expanded;
+        tree.keep_background_at_bottom = true;
+        let tree = Tracked::new(tree);
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let preview = Rc::new(RefCell::new(None));
+        let pending = Rc::clone(&preview);
+        let mut settings = LayersSettings::default();
+        settings.options.preview_on_canvas_when_reordering = true;
+        let mut fixture = Fixture::new(move |ui| {
+            let out = LayersPanel::new(&tree).settings(&settings).show(ui);
+            *pending.borrow_mut() = out.drop_preview;
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(PANEL).settle();
+        let from = node(&fixture, "Title").center();
+        let background = node(&fixture, "Background").rect;
+        let x = background.center().x;
+        let above = Pos2::new(x, background.top() + 1.0);
+        let below = Pos2::new(x, background.bottom() - 1.0);
+        let expected = LayerMove::new(vec![4], 9, LayerPosition::Before, false);
+        let drops = || {
+            seen.borrow_mut()
+                .drain(..)
+                .filter_map(|event| match event {
+                    LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Layers(movement), .. }) => Some(movement),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        fixture.drag_hold_at(from, below - from).idle(2);
+        assert_eq!(craft_ui::runtime::drag::mark(fixture.ctx()), None, "the refused destination has no hover marker");
+        assert!(preview.borrow().is_none(), "the refused destination has no preview");
+        fixture.release_at(below).idle(2);
+        assert!(drops().is_empty(), "the refused destination emits no move");
+        fixture.drag_hold_at(from, above - from).idle(2);
+        assert!(craft_ui::runtime::drag::mark(fixture.ctx()).is_some(), "the accepted destination has a hover marker");
+        assert_eq!(preview.borrow().as_ref(), Some(&expected));
+        fixture.release_at(above).idle(2);
+        assert_eq!(drops(), [expected]);
+    }
+}
+
+/// The stacking commands move no layer to a place the host refuses, and still move it elsewhere.
+#[trial]
+fn a_host_rule_applies_to_the_stacking_commands() {
+    let mut tree = FakeLayers::sample();
+    tree.keep_background_at_bottom = true;
+    tree.selection.layers = vec![8];
+    for command in [LayersPanelCommands::MoveDown, LayersPanelCommands::MoveToBottom] {
+        assert!(command.event(&tree, "Move").is_none(), "{command:?} would land below the Background");
+    }
+    assert!(LayersPanelCommands::MoveUp.event(&tree, "Move").is_some(), "a place above the Background is taken");
+
+    // A place the host names as a drag reports it is refused to a command that reaches it from the other side.
+    tree.selection.layers = vec![7];
+    assert!(LayersPanelCommands::MoveDown.event(&tree, "Move").is_some());
+    tree.refused_layer_move = Some((9, LayerPosition::Before));
+    assert!(LayersPanelCommands::MoveDown.event(&tree, "Move").is_none(), "right above the Background is refused");
+}
+
+/// A stacking command names a place as a drag there does: into a group at its first slot, after a layer whose effects or
+/// Smart Filter rows show above the place, else before the next sibling, else after the last one.
+#[trial]
+fn stacking_commands_name_a_place_as_a_drag_does() {
+    let place = |sub_rows: bool, layer: u32, command: LayersPanelCommands| {
+        let mut tree = FakeLayers::sample();
+        for shown in &mut tree.layers {
+            shown.effects_open = sub_rows;
+        }
+        tree.selection.layers = vec![layer];
+        match command.event(&tree, "Move") {
+            Some(LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Layers(movement), .. })) => Some((movement.target, movement.position)),
+            _ => None,
+        }
+    };
+    use LayersPanelCommands::{MoveDown, MoveToTop, MoveUp};
+    for sub_rows in [false, true] {
+        assert_eq!(place(sub_rows, 3, MoveUp), Some((1, LayerPosition::Into)));
+        assert_eq!(place(sub_rows, 3, MoveToTop), Some((1, LayerPosition::Into)));
+        assert_eq!(place(sub_rows, 7, MoveDown), Some((9, LayerPosition::Before)));
+        assert_eq!(place(sub_rows, 8, MoveDown), Some((9, LayerPosition::After)));
+    }
+    // Between "Smart Object" and "Styled", and between "Styled" and "Hidden", with and without their sub-rows.
+    assert_eq!(place(false, 8, MoveUp), Some((7, LayerPosition::Before)));
+    assert_eq!(place(true, 8, MoveUp), Some((6, LayerPosition::After)));
+    assert_eq!(place(false, 6, MoveDown), Some((8, LayerPosition::Before)));
+    assert_eq!(place(true, 6, MoveDown), Some((7, LayerPosition::After)));
+
+    // Open effects with nothing to list show no row.
+    let mut tree = FakeLayers::sample();
+    tree.layers[6].effects = Some(SubRows::headless(Vec::new()));
+    tree.layers[6].effects_open = true;
+    tree.selection.layers = vec![6];
+    tree.refused_layer_move = Some((8, LayerPosition::Before));
+    assert!(MoveDown.event(&tree, "Move").is_none(), "the place is before the next layer, which is refused");
+}
+
+#[trial]
+fn the_expanded_group_hover_checks_the_same_destination_as_the_drop() {
+    for allow_into in [true, false] {
+        let mut tree = FakeLayers::sample();
+        tree.refused_layer_move = Some(if allow_into { (2, LayerPosition::Before) } else { (1, LayerPosition::Into) });
+        let tree = Tracked::new(tree);
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let preview = Rc::new(RefCell::new(None));
+        let pending = Rc::clone(&preview);
+        let mut settings = LayersSettings::default();
+        settings.options.preview_on_canvas_when_reordering = true;
+        let mut fixture = Fixture::new(move |ui| {
+            let out = LayersPanel::new(&tree).settings(&settings).show(ui);
+            *pending.borrow_mut() = out.drop_preview;
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(PANEL).settle();
+        let from = node(&fixture, "Title").center();
+        let group = node(&fixture, "Group 1").center();
+        let expected = allow_into.then(|| LayerMove::new(vec![4], 1, LayerPosition::Into, false));
+        fixture.drag_hold_at(from, group - from).idle(2);
+        let mark = craft_ui::runtime::drag::mark(fixture.ctx());
+        if allow_into {
+            assert!(matches!(mark, Some(craft_ui::runtime::drag::DropMark::Into(_))));
+        } else {
+            assert_eq!(mark, None);
+        }
+        assert_eq!(*preview.borrow(), expected);
+        fixture.release_at(group).idle(2);
+        let drops = seen
+            .borrow_mut()
+            .drain(..)
+            .filter_map(|event| match event {
+                LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Layers(movement), .. }) => Some(movement),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(drops, expected.into_iter().collect::<Vec<_>>());
+    }
 }
 
 /// The mask releases among the events reported since the last call: the layer, the mask and the row's layer, with
@@ -736,6 +886,184 @@ fn a_rename_draft_for_a_row_that_is_no_longer_listed_ends_without_committing() {
     let events = std::mem::take(&mut host.borrow_mut().events);
     assert!(fixture.by_label("Title").is_none(), "the row is no longer listed");
     assert!(!events.iter().any(|event| matches!(event, LayersEvent::Rename { .. })), "the draft commits nothing: {events:?}");
+}
+
+/// With `rename_ignores_down` the Down arrow leaves the name field open on its layer with the typed text, and the list has
+/// its arrows back once the rename ends. Without it Down commits the name and selects the next layer.
+#[trial]
+fn a_rename_can_ignore_the_down_arrow() {
+    let down = craft_keymap::Chord::plain(craft_keymap::Key::Down);
+    let run = |ignores: bool, eye: Option<craft_keymap::Chord>| {
+        let mut tree = FakeLayers::default();
+        let top = tree.add(None, LayerInfo::new("Top", LayerKind::Pixel), false);
+        tree.add(None, LayerInfo::new("Low", LayerKind::Pixel), false);
+        let tree = Tracked::new(tree);
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let mut request = Some(LayerRowKey::Layer(top));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut panel = LayersPanel::new(&tree).rename_ignores_down(ignores);
+            if let Some(key) = eye {
+                panel = panel.visibility_key(key);
+            }
+            if let Some(row) = request.clone() {
+                panel = panel.start_rename(row);
+            }
+            let out = panel.show(ui);
+            if out.requests_taken {
+                request = None;
+            }
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(PANEL).settle();
+        fixture.type_text("New").settle();
+        seen.borrow_mut().clear();
+        fixture.key(egui::Key::ArrowDown, Modifiers::NONE).settle();
+        (fixture, seen)
+    };
+    let renames = |seen: &Seen| seen.borrow().iter().filter(|event| matches!(event, LayersEvent::Rename { text, .. } if text == "New")).count();
+    let (mut fixture, seen) = run(true, None);
+    assert!(seen.borrow().is_empty(), "Down does nothing in the field: {:?}", seen.borrow());
+    fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renames(&seen), 1, "the field is still open with the typed name");
+    seen.borrow_mut().clear();
+    fixture.key(egui::Key::ArrowDown, Modifiers::NONE).settle();
+    assert!(!seen.borrow().is_empty(), "Down on the list moves the selection");
+    let (_fixture, seen) = run(true, Some(down));
+    assert!(seen.borrow().is_empty(), "Down bound to the eyes does nothing in the field: {:?}", seen.borrow());
+    let (_fixture, seen) = run(false, None);
+    assert_eq!(renames(&seen), 1, "without the option Down commits the name");
+}
+
+/// With `rename_plain_enter` an Enter with Shift alone or Ctrl alone leaves the name field open, so Escape still ends the
+/// rename with the old name. Enter and Alt+Enter rename, as Control+Enter does on macOS, and without the option every one of
+/// them does.
+#[trial]
+fn a_plain_enter_rename_ignores_shift_enter_and_ctrl_enter() {
+    let renamed_on = |os: Os, plain: bool, mods: Modifiers, then: egui::Key| -> Vec<String> {
+        let mut tree = FakeLayers::default();
+        let layer = tree.add(None, LayerInfo::new("Old", LayerKind::Pixel), false);
+        let tree = Tracked::new(tree);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&seen);
+        let mut request = Some(LayerRowKey::Layer(layer));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut panel = LayersPanel::new(&tree).rename_plain_enter(plain);
+            if let Some(row) = request.clone() {
+                panel = panel.start_rename(row);
+            }
+            let out = panel.show(ui);
+            if out.requests_taken {
+                request = None;
+            }
+            sink.borrow_mut().extend(out.events.into_iter().filter_map(|event| match event {
+                LayersEvent::Rename { text, .. } => Some(text),
+                _ => None,
+            }));
+        });
+        fixture.os(os).room(PANEL);
+        fixture.settle();
+        fixture.type_text("New");
+        fixture.settle();
+        fixture.key(egui::Key::Enter, mods).settle();
+        fixture.key(then, Modifiers::NONE).settle();
+        seen.borrow().clone()
+    };
+    let renamed = |plain, mods, then| renamed_on(Os::Linux, plain, mods, then);
+    for mods in [Modifiers::SHIFT, Modifiers::CTRL, Modifiers::COMMAND] {
+        assert!(renamed(true, mods, egui::Key::Escape).is_empty(), "{mods:?}: Escape still drops the typed name");
+        assert_eq!(renamed(true, mods, egui::Key::Enter), ["New"], "{mods:?}: the field is open with the typed name");
+        assert_eq!(renamed(false, mods, egui::Key::Escape), ["New"], "{mods:?} commits without the option");
+    }
+    for mods in [Modifiers::NONE, Modifiers::ALT] {
+        assert_eq!(renamed(true, mods, egui::Key::Escape), ["New"], "{mods:?} commits");
+    }
+    assert!(renamed_on(Os::Mac, true, Modifiers::COMMAND, egui::Key::Escape).is_empty(), "Command+Enter commits nothing on macOS");
+    assert_eq!(renamed_on(Os::Mac, true, Modifiers::CTRL, egui::Key::Escape), ["New"], "Control+Enter commits on macOS");
+}
+
+/// An app's command on Ctrl+Enter waits while the name field is open. A field that loses the keyboard focus ends the
+/// rename, and the command runs again in the frame after the one that reports the name.
+#[trial]
+fn a_plain_enter_rename_gives_ctrl_enter_back_as_it_ends() {
+    const RUN: &str = "app.run";
+    let mut tree = FakeLayers::default();
+    let layer = tree.add(None, LayerInfo::new("Old", LayerKind::Pixel), false);
+    let tree = Tracked::new(tree);
+    let renamed = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&renamed);
+    let mut request = Some(LayerRowKey::Layer(layer));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panel = LayersPanel::new(&tree).rename_plain_enter(true);
+        if let Some(row) = request.clone() {
+            panel = panel.start_rename(row);
+        }
+        let out = panel.show(ui);
+        if out.requests_taken {
+            request = None;
+        }
+        seen.set(seen.get() || out.events.iter().any(|event| matches!(event, LayersEvent::Rename { .. })));
+    });
+    const RUN_SHIFT: &str = "app.run_shift";
+    let chord = Binding::parse("Cmd+Enter").expect("the trial's chord parses");
+    let shift = Binding::parse("Shift+Enter").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(
+        vec![
+            CommandDef::new(RUN, "Run", Scope::app()).with_default(chord),
+            CommandDef::new(RUN_SHIFT, "Run Shifted", Scope::app()).with_default(shift),
+        ],
+        1,
+    )
+    .expect("the trial's catalog");
+    fixture.room(PANEL).commands(CommandInput::new().catalog(catalog)).settle();
+    fixture.type_text("New").settle();
+    let runs = |fixture: &Fixture, id: &str| take_output(fixture.ctx()).fired.iter().filter(|fired| fired.command.id == id).count();
+    let key = |pressed, modifiers| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers };
+    let press = |modifiers| vec![key(true, modifiers), key(false, modifiers)];
+    fixture.frame(press(Modifiers::COMMAND));
+    assert_eq!(runs(&fixture, RUN), 0, "the open field holds Ctrl+Enter");
+    fixture.frame(press(Modifiers::SHIFT));
+    assert_eq!(runs(&fixture, RUN_SHIFT), 0, "the open field holds Shift+Enter");
+    let field = fixture.focused().expect("the name field has the focus");
+    fixture.ctx().memory_mut(|memory| memory.surrender_focus(field));
+    fixture.frame(Vec::new());
+    assert!(renamed.get(), "the field without the focus renames the layer");
+    fixture.frame(press(Modifiers::COMMAND));
+    assert_eq!(runs(&fixture, RUN), 1, "Ctrl+Enter runs the command in the frame after the rename");
+    fixture.frame(press(Modifiers::SHIFT));
+    assert_eq!(runs(&fixture, RUN_SHIFT), 1, "Shift+Enter runs the command in the frame after the rename");
+}
+
+/// The rename field reports the name as typed, outer spaces and a name of only spaces included; an emptied field
+/// reports no rename.
+#[trial]
+fn a_rename_keeps_the_typed_spaces_and_an_emptied_field_renames_nothing() {
+    for (typed, reported) in [("  a b  ", Some("  a b  ")), ("   ", Some("   ")), ("", None)] {
+        let mut tree = FakeLayers::default();
+        let title = tree.add(None, LayerInfo::new("Title", LayerKind::Text), false);
+        let (mut fixture, host) = host_rig(tree);
+        host.borrow_mut().rename = Some(LayerRowKey::Layer(title));
+        fixture.settle();
+        // The field opens with the whole name selected.
+        if typed.is_empty() {
+            fixture.key(egui::Key::Backspace, Modifiers::NONE);
+        } else {
+            fixture.type_text(typed);
+        }
+        fixture.settle();
+        host.borrow_mut().events.clear();
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        let events = std::mem::take(&mut host.borrow_mut().events);
+        let renamed: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                LayersEvent::Rename { row, text, .. } => Some((row.clone(), text.as_str())),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<_> = reported.map(|text| (LayerRowKey::Layer(title), text)).into_iter().collect();
+        assert_eq!(renamed, expected, "typed {typed:?}: {events:?}");
+    }
 }
 
 /// A host that closes the effect stack holding a row being renamed commits the typed name first (`commit_rename`): the

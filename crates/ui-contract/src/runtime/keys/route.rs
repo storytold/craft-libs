@@ -114,7 +114,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         let Some((rec, press)) = target.as_ref().zip(press) else { return true };
         let typed = press.text.and_then(|at| batch.texts.get(at)).filter(|typed| !typed.claimed);
         let typed = typed.is_some_and(|typed| !text_route(rec, driven, &typed.text).is_empty());
-        matches!(press_route(ctx, os, rec, press, driven.or(field_list)), PressRoute::Free) && !holds_press(owner, Some(rec), press, false, typed)
+        matches!(press_route(ctx, os, rec, press, driven.or(field_list)), PressRoute::Free)
+            && (canvas_key_runs(ctx, rec, press) || !holds_press(owner, Some(rec), press, false, typed))
     };
     let momentary = momentary_spaces(ctx, &batch, document, over_canvas, left_by_stop);
     let canvas_chord = |press: &Press| press.key == Key::Space && (press.mods.is_none() || momentary.contains(&press.place));
@@ -171,7 +172,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     });
     let held_press = |press: &Press| press.repeat && press.release.is_some_and(|key| held_over.contains(&key));
     let mut routed: HashMap<Option<Id>, Routed> = HashMap::new();
-    let mut activated = IdMap::default();
+    let mut activated: IdMap<(Id, bool)> = IdMap::default();
     let mut consumed = vec![Taken::No; batch.presses.len()];
     let scalar_owned = route_scalar_rows(ctx, &scalar_rows, target.as_ref(), press_captured, &batch, &mut routed, &mut consumed);
     // Whether a component took each text of the pass, as typing, type-ahead or digits; and whether the framework took
@@ -239,9 +240,11 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         // session control on a canvas), unless a modal layer is open. The window's document canvas is its key target
         // (`focus::host_canvas`): Page Up and Down, Home and End page it as they do while it has the focus. What the
         // canvas takes is its alone, as while it has the focus: the app's shortcuts do not run with it too. It takes the
-        // arrows with the modifiers it acts on (`KeyUse::nudge_mods`); the others are the app's, as is a page key bound to
-        // a command that runs now (`page_key_runs`).
-        let declared = |mods: Mods| canvas.as_ref().is_none_or(|canvas| canvas.stop.keys.nudge_mods.contains(mods));
+        // arrows with the modifiers it acts on (`KeyUse::nudge_mods`); the others are the app's, as is a page key or an
+        // arrow bound to a command that runs now (`canvas_key_runs`).
+        let nudges = |press: &Press| {
+            canvas.as_ref().is_none_or(|canvas| canvas.stop.keys.nudge_mods.contains(press.mods) && !canvas_key_runs(ctx, canvas, press))
+        };
         for (press, taken) in batch.presses.iter().zip(&mut consumed).filter(|(press, taken)| !press.canvas && **taken == Taken::No) {
             if let Some((id, intent)) = hover.and_then(|(id, held)| Some((id, hover_intent(os, held, press)?))) {
                 push(&mut routed, Some(id), intent, false);
@@ -250,7 +253,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 push(&mut routed, None, Intent::Submit, false);
                 *taken = Taken::Yes;
             } else if !modal
-                && declared(press.mods)
+                && nudges(press)
                 && let Some(nudge) = nudge_of(press)
             {
                 routed.entry(None).or_default().nudge = Some(nudge);
@@ -258,7 +261,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             } else if let Some(canvas) = &canvas
                 && let Some(Intent::Move(mv @ (NavMove::PageUp | NavMove::PageDown | NavMove::Start | NavMove::End), mods)) =
                     keys::intent(os, press.key, press.mods, canvas.stop.role)
-                && !page_key_runs(ctx, canvas, press)
+                && !canvas_key_runs(ctx, canvas, press)
             {
                 push(&mut routed, Some(canvas.stop.id), Intent::Move(mv, mods), false);
                 *taken = Taken::Canvas;
@@ -271,8 +274,9 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let (menu, menu_bar) = (record.menu, record.menu_bar);
     // The web sends a chord's key press and its clipboard event: the command reaches the component once, in the
     // press's place among the frame's events, so an editor reads a paste in order with the keys and texts around it.
+    // Undo and Redo have no clipboard event: each of theirs is a press of its own and takes its own step.
     let mut clips = batch.clips.clone();
-    clips.dedup_by_key(|(command, _)| *command);
+    clips.dedup_by(|(command, _), (before, _)| command == before && !matches!(command, EditCommand::Undo | EditCommand::Redo));
     for (command, place) in clips {
         let source = Some(Source { place, shift: false, mods: Mods::NONE, keypad_enter: false });
         routed.entry(focused).or_default().items.push(Item {
@@ -281,11 +285,12 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             horizontal: false,
             source,
             reported: None,
+            from_hold: false,
         });
     }
     let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
-    for command in queued {
-        push(&mut routed, focused, Intent::Edit(command), false);
+    for (command, from_hold) in queued {
+        push_edit(&mut routed, focused, command, from_hold);
     }
     let over: Vec<bool> = batch.presses.iter().map(held_press).collect();
     let (shortcuts, held) = owned_shortcuts(ctx, target.as_ref(), &batch, &consumed, &taken_texts, &over, &scalar_owned);
@@ -311,7 +316,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             continue;
         }
         let source = Some(Source { place: escape.place, shift: false, mods: escape.mods, keypad_enter: false });
-        routed.entry(focused).or_default().items.push(Item { intent: Intent::Cancel, discarded: false, horizontal: false, source, reported: None });
+        let cancel = Item { intent: Intent::Cancel, discarded: false, horizontal: false, source, reported: None, from_hold: false };
+        routed.entry(focused).or_default().items.push(cancel);
         cancel_mods = Some(escape.mods);
     }
     // The Escapes the windows opened from this one handed on are the window's. A modal that opened meanwhile blocks the
@@ -331,7 +337,12 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     for (at, chord) in batch.claimed.iter().enumerate() {
         let place = batch.claimed_places.get(at).copied();
         match driven.and_then(|driven| driven.intent_of(chord)) {
-            Some(intent) => push(&mut routed, driven.map(|driven| driven.list), intent, false),
+            // The intent keeps the chord's place, which tells a held key's auto-repeats from its press.
+            Some(intent) => {
+                let source = place.map(|place| Source { place, shift: false, mods: chord.mods, keypad_enter: false });
+                let item = Item { intent, discarded: false, horizontal: false, source, reported: None, from_hold: false };
+                routed.entry(driven.map(|driven| driven.list)).or_default().items.push(item);
+            }
             None => {
                 // A capture's owner, else the claim's: the focused component's own, then its arena root's, then its
                 // menu level's, then the registered menu bar's (keytips hold their letters with no focus), then the
@@ -354,7 +365,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                     && let Some((id, intent)) = claimed_hover_delete(chord, hover)
                 {
                     let source = place.map(|place| Source { place, shift: false, mods: chord.mods, keypad_enter: false });
-                    routed.entry(Some(id)).or_default().items.push(Item { intent, discarded: false, horizontal: false, source, reported: None });
+                    let delete = Item { intent, discarded: false, horizontal: false, source, reported: None, from_hold: false };
+                    routed.entry(Some(id)).or_default().items.push(delete);
                     continue;
                 }
                 claimed.extend(
@@ -389,6 +401,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.escape_places = batch.escapes.iter().filter(|escape| !escape.repeat).map(|escape| escape.place).collect();
         stage.events = batch.events;
         stage.key_plain = batch.presses.iter().map(|press| (press.place, !press.mods.alt && !press.mods.ctrl && !press.mods.cmd)).collect();
+        stage.repeats = batch.repeats;
         stage.claimed = claimed;
         stage.activated = activated;
         stage.menu = batch.menu;
@@ -461,20 +474,29 @@ fn remap_mods(mods: &[(usize, Mods)], kept: &[bool]) -> Vec<(usize, Mods)> {
     mods.iter().map(|(at, held)| (kept.get(..*at).unwrap_or(kept).iter().filter(|stays| **stays).count(), *held)).collect()
 }
 
-/// Whether `press`, a page key (Page Up or Down, Home, End) of the window's document canvas `canvas`, focused or the
-/// unfocused window's key target, runs the command the window's keymap binds it to (`commands::runs_now`): that app
-/// shortcut goes ahead of the canvas's page scroll (Q370), as the keymap ran it before the canvas paged. A canvas's
-/// editor part keeps its page keys as its input.
-fn page_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
+/// Whether `press`, a page key (Page Up or Down, Home, End) or an arrow with Cmd, Ctrl or Alt, of the window's document
+/// canvas `canvas`, focused or the unfocused window's key target, runs the command the window's keymap binds it to
+/// (`commands::runs_now`): that app shortcut goes ahead of the canvas's page scroll (Q370) and of its nudge. A plain
+/// arrow and one with Shift alone are the canvas's steps whatever is bound to them. A canvas's editor part keeps its keys
+/// as its input.
+fn canvas_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
     let keys = &canvas.stop.keys;
+    let candidate = matches!(press.key, Key::PageUp | Key::PageDown | Key::Home | Key::End)
+        || (is_arrow(press.key) && (press.mods.cmd || press.mods.ctrl || press.mods.alt));
     keys.chrome_key
         && !keys.is_document_editor()
-        && matches!(press.key, Key::PageUp | Key::PageDown | Key::Home | Key::End)
+        && candidate
         && commands::runs_now(ctx, crate::runtime::egui::pass::current_viewport(ctx), &Chord { mods: press.mods, key: press.key })
 }
 
 pub(super) fn push(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, intent: Intent, horizontal: bool) {
-    routed.entry(target).or_default().items.push(Item { intent, discarded: false, horizontal, source: None, reported: None });
+    routed.entry(target).or_default().items.push(Item { intent, discarded: false, horizontal, source: None, reported: None, from_hold: false });
+}
+
+/// Routes the edit `command` a command fired to `target`, with whether a hold binding fired it (`from_hold`).
+fn push_edit(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, command: EditCommand, from_hold: bool) {
+    let edit = Item { intent: Intent::Edit(command), discarded: false, horizontal: false, source: None, reported: None, from_hold };
+    routed.entry(target).or_default().items.push(edit);
 }
 
 /// Routes the releases of `releases` that arrived before the event at `until` (all of them when `None`) to the focused
@@ -485,7 +507,8 @@ fn route_releases(releases: &[Released], until: Option<usize>, focused: Option<I
     let items = &mut routed.entry(Some(focused)).or_default().items;
     for release in releases.iter().take(count) {
         let source = Some(Source { place: release.place, shift: false, mods: Mods::NONE, keypad_enter: false });
-        items.push(Item { intent: Intent::release(release.key, release.pointer), discarded: false, horizontal: false, source, reported: None });
+        let intent = Intent::release(release.key, release.pointer);
+        items.push(Item { intent, discarded: false, horizontal: false, source, reported: None, from_hold: false });
     }
     count
 }
@@ -622,6 +645,7 @@ fn owned_shortcuts(
             let typed = press.text.is_some_and(|at| taken_texts[at]) || (press.ime && target.is_some_and(|rec| rec.stop.text));
             scalar_owned.get(at).copied().unwrap_or(false)
                 || (!press.canvas
+                    && !target.is_some_and(|rec| canvas_key_runs(ctx, rec, press))
                     && (matches!(*taken, Taken::Canvas | Taken::Hover) || holds_press(owner, target, press, *taken == Taken::Yes, typed)))
         })
         .collect();
@@ -680,7 +704,8 @@ fn owned_shortcuts(
 /// reads the text, not the press, and the editing keys, which stay in egui's input. A recorder holds every press and a
 /// menu its navigation keys (`keeps_key`), except that a text field in a menu (a menu's search field) keeps the text
 /// field's rule: the editing chords it lists reach it as edits before routing (`Strip::press`). The letters a menu's
-/// rows' mnemonics name are the menu's claims, held before routing.
+/// rows' mnemonics name are the menu's claims, held before routing. A key the document canvas leaves to a bound
+/// command (`canvas_key_runs`) is not its own: the callers ask that first.
 fn holds_press(owner: KeyOwner, target: Option<&StopRec>, press: &Press, taken: bool, typed: bool) -> bool {
     let Some(keys) = target.map(|rec| &rec.stop.keys) else { return false };
     let text = keys.owner == OwnerClass::Text;
@@ -778,13 +803,16 @@ pub fn focus_holds(ctx: &Context, chord: Chord) -> bool {
         held: Vec::new(),
         ime: false,
     };
+    if canvas_key_runs(ctx, &rec, &press) {
+        return false;
+    }
     let driven = Driven::of(ctx, &rec);
     let route = press_route(ctx, crate::runtime::windows::os_of(ctx), &rec, &press, driven.or_else(|| list_of_field(ctx, &rec)));
     let taken = !matches!(route, PressRoute::Free);
     let typed = text_of(chord).is_some_and(|text| !text_route(&rec, driven, text).is_empty());
     let owner = owner_at(ctx, Some(&rec), &focus::scope_chain(ctx, &rec), None);
     let bare_tab = chord.key == Key::Tab && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt;
-    let traverses = bare_tab && !(super::input::tab_toggles_now(ctx) && super::input::is_chrome_chord(ctx, &chord));
+    let traverses = bare_tab && !(super::input::tab_toggles_now(ctx, chord.mods.shift) && super::input::is_chrome_chord(ctx, &chord));
     holds_press(owner, Some(&rec), &press, taken, typed) || traverses
 }
 
@@ -1046,8 +1074,9 @@ fn leave_clip(clip: LeftClip, took: impl Fn(&KeyInput) -> Option<Key>, down: &mu
 /// pass (a pick in the window's own menus or bars, which run in the UI).
 /// `false` when it does not list the command, or is the app's own widget (`Stop::host`), whose edits are the app's. A paste asks the platform for the clipboard text, which arrives as
 /// the paste event that becomes the intent. Focus is read as it is now: a menu pick returns focus in its pass
-/// before its command fires, and the command goes where focus returned.
-pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
+/// before its command fires, and the command goes where focus returned. `from_hold` says whether a hold binding fired it,
+/// which an Undo or Redo the component has no step for carries on (`commands::fall_through`).
+pub(crate) fn queue_edit(ctx: &Context, command: EditCommand, from_hold: bool) -> bool {
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
     let Some(id) = focus::focused_rec(ctx).filter(|rec| !rec.stop.host && rec.stop.keys.edits.contains(command)).map(|rec| rec.stop.id) else {
         return false;
@@ -1056,9 +1085,9 @@ pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
         crate::runtime::egui::clipboard::request_paste(ctx);
     } else if with(ctx, viewport, |stage| {
         if !stage.intents_read {
-            push(&mut stage.routed, Some(id), Intent::Edit(command), false);
+            push_edit(&mut stage.routed, Some(id), command, from_hold);
         } else {
-            stage.queued_edits.push(command);
+            stage.queued_edits.push((command, from_hold));
         }
         stage.intents_read
     }) {
@@ -1207,7 +1236,8 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
     // no Alt to the app's commands, not Open and Close). The arrow key, not its move, decides: on macOS Cmd+Left and
     // Cmd+Right are line moves (Start, End), which no stop keeps as arrows, yet a divider must still leave them to the
     // shortcuts. A stop that acts on its moves (`KeyUse::moves`) speaks for its arrows as one that keeps them does.
-    if undeclared_arrow(&stop.keys, press.key, press.mods) {
+    // The document canvas leaves the keys of a bound command too (`canvas_key_runs`).
+    if undeclared_arrow(&stop.keys, press.key, press.mods) || canvas_key_runs(ctx, rec, press) {
         return PressRoute::Free;
     }
     match keys::intent(os, press.key, press.mods, stop.role) {
@@ -1218,8 +1248,8 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
             let leaves_row = !caret && is_vertical(mv) && focus::is_row_child(ctx, stop);
             let kept = caret || (stop.part.is_none() && stop.keys.keep.keeps_arrow(mv));
             // A stop that does not act on its moves leaves a move key a scoped command around it binds to that
-            // command, ahead of its roving group and the scroll owner; the document canvas leaves a bound page key.
-            if (!leaves_row && !kept && !stop.role.moves && commands::binds_scoped(ctx, &chord)) || page_key_runs(ctx, rec, press) {
+            // command, ahead of its roving group and the scroll owner.
+            if !leaves_row && !kept && !stop.role.moves && commands::binds_scoped(ctx, &chord) {
                 PressRoute::Free
             } else {
                 PressRoute::Move(mv, mods)
@@ -1318,7 +1348,7 @@ fn apply_press(
     press: &Press,
     route: PressRoute,
     routed: &mut HashMap<Option<Id>, Routed>,
-    activated: &mut IdMap<Id>,
+    activated: &mut IdMap<(Id, bool)>,
 ) -> Taken {
     let stop = &rec.stop;
     let id = Some(stop.id);
@@ -1339,7 +1369,7 @@ fn apply_press(
                 push(routed, id, Intent::Move(mv, mods), horizontal);
             }
         }
-        PressRoute::Activate => route_activate(ctx, rec, routed, activated),
+        PressRoute::Activate => route_activate(ctx, rec, press.repeat, routed, activated),
         PressRoute::Close(layer) => overlay::request_close(ctx, layer, overlay::CloseReason::Requested),
         PressRoute::Intent(intent) => push(routed, id, intent, false),
         PressRoute::Nudge(nudge) => routed.entry(id).or_default().nudge = Some(nudge),
@@ -1348,10 +1378,13 @@ fn apply_press(
 }
 
 /// `Activate` of a group member goes to the group's root, which reads `activated_member`. A child or part of a
-/// collection row activates itself.
-fn route_activate(ctx: &Context, rec: &StopRec, routed: &mut HashMap<Option<Id>, Routed>, activated: &mut IdMap<Id>) {
+/// collection row activates itself. `repeat` tells an auto-repeat of a held key; a member that a press and repeats
+/// activate in one pass is activated by the press.
+fn route_activate(ctx: &Context, rec: &StopRec, repeat: bool, routed: &mut HashMap<Option<Id>, Routed>, activated: &mut IdMap<(Id, bool)>) {
     let target = if rec.stop.group.is_some() && !focus::is_row_child(ctx, &rec.stop) {
-        activated.insert(rec.stop.root, rec.stop.id);
+        let id = rec.stop.id;
+        let pressed = activated.get(&rec.stop.root).is_some_and(|&(member, repeat)| member == id && !repeat);
+        activated.insert(rec.stop.root, (id, repeat && !pressed));
         rec.stop.root
     } else {
         rec.stop.id
@@ -1385,7 +1418,7 @@ fn route_access(
     request: &Action,
     nodes: &HashMap<u64, Node>,
     routed: &mut HashMap<Option<Id>, Routed>,
-    activated: &mut IdMap<Id>,
+    activated: &mut IdMap<(Id, bool)>,
     scalar_rows: &[scalar::ScalarRow],
     press_captured: bool,
 ) {
@@ -1450,8 +1483,14 @@ fn route_access(
         ActionKind::Focus if node.focusable && !stopless => {}
         ActionKind::Expand | ActionKind::Collapse if node.expanded.is_some() => {
             if node.expanded == Some(matches!(request.kind(), ActionKind::Collapse)) {
+                // The request on a part with no stop that says its click opens and closes (`SubNode::expands_by_click`)
+                // becomes a click in its owner's inputs step, if the owner takes a click this pass.
+                let clicked = node.part.filter(|_| node.expands_by_click && (!node.focusable || stopless));
+                if let Some(part) = clicked {
+                    routed.entry(owner).or_default().expand_clicks.push(part);
+                }
                 // A submenu never toggles on a click. Give it the direction, as for a chevron with no stop.
-                if node.submenu || (node.part.is_some() && !node.focusable) {
+                if node.submenu || clicked.is_some() || (node.part.is_some() && !node.focusable) {
                     push(routed, owner, Intent::Access(request.request(node.part)), false);
                     return;
                 }
@@ -1461,7 +1500,7 @@ fn route_access(
                     return;
                 }
                 match focus::stop_rec(ctx, (node.owner, node.part)).filter(|rec| rec.stop.group.is_some()) {
-                    Some(rec) => route_activate(ctx, &rec, routed, activated),
+                    Some(rec) => route_activate(ctx, &rec, false, routed, activated),
                     None => push(routed, owner, Intent::Activate, false),
                 }
             }
@@ -1472,7 +1511,7 @@ fn route_access(
         // A part's context menu is that part's, whether it holds a stop or not (`Cx::part_context_menu`).
         ActionKind::ShowContextMenu if node.part.is_some() => push(routed, owner, Intent::Access(request.request(node.part)), false),
         ActionKind::Click => match focus::stop_rec(ctx, (node.owner, node.part)).filter(|rec| rec.stop.group.is_some()) {
-            Some(rec) => route_activate(ctx, &rec, routed, activated),
+            Some(rec) => route_activate(ctx, &rec, false, routed, activated),
             None => push(routed, owner, Intent::Activate, false),
         },
         ActionKind::Increment | ActionKind::Decrement if node.part.is_some() && (node.numeric || !node.focusable) => {
@@ -1498,7 +1537,7 @@ fn route_access_at(
     (request, place): &(Action, usize),
     nodes: &HashMap<u64, Node>,
     routed: &mut HashMap<Option<Id>, Routed>,
-    activated: &mut IdMap<Id>,
+    activated: &mut IdMap<(Id, bool)>,
     scalar_rows: &[scalar::ScalarRow],
     press_captured: bool,
 ) {
@@ -1525,5 +1564,10 @@ pub(crate) fn routed_to(ctx: &Context) -> Vec<Id> {
 
 /// The member whose `Activate` the group `root` reads this pass.
 pub(crate) fn activated_member(ctx: &Context, root: Id) -> Option<Id> {
-    current(ctx, |stage| stage.activated.get(&root).copied())
+    current(ctx, |stage| stage.activated.get(&root).map(|&(member, _)| member))
+}
+
+/// Whether only the auto-repeats of a held key activated the member that `activated_member` names for `root`.
+pub(crate) fn member_repeats(ctx: &Context, root: Id) -> bool {
+    current(ctx, |stage| stage.activated.get(&root).is_some_and(|&(_, repeat)| repeat))
 }

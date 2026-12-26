@@ -182,8 +182,10 @@ fn same_preset_box(state: &BoxState, rested: &BoxState) -> bool {
     }
     // Rotation and the projective scale operate in document coordinates. Allow roundoff at that
     // magnitude, capped relative to the shortest edge so a far-away narrow box can still change.
+    // The edges a straight line lacks do not cap it.
     let magnitude = rested.quad.iter().chain([&rested.pivot]).map(|p| p.x.abs().max(p.y.abs())).fold(0.0, f64::max);
-    let shortest_edge = (0..4).map(|i| rested.quad[i].distance(rested.quad[(i + 1) % 4])).fold(f64::INFINITY, f64::min);
+    let shortest_edge =
+        (0..4).map(|i| rested.quad[i].distance(rested.quad[(i + 1) % 4])).filter(|length| *length > 0.0).fold(f64::INFINITY, f64::min);
     let tolerance = (16.0 * f64::EPSILON * magnitude).min(1e-8 * shortest_edge);
     tolerance.is_finite()
         && state

@@ -34,8 +34,8 @@ use craft_behavior::{
 };
 use craft_ui::canvas::{canvas_space, context_click};
 use craft_ui::contract::{
-    Animate as _, Bind, BindMut, CommandSet as _, Commands as _, Common, Component, Cx, Edit as _, EditResponse, EditorStep, FacesCx, Focus as _,
-    MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
+    Animate as _, Bind, BindMut, CommandSet as _, Commands as _, Common, Component, Cx, Edit as _, EditResponse, FacesCx, Focus as _, MeasureCx,
+    Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
 };
 use craft_ui::fonts::{FaceBytes, FaceState};
 use craft_ui::primitives::{EditorLine, EditorPurpose, EditorRun, EditorState, PaintShape, StrokeWidth};
@@ -50,6 +50,7 @@ pub use commands::TextEditorCommand;
 pub use edits::{click_count, click_selection, word_boundary};
 
 use crate::quotes::QuoteStyle;
+use crate::ui::character::TextAlign;
 use craft_keymap::{Chord, Key, Mods};
 use edits::{Edits, Session, char_slice, fingerprint};
 
@@ -57,6 +58,8 @@ const ESCAPE: Chord = Chord::plain(Key::Escape);
 const ENTER: Chord = Chord::plain(Key::Enter);
 const TAB: Chord = Chord::plain(Key::Tab);
 const SHIFT_TAB: Chord = Chord::new(Mods::SHIFT, Key::Tab);
+const ALT_BACKSPACE: Chord = Chord::new(Mods::ALT, Key::Backspace);
+const ALT_DELETE: Chord = Chord::new(Mods::ALT, Key::Delete);
 
 /// The keys that end a one-line field's session: Enter keeps the text, Tab and Shift+Tab keep it and move on.
 const FIELD_LINE_ENDS: [(Chord, EditorEnd); 3] = [(ENTER, EditorEnd::Commit), (TAB, EditorEnd::Next), (SHIFT_TAB, EditorEnd::Previous)];
@@ -214,6 +217,8 @@ pub enum StyleKey {
     Toggle(CharToggle),
     /// Hyphenate on the selected paragraphs.
     Hyphenate,
+    /// The alignment of every paragraph of the text, whatever the selection. Pressed again it stays.
+    Align(TextAlign),
     /// Leading by the given points (negative: less).
     Leading(f32),
     /// Baseline shift by the given points (positive: up).
@@ -223,6 +228,22 @@ pub enum StyleKey {
     /// Kerning of the pair around the caret, as [`StyleKey::Tracking`]. At a line or text edge there is no pair:
     /// the host does nothing and returns `true` (Photoshop), or returns `false` and the key moves by word.
     Kern(f32),
+    /// One character setting back to its default, the other settings unchanged.
+    Reset(CharReset),
+}
+
+/// A character setting that a formatting key puts back to its default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CharReset {
+    /// Tracking 0. The kerning of a pair stays.
+    Tracking,
+    /// Horizontal scale 100 %.
+    HorizontalScale,
+    /// Vertical scale 100 %.
+    VerticalScale,
+    /// Automatic leading.
+    Leading,
 }
 
 /// One bidi run of a [`HostLine`].
@@ -393,6 +414,12 @@ pub trait TextEditorHost {
         None
     }
 
+    /// The host's own Alt+Backspace and Alt+Delete in the canvas editor. `None` (the default): on the Mac they delete by
+    /// word, elsewhere they do nothing.
+    fn alt_delete_keys(&mut self) -> Option<&mut dyn AltDeleteKeys> {
+        None
+    }
+
     /// Whether unmodified Page Up/Down move the caret to the text boundaries (the default).
     /// A host may opt out while keeping the selection, text and composition unchanged. Modified
     /// Page keys and command-driven navigation retain their existing behavior.
@@ -433,6 +460,13 @@ pub trait TabKeys {
     /// next table cell), and return the selection after it. `None`: Tab types a tab character and Shift+Tab does
     /// nothing.
     fn tab(&mut self, selection: TextSelection, back: bool) -> Option<TextSelection>;
+}
+
+/// A host's own Alt+Backspace and Alt+Delete in the canvas editor ([`TextEditorHost::alt_delete_keys`]).
+pub trait AltDeleteKeys {
+    /// Take Alt+Backspace, or Alt+Delete with `forward`, and return the selection after it. `None`: the key does
+    /// nothing.
+    fn alt_delete(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection>;
 }
 
 /// A unit a caret move goes by ([`TextEditorHost::caret_stop`]).
@@ -595,7 +629,9 @@ impl Outcome for TextEditorOutput {
 ///   line, Cmd+Up and Cmd+Down to the text's start or end, Home and End to the line's edges, Shift extends any of
 ///   them. Backspace and Delete by char, Alt by word, Cmd+Backspace to the line start. Cmd+A all, Cmd+C, Cmd+X and
 ///   Cmd+V the clipboard. The host may give Tab and Shift+Tab, the word and paragraph stops, the word deletes and
-///   Copy's HTML its own rules ([`TextEditorHost::tab_keys`] and the hooks after it). Enter a line break; Cmd+Enter commits, and so does a distinct physical keypad Enter when the host asks for it
+///   Copy's HTML its own rules ([`TextEditorHost::tab_keys`] and the hooks after it), and Alt+Backspace and Alt+Delete
+///   a meaning off the Mac too. Enter a line break; Cmd+Enter commits, and so does a distinct physical keypad Enter when
+///   the host asks for it
 ///   ([`keypad_enter_commits`](Self::keypad_enter_commits)); Esc commits or cancels; Cmd+. cancels;
 ///   Cmd+T asks the host for its Character panel. In a form field ([`mode`](Self::mode)) Tab and Shift+Tab end the
 ///   session toward the next or previous field, a press that moves focus away commits, and in a one-line field Enter commits. The
@@ -646,6 +682,8 @@ pub struct TextEditor<'a> {
     ended: Option<EditorEnd>,
     /// The host has its own Tab keys ([`TextEditorHost::tab_keys`]).
     host_tabs: bool,
+    /// The host has its own Alt+Backspace and Alt+Delete ([`TextEditorHost::alt_delete_keys`]).
+    host_alt_deletes: bool,
 }
 
 impl<'a> TextEditor<'a> {
@@ -654,6 +692,7 @@ impl<'a> TextEditor<'a> {
         TextEditor {
             common: Common::new(),
             host_tabs: host.tab_keys().is_some(),
+            host_alt_deletes: host.alt_delete_keys().is_some(),
             host,
             selection,
             smart_quotes: None,
@@ -766,12 +805,42 @@ fn show_i_beam(cx: &mut Cx<'_, TextEditor<'_>>, phase: &PressPhase, vertical: bo
     }
 }
 
+/// One step of a pass, in the order of the events it came from.
+enum Step {
+    Input(EditorInput),
+    Command(TextEditorCommand),
+    /// Alt+Backspace, or Alt+Delete with `forward`, for the host ([`AltDeleteKeys`]).
+    AltDelete {
+        forward: bool,
+    },
+}
+
+/// The pass's editor inputs and the commands and, with `alt_deletes`, the Alt deletes that keys fired, as one stream in
+/// the order `Cx::editor_steps` gives.
+fn take_steps(cx: &mut Cx<'_, TextEditor<'_>>, alt_deletes: bool) -> Vec<Step> {
+    let mut steps: Vec<((usize, u8), Step)> = cx.placed_editor_inputs().map(|(order, input)| (order, Step::Input(input))).collect();
+    let order = |place: Option<usize>| place.map_or((usize::MAX, 3), |place| (place, 2));
+    while let Some((command, fired)) = cx.take_command::<TextEditorCommand>() {
+        steps.push((order(fired.place), Step::Command(command)));
+    }
+    if alt_deletes {
+        cx.claim(ALT_BACKSPACE);
+        cx.claim(ALT_DELETE);
+        while let Some((chord, place)) = craft_ui::runtime::keys::take_first_claimed_placed(&cx.ctx, cx.id, &[ALT_BACKSPACE, ALT_DELETE]) {
+            steps.push((order(place), Step::AltDelete { forward: chord == ALT_DELETE }));
+        }
+    }
+    // A stable sort: the steps of one place keep the order they were taken in.
+    steps.sort_by_key(|(order, _)| *order);
+    steps.into_iter().map(|(_, step)| step).collect()
+}
+
 /// Applies one pass's editor steps to `edits` in order: typing, the marked text, moves, deletes, selections, the edit
 /// commands and the commands keys fired. Returns what a Copy or Cut put on the clipboard, and whether a command asked
 /// for the character panel.
 fn apply_steps(
     edits: &mut Edits<'_>,
-    steps: Vec<EditorStep<TextEditorCommand>>,
+    steps: Vec<Step>,
     mode: EditorMode,
     keypad_enter_commits: bool,
     masked: bool,
@@ -787,12 +856,18 @@ fn apply_steps(
             break;
         }
         let input = match step {
-            EditorStep::Input(input) => input,
-            EditorStep::Command(command, _) => {
+            Step::Input(input) => input,
+            Step::Command(command) => {
                 edits.command(command, &mut character_panel);
                 continue;
             }
-            _ => continue,
+            Step::AltDelete { forward } => {
+                // The key belongs to the input method while a composition is open.
+                if edits.session.preedit.is_none() {
+                    edits.host_alt_delete(forward);
+                }
+                continue;
+            }
         };
         if let Some(range) = ending.take() {
             if let EditorInput::Text(text) = &input {
@@ -810,6 +885,7 @@ fn apply_steps(
                 // runtime::ime::Engine::deliver pairs ImeCommit with Text; an empty Text cancels an open composition.
                 ending = edits.session.preedit.clone();
             }
+            EditorInput::EndComposition => edits.end_composition(),
             EditorInput::Text(text) => edits.done.changed |= edits.insert_typed(&text),
             EditorInput::Newline { keypad: true, .. } if keypad_enter_commits && mode == EditorMode::Canvas => {
                 edits.command(TextEditorCommand::Commit, &mut character_panel);
@@ -853,8 +929,8 @@ fn apply_steps(
 }
 
 /// The clipboard's text when the pass's input asks to paste and the clipboard has it ready.
-fn pasted_text(cx: &mut Cx<'_, TextEditor<'_>>, steps: &[EditorStep<TextEditorCommand>]) -> Option<std::sync::Arc<str>> {
-    if !steps.iter().any(|step| matches!(step, EditorStep::Input(EditorInput::Edit(EditCommand::Paste)))) {
+fn pasted_text(cx: &mut Cx<'_, TextEditor<'_>>, steps: &[Step]) -> Option<std::sync::Arc<str>> {
+    if !steps.iter().any(|step| matches!(step, Step::Input(EditorInput::Edit(EditCommand::Paste)))) {
         return None;
     }
     match cx.clipboard().paste() {
@@ -935,7 +1011,9 @@ impl Component for TextEditor<'_> {
         let before = cx.value().copied().unwrap_or_default();
         // The inputs and the commands keys fired, in the order their events came: typing after a commit's chord is
         // not the session's.
-        let steps = cx.editor_steps::<TextEditorCommand>();
+        let editable = cx.resolved.enabled && !cx.resolved.read_only;
+        let alt_deletes = self.host_alt_deletes && self.mode == EditorMode::Canvas && editable;
+        let steps = take_steps(cx, alt_deletes);
         let press = *cx.press();
         let now = cx.now();
         let pasted = pasted_text(cx, &steps);

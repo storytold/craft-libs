@@ -1,6 +1,6 @@
 [package]
 name = "craft-appkit"
-description = "The macOS menu-tracking observers, Save panel calls, Core Graphics display calls, pen tablet event monitor and accessibility settings that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
+description = "The macOS menu-tracking observers, Save panel calls, Core Graphics display calls, pen tablet event monitor, accessibility settings and drag source that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,21 +10,25 @@ repository.workspace = true
 # `NSMenuDidBeginTrackingNotification` and `NSMenuDidEndTrackingNotification`, observed through
 # `NSNotificationCenter` with a block. A Save panel made with `-init`, and the target of a pop-up menu's action.
 # The active display list and an image's pixel bytes from Core Graphics. A local `NSEvent` monitor for the tablet
-# fields of mouse and tablet events (`tablet`). `libc`: looking up an accessibility setting by name (`accessibility`).
+# fields of mouse and tablet events (`tablet`). A dragging session, its pasteboard items and its source (`drag_out`),
+# started from the view of a `raw-window-handle` window. `libc`: looking up an accessibility setting by name
+# (`accessibility`).
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
 libc = "0.2"
 objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSPanel", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSButton", "NSControl", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSGraphicsContext", "NSImage", "NSMenu", "NSPanel", "NSPasteboard", "NSPasteboardItem", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSView", "NSWindow"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDataProvider", "CGDirectDisplay", "CGError", "CGImage"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSNotification", "NSObject", "NSOperation", "NSString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSData", "NSGeometry", "NSNotification", "NSObject", "NSOperation", "NSProcessInfo", "NSString", "NSURL"] }
+raw-window-handle = "0.6"
 
-# A test image made from known bytes, real tablet `NSEvent`s built from Quartz events, and the running macOS version.
+# A test image made from known bytes, real tablet `NSEvent`s built from Quartz events, a pasteboard's types listed, and
+# the running macOS version.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSEvent", "NSGraphicsContext", "objc2-core-graphics"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGEvent", "CGEventTypes", "CGImage"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSEnumerator", "NSProcessInfo"] }
 
 # The workspace table with `unsafe_code` at `deny`: `lib.rs` allows it for this crate's FFI calls, and design-lint's
 # `contract/unsafe-allow` rule names this crate's source as one of the places that may. Cargo cannot override one
@@ -38,5 +42,6 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures
 cognitive_complexity = "deny"
 too_many_arguments = "deny"
 wildcard_imports = "deny"
+while_float = "deny"
 dbg_macro = "warn"
 todo = "warn"

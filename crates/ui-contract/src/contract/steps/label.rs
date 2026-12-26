@@ -2,9 +2,10 @@
 
 use super::erased::{ScrubSources, ValueSteps};
 use crate::contract::cx::CxCore;
-use crate::contract::{Component, Cx, ValueOf};
+use crate::contract::{Component, Cx, Edit as _, ValueOf};
 use crate::runtime::access::scope;
 use crate::runtime::env::ScrubDrags;
+use crate::runtime::focus::FocusRequest;
 use crate::runtime::memory::sub;
 use crate::runtime::pointer_hold::hold_pointer;
 use craft_behavior::{Axis, CancelReason, Cursor, CursorIcon, CursorPriority, DragSegments, Gesture, GesturePhase, ValueDrag};
@@ -55,6 +56,79 @@ pub(crate) fn scrub_drag_started(scrub: Option<&ScrubSources<'_>>, core: &CxCore
 /// The value a label scrub started from.
 #[derive(Clone, Default)]
 struct ScrubStart(f64);
+
+/// The text part's restore point was set aside for a label scrub (`Cx::focus_from_label_scrub`) and the scrub's end has
+/// not given it back yet. It outlives the scrub's gesture, which a host's value change can end before the press does.
+#[derive(Clone, Default)]
+struct ScrubTextMarked(bool);
+
+impl<C: Component> Cx<'_, C> {
+    /// The press the side label carries. `None` when the label does not scrub or its press belongs to an earlier edit
+    /// target.
+    fn label_press(&self) -> Option<craft_behavior::PressState> {
+        let (press, _) = side_label(self.core).filter(|_| scrub_sources(self.core).0)?;
+        (!scrub_press_blocked(self.core, press)).then_some(press)
+    }
+
+    /// The press of a running or just ended scrub that the side label carries. `None` when the label does not scrub or
+    /// its press belongs to an earlier edit target.
+    fn label_scrub_press(&self) -> Option<craft_behavior::PressState> {
+        self.label_press().filter(|_| self.gesture().is_some())
+    }
+
+    /// Whether a drag on the side label is scrubbing the value of a component that takes the focus with it
+    /// (`focus_from_label_scrub`): a press that carries the gesture as the component's own do (`CxCore::press_held`).
+    /// A label drag of a component that does not call it is no held press, so its wheel runs stay as they were.
+    pub(crate) fn label_scrub_held(&self) -> bool {
+        self.core.memory.recall::<ScrubTextMarked>(sub(self.core.id, "scrub_text_marked")).0
+            && matches!(self.gesture(), Some(GesturePhase::Begin | GesturePhase::Update))
+            && self.label_scrub_press().is_some_and(|press| press.phase.is_drag())
+    }
+
+    /// Focuses the component with a drag on its side label, as an options bar's field does: the drag's start takes the
+    /// focus, so the wheel and the keys reach the field from then on, and its end leaves the whole text selected and
+    /// the dragged value the one an Escape keeps. The end of the press gives the text's restore point back also when
+    /// the scrub's gesture ended before it (a host's value change cancelled it) or the root turned the label's scrub
+    /// off meanwhile. Called from `update` in every pass; a pass without the start or the end of a label press changes
+    /// nothing.
+    pub fn focus_from_label_scrub(&mut self) {
+        let marked = sub(self.core.id, "scrub_text_marked");
+        // The end of the label's press is read whatever the root's `ScrubDrags` leaves on now: a host that turns the
+        // label's scrub off during the drag does not take the end from the text's restore point.
+        let ended = side_label(self.core)
+            .is_some_and(|(press, _)| matches!(press.phase, craft_behavior::PressPhase::Release { .. } | craft_behavior::PressPhase::Cancel { .. }));
+        match (self.label_press().map(|press| press.phase), self.gesture()) {
+            (Some(craft_behavior::PressPhase::DragStart { .. }), Some(GesturePhase::Begin | GesturePhase::Update)) => {
+                self.request_focus(FocusRequest::Take);
+                crate::contract::text::scrub_sets_escape_value(self.core, true);
+                self.core.memory.shown::<ScrubTextMarked>(marked).0 = true;
+                self.select_all_text();
+            }
+            (_, gesture) if ended && self.core.memory.recall::<ScrubTextMarked>(marked).0 => {
+                crate::contract::text::scrub_sets_escape_value(self.core, false);
+                self.core.memory.shown::<ScrubTextMarked>(marked).0 = false;
+                // A field a cancelled drag left (Escape) keeps no selection to make.
+                if matches!(gesture, Some(GesturePhase::Commit | GesturePhase::Cancel))
+                    || crate::runtime::focus::is_focused(&self.core.ctx, self.core.id)
+                {
+                    self.select_all_text();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Goes on with a drag on the side label from `at`, the number a wheel notch gave during it, so the notch adds to
+    /// the drag instead of being lost to its next move or its release. Without a running label drag it does nothing.
+    pub fn rebase_label_scrub(&mut self, at: f64) {
+        if !self.label_scrub_held() {
+            return;
+        }
+        let core = &mut *self.core;
+        core.memory.shown::<ScrubStart>(sub(core.id, "scrub_start")).0 = at;
+        core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0.rebase(at);
+    }
+}
 
 /// Presses from the previous edit target that cannot start or continue a scrub.
 #[derive(Clone, Default)]

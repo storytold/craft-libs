@@ -15,11 +15,16 @@ default = ["system"]
 system = ["dep:fontique", "dep:craft-font-os-windows", "dep:craft-font-os-fontconfig"]
 
 [dependencies]
+# Replaces the saved font list in one step (saved.rs).
+craft-atomic = { workspace = true }
 craft-font-cmap = { workspace = true }
+craft-font-instructions = { workspace = true }
 # Name records in the legacy Chinese, Japanese and Korean encodings (scan.rs).
 encoding_rs = { workspace = true }
 harfrust = "0.13"
 kurbo = { workspace = true }
+# The font store's manifest, which tells an installed build from one left behind.
+serde_json = { workspace = true }
 skrifa = { version = "0.47", default-features = false, features = ["std"] }
 thiserror = { workspace = true }
 unicode-bidi = "0.3.18"
@@ -45,6 +50,9 @@ windows-registry = "0.6"
 winx = "0.36.4"
 
 [dev-dependencies]
+craft-font-instructions = { workspace = true, features = ["test-support"] }
+# The scripts of a language's regions, which the catalog's own list has to match (scan.rs).
+craft-i18n = { workspace = true }
 write-fonts = "0.54"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]

@@ -249,6 +249,21 @@ fn font_picker_filter_chips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show_with(ui, data, demo("Hack", FontPickerSettings::default(), filters), &catalog(), &extras)
 }
 
+/// The `Toolbar` filter row over the dropdown of the host sets with a menu, on a set with a color.
+#[story(FontPicker<'static>, covers = [Open], drive = Drive::Custom(open_list))]
+fn font_picker_set_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (display, body) = (["Hack".to_owned(), "Ubuntu".to_owned()], ["Inter".to_owned()]);
+    let sets = [
+        FamilySet::new("starred", "Starred", &body).menu("Library"),
+        FamilySet::new("display", "Display", &display).menu("Library").section("Collections").series(0),
+        FamilySet::new("body", "Body", &body).menu("Library").section("Collections").series(1),
+        FamilySet::new("print", "Print", &body).menu("Library").section("Tags").series(2),
+    ];
+    let filters = FontFilters { sets: vec!["display".to_owned()], ..FontFilters::default() };
+    let extras = Extras { sets: &sets, ..Extras::default() };
+    show_with(ui, data, demo("Hack", FontPickerSettings::default(), filters), &catalog(), &extras)
+}
+
 /// The `Toolbar` filter row with the host's scripts: the Script select before Clear.
 #[story(FontPicker<'static>, covers = [Open], drive = Drive::Custom(open_list))]
 fn font_picker_toolbar_scripts(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

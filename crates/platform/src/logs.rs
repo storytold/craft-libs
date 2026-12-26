@@ -196,11 +196,6 @@ fn matches(name: &str, target: &str) -> bool {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn open_lock(path: &Path) -> std::io::Result<File> {
-    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)
-}
-
 /// A lock file that is unlocked when dropped; unlocking a file whose lock this process did not
 /// take has no effect. Closing the file alone does not release a Unix lock while another copy of
 /// its descriptor is open, such as the copy a child process holds while another thread starts it,
@@ -229,11 +224,11 @@ fn try_hold(file: &File) -> std::io::Result<bool> {
 #[cfg(not(target_arch = "wasm32"))]
 fn rotate_locked(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
     prune_instance_logs(dir, names, None);
-    let owner = HeldFile(open_lock(&dir.join(names.owner_lock()))?);
+    let owner = HeldFile(craft_atomic::open_lock_file(&dir.join(names.owner_lock()))?);
     let state = try_hold(&owner.0);
     if let Ok(false) = state {
         let pid = std::process::id();
-        let lock = HeldFile(open_lock(&dir.join(names.instance_lock(pid)))?);
+        let lock = HeldFile(craft_atomic::open_lock_file(&dir.join(names.instance_lock(pid)))?);
         let state = try_hold(&lock.0);
         // Another logger in this process writes the file. Appending without the lock would let a
         // later start move the file aside, and prune it, while this logger still writes to it.
@@ -434,10 +429,14 @@ fn prune_instance_logs(dir: &Path, names: LogNames, protected: Option<&Path>) {
         }
         let Some(pid) = entry.file_name().to_str().and_then(|n| names.instance_pid(n)).filter(|&pid| pid != own) else { continue };
         // A missing lock file means nobody holds it; an unknown lock state counts as running.
-        let running = match OpenOptions::new().read(true).write(true).open(dir.join(names.instance_lock(pid))) {
-            Ok(lock) => !try_hold(&HeldFile(lock).0).unwrap_or(false),
-            Err(_) => false,
-        };
+        // Opened only to write, as the instance does: it can hold a lock file that can't be read. Not a named pipe, whose
+        // open to write waits for a reader.
+        let lock_path = dir.join(names.instance_lock(pid));
+        let running = lock_path.is_file()
+            && match OpenOptions::new().write(true).open(&lock_path) {
+                Ok(lock) => !try_hold(&HeldFile(lock).0).unwrap_or(false),
+                Err(_) => false,
+            };
         // A restart marker younger than a minute means a Unix `exec` replacement is about to reopen
         // the log; its lock is released until then. An older marker was left by a handover whose
         // replacement never started, and its log is pruned like any other.
@@ -578,7 +577,7 @@ pub fn rotate(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
     // pc: apps/photocraft/src/logging.rs:177 (rotate_locked :186, prune_instance_logs :214)
     std::fs::create_dir_all(dir)?;
     // Waits only for another start's few file operations; without locking support, go on.
-    let guard = open_lock(&dir.join(ROTATE_LOCK)).ok().filter(|g| g.lock().is_ok()).map(HeldFile);
+    let guard = craft_atomic::open_lock_file(&dir.join(ROTATE_LOCK)).ok().filter(|g| g.lock().is_ok()).map(HeldFile);
     let log = rotate_locked(dir, names);
     drop(guard);
     log

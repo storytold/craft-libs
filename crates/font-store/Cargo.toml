@@ -31,7 +31,7 @@ thiserror = { workspace = true }
 wuff = { version = "0.2.9", default-features = false }
 
 [package.metadata.craft]
-reads = ["crates/fonts-build/tests/fixture/subset/Tiny-glyf.ttf", "crates/font-subset/tests/data/notosanscjk/NotoSansCJKsc-test.otf"]
+reads = ["crates/fonts-build/tests/fixture/subset/Tiny-glyf.ttf", "crates/font-subset/tests/data/notosanscjk/NotoSansCJKsc-test.otf", "crates/font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf"]
 
 # The store and the network are native only; the web keeps fonts elsewhere.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -50,8 +50,12 @@ tar = { version = "0.4", default-features = false }
 # Blocking HTTPS with rustls and webpki roots: no async runtime, no OpenSSL.
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 
+# The rename that never replaces (`security::rename_new`), for what goes back where it was.
+[target.'cfg(windows)'.dependencies]
+craft-win32 = { workspace = true }
+
 [dev-dependencies]
-write-fonts = "0.54"
+write-fonts = { version = "0.54", features = ["read"] }
 
 [lints]
 workspace = true

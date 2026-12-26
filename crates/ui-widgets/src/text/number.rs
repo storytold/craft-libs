@@ -41,8 +41,8 @@ pub use rule::{NumberFormat, NumberStepper};
 #[derive(Clone, Default)]
 struct RestoreSliderFocus(bool);
 
-pub(crate) use rule::{MOST_WHEEL_NOTCHES, ladder_steps, walk_notches};
-use rule::{Rule, Ruled, in_f32_range, key_scale, round_stored, round_to, split_fraction, truncate_toward};
+pub(crate) use rule::{MOST_WHEEL_NOTCHES, grid_tolerance, ladder_steps, round_to, walk_notches};
+use rule::{Rule, Ruled, in_f32_range, key_scale, round_stored, split_fraction, truncate_toward};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
 /// The text a focused step put in the draft of a field that applies on commit, with the stored number it stands for.
@@ -241,16 +241,21 @@ const DEFAULT_DECIMALS: usize = 3;
 /// also allows an f32 rounding of the value.
 const ON_GRID: f64 = 1e-9;
 
-/// Rounds bounds inward, allowing for a few ulps lost when converting lengths to their shown unit.
-fn whole_bounds(low: f64, high: f64) -> (f64, f64) {
+/// Rounds bounds in the shown unit inward, allowing for a few ulps lost when `scale` converted them to it. Bounds that
+/// took no conversion (a scale of 1) are exact.
+fn whole_bounds(low: f64, high: f64, scale: f64) -> (f64, f64) {
     if low > high {
         return (low, high);
     }
     let near_integer = |value: f64| {
         let integer = value.round();
-        if (value - integer).abs() <= 4.0 * f64::EPSILON * value.abs().max(1.0) { integer } else { value }
+        // A conversion loses a share of the value, so a bound just off zero is no rounded zero. The cap keeps a half
+        // that a huge number still holds from counting as rounding.
+        let lost = if scale == 1.0 { 0.0 } else { (4.0 * f64::EPSILON * value.abs()).min(0.25) };
+        if (value - integer).abs() <= lost { integer } else { value }
     };
-    (near_integer(low).ceil(), near_integer(high).floor())
+    // Adding zero turns the -0 that `ceil` gives for a low end between -1 and 0 into 0.
+    (near_integer(low).ceil() + 0.0, near_integer(high).floor())
 }
 
 /// The whole popup step in shown units, falling back to one when a step is fractional or invalid.
@@ -334,8 +339,9 @@ pub enum NumberEnter {
     DefaultAction,
     /// Enter commits the typed value and is the field's alone: a dialog around it stays open.
     Commits,
-    /// The Enter that ends an edit commits the typed value and is the field's alone; an Enter with no edit under way
-    /// goes on to the scope's default action. Typing a value, Enter, Enter commits it, then presses a dialog's OK.
+    /// The Enter that ends an edit (it commits the typed value, or refuses text that is no number) is the field's
+    /// alone; an Enter with no edit under way goes on to the scope's default action. Typing a value, Enter, Enter
+    /// commits it, then presses a dialog's OK.
     EndsEdit,
 }
 
@@ -551,7 +557,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     offset_precision: OffsetPrecision,
     /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
     /// reported like one past the range ([`NumberOutput::out_of_range`]): it commits rounded to the nearest whole
-    /// number, half away from zero, then held to the range. The Enter that commits a reported value stays with the
+    /// number, half away from zero, then held to the whole numbers in the range (101 in 0 to 100.6 commits 100); a
+    /// range with no whole number in it holds it to its own ends. The Enter that commits a reported value stays with the
     /// field, so an enclosing dialog's default button waits until the host has shown its alert.
     #[prop]
     whole_only: bool,
@@ -562,6 +569,18 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and not implied by `whole_only`.
     #[prop]
     refuse_typed_decimal: bool,
+    /// Typing takes no letters and only the locale's own decimal separator: a typed letter, or the one of ".", "," and
+    /// the Arabic decimal separator (U+066B) the locale does not write, never reaches the text, so it neither replaces
+    /// the selection nor moves the caret (`TextOptions::refuse_keys`). Digits, signs and operators still type,
+    /// including the letters `x` and `X` that multiply ("4x5"), and pasted and composed text is unchanged. Off by
+    /// default.
+    #[prop]
+    refuse_typed_letters: bool,
+    /// A typed number with a fraction stays a draft until it is committed: the field keeps the last whole number typed
+    /// ("5,5" holds 5 while typing). With [`whole_only`](Self::whole_only) the commit then rounds it and reports it in
+    /// [`NumberOutput::out_of_range`]. Off by default.
+    #[prop]
+    commit_fractions: bool,
     /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
     #[prop]
     numeric_only: bool,
@@ -623,10 +642,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A leading `+` sets an absolute number without changing the displayed sign. Off by default.
     #[prop]
     leading_plus_absolute: bool,
-    /// Typing takes digits, `-` and `%` (`NumberCodec::whole_percent_typing`), plus `+` when `leading_plus_absolute`
-    /// is enabled, whichever codec the field reads
-    /// with: a letter or a decimal separator typed into a whole-percent field never reaches its text, so it neither
-    /// replaces the selection nor moves the caret (`TextOptions::refuse_keys`).
+    /// Typing takes digits, `-`, `%` and the locale's decimal separator (`NumberCodec::whole_percent_typing`), plus `+`
+    /// when `leading_plus_absolute` is enabled, whichever codec the field reads
+    /// with: a letter or the other decimal separator typed into a whole-percent field never reaches its text, so it neither
+    /// replaces the selection nor moves the caret (`TextOptions::refuse_keys`). Only a field that commits whole numbers
+    /// (`commit_decimals(0)`) rounds a typed fraction; without it the fraction is committed as typed.
     #[prop]
     whole_percent_typing: bool,
     /// The number the held name stands for: while the value is a name, the field shows this number in parentheses in
@@ -666,12 +686,18 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     picked: Option<NumberPick>,
     /// Arrow keys step as an options bar's field does ([`bar_steps`](Self::bar_steps)).
     bar_steps: bool,
+    /// Shift+Up and Shift+Down add ten steps to the value as it is ([`shift_adds_ten`](Self::shift_adds_ten)).
+    shift_adds_ten: bool,
     /// Only the side label scrubs ([`label_scrub_only`](Self::label_scrub_only)).
     label_scrub_only: bool,
     preset_preview: Preview<NumberPick>,
     /// An arrow, the wheel or an AccessKit step or set proposed this pass's value, not the text: a draft the field
     /// still holds open is no keystroke of this pass, so it reports no live range alert.
     stepped: bool,
+    /// A key, a step button or an assistive step ran this pass ([`NumberOutput::stepped`]).
+    step_ran: bool,
+    /// The popup slider made this pass's edit ([`NumberOutput::slid`]).
+    slid: bool,
     /// The text a step of this pass put in, in the shown unit, for a field that applies on commit: the next step of
     /// the same pass starts from it, as the draft changes only in the next pass.
     drafted: Option<f64>,
@@ -725,7 +751,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// Apply wheel offsets and scrubs at the given stored decimal precision, or keep the full stored
     /// precision when `decimals` is `None`. Clamped offsets keep exact range endpoints, and so does a typed value at or
-    /// past a range end when the field does not snap typed values to its step.
+    /// past a range end when the field does not snap typed values to its step. Alt with the wheel moves by the whole step
+    /// when a tenth of it is less than the last of those decimals. A key or the wheel on the popup slider goes past a
+    /// stop that those decimals round back to the value: set only the decimals the host keeps of every value.
     #[must_use]
     pub fn stored_offsets(mut self, decimals: Option<usize>) -> Self {
         self.offset_precision = OffsetPrecision::Stored(decimals);
@@ -792,6 +820,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             offset_precision: OffsetPrecision::Shown,
             whole_only: false,
             refuse_typed_decimal: false,
+            refuse_typed_letters: false,
+            commit_fractions: false,
             numeric_only: false,
             refuse_letters: false,
             clamp_display: false,
@@ -820,9 +850,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             track: 0.0,
             picked: None,
             bar_steps: false,
+            shift_adds_ten: false,
             label_scrub_only: false,
             preset_preview: Preview::Unchanged,
             stepped: false,
+            step_ran: false,
+            slid: false,
             drafted: None,
             leading: Vec::new(),
             trailing: Vec::new(),
@@ -954,15 +987,31 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
+    /// Shift+Up and Shift+Down add ten steps to the value as it is, without going to a multiple of ten first (21 goes
+    /// to 31), held to the range. Every other key steps as usual: the plain arrows, and also Shift with Alt or Ctrl.
+    #[must_use]
+    pub fn shift_adds_ten(mut self) -> Self {
+        self.shift_adds_ten = true;
+        self
+    }
+
     /// Only the side label scrubs, as in an options bar: a drag on the field's body is the text's (it focuses the
     /// field and selects), with or without the focus, and the pointer over the body is the text cursor. A drag on the
     /// label scrubs as with [`scrub_by_label`](Self::scrub_by_label). Its scrub drops the fraction a fine (Alt) drag
     /// leaves instead of rounding it up, as [`truncate_scrubbed`](Self::truncate_scrubbed) does (photocraft#19750).
+    /// With [`NumberKeys::Bar`] the drag also focuses the field and leaves its whole text selected, wheel notches
+    /// during it add to it, and Escape afterwards keeps the dragged value (photocraft#27194).
     #[must_use]
     pub fn label_scrub_only(mut self) -> Self {
         self.label_scrub_only = true;
         self.scrub = true;
         self
+    }
+
+    /// Whether a drag on the side label focuses the field: only the label scrubs, and the field ends an edit as an
+    /// options bar's does ([`NumberKeys::Bar`]), so the same field in a panel or a popover keeps the focus where it is.
+    fn label_scrub_focuses(&self) -> bool {
+        self.label_scrub_only && self.options.restore_on_escape
     }
 
     /// The range and step in the shown unit.
@@ -1414,8 +1463,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             },
             truncate: self.truncate_typed,
             decimals: self.typed_places().filter(|_| !self.round_trip_f32 || self.whole_only),
+            shown_places: self.display_max_decimals.max(self.fixed_decimals.filter(|_| self.custom_codec().is_none())),
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
+            refuse_typed_letters: self.refuse_typed_letters,
+            fractions_wait: self.commit_fractions,
             clamp_display: self.clamp_display,
             numeric_only,
             keeps_on_rounding: self.keeps_on_rounding,
@@ -1523,6 +1575,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.leading.iter().zip(&placed.leading).find(|(adornment, _)| adornment.is_steps() == steps).map(|(adornment, at)| (adornment, *at))
     }
 
+    /// Whether a wheel offset of `shown` is at least one place of the last decimal the field stores: a smaller one can
+    /// round back to the value it started from. A field that is not told its stored decimals stores any offset.
+    fn stores_offset(&self, shown: f64) -> bool {
+        let OffsetPrecision::Stored(Some(places)) = self.offset_precision else { return true };
+        let place = 10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX));
+        self.round_trip_f32 || self.to_stored(shown).abs() >= place * (1.0 - ON_GRID)
+    }
+
     /// A wheel offset in stored units. Ordinary fields round to the fine step in shown units.
     fn wheel_landing(&self, rule: &Rule, shown: f64, whole_popup: bool) -> f64 {
         if self.round_trip_f32 {
@@ -1542,13 +1602,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         } else if self.step_keeps_decimals {
             rule.offset(from, notches, scale)
         } else {
-            rule.stepped(from, notches, scale)
+            rule.stepped(from, notches, scale, self.typed_places())
         }
     }
 
     /// The built-in step for a whole-only popup, without moving to a fractional endpoint.
     fn whole_popup_step(&self, rule: &Rule, from: f64, notches: i32, scale: f64, as_is: bool) -> Option<f64> {
-        let (low, high) = whole_bounds(rule.low, rule.high);
+        let (low, high) = whole_bounds(rule.low, rule.high, self.scale);
         if low > high {
             return None;
         }
@@ -1568,6 +1628,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// until the text commits. Whether it set a value.
     fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64, from_blank: bool, as_is: bool) -> bool {
         self.stepped = true;
+        self.step_ran = true;
         if cx.in_wheel_run() {
             cx.commit();
         }
@@ -1620,9 +1681,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             let from = pending.or_else(|| self.shown_number(cx.value())).unwrap_or_else(|| rule.blank());
             let origin = if self.round_trip_f32 { from } else { 0.0 };
             let whole_popup = self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals && self.stepper.is_none();
-            let (low, high) = if whole_popup { whole_bounds(rule.low, rule.high) } else { (rule.low, rule.high) };
+            let (low, high) = if whole_popup { whole_bounds(rule.low, rule.high, self.scale) } else { (rule.low, rule.high) };
             let step = if whole_popup { whole_step(rule.step) } else { rule.step };
-            let fine_step = if whole_popup { (step / LARGE_STEPS).round().max(1.0) } else { step / LARGE_STEPS };
+            let fine_step = if whole_popup {
+                (step / LARGE_STEPS).round().max(1.0)
+            } else if self.stepper.is_none() && !proportional && !self.stores_offset(step / LARGE_STEPS) {
+                step
+            } else {
+                step / LARGE_STEPS
+            };
             let steps = ValueSteps::new(from - origin, low - origin, high - origin, step, step * LARGE_STEPS).fine(fine_step);
             // A notch that changes the value proposes it; the runtime's zero-scroll end share changes none and ends
             // the run.
@@ -1709,7 +1776,21 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                     }
                     cx.wheel_run(wheel.phase, None);
                 }
-                (false, next) => cx.wheel_run(wheel.phase, next),
+                (false, next) => {
+                    let stepped = next.is_some();
+                    cx.wheel_run(wheel.phase, next);
+                    // A notch during a drag on an options bar's label adds to the drag (photocraft#27194), from the
+                    // value the binding's check leaves it, which the field shows from this pass on.
+                    if self.label_scrub_focuses() && stepped {
+                        let checked = cx.value().map(|value| match self.value.reborrow().validity(value) {
+                            Validity::Fix(fixed) => fixed,
+                            _ => value.clone(),
+                        });
+                        if let Some(at) = self.shown_number(checked.as_ref()) {
+                            cx.rebase_label_scrub(at);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1741,10 +1822,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         // Whether a step of this pass dropped the draft: the text outcome still reports it until the next pass, so the
         // later moves of the pass step on from the value that step set.
         let mut dropped = false;
-        // An options bar's field takes no step from Ctrl+Up and Ctrl+Down: off macOS Ctrl is the move's `lead`, on
-        // macOS the arrow arrives plain, so the key itself is read.
         let bar = self.bar_steps;
-        let bar_ctrl = bar && cx.modifiers().ctrl;
         // Alt is no fine step in a bar's field.
         let key_fine = fine_shows && !bar;
         // On a field with a popup (a slider or presets) Alt+Up is the popup's close key, `Intent::Close`; an open
@@ -1755,7 +1833,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 self.step_by(cx, 1, 1.0, false, true);
             }
         }
-        while let Some((mv, mods, keyed)) = cx.intents().take_keyed_move() {
+        while let Some((mv, mods, keyed, pressed)) = cx.intents().take_pressed_move() {
             // Left and Right belong to the text caret, including Command+Left and Command+Right.
             let (mv, mods) = if self.shift_fine_arrows && key_fine && !self.dialog_step_keys && !keyed {
                 crate::value_drag::fine_arrow_move(mv, mods, cx.env.os().is_mac())
@@ -1772,7 +1850,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 continue;
             }
             let vertical = matches!(mv, NavMove::Up | NavMove::Down);
-            if bar && bar_skips(mv, mods.lead || bar_ctrl) {
+            // An options bar's field takes no step from Ctrl+Up and Ctrl+Down: off macOS Ctrl is the move's `lead`, on
+            // macOS the arrow arrives plain, so the modifiers of its own press are read.
+            let ctrl = mods.lead || pressed.ctrl;
+            if bar && bar_skips(mv, ctrl) {
                 continue;
             }
             let Some((notches, scale)) = self.move_step(mv, mods, keyed, key_fine) else { continue };
@@ -1781,7 +1862,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 // dropping the draft below ends the run without putting back the value from before it.
                 cx.commit();
             }
-            let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty, (bar || self.dialog_step_keys) && vertical);
+            let adds_ten = self.shift_adds_ten && mods.extend && !(mods.fine || ctrl);
+            let as_is = (bar || self.dialog_step_keys || adds_ten) && vertical;
+            let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty, as_is);
             if from_typed {
                 // A draft that is no value goes: the step starts from blank or the applied value, and its text
                 // replaces the draft.
@@ -2067,7 +2150,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.options.step_parts = STEP_HALVES;
         // A refused letter goes before it reaches the text, so it neither replaces the selection nor moves the caret.
         let refuses_letters = self.refuse_letters || self.codec.as_ref().is_some_and(NumberCodec::refuses_letters);
-        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal || refuses_letters;
+        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal || self.refuse_typed_letters || refuses_letters;
         self.options.steps_draft = self.applies_on_commit;
         let enter = cx.env.get::<NumberEnter>();
         self.options.submits |= enter == NumberEnter::Commits;
@@ -2206,7 +2289,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         if let Some(range) = self.popup_slider.as_ref().filter(|_| self.track > 0.0) {
             let mut shown = range.start() * scale..=range.end() * scale;
             if self.whole_only {
-                let (low, high) = whole_bounds(shown.start().min(*shown.end()).max(rule.low), shown.start().max(*shown.end()).min(rule.high));
+                let (start, end) = (shown.start().min(*shown.end()), shown.start().max(*shown.end()));
+                let (low, high) = whole_bounds(start.max(rule.low), end.min(rule.high), scale);
                 if low > high {
                     return Some(scrub);
                 }
@@ -2259,9 +2343,16 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 list.open(cx);
             }
         }
+        if self.label_scrub_focuses() {
+            cx.focus_from_label_scrub();
+        }
         let rule = self.rule();
-        let fine_shows = !self.whole_steps
-            && if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { self.decimals() >= decimals_for_step(rule.step / LARGE_STEPS) };
+        // `decimals_for_step` counts to twelve places, so a tenth under one unit of the last shown place, which rounding
+        // can lose, is told by its size. A stepper moves by amounts of its own, which the field's step does not tell.
+        let (tenth, decimals) = (rule.step / LARGE_STEPS, self.decimals());
+        let units = tenth * 10f64.powi(decimals as i32);
+        let tenth_shows = decimals >= decimals_for_step(tenth) && (units >= 1.0 - f64::from(f32::EPSILON) || self.stepper.is_some());
+        let fine_shows = !self.whole_steps && if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { tenth_shows };
         // A field that commits typed text applies its draft before any step (the text part does it in this pass); a
         // draft that does not parse stays, and no step source changes the value under it, as the keys do not.
         let refused = self.commit_typed && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
@@ -2290,6 +2381,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.wheel_move(cx, &rule, fine_shows, refused);
         if let Some(next) = cx.intents().take_set_value().filter(|v| !self.round_trip_f32 || (v.is_finite() && (*v as f32).is_finite())) {
             self.stepped = true;
+            self.step_ran = false;
             if cx.in_wheel_run() {
                 cx.commit();
             }
@@ -2316,6 +2408,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         if let Some(range) = self.popup_slider.clone() {
             self.show_slider(ui, cx, &range);
+        } else {
+            self.end_removed_slider(cx);
         }
     }
 
@@ -2432,7 +2526,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             .flatten()
             .map(|before| self.range_alert(before, Some(before)));
         NumberOutput {
+            // The slider's gesture can stay open over passes in which it edits nothing.
+            slid: self.slid && !edit.events.is_empty(),
             edit,
+            stepped: self.step_ran,
             preset: self.picked,
             preset_preview: self.preset_preview,
             typed_unit: committed.and_then(|note| note.unit).and_then(UnitKind::from_tag),

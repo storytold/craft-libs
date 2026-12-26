@@ -3,7 +3,7 @@
 
 use std::{
     cell::Cell,
-    fs::{self, File, OpenOptions, Permissions, TryLockError},
+    fs::{self, File, Permissions, TryLockError},
     io::{self, Read},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -44,7 +44,7 @@ impl Disk {
     /// third lock a fresh file.
     pub fn lock(&self, timeout: Duration) -> Result<File, LockError> {
         fs::create_dir_all(&self.dir).map_err(LockError::Io)?;
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(self.dir.join(LOCK)).map_err(LockError::Io)?;
+        let file = craft_atomic::open_lock_file(&self.dir.join(LOCK)).map_err(LockError::Io)?;
         let start = Instant::now();
         loop {
             match file.try_lock() {

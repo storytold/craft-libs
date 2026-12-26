@@ -1,6 +1,6 @@
 [package]
 name = "craft-wayland"
-description = "The Wayland calls that need `unsafe` (unmapping a window, reading pen tablet events on its connection), behind a safe API, so no other crate allows `unsafe`."
+description = "The Wayland calls that need `unsafe` (unmapping a window, reading pen tablet events and Caps Lock on its connection), behind a safe API, so no other crate allows `unsafe`."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,6 +15,7 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 # The tablet v2 protocol (stable) and cursor-shape v1, for the pen reader. wayland-protocols builds cursor-shape v1 only
 # with both `staging` and `unstable`; 0.32.7 is the first whose cursor shapes include `DndAsk` and `AllResize`.
 wayland-protocols = { version = "0.32.7", features = ["client", "staging", "unstable"] }
+# Older compositors offer the wlroots data-control protocol in place of ext-data-control.
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # The pen reader's bounded wait on the connection's socket, the shared memory of its fallback cursor, and the clipboard's non-blocking pipes.
 rustix = { version = "1", features = ["event", "fs", "net", "pipe"] }
@@ -36,5 +37,6 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures
 cognitive_complexity = "deny"
 too_many_arguments = "deny"
 wildcard_imports = "deny"
+while_float = "deny"
 dbg_macro = "warn"
 todo = "warn"

@@ -141,12 +141,16 @@ pub fn painter(ctx: &Context) -> egui::Painter {
 /// mark on that canvas: the whole outline goes to the window only while it lies inside the region with no layer above
 /// the region's over it. Otherwise its ring paints on the region's layer clipped to the region, under the panels,
 /// menus and dialogs above it, and the window takes its marks as a too large tip's.
+///
+/// With [`cursor::BrushTipMarks::WithRing`] the window takes no marks: both cases paint the whole tip in one place, with
+/// the marks it asks for. Only a pointer that has itself left the region (a drag onto a panel) still gives the window the
+/// marks, since the region would clip them away.
 fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
     use craft_behavior::{Cursor, PaintedCursor};
     let Some(at) = areas::pointer_pos(ctx) else { return };
     let Some(Cursor::Painted(cursor)) = cursor::current(ctx).filter(|_| cursor::paints(ctx)) else { return };
-    // The hand closes while the primary or the middle button is down: a middle-button pan holds the view too.
-    let closed = pointer::frame_raw(ctx).buttons.intersects(craft_behavior::Buttons::PRIMARY | craft_behavior::Buttons::MIDDLE);
+    // The hand stays open while the primary button pans; it closes only for a middle-button pan.
+    let closed = pointer::frame_raw(ctx).buttons.contains(craft_behavior::Buttons::MIDDLE);
     let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. } | PaintedCursor::SmallTip { .. });
     let compact = is_compact(env, &cursor);
     // The compact art is fitted to the pixels of the image it goes into: the window's, or on macOS one per point, as winit
@@ -172,16 +176,20 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
             None => art.paint(painter, at),
         }
     };
+    let with_ring = tip
+        && env.get::<cursor::BrushTipMarks>() == cursor::BrushTipMarks::WithRing
+        && confined.as_ref().is_none_or(|region| shows_at(ctx, region, Rect::from_min_max(at, at)));
     if let Some(target) = target {
         if confined.is_none() && cursor::show_image(ctx, &whole, target) {
             return;
         }
-        if tip && cursor::show_image(ctx, &pointer_art(env, &cursor, closed, true), target) {
+        if tip && !with_ring && cursor::show_image(ctx, &pointer_art(env, &cursor, closed, true), target) {
             ring(painter);
             return;
         }
     }
     match confined {
+        Some(region) if with_ring => paint_in_region(ctx, region, &whole, at),
         Some(_) => {
             ring(painter);
             pointer_art(env, &cursor, closed, true).paint(painter, at);
@@ -208,6 +216,11 @@ fn pixel_center(at: Pos2, pixels_per_point: f32) -> Pos2 {
 /// Whether `art` at the pointer `at` lies inside `region` with no layer above the region's layer over it.
 fn shows_whole(ctx: &Context, region: &cursor::CursorRegion, art: &Art, at: Pos2) -> bool {
     let Some(bounds) = art.bounds().map(|bounds| bounds.translate(at.to_vec2())) else { return true };
+    shows_at(ctx, region, bounds)
+}
+
+/// Whether `bounds` lies inside `region` with no layer above the region's layer over it.
+fn shows_at(ctx: &Context, region: &cursor::CursorRegion, bounds: Rect) -> bool {
     region.clip.contains_rect(bounds) && !areas::rects_over(ctx, region.layer, &[]).iter().any(|over| over.intersects(bounds))
 }
 
@@ -234,12 +247,14 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
                 (Some(beside), mark) => {
                     let line = match mark {
                         DropMark::Line { from, to } => Some([from, to]),
-                        DropMark::Region { line, .. } => line,
+                        DropMark::Region { line, .. } | DropMark::Slot { line, .. } | DropMark::Tabs { line, .. } => line,
                         _ => None,
                     };
                     chip.show_beside(beside.clear, line);
                 }
-                (None, DropMark::Region { area, line }) => chip.show_in(area, line),
+                (None, DropMark::Region { area, line } | DropMark::Slot { area, line } | DropMark::Tabs { area, line, .. }) => {
+                    chip.show_in(area, line)
+                }
                 (None, _) => {}
             }
         }
@@ -495,9 +510,32 @@ fn mark_half(tokens: &UiTokens, ppp: f32) -> f32 {
     width / 2.0 + halo
 }
 
+/// The line from `from` to `to`, moved across its direction to lie inside `inner` (`window` shrunk by the mark's reach);
+/// its ends stay as they are. A line that lies outside `window` itself belongs to another window's space: it stays
+/// where it is, for the painter to clip.
+fn shifted_into(window: Rect, inner: Rect, from: Pos2, to: Pos2) -> (Pos2, Pos2) {
+    // `max` before `min`: a window too small for the band has its edges crossed, which `clamp` would panic on.
+    if (to.x - from.x).abs() >= (to.y - from.y).abs() {
+        if from.y < window.top() || from.y > window.bottom() {
+            return (from, to);
+        }
+        let y = from.y.max(inner.top()).min(inner.bottom());
+        (Pos2::new(from.x, y), Pos2::new(to.x, y))
+    } else {
+        if from.x < window.left() || from.x > window.right() {
+            return (from, to);
+        }
+        let x = from.x.max(inner.left()).min(inner.right());
+        (Pos2::new(x, from.y), Pos2::new(x, to.y))
+    }
+}
+
 /// The drop mark: bands of the drop rule on a halo of the panel surface one thin stroke wide, so the mark reads over
 /// any content. An area mark is the same band along the inside of its rect; a region is also washed with the rule's
-/// colour, so the area the payload takes reads as one piece, and carries its line band.
+/// colour, so the area the payload takes reads as one piece, and carries its line band. A slot paints its line alone,
+/// moved in from the window's edge so the whole band shows (a line outside the window stays where it is and is
+/// clipped); a tab join paints the group's outline, its tab strip tinted
+/// with the rule's colour, and its line.
 fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
     let look = rule_look(tokens, RuleKind::DropMark);
     let ppp = painter.ctx().pixels_per_point();
@@ -512,6 +550,15 @@ fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
         DropMark::Into(rect) => outline(rect).collect(),
         DropMark::Region { area, line } => {
             painter.rect_filled(area, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::WASH));
+            outline(area).chain(line.map(|[from, to]| (from, to))).collect()
+        }
+        DropMark::Slot { line, .. } => {
+            let window = painter.ctx().content_rect();
+            let inner = window.shrink(half);
+            line.map(|[from, to]| shifted_into(window, inner, from, to)).into_iter().collect()
+        }
+        DropMark::Tabs { area, strip, line } => {
+            painter.rect_filled(strip, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::TINT));
             outline(area).chain(line.map(|[from, to]| (from, to))).collect()
         }
         DropMark::None => return,

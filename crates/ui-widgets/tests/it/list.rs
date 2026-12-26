@@ -790,6 +790,54 @@ fn pointer_commands_name_the_thumbnail_and_leave_the_selection() {
     assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Selection { .. })), "the selection is left alone");
 }
 
+/// A Shift click on a thumbnail that picks ranges as one on the row's label does. In a list whose picks are kept beside
+/// the current item, it leaves the lead, which the host follows, so the range starts at the current item.
+#[trial]
+fn a_shift_click_on_a_picking_thumbnail_ranges_from_before_the_press() {
+    use craft_behavior::SelectionChange;
+    use craft_ui::contract::SelectMode;
+    use craft_ui::list::ThumbSize;
+    use egui::{Modifiers, Rect};
+    use std::cell::Cell;
+    for beside in [false, true] {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let thumbs = Rc::new(RefCell::new([Rect::NOTHING; 3]));
+        let (held, painted) = (seen.clone(), thumbs.clone());
+        let current = Cell::new(0_usize);
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let mut list = List::new("Pages").select(SelectMode::Multi).thumb_modified_picks(true).picks_beside_current(beside);
+            if beside {
+                list = list.current(Some(current.get()));
+            }
+            let out = list.show_items(ui, &source, &mut |key, _| {
+                let (at, painted) = (*key, painted.clone());
+                ListRow::new(NAMES[*key]).thumb(ThumbSize::Medium, move |_, rect| painted.borrow_mut()[at] = rect)
+            });
+            for event in &out.events {
+                if let CollectionEvent::LeadMoved { key, .. } = event {
+                    current.set(*key);
+                }
+            }
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.settle();
+        let thumb = thumbs.borrow()[2].center();
+        fixture.hold(Modifiers::SHIFT).click_at(thumb).settle();
+        fixture.hold(Modifiers::NONE);
+        let picked: Vec<Vec<usize>> = seen
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => Some(keys.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(picked, [vec![0, 1, 2]], "beside current {beside}: the range starts before the row clicked");
+    }
+}
+
 /// A thumbnail that acts as a button (a layer's content, which opens its effect stack) takes keyboard focus as a
 /// button that reads out the expanded state its host gives; Enter there is its click, and the focus stays on it
 /// through the host's change; the menu key there asks for the row's menu and names the thumbnail, as a right-click on
@@ -798,7 +846,8 @@ fn pointer_commands_name_the_thumbnail_and_leave_the_selection() {
 fn a_thumbnail_button_takes_the_focus_enter_and_the_menu_key() {
     use craft_ui::contract::Role;
     use craft_ui::list::{ThumbSize, ThumbTarget};
-    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::testing::focus::{AccessActionKind, key_release};
+    use craft_ui::testing::input::{key_press, key_repeat};
     use egui::{Key, Modifiers};
     use std::cell::Cell;
     let seen = Rc::new(RefCell::new(Vec::new()));
@@ -832,8 +881,11 @@ fn a_thumbnail_button_takes_the_focus_enter_and_the_menu_key() {
     fixture.access(AccessActionKind::Focus, &thumb).settle();
     assert_eq!(fixture.tree().focused_key(), thumb.node, "the thumbnail takes the focus");
 
-    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]).settle();
     assert!(open.get(), "Enter on the focused thumbnail is its click");
+    fixture.frame(vec![key_repeat(Key::Enter, Modifiers::NONE)]).settle();
+    assert!(open.get(), "a repeat of the held Enter does not click it again");
+    fixture.frame(vec![key_release(Key::Enter, Modifiers::NONE)]).settle();
     let thumb = fixture.by_label(&name).expect("the thumbnail stays");
     {
         let tree = fixture.tree();
@@ -2595,6 +2647,206 @@ fn a_selected_rows_trailing_text_uses_the_selection_ink() {
     check(&fixture.frame_shapes());
 }
 
+/// The fill of the plate `shapes` paint in `part` (none when it is clear) and the colours of the glyph there.
+fn part_look(shapes: &[egui::Shape], part: egui::Rect) -> (Option<egui::Color32>, Vec<egui::Color32>) {
+    let (mut plate, mut glyph) = (None, Vec::new());
+    for shape in shapes {
+        match shape {
+            egui::Shape::Rect(rect) if part.expand(0.5).contains_rect(rect.rect) && rect.fill.a() > 0 => plate = Some(rect.fill),
+            egui::Shape::Mesh(mesh) if part.contains(mesh.calc_bounds().center()) => {
+                glyph.extend(mesh.vertices.iter().map(|vertex| vertex.color).filter(|color| color.a() > 0));
+            }
+            egui::Shape::Path(path) if part.contains(path.visual_bounding_rect().center()) && path.fill.a() > 0 => glyph.push(path.fill),
+            _ => {}
+        }
+    }
+    glyph.dedup();
+    (plate, glyph)
+}
+
+/// The buttons at the end of a selected row (vectorcraft#14243): under the pointer and while pressed their plate is a
+/// translucent tint, so the selection's fill shows through it, and their glyph reads in the selection's ink, at rest
+/// too. A disabled one keeps the disabled ink and shows no plate.
+#[trial]
+fn a_selected_rows_part_buttons_tint_the_selection_and_read_in_its_ink() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use craft_ui::testing::pointer;
+    for mode in [Mode::Dark, Mode::Light] {
+        let mut fixture = Fixture::new(|ui| {
+            let row = ListRow::new("Layer")
+                .selected(true)
+                .trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), "Options")
+                .trailing_part(TrailingPart::new(1), TrailingFace::toggle(part_icon(), false), "Solo")
+                .trailing_part(TrailingPart::new(2), TrailingFace::disclosure(false), "Effects")
+                .trailing_part(TrailingPart::new(3), TrailingFace::Icon(part_icon()), "Bake")
+                .part_enabled(TrailingPart::new(3), false);
+            craft_ui::testing::show_as_only_item(ui, row);
+        });
+        fixture.theme(mode, Contrast::Standard).settle();
+        let rest = fixture.frame_shapes();
+        let ink = ink_of(&rest, "Layer");
+        for name in ["Options", "Solo", "Effects"] {
+            let part = fixture.by_label(name).expect("the part shows").rect;
+            assert_eq!(part_look(&rest, part), (None, vec![ink]), "{name} rests in the selection's ink with no plate in {mode:?}");
+            fixture.frame(vec![pointer::moved(part.center())]).settle();
+            let (hover, glyph) = part_look(&fixture.frame_shapes(), part);
+            assert_eq!(glyph, [ink], "{name} keeps the selection's ink under the pointer in {mode:?}");
+            if name == "Effects" {
+                assert_eq!(hover, None, "a disclosure has no plate in {mode:?}");
+                continue;
+            }
+            let hover = hover.expect("a button shows its plate under the pointer");
+            assert!(hover.a() < u8::MAX, "the selection's fill shows through the plate of {name} in {mode:?}: {hover:?}");
+            fixture.frame(vec![pointer::press(part.center())]).settle();
+            let (pressed, glyph) = part_look(&fixture.frame_shapes(), part);
+            fixture.frame(vec![pointer::release(part.center())]).settle();
+            assert_eq!(glyph, [ink], "{name} keeps the selection's ink while pressed in {mode:?}");
+            let pressed = pressed.expect("a button shows its plate while pressed");
+            assert!(pressed.a() > hover.a() && pressed.a() < u8::MAX, "the press tints {name} more than the pointer in {mode:?}: {pressed:?}");
+        }
+        let off = fixture.by_label("Bake").expect("the disabled part shows").rect;
+        fixture.frame(vec![pointer::moved(off.center())]).settle();
+        let (plate, glyph) = part_look(&fixture.frame_shapes(), off);
+        assert_eq!(plate, None, "a disabled part shows no plate in {mode:?}");
+        assert!(!glyph.is_empty() && !glyph.contains(&ink), "a disabled part reads in the disabled ink in {mode:?}: {glyph:?}");
+    }
+}
+
+/// The disclosure of a selected group row, before its label, reads in the selection's ink. Under a status tone, whose
+/// fill covers the selection, it looks as it does on the same row while it is not selected.
+#[trial]
+fn a_selected_group_rows_disclosure_reads_in_the_selection_ink() {
+    let look = |selected: bool, tone: Option<craft_theme::variant::Tone>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let row = ListRow::new("Group").depth(0).group(false).selected(selected);
+            let row = if let Some(tone) = tone { row.status_tone(tone) } else { row };
+            craft_ui::testing::show_as_only_item(ui, row);
+        });
+        fixture.settle();
+        let row = fixture.by_label("Group").expect("the group row").node;
+        let part = craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), row.into(), craft_behavior::PartKey::new("disclosure"));
+        let shapes = fixture.frame_shapes();
+        (part_look(&shapes, part.expect("the disclosure")).1, ink_of(&shapes, "Group"))
+    };
+    let (glyph, ink) = look(true, None);
+    assert_eq!(glyph, [ink], "the disclosure reads in the selection's ink");
+    let toned = |selected: bool| look(selected, Some(craft_theme::variant::Tone::Bad)).0;
+    assert!(!toned(true).is_empty(), "CONTROL: the disclosure shows under a tone");
+    assert_eq!(toned(true), toned(false), "the selection under the tone does not change the disclosure");
+}
+
+/// A toggle that is on at the end of a selected row shows an off toggle's look inverted: a plate in the selection's ink,
+/// with a glyph that reads on it, also under the pointer, and dimmed while disabled. That holds too in an app whose toggles light only their glyph
+/// in the accent, which may be the selection's own color.
+#[trial]
+fn a_selected_rows_on_toggle_stands_out_from_an_off_one() {
+    use craft_ui::buttons::ActiveLook;
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    for active in [ActiveLook::Accent, ActiveLook::Ink] {
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(active);
+                },
+                |ui| {
+                    let row = ListRow::new("Track").selected(true);
+                    let row = row.trailing_part(TrailingPart::new(0), TrailingFace::toggle(part_icon(), true), "Solo");
+                    let row = row.trailing_part(TrailingPart::new(1), TrailingFace::toggle(part_icon(), true), "Arm");
+                    let row = row.part_enabled(TrailingPart::new(1), false);
+                    craft_ui::testing::show_as_only_item(ui, row);
+                },
+            );
+        });
+        fixture.settle();
+        let on = fixture.by_label("Solo").expect("the on toggle").rect;
+        let disabled = fixture.by_label("Arm").expect("the disabled on toggle").rect;
+        let rest = fixture.frame_shapes();
+        let (plate, _) = part_look(&rest, disabled);
+        assert!(plate.is_some() && plate != part_look(&rest, on).0, "{active:?}: a disabled on toggle's plate is dimmed: {plate:?}");
+        fixture.frame(vec![craft_ui::testing::pointer::moved(on.center())]).settle();
+        for (state, shapes) in [("at rest", rest), ("under the pointer", fixture.frame_shapes())] {
+            let (plate, glyph) = part_look(&shapes, on);
+            let plate = plate.expect("the on toggle's plate");
+            assert_eq!(plate, ink_of(&shapes, "Track"), "{active:?}: the plate is in the selection's ink {state}");
+            let [glyph] = glyph[..] else { panic!("{active:?}: the glyph has one color {state}: {glyph:?}") };
+            let contrast = craft_theme::contrast_ratio(glyph.into(), plate.into());
+            let least = craft_theme::non_text_contrast_min(craft_theme::Contrast::Standard);
+            assert!(contrast >= least, "{active:?}: the glyph {glyph:?} reads on the plate {plate:?} {state}: {contrast}");
+        }
+    }
+}
+
+/// A status tone fills its row over the selection, so a part's button there looks as it does on the same row while it
+/// is not selected.
+#[trial]
+fn a_status_row_keeps_its_part_buttons_look_when_it_is_selected() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    let look = |selected: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let row = ListRow::new("Brush").status_tone(craft_theme::variant::Tone::Bad).selected(selected);
+            let row = row.trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), "Options");
+            craft_ui::testing::show_as_only_item(ui, row);
+        });
+        fixture.settle();
+        let part = fixture.by_label("Options").expect("the part shows").rect;
+        fixture.frame(vec![craft_ui::testing::pointer::moved(part.center())]).settle();
+        part_look(&fixture.frame_shapes(), part)
+    };
+    let selected = look(true);
+    assert!(selected.0.is_some() && !selected.1.is_empty(), "CONTROL: the button shows its plate and glyph: {selected:?}");
+    assert_eq!(selected, look(false), "the selection under the tone does not change the button");
+}
+
+/// A part's button on the highlighted row of a command list tints the highlight and reads in its ink.
+#[trial]
+fn a_part_button_tints_the_highlight_of_a_command_row() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::options("Commands").show_items(ui, &source, &mut |key, _| {
+            let row = ListRow::new(NAMES[*key]).option().command_row();
+            row.trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), format!("Pin {key}"))
+        });
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    let part = fixture.by_label("Pin 0").expect("the part shows").rect;
+    fixture.frame(vec![craft_ui::testing::pointer::moved(part.center())]).settle();
+    let shapes = fixture.frame_shapes();
+    let (plate, glyph) = part_look(&shapes, part);
+    assert!(plate.is_some_and(|plate| plate.a() < u8::MAX), "the highlight shows through the plate: {plate:?}");
+    assert_eq!(glyph, [ink_of(&shapes, NAMES[0])], "the glyph reads in the highlight's ink");
+}
+
+/// The chosen row of a radio list has no fill of its own, so a part's button there looks as on a row that is not chosen.
+#[trial]
+fn a_radio_lists_chosen_row_keeps_its_part_buttons_look() {
+    use craft_ui::list::{ChosenOption, TrailingFace, TrailingPart};
+    let look = |chosen: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let row = ListRow::new("Option").option().selected(chosen);
+            let row = row.trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), "Pin");
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(ChosenOption::Radio);
+                },
+                |ui| {
+                    craft_ui::testing::show_as_only_item(ui, row);
+                },
+            );
+        });
+        fixture.settle();
+        let part = fixture.by_label("Pin").expect("the part shows").rect;
+        part_look(&fixture.frame_shapes(), part).1
+    };
+    let chosen = look(true);
+    assert!(!chosen.is_empty(), "CONTROL: the button shows its glyph");
+    assert_eq!(chosen, look(false), "the choice does not change the button");
+}
+
 /// A disabled row's text takes the disabled ink, in a list row and an option row alike.
 #[trial]
 fn a_disabled_row_paints_its_text_in_the_disabled_ink() {
@@ -2610,6 +2862,69 @@ fn a_disabled_row_paints_its_text_in_the_disabled_ink() {
     let (enabled, disabled, option) = (ink_of(&shapes, "Alpha"), ink_of(&shapes, "Beta"), ink_of(&shapes, "Gamma"));
     assert_ne!(disabled, enabled, "a disabled row's text is not in the enabled ink");
     assert_eq!(option, disabled, "an option row and a list row share the disabled ink");
+}
+
+/// A disabled table shows its rows and its column headers, the sorted one too, in the ink of a row that is disabled
+/// itself; an enabled table shows only that row in it.
+#[trial]
+fn a_disabled_table_paints_its_rows_and_headers_in_the_disabled_ink() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSort, ColumnSpec};
+    use craft_ui::table::Table;
+
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const SIZE: ColumnKey = ColumnKey::new("size");
+    for enabled in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let columns =
+                vec![ColumnSpec::new(NAME, "Name", ColumnWidth::Controls(6.0)), ColumnSpec::new(SIZE, "Size", ColumnWidth::Controls(4.0)).sortable()];
+            let source = keyed(&[0_usize, 1], |key: &usize| *key);
+            let table = Table::new("Files", columns).sort(Some(ColumnSort::ascending(SIZE))).enabled(enabled);
+            let _ = table.show_items(ui, &source, &mut |key, icx| ListRow::new(NAMES[*key]).cells(icx.cells()).enabled(*key == 0));
+        });
+        fixture.room(Vec2::new(400.0, 200.0)).settle();
+        let shapes = fixture.frame_shapes();
+        let off = ink_of(&shapes, NAMES[1]);
+        for text in [NAMES[0], "Name", "Size"] {
+            assert_eq!(ink_of(&shapes, text) == off, !enabled, "{text} in a table that is enabled: {enabled}");
+        }
+        let header = fixture.by_label("Size").expect("the sorted header is exposed").rect;
+        let arrow = shapes.iter().find_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if header.contains(mesh.calc_bounds().center()) => mesh.vertices.first().map(|vertex| vertex.color),
+            _ => None,
+        });
+        assert_eq!(arrow, Some(ink_of(&shapes, "Size")), "the sort arrow is in its label's ink in a table that is enabled: {enabled}");
+    }
+}
+
+/// A row's own button reports no press while its list is disabled.
+#[trial]
+fn a_row_button_of_a_disabled_list_takes_no_press() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use std::cell::Cell;
+    let enabled = Rc::new(Cell::new(true));
+    let gate = enabled.clone();
+    let seen: Events = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        let out = List::new("Artboards").enabled(gate.get()).show_items(ui, &source, &mut |key, _| {
+            let face = TrailingFace::Icon(craft_ui::primitives::IconSpec::svg(craft_behavior::IconId::new("settings")));
+            ListRow::new(NAMES[*key]).trailing_part(TrailingPart::new(0), face, "Options")
+        });
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(320.0, 200.0)).settle();
+    for (on, presses) in [(true, 1), (false, 0)] {
+        enabled.set(on);
+        fixture.settle();
+        let button = fixture.by_label("Options").expect("the row's button is exposed");
+        assert_eq!(fixture.tree().is_disabled_key(button.node), !on, "the button's node in a list that is enabled: {on}");
+        seen.borrow_mut().clear();
+        fixture.click(&button).settle();
+        let pressed = seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))).count();
+        assert_eq!(pressed, presses, "a click on the button of a list that is enabled: {on}");
+    }
 }
 
 /// A right-click on the empty space below the rows asks for the list's own menu, not a row's, and leaves the selection
@@ -3018,6 +3333,51 @@ fn fitted_thumbnails_keep_their_shape_and_stand_the_row_by_the_picture() {
     assert!(label_x("Tall") < label_x("Wide"), "the label follows a narrow picture");
     let shift = clipped.left() - wide.left();
     assert!(near(shift, (square.width() + 2.0) / 2.0), "a clipped thumbnail moves right by half its box: {shift}");
+}
+
+/// A clipped row's mark points down at the row it is clipped to, in both reading directions (photocraft#23071), its
+/// arm toward the thumbnail, on whichever side of the mark `leading_first` puts it.
+#[trial]
+fn a_clipped_rows_arrow_points_down_at_its_base() {
+    use craft_ui::list::ThumbSize;
+    for (rtl, leading_first, pictured) in [false, true].into_iter().flat_map(|rtl| [(rtl, false, true), (rtl, true, true), (rtl, true, false)]) {
+        let picture = Rc::new(RefCell::new(egui::Rect::NOTHING));
+        let painted = picture.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let source = keyed(&[0_usize], |key: &usize| *key);
+            let _ = List::new("Layers").show_items(ui, &source, &mut |_, _| {
+                let row = ListRow::new("Clipped").clipped(true).leading_first(leading_first);
+                if !pictured {
+                    return row;
+                }
+                let paint = painted.clone();
+                row.thumb(ThumbSize::Small, move |_, rect| *paint.borrow_mut() = rect)
+            });
+        });
+        if rtl {
+            fixture.direction(craft_i18n::Direction::Rtl);
+        }
+        fixture.settle();
+        let case = format!("right to left {rtl}, leading first {leading_first}, pictured {pictured}");
+        let paths: Vec<Vec<egui::Pos2>> = fixture
+            .frame_shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Path(path) if !path.closed && path.points.len() == 3 => Some(path.points),
+                _ => None,
+            })
+            .collect();
+        let [shaft, head] = paths.as_slice() else { panic!("{case}: the mark is a bent shaft and an arrowhead: {paths:?}") };
+        let tip = head[1];
+        assert!(tip.y > head[0].y && tip.y > head[2].y, "{case}: the head points down: {head:?}");
+        assert!(shaft[2].distance(tip) < 0.5 && shaft[0].y < tip.y, "{case}: the shaft comes down to the tip: {shaft:?} {head:?}");
+        // Without a leading part `leading_first` moves nothing, and the arm reaches toward the label.
+        assert_eq!(shaft[0].x < tip.x, rtl != (leading_first && pictured), "{case}: the arm's side: {shaft:?}");
+        if pictured {
+            let thumb = picture.borrow().center().x;
+            assert_eq!(shaft[0].x < tip.x, thumb < tip.x, "{case}: the arm is on the thumbnail's side: {shaft:?} {thumb}");
+        }
+    }
 }
 
 /// `thumb_scale` scales fitted thumbnails as it does others: scaled to nothing a fitted thumbnail is not drawn, and a
@@ -3679,6 +4039,90 @@ fn a_rename_editor_selects_the_name_once_keeps_the_caret_and_escape_cancels() {
     assert_eq!(edits(&seen), [(0, String::from("Özet"))], "typing replaces the whole multibyte name");
 }
 
+/// A right click in the open rename field opens the field's own edit menu and not the row's (photocraft#28447): the
+/// field and what was typed stay under it, Escape closes only the menu, and the menu's rows edit the name.
+#[trial]
+fn a_right_click_in_the_rename_field_opens_its_edit_menu_and_keeps_the_rename() {
+    use craft_ui::testing::focus::egui_focused;
+    use craft_ui::testing::pointer;
+    use egui::{Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    let row = fixture.by_label(NAMES[0]).expect("the first row shows").rect.center();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let field = egui_focused(fixture.ctx()).expect("the rename field takes the focus");
+    fixture.type_text("Cover").settle();
+    let right_click = |fixture: &mut Fixture| {
+        fixture.advance(1.0);
+        fixture.frame(vec![pointer::moved(row), pointer::secondary(row, true)]);
+        fixture.frame(vec![pointer::secondary(row, false)]).settle();
+    };
+    let ended = |seen: &Events| {
+        seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Rename(EditEvent::Commit { .. } | EditEvent::Cancel { .. })))
+    };
+
+    right_click(&mut fixture);
+    assert!(fixture.by_label("Select All").is_some(), "the edit menu opens over the field: {:?}", seen.borrow());
+    assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::ContextMenu(_))), "the row asks for no menu: {:?}", seen.borrow());
+    assert_eq!(fixture.tree().value(field), Some("Cover"), "the typed name stays in the field under the menu");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Select All").is_none(), "Escape closes the menu");
+    assert_eq!(egui_focused(fixture.ctx()), Some(field), "the field has the focus back");
+    assert!(!ended(&seen), "the rename still runs: {:?}", seen.borrow());
+    assert_eq!(fixture.tree().value(field), Some("Cover"), "the typed name stays in the field after the menu closes");
+
+    right_click(&mut fixture);
+    let all = fixture.by_label("Select All").expect("the edit menu opens again");
+    fixture.click(&all).settle();
+    fixture.type_text("Back").key(Key::Enter, Modifiers::NONE).settle();
+    let committed: Vec<String> = seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(after.name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(committed, ["Back"], "Select All selected the typed name, which the typing replaced");
+}
+
+/// The edit menu of a rename field closes (Escape) while the focus is elsewhere: the rename ends with a blur cancel
+/// with no input after the close, in the pass that follows the menu's last one.
+#[trial]
+fn a_rename_ends_by_itself_when_its_edit_menu_closes_with_the_focus_elsewhere() {
+    use craft_behavior::CancelReason;
+    use craft_ui::testing::pointer;
+    let (mut fixture, seen) = rig(|_| None);
+    let row = fixture.by_label(NAMES[0]).expect("the first row shows").rect.center();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    fixture.type_text("Cover").settle();
+    fixture.advance(1.0);
+    fixture.frame(vec![pointer::moved(row), pointer::secondary(row, true)]);
+    fixture.frame(vec![pointer::secondary(row, false)]).settle();
+    assert!(fixture.by_label("Select All").is_some(), "the edit menu opens over the field");
+    fixture.ctx().memory_mut(|memory| {
+        if let Some(focused) = memory.focused() {
+            memory.surrender_focus(focused);
+        }
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Select All").is_some(), "the menu stays open while the focus is elsewhere");
+    fixture.advance(1.0);
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+    let mut passes = 0;
+    while fixture.repaint_delay().is_some() && passes < 64 {
+        fixture.advance(0.05);
+        fixture.idle(1);
+        passes += 1;
+    }
+    let blurred = |seen: &Events| {
+        seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Rename(EditEvent::Cancel { reason: CancelReason::Blur, .. })))
+    };
+    assert!(fixture.by_label("Select All").is_none(), "the menu is gone after {passes} passes");
+    assert!(blurred(&seen), "the rename ended without further input, after {passes} passes: {:?}", seen.borrow());
+}
+
 /// With `rename_selects_name`, the rename field selects a name without its extension, so typing keeps the extension; a
 /// name with no dot, or with only a leading one, is selected whole. Without it, the whole name is selected.
 #[trial]
@@ -3714,6 +4158,107 @@ fn a_rename_editor_can_select_the_name_without_its_extension() {
     assert_eq!(renamed(true, 1).as_deref(), Some("Region"), "a name with no dot is selected whole");
     assert_eq!(renamed(true, 2).as_deref(), Some("Region"), "a leading dot is part of the name");
     assert_eq!(renamed(false, 0).as_deref(), Some("Region"), "without the option, the whole name is selected");
+}
+
+/// The names a list rig's renames committed, in order.
+fn renamed(seen: &Events) -> Vec<String> {
+    seen.borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(after.name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Shift+Enter in a rename field commits the name and selects it again in the field, which keeps the focus: what is
+/// typed next, composed text included, replaces the name. The selection is made once, so a caret moved after it stays.
+#[trial]
+fn typing_after_shift_enter_in_a_rename_replaces_the_committed_name() {
+    use craft_ui::testing::input::key_press;
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().type_text("First");
+    // The next text is in the frame right after the Enter's, the one that selects the name.
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT), key_press(Key::Enter, Modifiers::SHIFT)]);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE), Event::Text("Second".to_owned())]);
+    fixture.key(Key::Enter, Modifiers::SHIFT).settle();
+    assert_eq!(renamed(&seen), ["First", "Second"], "the text typed after Shift+Enter replaces the name");
+
+    fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "Drei".to_owned(), active_range_chars: None })]);
+    fixture.frame(vec![Event::Ime(ImeEvent::Commit("Drei".to_owned()))]).settle();
+    fixture.key(Key::Enter, Modifiers::SHIFT).settle();
+    assert_eq!(renamed(&seen).last().map(String::as_str), Some("Drei"), "composed text replaces the name");
+
+    fixture.key(Key::Home, Modifiers::NONE).idle(3);
+    fixture.type_text("Page ").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["First", "Second", "Drei", "Page Drei"], "a caret moved in the selected name stays where it was put");
+}
+
+/// Shift+Enter on a name nobody typed in commits nothing and selects the name again; Enter then ends the rename.
+#[trial]
+fn shift_enter_on_an_untouched_name_selects_it_again() {
+    use egui::{Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().key(Key::End, Modifiers::NONE).key(Key::Enter, Modifiers::SHIFT).settle();
+    assert!(renamed(&seen).is_empty(), "the name is the item's own: {:?}", seen.borrow());
+    fixture.type_text("Cover").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["Cover"], "typing replaces the whole name");
+}
+
+/// With `rename_selects_name`, Shift+Enter selects the committed name without its extension, as the opening field does.
+#[trial]
+fn shift_enter_in_a_file_rename_keeps_the_extension() {
+    use egui::{Key, Modifiers};
+    let seen: Events = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&[0_usize], |key: &usize| *key).with_text(|_| "Area.js".into());
+        let list = List::new("Files").id(list_id()).rename(true).rename_selects_name(true);
+        held.borrow_mut().extend(list.show_items(ui, &source, &mut |_, _| ListRow::new("Area.js")).events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    fixture.type_text("Region").key(Key::Enter, Modifiers::SHIFT).settle();
+    fixture.type_text("Zone").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["Region.js", "Zone.js"], "typing replaces the name and keeps its extension");
+}
+
+/// A selection a screen reader makes in the frame after Shift+Enter stands: it is newer than the name's.
+#[trial]
+fn a_screen_readers_selection_right_after_shift_enter_stands() {
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::text::{run_node, text_selection_request};
+    use egui::{Event, Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().type_text("First").settle();
+    let editor = fixture.focused_stop().map(|(owner, _)| owner).expect("the rename field has the focus");
+    let start = (run_node(editor, 0, 0), 0);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT), key_press(Key::Enter, Modifiers::SHIFT)]);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE), text_selection_request(editor, start, start)]).settle();
+    fixture.type_text("The ").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["First", "The First"], "the text goes in at the screen reader's caret");
+}
+
+/// A composition that begins in the frame of the Shift+Enter goes on at the end of the committed name, which is not
+/// selected under it, and what is typed next goes after the composed text.
+#[trial]
+fn a_composition_begun_with_shift_enter_goes_on_in_the_name() {
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::text::ime_preedit;
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().type_text("First").settle();
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT), key_press(Key::Enter, Modifiers::SHIFT), ime_preedit("X")]);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]).settle();
+    fixture.frame(vec![Event::Ime(ImeEvent::Commit("X".to_owned()))]).settle();
+    fixture.type_text("Y").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["First", "FirstXY"], "the composed and the typed text follow the name");
 }
 
 /// A part revealed on a hovered or selected row is exposed only while it shows: a screen reader finds the part of
@@ -3982,6 +4527,93 @@ fn tree_indent_step(indent: Option<craft_ui::list::TreeIndent>) -> f32 {
     label_x(NAMES[2]) - label_x(NAMES[1])
 }
 
+/// What a nesting trial adds to its row.
+type Dress = fn(ListRow<'static>) -> ListRow<'static>;
+
+/// A list `width` wide of one row named [`NAMES`]`[0]` with what `dress` adds to it, nested `depth` levels, whose rows
+/// have no disclosures.
+fn nested_without_disclosure(width: f32, depth: usize, dress: Dress) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let list = List::new("Folders").id(list_id()).rename(true).tree_leaves(craft_ui::list::TreeLeaves::NoDisclosure);
+        let _ = list.show_items(ui, &source, &mut |key, _| dress(ListRow::new(NAMES[*key]).depth(depth)));
+    });
+    fixture.room(Vec2::new(width, 200.0)).settle();
+    fixture
+}
+
+/// Where the name of the row of [`nested_without_disclosure`] is painted.
+fn nested_name(fixture: &Fixture) -> egui::Rect {
+    fixture.texts().iter().find(|text| text.text == NAMES[0]).expect("the row paints its name").rect
+}
+
+/// Under `TreeLeaves::NoDisclosure` a nested name is cut before its indent narrows, and in a row narrower than a
+/// label's standard least width it still ends inside the row.
+#[trial]
+fn a_nested_name_without_disclosures_ends_inside_a_very_narrow_row() {
+    let width = 70.0;
+    let name = nested_name(&nested_without_disclosure(width, 4, |row| row));
+    assert!(name.width() > 0.0 && name.right() <= width, "the name {name:?} ends inside a row {width} wide");
+}
+
+/// Under `TreeLeaves::NoDisclosure` a trailing field gives up its spare width before the indent narrows, so the levels
+/// keep their step beside it.
+#[trial]
+fn a_trailing_field_narrows_before_the_indent_without_disclosures() {
+    let field: Dress = |row| row.trailing_field(Narrows { common: craft_ui::contract::Common::new() }.label("Narrows"), |_| {});
+    let at = |width: f32, depth: usize| {
+        let fixture = nested_without_disclosure(width, depth, field);
+        (nested_name(&fixture).left(), fixture.by_label("Narrows").expect("the field shows").rect.width())
+    };
+    let step = at(800.0, 4).0 - at(800.0, 3).0;
+    let ((third, _), (fourth, narrowed)) = (at(180.0, 3), at(180.0, 4));
+    assert!(narrowed < at(800.0, 4).1, "the field narrows: {narrowed}");
+    assert!((fourth - third - step).abs() < 0.5, "the fourth level stands {} past the third, not {step}", fourth - third);
+}
+
+/// The editor that renames a deeply nested row takes room from the indent, so the name can be read while it is typed.
+#[trial]
+fn renaming_a_deep_row_without_disclosures_takes_room_from_the_indent() {
+    let mut fixture = nested_without_disclosure(160.0, 12, |row| row);
+    let shown = nested_name(&fixture);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let editor = fixture.by_role(craft_ui::contract::Role::TEXT_INPUT).first().expect("the rename editor").rect;
+    assert!(editor.left() < shown.left(), "the editor {editor:?} starts before the cut name {shown:?}");
+    assert!(editor.width() > 2.0 * shown.width(), "the editor {editor:?} is far wider than the cut name {shown:?}");
+}
+
+/// Wrapped lines, a progress bar and components with or in place of the name need the label's least width, so a deeply
+/// nested row that has one takes the room from its indent.
+#[trial]
+fn a_deep_row_with_more_than_a_name_takes_room_from_the_indent() {
+    use craft_behavior::ColumnKey;
+    use craft_ui::buttons::Button;
+    use craft_ui::display::Text;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const CELL: egui::Rect = egui::Rect { min: egui::Pos2::ZERO, max: egui::Pos2::new(160.0, 24.0) };
+    let plain = nested_name(&nested_without_disclosure(160.0, 12, |row| row)).left();
+    let with_name: [(&str, Dress); 3] = [
+        ("lines", |row| row.lines("Shared with everyone")),
+        ("progress", |row| row.progress(0.5)),
+        ("below", |row| row.below(Button::new("Open"), |_| {})),
+    ];
+    for (what, dress) in with_name {
+        let name = nested_name(&nested_without_disclosure(160.0, 12, dress)).left();
+        assert!(name < plain, "a name with {what} starts at {name}, before a name alone at {plain}");
+    }
+    let in_its_place: [(&str, Dress); 2] = [
+        ("label field", |row| row.label_field(Text::new("Caption"), |_| {})),
+        ("cell field", |row| row.cells(&[(NAME, CELL)]).cell_field(NAME, Text::new("Caption"), |_| {})),
+    ];
+    for (what, dress) in in_its_place {
+        let fixture = nested_without_disclosure(160.0, 12, dress);
+        let caption = fixture.texts().iter().find(|text| text.text == "Caption").expect("the component in the name's place").rect.left();
+        assert!(caption < plain, "the {what} starts at {caption}, before a name alone at {plain}");
+    }
+}
+
 /// A list whose scope sets `TreeIndent` indents a level by that many points, whatever the size set's own step; with no
 /// value (or `TreeIndent::new(0.0)`) a level keeps the size set's step, so no other list changes.
 #[trial]
@@ -4092,6 +4724,52 @@ fn a_disabled_section_heading_offers_no_expand_or_collapse() {
                 assert!(!fixture.tree().declares_key(heading.node, action), "the heading of a {denied} still offers {action:?} (open: {open})");
             }
         }
+    }
+}
+
+/// The read-only group row of a read-only list still offers Expand, and the list opens it: only edits are refused there.
+#[trial]
+fn a_read_only_lists_group_row_still_opens_from_accessibility() {
+    use craft_behavior::DisplayOrder;
+    use craft_ui::testing::access::Declared;
+    use craft_ui::testing::focus::AccessActionKind;
+    use std::cell::Cell;
+
+    struct Closed;
+    impl DisplayOrder<usize> for Closed {
+        fn len(&self) -> usize {
+            1
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn has_children(&self, _: usize) -> bool {
+            true
+        }
+        fn open(&self, _: usize) -> bool {
+            false
+        }
+    }
+    impl craft_behavior::ItemSource<usize> for Closed {}
+
+    let read_only = Rc::new(Cell::new(false));
+    let seen: Events = Rc::default();
+    let (gate, held) = (read_only.clone(), seen.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let list = List::new("Plates").tree(true).read_only(gate.get());
+        let out = list.show_items(ui, &Closed, &mut |_, _| ListRow::new("Inks").depth(0).group(false).read_only(gate.get()));
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    for on in [false, true] {
+        read_only.set(on);
+        fixture.settle();
+        let row = fixture.by_label("Inks").expect("the group row");
+        assert_eq!(fixture.tree().expanded_of(row.node), Some(false), "the row reports it is closed (read-only: {on})");
+        assert!(fixture.tree().declares_key(row.node, Declared::Expand), "the row offers Expand (read-only: {on})");
+        seen.borrow_mut().clear();
+        fixture.access(AccessActionKind::Expand, &row).settle();
+        assert!(seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Open(_))), "Expand opens the row (read-only: {on})");
     }
 }
 
@@ -5213,4 +5891,59 @@ fn a_heading_in_a_list_with_a_row_menu_shows_no_menu_button() {
     fixture.frame(vec![craft_ui::testing::pointer::moved(end)]);
     assert!(fixture.by_label(&format!("More ({})", ROWS[0])).is_none(), "a hovered heading exposes no menu button");
     assert_eq!(drawn_at(&fixture.frame_shapes(), end), 0, "a hovered heading paints no menu button");
+}
+
+/// A list of the three rows that keeps its picks beside the current item and says Tab in a rename stops at every row,
+/// with nothing picked, and the lead's moves it reports.
+fn tab_rig() -> (Fixture, Events) {
+    use craft_ui::contract::{RenameTab, SelectMode};
+    let seen: Events = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+        let list = List::new("Artboards").id(list_id()).rename(true).select(SelectMode::Multi).picks_beside_current(true);
+        let out = list.rename_tab(|_| RenameTab::Rename).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    (fixture, seen)
+}
+
+/// The keys the lead moved to in `seen`, in order.
+fn lead_moves(seen: &Events) -> Vec<usize> {
+    seen.borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::LeadMoved { key, .. } => Some(*key),
+            _ => None,
+        })
+        .collect()
+}
+
+/// In a list that keeps its picks beside the current item, a click on a row while nothing is picked changes no pick and
+/// moves only the current item. The Tab that was waiting to move it gives way to the click: the current item stays on the
+/// row the user clicked, and no rename opens. Without the click, the Tab moves it.
+#[trial]
+fn a_tab_waiting_in_a_list_with_nothing_picked_gives_way_to_a_click_on_another_row() {
+    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::testing::input::key_press;
+    let (mut fixture, seen) = tab_rig();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    seen.borrow_mut().clear();
+    fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+    assert_eq!(lead_moves(&seen).last(), Some(&1), "without a click Tab moves the current item to the next row: {:?}", seen.borrow());
+
+    let (mut fixture, seen) = tab_rig();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let row = fixture.by_label(NAMES[2]).expect("the third row");
+    seen.borrow_mut().clear();
+    fixture.frame(vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)]);
+    fixture.access(AccessActionKind::Click, &row).settle();
+    let opened = seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Rename(EditEvent::Begin { .. })));
+    assert_eq!(lead_moves(&seen).last(), Some(&2), "the current item stays on the clicked row: {:?}", seen.borrow());
+    assert!(!opened, "the Tab opens no rename of the next row: {:?}", seen.borrow());
 }

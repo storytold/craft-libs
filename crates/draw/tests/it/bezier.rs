@@ -258,6 +258,8 @@ struct State {
     canvas_tool: Option<PathTool>,
     /// Resolves this selected tool each pass, as an app does, retaining its cursor origin.
     resolved_from: Option<PathTool>,
+    /// Whether the host says a pen draft is open ([`BezierOverlay::drawing`]), if it does.
+    drawing: Option<bool>,
     /// The app-owned momentary navigation set, enabled by tests that exercise Space-to-Hand routing.
     momentary: Option<Momentary>,
     /// Passes in which that tool ran a gesture.
@@ -345,6 +347,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         tool_clicks: 0,
         canvas_tool: None,
         resolved_from: None,
+        drawing: None,
         momentary: None,
         tool_gestures: 0,
         contexts: Vec::new(),
@@ -402,6 +405,10 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 st.resolved_from.map_or(st.tool, |source| PathMode::resolve(source, craft_ui::runtime::pointer::mods(ui.ctx()), false, true).bezier);
             let overlay = match st.resolved_from {
                 Some(source) => overlay.cursor_tool(source),
+                None => overlay,
+            };
+            let overlay = match st.drawing {
+                Some(drawing) => overlay.drawing(drawing),
                 None => overlay,
             };
             let overlay = overlay
@@ -1550,6 +1557,29 @@ fn shift_keeps_an_anchor_drag_on_the_axis_or_the_diagonal() {
     }
 }
 
+// ⇧ pressed during a segment drag, under every tool that drags one: a move within the axis band stays on that
+// axis, one past it takes the shorter offset on both axes (measured, storytold/photocraft#33465).
+#[trial]
+fn shift_keeps_a_segment_drag_on_the_axis_or_the_diagonal() {
+    let cases = [((30.0, 15.0), Vec2::new(30.0, 0.0)), ((10.0, 40.0), Vec2::new(0.0, 40.0)), ((30.0, 28.0), Vec2::new(28.0, 28.0))];
+    for tool in [BezierTool::DeleteAnchor, BezierTool::Direct, BezierTool::Convert] {
+        for ((dx, dy), want) in cases {
+            let mut h = two_paths();
+            h.update(|st| st.tool = tool);
+            let segment = h.screen(p(110.0, 60.0));
+            // Convert takes no segment press with ⇧ down: it comes once the drag is under way.
+            h.press_at(segment);
+            h.move_to(segment + vec2(dx, dy) * 0.5);
+            h.fixture.hold(egui::Modifiers::SHIFT);
+            h.move_to(segment + vec2(dx, dy));
+            h.release_at(segment + vec2(dx, dy));
+            h.fixture.hold(egui::Modifiers::NONE);
+            let Some(PathEdit::BendSegment { by, .. }) = h.last_change() else { panic!("{tool:?}: a segment move: {:?}", h.last_change()) };
+            assert!((by - want).hypot() < 1e-3, "{tool:?} ({dx}, {dy}) moves {by:?}, wants {want:?}");
+        }
+    }
+}
+
 // ⇧ during a handle drag turns the handle to the nearest 45° about its anchor, also when pressed mid-drag: about 20°
 // lands on the axis, about 40° on the diagonal, and photocraft#15760's measured (-78, +140) on (-78, +78); without ⇧
 // the handle follows the pointer.
@@ -1726,8 +1756,9 @@ fn add_anchor_shows_the_pen_with_plus_over_a_segment_and_the_arrow_over_an_ancho
 
 // Add Anchor with ⌥ takes the whole subpath, as the reference application does (PhotoCraft #12709), instead of
 // turning into Delete Anchor: a click on a segment selects every anchor of its subpath and adds nothing; a drag moves
-// a copy of the subpath, which ends up selected, the source staying; a press on an anchor deletes and selects nothing;
-// there is no hover mark and the cursor is the arrow with "+" over the parts. Delete Anchor with ⌥ still adds.
+// a copy of the subpath, which ends up selected, the source staying; a drag from an anchor
+// copies it too (PhotoCraft #33085), a click on one deletes and selects nothing; there is no hover mark and the cursor
+// is the arrow with "+" over the parts. Delete Anchor with ⌥ still adds.
 #[trial]
 fn alt_under_add_anchor_selects_or_copies_the_whole_subpath() {
     use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
@@ -1774,12 +1805,46 @@ fn alt_under_add_anchor_selects_or_copies_the_whole_subpath() {
 
     let mut h = add_anchor();
     let at = h.screen(p(160.0, 60.0));
+    h.drag(at, vec2(0.0, 50.0));
+    {
+        let st = h.state.borrow();
+        assert!(matches!(st.changes.last(), Some(PathEdit::DuplicateSubpath { path: 1, subpath: 0, grabbed: Some(_), .. })), "{:?}", st.changes);
+        let subs = &st.paths[0].subpaths;
+        assert_eq!((subs.len(), &subs[0]), (2, &path_a().subpaths[0]), "the source stays");
+        assert_eq!(st.selection, sel(1, &[(1, 0), (1, 1), (1, 2), (1, 3)]), "the copy is selected");
+    }
+
+    let mut h = add_anchor();
     click(&mut h, at);
     {
         let st = h.state.borrow();
         assert!(st.deletes.is_empty() && st.changes.is_empty(), "{:?} {:?}", st.deletes, st.changes);
         assert_eq!(st.selection, PathSelection::default());
     }
+
+    // A press that began with ⇧ too does nothing for the whole press, whatever keys are held when the drag starts; one
+    // that began with ⌥ alone keeps copying when ⇧ joins it.
+    let alt_shift = egui::Modifiers { alt: true, shift: true, ..egui::Modifiers::NONE };
+    let mut h = add_anchor();
+    h.fixture.hold(alt_shift);
+    h.press_at(at);
+    h.fixture.hold(egui::Modifiers::ALT);
+    h.move_to(at + vec2(0.0, 25.0));
+    h.move_to(at + vec2(0.0, 50.0));
+    h.release_at(at + vec2(0.0, 50.0));
+    {
+        let st = h.state.borrow();
+        assert!(st.changes.is_empty() && st.seen.is_empty(), "{:?} {:?}", st.changes, st.seen);
+        assert_eq!(st.paths, [path_a(), path_b()]);
+    }
+
+    let mut h = add_anchor();
+    h.press_at(at);
+    h.fixture.hold(alt_shift);
+    h.move_to(at + vec2(0.0, 25.0));
+    h.move_to(at + vec2(0.0, 50.0));
+    h.release_at(at + vec2(0.0, 50.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::DuplicateSubpath { path: 1, grabbed: Some(_), .. })), "{:?}", h.last_change());
 
     let mut h = two_paths();
     h.update(|st| st.tool = BezierTool::DeleteAnchor);
@@ -3260,6 +3325,48 @@ fn delete_anchor_cursor_matches_the_shown_hit_and_modifiers() {
     assert_eq!(at(&mut h, empty, egui::Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::Crosshair)));
 }
 
+// The overlay covers the canvas while ⌘ makes the pens Direct Selection, so off the paths it shows the hollow arrow the
+// Pen shows without a path (storytold/photocraft#27211). Over the parts, with ⌥ too and on an open draft nothing changes.
+// A host that shows other paths taking no copies (finished Type Paths) says whether a draft is open.
+#[trial]
+fn command_with_a_pen_shows_the_hollow_arrow_off_the_paths() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let command = egui::Modifiers::COMMAND;
+    let empty = p(320.0, 250.0);
+    let at = |h: &mut Harness, point: Point, mods: egui::Modifiers| {
+        let screen = h.screen(point);
+        h.fixture.hold(mods).frame(vec![pointer::moved(screen)]).frame(Vec::new());
+        let cursor = craft_ui::runtime::cursor::current(h.fixture.ctx());
+        h.fixture.hold(egui::Modifiers::NONE);
+        cursor
+    };
+    let hollow = Some(Cursor::Painted(PaintedCursor::arrow(true)));
+    for source in [PathTool::Pen, PathTool::Curvature] {
+        let mut h = two_paths();
+        h.update(|st| st.resolved_from = Some(source));
+        assert_eq!(at(&mut h, empty, command), hollow, "{source:?}");
+        assert_ne!(at(&mut h, empty, egui::Modifiers::NONE), hollow, "{source:?}: ⌘ released");
+        assert_ne!(at(&mut h, empty, command | egui::Modifiers::ALT), hollow, "{source:?}: ⌘⌥");
+        for part in [p(160.0, 60.0), p(110.0, 60.0)] {
+            assert_ne!(at(&mut h, part, command), hollow, "{source:?}: over {part:?}");
+        }
+        h.update(|st| st.precise = true);
+        assert_eq!(at(&mut h, empty, command), Some(Cursor::Painted(PaintedCursor::Crosshair)), "{source:?}: precise");
+        h.update(|st| {
+            st.precise = false;
+            st.paths.last_mut().expect("two paths").copies = false;
+        });
+        assert_ne!(at(&mut h, empty, command), hollow, "{source:?}: an open draft");
+        h.update(|st| st.drawing = Some(false));
+        assert_eq!(at(&mut h, empty, command), hollow, "{source:?}: a finished path that takes no copies");
+        h.update(|st| {
+            st.drawing = Some(true);
+            st.paths.last_mut().expect("two paths").copies = true;
+        });
+        assert_ne!(at(&mut h, empty, command), hollow, "{source:?}: a draft the host says is open");
+    }
+}
+
 // The app resolves modifiers before building the overlay: Command/Ctrl edits with Direct, while the selected
 // Delete Anchor tool still owns the black-arrow cursor. The older cursor trial kept Delete as the edit tool.
 #[trial]
@@ -3315,6 +3422,75 @@ fn resolved_delete_anchor_keeps_its_cursor_without_changing_direct_edits() {
     assert_eq!(st.paths[0].subpaths[0].knots.len(), before[0].subpaths[0].knots.len());
     assert!(near(st.paths[0].subpaths[0].knots[1].anchor, anchor + Vec2::new(20.0, 10.0)), "Command drags the anchor with Direct Selection");
     assert_eq!((st.seen.first(), st.seen.last()), (Some(&Seen::Begin), Some(&Seen::Commit)));
+}
+
+// A drag does what its press began, so the keys pressed or released while it runs leave its cursor alone (PhotoCraft
+// #27047); the release gives the cursor back to the keys held then.
+#[trial]
+fn a_drag_keeps_the_cursor_of_its_press_until_the_release() {
+    use egui::Modifiers;
+    let now = |h: &Harness| craft_ui::runtime::cursor::current(h.fixture.ctx());
+    let (none, alt, cmd) = (Modifiers::NONE, Modifiers::ALT, Modifiers::COMMAND);
+    let (anchor, handle, segment) = (p(260.0, 60.0), p(290.0, 100.0), p(110.0, 60.0));
+    // The tool, the part pressed, the keys at the press and the keys during the drag.
+    let cases = [
+        (PathTool::AddAnchor, segment, none, alt),
+        (PathTool::AddAnchor, segment, none, cmd),
+        (PathTool::AddAnchor, segment, alt, none),
+        (PathTool::AddAnchor, segment, cmd, none),
+        (PathTool::AddAnchor, anchor, none, alt),
+        (PathTool::AddAnchor, handle, none, alt),
+        (PathTool::DeleteAnchor, segment, none, alt),
+        (PathTool::DeleteAnchor, segment, alt, none),
+        (PathTool::DeleteAnchor, segment, cmd, none),
+        (PathTool::DeleteAnchor, handle, none, alt),
+        (PathTool::ConvertPoint, anchor, none, cmd),
+        (PathTool::ConvertPoint, anchor, cmd | alt, cmd),
+        (PathTool::ConvertPoint, handle, none, cmd),
+        (PathTool::DirectSelection, anchor, none, cmd),
+        (PathTool::DirectSelection, segment, none, cmd),
+    ];
+    for (source, part, at_press, during) in cases {
+        let case = format!("{source:?} at {part:?}: {at_press:?}, then {during:?}");
+        let mut h = two_paths();
+        h.update(|st| {
+            (st.resolved_from, st.canvas_tool) = (Some(source), Some(source));
+            // The handles show for a selected anchor.
+            st.selection = if part == segment { PathSelection::default() } else { sel(1, &[(0, 2)]) };
+        });
+        let from = h.screen(part);
+        h.fixture.hold(at_press);
+        h.move_to(from);
+        h.fixture.frame(Vec::new());
+        let hovered = now(&h);
+        h.press_at(from);
+        h.move_to(from + vec2(FAR, FAR));
+        h.fixture.frame(Vec::new());
+        assert_eq!(now(&h), hovered, "{case}: the drag starts");
+        h.fixture.hold(during);
+        h.move_to(from + vec2(FAR, FAR) * 2.0);
+        h.fixture.frame(Vec::new());
+        assert_eq!(now(&h), hovered, "{case}: the keys change");
+        assert_eq!(h.state.borrow().seen.first(), Some(&Seen::Begin), "{case}: a drag runs");
+        if hovered.is_some() {
+            h.update(|st| st.precise = true);
+            assert_eq!(now(&h), Some(craft_behavior::Cursor::Painted(craft_behavior::PaintedCursor::Crosshair)), "{case}: precise cursors");
+            h.update(|st| st.precise = false);
+        }
+        h.release_at(from + vec2(FAR, FAR) * 2.0);
+        if matches!(source, PathTool::AddAnchor | PathTool::DeleteAnchor) {
+            // A segment of the other path, where the keys change the cursor.
+            let beside = h.screen(p(100.0, 200.0));
+            let released = [none, alt].map(|keys| {
+                h.fixture.hold(keys);
+                h.move_to(beside);
+                h.fixture.frame(Vec::new());
+                now(&h)
+            });
+            assert_ne!(released[0], released[1], "{case}: the keys choose the cursor again");
+        }
+        h.fixture.hold(none);
+    }
 }
 
 #[trial]
