@@ -44,6 +44,8 @@ use crate::panel::specimen::{FontSample, SampleFace};
 
 /// The width of the sample column in ems of the sample, where the window has room.
 const SAMPLE_WIDTH: f32 = 5.7;
+/// The least the sample column narrows to, in ems of the sample.
+const LEAST_SAMPLE_WIDTH: f32 = 1.43;
 /// The star column: a favourite's star, on every family row.
 const STAR: ColumnKey = ColumnKey::new("star");
 /// The column of the name, the disclosure, the check and, at its end, the format badge: as wide as the names the field
@@ -873,7 +875,7 @@ struct ListSize {
     least_name: f32,
     /// The sample column's width where there is room; 0 without samples.
     sample: f32,
-    /// The least the sample column narrows to: as wide as the sample band is high.
+    /// The least the sample column narrows to ([`LEAST_SAMPLE_WIDTH`]).
     least_sample: f32,
     /// How many rows the list holds with nothing typed and no filter on.
     entries: usize,
@@ -909,7 +911,7 @@ impl ListSize {
             name: style.name_column,
             least_name: style.least_name_column,
             sample: sample.points * SAMPLE_WIDTH,
-            least_sample: sample.side,
+            least_sample: sample.points * LEAST_SAMPLE_WIDTH,
             entries,
         }
     }

@@ -449,7 +449,8 @@ fn each_preview_size_draws_a_taller_sample_than_the_size_before_it() {
         let mut fx = open(preview);
         let row = fx.by_label("Hack").expect("the family's row").rect;
         let band = fx.by_label("Hack: Hp").expect("the family's sample").rect;
-        assert!((row.height() / plain - rows).abs() < 0.1, "{preview:?}: {row:?} is {rows} times as high as a plain row, {plain}");
+        let within = if rows > 1.0 { 0.1 } else { 0.01 };
+        assert!((row.height() / plain - rows).abs() < within, "{preview:?}: {row:?} is {rows} times as high as a plain row, {plain}");
         assert!(row.contains_rect(band), "{preview:?}: the sample {band:?} in its row {row:?}");
         assert!(band.height() > last_band, "{preview:?}: the sample {band:?} is taller than the last, {last_band}");
         let (ink, baseline) = fx.frame_shapes().iter().find_map(|shape| sample_ink(shape, "Hp", row)).expect("the painted sample");

@@ -1661,9 +1661,9 @@ pub struct FontPickerStyle {
     field: FieldStyle,
     /// The ink of the missing-font warning icon (`status.warn.solid`, darkened or lightened to 3:1 on the field where it is paler), dimmed to `text.disabled` while disabled.
     warning: Stateful<StyleColor>,
-    /// The list's sample height and family row height at each preview size, in the order of [`FontPreviewSize`], none
-    /// first: in steps of a plain list row ([`LIST_SAMPLES`]), a row with a sample at least the caption line that the
-    /// sample's "Unavailable" note takes.
+    /// The list's sample height, its em and the family row height at each preview size, in the order of
+    /// [`FontPreviewSize`], none first: in steps of a plain list row ([`LIST_SAMPLES`]), which is at least the caption
+    /// line that a sample's "Unavailable" note takes.
     pub(crate) samples: [Sample; 6],
     /// The width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds, with the
     /// disclosure, the check and the format badge around it.
@@ -1731,14 +1731,14 @@ impl Component for FontPicker<'_> {
         let well = craft_theme::Rgba::from(cx.surface(SurfaceKind::Well).fill);
         let warn = cx.color(craft_theme::ensure_contrast(cx.tokens.color.status.warn.solid, well, craft_theme::non_text_contrast_min(cx.contrast())));
         let off = cx.color(cx.tokens.color.text.disabled);
-        let plain_row = ListRow::row_height(cx, ThumbSize::None, false);
-        // A row with a sample is at least the caption line high: the line of the sample's "Unavailable" note
-        // (`FontSample`), which the row would otherwise clip in a theme whose caption line is taller than the row.
+        // A row is at least the caption line high: the line of a sample's "Unavailable" note (`FontSample`), which the
+        // row would otherwise clip in a theme whose caption line is taller than the row.
         let note_line = cx.tokens.typography.get(craft_theme::TypeRole::Caption).line_height;
+        let plain_row = ListRow::row_height(cx, ThumbSize::None, false).max(note_line).ceil();
         let mut samples = [Sample { side: 0.0, points: 0.0, row: plain_row }; 6];
         for (sample, (rows, band, em)) in samples[1..].iter_mut().zip(LIST_SAMPLES) {
             let row = (plain_row * rows).round();
-            *sample = Sample { side: row * band, points: row * em, row: row.max(note_line) };
+            *sample = Sample { side: row * band, points: row * em, row };
         }
         let warning = Stateful::new(warn).off(States::new(warn, warn, warn, off));
         let control = cx.control();
