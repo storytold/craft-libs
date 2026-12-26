@@ -727,8 +727,34 @@ fn point_in_polygon(p: Point, polygon: &[Point]) -> bool {
     inside
 }
 
-/// The inward offset of `points` by `inset`, or `None` when it would leave the outline or turn an
-/// edge around (a thin neck or a tight concave corner).
+/// The signed area of the triangle `a`-`b`-`c`; its sign is the turn from `a`-`b` to `b`-`c`.
+fn orient(a: Point, b: Point, c: Point) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/// Whether the segments `a`-`b` and `c`-`d` cross strictly inside both (touching at an endpoint
+/// does not count).
+fn segments_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let eps = 1e-9;
+    let (o1, o2) = (orient(a, b, c), orient(a, b, d));
+    let (o3, o4) = (orient(c, d, a), orient(c, d, b));
+    ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) && ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps))
+}
+
+/// Whether the segment `a`-`b` leaves the simple polygon `polygon`: its midpoint is outside or it
+/// crosses an outline edge. Endpoints may sit on the boundary.
+fn segment_leaves(polygon: &[Point], a: Point, b: Point) -> bool {
+    let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+    if !point_in_polygon(mid, polygon) {
+        return true;
+    }
+    let n = polygon.len();
+    (0..n).any(|i| segments_cross(a, b, polygon[i], polygon[(i + 1) % n]))
+}
+
+/// The inward offset of `points` by `inset`, or `None` when it would leave the outline, turn an
+/// edge around, or let a rim or connector edge cross outside (a thin neck or a tight concave
+/// corner).
 fn inset_inside(points: &[Point], inset: f64) -> Option<Vec<Point>> {
     let rim = inward_offset(points, inset);
     let n = rim.len();
@@ -745,6 +771,9 @@ fn inset_inside(points: &[Point], inset: f64) -> Option<Vec<Point>> {
         let along = outline_edge[0] * rim_edge[0] + outline_edge[1] * rim_edge[1];
         let turned = outline_edge[0] * rim_edge[1] - outline_edge[1] * rim_edge[0];
         if along <= 0.0 || turned.abs() > along.abs() * 2.0 {
+            return None;
+        }
+        if segment_leaves(points, rim[i], rim[j]) || segment_leaves(points, points[i], rim[i]) {
             return None;
         }
     }
@@ -1354,6 +1383,34 @@ mod tests {
         let front = mesh.faces.iter().find(|f| f.depth() == 0.0).unwrap();
         let Face::Polygon { points: front_points, .. } = front else { panic!() };
         assert!(band > polygon_area(front_points) * 0.02, "the concave outline keeps a visible band: {band}");
+    }
+
+    #[test]
+    fn bevel_highlight_edges_stay_inside_a_spiky_outline() {
+        let outline = [[1.0, 0.0], [2.0, 4.0], [-2.0, 14.0], [-3.0, -12.0], [1.0, -1.0], [6.0, -5.0], [13.0, -5.0]];
+        let shape = Shape3D { bevel_top: Some(Bevel::circle()), ..Shape3D::default() };
+        let mesh = extrude_outline(&outline, 4.0, Some(&shape), None, [200, 200, 200, 255]);
+        let rim: Vec<&Face> = mesh.faces.iter().filter(|f| f.depth() < 0.0).collect();
+        assert_eq!(rim.len(), outline.len());
+        let mut band = 0.0;
+        for (i, face) in rim.iter().enumerate() {
+            let Face::Polygon { points, .. } = face else { panic!() };
+            let j = (i + 1) % outline.len();
+            band += polygon_area(points);
+            // No edge of the band quad may cross outside the outline: not the rim edge, and not
+            // the two connectors from the outline's corners.
+            assert!(!segment_leaves(&outline, points[2], points[3]), "rim edge {i} leaves the outline");
+            assert!(!segment_leaves(&outline, outline[i], points[3]), "connector {i} leaves the outline");
+            assert!(!segment_leaves(&outline, outline[j], points[2]), "connector {j} leaves the outline");
+            let centre = [
+                (points[0][0] + points[1][0] + points[2][0] + points[3][0]) / 4.0,
+                (points[0][1] + points[1][1] + points[2][1] + points[3][1]) / 4.0,
+            ];
+            assert!(point_in_polygon(centre, &outline), "bevel quad {i} centre leaves the outline");
+        }
+        let front = mesh.faces.iter().find(|f| f.depth() == 0.0).unwrap();
+        let Face::Polygon { points: front_points, .. } = front else { panic!() };
+        assert!(band > polygon_area(front_points) * 0.02, "the spiky outline keeps a visible band: {band}");
     }
 
     #[test]
