@@ -2918,13 +2918,13 @@ fn cjk_rig(family: &'static str, text: Rc<Cell<Option<&'static str>>>) -> Fixtur
 /// The host's sample text can arrive while the list is open (a selection made after the menu opened): every row follows it,
 /// in a CJK face too, and no row keeps the sample word.
 #[trial]
-fn rows_sample_the_host_text_that_arrives_after_the_list_opened() {
+fn rows_show_the_sample_text_that_arrives_after_the_list_opened() {
     let text = Rc::new(Cell::new(None));
     let mut fx = cjk_rig("Inter", Rc::clone(&text));
-    assert!(fx.by_label("Inter: Sample").is_some(), "without a host text the rows show the sample word");
+    assert!(fx.by_label("Inter: Sample").is_some(), "without a sample text the rows show the sample word");
     text.set(Some(CJK_TEXT));
     fx.settle();
-    assert!(fx.by_label(&format!("Noto Sans CJK SC: {CJK_TEXT}")).is_some(), "the CJK face's row shows the host's text");
+    assert!(fx.by_label(&format!("Noto Sans CJK SC: {CJK_TEXT}")).is_some(), "the CJK face's row shows the sample text");
     assert!(fx.by_label("Inter: Inter").is_some(), "Inter lacks the text's letters: its row shows its name");
     for family in ["Inter", "Noto Sans CJK SC"] {
         assert!(fx.by_label(&format!("{family}: Sample")).is_none(), "{family}'s row no longer shows the sample word");

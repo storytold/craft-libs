@@ -1189,8 +1189,8 @@ pub trait FontPickerStore {
 /// family and selects the name, whereas in `Plain` only a click that focuses the field selects the name without opening
 /// the list (subsequent clicks place the caret), unless [`NameClick::OpensList`] opens it there too. The chevron and Alt+Down open the list on every family, and Alt+Up
 /// closes it. Rows: a star, the
-/// family name in the interface face, the sample text (the chosen one of `sample_texts`, else "Sample") in the family's
-/// own face at the preview size and the class mark.
+/// family name in the interface face, the sample text (the chosen one of `sample_texts`, the first while none is chosen,
+/// or "Sample" without any) in the family's own face at the preview size and the class mark.
 /// Recent families form a group at the top. Up, Down and Page keys move the keyboard row, which previews, Enter or a
 /// click on a row picks it, Enter on a typed name that is a family picks that family, Escape closes the list and
 /// restores the field, and Tab picks the keyboard row and moves on. While an input method composes, Enter, Escape
@@ -1219,7 +1219,8 @@ pub struct FontPicker<'a> {
     rested: Option<String>,
     preview: Preview<String>,
     preview_style: Option<String>,
-    /// The preview banner's text (the sample word when not given). The rows do not show it.
+    /// The preview banner's text. When not given, the library list's banner shows the sample word and the plain list has
+    /// no banner. The rows do not show it.
     #[prop]
     preview_text: Option<&'a str>,
     /// The sample texts the Sample Text dropdown offers, beside the preview size in the `Chips` layout; the chosen one

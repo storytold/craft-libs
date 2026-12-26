@@ -51,7 +51,7 @@ struct Menu {
     filtered: bool,
     /// The scripts the toolbar's Script select offers; without any it shows none.
     scripts: &'static [FontScript],
-    /// The sample text.
+    /// The preview text, which the banner shows.
     text: &'static str,
     recent: &'static [&'static str],
     served: &'static [&'static str],

@@ -563,7 +563,7 @@ pub struct FontPickerSource<'a> {
     pub settings: Option<Bind<'a, FontPickerSettings>>,
     /// The picker's filters; `None` for a caller without them.
     pub filters: Option<Bind<'a, FontFilters>>,
-    /// The text of the preview above the picker's list; the sample word when `None`.
+    /// The text of the preview above the picker's list (the font picker's `preview_text`).
     pub preview_text: Option<&'a str>,
     /// The selectable sample texts offered by the host.
     pub sample_texts: &'a [SampleText<'a>],
