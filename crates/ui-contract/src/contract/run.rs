@@ -1129,14 +1129,14 @@ fn held_scroll_moves(
         for index in [super::cx::THUMB, super::cx::THUMB_START, super::cx::THUMB_END] {
             match results.get(&(decl.key, Some(index))).map(|result| result.press.phase) {
                 Some(craft_behavior::PressPhase::Down { .. }) => {
-                    *slot = Some(super::cx::HeldScroll { key: decl.key, range: decl.span.visible.clone() })
+                    *slot = Some(super::cx::HeldScroll { key: decl.key, range: decl.span.visible.clone(), past: 0.0 })
                 }
                 Some(craft_behavior::PressPhase::Release { .. } | craft_behavior::PressPhase::Cancel { .. }) => ended = true,
                 _ => {}
             }
         }
     }
-    let moves = super::cx::scroll_moves(decls, results, slot.as_ref());
+    let moves = super::cx::scroll_moves(decls, results, slot.as_mut());
     if ended {
         *slot = None;
     }

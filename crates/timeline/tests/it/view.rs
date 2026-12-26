@@ -1,5 +1,6 @@
 //! The time area: a jump of the playhead while stopped reveals it, zooming out stops where the whole span shows by
-//! every route, the wheel option swaps what the plain and the Cmd/Ctrl wheel scroll, and the bar's thumb ends zoom.
+//! every route, the wheel option swaps what the plain and the Cmd/Ctrl wheel scroll, the bar's thumb ends zoom, and a
+//! bar drag past an end and back shows at each x what it showed there before.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -471,6 +472,128 @@ fn a_thumb_end_drag_zooms_about_the_other_end_and_escape_restores() {
     rig.fixture.release_at(pos2(last - width / 6.0, y));
     let restored = rig.shown();
     assert!(same_zoom(restored.points_per_second, held.points_per_second) && restored.start == held.start, "Escape restores {held:?}: {restored:?}");
+}
+
+/// Moves the held pointer along the bar from `from` to `to` at `y` in four passes, the last exactly at `to`, then a
+/// pass with the pointer still.
+fn walk(rig: &mut Rig, from: f32, to: f32, y: f32) {
+    for step in 1..=3 {
+        rig.fixture.frame(vec![pointer::moved(pos2(from + (to - from) * step as f32 / 4.0, y))]);
+    }
+    rig.fixture.frame(vec![pointer::moved(pos2(to, y))]);
+    rig.fixture.frame(Vec::new());
+}
+
+#[trial]
+fn a_thumb_drag_past_either_end_and_back_shows_the_same_start_at_the_same_x() {
+    let mut rig = thumb_rig();
+    let (bar, before) = (rig.bar(), rig.shown());
+    let y = bar.center().y;
+    let (first, last) = grips(&mut rig);
+    let grab = (first + last) / 2.0;
+    let x = grab + bar.width() / 6.0;
+    rig.fixture.frame(vec![pointer::moved(pos2(grab, y))]);
+    rig.fixture.frame(vec![pointer::press(pos2(grab, y))]);
+    walk(&mut rig, grab, x, y);
+    let at_x = rig.shown();
+    assert!(at_x.start > before.start, "the thumb drag scrolls: {before:?} to {at_x:?}");
+
+    // Past the end the view stops at the end; back at the same x it shows what it showed there.
+    let past_end = bar.right() + bar.width() / 4.0;
+    walk(&mut rig, x, past_end, y);
+    let at_end = rig.shown();
+    assert!(at_end.start > at_x.start, "past the end the view shows the end: {at_end:?}");
+    walk(&mut rig, past_end, x, y);
+    assert_eq!(rig.shown().start, at_x.start, "back from past the end, the thumb is where it was at the same x");
+
+    // The same past the start.
+    let past_start = bar.left() - bar.width() / 4.0;
+    walk(&mut rig, x, past_start, y);
+    assert_eq!(rig.shown().start, Tick::ZERO, "past the start the view shows the start");
+    walk(&mut rig, past_start, x, y);
+    assert_eq!(rig.shown().start, at_x.start, "back from past the start, the thumb is where it was at the same x");
+    rig.fixture.release_at(pos2(x, y));
+}
+
+#[trial]
+fn a_thumb_end_drag_past_its_limit_and_back_shows_the_same_zoom_at_the_same_x() {
+    for start_end in [false, true] {
+        let mut rig = thumb_rig();
+        let (bar, width) = (rig.bar(), rig.area().width());
+        let y = bar.center().y;
+        // The thumb starts mid-way, so that either end has room to move out.
+        rig.view.borrow_mut().start = Tick::from_seconds_f64(rig.seconds_shown().end);
+        rig.fixture.settle();
+        let (first, last) = grips(&mut rig);
+        let (grab, inward, outward) = if start_end { (first, width / 8.0, -width) } else { (last, -width / 8.0, width) };
+        let x = grab + inward;
+        rig.fixture.frame(vec![pointer::moved(pos2(grab, y))]);
+        rig.fixture.frame(vec![pointer::press(pos2(grab, y))]);
+        walk(&mut rig, grab, x, y);
+        let (at_x, seen) = (rig.shown(), rig.seconds_shown());
+
+        // Far out the end stops; back at the same x the view is what it was there.
+        let far = if start_end { bar.left() } else { bar.right() } + outward;
+        walk(&mut rig, x, far, y);
+        assert!(rig.shown().points_per_second < at_x.points_per_second, "dragging the end out zooms out from {at_x:?}");
+        walk(&mut rig, far, x, y);
+        let back = rig.shown();
+        assert!(same_zoom(back.points_per_second, at_x.points_per_second), "back at the same x the zoom is {at_x:?}: {back:?}");
+        let now = rig.seconds_shown();
+        assert!((now.start - seen.start).abs() < 0.01 && (now.end - seen.end).abs() < 0.01, "back at the same x: {seen:?}, {now:?}");
+        rig.fixture.release_at(pos2(x, y));
+    }
+}
+
+#[trial]
+fn a_view_the_app_moves_during_a_thumb_drag_stays_and_the_drag_goes_on_from_it() {
+    let mut rig = thumb_rig();
+    let bar = rig.bar();
+    let y = bar.center().y;
+    let (first, last) = grips(&mut rig);
+    let grab = (first + last) / 2.0;
+    rig.fixture.frame(vec![pointer::moved(pos2(grab, y))]);
+    rig.fixture.frame(vec![pointer::press(pos2(grab, y))]);
+    // Once with the pointer within the bar's reach and once past the end of it.
+    for x in [grab + bar.width() / 4.0, bar.right() + bar.width() / 4.0] {
+        walk(&mut rig, grab, x, y);
+        let dragged = rig.shown().start;
+        let elsewhere = Tick::from_seconds_f64(dragged.seconds() / 2.0);
+        rig.view.borrow_mut().start = elsewhere;
+        rig.fixture.frame(Vec::new()).frame(Vec::new());
+        assert_eq!(rig.shown().start, elsewhere, "at {x}: a still pointer leaves the app's view");
+        let back = x - 8.0;
+        walk(&mut rig, x, back, y);
+        let moved = rig.shown().start;
+        assert!(moved < elsewhere, "at {x}: the thumb goes on from where the app left it: {elsewhere:?} to {moved:?}");
+        walk(&mut rig, back, grab, y);
+    }
+    rig.fixture.release_at(pos2(grab, y));
+}
+
+/// On long content one point of the track is more seconds than a zoomed-in view shows.
+#[trial]
+fn a_zoomed_in_view_the_app_moves_stays_while_the_thumb_is_held_past_the_end() {
+    let mut rig = rig(Setup::new(3600.0, 60.0));
+    rig.view.borrow_mut().start = Tick::from_seconds_f64(1800.0);
+    rig.fixture.settle();
+    let bar = rig.bar();
+    let y = bar.center().y;
+    let (first, last) = grips(&mut rig);
+    let grab = (first + last) / 2.0;
+    let past_end = bar.right() + bar.width() / 4.0;
+    rig.fixture.frame(vec![pointer::moved(pos2(grab, y))]);
+    rig.fixture.frame(vec![pointer::press(pos2(grab, y))]);
+    walk(&mut rig, grab, past_end, y);
+    let shown = rig.seconds_shown();
+    // Half of what shows, and less than one point of the track.
+    let by = (shown.end - shown.start) / 2.0;
+    assert!(by < 3600.0 / f64::from(bar.width()), "one track point is more than {by} s");
+    let elsewhere = Tick::from_seconds_f64(shown.start - by);
+    rig.view.borrow_mut().start = elsewhere;
+    rig.fixture.frame(Vec::new()).frame(Vec::new());
+    assert_eq!(rig.shown().start, elsewhere, "a still pointer leaves the app's view");
+    rig.fixture.release_at(pos2(past_end, y));
 }
 
 #[trial]
