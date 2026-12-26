@@ -28,11 +28,18 @@ pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
         // a subnormal length and turns a zero component into `0 * inf` = NaN.
         let u = Vec2::new(v.x / s, v.y / s);
         let t = (d.dot(u) / s / u.hypot2()).clamp(0.0, 1.0);
-        // `v * t - d` rather than `a + v * t - p`: adding the origin and subtracting it again
-        // loses a small offset when the coordinates are large.
-        let r = v * t - d;
+        // A projection clamped to an end is measured from that end; an interior one keeps the
+        // residual `v * t - d` rather than `a + v * t - p`, since adding the origin and
+        // subtracting it again loses a small offset when the coordinates are large.
         // `f64::hypot` rather than `Vec2::hypot`, which squares: a far sample's distance stays finite.
-        return f64::hypot(r.x, r.y);
+        return if t <= 0.0 {
+            f64::hypot(d.x, d.y)
+        } else if t >= 1.0 {
+            f64::hypot(p.x - b.x, p.y - b.y)
+        } else {
+            let r = v * t - d;
+            f64::hypot(r.x, r.y)
+        };
     }
     // A zero-length segment: the distance is to that point, at full precision.
     if a == b {
@@ -53,7 +60,13 @@ pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
     }
     let u = Vec2::new(v.x / s, v.y / s);
     let t = ((p - a).dot(u) / s / u.hypot2()).clamp(0.0, 1.0);
-    let r = v * t - (p - a);
+    let r = if t <= 0.0 {
+        p - a
+    } else if t >= 1.0 {
+        p - b
+    } else {
+        v * t - (p - a)
+    };
     f64::hypot(r.x, r.y) * m
 }
 
@@ -735,6 +748,11 @@ mod tests {
         // A subnormal span: the scaled direction is divided component-wise, so the projection
         // stays finite instead of becoming NaN.
         assert!((segment_distance(Point::new(1.0, 0.0), Point::new(0.0, 0.0), Point::new(1e-310, 0.0)) - 1.0).abs() < 1e-9);
+        // A sample just past the end of a large span: the projection clamps to the end, and the
+        // distance is measured from that end rather than from the rounded residual.
+        let (a, b) = (Point::new(-1e16, 0.0), Point::new(0.0, 0.0));
+        assert_eq!(segment_distance(Point::new(1.0, 0.0), a, b), 1.0, "past the end is one unit away");
+        assert_eq!(segment_distance(Point::new(1.0, 0.0), b, a), 1.0, "in the other orientation too");
         // A zero-length segment at a large origin keeps the sample's offset.
         let at = Point::new(1e16, 1e16);
         assert_eq!(segment_distance(Point::new(1e16 + 2.0, 1e16), at, at), 2.0, "the offset is not lost to scaling");
