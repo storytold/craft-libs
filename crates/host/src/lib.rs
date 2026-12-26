@@ -339,6 +339,29 @@ mod tests {
         assert_eq!(files.file(std::path::Path::new("/docs/b.pdf")).as_deref(), Some(&b"new"[..]));
     }
 
+    /// A picker save to a path set with `failing_writes` answers the refused-write message and leaves the path as it was;
+    /// a save elsewhere, and a pick that carries no bytes, still answer the chosen path.
+    #[test]
+    fn failing_writes_refuse_a_picker_save() {
+        let refused = std::path::PathBuf::from("/docs/a.pdf");
+        let saved = |path: &str| Picked::Saved { path: path.into(), file_type: None };
+        let files = ScriptedFiles::answering([saved("/docs/a.pdf"), saved("/docs/b.pdf"), saved("/docs/a.pdf")])
+            .with_file(&refused, b"old".to_vec())
+            .failing_writes(&refused);
+
+        let id = files.save(PickRequest::save("export"), b"new".to_vec());
+        assert_eq!(files.take_answer(id), Some(Picked::Failed(FileError::PermissionDenied(refused.clone()).to_string())));
+        assert_eq!(files.file(&refused).as_deref(), Some(&b"old"[..]), "the refused save kept the old bytes");
+        assert!(files.written().is_empty(), "a refused save is not listed as a write");
+
+        let id = files.save(PickRequest::save("export"), b"new".to_vec());
+        assert_eq!(files.take_answer(id), Some(saved("/docs/b.pdf")));
+        assert_eq!(files.file(std::path::Path::new("/docs/b.pdf")).as_deref(), Some(&b"new"[..]));
+
+        let id = files.pick(PickRequest::save("export"));
+        assert_eq!(files.take_answer(id), Some(saved("/docs/a.pdf")), "choosing a path writes nothing");
+    }
+
     /// The written paths list each write that took, in order, and nothing else: a list that took in a refused write or a
     /// file the test put there would let "nothing was written outside the folder" fail, or pass, on the wrong paths.
     #[test]

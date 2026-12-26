@@ -371,6 +371,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   `sr-Cyrl-RS`). Simplified and Traditional Chinese count as two languages, and so does a language in a region that
   writes it in another script (`sr-ME` beside `sr-RS`).
 
+### craft-host: a scripted picker save respects a refused path
+
+- `ScriptedFiles::failing_writes` also refuses `Files::save`: the save answers `Picked::Failed` with the error's message, and
+  the path keeps its bytes. The save used to write the path and answer `Picked::Saved`. A test that saves through a picker
+  to a refused path now gets the failure.
+
 ### craft-host: background jobs have a larger stack
 
 - `ThreadJobs` gives each job's thread an explicit stack size, larger than the platform default, so a job that reads a
