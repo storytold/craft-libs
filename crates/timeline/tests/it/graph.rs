@@ -11,7 +11,8 @@ use craft_timeline::ui::{
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, format_time};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
-use craft_ui::testing::pointer::{moved, secondary};
+use craft_ui::testing::input::key_press;
+use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Rect, vec2};
 
@@ -189,6 +190,73 @@ fn an_inline_range_widens_and_holds_while_shown() {
     assert_eq!(fixture.passes(), 2);
     assert_eq!(model.borrow().range, widened);
     assert_eq!(seen.borrow().range_events, events);
+}
+
+/// An arrow key moves the selected keys, but a drag of a key or a handle stays the pointer's until it has ended: arrows
+/// pressed in its first pass, while it is held and in its last pass change nothing the graph reports.
+#[trial]
+fn an_arrow_key_waits_for_the_end_of_a_drag() {
+    let arrow = || key_press(Key::ArrowUp, Modifiers::NONE);
+    for (part, by) in [("", vec2(0.0, -20.0)), (" outgoing handle", vec2(20.0, 0.0))] {
+        let dragged = |arrows: bool| {
+            let (mut fixture, _, seen) = graph(GraphLayout::Inline);
+            let from = target(&fixture, part).center();
+            let with_arrow = |event| if arrows { vec![event, arrow()] } else { vec![event] };
+            fixture.frame(vec![moved(from)]);
+            fixture.frame(vec![press(from)]);
+            fixture.frame(with_arrow(moved(from + by)));
+            fixture.frame(with_arrow(moved(from + by)));
+            fixture.frame(with_arrow(release(from + by)));
+            fixture.frame(Vec::new());
+            (fixture, seen)
+        };
+        let report = |seen: &Seen| (seen.keys.clone(), seen.handles.clone());
+        let alone = report(&dragged(false).1.borrow());
+        let (mut fixture, seen) = dragged(true);
+        assert_eq!(report(&seen.borrow()), alone, "{part:?}: the drag is reported as without the arrows");
+        let before = seen.borrow().keys.len();
+        fixture.key(Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(seen.borrow().keys.len(), before + 1, "{part:?}: after the drag an arrow moves the keys again");
+    }
+}
+
+/// An app may take the dragged key or handle away during its drag, which can then report no commit and no cancel. The drag
+/// is still over with the button, so the arrows work again once the key is back.
+#[trial]
+fn a_drag_whose_part_goes_away_ends_with_the_button() {
+    for (part, by) in [("", vec2(0.0, -20.0)), (" outgoing handle", vec2(20.0, 0.0))] {
+        let (mut fixture, model, seen) = graph(GraphLayout::Inline);
+        let from = target(&fixture, part).center();
+        fixture.frame(vec![moved(from)]);
+        fixture.frame(vec![press(from)]);
+        fixture.frame(vec![moved(from + by)]);
+        fixture.frame(vec![moved(from + by)]);
+        assert!(!seen.borrow().keys.is_empty() || !seen.borrow().handles.is_empty(), "{part:?}: the drag runs");
+        let keys = std::mem::take(&mut model.borrow_mut().curves[0].keys);
+        fixture.frame(Vec::new());
+        fixture.frame(vec![release(from + by)]);
+        fixture.frame(Vec::new());
+        model.borrow_mut().curves[0].keys = keys;
+        fixture.frame(Vec::new());
+        let before = seen.borrow().keys.len();
+        fixture.key(Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(seen.borrow().keys.len(), before + 1, "{part:?}: an arrow moves the keys again");
+    }
+}
+
+#[trial]
+fn after_a_handle_drag_the_plot_follows_the_curves_again() {
+    let (mut fixture, model, _) = graph(GraphLayout::Inline);
+    let handle = target(&fixture, " outgoing handle");
+    fixture.drag(&handle, vec2(20.0, 0.0));
+    let before = target(&fixture, "").center();
+    model.borrow_mut().curves[0].samples.push((secs(4.0), 250.0));
+    fixture.frame(Vec::new());
+    fixture.frame(Vec::new());
+    let key = target(&fixture, "").center();
+    assert_ne!(key, before, "the range widened, so the key stands elsewhere");
+    let painted = fixture.shape_bounds().iter().any(|shape| shape.width() <= 16.0 && shape.center().distance(key) < 2.0);
+    assert!(painted, "the key is painted where the pointer finds it: {key:?}");
 }
 
 /// The readouts a frame painted: the numbers among its texts (an inline graph draws no value grid labels).

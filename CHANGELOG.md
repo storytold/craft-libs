@@ -1986,6 +1986,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   names every field of either no longer compiles. This needs a minor release (0.1.x to 0.2.0); see
   [the versioning policy](docs/versioning.md).
 
+### craft-timeline: an arrow key does not end a drag in the graph editor
+
+- `GraphEditor` ignores the arrow keys while a key or a handle is dragged, the drag's first and last pass included. An
+  arrow pressed then reported a step of the selected keys: in a key drag it replaced the drag's own event, the commit
+  too, and in a handle drag it moved the keys under the handle.
+- A key or handle drag is now over once the button is up. The editor kept holding a handle drag until another drag
+  began, so the plot did not follow the curves afterwards; it did the same with a drag whose key or handle the app took
+  away, which can report no commit and no cancel.
+
 ### craft-develop: a Highlights/Shadows detail radius that follows a wide source's pixel scale
 
 - New `local::base_detail_radius_capped(px_per_long, short_over_long)` and `local::BASE_DETAIL_ASPECT_MAX` (1.5):
