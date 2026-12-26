@@ -701,6 +701,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A linked group that holds no objects, such as a blend, whose steps the file does not store, is still left out with
   that warning. `LeftOut::linked_groups` counts only these.
 
+### craft-cdr: clipping containers emptied by damage or a stream limit are counted
+
+- `LeftOut::emptied_clips` counts a clipping container whose clipped objects were lost before the drawing was built: a
+  list that can't be found or lies in a data stream past a limit, the chunks after an unreadable one, and a compressed
+  list that does not inflate. Such a container read as a plain shape and was not counted. A bitmap or text object that
+  names such a group counts too, with the unsupported-objects warning.
+- A container that lost objects is counted as well when all it keeps is text without characters or 1-bit bitmaps whose
+  pixels are all clear: of a color the object has none of, or left clear by the bitmap's mask. It still reads as an
+  `Object::Clip`.
+
 ### craft-print: a page that fails to print on Windows is named in the error
 
 - On the XPS route, the error for a page that Windows could not draw or add to the print job has the page's number and
