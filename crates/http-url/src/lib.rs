@@ -66,6 +66,12 @@ fn strip_scheme<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     head.eq_ignore_ascii_case(prefix).then(|| s.get(prefix.len()..).unwrap_or_default())
 }
 
+/// `host` as it appears in an authority: bracketed only when it is a valid
+/// IPv6 address, so a colon alone never manufactures an IP literal.
+fn host_for_authority(host: &str) -> String {
+    if host.parse::<std::net::Ipv6Addr>().is_ok() { format!("[{host}]") } else { host.to_string() }
+}
+
 impl Url {
     pub fn parse(s: &str) -> Result<Url, UrlError> {
         let bad = |why: &str| UrlError(why.to_string());
@@ -93,18 +99,24 @@ impl Url {
         if authority.contains('@') {
             return Err(bad("user names and passwords in URLs are not supported"));
         }
-        let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (host, port, bracketed) = if let Some(v6) = authority.strip_prefix('[') {
             let end = v6.find(']').ok_or_else(|| bad("unterminated IPv6 address"))?;
             let host = v6.get(..end).unwrap_or_default();
+            // Brackets mean an IP literal, and only IPv6 is supported here:
+            // no IPv4 literal, no IPvFuture, and no zone identifier
+            // (`%25eth0` or `%eth0`), which `Ipv6Addr` rejects.
+            if host.parse::<std::net::Ipv6Addr>().is_err() {
+                return Err(bad("bad IPv6 address"));
+            }
             let after = v6.get(end + 1..).unwrap_or_default();
             if !after.is_empty() && !after.starts_with(':') {
                 return Err(bad("unexpected text after IPv6 address"));
             }
-            (host.to_string(), after.strip_prefix(':'))
+            (host.to_string(), after.strip_prefix(':'), true)
         } else {
             match authority.rsplit_once(':') {
-                Some((h, p)) => (h.to_string(), Some(p)),
-                None => (authority.to_string(), None),
+                Some((h, p)) => (h.to_string(), Some(p), false),
+                None => (authority.to_string(), None, false),
             }
         };
         let port = match port {
@@ -113,7 +125,11 @@ impl Url {
             None if tls => 443,
             None => 80,
         };
-        if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':' | '_')) {
+        // A colon may appear only inside brackets, where the check above
+        // has already validated the host as an IPv6 address. An unbracketed
+        // colon left in the host means a second colon in the authority
+        // (`example.com:80:80`, `::1`), which is not a host name.
+        if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_') || (bracketed && c == ':')) {
             return Err(bad("bad host name"));
         }
         Ok(Url { tls, host: host.to_ascii_lowercase(), port, path })
@@ -141,8 +157,7 @@ impl Url {
             return Err(UrlError(format!("redirect to an unsupported location `{scheme}:`")));
         }
         let scheme = if self.tls { "https" } else { "http" };
-        let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
-        let base = format!("{scheme}://{host}:{}", self.port);
+        let base = format!("{scheme}://{}:{}", host_for_authority(&self.host), self.port);
         if let Some(rest) = l.strip_prefix("//") {
             return Url::parse(&format!("{scheme}://{rest}"));
         }
@@ -165,7 +180,7 @@ impl Url {
 
     /// Authority formatted for an HTTP Host field.
     pub fn host_header(&self) -> String {
-        let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
+        let host = host_for_authority(&self.host);
         let default = if self.tls { 443 } else { 80 };
         if self.port == default { host } else { format!("{host}:{}", self.port) }
     }
@@ -285,6 +300,34 @@ mod tests {
         assert_eq!((u.host.as_str(), u.port), ("::1", 8080));
         let u = Url::parse("http://[::1]/x").unwrap();
         assert_eq!((u.host.as_str(), u.port), ("::1", 80));
+    }
+
+    #[test]
+    fn colon_hosts_must_be_bracketed_ipv6() {
+        for bad in [
+            "http://::1/x",
+            "http://example.com:80:80/x",
+            "http://[a:b]/x",
+            "http://[127.0.0.1]/x",
+            // Zone identifiers are not supported: neither the RFC 6874
+            // percent-encoded form nor a bare `%zone` suffix.
+            "http://[fe80::1%25eth0]/x",
+            "http://[fe80::1%eth0]/x",
+        ] {
+            assert!(Url::parse(bad).is_err(), "{bad}");
+        }
+        let u = Url::parse("http://[::1]:8080/x").unwrap();
+        assert_eq!((u.host.as_str(), u.port, u.host_header().as_str()), ("::1", 8080, "[::1]:8080"));
+        assert_eq!(Url::parse("http://[::ffff:127.0.0.1]/x").unwrap().host, "::ffff:127.0.0.1");
+        // A redirect cannot smuggle a colon host past parse either.
+        let base = Url::parse("http://a.test/").unwrap();
+        assert!(base.join("http://example.com:80:80/x").is_err());
+        assert!(base.join("//[a:b]/x").is_err());
+        // Only a valid IPv6 host is bracketed; a manually built bogus
+        // colon host is not dressed up as an IP literal.
+        let bogus = Url { tls: false, host: "example.com:80".into(), port: 80, path: "/x".into() };
+        assert_eq!(bogus.host_header(), "example.com:80");
+        assert!(bogus.join("/y").is_err());
     }
 
     #[test]
