@@ -702,6 +702,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
   a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
 
+### craft-ui-patterns, craft-behavior: a divider drag in a dock column is one undo step
+
+- `DockAreaOutput::edit` reports a drag of the divider between two groups of a column, of a column's or flyout's edge, or
+  between two accordion sections as one gesture: `Begin`, an `Update` per move and a `Commit`. It sent a `Set` in each
+  pass of the drag, so a host that records an undo step per edit got many for one drag. The `Commit` holds the heights
+  the area saves at the release. A key that moves a divider is still one `Set`.
+- A host that takes only commits (`EditPolicy::OnCommit`) now takes such a drag at its release.
+- `Workspace::restore_sizes` sets the sizes of resize actions back to another workspace's, a size the user never set
+  included.
+
 ### craft-ui-panels, craft-ui-patterns: a dock column no longer scrolls for its last group's saved height
 
 - A dock column's last open group fills the column, so the height saved for it (from an earlier divider drag or a
