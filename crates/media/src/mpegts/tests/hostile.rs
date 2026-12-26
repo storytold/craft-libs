@@ -35,6 +35,16 @@ fn ts_seed(m2ts: bool) -> Vec<u8> {
     mux.out
 }
 
+/// Three programs, the first one not in the file, two with their PMTs on one PID.
+fn programs_seed() -> Vec<u8> {
+    let mut mux = TsMux::new(false);
+    for k in 0..4 {
+        mux.section(0, &pat_section(k / 2, 0, &[(1, 0x200), (2, 0x200), (3, 0x300)]));
+        mux.put(&[Put::Pmt(3), Put::Audio(3, k), Put::Pmt(2), Put::Data(3, k), Put::Data(2, k), Put::Audio(2, k)]);
+    }
+    mux.out
+}
+
 fn ps_seed() -> Vec<u8> {
     let frames: Vec<Vec<u8>> = (0..5).map(|k| mpeg2_frame(if k == 0 { 1 } else { 2 }, k as u16, k == 3, 900 + 100 * k)).collect();
     let es: Vec<u8> = frames.concat();
@@ -57,13 +67,13 @@ fn ps_seed() -> Vec<u8> {
 
 #[test]
 fn hostile_input_never_panics() {
-    let mut seeds = vec![ts_seed(false), ts_seed(true), ps_seed(), super::opus_av1_mpeg4::seed()];
+    let mut seeds = vec![ts_seed(false), ts_seed(true), ps_seed(), super::opus_av1_mpeg4::seed(), programs_seed()];
     seeds.push(work_tests::big_program_stream(false, 8).0);
     seeds.push(work_tests::big_program_stream(true, 8).0);
     // fewer rounds than FilmCraft's 40 000: tests here build without optimisation, and the two
     // large program streams cost a megabyte of window refill per unit read
     for (i, s) in seeds.iter().enumerate() {
-        craft_media_testkit::hostile::hammer(&format!("mpegts seed {i}"), s, if i < 4 { 4_000 } else { 150 }, exercise);
+        craft_media_testkit::hostile::hammer(&format!("mpegts seed {i}"), s, if i < 5 { 4_000 } else { 150 }, exercise);
     }
 }
 

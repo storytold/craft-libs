@@ -3,7 +3,8 @@
 //! - **Transport Stream**: 188-byte packets, 192-byte BDAV / AVCHD packets (`.m2ts`, `.mts`:
 //!   a 4-byte arrival timestamp before each packet) and 204-byte packets (Reed-Solomon parity).
 //!   PAT / PMT (sections reassembled across packets, CRC checked), PES reassembly, PCR, PTS/DTS
-//!   (33-bit wrap-around unwrapped), discontinuity indicators.
+//!   (33-bit wrap-around unwrapped), discontinuity indicators. One program is read: the first one
+//!   of the PAT whose video or audio is in the file ([`File::program`]).
 //! - **Program Stream** (`.mpg`, `.vob`, `.mod`, `.tod`): MPEG-2 and ISO/IEC 11172-1 (MPEG-1)
 //!   packs, system headers, program stream maps, DVD private stream 1 sub-streams (AC-3, DTS,
 //!   LPCM).
@@ -464,7 +465,9 @@ pub struct File {
     pub format: Format,
     /// The elementary streams (TS: in PMT order).
     pub streams: Vec<Stream>,
-    /// Program number of the program the streams belong to (TS).
+    /// Program number of the program the streams belong to (TS): of the programs the PAT lists, the
+    /// first one whose PMT and video or audio packets are in the file. Without such a program it is
+    /// the first one with a PMT, and without any PMT the first one listed, with no streams.
     pub program: Option<u16>,
     /// Smallest and largest PCR (27 MHz, unwrapped) or SCR. For a transport stream this is the
     /// clock of the PMT's PCR_PID; without a PMT, of the first PID seen carrying a PCR. `None` if
