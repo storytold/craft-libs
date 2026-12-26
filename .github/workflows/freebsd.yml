@@ -1,0 +1,65 @@
+name: FreeBSD
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'crates/atomic/**'
+      - 'crates/cloud-local/**'
+      - 'crates/control/**'
+      - 'crates/dwg/**'
+      - 'crates/font-catalog/**'
+      - 'crates/gpu/**'
+      - 'crates/ipc/**'
+      - 'crates/machine/**'
+      - 'crates/media/**'
+      - 'crates/platform/**'
+      - 'crates/tablet/**'
+      - 'crates/testkit/**'
+      - 'crates/theme-store/**'
+      - 'crates/update/**'
+      - 'crates/window/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'clippy.toml'
+      - 'scripts/ci-deny-warnings.py'
+      - '.github/workflows/freebsd.yml'
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
+  # too, since the newest run checks everything before it.
+  group: freebsd-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The FreeBSD code is linted on Linux: it compiles for the target without FreeBSD's libraries. The
+  # crates are the ones whose FreeBSD build differs from the Linux build that the Workspace gate
+  # lints; a crate that gains such code is added here and to `paths`. craft-pkcs7 and the craft
+  # facade can't be linted this way: aws-lc-sys compiles C that needs FreeBSD's headers.
+  lint:
+    name: FreeBSD lint
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      cache-name: freebsd
+      os: '["ubuntu-latest"]'
+      targets: x86_64-unknown-freebsd, aarch64-unknown-freebsd
+      tools: ""
+      craft-fonts-ref: ""
+      require-craft-fonts: false
+      timeout-minutes: 25
+      # The first command lints craft-platform with the clipboard alone, as an app without the other
+      # features builds it. The second also lints the tests, some of which build only on FreeBSD.
+      # The third lints craft-dwg without its DWG reader, which it leaves out on 64-bit Arm FreeBSD.
+      command: |
+        python scripts/ci-deny-warnings.py cargo clippy -p craft-platform --features clipboard-system --locked --target x86_64-unknown-freebsd -- -D warnings
+        python scripts/ci-deny-warnings.py cargo clippy --all-targets --all-features --locked --target x86_64-unknown-freebsd \
+          -p craft-atomic -p craft-cloud-local -p craft-control -p craft-dwg -p craft-font-catalog -p craft-gpu \
+          -p craft-ipc -p craft-machine -p craft-media -p craft-platform -p craft-tablet -p craft-testkit \
+          -p craft-theme-store -p craft-update -p craft-window -- -D warnings
+        python scripts/ci-deny-warnings.py cargo clippy -p craft-dwg --all-targets --all-features --locked --target aarch64-unknown-freebsd -- -D warnings
