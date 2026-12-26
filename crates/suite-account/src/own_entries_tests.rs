@@ -619,6 +619,21 @@ fn a_session_file_stays_when_a_sign_out_is_cut_short_after_the_keychain_was_read
     assert!(!file.exists());
 }
 
+/// Another application clears the token after the keychain has said that it is there. The file then holds
+/// the only session.
+#[test]
+fn a_session_file_stays_when_the_token_is_forgotten_after_the_keychain_was_read() {
+    let computer = Computer::new();
+    let id = computer.installed().sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+    let file = session_file(&computer);
+    let meanwhile = || computer.installed().forget(&id).unwrap();
+    let tokens = DuringRead { tokens: computer.keychain.clone(), entry: id.clone(), reads: Cell::new(0), meanwhile: Box::new(meanwhile) };
+    let store = Store::at(Some(computer.installed_dir()), tokens);
+    let adopted = crate::migrate::adopt(&store, &file, NOW + 10);
+    assert!(matches!(adopted, Err(Error::StaleGeneration { .. })), "{adopted:?}");
+    assert!(file.exists(), "the next start looks at it again");
+}
+
 /// The application ended before it removed the token. The one in the file can be older.
 #[test]
 fn a_session_file_does_not_replace_a_token_a_sign_out_did_not_get_to() {
@@ -711,8 +726,118 @@ fn a_sign_out_the_keychain_refuses_leaves_the_account_and_its_refresh_as_they_we
         let refusing = Store::at(Some(dir), Refusing { tokens: computer.keychain.clone(), puts: true });
         assert!(matches!(refusing.discard(&account.id), Err(Error::Keychain(_))));
         assert_eq!(store.accounts().unwrap(), before);
+        assert!(matches!(refusing.forget(&account.id), Err(Error::Keychain(_))));
+        assert_eq!(store.accounts().unwrap(), before, "after a refused forget");
         store.update_token(&account.id, account.generation, &secret("refreshed"), NOW + 10).unwrap();
         assert_eq!(token(&store), some("refreshed"));
+    }
+}
+
+/// The refresh has passed its check before the lock when the token is cleared.
+#[test]
+fn a_refresh_does_not_store_its_token_after_the_account_is_forgotten() {
+    for (place, earlier) in [("installed", false), ("usb", false), ("usb", true)] {
+        let computer = Computer::new();
+        let dir = if place == "installed" { computer.installed_dir() } else { computer.portable_dir(place) };
+        let store = computer.open(dir.clone());
+        let account =
+            if earlier { computer.earlier_build_signs_in(&dir, "a-session") } else { store.sign_in(&sam(), &secret("a-session"), NOW).unwrap() };
+
+        let refreshing = computer.open(dir);
+        let gate = refreshing.arm_race_hook();
+        let under_way = account.clone();
+        let refresh = std::thread::spawn(move || refreshing.update_token(&under_way.id, under_way.generation, &secret("refreshed"), NOW + 10));
+        gate.arrived.recv().unwrap();
+        store.forget(&account.id).unwrap();
+        gate.go.send(()).unwrap();
+        let refreshed = refresh.join().unwrap();
+        let current = account.generation + 1;
+        assert_eq!(refreshed, Err(Error::StaleGeneration { id: account.id.clone(), expected: account.generation, current }), "{place}, {earlier}");
+        assert_eq!(token(&store), None, "{place}, earlier: {earlier}");
+
+        // The rest of the row stays, and no removal of it is on the list. The folder can be in use on
+        // another computer, where the account still has its token and its refreshes.
+        let list = store.accounts().unwrap();
+        assert_eq!(list.accounts, [Account { generation: current, ..account.clone() }], "{place}, earlier: {earlier}");
+        assert!(list.tombstones.is_empty(), "{place}, earlier: {earlier}");
+        store.update_token(&account.id, current, &secret("elsewhere"), NOW + 20).unwrap();
+    }
+}
+
+/// The list as it is after the token is cleared is also what an application that ends there leaves.
+#[test]
+fn a_refresh_is_stale_when_forgetting_the_account_is_cut_short() {
+    let computer = Computer::new();
+    let dir = computer.installed_dir();
+    let store = computer.installed();
+    let account = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap();
+    let path = paths::file(&dir);
+    let losing = Store::at(Some(dir), ListLost { tokens: computer.keychain.clone(), path: path.clone(), list: RefCell::default() });
+    losing.forget(&account.id).unwrap();
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::write(&path, &*losing.tokens.list.borrow()).unwrap();
+
+    let refreshed = store.update_token(&account.id, account.generation, &secret("refreshed"), NOW + 10);
+    assert!(matches!(refreshed, Err(Error::StaleGeneration { .. })), "{refreshed:?}");
+    assert_eq!(computer.keychain.count(), 0);
+
+    // The next call finishes it. Neither number the list had before is good for a refresh.
+    let left = accounts::read(&path).unwrap().accounts[0].generation;
+    store.forget(&account.id).unwrap();
+    let list = store.accounts().unwrap();
+    assert!(list.tombstones.is_empty());
+    assert_eq!(list.accounts[0].generation, left + 1);
+    for generation in [account.generation, left] {
+        let refreshed = store.update_token(&account.id, generation, &secret("refreshed"), NOW + 10);
+        assert!(matches!(refreshed, Err(Error::StaleGeneration { .. })), "{refreshed:?}");
+    }
+    store.update_token(&account.id, left + 1, &secret("elsewhere"), NOW + 20).unwrap();
+}
+
+/// The lock file is there already, so the lock is taken. The list can be read and no file can be added
+/// to the folder.
+#[cfg(unix)]
+#[test]
+fn forgetting_says_so_when_a_refresh_can_still_store_its_token() {
+    use std::os::unix::fs::PermissionsExt;
+    let computer = Computer::new();
+    let store = computer.installed();
+    let id = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+    let set_mode = |mode| std::fs::set_permissions(computer.installed_dir(), std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o555);
+    if std::fs::write(computer.installed_dir().join("probe"), b"").is_ok() {
+        set_mode(0o755);
+        return; // Modes don't hold root back.
+    }
+    let forgotten = store.forget(&id);
+    set_mode(0o755);
+    assert!(matches!(forgotten, Err(Error::Io(_))), "{forgotten:?}");
+    assert_eq!(computer.keychain.count(), 0, "the entry is cleared all the same");
+}
+
+/// The generation after 9 takes one more byte, which the list has no room for. The row then goes without
+/// the details a sign-in fills in again.
+#[test]
+fn an_account_of_a_full_list_can_be_forgotten() {
+    for generation in [0, 9] {
+        let computer = Computer::new();
+        let store = computer.installed();
+        let id = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+        let full = fill_the_list(&store, generation);
+        store.forget(&id).unwrap();
+        assert_eq!(computer.keychain.count(), 0, "generation {generation}");
+
+        let left = store.accounts().unwrap();
+        let row = full.accounts[0].clone();
+        let expected = if generation == 0 {
+            Account { generation: 1, ..row }
+        } else {
+            Account { generation: 10, id: row.id, service: row.service, user: row.user, ..Account::default() }
+        };
+        assert_eq!(left.accounts, [expected], "generation {generation}");
+        assert!(left.tombstones.is_empty(), "generation {generation}");
+        let refreshed = store.update_token(&id, generation, &secret("refreshed"), NOW + 10);
+        assert!(matches!(refreshed, Err(Error::StaleGeneration { .. })), "generation {generation}: {refreshed:?}");
     }
 }
 
@@ -1050,7 +1175,7 @@ fn a_session_file_does_not_replace_a_sign_in_that_lands_meanwhile() {
 }
 
 /// Another application of the folder clears its token after the earlier entry was read and before it
-/// is copied.
+/// is copied. The file's token does not take its place in the same call.
 #[test]
 fn a_session_file_goes_only_for_a_token_that_is_still_there() {
     let computer = Computer::new();
@@ -1060,8 +1185,14 @@ fn a_session_file_goes_only_for_a_token_that_is_still_there() {
     let meanwhile = || computer.portable().forget(&account.id).unwrap();
     let tokens = DuringRead { tokens: computer.keychain.clone(), entry: account.id.clone(), reads: Cell::new(0), meanwhile: Box::new(meanwhile) };
     let store = Store::at(Some(dir), tokens);
-    assert!(matches!(crate::migrate::adopt(&store, &file, NOW), Ok(Adopted::Taken(_))));
+    let adopted = crate::migrate::adopt(&store, &file, NOW);
+    assert!(matches!(adopted, Err(Error::StaleGeneration { .. })), "{adopted:?}");
     assert_eq!(store.tokens.reads.get(), 1, "a keychain can ask the person at each read");
+    assert!(file.exists());
+    assert_eq!(token(&computer.portable()), None);
+
+    assert!(matches!(crate::migrate::adopt(&store, &file, NOW), Ok(Adopted::Taken(_))));
+    assert_eq!(store.tokens.reads.get(), 1, "the folder's own entry answers");
     assert!(!file.exists());
     assert_eq!(token(&computer.portable()), some("from-file"));
 }

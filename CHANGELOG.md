@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-suite-account: a token refresh does not undo `Store::forget`
+
+- `Store::forget` moves the account's row to its next generation when it clears the token. A token refresh that was under
+  way stored its token again, and the account was signed in again. It now gets `Error::StaleGeneration`. The row stays on
+  the list, and an app that kept the account from before the call reads it again before its next `update_token`.
+- When the keychain refuses, the list is put back, and the account and its refreshes go on as before. When the list can
+  be read and not written, the token is cleared and `forget` returns `Error::Io`.
+- `forget` takes the accounts lock in every folder. When another app holds it for too long, that is `Error::Io` and the
+  token stays. Before, only a folder with a sign-in from an earlier build waited for the lock.
+- `migrate::adopt` returns `Error::StaleGeneration`, and leaves the session file for the next call, when another app calls
+  `forget` for a listed account at the same time. It stored the token of the file in the same call, or deleted the file
+  when the keychain had just answered that the token was there.
+
 ### craft-pathops: a merged face has one anchor where a curve is cut at its top
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
