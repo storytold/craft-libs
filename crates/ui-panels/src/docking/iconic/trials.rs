@@ -271,6 +271,21 @@ fn a_press_outside_closes_the_flyout_only_with_auto_collapse() {
     }
 }
 
+/// With the Brushes flyout open, the pointer resting on the Layers icon shows Layers' name; the open flyout hides only
+/// the tooltip of the icon that opened it.
+#[trial]
+fn an_open_flyout_hides_only_its_own_icons_tooltip() {
+    let mut d = Flyouts::new(&[&[1, 2]], false, screen());
+    d.open("Brushes");
+    let painted = |d: &Flyouts, name: &str| d.fixture.texts().iter().any(|run| run.text == name);
+    let layers = d.icon_rect("Layers").center();
+    d.fixture.frame(vec![egui::Event::PointerMoved(layers)]).advance(1.0).idle(3);
+    assert!(painted(&d, "Layers"), "the other icon's tooltip shows beside the open flyout");
+    let brushes = d.icon_rect("Brushes").center();
+    d.fixture.frame(vec![egui::Event::PointerMoved(brushes)]).advance(1.0).idle(3);
+    assert!(!painted(&d, "Brushes"), "the icon that opened the flyout shows no tooltip");
+}
+
 /// The app command the trials bind to a key.
 const NUDGE: &str = "flyoutTrial.nudge";
 
