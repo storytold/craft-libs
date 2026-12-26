@@ -49,9 +49,15 @@
 //!   types a number into it or reads it with `number(..)`. Each fixture has its own focus. A test that reads the focused
 //!   field after the wheel passes, also when a function of the file reads it or turned the wheel. So does one that presses
 //!   Tab or Escape, clicks, or calls a function of another file that can move the focus. A wheel with Alt, Control or Command
-//!   passes, also while `Fixture::hold` holds one, and so do an event kept in a local and a file that sets
-//!   `pointer_scoped_field_wheel(..)` to anything but `false`. The rule follows one fixture at a time, and takes any later
-//!   mention of the focused field, on any branch, as a read.
+//!   passes, also while `Fixture::hold` holds one, and so do an event kept in a local and a test that sets
+//!   `pointer_scoped_field_wheel(..)` to anything but `false`, itself or in a function of the file that it calls. In a file
+//!   with such a function, a wheel on a fixture that a function takes passes too. The rule follows the focus of one fixture
+//!   at a time. While the field has the focus, any mention of it other than as a place to click, point or type is a read.
+//!   So is its name in the arguments of a function of the file, unless the function only clicks, points or types there.
+//!   A function that hands the name to another lookup function of the file or to a closure counts as a reader of the field.
+//!   After a click on another control, only `number(..)` and an assertion read it, until the test types into it again. A
+//!   read on one branch counts for a wheel before the branches, and not for a wheel on another one. A read of another
+//!   fixture does not count when the function built both fixtures in locals and drove both.
 //!
 //! The last five rules go by names, so a helper, a closure or a rect can hide a finding on another one of the same name.
 //!

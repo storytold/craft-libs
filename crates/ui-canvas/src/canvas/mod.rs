@@ -92,8 +92,8 @@ pub use zoom_motion::{EaseToken, HoldZoom, ZoomAnimation, ZoomDrag, easing_view}
 pub(crate) mod rulers;
 pub(crate) mod scrollbars;
 pub use rulers::{
-    CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, RulerCommands, RulerMargins, RulerNumbers, RulerPart,
-    RulerStrip, RulerTick, Rulers, RulersOutput, StepLadder, TickRule,
+    CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, OriginSnap, RulerCommands, RulerMargins, RulerNumbers,
+    RulerPart, RulerStrip, RulerTick, Rulers, RulersOutput, StepLadder, TickRule,
 };
 pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput, ShownBars};
 

@@ -31,9 +31,9 @@ mod commands;
 pub mod cross_window;
 pub mod native;
 
-pub use config::{DockConfig, DockMenuOrder, DockSides};
+pub use config::{DockConfig, DockMenuOrder, DockSides, DropMarks};
 #[doc(hidden)]
-pub use drop::{Arrangement, end_replaced_drags, float_follow_ups};
+pub use drop::{Arrangement, end_replaced_drags, float_follow_ups, released_in_place};
 pub use drop::{DockDrag, DockDropTarget, DockDropped, DragUnit, float_drop, resolve_drop, start_group_drag, start_icon_drag};
 pub use event::{DockEvent, FloatSpace, HidePanels};
 pub use group::{DockGripMarks, DockGroup, DockGroupOutput, DockGroupStyle, GroupGrip, GroupGripOutput, GroupGripStyle, HeaderHook, MenuRows};
@@ -772,6 +772,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     /// nothing.
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
         cx.part_activated(FOLD).is_some()
+    }
+
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == FOLD)
     }
 
     /// The handles: edge parts above the groups, each its own Tab stop that the arrow keys move. A pair with a fold

@@ -10,4 +10,5 @@ mod cmx_write;
 mod provenance;
 mod read;
 mod tiles;
+mod vector_tiles;
 mod write;

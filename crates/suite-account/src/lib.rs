@@ -71,7 +71,7 @@
 //! Several apps run at once against one account list and one keychain (RFC-0025's "Cross-app
 //! lifecycle guarantees"). Every mutation of the accounts file ([`Store::sign_in`],
 //! [`Store::sign_in_for_service`], [`Store::update_token`], [`Store::discard`],
-//! [`Store::set_active`], [`Store::set_active_for_service`], [`Store::touch`]) therefore reads,
+//! [`Store::forget`], [`Store::set_active`], [`Store::set_active_for_service`], [`Store::touch`]) reads,
 //! changes and writes it under one OS-level file lock (`lock::with_lock`), never an unlocked
 //! read-modify-write. A pure read ([`Store::accounts`], [`Store::shared`],
 //! [`Store::shared_for_service`]) does not take the lock; [`accounts::write`] already replaces the
@@ -84,8 +84,8 @@
 //! has been read under the lock and the new list has been found small enough to write, so a call
 //! refused for either reason leaves the earlier token in place. The keychain never takes this lock
 //! itself. A [`TokenStore`] that called back into a `Store` over the same folder would wait for the
-//! lock its own caller holds. [`Store::forget`] changes only the keychain and does not take the
-//! lock, except for an account that an earlier build signed in to a folder with its own entries.
+//! lock its own caller holds. [`Store::forget`] does the same, but it clears the token also when the
+//! list cannot be read or written, or the lock file cannot be opened.
 //!
 //! Each operation's ordering is chosen so a crash, or another process winning a race, leaves a
 //! state the next reader detects and repairs rather than a silent mismatch (guarantee 1):
@@ -104,6 +104,9 @@
 //!   tombstone beside the row makes a refresh that was in flight stale, so it does not store a token
 //!   for that row. A crash before the entry is removed leaves the session usable until its token
 //!   expires.
+//! * [`Store::forget`] writes the same tombstone, clears the keychain entry and then writes the list with
+//!   the row at its next generation and without the tombstone. A crash in between leaves what one in
+//!   [`Store::discard`] leaves, and calling either again finishes it.
 //! * [`Store::update_token`] checks the account's generation once, unlocked, purely to reject an
 //!   already-stale caller cheaply before it ever takes the lock. The keychain write itself
 //!   happens only under the lock, in the generation re-check's own success arm, immediately
@@ -317,23 +320,27 @@ impl<S: TokenStore> Store<S> {
     }
 
     /// The row of an account whose token [`Store::keeps_token`] has found, for a caller that gives up its
-    /// own copy of the session next. `None` when the account has been signed out since.
+    /// own copy of the session next. `found` is the row the token was looked up for. `None` when the
+    /// account has been signed out since.
     ///
     /// The list is read under the accounts lock, so no sign-out is part way through it. A row that a
-    /// sign-out left is [`Error::StaleGeneration`] when its token is gone. Where there can be no lock, as
-    /// on a write-protected folder, no sign-out can run either, and the list is read without it.
-    pub(crate) fn kept(&self, id: &str) -> Result<Option<Account>, Error> {
+    /// sign-out or [`Store::forget`] left is [`Error::StaleGeneration`] when its token is gone. Where
+    /// there can be no lock, as on a write-protected folder, no sign-out can run either, and the list is
+    /// read without it.
+    pub(crate) fn kept(&self, found: &Account) -> Result<Option<Account>, Error> {
+        let id = found.id.as_str();
         let path = self.path().ok_or(Error::Isolated)?;
         let row = || {
             let list = accounts::read(&path)?;
             let settled = list.settled(id);
-            // Only a sign-out that was cut short takes the token and leaves the row. The keychain is not
-            // asked with the lock held for any other account.
+            // Only a sign-out that was cut short and `forget` take the token and leave the row. The first
+            // leaves a tombstone, and the second another generation. The keychain is not asked with the
+            // lock held for any other account.
             if let Some(account) = &settled
-                && list.is_leaving(id)
+                && (list.is_leaving(id) || account.generation != found.generation)
                 && !self.has_token(id)?
             {
-                return Err(Error::StaleGeneration { id: id.to_owned(), expected: account.generation, current: list.seen(id).reached() });
+                return Err(Error::StaleGeneration { id: id.to_owned(), expected: found.generation, current: list.seen(id).reached() });
             }
             Ok(settled)
         };
@@ -568,9 +575,8 @@ impl<S: TokenStore> Store<S> {
                 return Err(Error::StaleGeneration { id: id.clone(), expected: seen.reached(), current: current.reached() });
             }
             let existing = list.get(&id).cloned();
-            // A sign-out that was cut short can have left the row without its time.
-            let has_time = |a: &&Account| a.added != 0 || !list.is_leaving(&id);
-            let added = existing.as_ref().filter(has_time).map_or(now, |a| a.added);
+            // In a full list, `forget` or a sign-out that was cut short can have left the row without its time.
+            let added = existing.as_ref().map(|a| a.added).filter(|&added| added != 0).unwrap_or(now);
             // A fresh generation, continuing past whatever this handle last reached, whether that
             // was an active row (a sign-in replacing it) or a tombstone (a removal, per RFC-0025
             // lifecycle guarantee 2: generations are monotonic across removal and re-add, never
@@ -784,13 +790,10 @@ impl<S: TokenStore> Store<S> {
                 list.remove_with_tombstone(id, generation)?;
                 let json = accounts::encode(&path, &list)?;
                 let own = OwnEntries::read(dir)?;
-                // For a refusal that leaves the account its token: the account stays signed in, so its
-                // refreshes have to go on working.
+                // For a refusal that leaves the account its token.
                 let stays = |why: Error| {
-                    if leaving.is_some()
-                        && let Err(e) = accounts::write_encoded(&path, &before)
-                    {
-                        log::warn!("an account that could not be signed out needs a new sign-in once its token expires: {e}");
+                    if leaving.is_some() {
+                        put_list_back(&path, &before);
                     }
                     why
                 };
@@ -825,7 +828,9 @@ impl<S: TokenStore> Store<S> {
         })
     }
 
-    /// Clears the keychain entry for an account, leaving the list alone.
+    /// Clears the keychain entry for an account and leaves its row on the list, at the next generation. A
+    /// refresh that was already under way is then [`Error::StaleGeneration`] and does not store its
+    /// token.
     ///
     /// Checked against isolation first. `Store::at(None, _)` keeps nothing; without this check an
     /// isolated store could still reach into the keychain and delete another application's
@@ -833,38 +838,109 @@ impl<S: TokenStore> Store<S> {
     ///
     /// A folder with its own entries clears only its own. For an account that an earlier build signed
     /// in, that entry then says the account has no token here. A later read would otherwise copy the
-    /// token of the entry that build used, which stays. When another application holds the accounts
-    /// lock for too long, that is [`Error::Io`] and the entry is as it was.
+    /// token of the entry that build used, which stays. The computers that use one folder share its list,
+    /// so a refresh under way on another one is stale too, as after a sign-in. The token there stays.
+    ///
+    /// When another application holds the accounts lock for too long, that is [`Error::Io`] and the entry
+    /// is as it was. When the keychain refuses, the list is put back and a refresh under way goes
+    /// through. The entry is also cleared when the list cannot be read or the lock file cannot be opened,
+    /// and no refresh goes through then. When the list can be read and not written, or has no room for the
+    /// change, the entry is cleared and the answer is [`Error::Io`], because a refresh under way can still
+    /// store its token. Calling this again once the list can be written ends that.
+    ///
+    /// The list is written twice, as in [`Store::discard`]. When only the second write fails, the answer
+    /// is `Ok` and the row stays marked as leaving. When the keychain refuses and the list cannot be put
+    /// back, the token stays and the row is marked too. Every refresh of a marked row is
+    /// [`Error::StaleGeneration`], also after the list is read again, until this, [`Store::discard`] or a
+    /// sign-in ends it.
+    ///
+    /// In a list so close to the size limit that a longer generation does not fit, the row is without its
+    /// name, address, link and the time it was added until the next sign-in. When the time of its last use
+    /// does not fit either, the accounts of its service that were used before it can lose theirs too, and
+    /// their rows follow it in the order of their last use.
     pub fn forget(&self, id: &str) -> Result<(), Error> {
         let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
-        let clear = |own: &OwnEntries| {
+        let path = paths::file(dir);
+        let starts_now = OwnEntries::read(dir)?.is_none() && self.starts_own_entries;
+        // Nothing has used this folder since the update. Only an account that is on the list already
+        // has a token to give up, and that takes an id.
+        if starts_now && accounts::read(&path)?.get(id).is_none() {
+            return Ok(());
+        }
+        let clear = || {
+            let Some(mut own) = self.own_entries(dir, || accounts::read(&path))? else { return self.tokens.remove(id).map_err(Error::Keychain) };
+            own.save_new(dir)?;
             let user = own.user(id);
             let cleared = if own.is_from_earlier_build(id) { self.tokens.put(&user, &own_entries::cleared()) } else { self.tokens.remove(&user) };
             cleared.map_err(Error::Keychain)
         };
-        let path = paths::file(dir);
-        if let Some(own) = OwnEntries::read(dir)? {
-            if own.is_from_earlier_build(id) {
-                // Another application may be copying the earlier token, and would write it over the
-                // note. The entry is still cleared where there can be no lock, as on a
-                // write-protected folder. A lock that is held too long is an error.
-                return lock::with_lock_or(&path, || clear(&own), |_| clear(&own));
-            }
-            return clear(&own);
+        // Another application may be storing a refreshed token, or copying the one of an earlier build,
+        // and would write it after the entry is cleared. The entry is still cleared where there can be no
+        // lock. A new id needs the lock, or two applications could each write one.
+        let unlockable = |why| if starts_now { Err(why) } else { clear() };
+        lock::with_lock_or(&path, || clear_and_move_on(&path, id, clear), unlockable)
+    }
+}
+
+/// Runs `clear`, which clears the account's entry, and moves its row to the next generation. Called with
+/// the accounts lock held.
+///
+/// The list is written before and after, as in [`Store::discard`]. In between the row has a tombstone, so
+/// a refresh is stale when the call is cut short, and a reader gets the generation the list goes back to
+/// when the keychain refuses. When neither could be written, a refresh under way can still store its
+/// token, and the error of the write is the answer.
+fn clear_and_move_on(path: &Path, id: &str, clear: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
+    let lists = || {
+        let before = accounts::read_capped(path, "an account list")?.unwrap_or_default();
+        let mut list = accounts::read(path)?;
+        // Every refresh of an account with no row is refused already. For a row that a call that was cut
+        // short left with its tombstone, this call ends that one.
+        let Some(row) = list.get(id) else { return Ok(None) };
+        let generation = list.tombstone_generation(id).max(Some(row.generation)).unwrap_or(row.generation);
+        list.bury(id, generation)?;
+        let leaving = accounts::encode_leaving(path, &list, id);
+        let mut settled = list.clone();
+        if let Some(row) = list.get(id).cloned() {
+            settled.put_back(row);
         }
-        if !self.starts_own_entries {
-            return self.tokens.remove(id).map_err(Error::Keychain);
+        // `put_back` also records the account in use at each service. A list with room for the tombstone
+        // can have none for those, and is then written as it was read, before anything of the row is left
+        // out. The last form always fits when the tombstone did. It goes without the row's `last_used`
+        // too, or a refresh could store its token.
+        list.tombstones.retain(|tombstone| tombstone.id != id);
+        let after = accounts::encode_whole(path, &settled)
+            .or_else(|| accounts::encode_whole(path, &list))
+            .or_else(|| accounts::encode_forgotten(path, &settled, id))
+            .or_else(|| accounts::encode_forgotten(path, &list, id))
+            .or_else(|| accounts::encode_leaving(path, &list, id));
+        Ok::<_, Error>(Some((before, leaving, after)))
+    };
+    // A list that cannot be read, or an account at the highest generation, refuses every refresh.
+    let Ok(Some((before, leaving, after))) = lists() else { return clear() };
+    let guarded = leaving.as_ref().is_some_and(|json| accounts::write_encoded(path, json).is_ok());
+    if let Err(why) = clear() {
+        // Also after a write that failed, because the new list can be in place then.
+        if leaving.is_some() {
+            put_list_back(path, &before);
         }
-        // Nothing has used this folder since the update. Only an account that is on the list already
-        // has a token to give up, and that takes an id.
-        if accounts::read(&path)?.get(id).is_none() {
-            return Ok(());
+        return Err(why);
+    }
+    // A list too large to write refuses a refresh as well, until another change makes room in it.
+    let too_large = || Err(Error::Io("the account list is too large to write".to_owned()));
+    match after.map_or_else(too_large, |json| accounts::write_encoded(path, &json)) {
+        Err(e) if guarded => {
+            log::warn!("an account whose token was cleared stays marked as leaving until the next sign-in: {e}");
+            Ok(())
         }
-        lock::with_lock(&path, || {
-            let Some(mut own) = self.own_entries(dir, || accounts::read(&path))? else { return Ok(()) };
-            own.save_new(dir)?;
-            clear(&own)
-        })
+        written => written,
+    }
+}
+
+/// Writes the account list as it was before a call that the keychain refused. The account keeps its
+/// token then, so its refreshes have to go on working.
+fn put_list_back(path: &Path, before: &[u8]) {
+    if let Err(e) = accounts::write_encoded(path, before) {
+        log::warn!("an account that could not be signed out needs a new sign-in once its token expires: {e}");
     }
 }
 
