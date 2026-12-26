@@ -587,10 +587,14 @@ pub struct Options {
     pub clicks: ClickCells,
     /// false: the keyboard pane ([`keyboard`](Self::keyboard)) shows the modifiers toggled on it, and a click on a key
     /// lists that key's shortcuts. true: modifiers held on the real keyboard count together with the toggles; a key
-    /// clicked, or pressed while a drawn key has the focus, also selects the command it runs and brings it into view
-    /// (Escape, Tab, Enter, Space and the plain arrows keep their own work); and while a shortcut is being recorded, a
-    /// click on a drawn key presses it with the modifiers shown. A Mouse cell ([`ClickCells::Column`]) records
-    /// buttons, so a drawn key puts nothing into it.
+    /// clicked, or pressed while a drawn key has the focus, also selects the command it runs and brings it into view;
+    /// and while a shortcut is being recorded, a click on a drawn key presses it with the modifiers shown. A Mouse cell
+    /// ([`ClickCells::Column`]) records buttons, so a drawn key puts nothing into it.
+    ///
+    /// Some pressed keys work the dialog or move the focus and are not looked up; click their drawn key instead. These
+    /// are Escape (also with Shift or Alt), Tab (also with Shift), Space, Enter (also with modifiers), Shift+F10, the
+    /// arrows (except Alt+Left and Alt+Right off macOS), and Home, End, Page Up and Page Down (also with Shift and some
+    /// other modifiers).
     pub keyboard_live: bool,
     /// true: the keyboard pane offers Assign to Selected under the clicked key. An app with
     /// [`keyboard_live`](Self::keyboard_live) may leave it out, as a drawn key clicked while recording assigns too.

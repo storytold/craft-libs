@@ -278,8 +278,8 @@ pub(crate) struct KeyboardState {
     pub key: Option<Key>,
     /// A key of the live pane selected a command after the table was drawn: the next pass brings its row into view.
     pub reveal: bool,
-    /// Where the live pane's toggles and keys were drawn last.
-    rect: Option<Rect>,
+    /// Where the live pane's toggles' row and keys were drawn last.
+    rects: Option<[Rect; 2]>,
     /// Every binding by effective chord, rebuilt when the overrides change.
     index: Option<Arc<(Overrides, Index)>>,
 }
@@ -287,7 +287,7 @@ pub(crate) struct KeyboardState {
 impl KeyboardState {
     /// Whether `at` is on the live pane's toggles or keys, where a press is part of recording a shortcut.
     pub(crate) fn holds(&self, at: Pos2) -> bool {
-        !self.hidden && self.rect.is_some_and(|rect| rect.contains(at))
+        !self.hidden && self.rects.is_some_and(|rects| rects.iter().any(|rect| rect.contains(at)))
     }
 
     fn index(&mut self, keymap: &Keymap) -> Arc<(Overrides, Index)> {
@@ -502,10 +502,13 @@ impl Component for KeyCaps {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if self.live && cx.response.has_focus() {
+            // With Shift alone held they are Shift+Delete and Shift+Insert, which Windows sends as Cut and Paste.
+            let held = cx.response.ctx.input(|i| i.modifiers);
+            let shift_only = held.shift && !held.command && !held.ctrl && !held.alt;
             let edited = match cx.intents().take_edit() {
-                Some(EditCommand::Cut) => Some(Key::X),
+                Some(EditCommand::Cut) => Some(if shift_only { Key::Delete } else { Key::X }),
                 Some(EditCommand::Copy) => Some(Key::C),
-                Some(EditCommand::Paste) => Some(Key::V),
+                Some(EditCommand::Paste) => Some(if shift_only { Key::Insert } else { Key::V }),
                 _ => None,
             };
             self.key = edited.or_else(|| self.pressed_key(&cx.response.ctx));
@@ -757,7 +760,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
     let toggles = state.keyboard.mods;
     let mods = if live { with_held(toggles, ui.input(|i| Mods::from_egui(&i.modifiers, platform))) } else { toggles };
     let recording = state.is_recording();
-    let mut drawn: Option<Rect> = None;
+    let mut drawn: Option<[Rect; 2]> = None;
     let index = state.keyboard.index(env.keymap);
     // Over the commands, the legend reads under the keys it explains; under them, it heads the pane.
     let legend_below = env.options.keyboard_place == KeyboardPlace::Above;
@@ -770,8 +773,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
         }
     };
     Stack::new().fill_width().show(ui, |ui, _| {
-        let top = ui.cursor().top();
-        Row::new().show(ui, |ui, _| {
+        let toggle_row = Row::new().show(ui, |ui, _| {
             let layout = if mac { &words.keyboard_us_macos } else { &words.keyboard_us };
             Text::new(layout.clone()).show(ui);
             for &m in mods_shown(platform) {
@@ -801,8 +803,9 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
                 let pane = caps.id_salt("shortcuts.keyboardCaps").sizing(Sizing::FillWidth).show(ui);
                 picked_key = pane.key;
                 toggled = toggled.or(pane.toggled);
-                // From the toggles' row down to the keys' last one, as wide as the pane.
-                drawn = Some(Rect::from_x_y_ranges(ui.max_rect().x_range().union(pane.response.rect.x_range()), top..=pane.response.rect.bottom()));
+                // The toggles' row can be wider than the keys' column, so it has a rectangle of its own.
+                let keys = Rect::from_x_y_ranges(ui.max_rect().x_range().union(pane.response.rect.x_range()), pane.response.rect.y_range());
+                drawn = Some([toggle_row.response().rect, keys]);
             });
             Stack::new().fill_width().show(ui, |ui, _| key_list(ui, env, state, &index.1, mods, &mut go, &mut assign));
         });
@@ -811,7 +814,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
         }
     });
     if !ui.is_sizing_pass() {
-        state.keyboard.rect = drawn.filter(|_| live);
+        state.keyboard.rects = drawn.filter(|_| live);
     }
     if let Some(m) = toggled {
         m.flip(&mut state.keyboard.mods);

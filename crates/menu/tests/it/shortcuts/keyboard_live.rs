@@ -320,3 +320,39 @@ fn a_key_selects_no_command_the_app_hides() {
     click_cap(&mut rig, "M");
     assert_eq!(selected(&rig).as_deref(), Some("tool.ellipse"));
 }
+
+/// Windows sends Shift+Delete as a Cut and Shift+Insert as a Paste: on a drawn key they are presses of Delete and Insert.
+#[trial]
+fn shift_delete_and_shift_insert_on_windows_are_not_x_and_v() {
+    let catalog = ["Delete", "X", "Insert", "V"]
+        .iter()
+        .map(|key| {
+            let chord = format!("Shift+{key}");
+            let binding = Binding::parse(&chord).unwrap_or_else(|e| panic!("{chord}: {e}"));
+            CommandDef::new(format!("on.{key}").as_str(), format!("On {key}"), Scope::app()).with_default(binding)
+        })
+        .collect();
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Windows), fixture::options().with(live), None);
+    click_cap(&mut rig, "Q");
+    rig.fixture.hold(Modifiers::SHIFT);
+    for (event, command) in [(egui::Event::Cut, "on.Delete"), (egui::Event::Paste("text".into()), "on.Insert")] {
+        rig.fixture.frame(vec![event]).settle();
+        assert_eq!(selected(&rig).as_deref(), Some(command));
+    }
+}
+
+/// In a narrow dialog the toggles' row is wider than the keys under it, and all of it is part of recording.
+#[trial]
+fn a_toggle_past_the_keys_does_not_end_recording_in_a_narrow_dialog() {
+    for width in [560.0, 620.0] {
+        let mut rig = rig(|options| {
+            options.size = Some(egui::vec2(width, 690.0));
+            options.keyboard_place = KeyboardPlace::Above;
+        });
+        click_cap(&mut rig, "L");
+        rig.click("Replace L for Loop");
+        assert!(recording(&rig), "premise at {width}");
+        rig.click("\u{21e7} Shift");
+        assert!(recording(&rig), "the Shift toggle ends the recording at {width}");
+    }
+}
