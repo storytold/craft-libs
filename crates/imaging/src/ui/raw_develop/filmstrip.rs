@@ -142,10 +142,20 @@ impl DisplayOrder<usize> for Order<'_> {
 
 impl ItemSource<usize> for Order<'_> {}
 
-/// The tile of `item`: its name (read by a screen reader also when the caption is hidden), its picture, the edited dot, and with `show_marks` its stars and colour label (named in its
-/// tooltip and accessible name, not by colour alone). A rejected photo shows the reject flag under a veil; one marked
-/// for deletion is dimmed with a trash badge over it.
-pub(crate) fn tile_of(item: &RawFilmItem, words: &RawDevelopWords, show_marks: bool) -> Tile<'static> {
+/// Which of a photo's marks its tile shows; the edited dot, the reject flag and the delete badge always show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TileShows {
+    /// The stars.
+    pub(crate) stars: bool,
+    /// The colour label.
+    pub(crate) labels: bool,
+}
+
+/// The tile of `item`: its name (read by a screen reader also when the caption is hidden), its picture, the edited
+/// dot, and what `shows` names of the stars and the colour label (named in its tooltip and accessible name, not by
+/// colour alone). A rejected photo shows the reject flag under a veil; one marked for deletion is dimmed with a trash
+/// badge over it.
+pub(crate) fn tile_of(item: &RawFilmItem, words: &RawDevelopWords, shows: TileShows) -> Tile<'static> {
     let mut tile = Tile::new(item.name.clone());
     if let Some(picture) = item.picture {
         let wide = picture.size.x.round().clamp(1.0, f32::from(u16::MAX)) as u16;
@@ -157,13 +167,11 @@ pub(crate) fn tile_of(item: &RawFilmItem, words: &RawDevelopWords, show_marks: b
     if item.edited {
         tile = tile.mark(TileMark::new(IconId::new("circle_filled"), words.edited.clone()));
     }
-    if show_marks {
-        if item.rating > 0 {
-            tile = tile.rating(item.rating);
-        }
-        if let Some(label) = item.label {
-            tile = tile.label_color(label.swatch()).label_name(label.word(words));
-        }
+    if shows.stars && item.rating > 0 {
+        tile = tile.rating(item.rating);
+    }
+    if let Some(label) = item.label.filter(|_| shows.labels) {
+        tile = tile.label_color(label.swatch()).label_name(label.word(words));
     }
     if item.rejected {
         tile = tile.flag(TileFlag::Rejected).rejected();
@@ -189,9 +197,9 @@ pub struct RawFilmstripOutput {
 /// edited dot, the stars, the colour label, the reject and delete marks and the current frame. A click on a tile
 /// writes its index to `current`; a right-click opens the menu of the workspace's commands (Copy Edit Settings, Copy
 /// Selected Edit Settings, Paste Edit Settings, Sync Settings, Save Image with [`save_rows`](Self::save_rows), Set
-/// Rating, Set Label, Set as Reject, Mark for Deletion, Filmstrip Orientation, Show Filenames, Show Ratings & Color
-/// Labels), which act on the selection: with [`selected`](Self::selected) the right-click leaves it as it was, without
-/// it the tile clicked is shown.
+/// Rating, Set Label, Set as Reject, Mark for Deletion, Filmstrip Orientation, Show Filenames, Show Star Ratings, Show
+/// Color Labels), which act on the selection: with [`selected`](Self::selected) the right-click leaves it as it was,
+/// without it the tile clicked is shown.
 ///
 /// With [`selected`](Self::selected) the tiles select several raws beside the current one: a click shows the raw and
 /// selects it alone, Shift-click selects the range from the current raw, Cmd/Ctrl-click adds a raw or takes it out.
@@ -206,6 +214,7 @@ pub struct RawFilmstrip<'a> {
     orientation: StripOrientation,
     show_names: bool,
     show_marks: bool,
+    show_labels: bool,
     save_rows: bool,
 }
 
@@ -224,6 +233,7 @@ impl<'a> RawFilmstrip<'a> {
             orientation: StripOrientation::Vertical,
             show_names: true,
             show_marks: true,
+            show_labels: true,
             save_rows: false,
         }
     }
@@ -250,6 +260,14 @@ impl<'a> RawFilmstrip<'a> {
     pub fn shows(mut self, names: bool, marks: bool) -> Self {
         self.show_names = names;
         self.show_marks = marks;
+        self.show_labels = marks;
+        self
+    }
+
+    /// Whether the tiles show the colour labels, apart from the stars: called after [`shows`](Self::shows), which sets
+    /// both.
+    pub fn shows_labels(mut self, on: bool) -> Self {
+        self.show_labels = on;
         self
     }
 
@@ -261,7 +279,8 @@ impl<'a> RawFilmstrip<'a> {
 
     /// Draws the tiles.
     pub fn show(self, ui: &mut Ui) -> RawFilmstripOutput {
-        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks, save_rows } = self;
+        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks, show_labels, save_rows } = self;
+        let shows = TileShows { stars: show_marks, labels: show_labels };
         let all: Vec<usize> = (0..items.len()).collect();
         let order = order.unwrap_or(&all);
         let words = Env::of(ui).words::<RawDevelopWords>();
@@ -324,7 +343,7 @@ impl<'a> RawFilmstrip<'a> {
                 .activate(ActivateOn::Click)
                 .natural_height(true)
                 .selection(Bind::bound(&mut *selection))
-                .show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
+                .show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, shows));
             let modified = multi && (held.shift || held.cmd || pressed_modified);
             for event in grid.response.events {
                 match event {
@@ -400,6 +419,7 @@ fn strip_menu(ui: &mut Ui, words: &RawDevelopWords, save_rows: bool) {
     });
     MenuItem::command(RawDevelopCommands::ShowFilenames).show(ui);
     MenuItem::command(RawDevelopCommands::ShowRatings).show(ui);
+    MenuItem::command(RawDevelopCommands::ShowLabels).show(ui);
 }
 
 /// Keeps the current raw `at` in `selected`, as its anchor: Shift-click ranges from it.
