@@ -9,7 +9,7 @@ use craft_wordmodel::section::{Columns, SectionProps, SectionStart};
 use craft_wordmodel::table::{Cell, Row, Table};
 use craft_wordmodel::{Block, Document, PartKind, para_block};
 
-use super::check_main_stream;
+use super::check_stream;
 use crate::{DocbinError, read, write};
 
 fn doc_of(paras: Vec<Paragraph>) -> Document {
@@ -459,12 +459,12 @@ fn pictures_up_to_the_anchor_cap_are_read() {
     }
 }
 
-/// A save whose text and images the reader would refuse is an error, not a file that won't open.
+/// A save the reader would refuse for its size is an error, not a file that won't open.
 #[test]
-fn a_main_stream_the_reader_refuses_is_not_saved() {
+fn a_stream_the_reader_refuses_is_not_saved() {
     let most = crate::MAX_STREAM as usize;
-    assert!(check_main_stream(most).is_ok());
-    assert!(matches!(check_main_stream(most + 1), Err(DocbinError::Limit(_))));
+    assert!(check_stream(most).is_ok());
+    assert!(matches!(check_stream(most + 1), Err(DocbinError::Limit(_))));
 }
 
 /// The format has no margin areas: a picture in one keeps its place on the page, whose size and

@@ -27,7 +27,8 @@ and paragraph formatting, styles, fonts, lists, tables, sections with headers an
 footnotes and endnotes, fields and hyperlinks, bookmarks, pictures in line and floating, tracked
 insertions and deletions, and the document properties. A note's floating pictures are written in
 line, nested tables become paragraphs of their cell, and shapes, charts, text boxes and comments
-are left out, each kind logged once per save. It never writes a password-protected file.
+are left out, each kind logged once per save. A picture sized as a share of the page or margin is
+saved at its current size. It never writes a password-protected file.
 
 ## Limits
 

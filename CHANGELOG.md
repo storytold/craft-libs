@@ -2683,6 +2683,7 @@ endnote, where the format has no drawing, a floating picture is still written in
 
 - A file whose text and floating pictures would take more than 1 GiB is refused with
   `DocbinError::Limit`, since `read` can't open it.
+- A picture sized as a share of the page or margin is saved at its current size.
 - `read` keeps the first 10,000 floating objects of a story with more. It used to lose them all.
 - `read` keeps a hidden shape or picture hidden (`Float::hidden`). It used to show it.
 

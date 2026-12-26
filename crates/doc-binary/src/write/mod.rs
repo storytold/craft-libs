@@ -86,7 +86,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocbinError> {
     if t.units.len() > MAX_CP {
         return Err(DocbinError::Limit(format!("the document has {} characters, more than a .doc holds", t.units.len())));
     }
-    check_main_stream(t.blips.bytes())?;
+    check_stream(t.blips.bytes())?;
     log_dropped(&t.dropped);
 
     // ---- WordDocument stream: FIB, text, formatting pages, section properties.
@@ -127,7 +127,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocbinError> {
         word.extend_from_slice(&g.0);
     }
     let blip_store = t.blips.write(&mut word);
-    check_main_stream(word.len())?;
+    check_stream(word.len())?;
     let cb_mac = word.len() as u32;
 
     // ---- Table stream.
@@ -251,6 +251,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocbinError> {
     }
     // The font table last: every font the text and styles name is in it now.
     tbl.put(pair::STTBF_FFN, &styles::font_table(&t.look.fonts));
+    check_stream(tbl.bytes.len())?;
 
     // ---- FIB.
     let has_data = !t.pictures.data.is_empty();
@@ -268,11 +269,11 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocbinError> {
     compound(&streams)
 }
 
-/// The WordDocument stream holds the text and the floating pictures' images: more of them than the
-/// reader accepts would save a file that doesn't open again.
-fn check_main_stream(len: usize) -> Result<(), DocbinError> {
+/// The WordDocument stream holds the text and the floating pictures' images, the Table stream their
+/// places and texts: a stream longer than the reader accepts would save a file that doesn't open again.
+fn check_stream(len: usize) -> Result<(), DocbinError> {
     if len as u64 > crate::MAX_STREAM {
-        return Err(DocbinError::Limit(format!("the text and floating pictures take {len} bytes, more than a .doc holds")));
+        return Err(DocbinError::Limit(format!("the text or floating pictures take {len} bytes, more than a .doc holds")));
     }
     Ok(())
 }
