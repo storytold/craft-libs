@@ -11,7 +11,7 @@ use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, Room, trial};
-use egui::{ColorImage, Event};
+use egui::{ColorImage, Event, Key, Modifiers};
 
 /// The first cell, which has alternates.
 const FIRST: char = 'Ā';
@@ -122,7 +122,6 @@ fn the_marked_cell_is_selected_and_revealed_only_in_the_pass_that_carries_reveal
 
 #[trial]
 fn a_held_host_mark_leaves_the_keyboard_selection_on_the_active_glyph() {
-    use egui::{Key, Modifiers};
     use std::cell::Cell;
 
     let mark = Rc::new(Cell::new(GlyphCell::Char('ā')));
