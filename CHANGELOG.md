@@ -165,6 +165,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `dtd::parse` expands no parameter entity reference inside a quoted string. An entity's value is expanded where the
   entity is referenced. A referenced value that held the string's quote ended the string early.
 
+### craft-xml: a limit on the problems that validation lists
+
+- `dtd::validate` lists at most 10,000 problems and 16 MiB of text. A document with more gets one last problem, with an
+  empty path, which says that the rest of the document wasn't checked.
+- A message shows at most 500 characters of a content model and of an element's children. A longer list ends in `…`.
+  When the list of children is cut, the message also names the first child that doesn't match, or says that
+  more is needed after the last one.
+- When the document can't be read, the message shows at most 500 characters of the error.
+- `dtd::validate` reports a missing attribute once when the DTD declares it more than once.
+
 ### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
 
 - craft-openpgp uses `pgp` 0.23.1 instead of 0.21.0, and craft-pkcs7 and craft-smime use `rsa` 0.10.0 instead of
