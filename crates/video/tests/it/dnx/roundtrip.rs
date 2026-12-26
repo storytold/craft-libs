@@ -1,6 +1,7 @@
 //! Encoder → decoder round trips (no ffmpeg needed).
 
-use craft_video::dnx::{ChromaFormat, DecodeOptions, Encoder, EncoderConfig, Frame, Profile, decode_frame, decode_frame_with, probe};
+use craft_video::dnx::{ChromaFormat, ColorVolume, DecodeOptions, Encoder, EncoderConfig, Frame, Profile, decode_frame, decode_frame_with, probe};
+use craft_video::frame::VideoFrame;
 
 /// A synthetic picture: gradients, a ring pattern and some hashed texture.
 fn picture(w: u32, h: u32, chroma: ChromaFormat, depth: u8, seed: u32) -> Frame {
@@ -90,4 +91,44 @@ fn repeated_or_decreasing_scan_line_offsets_are_refused() {
     swapped[at(1)..at(1) + 4].copy_from_slice(&b);
     swapped[at(2)..at(2) + 4].copy_from_slice(&a);
     assert!(decode_frame(&swapped).is_err());
+}
+
+/// The colour volume (`CLV`) is the decoded frame's matrix. 0 is also what headers without the
+/// field carry, so it states none, as out-of-band colour does; RGB is the identity matrix.
+#[test]
+fn the_colour_volume_tags_the_matrix_and_0_states_none() {
+    let (w, h) = (64, 48);
+    for (profile, rgb) in [(Profile::Hqx, false), (Profile::R444, false), (Profile::R444, true)] {
+        for (volume, matrix) in [(ColorVolume::Bt709, 2), (ColorVolume::Bt2020Ncl, 9), (ColorVolume::Bt2020Cl, 10), (ColorVolume::OutOfBand, 2)] {
+            let mut cfg = EncoderConfig::new(profile, w, h);
+            cfg.color_volume = volume;
+            let mut src = picture(w, h, cfg.chroma(), cfg.bit_depth, 0);
+            src.rgb = rgb;
+            let data = Encoder::with_config(cfg).unwrap().encode(&src).unwrap();
+            assert_eq!(probe(&data).unwrap().color_volume, volume);
+            let f = VideoFrame::try_from(decode_frame(&data).unwrap()).unwrap();
+            let want = if rgb { 0 } else { matrix };
+            assert_eq!(f.color.matrix, want, "{profile:?}, {volume:?}, RGB {rgb}");
+        }
+    }
+}
+
+/// A decoded frame whose colour volume was 0 is written with colour volume 0 again and decodes to
+/// the same tags: the round trip neither tags it BT.709 nor sends its colour out of band.
+#[test]
+fn a_decoded_colour_volume_0_frame_is_written_with_colour_volume_0() {
+    let (w, h) = (64, 48);
+    let cfg = EncoderConfig::new(Profile::Hqx, w, h);
+    let src = picture(w, h, cfg.chroma(), cfg.bit_depth, 1);
+    let data = Encoder::with_config(cfg).unwrap().encode(&src).unwrap();
+    assert_eq!(probe(&data).unwrap().color_volume, ColorVolume::Bt709);
+    let decoded = VideoFrame::try_from(decode_frame(&data).unwrap()).unwrap();
+    assert_eq!(decoded.color.matrix, 2);
+    let native = Frame::try_from(&decoded).unwrap();
+    // The encoder writes its configuration's colour volume, so a transcode takes the frame's.
+    let mut cfg = EncoderConfig::new(Profile::Hqx, w, h);
+    cfg.color_volume = native.color_volume;
+    let again = Encoder::with_config(cfg).unwrap().encode(&native).unwrap();
+    assert_eq!(probe(&again).unwrap().color_volume, ColorVolume::Bt709);
+    assert_eq!(VideoFrame::try_from(decode_frame(&again).unwrap()).unwrap().color, decoded.color);
 }

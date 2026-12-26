@@ -82,6 +82,8 @@ impl ChromaFormat {
 /// Colour volume (`CLV`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ColorVolume {
+    /// BT.709, or not stated: headers without the field, and encoders that leave it unset, carry
+    /// this value too.
     #[default]
     Bt709,
     /// BT.2020 non-constant luminance.
