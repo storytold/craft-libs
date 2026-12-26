@@ -481,11 +481,36 @@ impl Marked {
         }
     }
 
-    /// Selects the cell at `at`, which the host marked.
-    fn select_mark(&mut self, at: usize, ctx: &Context) {
-        self.selection = Selection::single(at);
-        self.grid_turn += 1;
-        self.clear_row(ctx);
+    /// The place of the host's `mark` in `cells`. It takes the selection when it is new or `revealed`, or no glyph was
+    /// picked. A glyph selected already, here or `in_row`, stays selected in its own font: the mark names no font.
+    fn take_mark(
+        &mut self,
+        mark: Option<GlyphCell>,
+        revealed: bool,
+        cells: &[GlyphCell],
+        in_row: Option<GlyphCell>,
+        index_of: impl Fn(GlyphCell) -> Option<usize>,
+        ctx: &Context,
+    ) -> Option<usize> {
+        let Some(cell) = mark else {
+            self.mark = None;
+            return None;
+        };
+        if let Some(at) = self.selection.lead.filter(|&at| cells.get(at) == Some(&cell)) {
+            self.mark = mark;
+            return Some(at);
+        }
+        // A mark the list lacks stays new until a list has it.
+        let at = index_of(cell)?;
+        let is_new = self.mark != mark;
+        self.mark = mark;
+        let is_free = self.on.is_none() && in_row.is_none();
+        if in_row != mark && (is_new || revealed || is_free) {
+            self.selection = Selection::single(at);
+            self.grid_turn += 1;
+            self.clear_row(ctx);
+        }
+        Some(at)
     }
 
     /// Takes the selection from the grid: one glyph is selected in the panel, there or in the row.
@@ -566,6 +591,27 @@ fn recent_cells(recent: &[RecentGlyph], face: (&str, &str)) -> Vec<(GlyphCell, G
 /// Whether one of the recents is `cell` with `font` as its own, not the panel's.
 fn has_own_font(recent: &[RecentGlyph], cell: GlyphCell, font: &GlyphFont) -> bool {
     recent.iter().any(|entry| entry.font.as_ref() == Some(font) && entry.glyph.chars().next().map(GlyphCell::Char) == Some(cell))
+}
+
+/// Puts `c` as used in `font` at the front of the recents. It replaces the entry shown in the same font, where one
+/// without a font shows in the panel's `face`.
+fn use_glyph(recent: &mut Vec<RecentGlyph>, c: char, font: &GlyphFont, face: (&str, &str)) {
+    recent.retain(|entry| !(entry.glyph.starts_with(c) && entry.font.as_ref().map_or(face, GlyphFont::face) == font.face()));
+    let font = (!font.family.is_empty()).then(|| font.clone());
+    recent.insert(0, RecentGlyph { glyph: c.to_string(), font });
+    recent.truncate(RECENT_LIMIT);
+}
+
+/// The footer's text: the selected cell with the font it is shown in, and `count`.
+fn selection_text(words: &GlyphsWords, source: &dyn GlyphSource, selected: Option<(GlyphCell, (&str, &str))>, count: String) -> String {
+    match selected {
+        Some((GlyphCell::Char(c), (family, style))) => match source.describe(family, style, GlyphCell::Char(c)).gid {
+            Some(gid) => words.selected_glyph.fill(&[("code", &code(c)), ("gid", &gid.to_string()), ("count", &count)]),
+            None => words.selected.fill(&[("code", &code(c)), ("count", &count)]),
+        },
+        Some((GlyphCell::Glyph(gid), _)) => words.unencoded.fill(&[("gid", &gid.to_string()), ("count", &count)]),
+        None => count,
+    }
 }
 
 /// Names the list a grid shows, for `rows_stamp`: its category and, for the recents, their order. The keyboard lead is a
@@ -947,23 +993,8 @@ impl<'a> GlyphsPanel<'a> {
                 let in_panel_font = (0..cells.len()).find(|&at| cells[at] == cell && face_at(at) == face);
                 in_panel_font.or_else(|| cells.iter().position(|c| *c == cell))
             };
-            // The mark takes the selection when it is new or revealed, or no glyph was picked. A glyph selected already, here
-            // or in the row, stays selected in its own font: the mark names no font.
-            let in_grid = marked.selection.lead.filter(|&at| cells.get(at).copied() == marked_cell);
             let in_row = marked.recent.lead.and_then(|at| recent.get(at)).map(|(cell, _)| *cell);
-            let marked_at = marked_cell.and_then(|cell| in_grid.or_else(|| index_of(cell)));
-            let is_free = marked.on.is_none() && in_row.is_none();
-            if let Some(at) = marked_at
-                && (marked.mark != marked_cell || reveal_cell == marked_cell || is_free)
-                && in_grid.is_none()
-                && in_row != marked_cell
-            {
-                marked.select_mark(at, &ctx);
-            }
-            if marked_at.is_some() || marked_cell.is_none() {
-                // A mark the list lacks stays new until a list has it.
-                marked.mark = marked_cell;
-            }
+            let marked_at = marked.take_mark(marked_cell, reveal_cell == marked_cell, &cells, in_row, index_of, &ctx);
             let selected = marked.selection.clone();
             match &empty {
                 Some(text) if cells.is_empty() => {
@@ -1090,25 +1121,13 @@ impl<'a> GlyphsPanel<'a> {
             let count = words.count.text(n, &env.format().integer(n));
             let in_grid = marked.selection.lead.and_then(|lead| Some((*cells.get(lead)?, face_at(lead))));
             let in_row = || marked.recent.lead.and_then(|lead| recent.get(lead)).map(|(cell, font)| (*cell, font.face()));
-            let info = match in_grid.or_else(in_row) {
-                Some((GlyphCell::Char(c), shown_in)) => match source.describe(shown_in.0, shown_in.1, GlyphCell::Char(c)).gid {
-                    Some(gid) => words.selected_glyph.fill(&[("code", &code(c)), ("gid", &gid.to_string()), ("count", &count)]),
-                    None => words.selected.fill(&[("code", &code(c)), ("count", &count)]),
-                },
-                Some((GlyphCell::Glyph(gid), _)) => words.unencoded.fill(&[("gid", &gid.to_string()), ("count", &count)]),
-                None => count,
-            };
+            let info = selection_text(&words, source, in_grid.or_else(in_row), count);
             state.zoom = size as f32;
             if let Some((cell, picked_from)) = activated {
                 let own_font = from_recent && has_own_font(&state.recent, cell, &picked_from);
                 // A used glyph is recent also when there is no text to insert it into.
                 if let GlyphCell::Char(c) = cell {
-                    // The entry this glyph replaces is the one shown in the same font.
-                    let same = |g: &RecentGlyph| g.glyph.starts_with(c) && g.font.as_ref().map_or(face, GlyphFont::face) == picked_from.face();
-                    state.recent.retain(|g| !same(g));
-                    let font = (!picked_from.family.is_empty()).then(|| picked_from.clone());
-                    state.recent.insert(0, RecentGlyph { glyph: c.to_string(), font });
-                    state.recent.truncate(RECENT_LIMIT);
+                    use_glyph(&mut state.recent, c, &picked_from, face);
                     *cx.memory::<RecentToStart>() = RecentToStart(!used_in_row);
                     // The row is drawn already, with the recents before this one.
                     craft_ui::runtime::frame::request_repaint(&ctx);
