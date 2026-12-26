@@ -1,5 +1,6 @@
 //! The side label as a leaf component: its node, press state, reset dot and colon.
 
+use super::place::with_tolerance;
 use super::props::{AfterInk, CaptionInk, FieldLayout, Glyph, GlyphColon, LabelKind, LabelScheme, LinkLabelInk, LinkLabelUnderline, SideLabel};
 use crate::contract::InBar;
 use crate::contract::Tooltip;
@@ -135,6 +136,12 @@ impl LabelLeaf {
         let types = |c: char| c.to_uppercase().eq(letter.to_uppercase());
         let text = cx.core.resolved.label;
         at.filter(|at| text.chars().nth(*at).is_some_and(types)).or_else(|| text.chars().position(types))
+    }
+
+    /// Whether a name `name` wide wraps in `room`. A name with a detail wraps as soon as the room is narrower, so the
+    /// detail starts under it rather than in no room beside it.
+    fn name_wraps(&self, ctx: &egui::Context, name: f32, room: f32) -> bool {
+        name > if self.detail.is_some() { room } else { with_tolerance(ctx, room) }
     }
 
     /// The width the trailing content and its gap take at the end of the label.
@@ -294,7 +301,7 @@ impl Component for LabelLeaf {
             && let Some(room) = room
         {
             let left = (room - self.slot - icon - colon - trailing).max(0.0);
-            if name.x > left {
+            if self.name_wraps(cx.ui.ctx(), name.x, left) {
                 name = cx.layout_at(&TextRun::new(cx.resolved.label).role(cx.style.name.role).wrap(Wrap::Wrap), left).size();
             }
         }
@@ -399,7 +406,7 @@ impl Component for LabelLeaf {
         let wrapped = (self.after || self.wrap_name) && self.glyph.is_none() && {
             let colon = self.colon.as_deref().map_or(0.0, |colon| draw.layout(&TextRun::new(colon).role(cx.style.name.role), f32::INFINITY).size().x);
             let icon = self.lead_width(cx.style.icon, cx.style.gap);
-            line.x > rest.rect().width() - self.trailing_width(cx.style.gap) - icon - colon
+            self.name_wraps(ui.ui.ctx(), line.x, rest.rect().width() - self.trailing_width(cx.style.gap) - icon - colon)
         };
         let line = line.y;
         let first = line.max(if self.has_lead() { cx.style.icon } else { 0.0 }).max(self.trailing.y);

@@ -147,6 +147,12 @@ pub(crate) trait ShapeHooks<C: Component> {
         comp.fills() == Some(craft_behavior::Axis::X)
     }
 
+    /// Whether the root, shown in flow, fills its width and the body around it gives it that width: a container that
+    /// fills takes its content's width in a body sized from its content. `place` is as in `sized`.
+    fn takes_given_width(&self, comp: &C, _place: &Env) -> bool {
+        self.fills_width(comp)
+    }
+
     /// How far below the root's top the centre of its first line lies, at `height` tall: a root whose first line lies
     /// at half its height is one line, which sits with its centre on a `Row`'s line; any other root sits at the
     /// line's top. A leaf is one control on the line.
@@ -583,6 +589,8 @@ pub(crate) trait Erased {
     fn in_flow(&self) -> bool;
     /// Whether the shape fills the width of the room it is shown in (a body not sized from its content).
     fn fills_width(&self) -> bool;
+    /// Whether the shape fills its width and is given it where `place` is its parent's (`ShapeHooks::takes_given_width`).
+    fn takes_given_width(&self, place: &Env) -> bool;
     /// How much wider than the size it measured to the shape's content wants to be (`ShapeHooks::overflow`).
     fn overflow(&self) -> f32;
     fn sized(&self, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2;
@@ -936,6 +944,7 @@ fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, ke
     (clicked || released).then(|| Activation {
         by_key: false,
         mods: crate::runtime::pointer::with_frame(ctx, |frame, _| frame.map_or(craft_keymap::Mods::NONE, |frame| frame.click_mods)),
+        repeat: false,
     })
 }
 
@@ -2026,10 +2035,14 @@ fn room_step(t: &mut dyn Erased, ui: &Ui, at: ShowAt, begun: &Begun) -> Room {
     };
     // A leaf or body in flow that does not fill takes part in the shrink step of the body around it: in a row that
     // shrinks its children to fit, a leaf shows at most the width the row gave it, and a body takes that width as its
-    // room (`mount_room`). A body that fills the width of a bounded room takes the room or its share of it (`sized`),
-    // so it is no unit.
+    // room (`mount_room`). A body that fills the width of a bounded room it is given takes the room or its share of it
+    // (`sized`), so it is no unit. In a row sized from its content it takes its content's width and is a unit.
     let in_flow = matches!(at, ShowAt::Flow) && t.fills().is_none();
-    let fill_body = shape == ShapeKind::Body && in_flow && t.in_flow() && t.fills_width() && crate::layout::flow_room(ui, &begun.place).x.is_finite();
+    let fill_body = shape == ShapeKind::Body
+        && in_flow
+        && t.in_flow()
+        && t.takes_given_width(&begun.place)
+        && crate::layout::flow_room(ui, &begun.place).x.is_finite();
     let shrink = env.shrink.filter(|_| in_flow && (shape == ShapeKind::Leaf || (shape == ShapeKind::Body && t.in_flow() && !fill_body)));
     let given = match shrink {
         Some(crate::layout::Shrink::Apply(row)) => crate::layout::shrink_cap(ctx, row, id),
@@ -2225,7 +2238,13 @@ fn measure_step(
             let least = ask(&mut *t, Proposal::Min, None, Vec2::ZERO).0.x;
             crate::layout::report_shrink(ctx, row, id, size.x, ideal, Some((whole, least)), (t.cut_first(), None));
         }
-        Some(crate::layout::Shrink::Count(row)) => crate::layout::report_shrink(ctx, row, id, size.x, size.x, None, (false, t.fit_rank())),
+        Some(crate::layout::Shrink::Count(row)) => {
+            // The flow does not widen for what the content of a body that fills wants past the room (step 6), so one
+            // that takes its content's width asks for it here. One given its width takes its share of what is left.
+            let from_content = t.fills_width() && !t.takes_given_width(&begun.place);
+            let ideal = if from_content { size.x.max(measured.x + t.overflow()) } else { size.x };
+            crate::layout::report_shrink(ctx, row, id, size.x, ideal, None, (false, t.fit_rank()));
+        }
         Some(crate::layout::Shrink::Least(row)) if shape == ShapeKind::Body => crate::layout::report_least(ctx, row, id, size.x),
         _ => {}
     }
