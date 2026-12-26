@@ -364,7 +364,7 @@ struct Popup {
     cells: Vec<GlyphCell>,
 }
 
-/// The start time of the held press that last opened the alternates popup.
+/// The start time of the last press that is done with: it opened the alternates popup, or left its cell.
 #[derive(Clone, Copy, Default)]
 struct HeldPress(Option<f64>);
 
@@ -457,25 +457,29 @@ fn paint_alternates_mark(cx: &ContentPainterCx<'_>, rect: Rect) {
     cx.with_draw(|draw| draw.data_fill(&triangle, DataColor::new(cx.ink())));
 }
 
-/// The cell a primary press has been held on for [`HoldRepeat::DELAY`], once for each press: `opened` keeps the start
-/// time of the press that was reported. Asks for the pass the delay ends in. A press that began on another cell, or
-/// left the one it began on, holds none.
-fn held_cell(ctx: &Context, shown: &CollectionResponse<usize, TilePartEvent>, opened: &mut Option<f64>) -> Option<usize> {
-    let (start, origin, now) = ctx.input(|i| {
+/// The cell a primary press has been held on for [`HoldRepeat::DELAY`], once for each press: `done` keeps the start
+/// time of a press that was reported or left its cell. Asks for the pass the delay ends in.
+fn held_cell(ctx: &Context, shown: &CollectionResponse<usize, TilePartEvent>, done: &mut Option<f64>) -> Option<usize> {
+    let (start, origin, at, now) = ctx.input(|i| {
         let pointer = &i.pointer;
-        pointer.primary_down().then(|| Some((pointer.press_start_time()?, pointer.press_origin()?, i.time))).flatten()
+        pointer.primary_down().then(|| Some((pointer.press_start_time()?, pointer.press_origin()?, pointer.latest_pos()?, i.time))).flatten()
     })?;
-    let key = shown.hovered?;
-    let row = shown.shown.iter().find(|row| row.key == key)?;
-    if *opened == Some(start) || !row.visible_rect.contains(origin) {
+    if *done == Some(start) {
         return None;
     }
+    let row = shown.shown.iter().find(|row| row.visible_rect.contains(origin))?;
+    if !row.visible_rect.contains(at) {
+        *done = Some(start);
+        return None;
+    }
+    // Something over the grid, such as the popup, takes the press.
+    let key = shown.hovered.filter(|key| *key == row.key)?;
     let wait = start + HoldRepeat::DELAY - now;
     if wait > 0.0 {
         craft_ui::runtime::frame::request_repaint_after(ctx, wait);
         return None;
     }
-    *opened = Some(start);
+    *done = Some(start);
     Some(key)
 }
 
