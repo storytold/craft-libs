@@ -4,12 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui: a floating window's tabs and icons open the docked menus
-
-- With `DockConfig::tab_context_menu`, a right click on a tab of a floating group opens the short tab menu a docked tab
-  has, and the icon menu of a floating window collapsed to icons ends with the host's `DockPanels::tab_rows`. The panel
-  menu button keeps the full menu. An app that turned the option on changes nothing.
-
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
@@ -41,6 +35,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `offset_path` and `try_offset_path` no longer drop a whole island of an inset when its middle lies in the space a
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
+
+### craft-ui: a floating window's tabs and icons open the docked menus
+
+- With `DockConfig::tab_context_menu`, a right click on a tab of a floating group opens the short tab menu a docked tab
+  has, and the icon menu of a floating window collapsed to icons ends with the host's `DockPanels::tab_rows`. The panel
+  menu button keeps the full menu. An app that turned the option on changes nothing.
 
 ### craft-barcode: Code 128 and QR Code symbols from text
 
