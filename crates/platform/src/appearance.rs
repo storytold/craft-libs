@@ -382,6 +382,7 @@ impl Watcher {
     ///   user defaults `NSTextInsertionPointBlinkPeriodOn` and `NSTextInsertionPointBlinkPeriodOff`.
     /// - GNOME: `org.gnome.desktop.interface` `cursor-blink` and `cursor-blink-time` through the portal,
     ///   and `gsettings` for a key the portal has no value for.
+    /// - Cinnamon: the same two keys of `org.cinnamon.desktop.interface`, read the same way.
     /// - Other Linux desktops and the BSDs: `gtk-cursor-blink` and `gtk-cursor-blink-time` of the user's
     ///   GTK `settings.ini` files under `$XDG_CONFIG_HOME` (or `~/.config`).
     ///

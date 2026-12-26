@@ -420,6 +420,7 @@ struct StartupGuard<D> {
     parts: Option<StartupParts<D>>,
 }
 
+#[expect(clippy::expect_used, reason = "only `disarm` and dropping the guard take its parts, and both end the guard")]
 impl<D> StartupGuard<D> {
     fn new(state: State, registry: WlRegistry, queue: EventQueue<State>, connection: Connection, display: Arc<D>) -> Self {
         Self { parts: Some(StartupParts { state, registry, queue, connection, _display: display }) }

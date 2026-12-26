@@ -603,6 +603,26 @@ fn automation_answers_a_recovery_prompt_with_discard() {
     );
 }
 
+/// A refused list that chose Discard and a document that cannot be recovered leaves the first document and Recover.
+#[trial]
+fn a_refused_list_leaves_the_recovery_choice_and_the_chosen_document() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let age = Duration::from_secs(300);
+    let documents =
+        [RecoveredDocument::new("poster", "poster.psd", age), RecoveredDocument::new("flyer", "flyer.psd", age).blocked("Stop recording first")];
+    let id = host.open(RecoveryDialog::sessions(documents).expect("two documents"));
+    let listed = |host: &DialogHost| host.open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields);
+    let before = listed(&host);
+    let list =
+        [("choice", json!("discard")), ("document", json!("flyer")), ("noSuchField", json!(1))].map(|(field, value)| (field.to_owned(), value));
+    let refused = host.set_json_fields(&ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(listed(&host), before);
+    assert!(host.confirm_by_id(&ctx, id));
+    assert!(matches!(host.take::<RecoveryDialog>(), Some(DialogResult::Ok(RecoveryChoice { answer: RecoveryAnswer::Recover, .. }))));
+}
+
 /// A prompt given an automation key is listed under it while open and keeps its answer under it, so automation finds
 /// the question and the app tells which command asked it.
 #[trial]

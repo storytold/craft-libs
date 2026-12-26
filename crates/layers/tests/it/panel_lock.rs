@@ -12,8 +12,9 @@ use craft_ui::contract::tooltip::DELAY;
 use craft_ui::display::Icon;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::access::Role;
+use craft_ui::testing::focus::key_release;
 use craft_ui::testing::pointer::moved;
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::{Fixture, Target, input, trial};
 use egui::{Event, Key, Modifiers, Rect, Shape, TextureId, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -254,6 +255,38 @@ fn the_lock_key_unlocks_the_selected_layers_from_the_rows() {
     assert!(pressed("Inherited", &[1], None).is_empty(), "an active row outside the selection stands for itself alone");
     assert!(pressed("Spine", &[4], None).is_empty(), "a spine has no lock cell");
     assert!(pressed("Stroke", &[1], Some(LayerRowKey::Effects(1, Some(0)))).is_empty(), "an effects row has no lock cell");
+}
+
+/// The app's lock and eye keys flip their column once however long they are held, so the layer does not flicker and end up
+/// as it was, and flip it again at the next press. A desktop window sends the repeats as presses with no release between
+/// them and no repeat mark.
+#[trial]
+fn a_held_lock_or_eye_key_flips_the_layer_once() {
+    for (key, column) in [(Key::L, LayerColumn::Lock), (Key::H, LayerColumn::Visibility)] {
+        for (how, repeat) in [("marked", input::key_repeat(key, Modifiers::ALT)), ("unmarked", input::key_press(key, Modifiers::ALT))] {
+            let mut tree = FakeLayers::default();
+            tree.add(None, LayerInfo::new("One", LayerKind::Pixel), false);
+            let tree = Tracked::new(tree);
+            let seen: Rc<RefCell<Vec<LayersEvent<u32>>>> = Rc::default();
+            let sink = Rc::clone(&seen);
+            let mut fixture = Fixture::new(move |ui| {
+                let (lock, eye) = (Chord::new(Mods::ALT, craft_keymap::Key::L), Chord::new(Mods::ALT, craft_keymap::Key::H));
+                sink.borrow_mut().extend(LayersPanel::new(&tree).lock_column(true).lock_key(lock).visibility_key(eye).show(ui).events);
+            });
+            fixture.room(Vec2::new(420.0, 560.0));
+            fixture.settle();
+            let row = fixture.by_label("One").unwrap_or_else(|| panic!("no row One"));
+            fixture.click(&row).idle(2);
+            seen.borrow_mut().clear();
+            let flips = || seen.borrow().iter().filter(|event| matches!(event, LayersEvent::Toggle(toggle) if toggle.column == column)).count();
+            fixture.frame(vec![input::key_press(key, Modifiers::ALT)]);
+            fixture.frame(vec![repeat.clone()]).frame(vec![repeat.clone(), repeat]).idle(2);
+            assert_eq!(flips(), 1, "{key:?} held with {how} repeats flips {column:?} once");
+            fixture.frame(vec![key_release(key, Modifiers::ALT)]);
+            fixture.key(key, Modifiers::ALT).idle(2);
+            assert_eq!(flips(), 2, "the next press of {key:?} flips {column:?} again");
+        }
+    }
 }
 
 /// In the lock column the hint follows "Lock {row}" in the name and the tooltip of the cell. An empty hint, and a hint on
