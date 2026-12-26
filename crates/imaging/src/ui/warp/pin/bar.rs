@@ -48,10 +48,9 @@ const EXPANSION: std::ops::RangeInclusive<f64> = -50.0..=100.0;
 const ROTATION: std::ops::RangeInclusive<f64> = -360.0..=360.0;
 
 /// Puppet Warp's options bar, in Tab order: Mode select (Rigid, Normal, Distort), Density select (Fewer Points,
-/// Normal, More Points), Expansion field (−50 to 100 px), the Show Mesh check; the refused-remesh notice; with a
-/// selected pin, Pin Depth + and − buttons, the Rotate select (Auto, Fixed) and, when Fixed, its degrees field
-/// (−360 to 360); Remove All Pins; then cancel and commit at the reading end. With several pins selected the depth
-/// and rotation act on the first. The bar never changes the session: it reports edits for
+/// Normal, More Points), Expansion field (−50 to 100 px), the Show Mesh check; the refused-remesh notice; Pin Depth + and −,
+/// Rotate (Auto or Fixed) and its degrees field (−360 to 360); Remove All Pins; then cancel and commit.
+/// Only one selected pin enables the depth and rotation controls. The bar never changes the session: it reports edits for
 /// [`PinWarpSession::apply`].
 #[derive(craft_ui::contract::Pattern)]
 pub struct PinWarpBar<'a> {
@@ -106,7 +105,10 @@ fn captioned<R>(ui: &mut Ui, caption: &craft_ui::runtime::env::Label, mut add: i
 fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: Option<&str>, edits: &mut Vec<PinEdit>) {
     let options = *session.options();
     let pins = session.pins();
-    let picked = session.selected().first().copied().filter(|&i| i < pins.len());
+    let picked = match session.selected() {
+        &[i] if i < pins.len() => Some(i),
+        _ => None,
+    };
     let modes = [
         Entry::new(PinMode::Rigid, words.rigid.clone()),
         Entry::new(PinMode::Normal, words.normal.clone()),
@@ -153,35 +155,43 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
         Text::new(text.to_owned()).tone(Tone::Bad).show(ui);
     }
     Divider::vertical().show(ui);
-    if let Some(i) = picked {
-        let pin = pins[i];
-        captioned(ui, &words.pin_depth, |ui| {
-            // The two buttons side by side, so the bar's line stays one control high.
-            Row::new().show(ui, |ui, _| {
-                for (icon, name, by, salt) in [("plus", &words.forward, 1, "forward"), ("minus", &words.backward, -1, "backward")] {
-                    if clicked(&IconButton::new(IconId::new(icon)).id_salt(salt).label(name.clone()).show(ui)) {
-                        edits.push(PinEdit::replace(pins, with_pin(pins, i, Pin { depth: pin.depth + by, ..pin }), words.pin_depth.as_str()));
-                    }
+    let angle = picked.and_then(|i| pins[i].angle);
+    captioned(ui, &words.pin_depth, |ui| {
+        // The two buttons side by side, so the bar's line stays one control high.
+        Row::new().show(ui, |ui, _| {
+            for (icon, name, by, salt) in [("plus", &words.forward, 1, "forward"), ("minus", &words.backward, -1, "backward")] {
+                if clicked(&IconButton::new(IconId::new(icon)).id_salt(salt).label(name.clone()).enabled(picked.is_some()).show(ui))
+                    && let Some(i) = picked
+                {
+                    let pin = pins[i];
+                    edits.push(PinEdit::replace(pins, with_pin(pins, i, Pin { depth: pin.depth + by, ..pin }), words.pin_depth.as_str()));
                 }
-            });
-        });
-        let rotations = [Entry::new(false, words.auto.clone()), Entry::new(true, words.fixed.clone())];
-        captioned(ui, &words.rotate, |ui| {
-            let picked = Select::new(words.rotate.clone(), Bind::given(pin.angle.is_some()), &rotations).show(ui);
-            if let Some(&fixed) = picked.value().filter(|&&fixed| fixed != pin.angle.is_some()) {
-                let angle = fixed.then_some(0.0);
-                edits.push(PinEdit::replace(pins, with_pin(pins, i, Pin { angle, ..pin }), words.rotate.as_str()));
             }
         });
-        if let Some(angle) = pin.angle {
-            captioned(ui, &words.rotation, |ui| {
-                let field = NumberField::new(words.rotation.clone(), Bind::given(Some(angle))).range(ROTATION).unit_kind(UnitKind::Degrees).show(ui);
-                let turned = |angle: Option<f64>| with_pin(pins, i, Pin { angle: angle.or(pin.angle), ..pin });
-                edits.extend(field.events.iter().cloned().map(|event| PinEdit::Pins(event.map(turned))));
-            });
+    });
+    let rotations = [Entry::new(false, words.auto.clone()), Entry::new(true, words.fixed.clone())];
+    captioned(ui, &words.rotate, |ui| {
+        let rotation = Select::new(words.rotate.clone(), Bind::given(angle.is_some()), &rotations).enabled(picked.is_some()).show(ui);
+        if let Some(i) = picked
+            && let Some(&fixed) = rotation.value().filter(|&&fixed| fixed != angle.is_some())
+        {
+            let pin = pins[i];
+            let angle = fixed.then_some(0.0);
+            edits.push(PinEdit::replace(pins, with_pin(pins, i, Pin { angle, ..pin }), words.rotate.as_str()));
         }
-        Divider::vertical().show(ui);
-    }
+    });
+    captioned(ui, &words.rotation, |ui| {
+        let field = NumberField::new(words.rotation.clone(), Bind::given(picked.map(|_| angle.unwrap_or(0.0))))
+            .range(ROTATION)
+            .unit_kind(UnitKind::Degrees)
+            .enabled(picked.is_some())
+            .show(ui);
+        let Some(i) = picked else { return };
+        let pin = pins[i];
+        let turned = |angle: Option<f64>| with_pin(pins, i, Pin { angle: angle.or(pin.angle), ..pin });
+        edits.extend(field.events.iter().cloned().map(|event| PinEdit::Pins(event.map(turned))));
+    });
+    Divider::vertical().show(ui);
     if clicked(&Button::new(words.remove_all.clone()).show(ui)) {
         edits.push(PinEdit::replace(pins, Vec::new(), words.remove_all.as_str()));
     }
