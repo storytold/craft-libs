@@ -190,6 +190,8 @@ pub(super) struct Parser<'a> {
     meta: model::Meta,
     /// Sectioning levels in use: `\part`/`\chapter` push `\section` down.
     top: u8,
+    /// Read `\footnote` as text in parentheses: inside a note, a title or an author.
+    pub(super) notes_as_text: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -207,6 +209,7 @@ impl<'a> Parser<'a> {
             depth,
             meta: Default::default(),
             top: 0,
+            notes_as_text: false,
         }
     }
 
@@ -426,14 +429,20 @@ impl<'a> Parser<'a> {
 
     /// An argument's text as it would be shown (formatting dropped): titles and authors.
     fn arg_text(&mut self) -> String {
+        let blocks = self.arg_blocks();
+        let text: Vec<String> = blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.text()) } else { None }).collect();
+        squash(&text.join(" "))
+    }
+
+    /// An argument parsed as blocks of its own, its notes as text (none past the nesting limit).
+    fn arg_blocks(&mut self) -> Vec<FBlock> {
         let toks = self.arg_tokens();
         let mut sub = Parser::new(toks, self.depth + 1);
+        sub.notes_as_text = true;
         if self.depth < MAX_NEST {
             sub.run(None);
         }
-        let (blocks, _) = sub.finish();
-        let text: Vec<String> = blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.text()) } else { None }).collect();
-        squash(&text.join(" "))
+        sub.finish().0
     }
 
     /// Parse `toks` inline into the current paragraph with formatting `f` applied.
@@ -781,6 +790,12 @@ impl<'a> Parser<'a> {
                 let keys: Vec<&str> = keys.split(',').map(str::trim).filter(|k| !k.is_empty()).collect();
                 self.text(&format!("[{}]", keys.join(", ")));
             }
+            "footnote" if !self.notes_as_text => {
+                let _ = self.opt_arg();
+                let blocks = self.arg_blocks();
+                let fmt = self.fmt();
+                self.para.inlines.push(Inline::Note { endnote: false, custom: String::new(), blocks, fmt });
+            }
             "footnote" | "footnotetext" | "marginpar" => {
                 let _ = self.opt_arg();
                 self.text(" (");
@@ -927,7 +942,7 @@ impl<'a> Parser<'a> {
                 let spec: String = self.arg_source().chars().take(MAX_SPEC).collect();
                 let toks = self.until_end(name);
                 self.flush();
-                let t = table(toks, &spec, self.depth);
+                let t = table(toks, &spec, self.depth, self.notes_as_text);
                 if !t.rows.is_empty() {
                     self.blocks.push(FBlock::Table(t));
                 }

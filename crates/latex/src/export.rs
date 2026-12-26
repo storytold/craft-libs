@@ -12,7 +12,7 @@ pub(super) const TABCOLSEP: f32 = 6.0;
 
 /// Export `doc` as a LaTeX source file.
 pub fn export(doc: &Document) -> String {
-    let flow = model::from_doc(doc);
+    let flow = model::from_doc_with(doc, model::FlowOpts { notes: true, ..Default::default() });
     let mut w = Writer::default();
     let title_at = flow.blocks.iter().position(|b| matches!(b, FBlock::Para(p) if p.kind == Kind::Title && !p.is_empty()));
     let mut title = String::new();
@@ -41,7 +41,8 @@ pub fn export(doc: &Document) -> String {
         o.push_str("\\usepackage{amsmath}\n");
         o.push_str("\\usepackage{amssymb}\n");
     }
-    o.push_str("\\usepackage{hyperref}\n");
+    // hyperref links every `\footnotetext` to the last `\footnotemark`: no note links then.
+    o.push_str(if w.uses.footnotetext { "\\usepackage[hyperfootnotes=false]{hyperref}\n" } else { "\\usepackage{hyperref}\n" });
     let pdf = [("pdftitle", &meta.title), ("pdfauthor", &meta.author), ("pdfsubject", &meta.subject), ("pdfkeywords", &meta.keywords)];
     let set: Vec<String> = pdf.iter().filter(|(_, v)| !v.trim().is_empty()).map(|(k, v)| format!("{k}={{{}}}", escape_text(v.trim()))).collect();
     if !set.is_empty() {
@@ -64,6 +65,7 @@ struct Uses {
     color: bool,
     multirow: bool,
     math: bool,
+    footnotetext: bool,
 }
 
 #[derive(Default)]
@@ -75,6 +77,10 @@ pub(super) struct Writer {
     /// Inside a table cell: no `verbatim`, paragraphs separated by `\par`.
     in_cell: bool,
     depth: usize,
+    /// Write notes as `\footnotemark`, keeping their text in `notes` (a heading's argument).
+    defer_notes: bool,
+    /// Texts of the notes marked but not written yet, in order.
+    notes: Vec<String>,
 }
 
 const SECTIONS: [&str; 6] = ["section", "subsection", "subsubsection", "paragraph", "subparagraph", "subparagraph"];
@@ -180,7 +186,10 @@ impl Writer {
             self.out.push_str("\\maketitle\n\n");
             return;
         }
+        // A heading's argument can't hold a note's paragraphs: its notes follow it.
+        self.defer_notes = matches!(p.kind, Kind::Heading(_)) && !self.in_cell;
         let text = self.inlines(&p.inlines);
+        self.defer_notes = false;
         let text = text.trim();
         if text.is_empty() {
             return;
@@ -191,7 +200,13 @@ impl Writer {
                 let cmd = SECTIONS.get(usize::from(n.clamp(1, 6)) - 1).copied().unwrap_or("section");
                 // `\\` (a line break) isn't allowed in a heading.
                 let text = text.replace("\\\\\n", " ");
-                self.out.push_str(&format!("\\{cmd}*{{{text}}}\n\n"));
+                self.out.push_str(&format!("\\{cmd}*{{{text}}}\n"));
+                if n >= 4 {
+                    self.write_run_in_notes();
+                } else {
+                    self.write_deferred_notes();
+                    self.out.push('\n');
+                }
             }
             Kind::Title => self.out.push_str(&format!("\\begin{{center}}\n{{\\LARGE {text}\\par}}\n\\end{{center}}\n\n")),
             Kind::Heading(_) => self.out.push_str(&format!("\\textbf{{{text}}}{end}")),
@@ -240,9 +255,18 @@ impl Writer {
                     o.push_str(&format!("\\textit{{[{}]}}", escape_text(&alt)));
                 }
                 Inline::Anchor(name) => o.push_str(&format!("\\hypertarget{{{}}}{{}}", escape_url(name))),
+                // Endnotes too: plain LaTeX has footnotes only.
+                Inline::Note { blocks, .. } => {
+                    let note = self.nested(blocks, || paras_text(blocks));
+                    if self.defer_notes || self.in_cell {
+                        self.notes.push(note);
+                        o.push_str("\\footnotemark{}");
+                    } else {
+                        o.push_str(&format!("\\footnote{{{note}}}"));
+                    }
+                }
                 Inline::Figure(_)
                 | Inline::Chart(_)
-                | Inline::Note { .. }
                 | Inline::Comment { .. }
                 | Inline::CommentEnd(_)
                 | Inline::Shape { .. }
@@ -384,23 +408,65 @@ impl Writer {
         }
         o.push_str("\\end{tabular}\n");
         self.out.push_str(&o);
+        self.write_deferred_notes();
         self.out.push_str(if self.in_cell { "\\par\n" } else { "\n" });
     }
 
+    /// The texts of the notes marked so far, numbered as their marks were (a table swallows
+    /// `\footnote`). Left to the enclosing writer inside a cell.
+    fn write_deferred_notes(&mut self) {
+        self.write_note_texts("\n");
+    }
+
+    /// The notes of a run-in heading (`\paragraph*`), whose marks are set with the next
+    /// paragraph: that paragraph starts here, so the texts follow the marks.
+    fn write_run_in_notes(&mut self) {
+        if self.in_cell || self.notes.is_empty() {
+            self.out.push('\n');
+            return;
+        }
+        self.out.push_str("\\leavevmode");
+        // `%` joins the lines, and no blank line follows: the body goes on in this paragraph.
+        self.write_note_texts("%\n");
+    }
+
+    fn write_note_texts(&mut self, line_end: &str) {
+        if self.in_cell || self.notes.is_empty() {
+            return;
+        }
+        self.uses.footnotetext = true;
+        self.out.push_str(&format!("\\addtocounter{{footnote}}{{-{}}}{line_end}", self.notes.len()));
+        for note in std::mem::take(&mut self.notes) {
+            self.out.push_str(&format!("\\stepcounter{{footnote}}\\footnotetext{{{note}}}{line_end}"));
+        }
+    }
+
     fn cell(&mut self, c: &Cell) -> String {
+        self.nested(&c.blocks, || c.text())
+    }
+
+    /// `blocks` written as a table cell or note holds them (`text` past the nesting limit).
+    fn nested(&mut self, blocks: &[FBlock], text: impl FnOnce() -> String) -> String {
         let mut sub = Writer { in_cell: true, depth: self.depth + 1, ..Default::default() };
         if self.depth < model::MAX_DEPTH {
-            sub.blocks(&c.blocks);
+            sub.blocks(blocks);
         } else {
-            sub.out = escape_text(&c.text());
+            sub.out = escape_text(&text());
         }
         self.uses.ulem |= sub.uses.ulem;
         self.uses.color |= sub.uses.color;
         self.uses.multirow |= sub.uses.multirow;
         self.uses.math |= sub.uses.math;
+        self.notes.append(&mut sub.notes);
         let s = sub.out.trim().trim_end_matches("\\par").trim_end().to_string();
         s.lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n")
     }
+}
+
+/// The text of the paragraphs in `blocks`, one per line.
+fn paras_text(blocks: &[FBlock]) -> String {
+    let paras = blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.text()) } else { None });
+    paras.collect::<Vec<_>>().join("\n")
 }
 
 fn hex(c: Rgb) -> String {
