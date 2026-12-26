@@ -17,6 +17,8 @@
 mod allocation;
 pub mod apng;
 pub mod bmp_probe;
+#[cfg(not(all(target_arch = "wasm32", feature = "web-lean")))]
+pub mod c64;
 pub mod cache;
 pub mod cicp;
 mod codecs;
