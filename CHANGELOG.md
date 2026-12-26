@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: the shape gear serves the Ellipse tool
+
+- `BoxConstraintsPopover::kind` words the gear for its tool: for `ShapeKind::Ellipse` the Square radio reads "Circle
+  (draw diameter or radius)" and stores the same constraint.
+- `BoxConstraintsPopover::path_options` leads the popover with the path Thickness and Color;
+  `BoxConstraintsOutput::path_options` and `pick_color` report their edits. Without it the popover is unchanged.
+
 ### craft-ui-widgets: large document tabs are only taller
 
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,

@@ -4,8 +4,8 @@
 use craft_behavior::{EditEvent, Mixed};
 use craft_color_ui::ui::Paint;
 use craft_draw::ui::{
-    Arrowheads, ArrowheadsPopover, BoxConstraint, BoxConstraints, BoxConstraintsPopover, LiveShape, ShapeAppearance, ShapeBar, ShapeChange,
-    ShapeKind, ShapePanel, ShapeToolSettings,
+    Arrowheads, ArrowheadsPopover, BoxConstraint, BoxConstraints, BoxConstraintsPopover, LiveShape, PathOptionsSettings, ShapeAppearance, ShapeBar,
+    ShapeChange, ShapeKind, ShapePanel, ShapeToolSettings,
 };
 use craft_host::{AppInfo, Host};
 use craft_ui::bars::{Bar, BarKind};
@@ -292,6 +292,34 @@ fn a_fixed_size_typed_past_its_range_keeps_the_end_and_reports_it_once_and_an_em
     type_into(&mut fixture, "Fixed Size W", "");
     assert_eq!(host.borrow().value.fixed, (None, Some(50.0)), "an emptied field is empty");
     assert_eq!(host.borrow().alerts.len(), 1, "an emptied field reports nothing");
+}
+
+/// The Ellipse's gear (storytold/photocraft#13233): Circle in Square's place, stored as the same constraint, and the
+/// host's Path Options, whose edits leave the constraints alone.
+#[trial]
+fn the_ellipse_gear_words_the_square_as_a_circle_and_edits_the_path_options() {
+    let host = Rc::new(RefCell::new((BoxConstraints::default(), PathOptionsSettings::default())));
+    let shown = Rc::clone(&host);
+    let mut open = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let gear = BoxConstraintsPopover::new(Bind::given(held.0), Bind::bound(&mut open), 72.0);
+        let out = gear.kind(ShapeKind::Ellipse).path_options(held.1).show(ui);
+        if let Some(next) = out.edits.iter().rev().find_map(|event| event.value()) {
+            held.0 = *next;
+        }
+        if let Some(next) = out.path_options {
+            held.1 = next;
+        }
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Square").is_none(), "the Ellipse has no Square");
+    let circle = fixture.by_label("Circle (draw diameter or radius)").expect("the Circle radio");
+    fixture.click(&circle).settle();
+    type_into(&mut fixture, "Thickness", "3");
+    let (constraints, paths) = *host.borrow();
+    assert_eq!(constraints, BoxConstraints { constraint: BoxConstraint::Square, ..Default::default() });
+    assert_eq!(paths.thickness, Some(3.0));
 }
 
 struct BarHost {

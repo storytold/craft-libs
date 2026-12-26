@@ -101,7 +101,7 @@ impl<'a> StarGearPopover<'a> {
         let (mut now, mut alert, mut pick_color, mut changed) = (before, None, None, false);
         let _ = Popover::new(words.shape_options.clone(), open.reborrowed()).opened_by(&gear).show(ui, |ui, _| {
             Text::new(paths.title.clone()).show(ui);
-            (pick_color, changed, alert) = preview_fields(ui, &paths, &words, &mut now.path_options, default_color);
+            (pick_color, changed, alert) = preview_fields(ui, &paths, &words, &mut now.path_options, default_color, STAR_PATH_OPTIONS_COLOR_KEY);
             FieldGroup::new(words.shape_options.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
                 let group = RadioGroup::new(words.shape_options.clone(), Bind::given(before.fixed_size)).show(ui, |ui, _| {
                     Stack::new().show(ui, |ui, _| {
@@ -140,13 +140,15 @@ impl<'a> StarGearPopover<'a> {
     }
 }
 
-/// Reuses the Pen's preview model and native field/swatch pattern without exposing Pen-only options.
-fn preview_fields(
+/// Reuses the Pen's preview model and native field/swatch pattern without exposing Pen-only options. The swatch files its
+/// colour request under `picker`.
+pub(super) fn preview_fields(
     ui: &mut Ui,
     paths: &PathOptionsWords,
     words: &ShapeWords,
     value: &mut Option<PathOptionsSettings>,
     default_color: Option<Srgba>,
+    picker: &'static str,
 ) -> (Option<ColorRequest>, bool, Option<RangeAlert>) {
     let (mut pick_color, mut changed, mut alert) = (None, false, None);
     FieldGroup::new(paths.title.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
@@ -170,7 +172,7 @@ fn preview_fields(
         Field::new(paths.color.clone()).enabled(enabled).show(ui, |ui, _| {
             if enabled {
                 let color = options.color.map(|[r, g, b]| Srgba::from(craft_theme::Rgba::rgb(r, g, b))).or(default_color);
-                pick_color = Swatch::optional(paths.color.clone(), Mixed::Same(color)).picker(STAR_PATH_OPTIONS_COLOR_KEY).show(ui).pick_color;
+                pick_color = Swatch::optional(paths.color.clone(), Mixed::Same(color)).picker(picker).show(ui).pick_color;
                 let clear = IconButton::new(IconId::new("undo")).label(paths.default_color.clone()).enabled(options.color.is_some()).show(ui);
                 if clicked(&clear) {
                     options.color = None;
