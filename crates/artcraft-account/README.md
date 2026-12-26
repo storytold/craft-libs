@@ -169,12 +169,18 @@ match generator.submit(approval, &cancel)? {
 - `Records::unfinished` gives the same list without a session, so an app can ask at its start whether to open one.
   `Records::jobs` does not say that: it leaves out the rows the person removed, and those can have work left.
 - `Records::open` deletes the record of a removed row that did not change for 30 days. One with work left stays, with
-  its description, until the work is done.
+  its description, until the work is done or `Records::erase` deletes it.
 - One picture is made at a time, across all windows of the app. After `Records::stop_waiting` another one can start,
   and the first is still saved.
 - `download_again` and `make_private` cost no credits.
 - `Folders::in_suite` keeps the records in `generated/<app>` in the suite folder. They hold the descriptions, and on
   Unix only the person can read them. The pictures go into a folder for each account under the one the app names.
+- `Records::erase` deletes the descriptions of an account, for example after signing out, and returns how many records
+  stay. Those are the pictures that are not done yet, for which `Records::remove` is refused, the pictures that a
+  window works on at this moment, and the damaged records. The pictures and the saved permission stay. An app calls
+  this and does not delete the files itself. A picture that could not be saved or marked private cannot be tried again
+  without its record. `Generator::unfinished` lists the jobs with work left, so an app can tell the person before it
+  deletes the records.
 - A made picture has up to 128 MiB and 100 megapixels.
 - `submit`, `models` and all other calls send nothing while the log records whole web addresses.
 
