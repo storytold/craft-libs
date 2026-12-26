@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: Tab enters a flyout that holds only text fields
+
+- A flyout whose panel holds only text fields opens with the focus on its icon, and the next Tab now goes to the first
+  field. It went to the next panel's icon and passed the open flyout by. The same holds for each layer that opens with
+  `Initial::Control`, and for a floating window opened from a control that has the keyboard. Apps change nothing.
+
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes

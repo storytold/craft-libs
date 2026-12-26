@@ -1,6 +1,7 @@
 //! With `DockConfig::flyout_pointer_keeps_focus`, a collapsed column's flyout takes the key focus only when the keyboard
 //! opens it: a pointer that opens it leaves the focus where its press put it, so a bare Tab after the click is not a
-//! move inside the flyout.
+//! move inside the flyout. A flyout whose panel holds only text fields opens with the focus still on the icon, and the
+//! next Tab goes into it.
 
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, Workspace};
 use craft_ui::buttons::Button;
@@ -8,7 +9,10 @@ use craft_ui::contract::{Bind, BodyCx, PlainData, Show as _, Tracked};
 use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::TextField;
 use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 const PANEL: usize = 21;
@@ -89,4 +93,84 @@ fn a_flyout_takes_the_key_focus_only_when_the_keyboard_opens_it() {
         focus.is_some_and(|rect| !rect.contains(icon)),
         "Enter moves the focus from the icon into the flyout around {inside:?}, not at {focus:?}"
     );
+}
+
+/// A second collapsed panel, whose icon is the Tab stop after `PANEL`'s.
+const NEXT: usize = 22;
+
+/// A flyout's body that holds only a text field over the shared text.
+struct FieldBody(Rc<RefCell<String>>);
+
+impl DockPanels<usize> for FieldBody {
+    fn body(&mut self, _: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        TextField::new("Search", Bind::bound(&mut *self.0.borrow_mut())).show(ui);
+    }
+}
+
+/// A dock whose end column, collapsed to icons, holds two panels of only a text field: the fixture, the centres of the
+/// two icons in Tab order and the field's text.
+fn field_dock(pointer_keeps_focus: bool) -> (Fixture, [Pos2; 2], Rc<RefCell<String>>) {
+    let mut iconic = Column::new(vec![Group::new(vec![PANEL], 0), Group::new(vec![NEXT], 0)]).with_width(240.0);
+    iconic.iconic = true;
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::dock(DockEdge::End, vec![iconic])), Vec::new())));
+    let specs = Tracked::new(Named);
+    let text = Rc::new(RefCell::new(String::new()));
+    let mut panels = FieldBody(Rc::clone(&text));
+    let mut fixture = Fixture::new(move |ui| {
+        let config = DockConfig::default().flyout_pointer_keeps_focus(pointer_keeps_focus);
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, config).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    let icon = |panel: usize| fixture.by_label(&format!("Panel {panel}")).expect("the panel's icon").rect.center();
+    let icons = [icon(PANEL), icon(NEXT)];
+    (fixture, icons, text)
+}
+
+/// [`field_dock`] with the first panel's flyout opened by Enter on its icon, which keeps the focus.
+fn opened_by_enter() -> (Fixture, [Pos2; 2], Rc<RefCell<String>>) {
+    let (mut fixture, icons, text) = field_dock(false);
+    for _ in 0..16 {
+        if on_icon(&fixture, icons[0]) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+    }
+    assert!(on_icon(&fixture, icons[0]), "Tab reaches the icon");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Search").is_some(), "Enter opens the flyout");
+    assert!(on_icon(&fixture, icons[0]), "no caret goes into the field as the flyout opens");
+    (fixture, icons, text)
+}
+
+/// Tab after Enter opened a flyout of only a text field goes into the field, not to the next panel's icon.
+#[trial]
+fn tab_enters_a_flyout_that_holds_only_a_text_field() {
+    let (mut fixture, icons, text) = opened_by_enter();
+    fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    assert!(!on_icon(&fixture, icons[1]), "Tab does not go on to the next icon");
+    fixture.type_text("x").idle(1);
+    assert_eq!(*text.borrow(), "x", "the field Tab reached takes the typed text");
+}
+
+/// Once the focus has left the icon, Tab from it goes on to the next icon as in any open flyout.
+#[trial]
+fn tab_goes_on_from_an_icon_the_focus_came_back_to() {
+    let (mut fixture, icons, text) = opened_by_enter();
+    fixture.key(Key::Tab, Modifiers::SHIFT).idle(2);
+    assert!(!on_icon(&fixture, icons[0]), "Shift+Tab leaves the icon");
+    fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    assert!(on_icon(&fixture, icons[0]), "Tab comes back to the icon");
+    fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    assert!(on_icon(&fixture, icons[1]), "and goes on to the next one");
+    assert_eq!(*text.borrow(), "", "nothing goes into the field");
+}
+
+/// With `DockConfig::flyout_pointer_keeps_focus`, Tab after a click opened the flyout is no move into it either.
+#[trial]
+fn tab_stays_out_of_a_field_flyout_a_pointer_opened_beside_the_icon() {
+    let (mut fixture, icons, _) = field_dock(true);
+    fixture.click_at(icons[0]).settle();
+    assert!(fixture.by_label("Search").is_some(), "the click opens the flyout");
+    fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    assert!(on_icon(&fixture, icons[1]), "Tab goes on to the next icon");
 }

@@ -608,6 +608,13 @@ impl State {
     /// window's rule: a roving group whose arrival member holds no text is skipped too.
     pub(super) fn tab(&mut self, forward: bool, all_controls: bool, dialog_tab: TabReach) -> Vec<Act> {
         let (current, entries, after) = self.tab_entries(all_controls, dialog_tab);
+        // From an opener that kept the focus (`tab_into`), the first field inside the scope it opened comes next.
+        if let Some((scope, _)) = self.tab_into.take()
+            && forward
+            && let Some(field) = entries.iter().map(Entry::arrival).find(|rec| rec.stop.text && self.in_scope(rec.scope, Some(scope))).cloned()
+        {
+            return self.focus_stop(field);
+        }
         let top = current.as_ref().and_then(|rec| rec.stop.group).map(|group| self.last().outermost(group));
         let Some(mut next) = cycle(&entries, current.as_ref(), top, forward) else { return Vec::new() };
         if let Some(after) = after {
@@ -1307,7 +1314,7 @@ pub(super) fn order_regions(state: &mut State) -> Option<usize> {
 /// many of the scope's first stops are its body's (`order_regions`), `None` for all of them.
 pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) -> Vec<Act> {
     let Some((scope, first)) = state.open.pop() else { return Vec::new() };
-    let Some((policy, entering, opened)) = state.scopes.get(&scope).map(|rec| (rec.policy, rec.entering, rec.opener.is_some())) else {
+    let Some((policy, entering, opener)) = state.scopes.get(&scope).map(|rec| (rec.policy, rec.entering, rec.opener)) else {
         return Vec::new();
     };
     let new = match entering {
@@ -1340,28 +1347,28 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
         Initial::FirstField if state.dialog_focus == DialogFocus::Unfocused && policy.kind == ScopeKind::Dialog => Initial::Keep,
         Initial::Field => Initial::FirstField,
         // Its opener is a stop only where the keyboard had one (`focus::opener`).
-        Initial::KeyboardControl if opened => Initial::Control,
+        Initial::KeyboardControl if opener.is_some() => Initial::Control,
         Initial::KeyboardControl => Initial::Keep,
         initial => initial,
     };
-    let in_body = matches!(initial, Initial::FirstField | Initial::Control)
-        .then(|| {
-            let body = Lists { stops: &stops[..body.unwrap_or(stops.len()).min(stops.len())], ..lists };
-            let mut entries = body.entries(|_| true, true).into_iter().map(|entry| entry.arrival().clone());
-            // `Control` passes over the fields a key types into.
-            entries.find(|rec| initial != Initial::Control || !rec.stop.text)
-        })
-        .flatten();
+    let entries = if matches!(initial, Initial::FirstField | Initial::Control) {
+        let body = Lists { stops: &stops[..body.unwrap_or(stops.len()).min(stops.len())], ..lists };
+        body.entries(|_| true, true)
+    } else {
+        Vec::new()
+    };
+    // `Control` passes over the fields a key types into.
+    let in_body = entries.iter().map(Entry::arrival).find(|rec| initial != Initial::Control || !rec.stop.text);
     let pick = match initial {
         // A layer's host settles `FirstUnlessPointed` for its appearance; any other scope has no pointer that opened it.
         Initial::First | Initial::FirstUnlessPointed => entry.as_ref(),
         Initial::Default => stops.iter().find(|rec| rec.stop.default).or(entry.as_ref()),
         // Read-only text is press-only (Tab passes over it), so it is not the field a dialog opens on.
         Initial::FirstField => {
-            stops.iter().find(|rec| rec.stop.text && !rec.stop.press_only).or_else(|| stops.iter().find(|rec| rec.stop.default)).or(in_body.as_ref())
+            stops.iter().find(|rec| rec.stop.text && !rec.stop.press_only).or_else(|| stops.iter().find(|rec| rec.stop.default)).or(in_body)
         }
         Initial::Key(name) => stops.iter().find(|rec| rec.stop.name == Some(name)),
-        Initial::Control => in_body.as_ref(),
+        Initial::Control => in_body,
         _ => None,
     };
     match pick.cloned() {
@@ -1369,7 +1376,13 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
             state.entered = true;
             state.focus_stop_from(rec, FocusOrigin::Open)
         }
-        None => Vec::new(),
+        None => {
+            // The body holds only fields: the focus stays on the opener, and the next Tab from there enters the scope.
+            if initial == Initial::Control && !entries.is_empty() {
+                state.tab_into = opener.map(|opener| (scope, opener));
+            }
+            Vec::new()
+        }
     }
 }
 
@@ -1387,6 +1400,14 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
     let mut announcements = Vec::new();
     if let Some((target, origin)) = state.pending.take() {
         acts.extend(state.apply_target(target, origin));
+    }
+    // It holds only while the focus stays on the opener and the scope shows and does not play its exit.
+    if let Some((scope, opener)) = state.tab_into
+        && (!state.last_scopes.contains_key(&scope)
+            || state.exiting(Some(scope))
+            || state.stop_of_focus().is_none_or(|rec| rec.stop.key() != opener))
+    {
+        state.tab_into = None;
     }
     for forward in input.nav.tabs {
         // The stop the Tab leaves is the one focus is on now: a request this pass applied above may have moved it on
