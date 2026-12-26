@@ -156,6 +156,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A cropped picture in a `.doc` file that an earlier `write` saved now opens at its uncropped size, which is the size
   that file gives.
 
+### craft-ai-core: the days and times of the history are worked out with jiff instead of chrono
+
+- `Day::to_days`, `Day::from_days` and the functions of `history::report` that give a day or a time find the day with
+  jiff, because chrono is unmaintained (RUSTSEC-2026-0543). They return the same values and text as before, the CSV
+  export included, and the public API is the same.
+
 ### craft-font-manager: the date of a font list comes from craft-i18n instead of chrono
 
 - The fonts panel and the font sources work out the day a font list was issued with `craft_i18n::DateTime`, which uses
