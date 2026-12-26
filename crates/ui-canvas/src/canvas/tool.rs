@@ -623,6 +623,13 @@ impl<'a> ToolContext<'a> {
         self.snap.map_or(point, |snap| snap.apply_point(point, self.mods, kinds))
     }
 
+    /// [`snap_to`](Self::snap_to) to the same targets without whole-pixel rounding; the caller applies its own
+    /// geometry-aware pixel policy after target snapping.
+    pub fn snap_to_without_pixel_rounding(&self, point: Point, kinds: SnapKinds) -> Point {
+        let along = |axis, position| self.snap.map_or(position, |snap| snap.apply_of_without_pixel_rounding(axis, position, self.mods, kinds));
+        Point::new(along(Axis::Y, point.x), along(Axis::X, point.y))
+    }
+
     /// [`snap`](Self::snap) to the targets of a kind in `kinds` only, with no lines: a click that selects at the point
     /// leaves out the selection it replaces.
     pub fn snap_of(&self, point: Point, kinds: SnapKinds) -> Point {

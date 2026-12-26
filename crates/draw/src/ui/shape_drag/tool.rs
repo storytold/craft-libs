@@ -97,6 +97,8 @@ struct Drag {
     label: Arc<str>,
     /// The options of the press: a drag keeps its kind and values.
     options: ShapeDragOptions,
+    /// Pixel alignment chosen for the press; changing options mid-drag does not change it.
+    box_pixels: BoxPixels,
     /// The press on screen, for the press slop.
     press: egui::Pos2,
     /// How far the pointer may move from the press, in screen points, before the drag begins.
@@ -107,6 +109,14 @@ struct Drag {
     start: Point,
     /// The last pointer.
     at: Point,
+    /// The last target-snapped pointer, which can differ from `at` after outward Space translation.
+    last_pointer: Point,
+    /// The offset from the actual pointer to the translated box end after Space hands back to sizing.
+    pointer_offset: Vec2,
+    /// The pointer at the Space handoff, while a stationary update must keep its translated endpoint.
+    handoff_pointer: Option<Point>,
+    /// The box and pointer when Space began, so outward snapping moves the whole-pixel box without changing its size.
+    space: Option<SpaceMove>,
     /// Past the press slop: `Begin` went out.
     began: bool,
     /// A radial star's inner radius held by Ctrl/Cmd.
@@ -115,6 +125,27 @@ struct Drag {
     sides: u32,
     /// The shape of the last `Update`, for the commit and the paint.
     shape: Option<ShapeGeometry>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SpaceMove {
+    pointer: Point,
+    start: Point,
+    at: Point,
+}
+
+fn uses_outward_box_pixels(options: &ShapeDragOptions, pixels: BoxPixels, mods: Mods) -> bool {
+    if !options.whole_pixels || pixels != BoxPixels::Outward {
+        return false;
+    }
+    let constraints = &options.constraints;
+    let square = mods.shift != (constraints.constraint == BoxConstraint::Square);
+    let pair = |(width, height): (Option<f64>, Option<f64>)| width.zip(height);
+    let positive =
+        |pair: Option<(f64, f64)>| pair.is_some_and(|(width, height)| width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0);
+    let fixed = (constraints.constraint == BoxConstraint::FixedSize).then(|| pair(constraints.fixed)).flatten();
+    let ratio = (constraints.constraint == BoxConstraint::Proportional).then(|| pair(constraints.ratio)).flatten();
+    !square && !positive(fixed) && !positive(ratio)
 }
 
 impl ShapeDragTool {
@@ -238,7 +269,7 @@ impl ShapeDragTool {
             fixed: (c.constraint == BoxConstraint::FixedSize).then(|| pair(c.fixed)).flatten(),
             ratio: (c.constraint == BoxConstraint::Proportional).then(|| pair(c.ratio)).flatten(),
             // Align Edges off keeps the drag's fractions whatever the host's grid rule.
-            pixels: if o.whole_pixels { self.box_pixels } else { BoxPixels::Exact },
+            pixels: if o.whole_pixels { drag.box_pixels } else { BoxPixels::Exact },
         };
         let rect = box_drag(drag.start, drag.at, rule)?;
         Some(match o.kind {
@@ -261,16 +292,42 @@ impl ShapeDragTool {
             self.drag = Some(drag);
             return;
         };
-        let at = cx.snap_to(space.view.to_doc(pos), self.snap);
+        let point = space.view.to_doc(pos);
+        let outward_pixels = uses_outward_box_pixels(&drag.options, drag.box_pixels, mods);
+        let at = if outward_pixels { cx.snap_to_without_pixel_rounding(point, self.snap) } else { cx.snap_to(point, self.snap) };
         if !at.is_finite() {
             self.drag = Some(drag);
             return;
         }
         // pc: #13867 (the Frame tool: every move with Space held, the first included, moves the box by the motion).
-        if cx.held(Key::Space) {
+        if outward_pixels {
+            if cx.held(Key::Space) {
+                drag.handoff_pointer = None;
+                let space = *drag.space.get_or_insert(SpaceMove { pointer: drag.last_pointer, start: drag.start, at: drag.at });
+                let delta = at - space.pointer;
+                let delta = Vec2::new(delta.x.round(), delta.y.round());
+                drag.start = space.start + delta;
+                drag.at = space.at + delta;
+            } else if let Some(space) = drag.space.take() {
+                let delta = at - space.pointer;
+                let delta = Vec2::new(delta.x.round(), delta.y.round());
+                drag.start = space.start + delta;
+                drag.at = space.at + delta;
+                drag.pointer_offset = drag.at - point;
+                drag.handoff_pointer = Some(point);
+            } else if drag.handoff_pointer != Some(point) {
+                // Keep the translated endpoint while the pointer is stationary. A fresh snap here can
+                // pull it onto a different nearby guide before sizing has resumed.
+                drag.handoff_pointer = None;
+                drag.at = cx.snap_to_without_pixel_rounding(point + drag.pointer_offset, self.snap);
+            }
+        } else if cx.held(Key::Space) {
             drag.start += at - drag.at;
+            drag.at = at;
+        } else {
+            drag.at = at;
         }
-        drag.at = at;
+        drag.last_pointer = at;
         if !drag.began {
             if pos.distance(drag.press) < drag.click_slop {
                 self.drag = Some(drag);
@@ -328,7 +385,13 @@ impl CanvasTool for ShapeDragTool {
         // The press's modifiers stay with the tool: the shape follows the ones held during the drag.
         self.press_mods = pointer.mods;
         let options = self.options;
-        let origin = cx.snap_to(space.view.to_doc(pointer.pos), self.snap);
+        let box_pixels = if options.kind == ShapeKind::Line || self.radial(options.kind) { BoxPixels::Nearest } else { self.box_pixels };
+        let point = space.view.to_doc(pointer.pos);
+        let origin = if uses_outward_box_pixels(&options, box_pixels, pointer.mods) {
+            cx.snap_to_without_pixel_rounding(point, self.snap)
+        } else {
+            cx.snap_to(point, self.snap)
+        };
         // pc: crates/ui-egui/src/dialogs/shape_dialog.rs `is_tool_click` (#13340).
         let click_slop = if options.kind == ShapeKind::Rectangle && options.mode == VectorMode::Shape { 1.0 } else { cx.slop };
         self.next = self.next.next();
@@ -336,11 +399,16 @@ impl CanvasTool for ShapeDragTool {
             id: self.next,
             label: Arc::from(cx.words::<ShapeDragWords>().draw.as_str()),
             options,
+            box_pixels,
             press: pointer.pos,
             click_slop,
             origin,
             start: origin,
             at: origin,
+            last_pointer: origin,
+            pointer_offset: Vec2::ZERO,
+            handoff_pointer: None,
+            space: None,
             began: false,
             inner: None,
             sides: options.sides.clamp(*SIDES.start(), *SIDES.end()),

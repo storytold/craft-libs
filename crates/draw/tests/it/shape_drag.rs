@@ -361,6 +361,77 @@ fn space_moves_the_box_by_the_full_motion() {
     assert_eq!(shapes.committed_box(), Some(Rect::new(110.0, 105.0, 170.0, 155.0)), "without Space the drag resizes from the moved press");
 }
 
+#[trial]
+fn outward_space_moves_the_snapped_box_and_resumes_sizing_without_resnapping_a_stationary_pointer() {
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
+    shapes.fixture.tool_mut().box_pixels(BoxPixels::Outward);
+    let from = Point::new(100.25, 100.75);
+    let to = Point::new(110.25, 110.75);
+    shapes.press(from, Modifiers::NONE);
+    shapes.move_to(to, Modifiers::NONE);
+    let before = shapes.proposed().expect("the drag has a box").bounds();
+
+    shapes.space(true);
+    shapes.move_to(to + Vec2::new(0.5, 0.5), Modifiers::NONE);
+    let moved = shapes.proposed().expect("Space keeps the box").bounds();
+    assert_eq!((moved.width(), moved.height()), (before.width(), before.height()), "Space preserves the outward size");
+    assert!(moved.x0 > before.x0 && moved.y0 > before.y0, "the box moves by whole pixels");
+    assert_eq!(moved.x0 - before.x0, moved.y0 - before.y0, "the box translates together");
+
+    shapes.space(false);
+    shapes.move_to(to + Vec2::new(0.5, 0.5), Modifiers::NONE);
+    assert_eq!(shapes.proposed().map(|shape| shape.bounds()), Some(moved), "stationary handoff keeps the translated box");
+
+    let end = to + Vec2::new(30.0, 25.0);
+    shapes.move_to(end, Modifiers::NONE);
+    shapes.release(end, Modifiers::NONE);
+    assert!(shapes.committed_box().is_some_and(|resized| resized.width() > moved.width()), "sizing resumes after the pointer moves");
+}
+
+#[trial]
+fn outward_box_snaps_to_targets_before_whole_pixel_edge_alignment() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 110.2, SnapKind::Guide));
+    let snap = Snap::new(std::sync::Arc::new(targets), SnapOptions::default()).whole_pixels(true);
+    let mut tool = ShapeDragTool::new();
+    tool.options(ShapeDragOptions::new(ShapeKind::Rectangle)).box_pixels(BoxPixels::Outward);
+    let fixture = ToolFixture::with_snap("Shape", tool, room_view, snap, |_, _| {});
+    let mut shapes = Shapes { fixture, log: Vec::new() };
+
+    shapes.drag(Point::new(100.25, 100.25), Point::new(110.75, 110.75), Modifiers::NONE);
+    assert_eq!(shapes.committed_box().map(|rect| rect.x1), Some(111.0), "target snapping retains the fractional guide before outward alignment");
+}
+
+#[trial]
+fn outward_space_handoff_keeps_a_stationary_endpoint_until_sizing_resumes() {
+    let mut targets = SnapTargets::new();
+    for x in [110.25, 120.75, 121.0, 128.0] {
+        targets.add(SnapTarget::new(Axis::Y, x, SnapKind::Guide));
+    }
+    let mut shapes = Shapes::snapped(ShapeDragOptions::new(ShapeKind::Rectangle), targets, SnapKinds::ALL);
+    shapes.fixture.tool_mut().box_pixels(BoxPixels::Outward);
+    let from = Point::new(100.25, 100.25);
+    let end = Point::new(110.25, 110.25);
+    let moved_pointer = Point::new(120.75, 110.25);
+
+    shapes.press(from, Modifiers::NONE);
+    shapes.move_to(end, Modifiers::NONE);
+    shapes.space(true);
+    shapes.move_to(moved_pointer, Modifiers::NONE);
+    let moved = shapes.proposed().expect("Space keeps the outward box").bounds();
+    assert_eq!(moved.x1, 122.0, "Space rounds the half-pixel translation as one unit");
+
+    shapes.space(false);
+    shapes.move_to(moved_pointer, Modifiers::NONE);
+    assert_eq!(shapes.proposed().map(|shape| shape.bounds()), Some(moved), "the first sizing pass preserves the handoff box");
+    shapes.move_to(moved_pointer, Modifiers::NONE);
+    assert_eq!(shapes.proposed().map(|shape| shape.bounds()), Some(moved), "stationary updates keep the endpoint");
+
+    shapes.move_to(Point::new(127.5, 110.25), Modifiers::NONE);
+    let resumed = shapes.proposed().expect("pointer motion resumes sizing").bounds();
+    assert_eq!(resumed.x1, 128.0, "a moved pointer snaps the adjusted endpoint to its guide");
+}
+
 /// The modifiers held at the press stay with the gesture: [`press_mods`](ShapeDragTool::press_mods) reads them back
 /// after the commit, while the shape goes on following the modifiers held during the drag.
 #[trial]
