@@ -1719,6 +1719,25 @@ fn centre_row(layout: &mut PagedLayout, row: Range<usize>, width: f64) {
     layout.size.width = width;
 }
 
+/// Pages shown one row at a time: the content as wide as the row shown needs, not as the widest page of the document,
+/// so a narrow page after a wide one is not left in a canvas the wide one's width, off to the side (pdfcraft#10277).
+/// The row keeps its place against the centre line (a cover page stays right of it), with at least `side` beside it
+/// and the content at least `width` wide. Rows that are the widest already have the width they need.
+fn fit_width_to_row(layout: &mut PagedLayout, row: Range<usize>, width: f64, side: f64) {
+    let Some(shown) = layout.rects.get(row.clone()).and_then(|rects| rects.iter().copied().reduce(|a, b| a.union(b))) else { return };
+    let centre = layout.size.width / 2.0;
+    let half = (centre - shown.x0).max(shown.x1 - centre).max(0.0);
+    let needed = (2.0 * (half + side)).max(width);
+    if !needed.is_finite() || needed >= layout.size.width {
+        return;
+    }
+    let dx = needed / 2.0 - centre;
+    for rect in layout.rects.get_mut(row).into_iter().flatten() {
+        *rect = *rect + craft_behavior::kurbo::Vec2::new(dx, 0.0);
+    }
+    layout.size.width = needed;
+}
+
 /// A scroll smaller than this many screen points is the arithmetic of the view's round trip, not a scroll.
 const OFFSET_EPSILON: f64 = 1e-6;
 
@@ -2012,6 +2031,8 @@ impl Geometry<'_> {
         let mut layout = place_pages(self.sizes, scale, self.viewport, &options, &self.spacing);
         if spread {
             centre_row(&mut layout, row, self.viewport.width);
+        } else if !options.continuous {
+            fit_width_to_row(&mut layout, row, self.viewport.width, self.spacing.side);
         }
         if let Some(bodies) = self.bodies.filter(|_| state.hide_white_space) {
             layout.hide_white_space(bodies, scale, self.viewport.height, &self.spacing);

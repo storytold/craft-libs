@@ -412,6 +412,32 @@ fn a_horizontal_thumb_released_while_the_bars_are_not_shown_leaves_no_bar_behind
     assert!(horizontal_bar(&fixture).is_none(), "a press that ended unseen leaves no horizontal bar over pages that fit");
 }
 
+/// Shown one page at a time, a page is centred across the view whatever the widths of the pages not shown: Page Down
+/// from a wide page to a narrow one doesn't leave the narrow one in a canvas as wide as the wide one, off to the side
+/// (pdfcraft#10277).
+#[trial]
+fn one_page_at_a_time_a_narrow_page_after_a_wide_one_is_centred() {
+    for fit in [Fit::Page, Fit::None] {
+        let Rig { mut fixture, state, out, .. } = rig_over(
+            UnequalPages(DemoPages::new(2)),
+            state_with(|s| {
+                s.continuous = false;
+                s.fit = fit;
+                s.zoom = 1.0;
+            }),
+            NavigationOptions::default(),
+            true,
+        );
+        fixture.key(Key::PageDown, Modifiers::NONE);
+        fixture.idle(3);
+        assert_eq!(state.borrow().current, 1, "{fit:?}: Page Down turns to the narrow page");
+        let out = out.borrow();
+        let (page, centre) = (out.rects[1], out.centre());
+        assert!(page.width() < f64::from(out.view.width()), "{fit:?}: the narrow page fits across the view: {page:?}");
+        assert!((page.center().x - centre.x).abs() < 1.0, "{fit:?}: the narrow page is centred across the view: {page:?}, centre {centre:?}");
+    }
+}
+
 #[trial]
 fn go_to_a_narrow_page_brings_it_back_into_horizontal_view() {
     let Rig { mut fixture, state, out, .. } = rig_over(
