@@ -90,7 +90,7 @@ impl PaintUi<'_> {
             self.draw().text(rect, run);
             return;
         }
-        let (layout, at) = self.draw().place_text(rect, run);
+        let (layout, at) = self.draw().place_text(rect, run, false);
         {
             let mut record = self.record.borrow_mut();
             record.baseline.get_or_insert(at.y + layout.first_baseline);

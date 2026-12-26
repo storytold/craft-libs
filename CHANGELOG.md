@@ -8,7 +8,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - In a right-to-left interface, text as wide as its column could lose its first letter at the right edge: the longest
   form label lost its alef, and wrapped captions lost the edge of a letter. Such a line now starts a pixel or two further
-  left, inside the edge. Its measured size stays the same. Apps change nothing.
+  left, inside the edge, unless the pixels of its column already hold it. A line without right-to-left letters moves only
+  as far as its own first letter allows. The measured size stays the same. Apps change nothing.
 
 ### craft-theme: text contrast counts the alpha of a translucent color
 

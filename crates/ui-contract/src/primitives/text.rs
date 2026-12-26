@@ -207,28 +207,37 @@ pub(super) fn aligned_rows(mut galley: Arc<Galley>, align: HAlign, rtl: bool, pi
     for placed in &mut galley_mut.rows {
         placed.pos.x = at(placed);
     }
-    let bounds = |placed: &PlacedRow| placed.visuals.mesh_bounds.translate(placed.pos.to_vec2());
-    galley_mut.mesh_bounds = galley_mut.rows.iter().map(bounds).fold(egui::Rect::NOTHING, egui::Rect::union);
+    galley_mut.mesh_bounds = rows_bounds(&galley_mut.rows);
     galley
+}
+
+/// What `rows` draw at their places, which a galley whose rows have moved keeps as its `mesh_bounds`.
+fn rows_bounds(rows: &[PlacedRow]) -> egui::Rect {
+    let bounds = |placed: &PlacedRow| placed.visuals.mesh_bounds.translate(placed.pos.to_vec2());
+    rows.iter().map(bounds).fold(egui::Rect::NOTHING, egui::Rect::union)
 }
 
 /// How many whole pixels a row of a right-to-left paragraph that starts at pixel `start` moves left so its first letter
 /// is whole in a text `width` pixels wide. Glyphs are drawn on whole pixels, so a row can reach a pixel or two past the
 /// width its advances add up to. A row without right-to-left letters reads from the left, so it moves only into the room
 /// before it. The result does not depend on where the text is painted or on its clip, so the edge counts as the whole
-/// pixels of `width`: the rest of a pixel shows only at some places.
+/// pixels of `width`. The rest of a pixel shows only at some places, and `Draw` moves the text back there.
 fn pixels_past_edge(placed: &PlacedRow, start: f32, width: f32, pixels_per_point: f32) -> f32 {
-    let past = drawn_past(placed, start, width, pixels_per_point);
+    let glyphs = drawn(placed) * pixels_per_point;
+    let past = (start + glyphs.max - (width + PIXEL_ERROR).floor() - PIXEL_ERROR).ceil().max(0.0);
     if past == 0.0 || placed.glyphs.iter().any(|glyph| glyph.is_rtl() && glyph.chr.is_alphabetic()) {
         return past;
     }
-    past.min((start + drawn(placed).min * pixels_per_point + PIXEL_ERROR).floor().max(0.0))
+    past.min((start + glyphs.min + PIXEL_ERROR).floor().max(0.0))
 }
 
-/// How many whole pixels the glyphs of a row that starts at pixel `start` reach past the whole pixels of `width`; 0 for
-/// a row that draws none.
-fn drawn_past(placed: &PlacedRow, start: f32, width: f32, pixels_per_point: f32) -> f32 {
-    (start + drawn(placed).max * pixels_per_point - (width + PIXEL_ERROR).floor() - PIXEL_ERROR).ceil().max(0.0)
+/// The width the glyphs of `galley` cover, from the galley's origin, without highlights and lines; `Rangef::NOTHING` for
+/// a galley that draws none.
+pub(super) fn drawn_range(galley: &Galley) -> egui::Rangef {
+    galley.rows.iter().fold(egui::Rangef::NOTHING, |range, placed| {
+        let row = drawn(placed);
+        egui::Rangef::new(range.min.min(placed.pos.x + row.min), range.max.max(placed.pos.x + row.max))
+    })
 }
 
 /// The width the glyphs of a row cover, from the row's left edge, without its highlights and lines; `Rangef::NOTHING`
@@ -276,10 +285,11 @@ pub(crate) fn galley_at_scale(ctx: &Context, galley: &Galley, scale: f32) -> Opt
         }
     }
     let mut scaled = scaled?;
-    let rows = &mut Arc::make_mut(&mut scaled).rows;
-    for (row, first) in rows.iter_mut().zip(&galley.rows) {
+    let scaled_mut = Arc::make_mut(&mut scaled);
+    for (row, first) in scaled_mut.rows.iter_mut().zip(&galley.rows) {
         row.pos = egui::pos2(first.pos.x * scale, first.pos.y * scale);
     }
+    scaled_mut.mesh_bounds = rows_bounds(&scaled_mut.rows);
     Some(scaled)
 }
 
@@ -1061,12 +1071,6 @@ impl TextLayout {
     /// The layout with `galley` in place of its own, the same text placed elsewhere.
     pub(super) fn with_galley(self, galley: Arc<Galley>) -> TextLayout {
         TextLayout { galley, runs: Arc::default(), ..self }
-    }
-
-    /// How many whole pixels the rows draw past the right edge of the layout.
-    pub(super) fn pixels_past_edge(&self, pixels_per_point: f32) -> f32 {
-        let width = self.galley.rect.width() * pixels_per_point;
-        self.galley.rows.iter().map(|placed| drawn_past(placed, placed.pos.x * pixels_per_point, width, pixels_per_point)).fold(0.0, f32::max)
     }
 
     /// The full text, as the tooltip and accessible name of an elided run.

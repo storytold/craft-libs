@@ -431,15 +431,16 @@ impl<'a> Draw<'a> {
     /// reading start). A single line is centred vertically in a taller `rect`, so a label in a control or a row sits at
     /// the same place whatever the room; a wrapped run starts at the top. Records the elision and the first baseline.
     pub fn text(&self, rect: Rect, run: &TextRun<'_>) -> TextLayout {
-        let (layout, at) = self.place_text(rect, run);
+        let (layout, at) = self.place_text(rect, run, true);
         self.galley(at, &layout);
         layout
     }
 
-    /// `run` laid out in `rect`'s width, and where `text` paints it.
-    pub(crate) fn place_text(&self, rect: Rect, run: &TextRun<'_>) -> (TextLayout, Pos2) {
+    /// `run` laid out in `rect`'s width, and where `text` paints it. `sharp` says whether the caller paints it laid out
+    /// again at a layer's zoom, as [`galley`](Self::galley) does, or paints the layout itself.
+    pub(crate) fn place_text(&self, rect: Rect, run: &TextRun<'_>, sharp: bool) -> (TextLayout, Pos2) {
         let layout = run.layout(self.painter.ctx(), &self.text_env(), rect.width());
-        let x = self.text_x(rect, run, &layout);
+        let x = self.placed_x(rect, &layout, run.align, self.text_direction == Direction::Rtl && !run.ltr, sharp);
         let spare = if layout.galley.rows.len() <= 1 { (rect.height() - layout.size().y).max(0.0) } else { 0.0 };
         (layout, Pos2::new(x, rect.top() + spare / 2.0))
     }
@@ -447,19 +448,35 @@ impl<'a> Draw<'a> {
     /// Where `layout` of `run` starts in `rect`'s width: the free room shared out by the run's alignment, the reading
     /// start being the right edge in a right-to-left paragraph.
     pub fn text_x(&self, rect: Rect, run: &TextRun<'_>, layout: &TextLayout) -> f32 {
-        self.placed_x(rect, layout, run.align, self.text_direction == Direction::Rtl && !run.ltr)
+        self.placed_x(rect, layout, run.align, self.text_direction == Direction::Rtl && !run.ltr, true)
     }
 
-    /// Where `layout` starts in `rect`'s width by `align`. Text that starts at the right edge and still draws past the
-    /// layout's ([`TextLayout::pixels_past_edge`]) takes that from the free room before it.
-    fn placed_x(&self, rect: Rect, layout: &TextLayout, align: super::text::HAlign, rtl: bool) -> f32 {
-        let before = (rect.width() - layout.size().x).max(0.0) * super::text::free_room_before(align, rtl);
-        if !rtl || align != super::text::HAlign::Start || before == 0.0 {
-            return rect.left() + before;
+    /// Where `layout` starts in `rect`'s width by `align`, painted `sharp` or not ([`place_text`](Self::place_text)). Text
+    /// that starts at the right edge and whose glyphs reach past one edge of `rect` moves back by whole pixels, only as far
+    /// as the room between the glyphs and the other edge. The edges are the pixel edges the renderers round `rect` to, and
+    /// the glyphs are where egui draws them. A turned run does not run along `rect`'s width, so it does not move.
+    fn placed_x(&self, rect: Rect, layout: &TextLayout, align: super::text::HAlign, rtl: bool, sharp: bool) -> f32 {
+        let x = rect.left() + (rect.width() - layout.size().x).max(0.0) * super::text::free_room_before(align, rtl);
+        if !rtl || align != super::text::HAlign::Start || layout.rotation != 0.0 {
+            return x;
         }
-        let pixels_per_point = self.painter.pixels_per_point();
-        let past = layout.pixels_past_edge(pixels_per_point).min((before * pixels_per_point).floor());
-        rect.left() + before - past / pixels_per_point
+        let to_pixels = self.to_pixels();
+        let (galley, drawn) = if sharp { self.sharp(layout) } else { (layout.galley.clone(), 1.0) };
+        let glyphs = super::text::drawn_range(&galley) * (to_pixels.scaling / drawn);
+        let (origin, edges) = ((to_pixels * Pos2::new(x, 0.0)).x.round(), (to_pixels * rect).x_range());
+        let before = origin + glyphs.min - edges.min.round();
+        let after = edges.max.round() - origin - glyphs.max;
+        let taken = |from: f32, short: f32| (-short - PIXEL_SLACK).ceil().min((from + PIXEL_SLACK).floor()).max(0.0);
+        let moved = taken(after, before) - taken(before, after);
+        if moved == 0.0 { x } else { (to_pixels.inverse() * Pos2::new(origin + moved, 0.0)).x }
+    }
+
+    /// From the points of this layer to the pixels of the screen.
+    fn to_pixels(&self) -> TSTransform {
+        let ctx = self.painter.ctx();
+        let to_screen = areas::layer_to_screen(ctx, self.painter.layer_id());
+        let to_screen = if to_screen.is_valid() && to_screen.scaling > 0.0 { to_screen } else { TSTransform::IDENTITY };
+        TSTransform::from_scaling(ctx.pixels_per_point()) * to_screen
     }
 
     /// Paints a one-line `run` as `text` does, with the middle of its lowercase letters (the x-height) on the middle
@@ -507,7 +524,7 @@ impl<'a> Draw<'a> {
         let layout = text.layout(self.painter.ctx(), self.env.tokens, self.text_direction);
         let anchored = super::text::anchored_at_start(layout.galley.clone());
         let layout = layout.with_galley(anchored);
-        let x = self.placed_x(rect, &layout, text.align, self.text_direction == Direction::Rtl);
+        let x = self.placed_x(rect, &layout, text.align, self.text_direction == Direction::Rtl, true);
         // The runs' colours are data.
         if self.data == DataMode::Dimmed {
             self.faded(craft_theme::Opacity::DISABLED, |draw| draw.galley(Pos2::new(x, rect.top()), &layout));
@@ -1000,10 +1017,7 @@ impl<'a> Draw<'a> {
     /// inside it, the mark is cut to the pixel at the middle of `room`, which reaches less than a pixel outside it. A `room`
     /// with no area, or one a hundredth of a pixel wide or high at most, paints nothing.
     pub fn mark_within(&self, run: &TextRun<'_>, room: Rect) {
-        let ctx = self.painter.ctx();
-        let to_screen = areas::layer_to_screen(ctx, self.painter.layer_id());
-        let to_screen = if to_screen.is_valid() && to_screen.scaling > 0.0 { to_screen } else { TSTransform::IDENTITY };
-        let to_pixels = TSTransform::from_scaling(ctx.pixels_per_point()) * to_screen;
+        let to_pixels = self.to_pixels();
         let room_pixels = to_pixels * room;
         // Two rects that only touch can meet in a room a rounding error wide.
         if !room.is_positive() || room_pixels.size().min_elem() <= PIXEL_SLACK {
