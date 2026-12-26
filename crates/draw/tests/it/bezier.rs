@@ -1557,6 +1557,29 @@ fn shift_keeps_an_anchor_drag_on_the_axis_or_the_diagonal() {
     }
 }
 
+// ⇧ pressed during a segment drag, under every tool that drags one: a move within the axis band stays on that
+// axis, one past it takes the shorter offset on both axes (measured, storytold/photocraft#33465).
+#[trial]
+fn shift_keeps_a_segment_drag_on_the_axis_or_the_diagonal() {
+    let cases = [((30.0, 15.0), Vec2::new(30.0, 0.0)), ((10.0, 40.0), Vec2::new(0.0, 40.0)), ((30.0, 28.0), Vec2::new(28.0, 28.0))];
+    for tool in [BezierTool::DeleteAnchor, BezierTool::Direct, BezierTool::Convert] {
+        for ((dx, dy), want) in cases {
+            let mut h = two_paths();
+            h.update(|st| st.tool = tool);
+            let segment = h.screen(p(110.0, 60.0));
+            // Convert takes no segment press with ⇧ down: it comes once the drag is under way.
+            h.press_at(segment);
+            h.move_to(segment + vec2(dx, dy) * 0.5);
+            h.fixture.hold(egui::Modifiers::SHIFT);
+            h.move_to(segment + vec2(dx, dy));
+            h.release_at(segment + vec2(dx, dy));
+            h.fixture.hold(egui::Modifiers::NONE);
+            let Some(PathEdit::BendSegment { by, .. }) = h.last_change() else { panic!("{tool:?}: a segment move: {:?}", h.last_change()) };
+            assert!((by - want).hypot() < 1e-3, "{tool:?} ({dx}, {dy}) moves {by:?}, wants {want:?}");
+        }
+    }
+}
+
 // ⇧ during a handle drag turns the handle to the nearest 45° about its anchor, also when pressed mid-drag: about 20°
 // lands on the axis, about 40° on the diagonal, and photocraft#15760's measured (-78, +140) on (-78, +78); without ⇧
 // the handle follows the pointer.
