@@ -21,7 +21,7 @@ fn admit_icon(svg: &[u8]) -> Result<(), String> {
 }
 
 /// Bounded, checked UTF-8 text for rewriting without retaining an obsolete encoding declaration.
-pub(crate) fn icon_text(svg: &[u8]) -> Result<String, String> {
+fn icon_text(svg: &[u8]) -> Result<String, String> {
     let limits = icon_limits();
     admit_icon(svg)?;
     let text = svgz::decode(svg).map_err(|e| e.to_string())?;
@@ -111,12 +111,25 @@ pub fn parse(svg: &[u8]) -> Result<usvg::Tree, String> {
 #[doc(hidden)]
 pub fn parse_styled(svg: &[u8], style_sheet: Option<&str>) -> Result<usvg::Tree, String> {
     admit_icon(svg)?;
-    let options = usvg::Options {
+    tree::parse(svg, &icon_limits(), &icon_options(style_sheet)).map_err(|e| e.to_string())
+}
+
+/// [`parse_styled`] with the `stroke-width` attributes multiplied by `factor`.
+pub(super) fn parse_scaled(svg: &[u8], style_sheet: Option<&str>, factor: f32) -> Result<usvg::Tree, String> {
+    admit_icon(svg)?;
+    let limits = icon_limits();
+    let text = svgz::text(svg, limits.bytes).map_err(|e| e.to_string())?;
+    let checked = tree::preflight(&text, &limits).map_err(|e| e.to_string())?;
+    checked.parse_with_scaled_strokes(&icon_options(style_sheet), factor).map_err(|e| e.to_string())
+}
+
+/// The parser's options for an icon under `style_sheet`: no `<image>` is loaded.
+fn icon_options(style_sheet: Option<&str>) -> usvg::Options<'static> {
+    usvg::Options {
         image_href_resolver: usvg::ImageHrefResolver { resolve_data: Box::new(|_, _, _| None), resolve_string: Box::new(|_, _| None) },
         style_sheet: style_sheet.map(str::to_owned),
         ..usvg::Options::default()
-    };
-    tree::parse(svg, &icon_limits(), &options).map_err(|e| e.to_string())
+    }
 }
 
 /// The longest side, in physical pixels, a full-colour picture rasterises at; past it nothing is drawn.

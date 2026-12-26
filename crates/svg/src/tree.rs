@@ -23,7 +23,7 @@
 
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
 #[cfg(feature = "tree")]
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -261,6 +261,65 @@ impl Preflight<'_> {
     pub fn parse(self, options: &usvg::Options<'_>) -> Result<usvg::Tree, Error> {
         check_styles(&self.xml, options.style_sheet.as_deref())?;
         usvg::Tree::from_xmltree(&self.xml, options).map_err(|e| Error::Parse(e.to_string()))
+    }
+
+    /// [`Self::parse`] with each `stroke-width` attribute that is a plain number multiplied by `factor`.
+    ///
+    /// The style sheets are matched against the widths of the source, so a rule for `[stroke-width='2']` still takes
+    /// the elements it took. Widths with a unit, widths that a style sheet or a `style` attribute sets, and attributes
+    /// with a namespace prefix are not multiplied, and a width whose product is not a finite number stays as it is. The
+    /// limits hold for the source: the scaled drawing is not measured against [`Limits::bytes`] again.
+    pub fn parse_with_scaled_strokes(self, options: &usvg::Options<'_>, factor: f32) -> Result<usvg::Tree, Error> {
+        check_styles(&self.xml, options.style_sheet.as_deref())?;
+        let scaled = self.scaled_strokes(factor);
+        // The checked text again with a few attributes more, so with the document type and the nodes it was allowed.
+        let reader = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+        let xml = roxmltree::Document::parse_with_options(&scaled, reader).map_err(|e| Error::Xml(e.to_string()))?;
+        usvg::Tree::from_xmltree(&xml, options).map_err(|e| Error::Parse(e.to_string()))
+    }
+
+    /// The source with the scaled width in each `stroke-width` attribute that is a plain number, and before it the
+    /// attribute of the source in a namespace of its own. A selector takes an element's first attribute of a local
+    /// name, whatever its namespace, and usvg reads no property from a namespace that is not SVG's.
+    fn scaled_strokes(&self, factor: f32) -> String {
+        let source = self.xml.input_text();
+        // A name that the source has neither as a prefix nor in the namespace of another `stroke-width`, which character
+        // references may spell.
+        let digits = |rest: &str| rest.split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse::<usize>().ok());
+        let mut taken: HashSet<usize> = source.split("source").skip(1).filter_map(digits).collect();
+        for attribute in self.xml.descendants().flat_map(|node| node.attributes()).filter(|a| a.name() == "stroke-width") {
+            taken.extend(attribute.namespace().and_then(|uri| uri.strip_prefix("urn:craft:source")).and_then(digits));
+        }
+        let name = format!("source{}", (0..).find(|n| !taken.contains(n)).unwrap_or_default());
+
+        // By place: the elements of an entity referred to twice are written once, and stand before the root.
+        let mut edits = BTreeMap::new();
+        // One declaration, after the root's tag name. On each element it would have the reader list every inherited
+        // namespace again there.
+        let root = self.xml.root_element().range().start;
+        let tag = source.get(root..).unwrap_or_default();
+        let declared = root + tag.find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>')).unwrap_or(tag.len());
+        edits.insert(declared, (declared, format!(" xmlns:{name}=\"urn:craft:{name}\"")));
+        for node in self.xml.descendants() {
+            let Some(attribute) = node.attributes().find(|a| a.name() == "stroke-width" && a.namespace().is_none()) else { continue };
+            let Ok(width) = attribute.value().trim().parse::<f32>() else { continue };
+            let scaled = width * factor;
+            let range = attribute.range();
+            let Some(written) = source.get(range.clone()).filter(|_| scaled.is_finite()) else { continue };
+            // The attribute's own quote: the element may stand in an entity's value, which is in quotes too.
+            let quote = if written.ends_with('\'') { '\'' } else { '"' };
+            edits.insert(range.start, (range.end, format!("{name}:{written} stroke-width={quote}{scaled}{quote}")));
+        }
+
+        let mut out = String::with_capacity(source.len());
+        let mut copied = 0;
+        for (start, (end, text)) in edits {
+            out.push_str(source.get(copied..start).unwrap_or_default());
+            out.push_str(&text);
+            copied = end;
+        }
+        out.push_str(source.get(copied..).unwrap_or_default());
+        out
     }
 }
 
