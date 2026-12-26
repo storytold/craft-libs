@@ -358,6 +358,48 @@ fn the_footer_stays_inside_the_panel_under_a_grid_that_fills_it() {
     assert!(grid <= zoom.rect.top(), "the glyph grid ends at {grid}, below the footer's top {}", zoom.rect.top());
 }
 
+/// A panel docked in a short group (storytold/photocraft#30342): no control is drawn over another, and scrolling the
+/// controls away brings a glyph into view. A panel with room for everything does not scroll.
+#[trial]
+fn a_short_panel_keeps_its_controls_apart_and_scrolls_to_the_glyphs() {
+    for height in [80.0, 110.0, 140.0, 180.0, 420.0] {
+        let families = ["Plain".to_owned()];
+        let styles = ["Regular".to_owned()];
+        let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+        let mut fx = Fixture::new(move |ui| {
+            GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
+                .families(&families)
+                .styles(&styles)
+                .show(ui);
+        });
+        let room = egui::vec2(274.0, height);
+        fx.room(room).settle();
+        let shown = |fx: &Fixture| -> Vec<(&'static str, egui::Rect)> {
+            let labels = ["Font", "Style", "Category", "Recently Used", "300 glyphs", "Zoom", "Edit text to insert glyphs"];
+            labels.into_iter().filter_map(|label| Some((label, fx.visible(&fx.by_label(label)?)?.rect))).collect()
+        };
+        let apart = |fx: &Fixture, when: &str| {
+            let shown = shown(fx);
+            assert!(shown.iter().any(|(label, _)| *label == "Zoom"), "{height} high, {when}: the footer shows: {shown:?}");
+            for (at, (label, rect)) in shown.iter().enumerate() {
+                for (other, over) in &shown[at + 1..] {
+                    let common = rect.intersect(*over);
+                    assert!(common.width() <= 0.5 || common.height() <= 0.5, "{height} high, {when}: {label} {rect:?} lies over {other} {over:?}");
+                }
+            }
+        };
+        apart(&fx, "at the top");
+        let before = fx.by_label("Font").expect("the font list").rect;
+        fx.frame(vec![pointer::moved(egui::pos2(room.x / 2.0, 8.0))]);
+        fx.frame(vec![pointer::wheel(-10_000.0)]).settle();
+        apart(&fx, "scrolled");
+        assert!((0x100..0x22C).filter_map(char::from_u32).any(|c| visible(&fx, c)), "{height} high: a glyph is in view after scrolling");
+        if height > 400.0 {
+            assert_eq!(fx.by_label("Font").expect("the font list").rect, before, "a tall panel does not scroll");
+        }
+    }
+}
+
 #[trial]
 fn the_zoom_slider_in_the_footer_writes_the_settings() {
     let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));

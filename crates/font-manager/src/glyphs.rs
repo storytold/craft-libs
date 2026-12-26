@@ -13,8 +13,8 @@ use std::sync::Arc;
 use craft_behavior::{IconId, Selection};
 use craft_host::Section;
 use craft_ui::contract::{
-    ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, NoValue, Outcome, Pad, Pattern, Props, Remember as _, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _, Sizing,
+    ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, NoValue, Outcome, Pad, Pattern, Props, Remember as _, Scroll, SelectMode,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft_ui::display::{Shade, Spinner, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -556,7 +556,9 @@ impl<'a> GlyphsPanel<'a> {
                 write_bind(&mut settings, cx, state, "Glyphs panel");
             }
         };
-        let shown = Stack::new().label(label).command_scope(GlyphsCommand::SCOPE).footer(footer).show(ui, |ui, cx| {
+        // A panel too short for its controls and a row of glyphs scrolls them above the footer.
+        let panel = Stack::new().label(label).command_scope(GlyphsCommand::SCOPE).scroll(Scroll::vertical()).footer(footer);
+        let shown = panel.show(ui, |ui, cx| {
             cx.publish(GlyphsCommand::Alternates, CommandState::new());
             let mut state = read_bind(&mut settings.borrow_mut(), cx).unwrap_or_default();
             if state.category.is_empty() {
@@ -679,11 +681,12 @@ impl<'a> GlyphsPanel<'a> {
                         .zoom(GridZoom::Fixed(size))
                         .caption(CaptionPlace::None)
                         .select(SelectMode::Single)
+                        .min_rows(1)
                         .selection(Bind::bound(&mut marked.selection));
                     if let Some(at) = reveal_cell.and_then(index_of) {
                         grid = grid.reveal(at);
                     }
-                    let shown_grid = grid.show_items(ui, &Cells(&cells), &mut |key, _| {
+                    let mut tile = |key: &usize| {
                         let cell = cells[*key];
                         let info = source.describe(face.0, face.1, cell);
                         let mut tile = cell_tile(&ctx, source, &words, face, cell, &info);
@@ -697,7 +700,13 @@ impl<'a> GlyphsPanel<'a> {
                             Some(note) => tile.tooltip(note),
                             None => tile,
                         }
-                    });
+                    };
+                    // The stack around the grid takes the rest of the view, at least a row, so the grid scrolls its own rows
+                    // and builds only the tiles in view. Directly in the scrolling body it would build every row.
+                    let rest = Stack::new().id(picker_ids.with("grid")).fill();
+                    let Some(shown_grid) = rest.show(ui, |ui, _| grid.show_items(ui, &Cells(&cells), &mut |key, _| tile(key))).inner else {
+                        return;
+                    };
                     // The click names the glyph. Later passes keep that glyph: the grid remembers the row, so a
                     // same-length list must not move the open menu onto whatever glyph is there now.
                     let clicked = shown_grid.response.events.iter().find_map(|event| match event {
