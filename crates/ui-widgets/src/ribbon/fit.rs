@@ -200,7 +200,23 @@ fn plan_first_misfit(groups: &[Group], budget: f64, preferred: &[Level]) -> Plan
         }
         used += width;
     }
-    let mut levels: Vec<Level> = groups.iter().enumerate().map(|(i, group)| if i < break_at { start(i, group) } else { Level::Compact }).collect();
+    // The suffix folds to `Compact` only where that form is actually narrower: a group whose
+    // compact form is as wide or wider keeps its preferred form, as the prefix correction below
+    // also decides.
+    let mut levels: Vec<Level> = groups
+        .iter()
+        .enumerate()
+        .map(|(i, group)| {
+            let level = start(i, group);
+            if i < break_at {
+                return level;
+            }
+            match group.width(Level::Compact) {
+                Some(compact) if compact < group.width_at(level) => Level::Compact,
+                _ => level,
+            }
+        })
+        .collect();
     // The folded suffix costs room too: the natural prefix plus the groups folded after it can be
     // wider than the budget even though every group folds. Extend the folded run leftward, from the
     // end of the prefix, until the row fits; a row that already fits keeps the selection above.

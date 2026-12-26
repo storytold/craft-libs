@@ -204,8 +204,22 @@ fn a_measured_stacked_form_is_kept_where_the_caller_prefers_it() {
     let widest = [Level::Natural, Level::Natural, Level::Natural];
     let first = fit::plan_preferred(&row, 200.0, 0.0, &widest, fit::Collapse::FirstMisfit);
     assert_eq!(first.levels, fit::plan(&row, 200.0, 0.0, fit::Collapse::FirstMisfit).levels);
+    // First-misfit folds group 0 and keeps group 1's form: its compact width (150) is not narrower
+    // than its natural width (150), so folding it could never help the row.
+    assert_eq!(first.levels, vec![Level::Compact, Level::Natural, Level::Compact], "{first:?}");
+    assert!((first.used - 190.0).abs() < 0.01, "{first:?}");
+    assert!(!first.overflow, "{first:?}");
+    // From-the-end also keeps the preferred levels where compact is not narrower.
     let end = fit::plan_preferred(&row, 200.0, 0.0, &widest, fit::Collapse::FromEnd);
-    assert_ne!(first.levels, end.levels, "the two orders differ: {first:?} {end:?}");
+    assert_eq!(end.levels, vec![Level::Compact, Level::Natural, Level::Compact], "{end:?}");
+    // A group whose compact form is wider than its preferred form is not folded to it: keeping the
+    // second group stacked fits, folding it to compact does not.
+    let uneven = [fit::Group::measured(300.0, Some(100.0), 60.0), fit::Group::measured(300.0, Some(100.0), 110.0)];
+    let stacked = [Level::Stacked, Level::Stacked];
+    let plan = fit::plan_preferred(&uneven, 165.0, 0.0, &stacked, fit::Collapse::FirstMisfit);
+    assert_eq!(plan.levels, vec![Level::Compact, Level::Stacked], "{plan:?}");
+    assert!((plan.used - 160.0).abs() < 0.01, "{plan:?}");
+    assert!(!plan.overflow, "{plan:?}");
 }
 
 #[test]
