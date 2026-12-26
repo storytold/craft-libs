@@ -589,6 +589,8 @@ impl GlyphSource for Named {
         let mut info = CellInfo::default();
         match cell {
             GlyphCell::Glyph(id) => info.gid = Some(id),
+            // A recent glyph whose font has gone.
+            GlyphCell::Char('→') => info.name = Some("AN ARROW".to_owned()),
             _ => (info.gid, info.name) = (Some(7), Some("A LETTER".to_owned())),
         }
         info
@@ -608,9 +610,13 @@ fn tooltip(fx: &mut Fixture, at: egui::Pos2) -> String {
 #[trial]
 fn glyph_cells_and_the_panels_controls_have_tooltips() {
     let (mut family, mut style) = ("Plain".to_owned(), "Regular".to_owned());
-    // `€` is not in the grid, so its label names the recent cell only.
-    let mut settings =
-        GlyphsPanelSettings { recent: vec![RecentGlyph::new("€", GlyphFont::new("Other", "Bold"))], ..GlyphsPanelSettings::default() };
+    // Neither recent glyph is in the grid, so a label names the recent cell only.
+    let mut settings = GlyphsPanelSettings {
+        recent: ["€", "→"].map(|c| RecentGlyph::new(c, GlyphFont::new("Other", "Bold"))).to_vec(),
+        // The largest cells: the button for larger ones is unavailable and still says what it is.
+        zoom: f32::MAX,
+        ..GlyphsPanelSettings::default()
+    };
     let lists = ["Plain".to_owned(), "Regular".to_owned()];
     let mut fx = Fixture::new(move |ui| {
         GlyphsPanel::new("Glyphs", &Named, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
@@ -624,6 +630,7 @@ fn glyph_cells_and_the_panels_controls_have_tooltips() {
         (name(FIRST), "GID: 7\nUnicode: 0100\nName: A LETTER"),
         ("1, glyph 1".to_owned(), "GID: 1\nName: NULL"),
         (name('€'), "GID: 7\nUnicode: 20AC\nName: A LETTER\nFont Name: Other"),
+        (name('→'), "Unicode: 2192\nName: AN ARROW\nFont Name: Other"),
         ("Font".to_owned(), "Set font family"),
         ("Style".to_owned(), "Set font style"),
         ("Category".to_owned(), "Set font category"),

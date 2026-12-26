@@ -63,7 +63,7 @@ craft_ui::words! {
         tip_gid: template "glyphs.tipGid" = "GID: {gid}";
         /// `{code}` the glyph's code point.
         tip_unicode: template "glyphs.tipUnicode" = "Unicode: {code}";
-        /// `{name}` the glyph's name, else the word for a glyph without one.
+        /// `{name}` the glyph's name, else the word for a glyph with neither name nor code point.
         tip_name: template "glyphs.tipName" = "Name: {name}";
         no_name: "glyphs.noName" = "NULL";
         /// `{font}` the family a recent glyph was picked from.
@@ -184,8 +184,8 @@ pub trait GlyphSource: Send + Sync {
         let _ = (family, style);
         Vec::new()
     }
-    /// Glyph id and name, a note line, dimmed, alternates; called for shown cells only. A cell with a glyph id has a
-    /// tooltip of its id, code point and name; one without shows its character and code point.
+    /// Glyph id and name, a note line, dimmed, alternates; called for shown cells only. A cell with a glyph
+    /// id or a name has a tooltip of its id, code point and name; any other shows its character and code point.
     fn describe(&self, family: &str, style: &str, cell: GlyphCell) -> CellInfo {
         let _ = (family, style, cell);
         CellInfo::default()
@@ -500,14 +500,22 @@ impl craft_behavior::DisplayOrder<usize> for Cells<'_> {
 
 impl craft_behavior::ItemSource<usize> for Cells<'_> {}
 
-/// The tooltip of a cell the source described with a glyph id, a fact per line; a recent cell also names its font.
-/// `None` without an id: the note, else the tile's name, is the tooltip.
+/// The tooltip of a cell the source described with a glyph id or a name, a fact per line; a recent cell also names its
+/// font. `None` for any other cell: the note, else the tile's name, is the tooltip.
 fn cell_tip(words: &GlyphsWords, cell: GlyphCell, info: &CellInfo, recent_font: Option<&str>) -> Option<String> {
-    let mut lines = vec![words.tip_gid.fill(&[("gid", &info.gid?.to_string())])];
-    if let GlyphCell::Char(c) = cell {
-        lines.push(words.tip_unicode.fill(&[("code", &code(c))]));
+    if info.gid.is_none() && info.name.is_none() {
+        return None;
     }
-    lines.push(words.tip_name.fill(&[("name", info.name.as_deref().unwrap_or(words.no_name.as_str()))]));
+    let mut lines: Vec<String> = info.gid.map(|gid| words.tip_gid.fill(&[("gid", &gid.to_string())])).into_iter().collect();
+    // Only a glyph without a code point says that it has no name.
+    let nameless = match cell {
+        GlyphCell::Char(c) => {
+            lines.push(words.tip_unicode.fill(&[("code", &code(c))]));
+            None
+        }
+        GlyphCell::Glyph(_) => Some(words.no_name.as_str()),
+    };
+    lines.extend(info.name.as_deref().or(nameless).map(|name| words.tip_name.fill(&[("name", name)])));
     lines.extend(recent_font.map(|font| words.tip_font.fill(&[("font", font)])));
     lines.extend(info.note.clone());
     Some(lines.join("\n"))
@@ -543,7 +551,7 @@ fn cell_tile<'s>(
 ///
 /// - Keys: the grid is one Tab stop; arrows move the focused cell, Page Up/Down a screen, Home/End to the ends,
 ///   Enter inserts. Hovering a cell shows its glyph id, code point and name as a tooltip, and a recently used
-///   one's font; without a glyph id from the source, its character and code point.
+///   one's font; with neither id nor name from the source, its character and code point.
 /// - A click selects a cell, in the grid and in the recently used row; a double-click inserts it.
 /// - A recently used glyph keeps the font it was picked from: it is drawn and reported in that font, whatever font
 ///   the panel shows.
