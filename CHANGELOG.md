@@ -39,6 +39,18 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - On Linux no X11 offer is captured or read once reads go to a Wayland display the app attached, nor while the compositor
   accepts no connection. `craft_wayland`'s `WaylandClipboard::start_data_control` gives an error in the second case, in
   place of `Ok(None)`.
+
+### craft-platform: on macOS the paste probe asks the pasteboard on the thread that draws
+
+- `NSPasteboard` is not safe to use from two threads, and `ClipboardProbe` asked it on its own worker while the app
+  could be asking it too. The new `ClipboardBackend::caller_thread_only` (`false` by default) says that a backend may
+  only be asked by its caller; `SystemClipboard` answers `true` on macOS. There the probe has no worker: it asks in
+  every `pasteable` call while wanted and never wakes the app, so a clipboard changed while the window stays in front
+  with no input is seen at its next frame. `ClipboardProbe::start` must then be called on the thread that draws.
+- A backend that wraps `SystemClipboard` has to forward `caller_thread_only` to get the same.
+- The docs now say that on macOS a `read_later` or `try_read_later` closure of the system clipboard has to run on the
+  thread that draws. The closures themselves are unchanged: an app that runs one on a thread of its own still does.
+
 ### craft-dxf: application-defined groups are left out of what a record says
 
 - The typed readers of `craft_dxf::model` and `acis::text_data` leave out application-defined groups (`102 {` to

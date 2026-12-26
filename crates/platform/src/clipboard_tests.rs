@@ -486,6 +486,95 @@ fn the_probe_worker_uses_the_background_check_through_a_boxed_backend() {
     drop(probe);
 }
 
+/// A clipboard that, like macOS's, may only be asked from the thread that draws: it records who asked and offers
+/// text while `offers` is set.
+#[cfg(target_os = "macos")]
+struct CallerOnly {
+    offers: Arc<std::sync::atomic::AtomicBool>,
+    asked: std::sync::mpsc::Sender<std::thread::ThreadId>,
+}
+
+#[cfg(target_os = "macos")]
+impl ClipboardBackend for CallerOnly {
+    fn write(&mut self, _flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        Ok(0)
+    }
+    fn read(&mut self, _mimes: &[&str], _limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        Ok(None)
+    }
+    fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        Ok(None)
+    }
+    fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        Ok(None)
+    }
+    fn has(&mut self, _mimes: &[&str]) -> bool {
+        self.asked.send(std::thread::current().id()).unwrap();
+        self.offers.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn caller_thread_only(&self) -> bool {
+        self.asked.send(std::thread::current().id()).unwrap();
+        true
+    }
+}
+
+// NSPasteboard is not safe to use from two threads, so a backend that says only its caller may ask it must never be
+// asked on a thread of the probe's own.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_caller_thread_clipboard_is_only_asked_by_the_caller() {
+    let offers = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (asked, askers) = std::sync::mpsc::channel();
+    let backend = CallerOnly { offers, asked };
+    // Boxed, as a host that picks its backend at run time hands it over.
+    let backend: Box<dyn ClipboardBackend> = Box::new(backend);
+    let mut probe = ClipboardProbe::start(Box::new(move || Box::new(backend)), vec![TEXT], craft_host::Wake::new(|| {})).unwrap();
+    assert_eq!(probe.pasteable(true), Some(true));
+    assert_eq!(probe.pasteable(false), Some(false));
+    drop(probe);
+    let here = std::thread::current().id();
+    let askers: Vec<_> = askers.try_iter().collect();
+    assert!(!askers.is_empty() && askers.iter().all(|asker| *asker == here), "the clipboard was asked off the calling thread");
+}
+
+// macOS counts a copy when the pasteboard is cleared, before its data is added: a look between the two must not be
+// kept until the next copy.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_answer_that_changes_without_a_new_copy_is_seen_at_the_next_look() {
+    let offers = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (asked, _askers) = std::sync::mpsc::channel();
+    let backend = CallerOnly { offers: offers.clone(), asked };
+    let mut probe = ClipboardProbe::start(Box::new(move || Box::new(backend)), vec![TEXT], craft_host::Wake::new(|| {})).unwrap();
+    assert_eq!(probe.pasteable(true), Some(false));
+    offers.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(probe.pasteable(true), Some(true));
+}
+
+// A wake draws a frame, and an idle window needs none: it looks in every frame it draws anyway. The probe lets go of
+// the wake at once, so nothing (no thread) is left that could call it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_caller_thread_probe_keeps_no_wake() {
+    let held = Arc::new(());
+    let in_wake = held.clone();
+    let (asked, _askers) = std::sync::mpsc::channel();
+    let backend = CallerOnly { offers: Arc::default(), asked };
+    let wake = craft_host::Wake::new(move || {
+        let _ = &in_wake;
+    });
+    let mut probe = ClipboardProbe::start(Box::new(move || Box::new(backend)), vec![TEXT], wake).unwrap();
+    assert_eq!(probe.pasteable(true), Some(false));
+    assert_eq!(Arc::strong_count(&held), 1, "the probe can still wake the app");
+}
+
+// The rule above holds for the real clipboard only if it says it needs it. Asks no pasteboard.
+#[cfg(all(target_os = "macos", feature = "clipboard-system"))]
+#[test]
+fn the_macos_clipboard_asks_to_be_looked_at_by_the_caller() {
+    assert!(SystemClipboard::new().caller_thread_only());
+}
+
 /// A backend that takes longer to drop than the probe's old 250 ms wait, as an X11 handle does
 /// while it hands the copy to the clipboard manager.
 struct SlowToDrop(Arc<std::sync::atomic::AtomicBool>);
