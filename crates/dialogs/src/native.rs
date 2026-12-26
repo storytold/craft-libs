@@ -27,11 +27,11 @@ use crate::{Answer, DialogAnswer, FileDialog, Kind, Message, MessageButtons, Mes
 
 type Pending<T = Answer> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-/// What [`crate::Dialogs`] keeps while a dialog is on screen: on macOS, the free-standing panel to
+/// What [`crate::Dialogs`] keeps while a dialog is on screen: on macOS, the panel to
 /// raise; on Linux and the BSDs, the cancel of a portal Save in flight; on Windows, the windows it blocks.
 #[derive(Default)]
 pub(crate) struct Shown {
-    /// The free-standing Open or Folder panel.
+    /// The Open or Folder panel, either free-standing or attached to its owner.
     #[cfg(target_os = "macos")]
     pub(crate) panel: Option<crate::macos::Panel>,
     /// Stops the portal Save this dialog is.

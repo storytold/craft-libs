@@ -509,10 +509,10 @@ impl<T> Dialogs<T> {
         {
             open.shown.cancel_save();
             #[cfg(target_os = "macos")]
-            if let Some(panel) = &open.shown.panel
-                && let Some(parent) = panel.sheetParent()
+            if !open.may_set_aside
+                && let Some(panel) = &open.shown.panel
             {
-                parent.endSheet_returnCode(panel, objc2_app_kit::NSModalResponseCancel);
+                panel.end_sheet(objc2_app_kit::NSModalResponseCancel);
             }
             if open.may_set_aside
                 && let Some(open) = self.open.take()

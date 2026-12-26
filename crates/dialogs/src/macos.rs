@@ -37,17 +37,38 @@ const NOT_MAIN: &str = "dialogs show from the main thread only";
 const NOT_RUNNING: &str = "the app isn't running yet, so the dialog can't be shown";
 
 /// The Open or Folder panel a [`crate::Dialogs`] has on screen.
-pub(crate) type Panel = Retained<NSOpenPanel>;
+pub(crate) enum Panel {
+    Native(Retained<NSOpenPanel>),
+    #[cfg(test)]
+    TestSheet(Rc<Cell<Option<NSModalResponse>>>),
+}
+
+impl Panel {
+    pub(crate) fn end_sheet(&self, response: NSModalResponse) {
+        match self {
+            Self::Native(panel) => {
+                if let Some(parent) = panel.sheetParent() {
+                    parent.endSheet_returnCode(panel, response);
+                }
+            }
+            #[cfg(test)]
+            Self::TestSheet(result) => result.set(Some(response)),
+        }
+    }
+}
 
 /// Brings `panel` to the front, so a command that would show it again shows where it is. A panel
 /// that has closed, but whose answer the app hasn't collected yet, stays closed.
 pub(crate) fn raise(panel: &Panel) {
-    if panel.isVisible() {
-        if let Some(parent) = panel.sheetParent() {
-            parent.makeKeyAndOrderFront(None);
-        } else {
-            panel.makeKeyAndOrderFront(None);
+    match panel {
+        Panel::Native(panel) if panel.isVisible() => {
+            if let Some(parent) = panel.sheetParent() {
+                parent.makeKeyAndOrderFront(None);
+            } else {
+                panel.makeKeyAndOrderFront(None);
+            }
         }
+        _ => {}
     }
 }
 
@@ -325,7 +346,7 @@ pub(crate) fn show_panel<W: HasWindowHandle>(d: &FileDialog, sheet: bool, parent
     } else {
         panel.beginWithCompletionHandler(&handler);
     }
-    Some(panel)
+    Some(Panel::Native(panel))
 }
 
 #[cfg(test)]
