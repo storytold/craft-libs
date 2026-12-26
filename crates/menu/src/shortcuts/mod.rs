@@ -585,6 +585,16 @@ pub struct Options {
     pub bindings_per_command: usize,
     /// [`ClickCells::None`]: whether the table edits mouse shortcuts in a column of their own.
     pub clicks: ClickCells,
+    /// false: the keyboard pane ([`keyboard`](Self::keyboard)) shows the modifiers toggled on it, and a click on a key
+    /// lists that key's shortcuts. true: modifiers held on the real keyboard count together with the toggles; a key
+    /// clicked, or pressed while a drawn key has the focus, also selects the command it runs and brings it into view
+    /// (Escape, Tab, Enter, Space and the plain arrows keep their own work); and while a shortcut is being recorded, a
+    /// click on a drawn key presses it with the modifiers shown. A Mouse cell ([`ClickCells::Column`]) records
+    /// buttons, so a drawn key puts nothing into it.
+    pub keyboard_live: bool,
+    /// true: the keyboard pane offers Assign to Selected under the clicked key. An app with
+    /// [`keyboard_live`](Self::keyboard_live) may leave it out, as a drawn key clicked while recording assigns too.
+    pub keyboard_assign: bool,
 }
 
 impl Default for Options {
@@ -629,6 +639,8 @@ impl Default for Options {
             instructions: None,
             bindings_per_command: craft_keymap::keymap::MAX_BINDINGS,
             clicks: ClickCells::None,
+            keyboard_live: false,
+            keyboard_assign: true,
         }
     }
 }
