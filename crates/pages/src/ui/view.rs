@@ -16,7 +16,7 @@ pub(crate) mod pictures;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use self::pictures::{PageMetrics, PagePictures, detail_needed, page_stores, picture_options};
+use self::pictures::{PageMetrics, PagePictures, detail_needed, page_clip_band, page_stores, picture_options};
 use super::access::AccessDescriber;
 use super::view_rulers::nearest_beside;
 use crate::layout::{
@@ -1178,7 +1178,13 @@ fn run_pass(
         // As the canvas places a given view: in its own rect (inside the rulers), about the same centre.
         view.rect = target.rect;
         let view = if shown == target { view } else { pixel_aligned(view, ui.ctx().pixels_per_point()) };
-        (Arc::clone(&geo), frame, view)
+        // The space the pasteboard paints through must show this view too: left unset, its page
+        // frames keep the previous zoom while the pictures already use the new one, and the
+        // paper shows as a white strip along the trailing edges until the zoom settles. The
+        // returned view is the space's own on-screen view (set_view pixel-aligns it), so the
+        // frames and the pictures cannot diverge when alignment applies.
+        space.set_view(view);
+        (Arc::clone(&geo), frame, space.view)
     } else {
         (drawn, drawn_frame, shown)
     };
@@ -1271,7 +1277,8 @@ fn run_pass(
         let (thumbs, details) = page_stores(&ctx, cx.id, picture_options(&ctx));
         thumbs.hold(pointer_zoom);
         let ppp = ctx.pixels_per_point();
-        // At the page's exact size in pixels, so `PagePictures` can show the picture texel for texel.
+        // At the page's exact size in pixels, so `PagePictures` covers it at its own texel size,
+        // on the placed rect's pixel bounds.
         let ask = |page: usize, side: f32, priority: Priority| thumbs.state(&ctx, source, &page, &ThumbRequest::exact(side, ppp), priority);
         // A page as the view places it this pass, with no picture and no partner.
         let place = |page: usize| {
@@ -1307,8 +1314,25 @@ fn run_pass(
             ask(page, size.width.max(size.height) as f32, Priority::NEAR);
         }
 
-        let frames: Vec<PageFrame> =
-            rows.iter().map(|&p| PageFrame::new(drawn_frame.document_rect(&band_rect(&drawn.layout, p))).fill(paper)).collect();
+        let frames: Vec<PageFrame> = rows
+            .iter()
+            .zip(&pages)
+            .map(|(&p, placed)| {
+                let frame = PageFrame::new(drawn_frame.document_rect(&band_rect(&drawn.layout, p)));
+                // A ready picture (or a stand-in) paints the paper under itself in the same pass
+                // and transform as the picture. A fill on the frame paints through the canvas
+                // space instead, which can lag the pictures by a pass while the view moves,
+                // showing as a white strip along the trailing edge. States that paint no
+                // picture (Empty, or a placeholder without a stand-in) keep the frame's paper:
+                // their placeholder covers only its rounded rect, which can fall short of a
+                // fractional placed edge by up to half a pixel a side.
+                let placeholder = matches!(
+                    placed.picture,
+                    TextureState::Empty | TextureState::Missing | TextureState::Failed { .. } | TextureState::Loading { stand_in: None, .. }
+                );
+                if placeholder { frame.fill(paper) } else { frame }
+            })
+            .collect();
         let border = if state.page_gaps { border } else { PageBorder::None };
         let pasteboard = Pasteboard::new(words.pasteboard.clone(), &frames).border(border).show_at(ui, cx.rect);
         // The scroll bars read their drag before the pictures show, so a drag holds the part in view in its own pass; they
@@ -1395,7 +1419,7 @@ fn run_pass(
         let pictures = PagePictures::new(source, &pages, cx.id, paper)
             .label(words.text.clone())
             .hold_detail(pointer_zoom || travel != 0.0 || bar_drag)
-            .gapless(!state.page_gaps);
+            .gaps(state.page_gaps);
         match describer {
             Some(describer) => pictures.describer(describer).show_at(ui, cx.rect),
             None => pictures.show_at(ui, cx.rect),
@@ -1420,9 +1444,7 @@ fn run_pass(
         let detail_pages: Vec<usize> = pages
             .iter()
             .filter_map(|placed| {
-                let (top, bottom) = placed.band;
-                let band = Rect::from_min_max(pos2(placed.rect.min.x, placed.rect.min.y + top), pos2(placed.rect.max.x, placed.rect.min.y + bottom))
-                    .intersect(cx.rect.intersect(ui.clip_rect()));
+                let band = page_clip_band(placed, &pages, state.page_gaps, ppp, cx.rect.intersect(ui.clip_rect()));
                 detail_needed(placed.rect, band, side, ppp).then_some(placed.page)
             })
             .collect();

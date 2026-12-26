@@ -605,3 +605,52 @@ fn retiring_unread_results_allows_the_same_key_and_revision_to_be_requested_agai
     jobs.run_all();
     assert_eq!(runs.load(Ordering::Relaxed), 2);
 }
+
+/// Rounding the cell is independent of the fit: `Fill` defaults to rounded bounds like every
+/// other fit, and only `exact_bounds` keeps a fractional rect. The detail path relies on that
+/// opt-out to stay on its base picture's mapping without changing any other thumbnail caller.
+#[trial]
+fn exact_bounds_keeps_a_fractional_fill_while_default_fits_round() {
+    use craft_behavior::PixelSize;
+    use craft_ui::primitives::ContentPainterCx;
+    use craft_ui::primitives::textures::{CachedTexture, ThumbFit, ThumbPaint};
+    use craft_ui::runtime::env::{Env, with_env};
+    use egui::emath::GuiRounding as _;
+    use egui::{Rect, Shape, TextureId, pos2};
+
+    let rect = Rect::from_min_max(pos2(10.3, 20.7), pos2(110.3, 70.7));
+    let ppp = 2.0;
+    let drawn = |fit: ThumbFit, exact: bool| {
+        let mut frames = Frames::new();
+        frames.pixels_per_point(ppp);
+        let shapes = frames.frame_shapes(|ui| {
+            with_env(
+                ui,
+                |_| {},
+                |ui| {
+                    let env = Env::of(ui);
+                    let cx = ContentPainterCx::new(ui.painter().clone(), &env, env.ink);
+                    let thumbs = Thumbnails::<u32>::in_context(ui.ctx(), "exact-bounds", ThumbnailOptions::new());
+                    let state = TextureState::Ready(CachedTexture::unpacked(TextureId::User(9001), PixelSize::new(100, 50)));
+                    let paint = ThumbPaint::default().fit(fit).exact_bounds(exact).checker(false);
+                    assert!(thumbs.paint(&cx, rect, &state, &paint));
+                },
+            );
+        });
+        shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Mesh(mesh) if mesh.texture_id == TextureId::User(9001) => {
+                    Some(mesh.vertices.iter().fold(Rect::NOTHING, |bounds, v| bounds.union(Rect::from_pos(v.pos))))
+                }
+                _ => None,
+            })
+            .expect("the picture is painted")
+    };
+    let rounded = rect.round_to_pixels(ppp);
+    let near = |a: Rect, b: Rect| a.min.distance(b.min) < 0.01 && a.max.distance(b.max) < 0.01;
+    assert!(near(drawn(ThumbFit::Fill, false), rounded), "default Fill rounds its bounds");
+    assert!(near(drawn(ThumbFit::Cover, false), rounded), "Cover rounds its bounds");
+    assert!(near(drawn(ThumbFit::Contain, false), rounded), "Contain rounds its bounds");
+    assert!(near(drawn(ThumbFit::Fill, true), rect), "exact_bounds keeps the fractional Fill rect");
+}
