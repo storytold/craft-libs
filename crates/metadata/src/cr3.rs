@@ -154,8 +154,36 @@ impl Cr3ImageArea {
 impl Cr3Track {
     /// Decode this track's image coding descriptor without reading its pixel data.
     pub fn compression(&self, bytes: &[u8]) -> Option<Cr3Compression> {
+        Cr3Compression::parse(self.compression_bytes(bytes)?)
+    }
+
+    /// Whether this track's CMP1 descriptor sets the extension flag.
+    pub fn has_extended_compression(&self, bytes: &[u8]) -> bool {
+        self.compression_bytes(bytes).and_then(|payload| payload.get(32)).is_some_and(|flags| flags & 0x80 != 0)
+    }
+
+    fn compression_bytes<'a>(&self, bytes: &'a [u8]) -> Option<&'a [u8]> {
         let Cr3TrackKind::Raw { cmp1: Some((at, len)), .. } = self.kind else { return None };
-        Cr3Compression::parse(bytes.get(at..at.checked_add(len)?)?)
+        bytes.get(at..at.checked_add(len)?)
+    }
+
+    /// Number of samples described by this raw track's validated sample table.
+    /// This is independent of how many samples the parser exposes.
+    pub fn raw_sample_count(&self, bytes: &[u8]) -> Option<u32> {
+        if !is_cr3(bytes) || self.data.is_none() || self.compression_bytes(bytes).is_none() {
+            return None;
+        }
+        let mut budget = MAX_BOXES;
+        for movie in boxes(bytes, 0, bytes.len(), &mut budget).into_iter().filter(|b| &b.kind == b"moov") {
+            for track in boxes(bytes, movie.body, movie.end, &mut budget).into_iter().filter(|b| &b.kind == b"trak") {
+                if let Some((parsed, count)) = trak(bytes, &track, &mut budget)
+                    && &parsed == self
+                {
+                    return Some(count);
+                }
+            }
+        }
+        None
     }
 
     pub fn image_area(&self, bytes: &[u8]) -> Option<Cr3ImageArea> {
@@ -325,7 +353,7 @@ fn moov<'a>(bytes: &'a [u8], m: &BoxRef, out: &mut Cr3<'a>, budget: &mut usize) 
                 }
             }
             b"trak" => {
-                if let Some(t) = trak(bytes, &b, budget) {
+                if let Some((t, _)) = trak(bytes, &b, budget) {
                     out.tracks.push(t);
                 }
             }
@@ -335,7 +363,7 @@ fn moov<'a>(bytes: &'a [u8], m: &BoxRef, out: &mut Cr3<'a>, budget: &mut usize) 
 }
 
 /// Descend `trak` → `mdia` → `minf` → `stbl` and read its sample entry and first sample's location.
-fn trak(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Option<Cr3Track> {
+fn trak(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Option<(Cr3Track, u32)> {
     let mut stbl = None;
     let mut stack = vec![(t.body, t.end, 0usize)];
     while let Some((from, to, depth)) = stack.pop() {
@@ -417,7 +445,7 @@ fn trak(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Option<Cr3Track> {
         }
         _ => None,
     };
-    Some(Cr3Track { kind: kind?, data })
+    Some((Cr3Track { kind: kind?, data }, sample_count))
 }
 
 fn sample_entry(bytes: &[u8], e: &BoxRef, budget: &mut usize) -> Cr3TrackKind {

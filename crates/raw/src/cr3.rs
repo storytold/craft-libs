@@ -199,7 +199,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let container = parse_cr3(bytes).ok_or(RawError::NotRaw)?;
     let track = main_track(&container.tracks).ok_or_else(|| RawError::Unsupported("CR3 without a Bayer raw track".into()))?;
     let coding = track.compression(bytes).ok_or_else(|| RawError::Corrupt("CR3 raw track has an invalid CMP1 descriptor".into()))?;
-    if coding.planes != 4 || coding.encoding != 0 {
+    if coding.planes != 4 || !matches!(coding.encoding, 0 | 3) {
         return Err(RawError::Unsupported(format!("Canon CR3 encoding {} with {} planes", coding.encoding, coding.planes)));
     }
     let (width, height) = (coding.width as usize, coding.height as usize);
@@ -210,6 +210,14 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         offset.checked_add(len).and_then(|end| bytes.get(offset..end)).ok_or_else(|| RawError::Corrupt("CR3 raw sample outside file".into()))?;
     if coding.header_size as usize > sample.len() {
         return Err(RawError::Corrupt("CR3 coding header outside sample".into()));
+    }
+    if coding.encoding == 3 {
+        if track.raw_sample_count(bytes) != Some(1) {
+            return Err(RawError::Unsupported("Canon CR3 encoding 3 requires a single raw sample".into()));
+        }
+        if track.has_extended_compression(bytes) {
+            return Err(RawError::Unsupported("Canon CRX extended encoding 3 descriptor".into()));
+        }
     }
     crx::validate(sample, &coding)?;
     let data = match mode {
@@ -726,6 +734,73 @@ mod tests {
         entry[26..28].copy_from_slice(&4u16.to_be_bytes());
         entry.extend(box_bytes(b"CMP1", &coding));
         (box_bytes(b"CRAW", &entry), sample)
+    }
+
+    #[test]
+    fn extracted_burst_frame_reconstructs_sensor_colors() {
+        // Synthetic 16x16 frame with constant transformed components: Y=-2, Cb=5,
+        // green difference=3 after quantization, Cr=-3. No captured bytes are used.
+        let mut entropy = vec![0, 0, 1, 0x2c, 0x94, 0, 0, 0];
+        let mut headers = Vec::new();
+        for (plane, ll) in [[0x10].as_slice(), &[0, 0x20], &[0x20], &[0x04]].into_iter().enumerate() {
+            let flags = ((plane as u32) << 28) | if plane == 2 { 0 } else { 0x0800_0000 };
+            headers.extend([0xff, 0x12, 0, 8]);
+            headers.extend((ll.len() as u32 + 12).to_be_bytes());
+            headers.extend(flags.to_be_bytes());
+            entropy.extend(ll);
+            entropy.extend([0x80; 3]);
+            entropy.extend([0xf0; 3]);
+            entropy.extend([0xff, 0xf8].repeat(3));
+            for band in 0..10u32 {
+                let size = match band {
+                    0 => ll.len() as u32,
+                    1..=6 => 1,
+                    _ => 2,
+                };
+                let (base, gain) = if plane == 2 && band == 0 { (-3i32, 4) } else { (1, 0) };
+                headers.extend([0xff, 0x13, 0, 16]);
+                headers.extend(size.to_be_bytes());
+                headers.extend(((band << 28) | gain).to_be_bytes());
+                headers.extend(base.to_be_bytes());
+                headers.extend([0; 4]);
+            }
+        }
+        let mut sample = vec![0xff, 0x11, 0, 16];
+        sample.extend((entropy.len() as u32).to_be_bytes());
+        sample.extend([0, 0, 0x40, 0, 0, 0, 0, 5, 0, 3, 0, 0]);
+        sample.extend(headers);
+        let mut coding = vec![0u8; 52];
+        coding[..6].copy_from_slice(&[0xff, 0x10, 0, 48, 2, 0]);
+        for (at, value) in [(8, 16u32), (12, 16), (16, 16), (20, 16), (28, sample.len() as u32)] {
+            coding[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        coding[24..27].copy_from_slice(&[14, 0x40, 0x33]);
+        sample.extend(entropy);
+        let mut entry = vec![0u8; 82];
+        entry[24..28].copy_from_slice(&[0, 16, 0, 16]);
+        entry.extend(box_bytes(b"CMP1", &coding));
+
+        let file = |count: u32| {
+            let sizes = [0, sample.len() as u32, count].into_iter().flat_map(u32::to_be_bytes).collect::<Vec<_>>();
+            let track = track_with_table(&box_bytes(b"CRAW", &entry), 4096, sample.len() as u32, b"stsz", &sizes);
+            let mut bytes = box_bytes(b"ftyp", b"crx \0\0\0\x01crx isom");
+            bytes.extend(box_bytes(b"moov", &track));
+            bytes.resize(4096, 0);
+            bytes.extend(&sample);
+            bytes
+        };
+        let bytes = file(1);
+        let limits = Limits::default();
+        let info = decode(&bytes, Mode::Header, &limits).unwrap();
+        assert_eq!((info.width, info.height, info.bits), (16, 16, 14));
+        let image = decode(&bytes, Mode::Full, &limits).unwrap();
+        let expected = [[8186, 8193].repeat(8), [8190, 8199].repeat(8)].concat().repeat(8);
+        assert_eq!(image.data, RawData::U16(expected));
+
+        let roll = file(2);
+        for mode in [Mode::Header, Mode::Full] {
+            assert_eq!(decode(&roll, mode, &limits).unwrap_err(), RawError::Unsupported("Canon CR3 encoding 3 requires a single raw sample".into()));
+        }
     }
 
     #[test]
