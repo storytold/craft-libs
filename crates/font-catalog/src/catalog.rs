@@ -2040,9 +2040,17 @@ impl Catalog {
             let confinement = walk.confinement.as_ref().filter(|_| confined);
             let unlisted = source == Source::Store && listed.as_ref().is_some_and(|files| !files.contains(&path));
             let unread = matches!(found, Faces::Failed { refused: false } | Faces::Read { whole: false, .. });
+            // Not when the file changed while it was read: its faces can be another version's.
+            let verified = match &found {
+                Faces::Read { faces, .. } => faces.first().is_none_or(|face| face.info.indexed_stamp.for_fallback().is_some()),
+                _ => true,
+            };
             // After an earlier failed read of the same file, only what this one gave more is news, so a file with a part
             // that can't be read doesn't change the index at every rescan.
-            if unread && let Some(c) = cached.as_mut().filter(|c| c.unread && c.is_of(stamp, confinement)) {
+            if unread
+                && verified
+                && let Some(c) = cached.as_mut().filter(|c| c.unread && c.is_of(stamp, confinement))
+            {
                 let failed = std::mem::replace(&mut found, Faces::Unchanged);
                 if let Faces::Read { faces, .. } = failed {
                     read |= add_missing_faces(&mut c.faces, faces);
