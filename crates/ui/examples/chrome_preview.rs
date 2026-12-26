@@ -82,6 +82,9 @@ fn visuals(accent: Color32) -> egui::Visuals {
     v
 }
 
+/// The preview renders PNGs through `egui_kittest`'s wgpu harness, which only the native build has;
+/// on wasm the example is an empty entry point so `--all-targets` still builds.
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "chrome-preview".into()));
     std::fs::create_dir_all(&out)?;
@@ -105,6 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// The three states side by side: a value, a mixed selection (blank) and no text to format
 /// (dimmed, showing the theme font as a hint).
+#[cfg(not(target_arch = "wasm32"))]
 fn states(path: &Path, fonts: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
     let draw = |ui: &mut egui::Ui, _: &mut ()| {
         let v = visuals(APPS[2].accent);
@@ -147,6 +151,7 @@ fn states(path: &Path, fonts: Option<&Path>) -> Result<(), Box<dyn std::error::E
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn render(path: &Path, fonts: Option<&Path>, state: State) -> Result<(), Box<dyn std::error::Error>> {
     let mut harness = egui_kittest::Harness::builder().with_size(vec2(1180.0, 420.0)).with_pixels_per_point(2.0).wgpu().build_ui_state(draw, state);
     if let Some(dir) = fonts
@@ -435,3 +440,6 @@ fn view_icon(p: &Painter, r: Rect, c: Color32, kind: usize) {
         }
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+fn main() {}

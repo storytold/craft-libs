@@ -168,6 +168,31 @@ fn non_finite_values_and_empty_ranges_are_harmless() {
     assert_eq!(v, 5.0, "showing never changes a value nobody touched");
 }
 
+/// A range whose span overflows still maps the track midpoint to its finite middle instead of
+/// clamping a `hi - lo = ∞` result to an end.
+#[test]
+fn a_range_whose_span_overflows_has_a_finite_middle() {
+    let ctx = Context::default();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut v = 0.0;
+    let frame = |events: Vec<Event>, v: &mut f64| {
+        let mut rect = Rect::NOTHING;
+        let mut out =
+            ctx.run_ui(RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, ..Default::default() }, |ui| {
+                rect = Slider::new(v, -1e308..=1e308, "Huge", &style).width(200.0).show(ui).rect;
+            });
+        out.textures_delta.clear();
+        rect
+    };
+    let rect = frame(vec![], &mut v);
+    let (x0, x1, y) = (rect.left() + THUMB_RADIUS, rect.right() - THUMB_RADIUS, rect.center().y);
+    let mid = pos2(x0 + (x1 - x0) * 0.5, y);
+    frame(vec![Event::PointerMoved(mid), pointer(mid, true)], &mut v);
+    frame(vec![pointer(mid, false)], &mut v);
+    frame(vec![], &mut v);
+    assert!(v.is_finite() && v.abs() < 1e300, "the midpoint of an overflowing span stays near zero: {v}");
+}
+
 /// A step below the value's own resolution cannot snap: the clicked value is kept instead of
 /// turning the quotient into infinity and clamping to the end of the range.
 #[test]
@@ -364,6 +389,9 @@ fn typed_values_drop_the_suffix_even_when_it_holds_a_digit() {
     assert_eq!(parse_typed("12,", "%"), Some(12.0));
     assert_eq!(parse_typed("12", ""), Some(12.0));
     assert_eq!(parse_typed("12x", ""), None);
+    // A suffix that holds a digit is recognised while it is half typed too.
+    assert_eq!(parse_typed("30 f/1", "f/1s"), Some(30.0));
+    assert_eq!(parse_typed("30 f/1x", "f/1s"), None);
 }
 
 #[test]

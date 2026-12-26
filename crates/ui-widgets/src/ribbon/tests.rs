@@ -317,6 +317,32 @@ fn a_group_is_at_least_as_wide_as_its_caption_and_its_launcher() {
     assert!(fit::group_width(f32::NAN, -5.0, f32::INFINITY, GROUP_PAD).is_finite());
 }
 
+/// The caller's preferred levels are drawn when they fit: two measured stacked forms that fit the
+/// row keep it, instead of the row starting from the widest forms and folding from the end.
+#[test]
+fn a_callers_preferred_levels_are_planned() {
+    let ctx = egui::Context::default();
+    let style = RibbonStyle::from_visuals(&egui::Visuals::light());
+    let groups = [fit::Group::measured(300.0, Some(200.0), 60.0), fit::Group::measured(300.0, Some(200.0), 60.0)];
+    let mut seen = Vec::new();
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(420.0, 200.0))), ..Default::default() };
+    let mut full = ctx.run_ui(input, |ui| {
+        Ribbon::new(&style).frame(RibbonFrame::Flush).captions(true).groups(&groups).preferred(&[fit::Level::Stacked, fit::Level::Stacked]).show(
+            ui,
+            |ui| {
+                for caption in ["Clipboard", "Font"] {
+                    let r = RibbonGroup::new(caption, &style).show(ui, |ui| {
+                        ui.allocate_exact_size(vec2(40.0, 20.0), Sense::hover());
+                    });
+                    seen.push(r.level);
+                }
+            },
+        );
+    });
+    full.textures_delta.clear();
+    assert_eq!(seen, vec![fit::Level::Stacked, fit::Level::Stacked], "the preferred levels are kept when they fit");
+}
+
 #[test]
 fn a_narrow_card_folds_the_groups_that_do_not_fit() {
     let ctx = egui::Context::default();

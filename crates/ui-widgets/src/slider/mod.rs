@@ -32,13 +32,17 @@ pub use zoom::{ZoomBar, ZoomBarLabels, ZoomBarResponse, ZoomBarStyle};
 fn parse_typed(text: &str, suffix: &str) -> Option<f64> {
     let t = text.trim();
     let t = if suffix.is_empty() { t } else { t.strip_suffix(suffix).unwrap_or(t) };
-    let number = t.trim_end_matches(|c: char| !c.is_ascii_digit());
-    let rest = t.get(number.len()..).unwrap_or("").trim();
+    // The number is the leading run of digits and a separator; the rest is the suffix being typed.
+    // The boundary cannot be the last digit, because a suffix may hold digits ("f/1s": "30 f/1" is
+    // on its way to "30 f/1s").
+    let end = t.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ',')).unwrap_or(t.len());
+    let number = t.get(..end).unwrap_or("");
+    let rest = t.get(end..).unwrap_or("").trim();
     let half_typed = !suffix.is_empty() && suffix.starts_with(rest);
     if !(rest.is_empty() || rest == "." || rest == "," || half_typed) {
         return None;
     }
-    number.trim().replace(',', ".").parse().ok()
+    number.replace(',', ".").parse().ok()
 }
 
 #[cfg(test)]
@@ -162,7 +166,19 @@ impl<'a> Slider<'a> {
         if hi <= lo {
             return 0.0;
         }
-        let f = if self.log() { (v.max(lo).ln() - lo.ln()) / (hi.ln() - lo.ln()) } else { (v - lo) / (hi - lo) };
+        let f = if self.log() {
+            (v.max(lo).ln() - lo.ln()) / (hi.ln() - lo.ln())
+        } else {
+            let span = hi - lo;
+            // A span that overflows (`-1e308..=1e308`) still has a finite middle: normalise both
+            // ends by the larger magnitude instead of subtracting them.
+            if span.is_finite() {
+                (v - lo) / span
+            } else {
+                let scale = lo.abs().max(hi.abs());
+                (v / scale - lo / scale) / (hi / scale - lo / scale)
+            }
+        };
         if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 }
     }
 
@@ -170,7 +186,17 @@ impl<'a> Slider<'a> {
     fn value_at(&self, f: f64) -> f64 {
         let (lo, hi) = (*self.range.start(), *self.range.end());
         let f = f.clamp(0.0, 1.0);
-        let v = if self.log() { (lo.ln() + f * (hi.ln() - lo.ln())).exp() } else { lo + f * (hi - lo) };
+        let v = if self.log() {
+            (lo.ln() + f * (hi.ln() - lo.ln())).exp()
+        } else {
+            let span = hi - lo;
+            if span.is_finite() {
+                lo + f * span
+            } else {
+                // Overflow-safe convex combination: half of `-1e308..=1e308` is 0, not infinity.
+                lo * (1.0 - f) + hi * f
+            }
+        };
         self.snap(v)
     }
 

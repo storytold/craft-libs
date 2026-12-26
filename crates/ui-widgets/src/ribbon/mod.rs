@@ -107,13 +107,21 @@ pub struct Ribbon<'a> {
     captions: bool,
     /// The width each group measured on an earlier frame, in drawing order.
     groups: Option<&'a [fit::Group]>,
+    preferred: Option<&'a [fit::Level]>,
     collapse: fit::Collapse,
 }
 
 impl<'a> Ribbon<'a> {
     /// A ribbon in the platform's default frame, with group captions as [`captions_default`] says.
     pub fn new(style: &'a RibbonStyle) -> Self {
-        Self { style, frame: RibbonFrame::platform_default(), captions: captions_default(), groups: None, collapse: fit::Collapse::FirstMisfit }
+        Self {
+            style,
+            frame: RibbonFrame::platform_default(),
+            captions: captions_default(),
+            groups: None,
+            preferred: None,
+            collapse: fit::Collapse::FirstMisfit,
+        }
     }
 
     /// How the body sits in the window; [`RibbonFrame::platform_default`] unless set.
@@ -134,6 +142,15 @@ impl<'a> Ribbon<'a> {
     /// every group as designed.
     pub fn groups(mut self, groups: &'a [fit::Group]) -> Self {
         self.groups = Some(groups);
+        self
+    }
+
+    /// The form the caller prefers for each group at this width, by position in [`Ribbon::groups`]:
+    /// a group whose preferred form fits keeps it (for example a measured stacked form), and the
+    /// row folds from the end when the preferred row is too wide. A level the group was not
+    /// measured at falls back to its widest measured form.
+    pub fn preferred(mut self, preferred: &'a [fit::Level]) -> Self {
+        self.preferred = Some(preferred);
         self
     }
 
@@ -181,7 +198,10 @@ impl<'a> Ribbon<'a> {
         let captions = self.captions;
         // The row folds the groups that no longer fit. Groups are planned in drawing order, so a
         // group reads its level by its position on the row.
-        let plan = self.groups.map(|groups| fit::plan(groups, inner_rect.width(), 0.0, self.collapse));
+        let plan = self.groups.map(|groups| match self.preferred {
+            Some(preferred) => fit::plan_preferred(groups, inner_rect.width(), 0.0, preferred),
+            None => fit::plan(groups, inner_rect.width(), 0.0, self.collapse),
+        });
         let levels = plan.as_ref().map(|plan| plan.levels.clone()).unwrap_or_default();
         // Even every group folded can be wider than the body; the row then scrolls, so the groups
         // past the edge stay reachable instead of being hidden by the body's clip.
