@@ -7,9 +7,10 @@ use super::{HelpEntry, Synonyms};
 use crate::runtime::env::{EnvView, Label};
 use crate::runtime::words::common::CommonWords;
 use craft_host::Host;
-use craft_i18n::Folder;
+use craft_i18n::{Folded, Folder};
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// The most characters of a query the index reads. The substring rule and the exact tiers read the whole query.
 const INDEX_CHARS: usize = 200;
@@ -76,9 +77,8 @@ struct Names {
     ids: Vec<String>,
     /// Every name and id, one per line: the text the substring rule searches.
     haystack: String,
-    /// The description words when they hold a [`spaceless`] letter, otherwise empty: the text [`in_description`] words
-    /// are searched in.
-    description: String,
+    /// The description words when they hold a [`spaceless`] letter: the text [`in_description`] words are searched in.
+    description: Option<Folded>,
     /// The initials of each label, of two or more letters.
     initials: Vec<String>,
     /// The entry's [`HelpEntry::with_tie_order`].
@@ -165,24 +165,37 @@ fn stems(word: &str) -> Vec<String> {
     vec![]
 }
 
-/// Is `c` a Han character?
+/// Is `c` a Han character, `々` and the other iteration marks and numerals written with Han included?
 fn han(c: char) -> bool {
-    matches!(u32::from(c), 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF)
+    matches!(
+        u32::from(c),
+        0x3005..=0x3007
+            | 0x3021..=0x3029
+            | 0x3038..=0x303B
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x3347F
+    )
 }
 
-/// Is `c` a letter of a script written without spaces between words (Han, kana or Hangul)?
+/// Is `c` a letter of a script written without spaces between words (Han, kana or Hangul)? Punctuation in the blocks of
+/// these scripts, such as `・`, is no letter.
 fn spaceless(c: char) -> bool {
     han(c)
-        || matches!(
-            u32::from(c),
-            0x1100..=0x11FF
-                | 0x3040..=0x30FF
-                | 0x3130..=0x318F
-                | 0x31F0..=0x31FF
-                | 0xA960..=0xA97F
-                | 0xAC00..=0xD7FF
-                | 0xFF66..=0xFFDC
-        )
+        || (c.is_alphabetic()
+            && matches!(
+                u32::from(c),
+                0x1100..=0x11FF
+                    | 0x3040..=0x30FF
+                    | 0x3130..=0x318F
+                    | 0x31F0..=0x31FF
+                    | 0xA960..=0xA97F
+                    | 0xAC00..=0xD7FF
+                    | 0xFF66..=0xFFDC
+                    | 0x1AFF0..=0x1AFFF
+                    | 0x1B000..=0x1B16F
+            ))
 }
 
 /// Is `c` a kana voicing mark? Folding splits `が` into `か` and its mark, which is no letter.
@@ -190,17 +203,44 @@ fn voicing(c: char) -> bool {
     matches!(c, '\u{3099}' | '\u{309A}')
 }
 
-/// Does `c` belong to the letter before it in folded text: a [`voicing`] mark, or the vowel or final consonant of a
-/// Hangul syllable, which folding splits into its jamo?
-fn continues_letter(c: char) -> bool {
-    voicing(c) || matches!(u32::from(c), 0x1160..=0x11FF | 0xD7B0..=0xD7FF)
+/// Is the character at byte `at` of the folded `text` a vowel or final consonant inside a Hangul syllable, which folding
+/// splits into its jamo? Jamo that stand alone in the source, as in `ㅠㅠ` and `ㅋㅠ`, are letters of their own.
+fn inside_syllable(text: &Folded, at: usize) -> bool {
+    let Some((start, rest)) = text.as_str().split_at_checked(at) else { return false };
+    let (Some(before), Some(c)) = (start.chars().next_back(), rest.chars().next()) else { return false };
+    // The vowels and final consonants among the jamo. The two came from one source syllable when they have one start.
+    matches!(u32::from(c), 0x1160..=0x11FF | 0xD7B0..=0xD7FF)
+        && text.source_range(at - before.len_utf8()..at).start == text.source_range(at..at + c.len_utf8()).start
 }
 
-/// Is the folded query word `word` also looked for inside the words of a description? It is when it has a
-/// [`spaceless`] letter, as such a word often stands in a run without spaces, and has a Han character or more than one
-/// letter. One kana or Hangul syllable is in too many descriptions.
-fn in_description(word: &str) -> bool {
-    word.chars().any(spaceless) && (word.chars().any(han) || word.chars().filter(|&c| !continues_letter(c)).count() > 1)
+/// The letters and digits of the word at bytes `word` of the folded `text`, a Hangul syllable counted as one. Punctuation
+/// and [`voicing`] marks are not counted.
+fn letters(text: &Folded, word: Range<usize>) -> usize {
+    let start = word.start;
+    let chars = text.as_str().get(word).unwrap_or_default().char_indices();
+    chars.filter(|&(i, c)| c.is_alphanumeric() && !inside_syllable(text, start + i)).count()
+}
+
+/// Is the query word at bytes `word` of the folded `query` also looked for inside the words of a description? It is when
+/// it has a [`spaceless`] letter, as such a word often stands in a run without spaces, and has a Han character or more
+/// than one of [`letters`]. One kana or Hangul syllable is in too many descriptions.
+fn in_description(query: &Folded, word: Range<usize>) -> bool {
+    let chars = || query.as_str().get(word.clone()).unwrap_or_default().chars();
+    chars().any(spaceless) && (chars().any(han) || letters(query, word.clone()) > 1)
+}
+
+/// Is the folded `word` text in `description`, starting anywhere but inside a Hangul syllable? `ㅠㅠ` is not in `유ㅠ`.
+/// It may end inside one, as `구` does in `국`, so a word is found while its last syllable is typed.
+fn description_holds(description: &Folded, word: &str) -> bool {
+    let Some(first) = word.chars().next() else { return false };
+    let mut from = 0;
+    while let Some(at) = description.as_str().get(from..).and_then(|rest| rest.find(word)).map(|found| from + found) {
+        if !inside_syllable(description, at) {
+            return true;
+        }
+        from = at + first.len_utf8();
+    }
+    false
 }
 
 /// The most edits a query word may be away from a word it meets as a typo: 1 for a word of 4 to 7 characters, 2 for a
@@ -285,8 +325,8 @@ fn description_words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// `text` folded, with each run of whitespace made one space.
-fn normalize(folder: &Folder, text: &str) -> String {
-    folder.fold(&text.split_whitespace().collect::<Vec<_>>().join(" ")).as_str().to_owned()
+fn normalize(folder: &Folder, text: &str) -> Folded {
+    folder.fold(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 impl SearchIndex {
@@ -310,7 +350,7 @@ impl SearchIndex {
     /// The index of `entries` with labels shown through `resolve`, folded with `folder`, the path joined with
     /// `separator`.
     fn build(folder: &Folder, separator: &str, resolve: &dyn Fn(&Label) -> Label, entries: &[HelpEntry], synonyms: &Synonyms) -> Self {
-        let fold = |text: &str| normalize(folder, text);
+        let fold = |text: &str| normalize(folder, text).as_str().to_owned();
         let separator = fold(separator);
         let joiner = format!(" {separator} ");
         let mut found: Vec<(String, usize, u8)> = Vec::new();
@@ -337,14 +377,12 @@ impl SearchIndex {
             for id in &ids {
                 found.extend(words(id).map(|w| (w.to_string(), at, ID)));
             }
-            let mut description = entry.words().map(fold).unwrap_or_default();
-            for w in description_words(&description) {
+            let description = entry.words().map(|text| normalize(folder, text));
+            for w in description.iter().flat_map(|text| description_words(text.as_str())) {
                 found.push((w.to_string(), at, DESCRIPTION));
                 found.extend(stems(w).into_iter().map(|s| (s, at, DESCRIPTION_STEMMED)));
             }
-            if !description.chars().any(spaceless) {
-                description = String::new();
-            }
+            let description = description.filter(|text| text.as_str().chars().any(spaceless));
             let haystack = pairs.iter().map(|(_, full)| full.as_str()).chain(ids.iter().map(String::as_str)).collect::<Vec<_>>().join("\n");
             let label_len = pairs.first().map_or(0, |(label, _)| label.chars().count());
             names.push(Names { names: pairs, ids, haystack, description, initials, tie_order: entry.tie_order, label_len });
@@ -392,10 +430,10 @@ impl SearchIndex {
 
     /// The best grade ([`LABEL_WORD`] to [`DESCRIPTION_WORD`], without [`SUBSTRING`]) `word` gets in each entry,
     /// [`NONE`] where it is no word, shares no English stem form with a word of the label, path or description words,
-    /// means the same as none of them, starts no word of the entry, and is no [`in_description`] word that is text in
-    /// its description. The words it starts are found by a binary search of the sorted words; a stem form matches only
-    /// a word or stem form equal to it.
-    fn grades(&self, word: &str) -> Vec<u8> {
+    /// means the same as none of them, starts no word of the entry, and is not text in its description, which is read
+    /// only when `inside` says it is an [`in_description`] word. The words it starts are found by a binary search of the
+    /// sorted words; a stem form matches only a word or stem form equal to it.
+    fn grades(&self, word: &str, inside: bool) -> Vec<u8> {
         let mut out = vec![NONE; self.entries.len()];
         let mut mark = |postings: &[Posting], grade: &dyn Fn(u8) -> Option<u8>| {
             for p in postings {
@@ -457,9 +495,9 @@ impl SearchIndex {
                 _ => None,
             });
         }
-        if in_description(word) {
+        if inside {
             for (g, e) in out.iter_mut().zip(&self.entries) {
-                if *g == NONE && e.description.contains(word) {
+                if *g == NONE && e.description.as_ref().is_some_and(|text| description_holds(text, word)) {
                     *g = DESCRIPTION_WORD;
                 }
             }
@@ -588,7 +626,8 @@ type RankKey = (bool, bool, u8, u8, u32, u8, Reverse<u32>, usize, u8, usize);
 /// place. So an entry picked often, or
 /// recently, ranks above the entries that match as well as it does and below every entry that matches better.
 pub fn rank(index: &SearchIndex, query: &str, recent: &[usize], uses: &dyn Fn(usize) -> u32) -> Vec<usize> {
-    let query = normalize(&index.folder, query);
+    let folded = normalize(&index.folder, query);
+    let query = folded.as_str();
     if query.is_empty() {
         return Vec::new();
     }
@@ -603,9 +642,11 @@ pub fn rank(index: &SearchIndex, query: &str, recent: &[usize], uses: &dyn Fn(us
     // After a word that is nothing in any entry, text in no entry's names or ids and a typo of nothing, an entry is
     // found only by its initials, where a typo grade changes nothing, so the later words are not compared.
     let mut compare = true;
-    for (k, t) in tokens.iter().enumerate() {
+    // Each word with whether it is an [`in_description`] word: `ㅋㅠ` and `큐` are one text folded, and only the first is.
+    let read: Vec<(&str, bool)> = tokens.iter().zip(&starts).map(|(t, &at)| (*t, in_description(&folded, at..at + t.len()))).collect();
+    for (k, &(t, inside)) in read.iter().enumerate() {
         // A repeated word is graded once.
-        if let Some(j) = tokens.iter().take(k).position(|u| u == t)
+        if let Some(j) = read.iter().take(k).position(|&earlier| earlier == (t, inside))
             && let (Some(grades), Some(near), Some(same)) = (indexed.get(j).cloned(), typos.get(j).cloned(), meanings.get(j).cloned())
         {
             indexed.push(grades);
@@ -614,7 +655,7 @@ pub fn rank(index: &SearchIndex, query: &str, recent: &[usize], uses: &dyn Fn(us
             continue;
         }
         meanings.push(index.synonyms_of(t));
-        let mut grades = index.grades(t);
+        let mut grades = index.grades(t, inside);
         // A word that matches only words of descriptions, or words with the same meaning, is still compared with the
         // words of labels and paths it may be a typo of.
         let near = if compare && grades.iter().all(|&g| matches!(g, NONE | DESCRIPTION_WORD | LABEL_SYNONYM | PATH_SYNONYM)) {
@@ -721,9 +762,9 @@ pub fn rank(index: &SearchIndex, query: &str, recent: &[usize], uses: &dyn Fn(us
             corrected.push_str(query.get(copied..).unwrap_or_default());
             index.phrase(e, &corrected, false)
         } else {
-            index.phrase(e, &query, initials)
+            index.phrase(e, query, initials)
         };
-        let meant_tier = if synonym { best_reading(&query, &starts, &tokens, &meant, |read| index.phrase(e, read, false)) } else { tier };
+        let meant_tier = if synonym { best_reading(query, &starts, &tokens, &meant, |read| index.phrase(e, read, false)) } else { tier };
         let picked = recent.iter().position(|&r| r == i).unwrap_or(recent.len());
         let used = Reverse((uses(i).min(999) + 1).ilog2());
         ranked.push(((described, typo, tier, worst, sum, meant_tier, used, picked, e.tie_order, e.label_len), i));
