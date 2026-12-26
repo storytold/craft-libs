@@ -782,6 +782,8 @@ pub(crate) struct RowOptions {
     alert_decimals: Option<usize>,
     /// A plain number row's range alert names its bounds without the unit ([`Param::alert_without_unit`]).
     alert_without_unit: bool,
+    /// A plain number row's arrow steps go from the value as it is ([`Param::step_keeps_decimals`]).
+    step_keeps_decimals: bool,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
     keep_decimals: bool,
     /// An uncaptioned read-only row is the dialog's content, not a note ([`Param::content_line`]).
@@ -1515,6 +1517,15 @@ impl Param {
     #[must_use]
     pub fn alert_without_unit(mut self) -> Self {
         self.options.get_or_insert_default().alert_without_unit = true;
+        self
+    }
+
+    /// An arrow or Page key on a plain [`number`](Param::number) row adds or takes away its step from the value as it is
+    /// (`NumberField::step_keeps_decimals`): by 100, 101 goes up to 201 and 12.5 to 112.5, where the row otherwise goes to
+    /// the next multiple of the step first. The row's bounds still hold. Other row kinds are unchanged.
+    #[must_use]
+    pub fn step_keeps_decimals(mut self) -> Self {
+        self.options.get_or_insert_default().step_keeps_decimals = true;
         self
     }
 
@@ -2382,6 +2393,10 @@ impl RowOptions {
 
     pub(crate) fn alert_without_unit(&self) -> bool {
         self.alert_without_unit
+    }
+
+    pub(crate) fn step_keeps_decimals(&self) -> bool {
+        self.step_keeps_decimals
     }
 
     /// Whether an int row has a Random button.

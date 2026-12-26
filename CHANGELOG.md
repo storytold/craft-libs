@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: a number row can step from the value as it is
+
+- `Param::step_keeps_decimals()` lets the arrow and Page keys of a plain number row add the step to the value as it is:
+  by 100, 101 goes to 201 instead of 200. It is off by default, so other rows keep their steps (photocraft#29457).
+
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
