@@ -7,8 +7,9 @@
 //! arithmetic-coded, lossless and 12-bit files to its whole-coefficient decoder. The readers here
 //! follow the older convention instead, so a document that kept a CMYK JPEG's inks that way reads
 //! the same: every four-component file is taken to hold Adobe's inverted samples, YCCK is turned
-//! into CMYK as libjpeg does (truncating), and only the 8-bit Huffman-coded frames `zune-jpeg`
-//! decodes are read.
+//! into CMYK as libjpeg does (truncating), and only the 8-bit Huffman-coded frames are read.
+//! Frames sampled larger after the first component are decoded whole, whose YCCK conversion
+//! rounds rather than truncates.
 
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
@@ -58,7 +59,8 @@ pub fn jpeg_icc_profile(bytes: &[u8]) -> Option<Vec<u8>> {
 /// The ink amounts of a four-component (CMYK or YCCK) JPEG: C, M, Y and K bytes a pixel, 0 for
 /// no ink, as a [`ChannelLayout::Cmyk`] image. The samples are taken to be Adobe's inverted ones
 /// whether or not the file has Adobe's marker; YCCK is first turned into CMYK as libjpeg does
-/// (the complement of the YCbCr colour's RGB, each value truncated).
+/// (the complement of the YCbCr colour's RGB, each value truncated), except in the frames read
+/// with craft-jpeg (a component after the first sampled larger than the first), where it rounds.
 ///
 /// Errors: bytes that aren't a JPEG with readable headers ([`CodecError::InvalidImage`]); one of
 /// other than four components, or a frame `zune-jpeg` doesn't decode, such as an arithmetic-coded
@@ -85,6 +87,25 @@ pub fn decode_jpeg_inks(bytes: &[u8], limits: &Limits) -> Result<Image, CodecErr
         return Err(bad("the scan data is too short for the frame it declares"));
     }
     d.set_options(DecoderOptions::default().jpeg_set_out_colorspace(space));
+    // zune-jpeg 0.5 gives wrong inks for 8-bit four-component frames whose first component is
+    // sampled below a later one (jpeg-encoder's subsampled CMYK) and asserts on some of them.
+    // `decode` hands those frames to craft-jpeg, and so does this: craft-jpeg returns ink amounts.
+    let meta = crate::codecs::jpeg::scan_metadata(bytes);
+    if craft_jpeg::frame(bytes).is_some_and(|f| crate::codecs::jpeg::sampled_larger_than_first(f, &meta)) {
+        let mut lim = craft_jpeg::Limits::default();
+        lim.max_pixels = limits.max_pixels;
+        lim.max_alloc = limits.max_alloc;
+        let d = craft_jpeg::decode(bytes, &lim, meta.adobe_transform).map_err(|e| match e {
+            craft_jpeg::Error::Malformed(m) => bad(&m),
+            craft_jpeg::Error::Unsupported(m) => CodecError::unsupported(Format::Jpeg, m),
+            craft_jpeg::Error::LimitExceeded(m) => CodecError::LimitExceeded(m),
+            e => bad(&e.to_string()),
+        })?;
+        let craft_jpeg::Samples::U8(data) = d.samples else {
+            return Err(CodecError::unsupported(Format::Jpeg, "inks: expected 8-bit samples"));
+        };
+        return Image::from_u8(d.width, d.height, ChannelLayout::Cmyk, data);
+    }
     // zune-jpeg 0.5 asserts on some subsampled four-component frames whose first component isn't
     // the largest (a scratch row too short for its upsampler): that is an error here, not a panic.
     let mut data = decode_samples(&mut d, &file, |e| CodecError::unsupported(Format::Jpeg, format!("inks: {e}")))?

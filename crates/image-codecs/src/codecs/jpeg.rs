@@ -697,8 +697,8 @@ fn not_sequential_8_bit(frame: Option<craft_jpeg::FrameKind>) -> bool {
 /// (2, 1) with a later (1, 2)). zune-jpeg 0.5.15 opens these with wrong colours (#12588;
 /// fixed on its 0.5.16 line, not yet released), so craft-jpeg decodes them until zune-jpeg is
 /// updated. Only the baseline and extended frames of the report are routed: 8-bit progressive
-/// (SOF2) and other component counts stay on zune-jpeg.
-fn sampled_larger_than_first(f: craft_jpeg::FrameKind, meta: &JpegMeta) -> bool {
+/// (SOF2) and other component counts stay on zune-jpeg. [`crate::jpeg_inks`] routes the same frames.
+pub(crate) fn sampled_larger_than_first(f: craft_jpeg::FrameKind, meta: &JpegMeta) -> bool {
     matches!(f.marker, 0xC0 | 0xC1) && f.precision == 8 && matches!(meta.frame, Some((_, _, 3 | 4))) && meta.later_component_sampled_larger
 }
 

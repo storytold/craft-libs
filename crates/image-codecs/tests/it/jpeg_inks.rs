@@ -74,6 +74,30 @@ fn four_component_jpegs_read_as_inverted_inks() {
     assert!(differ > 0, "truncation differs from rounding somewhere");
 }
 
+/// A CMYK JPEG whose K is sampled larger than C, M and Y reads to the inks it was written with:
+/// zune-jpeg decodes such frames with wrong inks, so they take the whole decoder.
+#[test]
+fn cmyk_with_k_sampled_largest_reads_the_inks_encoded() {
+    let (w, h) = (64u16, 48u16);
+    let mut inks = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
+    for y in 0..h {
+        for x in 0..w {
+            inks.extend([(x * 4) as u8, (y * 5) as u8, ((x + y) * 2) as u8, (255 - x * 3) as u8]);
+        }
+    }
+    for factor in [jpeg_encoder::SamplingFactor::R_4_2_2, jpeg_encoder::SamplingFactor::R_4_2_0] {
+        let mut bytes = Vec::new();
+        let mut enc = jpeg_encoder::Encoder::new(&mut bytes, 95);
+        enc.set_sampling_factor(factor);
+        enc.encode(&inks, w, h, jpeg_encoder::ColorType::Cmyk).unwrap();
+        let read = decode_jpeg_inks(&bytes, &Limits::default()).unwrap();
+        assert_eq!(read.layout(), ChannelLayout::Cmyk);
+        let total: u64 = read.data().iter().zip(&inks).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        let mean = total as f64 / inks.len() as f64;
+        assert!(mean < 5.0, "{factor:?}: mean {mean} levels off the inks encoded");
+    }
+}
+
 /// The headers alone give the component count of any JPEG and its ICC profile, put together from
 /// its numbered segments.
 #[test]
@@ -154,7 +178,7 @@ fn reference_inks(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
 
 /// Over CMYK and YCCK JPEGs of many sizes, samplings, qualities and pictures, with and without
 /// Adobe's marker, baseline and progressive, the inks and component counts read the same as the
-/// reference reader.
+/// reference reader, except frames sampled larger after the first, which match `decode`.
 #[test]
 fn matches_the_reference_reader() {
     use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
@@ -173,11 +197,21 @@ fn matches_the_reference_reader() {
                     enc.set_sampling_factor(sampling);
                     enc.set_progressive(progressive);
                     enc.encode(samples, w, h, ty).unwrap();
-                    for file in [without_adobe(&out), out] {
+                    for (marked, file) in [(false, without_adobe(&out)), (true, out)] {
+                        // The frames `decode` hands to craft-jpeg (none here is arithmetic-coded or 12-bit).
+                        let routed = jpeg_info(&file).is_some_and(|i| i.whole_coefficients);
                         let read = decode_jpeg_inks(&file, &Limits::default());
                         assert_eq!(jpeg_components(&file), Some(4));
                         let (dw, dh) = jpeg_dimensions(&file).unwrap();
                         assert_eq!((usize::from(w), usize::from(h)), (dw as usize, dh as usize));
+                        if routed {
+                            let read = read.unwrap();
+                            let decoded = decode(&file).unwrap();
+                            let want: Vec<u8> = if marked { decoded.data().to_vec() } else { decoded.data().iter().map(|v| 255 - *v).collect() };
+                            assert_eq!(read.data(), want.as_slice(), "{w}x{h} {ty:?} q{q} marked {marked}");
+                            seen += 1;
+                            continue;
+                        }
                         let Some((rw, rh, inks)) = reference_inks(&file) else {
                             eprintln!("refused: {w}x{h} {ty:?} q{q} progressive {progressive}");
                             assert!(read.is_err(), "refused by both: {w}x{h} {ty:?} q{q}");
