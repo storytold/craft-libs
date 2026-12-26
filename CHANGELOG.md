@@ -864,6 +864,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Stack`, `Row` and `Grid` have `toggle_sweep` (`ContainerProps::toggle_sweep`): one drag sets the check boxes under
   the container it crosses, in nested stacks and columns too. A nested container with its own `toggle_sweep`, a titled
   section, a list's rows and a popup inside keep their own check boxes apart.
+- While such a drag is held, a `MemoView` with check boxes of the group runs in the passes where the pointer crosses one
+  of them, or when the drag began on one. The other views of the group replay. Before, all of them ran in every pass.
 
 ### craft-text: a canvas text editor's host can take Alt+Backspace and Alt+Delete
 
