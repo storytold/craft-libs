@@ -96,18 +96,40 @@ pub fn color_transform_amount(modifier: &El) -> Option<i32> {
     if val.ends_with('%') { transform_percentage_units(modifier).map(|units| units as i32) } else { value::to_i32_lossy(val) }
 }
 
-/// A transform amount for consumers that require exact integers or percentages
-/// that round to representable file units.
+/// Validate the amount before the shared reader rounds it or clamps the result.
+/// ECMA-376-1 (5th ed.), DrawingML EG_ColorTransform and the percentage types
+/// distinguish fixed percentages, nonnegative modifiers, signed percentages and angles.
 pub fn checked_color_transform_amount(modifier: &El) -> Option<i32> {
+    use ColorTransform::*;
     let val = modifier.attr_local("val")?.trim();
-    if !val.ends_with('%') {
-        return value::to_i32(val);
-    }
-    let units = transform_percentage_units(modifier)?;
-    if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&units) {
-        return None;
-    }
-    Some(units as i32)
+    let (amount, negative, over_full) = if let Some(percent) = val.strip_suffix('%') {
+        // Check the original decimal digits. Even parsing as f64 can round a
+        // value just outside a fixed range back to its endpoint.
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let magnitude = percent.strip_prefix('-').unwrap_or(percent);
+        let (whole, fraction) = magnitude.split_once('.').map_or((magnitude, None), |(w, f)| (w, Some(f)));
+        if !digits(whole) || fraction.is_some_and(|f| !digits(f)) {
+            return None;
+        }
+        let whole = whole.parse::<u32>().ok()?;
+        let over_full = whole > 100 || (whole == 100 && fraction.is_some_and(|f| f.bytes().any(|b| b != b'0')));
+        let rounded = transform_percentage_units(modifier)?;
+        if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&rounded) {
+            return None;
+        }
+        (rounded as i32, percent.starts_with('-'), over_full)
+    } else {
+        let amount = value::to_i32(val)?;
+        (amount, amount < 0, amount.unsigned_abs() > 100_000)
+    };
+    let valid = match ColorTransform::from_xml(modifier.local(), None)? {
+        Tint(_) | Shade(_) | Alpha(_) => !negative && !over_full,
+        AlphaOff(_) => !over_full,
+        AlphaMod(_) | HueMod(_) => !negative,
+        LumMod(_) | LumOff(_) | SatMod(_) | SatOff(_) | RedMod(_) | GreenMod(_) | BlueMod(_) | HueOff(_) => true,
+        Comp | Inv | Gray => false,
+    };
+    valid.then_some(amount)
 }
 
 /// The first colour child of a container (`solidFill`, `fgClr`, `lnRef`…).

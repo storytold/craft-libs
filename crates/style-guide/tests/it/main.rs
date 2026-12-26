@@ -231,6 +231,59 @@ fn malformed_palette_color_attributes_report_the_slot() {
     }
 }
 
+fn palette_transform(name: &str, amount: &str) -> Result<Rgba, Error> {
+    let xml = format!(r#"<a:srgbClr val="402010"><a:{name} val="{amount}"/></a:srgbClr>"#);
+    guide_with_accent(&xml).map(|guide| guide.theme.colors.get(SchemeSlot::Accent1))
+}
+
+#[test]
+fn palette_rejects_out_of_domain_amounts_before_rounding_or_clamping() {
+    let rejected = |name, amount| {
+        let result = palette_transform(name, amount);
+        assert!(matches!(result, Err(Error::Theme { file, reason }) if file == "house.thmx" && reason.contains("accent1")), "{name} {amount}");
+    };
+    for name in ["alpha", "tint", "shade"] {
+        for amount in ["200000", "100001", "100.01%", "100.0001%", "100.00000000000000001%", "-1", "-0.01%", "-0.0001%"] {
+            rejected(name, amount);
+        }
+    }
+    for amount in ["-100001", "-100.01%", "100001", "100.01%", "-100.0001%"] {
+        rejected("alphaOff", amount);
+    }
+    for name in ["alphaMod", "hueMod"] {
+        for amount in ["-1", "-0.01%", "-0.0001%"] {
+            rejected(name, amount);
+        }
+    }
+    for amount in ["2147483648", "2147483.648%", "-2147483649", "-2147483.649%", "1e1%"] {
+        rejected("lumMod", amount);
+    }
+}
+
+#[test]
+fn palette_accepts_fixed_endpoints_and_uncapped_modifiers_in_both_encodings() {
+    let equivalent = |name, integer, percent| {
+        let color = palette_transform(name, integer).unwrap();
+        assert_eq!(color, palette_transform(name, percent).unwrap(), "{name} {percent}");
+    };
+    for name in ["alpha", "tint", "shade", "alphaOff"] {
+        equivalent(name, "0", "0%");
+        equivalent(name, "100000", "100%");
+    }
+    equivalent("alphaOff", "-100000", "-100%");
+    for name in ["hueMod", "alphaMod", "satMod", "lumMod", "redMod", "greenMod", "blueMod"] {
+        equivalent(name, "150000", "150%");
+    }
+    for name in ["lumOff", "satOff"] {
+        equivalent(name, "-125000", "-125%");
+    }
+    equivalent("lumMod", "2147483647", "2147483.647%");
+    equivalent("lumOff", "-2147483648", "-2147483.648%");
+    assert!(palette_transform("hueOff", "-60000").is_ok());
+    let red = palette_transform("redMod", "150%").unwrap();
+    assert_ne!(red, palette_transform("redMod", "100%").unwrap());
+}
+
 #[test]
 fn palette_never_silently_drops_the_last_transform() {
     let red = |count| {
