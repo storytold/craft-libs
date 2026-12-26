@@ -45,6 +45,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
 
+### craft-ui-panels: a right click on an icon group's grip opens the column menu
+
+- In a docked column collapsed to icons, a right click on the grip above a group opens the menu of the column's bar. A
+  row picked there acts on the whole column and comes back in `IconicColumnOutput::picked`.
+
 ### craft-barcode: Code 128 and QR Code symbols from text
 
 - New crate, `craft`'s `barcode` feature. `code128` gives the dark bars of an ASCII text and `qr` the dark modules of a

@@ -163,19 +163,36 @@ struct BarProps<'a, P> {
     sent: Outbox<'a, BarEvent>,
 }
 
+/// The rows of the menu of a column, `expanded` or collapsed: the collapse, only where the column's double arrow
+/// (`arrow`) collapses it, Auto-Collapse Iconic Panels, and there the host's rows (`after`). The column's bar and the
+/// grips of a collapsed column's groups show them.
+pub(in crate::docking) fn column_rows(
+    (words, menu_words): (&DockWords, &MenuWords),
+    expanded: bool,
+    auto_collapse: bool,
+    arrow: ColumnArrow,
+    after: Option<ColumnRowsFn<'_>>,
+) -> Vec<PanelRow> {
+    // A column that does not collapse, as a toolbar's, keeps its menu without the host's rows.
+    let after = after.filter(|_| arrow == ColumnArrow::Collapse);
+    // Beside the host's rows the first row has the name it has in the tab and icon menus that hold them too.
+    let toggle = match (after, expanded) {
+        (None, expanded) => ColumnArrow::Collapse.name(words, expanded),
+        (Some(_), true) => Label::from(menu_words.panel_collapse_to_icons.as_str().to_owned()),
+        (Some(_), false) => Label::from(menu_words.panel_expand_panels.as_str().to_owned()),
+    };
+    let collapse = (arrow == ColumnArrow::Collapse).then(|| PanelRow::Item(crate::contract::Entry::new(GroupItem::CollapseToIcons, toggle)));
+    let auto = PanelRow::Item(
+        crate::contract::Entry::new(GroupItem::AutoCollapse, Label::from(menu_words.panel_auto_collapse.as_str().to_owned())).checked(auto_collapse),
+    );
+    collapse.into_iter().chain([auto]).chain(after.into_iter().flat_map(|after| after())).collect()
+}
+
 /// A column bar's band, held to the view's room, and the column menu.
 fn column_bar<P: Clone + Hash + Send + Sync + 'static>(props: &mut BarProps<'_, P>, ui: &mut Ui) {
     let band = ui.max_rect();
     let env = crate::runtime::env::Env::of(ui);
     let (words, menu_words) = (env.words::<DockWords>(), env.words::<MenuWords>());
-    // A column that does not collapse, as a toolbar's, keeps its menu without the host's rows.
-    let after = props.after.filter(|_| props.arrow == ColumnArrow::Collapse);
-    // Beside the host's rows the first row has the name it has in the tab and icon menus that hold them too.
-    let toggle = match (after, props.expanded) {
-        (None, expanded) => ColumnArrow::Collapse.name(&words, expanded),
-        (Some(_), true) => Label::from(menu_words.panel_collapse_to_icons.as_str().to_owned()),
-        (Some(_), false) => Label::from(menu_words.panel_expand_panels.as_str().to_owned()),
-    };
     let grip = GroupGrip::new(props.unit.clone(), props.active).ghost(props.ghost.clone()).label(props.name.clone());
     let held = grip.show_at(ui, band);
     if held.drag_started {
@@ -184,15 +201,8 @@ fn column_bar<P: Clone + Hash + Send + Sync + 'static>(props: &mut BarProps<'_, 
     if held.double_pressed {
         props.sent.send(BarEvent::Iconic(props.expanded));
     }
-    let collapse = (props.arrow == ColumnArrow::Collapse).then(|| PanelRow::Item(crate::contract::Entry::new(GroupItem::CollapseToIcons, toggle)));
-    let auto = PanelRow::Item(
-        crate::contract::Entry::new(GroupItem::AutoCollapse, Label::from(menu_words.panel_auto_collapse.as_str().to_owned()))
-            .checked(props.auto_collapse),
-    );
-    let rows: Vec<_> = collapse.into_iter().chain([auto]).collect();
     let picked = Menu::new(Label::from(words.panels.as_str().to_owned())).opened_by(&held.response, Trigger::Context).show(ui, |ui, _| {
-        let mut rows = rows.clone();
-        rows.extend(after.into_iter().flat_map(|after| after()));
+        let rows = column_rows((&words, &menu_words), props.expanded, props.auto_collapse, props.arrow, props.after);
         PanelMenu::new(Vec::new(), rows).show(ui).picked
     });
     if let Some(item) = picked.inner.flatten() {
