@@ -6,8 +6,8 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use craft_behavior::{
-    ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, MarqueeSelect, Metrics, Mixed, PartKey, PressCancel, PressPhase, Proposal,
-    Selection, SelectionChange, Sense, SizeHint, SpanLayout,
+    ColumnKey, ColumnWidth, DisplayOrder, EditEvent, GestureId, IconId, ItemSource, MarqueeSelect, Metrics, Mixed, PartKey, PressCancel, PressPhase,
+    Proposal, Selection, SelectionChange, Sense, SizeHint, SpanLayout,
 };
 use craft_theme::ControlSize;
 use craft_ui::buttons::{ActiveLook, IconButton, ToggleButton};
@@ -270,6 +270,7 @@ pub struct PropertyRows<'a> {
     playhead: Tick,
     list_width: f32,
     divider_key: Option<&'static str>,
+    lanes: bool,
 }
 
 impl<'a> PropertyRows<'a> {
@@ -284,7 +285,19 @@ impl<'a> PropertyRows<'a> {
         format: TimeFormat,
         end: Tick,
     ) -> Self {
-        Self { label: label.into(), rows, selection, key_drag, view, format, end, playhead: Tick::ZERO, list_width: 260.0, divider_key: None }
+        Self {
+            label: label.into(),
+            rows,
+            selection,
+            key_drag,
+            view,
+            format,
+            end,
+            playhead: Tick::ZERO,
+            list_width: 260.0,
+            divider_key: None,
+            lanes: true,
+        }
     }
 
     /// The playhead time, for the navigators.
@@ -309,6 +322,14 @@ impl<'a> PropertyRows<'a> {
         self
     }
 
+    /// Whether the lanes show beside the list; on by default. Without them the list fills the width, whatever
+    /// [`list_width`](Self::list_width) says, and has no divider; a detail row's [`Cell::DetailLane`] is not shown.
+    #[must_use]
+    pub fn lanes(mut self, lanes: bool) -> Self {
+        self.lanes = lanes;
+        self
+    }
+
     /// Shows the rows; `cell` fills each row's cells of the kinds the row has.
     ///
     /// Every pass applies only its own input: the lanes' gestures live in their press slots, the rows' parts report
@@ -317,7 +338,8 @@ impl<'a> PropertyRows<'a> {
     /// glyph places; a row scrolled out of view has no glyph, while its keys still count for the group's clamp and
     /// snap.
     pub fn show(self, ui: &mut Ui, mut cell: impl FnMut(&mut Ui, RowKey, Cell)) -> PropertyRowsOutput {
-        let PropertyRows { label, rows, selection, mut key_drag, view, format, end, playhead, list_width, divider_key } = self;
+        let PropertyRows { label, rows, selection, mut key_drag, view, format, end, playhead, list_width, divider_key, lanes } = self;
+        let list_width = if lanes { list_width } else { ui.available_width() };
         let env = Env::of(ui);
         let sizes = RowSizes::of(&env.tokens);
         let sizes = sizes.column(sizes.value_column(list_width));
@@ -336,7 +358,8 @@ impl<'a> PropertyRows<'a> {
                         stack.measure_in(ui, Proposal::Ideal, |ui, _| cell(ui, row.key, part)).y
                     };
                     let list = measure(Cell::DetailList);
-                    Some(list.max(measure(Cell::DetailLane)).max(sizes.side))
+                    let lane = if lanes { measure(Cell::DetailLane) } else { 0.0 };
+                    Some(list.max(lane).max(sizes.side))
                 }
                 RowKind::Heading => Some(heading),
                 _ => None,
@@ -358,6 +381,7 @@ impl<'a> PropertyRows<'a> {
             })
             .collect();
 
+        let drag_memo = ui.scope_id().with(("property-rows-drag", label.as_str()));
         let dragged = key_drag.value().copied().unwrap_or(Tick::ZERO);
         let mut group = KeyGroup::new(selection, playhead);
         for row in rows.iter().filter(|row| row.enabled && matches!(row.kind, RowKind::Property { .. })) {
@@ -376,7 +400,7 @@ impl<'a> PropertyRows<'a> {
         type Shown = (CollectionResponse<RowKey, RowEvent>, KeyEvents, Option<(KeyframeId, Response)>, Option<EditEvent<f32>>);
         let mut shown: Option<Shown> = None;
         let body = |ui: &mut Ui, _: &mut BodyCx<'_>| {
-            let mut response = show_rows(ui, rows, &label, (list_width, divider_key), (&heights, &needs), sizes);
+            let mut response = show_rows(ui, rows, &label, (list_width, divider_key, lanes), (&heights, &needs), sizes);
             let mut gathered = Gathered::default();
             let mut added: Vec<(RowKey, RowEvent)> = Vec::new();
             let clip = response.response.rect;
@@ -417,6 +441,45 @@ impl<'a> PropertyRows<'a> {
                 }
             }
             ui.set_clip_rect(previous_clip);
+            // A lane's drag lives in its press slot, which goes with the lane: lanes hidden mid-drag still end the
+            // drag, as cancelled, with its preview gone. So the drag the lanes run is remembered with the frame it
+            // ended in, so every pass of that frame reports the same end; lanes that come back while the pointer
+            // is still held report nothing more of a drag that already ended.
+            let frame = ui.ctx().cumulative_frame_nr();
+            let memo = ui.data(|data| data.get_temp::<(GestureId, Option<u64>)>(drag_memo));
+            let forget = |ui: &mut egui::Ui| {
+                ui.data_mut(|data| {
+                    data.remove::<(GestureId, Option<u64>)>(drag_memo);
+                });
+            };
+            if lanes {
+                let delta = &gathered.keys.delta;
+                if let Some((id, Some(_))) = memo
+                    && delta.as_ref().and_then(EditEvent::id) == Some(id)
+                {
+                    let ends = matches!(delta, Some(EditEvent::Commit { .. } | EditEvent::Cancel { .. }));
+                    gathered.keys.delta = None;
+                    write_drag(&mut key_drag, &EditEvent::cancel(id, PressCancel::Removed.into(), None), label.as_str());
+                    if ends {
+                        forget(ui);
+                    }
+                } else {
+                    match delta {
+                        Some(EditEvent::Begin { id, .. }) => {
+                            ui.data_mut(|data| data.insert_temp(drag_memo, (*id, None::<u64>)));
+                        }
+                        Some(EditEvent::Commit { .. } | EditEvent::Cancel { .. }) => forget(ui),
+                        _ => {}
+                    }
+                }
+            } else if let Some((id, ended)) = memo
+                && ended.is_none_or(|at| at == frame)
+            {
+                let close = EditEvent::cancel(id, PressCancel::Removed.into(), Some(Mixed::Same(Tick::ZERO)));
+                write_drag(&mut key_drag, &close, label.as_str());
+                gathered.keys.delta = Some(close);
+                ui.data_mut(|data| data.insert_temp(drag_memo, (id, Some(frame))));
+            }
             if let Some(marquee) = gathered.marquee.take() {
                 let resolved = group.resolve(&marquee, std::mem::take(&mut gathered.places));
                 let lane_select = gathered.keys.select.take();
@@ -838,16 +901,21 @@ fn show_rows(
     ui: &mut Ui,
     rows: &[PropertyRowInfo<'_>],
     label: &Label,
-    (list_width, divider_key): (f32, Option<&'static str>),
+    (list_width, divider_key, lanes): (f32, Option<&'static str>, bool),
     (heights, needs): (&[Option<f32>], &[f32]),
     sizes: RowSizes,
 ) -> CollectionResponse<RowKey, RowEvent> {
-    let list = ColumnSpec::new(LIST, "", ColumnWidth::Fixed(list_width)).resizable().frozen();
-    let list = match divider_key {
-        Some(key) => list.automation_part(key),
-        None => list,
+    let list = ColumnSpec::new(LIST, "", ColumnWidth::Fixed(list_width));
+    let columns = if lanes {
+        let list = list.resizable().frozen();
+        let list = match divider_key {
+            Some(key) => list.automation_part(key),
+            None => list,
+        };
+        vec![list, ColumnSpec::new(LANE, "", ColumnWidth::fill(1.0))]
+    } else {
+        vec![list]
     };
-    let columns = vec![list, ColumnSpec::new(LANE, "", ColumnWidth::fill(1.0))];
     let collection = RowsCollection::new(label.clone(), columns, heights.to_vec());
     let rtl = Env::of(ui).view().direction().is_rtl();
     collection.show_items(ui, &RowSource { rows }, &mut |_, icx| {
