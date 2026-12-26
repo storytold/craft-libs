@@ -1315,6 +1315,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - It asks again after a tool leaves the tablet, so an airbrush that takes a pen's place reads its wheel.
 - A cursor whose type the driver does not report is still read as a pen.
 
+### craft-vectorcraft-format: a member that fails to write is not written again
+
+- After a failed write, `Envelope::field` returns the error without another write. It wrote the buffered rest of the
+  member a second time, so a writer that failed once could then receive text with a part missing. `write_file_json`
+  writes every member but the document through it. No call changes.
+
 ### craft-vectorcraft-format: version 7 for live hearts, arrows and gears
 
 - `VERSION` is 7, and `LIVE_FIGURE_SINCE` names the first version whose documents may hold VectorCraft's live hearts,
