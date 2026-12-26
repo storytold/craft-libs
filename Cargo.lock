@@ -5240,6 +5240,7 @@ dependencies = [
  "craft-ui-test-kit",
  "craft-window",
  "egui",
+ "egui-wgpu",
  "egui_kittest",
  "epaint",
  "epaint_default_fonts",

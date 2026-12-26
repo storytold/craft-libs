@@ -26,7 +26,7 @@ default = []
 testing = ["craft-platform/testing"]
 suite = ["testing", "dep:libtest-mimic", "dep:craft-testkit", "snapshot"]
 # `craft_ui::testing::snapshot`: stories rendered to images offscreen (desktop only).
-snapshot = ["dep:egui_kittest", "dep:image"]
+snapshot = ["dep:egui_kittest", "dep:egui-wgpu", "dep:image"]
 # Draw colour glyphs (COLR, sbix, CBDT), e.g. colour emoji.
 color_fonts = ["dep:epaint", "epaint/color_fonts"]
 # Find installed fonts for characters the app's faces lack (desktop only).
@@ -93,6 +93,8 @@ web-time = "1.1"
 fontique = { version = "0.11.1", default-features = false, features = ["system", "fontconfig-dlopen"], optional = true }
 # `testing::snapshot`: egui's wgpu test renderer, which prefers a software adapter, and PNG output.
 egui_kittest = { version = "0.37", features = ["wgpu"], optional = true }
+# `testing::snapshot`: the renderers share one device, which egui-wgpu takes as an existing setup.
+egui-wgpu = { version = "0.37", default-features = false, optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
 # The window host's end hook sets `NSWindow.movable` through craft-window's AppKit code.
