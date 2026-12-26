@@ -610,7 +610,7 @@ impl Component for Menu<'_> {
             && let Some(row) = level.active_or_first()
         {
             cx.keep_open();
-            level.run(row, activation.repeat);
+            level.run(cx.core.ctx.cumulative_pass_nr(), row, activation.repeat);
             frame::request_repaint(&cx.core.ctx);
         }
         // The rows run after this. Follow entry and changed positions, preserving keyboard selection on repeated moves.
@@ -638,23 +638,29 @@ impl Component for Menu<'_> {
         // app. A greyed row's letter is claimed too and does nothing: the menu stays open and no shortcut runs behind
         // it.
         self.lettered = level.lettered_rows();
+        let mut typed = Vec::new();
         for &(letter, row, enabled) in &self.lettered {
             let Some(key) = Key::from_char(letter) else { continue };
             let chord = Chord::plain(key);
             cx.claim(chord);
-            // The row leaves out a held letter's auto-repeats when each run flips it.
             if let Some(repeat) = crate::runtime::keys::take_claimed_repeat(&cx.core.ctx, cx.core.id, chord)
                 && enabled
             {
-                if self.focus_mnemonics {
-                    level.activate_row(row);
-                    cx.roving_lead(row);
-                    crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));
-                } else {
-                    level.run(row, repeat);
-                }
-                frame::request_repaint(&cx.core.ctx);
+                typed.push((row, repeat));
             }
+        }
+        // A press goes ahead of a held letter's auto-repeat, whichever row comes first.
+        let pressed = typed.iter().any(|(_, repeat)| !repeat);
+        for (row, repeat) in typed.into_iter().filter(|(_, repeat)| !(*repeat && pressed)) {
+            if self.focus_mnemonics {
+                level.activate_row(row);
+                cx.roving_lead(row);
+                crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));
+            } else {
+                // The row leaves out a held letter's auto-repeats when each run flips it.
+                level.run(cx.core.ctx.cumulative_pass_nr(), row, repeat);
+            }
+            frame::request_repaint(&cx.core.ctx);
         }
     }
 

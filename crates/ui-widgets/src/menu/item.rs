@@ -135,7 +135,7 @@ impl RowInput {
         let withheld = started && key.is_some() && opened && lit != Some(id);
         if withheld {
             match lit {
-                Some(row) => level.run(row, key.is_some_and(|key| key.repeat)),
+                Some(row) => level.run(cx.core.ctx.cumulative_pass_nr(), row, key.is_some_and(|key| key.repeat)),
                 None => {
                     let ctx = &cx.core.ctx;
                     if let Some(menu) = crate::runtime::focus::running_menu(ctx) {
