@@ -8,7 +8,7 @@ vCard: contacts as vCard text (`.vcf` files, CardDAV address data).
 - `write(&[&Contact])` writes vCard 3.0, the version every address book reads. Lines are folded
   at 75 octets, values are escaped, and no value can start a new property or card.
 - `Contact` is this crate's own plain model: names, organisation, labelled e-mail addresses and
-  phone numbers, postal addresses, web sites, birthday (`chrono::NaiveDate`), notes, categories,
+  phone numbers, postal addresses, web sites, birthday (`jiff::civil::Date`), notes, categories,
   favourite, `UID` and `KEY`.
 - Labels come from `TYPE` in all three versions' spellings and from Apple's `itemN.X-ABLabel`
   groups, and are written back the same way.
@@ -44,5 +44,5 @@ of `Contact` onto the app's own contact type.
 MailCraft `crates/vcard` at
 [a44a450](https://github.com/UCS-Care-Group/mailcraft/commit/a44a45013d1c6396229c40ab60172d1882b368d5),
 by Martin Ball and the MailCraft contributors (MIT OR Apache-2.0), with its tests. The model
-types are the vCard fields of MailCraft's `Contact`; the birthday is a `chrono::NaiveDate` where
+types are the vCard fields of MailCraft's `Contact`; the birthday is a `jiff::civil::Date` where
 MailCraft has its own date type.

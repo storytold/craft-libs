@@ -13,7 +13,8 @@ workspace = true
 [dependencies]
 # Character sets of vCard 2.1's CHARSET, and strict base64 for KEY.
 craft-mime = { workspace = true }
-chrono = { workspace = true }
+# The birthday of a contact.
+jiff = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

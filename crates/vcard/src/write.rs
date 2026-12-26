@@ -1,7 +1,7 @@
 //! Writing contacts as vCard 3.0.
 
 use crate::Contact;
-use chrono::{Datelike, NaiveDate};
+use jiff::civil::Date;
 
 use crate::lines::fold;
 use crate::text::{escape, multi, single};
@@ -116,8 +116,8 @@ fn card(out: &mut String, c: &Contact) {
         // A date that exists, whatever the fields say.
         // A year a card can say (1 to 9999), whatever the date's is.
         let year = day.year().clamp(1, 9999);
-        let day = day.with_year(year).or_else(|| NaiveDate::from_ymd_opt(year, day.month(), 28)).unwrap_or_default();
-        fold(out, &format!("BDAY:{}", day.format("%Y-%m-%d")));
+        let day = Date::new(year, day.month(), day.day()).or_else(|_| Date::new(year, day.month(), 28)).unwrap_or(day);
+        fold(out, &format!("BDAY:{:04}-{:02}-{:02}", day.year(), day.month(), day.day()));
     }
     let notes = escape(&multi(&c.notes));
     if !notes.is_empty() {
@@ -185,7 +185,7 @@ mod tests {
                 PostalAddress { label: "Cabin".into(), city: "Pinewood".into(), ..Default::default() },
             ],
             websites: vec!["https://example.org/~nadia".into(), "".into()],
-            birthday: NaiveDate::from_ymd_opt(1985, 4, 12),
+            birthday: Date::new(1985, 4, 12).ok(),
             notes: "Met at the 2024 symposium.\r\nPrefers e-mail, not calls.".into(),
             categories: vec!["Research".into(), "Field Team, West".into(), " ".into()],
             favorite: true,
@@ -311,16 +311,19 @@ mod tests {
 
     #[test]
     fn hostile_birthdays_are_written_as_real_dates() {
-        for hostile in [
-            NaiveDate::MIN,
-            NaiveDate::MAX,
-            NaiveDate::from_ymd_opt(0, 1, 1).unwrap(),
-            NaiveDate::from_ymd_opt(-4, 2, 29).unwrap(),
-            NaiveDate::from_ymd_opt(10_000, 2, 29).unwrap(),
+        for (hostile, year, month, day) in [
+            (Date::MIN, 1, 1, 1),
+            (Date::MAX, 9999, 12, 31),
+            (Date::new(-1, 12, 31).unwrap(), 1, 12, 31),
+            (Date::new(0, 1, 1).unwrap(), 1, 1, 1),
+            // The year 1 has no 29 February.
+            (Date::new(0, 2, 29).unwrap(), 1, 2, 28),
+            (Date::new(-4, 2, 29).unwrap(), 1, 2, 28),
         ] {
             let c = Contact { birthday: Some(hostile), ..Default::default() };
-            let back = crate::parse(&write(&[&c]));
-            assert!(back[0].birthday.is_some(), "{hostile:?}");
+            let text = write(&[&c]);
+            assert!(text.contains(&format!("\r\nBDAY:{year:04}-{month:02}-{day:02}\r\n")), "{hostile:?}: {text}");
+            assert_eq!(crate::parse(&text)[0].birthday, Date::new(year, month, day).ok(), "{hostile:?}");
         }
     }
 }

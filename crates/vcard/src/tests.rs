@@ -1,7 +1,7 @@
 //! Whole-crate properties: what is written reads back the same, and no text makes the reader panic.
 
 use crate::{Contact, Labeled, PostalAddress};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use proptest::prelude::*;
 
 use crate::{parse, write};
@@ -55,7 +55,7 @@ fn sample_contacts() -> Vec<Contact> {
             PostalAddress { postal_code: "12345".into(), ..Default::default() },
         ],
         websites: vec!["https://example.org/~nadia?a=1,2;b=3".into(), "example.org".into()],
-        birthday: NaiveDate::from_ymd_opt(1985, 4, 12),
+        birthday: Date::new(1985, 4, 12).ok(),
         notes: "Met at the 2024 symposium.\nPrefers e-mail, not calls; never on Fridays.\n\n\tC:\\notes\\nadia.txt\n".into(),
         categories: vec!["Research".into(), "Field Team, West".into()],
         favorite: true,
@@ -71,7 +71,7 @@ fn sample_contacts() -> Vec<Contact> {
     let emoji = Contact {
         display_name: "Zoë 🎉 “Zed” Ødegård".into(),
         notes: " leading and trailing spaces stay ".into(),
-        birthday: NaiveDate::from_ymd_opt(2000, 2, 29),
+        birthday: Date::new(2000, 2, 29).ok(),
         ..Default::default()
     };
     vec![nadia, unnamed, company, address_only, bare, emoji]
@@ -120,6 +120,26 @@ EMAIL;PREF;INTERNET:jm@example.org\r\nADR;HOME:;;Gartenweg 12, Hinterhaus;Berlin
     assert_eq!(round_trip(&first), first.iter().map(as_read).collect::<Vec<_>>());
 }
 
+#[test]
+fn saved_birthdays_keep_their_text() {
+    let saved = |bday: &str| format!("BEGIN:VCARD\r\nVERSION:3.0\r\nN:;Ada;;;\r\nFN:Ada\r\n{bday}END:VCARD\r\n");
+    for (read, written) in [
+        ("BDAY:0001-01-01\r\n", "BDAY:0001-01-01\r\n"),
+        ("BDAY:0815-12-10\r\n", "BDAY:0815-12-10\r\n"),
+        ("BDAY:2000-02-29\r\n", "BDAY:2000-02-29\r\n"),
+        ("BDAY:9999-12-31\r\n", "BDAY:9999-12-31\r\n"),
+        // Other forms are written as year, month and day.
+        ("BDAY:19000101\r\n", "BDAY:1900-01-01\r\n"),
+        ("BDAY;VALUE=date-time:1985-04-12T23:30:00-05:00\r\n", "BDAY:1985-04-12\r\n"),
+        // A date without a year and one that does not exist are not kept.
+        ("BDAY:--0412\r\n", ""),
+        ("BDAY:1985-02-30\r\n", ""),
+    ] {
+        let cards = parse(&saved(read));
+        assert_eq!(write(&cards.iter().collect::<Vec<_>>()), saved(written), "{read}");
+    }
+}
+
 /// One line of text as a contact field holds it: printable, trimmed.
 fn line() -> impl Strategy<Value = String> {
     prop_oneof!["(\\PC|[;,\\\\:\"^=.]){0,24}", "[ -~]{0,60}", Just(String::new())].prop_map(|s| s.trim().to_string())
@@ -134,8 +154,8 @@ fn label(known: &'static [&'static str]) -> impl Strategy<Value = String> {
     prop_oneof![proptest::sample::select(known).prop_map(str::to_string), Just(String::new()), line()]
 }
 
-fn date() -> impl Strategy<Value = NaiveDate> {
-    (1i32..=9999, 1u32..=12, 1u32..=28).prop_map(|(y, m, day)| NaiveDate::from_ymd_opt(y, m, day).unwrap_or_default())
+fn date() -> impl Strategy<Value = Date> {
+    (1i16..=9999, 1i8..=12, 1i8..=28).prop_map(|(y, m, day)| Date::new(y, m, day).unwrap())
 }
 
 fn address() -> impl Strategy<Value = PostalAddress> {

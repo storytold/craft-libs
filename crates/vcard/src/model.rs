@@ -1,6 +1,6 @@
 //! What a card holds: a contact, as the vCard properties this crate reads and writes.
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 /// A value with a label (`work`, `home`, `mobile`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,7 +95,7 @@ pub struct Contact {
     pub phones: Vec<Labeled>,
     pub addresses: Vec<PostalAddress>,
     pub websites: Vec<String>,
-    pub birthday: Option<NaiveDate>,
+    pub birthday: Option<Date>,
     pub notes: String,
     pub categories: Vec<String>,
     /// `X-FAVORITE` (and the forms other address books write it in).
