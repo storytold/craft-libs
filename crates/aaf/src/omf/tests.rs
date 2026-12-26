@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 
 use super::bento::{self, Container};
+use super::write::rational;
 use super::*;
+use crate::model::{CClip, CItem, Source};
 use crate::testdoc::{IDENTITY, sound_only};
 
 /// Every object of a class written has the properties the specification requires of it.
@@ -113,6 +115,110 @@ fn written_files_have_the_required_structure() {
     assert_eq!(len(comps[2]), samples(55));
     assert_eq!(len(seq), samples(100));
     assert_eq!(c.get(one(comps[0], "OMFI:EFFE:EffectKind"), "OMFI:EDEF:EffectID"), Some(b"omfi:effect:MonoAudioGain\0".to_vec()));
+}
+
+/// "S" with its sound slots at 25 fps and one clip of a linked WAVE file at each of `rates`.
+fn picture_clocked_sound<const N: usize>(rates: [u32; N]) -> Vec<u8> {
+    let mut doc = sound_only(None);
+    doc.sources =
+        rates.iter().enumerate().map(|(i, &sample_rate)| Source { key: format!("item:{i}"), sample_rate, ..doc.sources[0].clone() }).collect();
+    let comp = &mut doc.compositions[0];
+    comp.sample_rate = 25;
+    let Some(CItem::Clip(clip)) = comp.tracks[0].items.first().cloned() else { panic!("a clip first") };
+    comp.tracks[0].items = (0..N).map(|source| CItem::Clip(CClip { source, ..clip.clone() })).collect();
+    write(&doc, &IDENTITY, &mut Report::default()).unwrap()
+}
+
+/// `bytes` with every `from` replaced by `to`, which is as long.
+fn replaced(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    assert_eq!(from.len(), to.len());
+    let mut out = bytes.to_vec();
+    let found: Vec<usize> = bytes.windows(from.len()).enumerate().filter(|(_, w)| *w == from).map(|(at, _)| at).collect();
+    assert!(!found.is_empty());
+    for at in found {
+        out[at..at + to.len()].copy_from_slice(to);
+    }
+    out
+}
+
+/// `bytes` without the WAVE format chunks that state `rate`.
+fn headless(bytes: &[u8], rate: u32) -> Vec<u8> {
+    replaced(bytes, &wave_format(rate), &[0; 16])
+}
+
+/// The start of a stereo WAVE format chunk, up to its sample rate.
+fn wave_format(rate: u32) -> Vec<u8> {
+    [&b"fmt "[..], &16u32.to_le_bytes(), &1u16.to_le_bytes(), &2u16.to_le_bytes(), &rate.to_le_bytes()].concat()
+}
+
+/// The sample rate read for "S", and whether the report calls it assumed.
+fn sample_rate_read(bytes: &[u8]) -> (u32, bool) {
+    let mut report = Report::default();
+    let doc = read(bytes, &mut report).unwrap();
+    (doc.compositions[0].sample_rate, report.mentions("assumed"))
+}
+
+#[test]
+fn sound_slots_at_the_picture_rate_take_the_sample_rate_their_media_share() {
+    assert_eq!(sample_rate_read(&picture_clocked_sound([44_100, 44_100])), (44_100, false));
+    assert_eq!(sample_rate_read(&picture_clocked_sound([44_100, 96_000])), (48_000, true));
+}
+
+#[test]
+fn sound_slots_at_the_picture_rate_take_the_sample_rate_of_most_clips() {
+    assert_eq!(sample_rate_read(&picture_clocked_sound([96_000, 44_100, 44_100])), (44_100, true));
+    assert_eq!(sample_rate_read(&picture_clocked_sound([44_100, 96_000, 44_100, 96_000])), (48_000, true));
+    assert_eq!(sample_rate_read(&picture_clocked_sound([44_100, 96_000, 44_100, 88_200])), (48_000, true), "most, but not more than half");
+}
+
+#[test]
+fn a_wave_header_without_sound_data_gives_its_sample_rate() {
+    let bytes = picture_clocked_sound([44_100, 44_100]);
+    let bytes = replaced(&replaced(&bytes, b"\x10\0data", b"\x10\0none"), &rational(44_100, 1), &rational(25, 1));
+    assert_eq!(sample_rate_read(&bytes), (44_100, false));
+}
+
+#[test]
+fn media_that_states_only_a_picture_rate_is_left_out_of_the_sample_rate() {
+    let bytes = picture_clocked_sound([44_100, 96_000]);
+    let headless = headless(&bytes, 96_000);
+    for picture_rate in [rational(25, 1), rational(30_000, 1001)] {
+        let bytes = replaced(&headless, &rational(96_000, 1), &picture_rate);
+        assert_eq!(sample_rate_read(&bytes), (44_100, false));
+    }
+}
+
+#[test]
+fn a_rate_with_a_denominator_counts_like_the_same_whole_rate() {
+    let bytes = picture_clocked_sound([44_100, 96_000]);
+    let halved = replaced(&headless(&headless(&bytes, 44_100), 96_000), &rational(44_100, 1), &rational(88_200, 2));
+    assert_eq!(sample_rate_read(&halved), (48_000, true));
+}
+
+#[test]
+fn media_that_states_no_rate_is_left_out_of_the_sample_rate() {
+    let bytes = picture_clocked_sound([44_100, 96_000]);
+    let unrated = replaced(&headless(&bytes, 96_000), &rational(96_000, 1), &rational(0, 1));
+    assert_eq!(sample_rate_read(&unrated), (44_100, false));
+}
+
+#[test]
+fn an_audio_rate_counts_from_the_descriptor_or_the_slot_of_the_source() {
+    let bytes = headless(&picture_clocked_sound([44_100, 96_000]), 96_000);
+    let (audio, picture) = (rational(96_000, 1), rational(25, 1));
+    let stated: Vec<usize> = bytes.windows(audio.len()).enumerate().filter(|(_, w)| *w == audio).map(|(at, _)| at).collect();
+    assert!(stated.len() > 1);
+    for at in stated {
+        let mut bytes = bytes.clone();
+        bytes[at..at + picture.len()].copy_from_slice(&picture);
+        assert_eq!(sample_rate_read(&bytes), (48_000, true));
+    }
+}
+
+#[test]
+fn a_header_with_a_picture_rate_is_left_out_of_the_sample_rate() {
+    let bytes = picture_clocked_sound([44_100, 96_000]);
+    assert_eq!(sample_rate_read(&replaced(&bytes, &wave_format(96_000), &wave_format(25))), (44_100, false));
 }
 
 #[test]

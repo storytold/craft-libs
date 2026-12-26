@@ -29,7 +29,7 @@ struct W<'a> {
     inexact: bool,
 }
 
-fn rational(n: i64, d: i64) -> Vec<u8> {
+pub(super) fn rational(n: i64, d: i64) -> Vec<u8> {
     let mut v = (n.clamp(i32::MIN as i64, i32::MAX as i64) as i32).to_be_bytes().to_vec();
     v.extend_from_slice(&(d.clamp(i32::MIN as i64, i32::MAX as i64) as i32).to_be_bytes());
     v
