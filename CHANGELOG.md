@@ -682,6 +682,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - When that report comes more than a second late, the screen mode becomes Standard and the window is sent out of full
   screen with it. The window could return to full screen and stay there with the Standard layout.
 
+### craft-dialogs, craft-settings, craft-control: a written file counts as saved when only its folder can't be flushed
+
+- On macOS and Linux a save flushes the file, puts it in place and then flushes the folder. When only the last step
+  failed, `Files::save` answered `Picked::Failed` and `Files::write` returned an error, though the new file was there.
+  They now answer `Picked::Saved` and `Ok`, and the log says that the save may not survive a power loss.
+- `Profiles::export` returned an error for the same case and now returns `Ok`.
+- So does `write_connection`: the error made an app stop its agent server after the connection file was published.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the
