@@ -116,6 +116,7 @@ fn too_large() -> String {
 
 /// Application-managed colour: the profile pages are converted into, and how.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ManagedColor {
     /// The printer's profile.
     pub profile: PrinterProfile,
@@ -126,6 +127,18 @@ pub struct ManagedColor {
 }
 
 impl ManagedColor {
+    /// Conversion into `profile` with `intent`, without black point compensation.
+    pub fn new(profile: PrinterProfile, intent: Intent) -> Self {
+        ManagedColor { profile, intent, black_point: false }
+    }
+
+    /// Black point compensation on or off.
+    #[must_use]
+    pub fn black_point_compensation(mut self, on: bool) -> Self {
+        self.black_point = on;
+        self
+    }
+
     /// Converts sRGB pixels (RGBA, alpha kept) into the printer profile in place. A gray
     /// profile's value is written to all three channels.
     pub fn convert(&self, rgba: &mut [u8]) -> Result<(), String> {
@@ -148,6 +161,7 @@ impl ManagedColor {
 
 /// A profile installed on this computer that pages can be printed into.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct InstalledProfile {
     /// The profile's file.
     pub path: PathBuf,
@@ -155,6 +169,13 @@ pub struct InstalledProfile {
     pub name: String,
     /// Whether its device space is gray.
     pub gray: bool,
+}
+
+impl InstalledProfile {
+    /// A profile at `path` listed as `name`; `gray` is whether its device space is gray.
+    pub fn new(path: impl Into<PathBuf>, name: impl Into<String>, gray: bool) -> Self {
+        InstalledProfile { path: path.into(), name: name.into(), gray }
+    }
 }
 
 /// The folders the system keeps colour profiles in, those that exist.
@@ -170,14 +191,26 @@ pub fn profile_folders() -> Vec<PathBuf> {
             dirs.push(PathBuf::from(home).join("Library/ColorSync/Profiles"));
         }
     } else {
-        dirs.push("/usr/share/color/icc".into());
-        dirs.push("/usr/local/share/color/icc".into());
-        if let Some(home) = std::env::var_os("HOME") {
-            dirs.push(PathBuf::from(&home).join(".local/share/color/icc"));
-            dirs.push(PathBuf::from(home).join(".color/icc"));
-        }
+        dirs = linux_folders(std::env::var_os("HOME"), std::env::var_os("XDG_DATA_HOME"));
     }
     dirs.retain(|d| d.is_dir());
+    dirs
+}
+
+/// The Linux folders: the system ones, then the user's. colord reads `icc` in the user data
+/// folder (`$XDG_DATA_HOME`, else `~/.local/share`) and `~/.color/icc`; `color/icc` in the user
+/// data folder is the older spelling of the first.
+fn linux_folders(home: Option<std::ffi::OsString>, xdg_data_home: Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = vec!["/usr/share/color/icc".into(), "/usr/local/share/color/icc".into()];
+    let data_home =
+        xdg_data_home.map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| home.as_ref().map(|h| PathBuf::from(h).join(".local/share")));
+    if let Some(data_home) = data_home {
+        dirs.push(data_home.join("icc"));
+        dirs.push(data_home.join("color/icc"));
+    }
+    if let Some(home) = home {
+        dirs.push(PathBuf::from(home).join(".color/icc"));
+    }
     dirs
 }
 
@@ -200,7 +233,7 @@ pub fn installed_profiles_where(folders: &[PathBuf], allow: &dyn Fn(&Path) -> bo
         .filter_map(|path| {
             let p = PrinterProfile::read(&path).ok()?;
             let name = if p.name().is_empty() { path.file_name()?.to_string_lossy().into_owned() } else { p.name().to_string() };
-            Some(InstalledProfile { gray: p.is_gray(), name, path })
+            Some(InstalledProfile::new(path, name, p.is_gray()))
         })
         .collect();
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.path.cmp(&b.path)));
@@ -234,11 +267,22 @@ fn collect(dir: &Path, depth: u32, files: &mut Vec<PathBuf>) {
     }
 }
 
+/// `text` under Unicode's default case folding, which has no locale: sharp s, capital sharp s and
+/// SS compare equal, final and medial sigma compare equal, and dotless i stays apart from i. A
+/// letter folds to what its upper-case form folds to, one character at a time. Text is not
+/// normalised: a precomposed and a decomposed accent differ, and a dotted capital I folds to i
+/// with a dot above, not to i.
+fn fold(text: &str) -> String {
+    let one = |c: char| -> String {
+        if c == '\u{131}' { c.to_string() } else { c.to_lowercase().flat_map(char::to_uppercase).flat_map(char::to_lowercase).collect() }
+    };
+    text.chars().map(one).collect()
+}
+
 /// The installed profile `name` names: its description or its file name, ignoring case. A name
-/// spelled exactly as given wins over one that only differs by case.
+/// spelled exactly as given, a description first and then a file name, wins over one that only
+/// differs by case.
 pub fn find_installed<'a>(profiles: &'a [InstalledProfile], name: &str) -> Option<&'a InstalledProfile> {
-    // Through upper case, so that ß and SS compare equal; the lower case before it turns ẞ into ß.
-    let fold = |text: &str| text.to_lowercase().to_uppercase().to_lowercase();
     let name = name.trim();
     let folded = fold(name);
     let exactly = |text: &str| text == name;
@@ -247,7 +291,7 @@ pub fn find_installed<'a>(profiles: &'a [InstalledProfile], name: &str) -> Optio
         [p.path.file_name(), p.path.file_stem()].into_iter().flatten().any(|part| same(&part.to_string_lossy()))
     };
     let find = |wanted: &dyn Fn(&InstalledProfile) -> bool| profiles.iter().find(|p| wanted(p));
-    find(&|p| exactly(&p.name)).or_else(|| find(&|p| alike(&p.name))).or_else(|| find(&|p| file(p, &exactly))).or_else(|| find(&|p| file(p, &alike)))
+    find(&|p| exactly(&p.name)).or_else(|| find(&|p| file(p, &exactly))).or_else(|| find(&|p| alike(&p.name))).or_else(|| find(&|p| file(p, &alike)))
 }
 
 #[cfg(test)]
