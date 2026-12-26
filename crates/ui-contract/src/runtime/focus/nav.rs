@@ -1138,13 +1138,14 @@ impl State {
         false
     }
 
-    /// Whether the scope `from` lies inside a dialog, popup or window that is itself inside `scope`: a layer that put
-    /// its own stops in order when it closed (`order_regions`).
+    /// Whether the scope `from` lies inside a layer that is itself inside `scope`: a layer of any kind (a dialog, a
+    /// popup, a floating window, a menu, one with no policy), which put its own stops in order when it closed
+    /// (`order_regions`). A scope pushed outside a layer host counts as one when it is a dialog, popup or window.
     fn in_inner_layer(&self, from: Option<Id>, scope: Id) -> bool {
         let mut at = from;
         while let Some(id) = at.filter(|id| *id != scope) {
             let Some(record) = self.scopes.get(&id).or_else(|| self.last_scopes.get(&id)) else { return false };
-            if matches!(record.policy.kind, ScopeKind::Dialog | ScopeKind::Popup | ScopeKind::Window) {
+            if record.entering.is_some() || matches!(record.policy.kind, ScopeKind::Dialog | ScopeKind::Popup | ScopeKind::Window) {
                 return true;
             }
             at = record.parent;
@@ -1271,8 +1272,9 @@ fn cycle(entries: &[Entry], current: Option<&StopRec>, top: Option<Id>, forward:
 }
 
 /// Puts the stops of the innermost open scope in Tab order: the body's, then the footer's, then the header's, so a
-/// dialog's or a window's title row comes last. Within the body the scope's own stops that declare `KeyUse::tab_last`
-/// follow the others; a dialog or popup closed inside the body keeps the order it has. A pane in the page (not a layer's scope) keeps its regions in reading
+/// dialog's or a window's title row comes last. Within the body of a dialog or a popup the scope's own stops that
+/// declare `KeyUse::tab_last` follow the others; a layer closed inside the body keeps the order it has. A pane in the
+/// page (not a layer's scope) keeps its regions in reading
 /// order, as the page around it does: its header (a dock group's tabs, a section's title row) comes before its body.
 /// Inner scopes closed already and lie within one region, so they move with it. Returns how many stops the body holds,
 /// now the scope's first ones; `None` when the scope marked no body or keeps reading order.
@@ -1300,10 +1302,12 @@ pub(super) fn order_regions(state: &mut State) -> Option<usize> {
     let body = body.clamp(first, end);
     state.stops[first..end].rotate_left(body - first);
     let count = body_end.map_or(end, |body_end| body_end.clamp(body, end)) - body;
-    // Only the scope's own stops move: a layer closed inside the body has its order already, its `tab_last` stops
-    // before its footer, and stays as it is. Stable, so each half keeps its reading order.
+    // Only a dialog's or a popup's own stops move: a layer closed inside the body has its order already, its `tab_last`
+    // stops before its footer, and stays as it is; a window, a menu or a group keeps the order it has. Stable, so each
+    // half keeps its reading order.
+    let moves = state.scopes.get(&scope).is_some_and(|rec| matches!(rec.policy.kind, ScopeKind::Dialog | ScopeKind::Popup));
     let last: Vec<bool> =
-        state.stops[first..first + count].iter().map(|rec| rec.stop.keys.tab_last && !state.in_inner_layer(rec.scope, scope)).collect();
+        state.stops[first..first + count].iter().map(|rec| moves && rec.stop.keys.tab_last && !state.in_inner_layer(rec.scope, scope)).collect();
     if last.iter().any(|last| *last) {
         let body = &mut state.stops[first..first + count];
         let (mut rest, moved): (Vec<_>, Vec<_>) = body.iter().cloned().zip(last).partition(|(_, last)| !*last);
