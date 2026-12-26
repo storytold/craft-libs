@@ -36,7 +36,35 @@ mod check {
     use std::io::{self, BufRead, Read, Write};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::{Mutex, PoisonError};
     use std::time::{Duration, Instant};
+
+    /// Prints a line with every secret replaced. All output of the check goes through it, so no line can show a device id
+    /// or a folder path, including a warning or an error from the driver.
+    macro_rules! say {
+        ($($arg:tt)*) => {
+            println!("{}", redact_now(&format!($($arg)*)))
+        };
+    }
+
+    /// Text that output must not show, each with its stand-in: the raw device id and the folders, whose paths name the
+    /// user. Each is hidden as soon as it is known, so output from before a device is opened is covered too.
+    static SECRETS: Mutex<Vec<(String, &'static str)>> = Mutex::new(Vec::new());
+
+    fn hide(secret: &str, stand_in: &'static str) {
+        if !secret.is_empty() {
+            SECRETS.lock().unwrap_or_else(PoisonError::into_inner).push((secret.to_owned(), stand_in));
+        }
+    }
+
+    /// `text` with every hidden secret replaced. The longest secrets go first, so a folder inside the temporary folder
+    /// is replaced as the folder, not as its parent.
+    fn redact_now(text: &str) -> String {
+        let secrets = SECRETS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ordered: Vec<&(String, &'static str)> = secrets.iter().collect();
+        ordered.sort_by_key(|(secret, _)| std::cmp::Reverse(secret.len()));
+        ordered.into_iter().fold(text.to_owned(), |text, (secret, stand_in)| text.replace(secret.as_str(), stand_in))
+    }
 
     /// Ordered from best to worst, so the worst of several verdicts is their maximum.
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -77,23 +105,20 @@ mod check {
         platform: String,
         device: String,
         settings: Vec<String>,
-        /// Text the receipt must not show, each with its replacement: the raw device id and the folders, whose paths name the user.
-        secrets: Vec<(String, &'static str)>,
         checks: Vec<Check>,
         /// Why the run stopped before its last check, when it did.
         incomplete: Option<String>,
     }
 
     impl Summary {
-        fn new(started: String, revision: String, platform: String, self_check: Check) -> Self {
+        fn new(started: String, revision: String, platform: String) -> Self {
             Self {
                 started,
                 revision,
                 platform,
                 device: "not opened".into(),
                 settings: Vec::new(),
-                secrets: Vec::new(),
-                checks: vec![self_check],
+                checks: Vec::new(),
                 incomplete: None,
             }
         }
@@ -190,14 +215,17 @@ mod check {
     }
 
     pub fn run() {
+        // The temporary folder is the parent of every scan folder, so it is hidden before anything can print a path.
+        hide(&std::env::temp_dir().display().to_string(), "<temp folder>");
         let started = now();
-        println!("Started (UTC): {started}");
+        say!("Started (UTC): {started}");
         let revision = revision();
-        println!("Revision: {revision}");
+        say!("Revision: {revision}");
         let platform = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
+        let mut summary = Summary::new(started, revision, platform);
         let self_check = digest_self_check();
         let proceed = self_check.verdict != Verdict::Fail;
-        let mut summary = Summary::new(started, revision, platform, self_check);
+        summary.checks.push(self_check);
         if proceed && let Err(message) = session(&mut summary) {
             summary.incomplete = Some(message);
         }
@@ -233,18 +261,15 @@ mod check {
             return Err("Windows lists no installed scanner.".into());
         }
         let (id, name) = choose(&devices, std::env::args().nth(1))?;
+        // Hidden before the scanner is opened, so an error from opening it cannot show the id.
+        hide(&id, "<device id>");
         let (scanner, caps) = WindowsScanner::open(&id, &name).map_err(|e| format!("could not open the scanner: {e}"))?;
         summary.device = format!("{} (device id sha256 {})", caps.model, short_id(&id));
-        println!("Device: {}", summary.device);
-        println!("Sources: {:?}", caps.sources());
+        say!("Device: {}", summary.device);
+        say!("Sources: {:?}", caps.sources());
         let root = scratch_folder()?;
-        println!("Scan files are kept in {} under the system temporary folder; the full path is not printed.", display_name(&root));
-        // Scratch paths are replaced first, as the temporary folder is their parent.
-        summary.secrets = vec![
-            (id.clone(), "<device id>"),
-            (root.display().to_string(), "<scratch folder>"),
-            (std::env::temp_dir().display().to_string(), "<temp folder>"),
-        ];
+        hide(&root.display().to_string(), "<scratch folder>");
+        say!("Scan files are kept in {} under the system temporary folder; the full path is not printed.", display_name(&root));
         for source in [Source::Glass, Source::Feeder] {
             if caps.sources().contains(&source) {
                 summary.settings.push(match settings_for(&caps, source) {
@@ -291,7 +316,7 @@ mod check {
     /// operator picks by number. The id is not printed; its shortened SHA-256 identifies each device in the list.
     fn choose(devices: &[(String, String)], filter: Option<String>) -> Result<(String, String), String> {
         for (number, (id, name)) in devices.iter().enumerate() {
-            println!("  {}. {name} (device id sha256 {})", number + 1, short_id(id));
+            say!("  {}. {name} (device id sha256 {})", number + 1, short_id(id));
         }
         let needle = filter.map(|text| text.to_lowercase());
         let matching: Vec<usize> = devices
@@ -312,7 +337,7 @@ mod check {
             let answer = ask(&format!("Choose a scanner by number (1-{count}): "))?;
             match answer.parse::<usize>() {
                 Ok(number) if (1..=count).contains(&number) => return Ok(number - 1),
-                _ => println!("Enter a number from 1 to {count}."),
+                _ => say!("Enter a number from 1 to {count}."),
             }
         }
     }
@@ -329,7 +354,7 @@ mod check {
 
     /// Show what the operator must do, and wait for them to start (or stop with `q`).
     fn pause(instruction: &str) -> Result<(), String> {
-        println!("{instruction}");
+        say!("{instruction}");
         if ask("Press Enter to start, or type q to stop: ")?.eq_ignore_ascii_case("q") {
             return Err("stopped by the operator".into());
         }
@@ -370,7 +395,7 @@ mod check {
                     completed.fetch_max(files, Ordering::SeqCst);
                     if cancel_after_first && files >= 1 && !cancel.load(Ordering::SeqCst) {
                         cancel.store(true, Ordering::SeqCst);
-                        println!("  {} a page completed ({files} so far): cancelling after it", now());
+                        say!("  {} a page completed ({files} so far): cancelling after it", now());
                     }
                 }
             },
@@ -392,19 +417,19 @@ mod check {
     fn glass_scan(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<(Check, Settled), String> {
         let settings = settings_for(caps, Source::Glass)?;
         let folder = make_folder(root, "glass")?;
-        println!("{} glass scan: {}", now(), describe_settings(&settings));
+        say!("{} glass scan: {}", now(), describe_settings(&settings));
         let run = scan_once(scanner, settings, &folder, false)?;
-        println!("  completed files reported by the driver: {}", run.completed);
+        say!("  completed files reported by the driver: {}", run.completed);
         let settled = wait_for_scan_folders(&folder);
         let check = match &run.result {
             Ok(scan) => {
                 print_warning(scan.warning.as_deref());
-                println!("  returned {} file(s); stop: {:?}", scan.files.len(), scan.stop);
+                say!("  returned {} file(s); stop: {:?}", scan.files.len(), scan.stop);
                 judged(GLASS_PAGE, &digests_of(&scan.files), "returned")
             }
             Err(error) => Check::new(GLASS_PAGE, Verdict::Fail, error.to_string()),
         };
-        println!("{} glass scan ended", now());
+        say!("{} glass scan ended", now());
         Ok((check, settled))
     }
 
@@ -418,15 +443,15 @@ mod check {
     fn feeder_scan(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<(Vec<Check>, Settled), String> {
         let settings = settings_for(caps, Source::Feeder)?;
         let folder = make_folder(root, "feeder")?;
-        println!("{} feeder scan: {}", now(), describe_settings(&settings));
+        say!("{} feeder scan: {}", now(), describe_settings(&settings));
         let run = scan_once(scanner, settings, &folder, true)?;
-        println!("{} feeder scan ended; completed files reported by the driver: {}", now(), run.completed);
+        say!("{} feeder scan ended; completed files reported by the driver: {}", now(), run.completed);
         let settled = wait_for_scan_folders(&folder);
         let mut checks = vec![first_page(&run), cancel_check(&run)];
         let returned = match &run.result {
             Ok(scan) => {
                 print_warning(scan.warning.as_deref());
-                println!("  returned {} file(s); stop: {:?}", scan.files.len(), scan.stop);
+                say!("  returned {} file(s); stop: {:?}", scan.files.len(), scan.stop);
                 digests_of(&scan.files)
             }
             Err(_) => Vec::new(),
@@ -459,7 +484,7 @@ mod check {
                 return Settled::Pending { busy, seconds: elapsed.as_secs() };
             }
             if elapsed >= next_report {
-                println!("{} still waiting: {busy} scan folder(s) in use after {} s", now(), elapsed.as_secs());
+                say!("{} still waiting: {busy} scan folder(s) in use after {} s", now(), elapsed.as_secs());
                 next_report += PROGRESS_EVERY;
             }
             std::thread::sleep(Duration::from_secs(1));
@@ -587,7 +612,7 @@ mod check {
 
     fn print_warning(warning: Option<&str>) {
         if let Some(text) = warning {
-            println!("  warning: {text}");
+            say!("  warning: {text}");
         }
     }
 
@@ -666,7 +691,7 @@ mod check {
         let verdict = digests.iter().map(file_verdict).fold(Verdict::Pass, Verdict::max);
         let files: Vec<String> = digests.iter().map(file_line).collect();
         for line in &files {
-            println!("  {line}");
+            say!("  {line}");
         }
         let mut unchecked: Vec<&str> = digests.iter().filter(|digest| !matches!(digest.format, "PNG" | "JPEG")).map(|digest| digest.format).collect();
         unchecked.sort_unstable();
@@ -732,42 +757,34 @@ mod check {
         }
     }
 
-    /// `text` with each secret replaced by its stand-in.
-    fn redact(text: &str, secrets: &[(String, &'static str)]) -> String {
-        secrets.iter().fold(text.to_owned(), |text, (secret, stand_in)| {
-            if secret.is_empty() { text } else { text.replace(secret.as_str(), stand_in) }
-        })
-    }
-
     fn print_summary(summary: &Summary) {
-        let secrets = &summary.secrets;
         println!();
-        println!("=== WIA hardware check (paste into the PR) ===");
-        println!("Started (UTC):  {}", summary.started);
-        println!("Finished (UTC): {}", now());
-        println!("Revision:       {}", summary.revision);
-        println!("Platform:       {}", summary.platform);
-        println!("Scanner:        {}", redact(&summary.device, secrets));
+        say!("=== WIA hardware check (paste into the PR) ===");
+        say!("Started (UTC):  {}", summary.started);
+        say!("Finished (UTC): {}", now());
+        say!("Revision:       {}", summary.revision);
+        say!("Platform:       {}", summary.platform);
+        say!("Scanner:        {}", summary.device);
         for line in &summary.settings {
-            println!("Settings:       {}", redact(line, secrets));
+            say!("Settings:       {line}");
         }
         for check in &summary.checks {
-            println!("{:<12}{}: {}", check.verdict.word(), check.name, redact(&check.detail, secrets));
+            say!("{:<12}{}: {}", check.verdict.word(), check.name, check.detail);
             for line in &check.files {
-                println!("             {}", redact(line, secrets));
+                say!("             {line}");
             }
         }
         match &summary.incomplete {
-            Some(message) => println!("RESULT: NOT COMPLETED: {}", redact(message, secrets)),
+            Some(message) => say!("RESULT: NOT COMPLETED: {message}"),
             None => {
                 let result = overall(&summary.checks);
-                println!("RESULT: {result}");
+                say!("RESULT: {result}");
                 if result == "PASS WITH UNCHECKED ITEMS" {
-                    println!("        Not a failure: each NOT CHECKED line is a check this run does not make, and its reason is given above.");
+                    say!("        Not a failure: each NOT CHECKED line is a check this run does not make, and its reason is given above.");
                 }
             }
         }
-        println!("=== end ===");
+        say!("=== end ===");
     }
 
     /// Known SHA-256 values: the empty input; "abc" fed in two pieces, so the streaming path is checked; and the 56-byte

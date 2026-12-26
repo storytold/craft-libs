@@ -146,7 +146,9 @@ cargo run -p craft-scanner --example wia_hardware_check -- [part of the scanner'
 
 The revision may also come from `CRAFT_SCANNER_REV`; without either, the receipt says "not recorded". The scanner is
 chosen by part of its name, or by number. The receipt shows the scanner's model and a shortened SHA-256 of its device
-id, not the id, and no full folder path.
+id, not the id, and no full folder path. The id is hidden before the scanner is opened, and every line the run prints,
+including driver warnings and errors, has the id and the folder paths replaced, so a failure early in the run cannot
+print them either.
 
 It scans one page on the glass, then from the feeder with the scan cancelled after the first page completes. It prints
 each file returned and each kept for recovery, with its size and SHA-256 (of the bytes the library returned or
