@@ -81,6 +81,13 @@ pub(crate) fn xps_driver_named(name: &str) -> Option<bool> {
     PrinterDevice::all().ok()?.iter().find(|d| d.name() == name)?.is_xps_driver().ok()
 }
 
+/// Whether the driver of the queue `name` offers the colour option an explicit colour request asks
+/// for ([`ticket::Offered::color_option`]); `None` when no queue has that name or its
+/// PrintCapabilities can't be read.
+pub(crate) fn offers_color_named(name: &str) -> Option<bool> {
+    PrinterDevice::all().ok()?.iter().find(|d| d.name() == name).and_then(|d| driver_offers(d).color_option)
+}
+
 /// The papers of the queue `name`'s driver ([`ticket::paper_catalog`]); none when no queue has
 /// that name or its PrintCapabilities can't be read.
 pub(crate) fn papers_named(name: &str) -> Vec<PrinterPaper> {

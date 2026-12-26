@@ -534,6 +534,10 @@ pub(crate) struct Offered {
     pub duplex: Option<bool>,
     /// The colour feature (`PageOutputColor`) has an option other than Monochrome and Grayscale.
     pub color: Option<bool>,
+    /// The colour feature has the schema's `Color` option, the one an explicit colour request
+    /// ([`OutputColor::Color`]) asks for. A vendor's own colour option doesn't count: a ticket
+    /// can't ask for it by name.
+    pub color_option: Option<bool>,
     /// The colour feature has a grey option (Monochrome or Grayscale). A driver without one may
     /// still have a vendor's own grey setting, which a ticket can't ask for by name.
     pub grey: Option<bool>,
@@ -564,6 +568,7 @@ pub(crate) fn offered(capabilities_xml: &str) -> Offered {
         // A vendor's own option might be colour, so only the two schema keywords count as not.
         color: Some(options("PageOutputColor").any(|n| !named(n, "Monochrome") && !named(n, "Grayscale"))),
         grey: Some(options("PageOutputColor").any(|n| named(n, "Monochrome") || named(n, "Grayscale"))),
+        color_option: Some(options("PageOutputColor").any(|n| named(n, "Color"))),
         collate: Some(options("DocumentCollate").any(|n| named(n, "Collated"))),
         software_copies: root.children().any(unreliable_copy_provider),
         most_copies: root

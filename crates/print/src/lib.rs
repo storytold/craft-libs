@@ -1001,6 +1001,26 @@ pub fn two_sided(printer: &str) -> Option<bool> {
     }
 }
 
+/// Whether `printer`'s driver offers colour that a job can ask for, read for that one printer. On
+/// Windows, `Some(true)` when its PrintCapabilities' `PageOutputColor` feature has the schema's
+/// `Color` option, the one [`Job::set_output_color`] with [`OutputColor::Color`] asks for and a
+/// job then requires; `Some(false)` when the driver has no such option (grey only, no colour
+/// feature, or only a vendor's own colour option); `None` when they can't be read or no queue has
+/// that name. Elsewhere `None`. An app can ask for colour only where it is offered, so a driver
+/// without the option still prints with its own colour setting. It can wait on the device, so ask
+/// off the UI thread.
+pub fn offers_color(printer: &str) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        windows::offers_color_named(printer)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = printer;
+        None
+    }
+}
+
 /// Whether `printer`'s driver renders XPS itself: on Windows, `Some(true)` for v4 drivers and v3
 /// drivers with an XPS rendering filter, `Some(false)` for GDI drivers, which the XPS print API
 /// reaches through Windows' XPS-to-GDI conversion. A page with transparency can come out wrong or

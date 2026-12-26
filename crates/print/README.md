@@ -79,7 +79,7 @@ captured output.
   `GetDefaultPrinter`. `printers` also reads each driver's PrintCapabilities to report two-sided
   support, which can wait on the device (a networked printer in power save); `printer_queues`
   lists the same queues without asking any driver, so a Print dialog's list never waits on a
-  device, and `two_sided(name)` asks the driver of just the printer picked. `printer_papers(name)` lists the papers that driver offers (its PrintCapabilities'
+  device, and `two_sided(name)` asks the driver of just the printer picked; `offers_color(name)` says whether it has the colour option a job's explicit colour request names, so an app asks for colour only where it can be kept. `printer_papers(name)` lists the papers that driver offers (its PrintCapabilities'
   page sizes; empty elsewhere, where `cups::media_catalog` lists a CUPS queue's papers). A job asks the
   driver too before it is sent; `submit_cancellable` with a
   `Cancel` token lets the app stop a job still waiting on it, and a cancelled job is never

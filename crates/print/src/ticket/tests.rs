@@ -336,6 +336,28 @@ fn explicit_color_is_validated_after_a_grayscale_job() {
     assert!(driver_settings_xml(&gray, &job).unwrap().contains("PageOutputColor"));
 }
 
+/// storytold/pdfcraft#5908: an app asks for colour only where the driver offers the option an
+/// explicit colour request names, since a driver without it can't keep the request.
+#[trial]
+fn a_driver_offers_color_only_with_the_schema_color_option() {
+    let offers = |colors: &[&str]| offered(&capabilities_xml(true, colors, COLLATE));
+    assert_eq!(offers(COLOR).color_option, Some(true));
+    assert_eq!(offers(&["psk:Grayscale", "psk:Color"]).color_option, Some(true));
+    assert_eq!(offers(&["psk:Monochrome", "psk:Grayscale"]).color_option, Some(false), "grey only");
+    assert_eq!(offers(&[]).color_option, Some(false), "no colour feature");
+    assert_eq!(offered("<not xml").color_option, None);
+    assert_eq!(offered(&format!(r#"<psf:PrintTicket version="1" xmlns:psf="{NS_PSF}"/>"#)).color_option, None, "not capabilities");
+
+    // A vendor's colour option counts as colour for a grey request, but a colour request can't
+    // name it: a ticket where the driver put it in place of `Color` is refused.
+    let vendor = offers(&["psk:Monochrome", "ns0000:Color"]);
+    assert_eq!((vendor.color, vendor.color_option), (Some(true), Some(false)));
+    let mut job = Job::default();
+    job.set_output_color(Some(OutputColor::Color));
+    let replaced = ticket_xml(&job, false).replace("psk:Color", "ns0000:Color");
+    assert!(verify_job_options(&replaced, &job, 3, vendor).is_err());
+}
+
 /// A ticket written for these tests in the shape of a converted driver dialog's settings: the
 /// job-scope schema features, a custom paper with its parameters, pages per sheet, binding
 /// and a poster, a media type, a vendor's quality and the driver's private settings.
