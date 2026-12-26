@@ -417,7 +417,8 @@ fn tiny_volume_paths_keep_endpoints_and_turns() {
 ///   key where none is, a line drag moves the level, and a primary click that adds nothing passes to what lies under
 ///   the line ([`ValueLineEvents::passed`]).
 /// - Under `Draw` and `Line`, a drag off the keys and bends is a stroke and a click with no drag a one-point stroke;
-///   under `Select`, a click off the keys clears the selection (not with Shift) and a drag sweeps a box. Their
+///   under `Select`, a click off the keys clears the selection (not with Shift) and a drag sweeps a box, which picks
+///   no key the zoom hides ([`ValueLineInfo::key_cover`]). Their
 ///   surface takes the line's place: a clip's line spans its points' time, a track's or the strip's its whole band.
 /// - In every tool a key drag moves the key in time and value, a bend drag moves its bend, a secondary click on a key
 ///   or a bend reports its menu, Delete removes the focused key and Escape cancels a drag. Every time the line
@@ -585,6 +586,18 @@ impl<'a> ValueLine<'a> {
         Rect::from_center_size(self.key_center(axis, key), vec2(look.glyph, look.glyph))
     }
 
+    /// Whether the line shows its keys at this zoom. Zoomed far out a key's glyph covers seconds of time: the keys
+    /// stand on one another and over clips narrower than they are, and can be neither told apart nor grabbed where
+    /// they are. Past the zoom at which one glyph is as wide as the time the host lets a key cover
+    /// ([`ValueLineInfo::key_cover`]) the line shows without its keys (it still draws their levels), and they are back
+    /// when the view zooms in. A host that names no time shows them at every zoom.
+    fn keys_fit(&self, axis: &TimeAxis, look: &ValueLineLook) -> bool {
+        let Some(cover) = self.info.key_cover else { return true };
+        // The zoom itself, not a difference of two screen x's: those are rounded to `f32` apart, so their difference
+        // would change with the pan.
+        axis.view.points_per_second * f64::from(cover) >= f64::from(look.glyph)
+    }
+
     /// Whether a key's glyph (or a bend's handle) shows in the band.
     fn key_shown(&self, rect: Rect) -> bool {
         rect.center().x >= self.band.left() - rect.width() / 2.0 && rect.center().x <= self.band.right() + rect.width() / 2.0
@@ -720,6 +733,9 @@ impl<'a> ValueLine<'a> {
                 .cursor(CursorIcon::ResizeVertical)
                 .pointer_only("the host's bend commands change a bend without the pointer");
         }
+        if !self.keys_fit(axis, look) {
+            return;
+        }
         for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
             let rect = self.key_rect(axis, look, key);
             if !self.key_shown(rect) {
@@ -755,20 +771,22 @@ impl<'a> ValueLine<'a> {
             node.numeric = Some(level.map_or_else(|| Numeric::empty(0.0..=1.0), |value| Numeric::new(f64::from(value.clamp(0.0, 1.0)), 0.0..=1.0)));
             node.full_key(self.info.key);
         }
-        for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
-            if !self.key_shown(self.key_rect(axis, look, key)) {
-                continue;
+        if self.keys_fit(axis, look) {
+            for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
+                if !self.key_shown(self.key_rect(axis, look, key)) {
+                    continue;
+                }
+                let node = access.node(self.key_part(n), Role::BUTTON);
+                let mut name = String::with_capacity(self.name().len() + 13);
+                name.push_str(self.name());
+                name.push(' ');
+                append_time(&mut name, key.at, &axis.format);
+                node.name = Name::Text(name);
+                if self.info.selected.contains(&n) {
+                    node.selected = Some(true);
+                }
+                node.full_key(part_key(self.info.key, &format!("kf.{n}")));
             }
-            let node = access.node(self.key_part(n), Role::BUTTON);
-            let mut name = String::with_capacity(self.name().len() + 13);
-            name.push_str(self.name());
-            name.push(' ');
-            append_time(&mut name, key.at, &axis.format);
-            node.name = Name::Text(name);
-            if self.info.selected.contains(&n) {
-                node.selected = Some(true);
-            }
-            node.full_key(part_key(self.info.key, &format!("kf.{n}")));
         }
         for (bend, _) in self.shown_bends(axis, look) {
             let node = access.node(self.bend_part(bend.segment), Role::SLIDER);
@@ -847,7 +865,7 @@ impl<'a> ValueLine<'a> {
         if let Some(press) = cx.part_if_declared(self.surface_part()).map(|result| result.press) {
             note_opened(press, &mut events);
             match self.tool {
-                ValueTool::Select => self.sweep(cx, axis, &keys, press, &mut events),
+                ValueTool::Select => self.sweep(cx, axis, look, &keys, press, &mut events),
                 ValueTool::Draw | ValueTool::Line => {
                     if let Some(edit) = self.stroke(cx, axis, press, label()) {
                         events.edit = Some(edit);
@@ -934,10 +952,18 @@ impl<'a> ValueLine<'a> {
     }
 
     /// A press on the surface under `Select`: a drag sweeps a box from its press origin, and its release reports the
-    /// keys whose centres lie in the box as one change (Shift at the start adds them to the selection); a click with no
-    /// drag clears the selection, and Shift keeps it. Escape ends the box with no change. The box is the drag's grab
-    /// in the press slot, so it ends with the press. A second pass in a frame gets no new release.
-    fn sweep<C: Component>(&self, cx: &mut Cx<'_, C>, axis: &TimeAxis, keys: &[ValueKey], press: PressState, events: &mut ValueLineEvents) {
+    /// shown keys whose centres lie in the box as one change (Shift at the start adds them to the selection); a click
+    /// with no drag clears the selection, and Shift keeps it. Escape ends the box with no change. The box is the drag's
+    /// grab in the press slot, so it ends with the press. A second pass in a frame gets no new release.
+    fn sweep<C: Component>(
+        &self,
+        cx: &mut Cx<'_, C>,
+        axis: &TimeAxis,
+        look: &ValueLineLook,
+        keys: &[ValueKey],
+        press: PressState,
+        events: &mut ValueLineEvents,
+    ) {
         let mine = |drag: &mut LineDrag| drag.owner == self.owner && matches!(drag.grab, Grab::Sweep { .. });
         if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
             return;
@@ -962,7 +988,9 @@ impl<'a> ValueLine<'a> {
             PressPhase::Release { pos, click: false, .. } => {
                 let Some(LineDrag { grab: Grab::Sweep { add, origin, .. }, .. }) = cx.press_slot::<LineDrag>().take_if(mine) else { return };
                 let area = Rect::from_two_pos(origin, pos);
-                let mut picked: Vec<usize> = keys
+                // Keys the zoom hides are not under the box.
+                let pickable = if self.keys_fit(axis, look) { keys } else { &[] };
+                let mut picked: Vec<usize> = pickable
                     .iter()
                     .enumerate()
                     .take(KEYS_PER_LINE as usize)
@@ -1138,17 +1166,19 @@ impl<'a> ValueLine<'a> {
             draw.fill(&dot, look.shadow);
             draw.stroke(&dot, StrokeWidth::Medium, color);
         }
-        for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
-            let rect = self.key_rect(axis, look, key);
-            if !self.key_shown(rect) {
-                continue;
-            }
-            let selected = self.info.selected.contains(&n);
-            let color = if selected { look.selection } else { cx.resolve_part(self.key_part(n), key_look) };
-            draw.icon(rect, &keyframe_icon(KeyframeInterpolation::Linear).color(color));
-            // A ring as well as the colour, so the selection does not rest on colour alone.
-            if selected {
-                draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Thin, look.selection);
+        if self.keys_fit(axis, look) {
+            for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
+                let rect = self.key_rect(axis, look, key);
+                if !self.key_shown(rect) {
+                    continue;
+                }
+                let selected = self.info.selected.contains(&n);
+                let color = if selected { look.selection } else { cx.resolve_part(self.key_part(n), key_look) };
+                draw.icon(rect, &keyframe_icon(KeyframeInterpolation::Linear).color(color));
+                // A ring as well as the colour, so the selection does not rest on colour alone.
+                if selected {
+                    draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Thin, look.selection);
+                }
             }
         }
         if let Some(LineDrag { owner, grab: Grab::Sweep { origin, to, .. }, .. }) = cx.recall_press::<LineDrag>()

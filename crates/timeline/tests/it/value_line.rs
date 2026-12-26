@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_behavior::{CancelReason, EditEvent, Mixed, SelectionChange};
+use craft_behavior::{CancelReason, EditEvent, Mixed, MotionMode, SelectionChange};
 use craft_timeline::ui::{ClipLane, ContextTarget, LineOwner, Timeline, TimelineEdit, TimelineTool, TimelineView, ValueLineEdit, ValueTool};
 use craft_timeline::{
     ClipId, ClipInfo, FrameRate, Tick, TimeFormat, TimeRange, TimeView, TimelineModel, TrackId, TrackInfo, TrackKind, ValueBend, ValueKey,
@@ -41,6 +41,8 @@ struct Model {
     over: Option<(f64, f64)>,
     /// A third clip, without a line, listed after the second, over this time.
     next: Option<(f64, f64)>,
+    /// What the host says about how much time a key may cover before the keys hide; `None`: it says nothing.
+    key_cover: Option<Option<f32>>,
 }
 
 impl Model {
@@ -108,8 +110,13 @@ impl TimelineModel for Model {
     }
 
     fn clip_line(&self, clip: ClipId) -> Option<ValueLineInfo<'_>> {
-        (clip == ALPHA && !self.on_track)
-            .then(|| ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume").bends(&self.bends))
+        (clip == ALPHA && !self.on_track).then(|| {
+            let line = ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume").bends(&self.bends);
+            match self.key_cover {
+                Some(cover) => line.keys_hide_past(cover),
+                None => line,
+            }
+        })
     }
 
     fn track_line(&self, track: TrackId) -> Option<ValueLineInfo<'_>> {
@@ -141,6 +148,7 @@ fn panel_at(view: TimeView) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) 
         bends: Vec::new(),
         over: None,
         next: None,
+        key_cover: None,
     };
     model.redraw();
     let model = Rc::new(RefCell::new(model));
@@ -600,6 +608,8 @@ struct ToolSeen {
     inset: bool,
     tool: ValueTool,
     selected: Vec<usize>,
+    /// The time the line lets a key cover before its keys hide; `None`: the host says nothing.
+    cover: Option<f32>,
     edits: Vec<EditEvent<ValueLineEdit>>,
     picks: Vec<SelectionChange<usize>>,
     /// Every frame runs two passes: the second gets none of the frame's input.
@@ -629,7 +639,10 @@ fn tool_lane() -> (Fixture, Rc<RefCell<ToolSeen>>) {
         let points = [(seconds(LANE_START), LEVEL), (seconds(3.0), LEVEL), (seconds(5.0), LEVEL), (seconds(LANE_END), LEVEL)];
         let keys = [ValueKey::new(seconds(3.0), LEVEL), ValueKey::new(seconds(5.0), LEVEL)];
         let (tool, selected) = (seen.tool, seen.selected.clone());
-        let line_of = |id: ClipId| (id == ALPHA).then(|| ValueLineInfo::new(&points, &keys, "lane.clip.1.volume").name("Volume").selected(&selected));
+        let cover = seen.cover.or(Some(ValueLineInfo::KEY_COVER));
+        let line_of = |id: ClipId| {
+            (id == ALPHA).then(|| ValueLineInfo::new(&points, &keys, "lane.clip.1.volume").name("Volume").selected(&selected).keys_hide_past(cover))
+        };
         let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
         let out = TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
             .strip()
@@ -957,4 +970,183 @@ fn a_pen_click_beside_a_track_key_does_not_add_a_second_key_on_the_same_frame() 
     let edits = sets(&seen.borrow());
     assert!(matches!(edits.as_slice(), [ValueLineEdit::AddKey { at, .. }] if *at == seconds(7.0) + FrameRate::FPS_24.tick_of(1)), "{edits:?}");
     assert_eq!(model.borrow().keys.len(), 4);
+}
+
+/// Zoomed far out, a key's glyph covers seconds of time: keys stand on one another and over clips narrower than they
+/// are. Past a zoom the line then shows without its keys, and they are back when the view zooms in. The line itself
+/// stays, and the rule is the zoom's: a line with few keys hides them at that zoom as one with many does.
+#[trial]
+fn the_keys_of_a_line_hide_when_zoomed_far_out_and_come_back() {
+    let (mut fixture, model, _) = panel();
+    fixture.motion(MotionMode::Off);
+    let keys_shown = |fixture: &Fixture, count: usize| {
+        let tree = fixture.tree();
+        (0..count).filter(|n| !tree.find_key(&format!("timeline.clip.1.volume.kf.{n}")).is_empty()).count()
+    };
+    let line_shown = |fixture: &Fixture| !fixture.tree().find_key("timeline.clip.1.volume").is_empty();
+    let zoom = |fixture: &mut Fixture, points_per_second: f64| {
+        model.borrow_mut().view = TimeView::new(Tick::ZERO, points_per_second);
+        fixture.settle();
+    };
+    // five keys, half a second apart
+    {
+        let mut model = model.borrow_mut();
+        model.keys = (0..5).map(|n| ValueKey::new(seconds(3.0 + 0.5 * f64::from(n)), LEVEL)).collect();
+        model.redraw();
+    }
+    fixture.settle();
+    assert_eq!(keys_shown(&fixture, 5), 5, "premise: with room between them every key shows");
+    zoom(&mut fixture, POINTS_PER_SECOND / 20.0);
+    assert!(line_shown(&fixture), "premise: zoomed out the clip still shows its line");
+    assert_eq!(keys_shown(&fixture, 5), 0, "zoomed far out no key is shown");
+    zoom(&mut fixture, POINTS_PER_SECOND);
+    assert_eq!(keys_shown(&fixture, 5), 5, "zoomed back in they are shown again");
+    // two keys only: the zoom hides them as it hides many
+    {
+        let mut model = model.borrow_mut();
+        model.keys.truncate(2);
+        model.redraw();
+    }
+    fixture.settle();
+    assert_eq!(keys_shown(&fixture, 2), 2, "premise: the two keys show at the working zoom");
+    zoom(&mut fixture, POINTS_PER_SECOND / 20.0);
+    assert_eq!(keys_shown(&fixture, 2), 0, "zoomed far out the two keys hide too");
+}
+
+/// The host says how far out the keys of a line stay. A line told to let one key cover less time loses its keys sooner
+/// on the way out than one the host says nothing about, a line told to let a key cover more keeps them longer, and a
+/// line told never to hide them shows them at every zoom.
+#[trial]
+fn the_host_sets_how_far_out_the_keys_of_a_line_stay() {
+    let (mut fixture, model, _) = panel();
+    fixture.motion(MotionMode::Off);
+    const STEPS: i32 = 10;
+    // how many halvings of the zoom the two keys stay through
+    let mut steps_shown = |cover: Option<Option<f32>>| {
+        model.borrow_mut().key_cover = cover;
+        let mut shown = 0;
+        for step in 0..STEPS {
+            model.borrow_mut().view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND / f64::from(2_i32.pow(step.unsigned_abs())));
+            fixture.settle();
+            let tree = fixture.tree();
+            assert!(!tree.find_key("timeline.clip.1.volume").is_empty(), "premise: the line shows at step {step}");
+            if (0..2).any(|n| tree.find_key(&format!("timeline.clip.1.volume.kf.{n}")).is_empty()) {
+                break;
+            }
+            shown += 1;
+        }
+        shown
+    };
+    let unsaid = steps_shown(None);
+    assert!(unsaid > 0 && unsaid < STEPS, "premise: unsaid, the keys show zoomed in and hide on the way out ({unsaid} steps)");
+    let sooner = steps_shown(Some(Some(0.25)));
+    let later = steps_shown(Some(Some(4.0)));
+    let never = steps_shown(Some(None));
+    assert!(sooner < unsaid, "a key that may cover less time hides sooner: {sooner} steps, unsaid {unsaid}");
+    assert!(later > unsaid, "a key that may cover more time stays longer: {later} steps, unsaid {unsaid}");
+    assert_eq!(never, STEPS, "a line told never to hide its keys shows them at every zoom");
+}
+
+/// Whether the keys show is the zoom's alone: at the least zoom that shows them, where one glyph is about as wide as
+/// the time a key may cover, panning the view does not hide them.
+#[trial]
+fn panning_at_the_edge_zoom_does_not_hide_the_keys() {
+    let (mut fixture, model, _) = panel();
+    // No easing: each view is shown at once, at exactly the zoom set.
+    fixture.motion(MotionMode::Off);
+    // A short cover puts the edge zoom in far enough that the span is wider than the view, so the view can pan.
+    model.borrow_mut().key_cover = Some(Some(0.0625));
+    let key_shown_at = |fixture: &mut Fixture, start: Tick, points_per_second: f64| {
+        model.borrow_mut().view = TimeView::new(start, points_per_second);
+        fixture.settle();
+        fixture.by_label("Volume 00:00:03:00").map(|key| key.rect.center().x)
+    };
+    let edge = (1..=512).map(f64::from).find(|&zoom| key_shown_at(&mut fixture, Tick::ZERO, zoom).is_some());
+    let edge = edge.expect("premise: zoomed in far enough, the key shows");
+    assert!(key_shown_at(&mut fixture, Tick::ZERO, edge - 1.0).is_none(), "premise: zoomed out past it, the key hides");
+    let unpanned = key_shown_at(&mut fixture, Tick::ZERO, edge);
+    for step in 0..200 {
+        let start = Tick::from_seconds_f64(0.01 * f64::from(step));
+        let at = key_shown_at(&mut fixture, start, edge);
+        assert!(at.is_some(), "the key hides at {edge} points a second with the view panned to {start:?}");
+        assert!(step < 100 || at < unpanned, "premise: the view really pans: {at:?} and {unpanned:?}");
+    }
+}
+
+/// A cover no working zoom reaches: the keys are hidden there, as they are when zoomed far out.
+const HIDDEN_HERE: f32 = 0.01;
+
+/// The Select tool's box picks only keys that are shown: where the zoom hides them, a box over both picks none, and it
+/// is still drawn while it is dragged.
+#[trial]
+fn a_select_box_picks_no_hidden_key() {
+    let (mut fixture, seen) = tool_lane();
+    seen.borrow_mut().tool = ValueTool::Select;
+    // A box around both keys, held before its release: its corners.
+    let hold_box = |fixture: &mut Fixture, cover: Option<f32>| {
+        {
+            let mut seen = seen.borrow_mut();
+            seen.cover = cover;
+            seen.picks.clear();
+        }
+        fixture.settle();
+        let surface = fixture.by_label("Volume").expect("the line's surface is named as the line").rect;
+        let (from, to) = (on_surface(surface, 2.5, 0.95), on_surface(surface, 5.5, 0.05));
+        fixture.drag_hold_at(from, to - from);
+        fixture.frame(vec![pointer::moved(to)]);
+        (from, to)
+    };
+
+    let (_, to) = hold_box(&mut fixture, None);
+    fixture.release_at(to);
+    assert_eq!(seen.borrow().picks, vec![SelectionChange::Set(vec![0, 1])], "premise: with the keys shown the box picks both");
+
+    seen.borrow_mut().selected.clear();
+    let (from, to) = hold_box(&mut fixture, Some(HIDDEN_HERE));
+    let area = Rect::from_two_pos(from, to);
+    let drawn = painted(&fixture.frame_shapes())
+        .iter()
+        .any(|shape| matches!(shape, Shape::Rect(shape) if (shape.rect.min - area.min).length() < 2.0 && (shape.rect.max - area.max).length() < 2.0));
+    assert!(drawn, "the box is drawn while it is dragged");
+    fixture.release_at(to);
+    assert_eq!(seen.borrow().picks, vec![SelectionChange::Clear], "the box picks no hidden key");
+}
+
+/// A segment still wide enough to grip keeps its bend handle, drawn and named, where the keys are hidden.
+#[trial]
+fn a_bend_handle_stays_where_the_keys_hide() {
+    let (mut fixture, model, _) = panel();
+    model.borrow_mut().bends = vec![ValueBend::new(1, seconds(4.0), BENT)];
+    fixture.settle();
+    let dots = |fixture: &mut Fixture| painted(&fixture.frame_shapes()).iter().filter(|shape| matches!(shape, Shape::Circle(_))).count();
+    let shown = dots(&mut fixture);
+    model.borrow_mut().key_cover = Some(Some(HIDDEN_HERE));
+    fixture.settle();
+    assert!(fixture.tree().find_key("timeline.clip.1.volume.kf.0").is_empty(), "premise: the keys are hidden");
+    assert!(fixture.by_label(BEND_NAME).is_some(), "the bend keeps its access node");
+    assert!(shown > 0 && dots(&mut fixture) == shown, "the bend's dot is still painted");
+}
+
+/// A hidden key is not on screen and is not there to grab: nothing of its glyph is painted, and a drag from where it
+/// stood moves the line's level, not the key.
+#[trial]
+fn a_hidden_key_is_neither_painted_nor_grabbed() {
+    let (mut fixture, model, seen) = panel();
+    let place = Place::of(&fixture);
+    let key = place.at(3.0);
+    // Shapes no wider than a few glyphs, centred on the key: its glyph and nothing of the clip or the line.
+    let glyphs = |fixture: &mut Fixture| {
+        painted(&fixture.frame_shapes())
+            .iter()
+            .map(Shape::visual_bounding_rect)
+            .filter(|rect| (rect.center() - key).length() < 2.0 && rect.width() < 32.0 && rect.height() < 32.0)
+            .count()
+    };
+    assert!(glyphs(&mut fixture) > 0, "premise: the key's glyph is painted");
+    model.borrow_mut().key_cover = Some(Some(HIDDEN_HERE));
+    fixture.settle();
+    assert_eq!(glyphs(&mut fixture), 0, "no glyph is painted for a hidden key");
+    fixture.drag_at(key, vec2(0.0, -8.0));
+    let edit = committed(&seen.borrow());
+    assert!(matches!(edit, Some(ValueLineEdit::Level { .. })), "the drag moves the level: {edit:?}");
 }

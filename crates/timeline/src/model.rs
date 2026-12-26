@@ -228,12 +228,16 @@ pub struct ValueLineInfo<'a> {
     /// in the line ink. None by default.
     pub heard: Option<&'a [(Tick, f32)]>,
     /// The selected keys, each by its place in time order among `keys`, as the line's selection events name them;
-    /// they take the selection look. None by default.
+    /// they take the selection look where the keys show, and stay selected where the zoom hides them
+    /// ([`key_cover`](Self::key_cover)). None by default.
     pub selected: &'a [usize],
     /// The bends of the segments between points, each with its handle; none by default.
     pub bends: &'a [ValueBend],
     /// The ink of the line when it is a track's (it spans its lane); a clip's line keeps the clip line ink.
     pub ink: LineInk,
+    /// The time one key's glyph may cover, in seconds: zoomed out past it the line shows without its keys. `None`
+    /// shows the keys at every zoom.
+    pub key_cover: Option<f32>,
 }
 
 /// The ink of a track's [`ValueLineInfo`].
@@ -251,9 +255,23 @@ pub enum LineInk {
 }
 
 impl<'a> ValueLineInfo<'a> {
+    /// The time one key's glyph may cover, in seconds, unless the host says otherwise.
+    pub const KEY_COVER: f32 = 1.0;
+
     /// A line through `points` with `keys`, automation key `key`.
     pub const fn new(points: &'a [(Tick, f32)], keys: &'a [ValueKey], key: &'a str) -> Self {
-        ValueLineInfo { points, keys, name: None, key, trace: None, heard: None, selected: &[], bends: &[], ink: LineInk::Data }
+        ValueLineInfo {
+            points,
+            keys,
+            name: None,
+            key,
+            trace: None,
+            heard: None,
+            selected: &[],
+            bends: &[],
+            ink: LineInk::Data,
+            key_cover: Some(Self::KEY_COVER),
+        }
     }
 
     /// The ink of a track's line.
@@ -283,6 +301,13 @@ impl<'a> ValueLineInfo<'a> {
     /// The bends of the segments, each with its handle.
     pub const fn bends(mut self, bends: &'a [ValueBend]) -> Self {
         self.bends = bends;
+        self
+    }
+
+    /// Zoomed out until one key's glyph covers more than `seconds` of time the line shows without its keys; `None`
+    /// shows them at every zoom.
+    pub const fn keys_hide_past(mut self, seconds: Option<f32>) -> Self {
+        self.key_cover = seconds;
         self
     }
 
