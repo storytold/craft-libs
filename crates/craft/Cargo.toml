@@ -281,6 +281,10 @@ craft-artcraft-account = { workspace = true, optional = true }
 craft-artcraft-ui = { workspace = true, optional = true }
 craft-haptics = { workspace = true, optional = true }
 craft-barcode = { workspace = true, optional = true }
+craft-libvirt-xml = { workspace = true, optional = true }
+craft-ovf = { workspace = true, optional = true }
+craft-vbox = { workspace = true, optional = true }
+craft-vmx = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -752,6 +756,8 @@ latex = ["dep:craft-latex"]
 
 layers = ["dep:craft-layers"]
 
+libvirt-xml = ["dep:craft-libvirt-xml"]
+
 lottie = ["dep:craft-lottie"]
 
 machine = ["dep:craft-machine"]
@@ -847,6 +853,8 @@ opc-test-support = ["opc", "craft-opc/test-support"]
 openpgp = ["dep:craft-openpgp"]
 
 ora = ["dep:craft-ora"]
+
+ovf = ["dep:craft-ovf"]
 
 pages = ["dep:craft-pages", "keymap", "text"]
 
@@ -1117,6 +1125,8 @@ update-oci_migration = ["update", "craft-update/oci_migration"]
 
 usd = ["dep:craft-usd"]
 
+vbox = ["dep:craft-vbox"]
+
 vcard = ["dep:craft-vcard"]
 
 vectorcraft-format = ["dep:craft-vectorcraft-format"]
@@ -1167,6 +1177,8 @@ video-vp8-encode = ["video", "craft-video/vp8-encode"]
 video-vp9 = ["video", "craft-video/vp9"]
 video-vp9-decode = ["video", "craft-video/vp9-decode"]
 video-vp9-encode = ["video", "craft-video/vp9-encode"]
+
+vmx = ["dep:craft-vmx"]
 
 wasm = ["dep:craft-wasm"]
 

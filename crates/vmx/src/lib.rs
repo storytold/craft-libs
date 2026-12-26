@@ -86,6 +86,9 @@ fn is_windows_reserved_name(name: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "COM\u{00B9}"
+            | "COM\u{00B2}"
+            | "COM\u{00B3}"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -95,6 +98,9 @@ fn is_windows_reserved_name(name: &str) -> bool {
             | "LPT7"
             | "LPT8"
             | "LPT9"
+            | "LPT\u{00B9}"
+            | "LPT\u{00B2}"
+            | "LPT\u{00B3}"
     )
 }
 
@@ -195,6 +201,9 @@ pub fn read_machine(input: impl Read) -> Result<Machine, Error> {
         }
     }
     let file = file.ok_or(Error::DiskCount)?;
+    if file.contains('\u{fffd}') || (!utf8 && !file.is_ascii()) {
+        return Err(Error::InvalidEncoding);
+    }
     if !is_safe_local_filename(file) {
         return Err(Error::UnsafeDiskLocation);
     }
@@ -206,8 +215,9 @@ pub fn read_machine(input: impl Read) -> Result<Machine, Error> {
 
 /// Inspect a VMDK header or text descriptor to classify unsupported layouts before full decoding.
 pub fn check_vmdk_layout(mut disk: impl Read + Seek) -> Result<(), Error> {
+    const MAX_TEXT_DESCRIPTOR: usize = 64 * 1024;
     let mut head = Vec::new();
-    disk.by_ref().take(64 * 1024).read_to_end(&mut head)?;
+    disk.by_ref().take((MAX_TEXT_DESCRIPTOR + 1) as u64).read_to_end(&mut head)?;
     let text = if head.starts_with(b"KDMV") {
         let field = |at: usize| {
             let slice = head.get(at..at + 8)?;
@@ -217,7 +227,7 @@ pub fn check_vmdk_layout(mut disk: impl Read + Seek) -> Result<(), Error> {
         let (Some(offset), Some(size)) = (field(28), field(36)) else {
             return Err(Error::UnsupportedDiskLayout);
         };
-        if size > 128 {
+        if size == 0 || size > 128 {
             return Err(Error::UnsupportedDiskLayout);
         }
         let mut text = Vec::new();
@@ -225,6 +235,9 @@ pub fn check_vmdk_layout(mut disk: impl Read + Seek) -> Result<(), Error> {
         disk.take(size * 512).read_to_end(&mut text)?;
         text
     } else if head.starts_with(b"# Disk DescriptorFile") {
+        if head.len() > MAX_TEXT_DESCRIPTOR {
+            return Err(Error::UnsupportedDiskLayout);
+        }
         head
     } else {
         return Err(Error::UnsupportedDiskLayout);
@@ -351,9 +364,14 @@ floppy0.present = \"FALSE\"
             Err(Error::DiskCount)
         ));
         assert!(matches!(read_machine(SAMPLE.replacen("memsize", "scsi0:0.deviceType = \"rawDisk\"\nmemsize", 1).as_bytes()), Err(Error::RawDisk)));
-        for bad_path in ["../Lab Disk.vmdk", "/vmfs/volumes/x/Lab Disk.vmdk", "C:\\VMs\\Lab Disk.vmdk"] {
+        for bad_path in ["../Lab Disk.vmdk", "/vmfs/volumes/x/Lab Disk.vmdk", "C:\\VMs\\Lab Disk.vmdk", "COM\u{00B9}.vmdk"] {
             assert!(matches!(read_machine(SAMPLE.replacen("Lab Disk.vmdk", bad_path, 1).as_bytes()), Err(Error::UnsafeDiskLocation)));
         }
+        let mut invalid_utf8_disk = SAMPLE.as_bytes().to_vec();
+        let needle = b"Lab Disk.vmdk";
+        let at = invalid_utf8_disk.windows(needle.len()).position(|w| w == needle).unwrap();
+        invalid_utf8_disk[at] = 0xfc;
+        assert!(matches!(read_machine(invalid_utf8_disk.as_slice()), Err(Error::InvalidEncoding)));
         assert!(matches!(read_machine(SAMPLE.replacen("Lab Disk.vmdk", "Lab Disk.vdi", 1).as_bytes()), Err(Error::NonVmdkDisk)));
         assert!(matches!(
             read_machine(SAMPLE.replacen("firmware = \"efi\"", "firmware = \"coreboot\"", 1).as_bytes()),
@@ -398,5 +416,10 @@ floppy0.present = \"FALSE\"
         let mut oversized = sparse(&text("monolithicSparse", "ffffffff"));
         oversized.get_mut()[36..44].copy_from_slice(&u64::MAX.to_le_bytes());
         assert!(matches!(check_vmdk_layout(oversized), Err(Error::UnsupportedDiskLayout)));
+
+        // Text descriptors longer than 64 KiB must be rejected instead of silently ignoring trailing parentCID.
+        let mut huge_text = String::from("# Disk DescriptorFile\ncreateType=\"monolithicSparse\"\n");
+        huge_text.push_str(&format!("# {}\nparentCID=1234abcd\n", "x".repeat(65 * 1024)));
+        assert!(matches!(check_vmdk_layout(Cursor::new(huge_text.into_bytes())), Err(Error::UnsupportedDiskLayout)));
     }
 }

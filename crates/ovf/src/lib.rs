@@ -293,6 +293,8 @@ pub enum Error {
     InvalidDiskSize,
     #[error("text contains a character XML cannot represent")]
     InvalidXmlCharacter,
+    #[error("OVF extension prefix or namespace is invalid or collides with built-in envelope namespaces")]
+    InvalidExtension,
     #[error("invalid OVF XML: {0}")]
     Xml(String),
     #[error(transparent)]
@@ -316,6 +318,9 @@ fn is_windows_reserved_name(name: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "COM\u{00B9}"
+            | "COM\u{00B2}"
+            | "COM\u{00B3}"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -325,6 +330,9 @@ fn is_windows_reserved_name(name: &str) -> bool {
             | "LPT7"
             | "LPT8"
             | "LPT9"
+            | "LPT\u{00B9}"
+            | "LPT\u{00B2}"
+            | "LPT\u{00B3}"
     )
 }
 
@@ -580,9 +588,18 @@ pub fn scan_ova(input: &mut (impl Read + Seek), options: &OvaOptions) -> Result<
     Err(Error::InvalidArchive)
 }
 
+fn is_valid_extension_prefix(prefix: &str) -> bool {
+    const RESERVED_PREFIXES: &[&str] = &["ovf", "vssd", "rasd", "vbox", "vmw"];
+    !prefix.is_empty()
+        && !prefix.contains(':')
+        && craft_xml::is_name(prefix)
+        && !prefix.to_ascii_lowercase().starts_with("xml")
+        && !RESERVED_PREFIXES.contains(&prefix)
+}
+
 /// Generate a single-disk OVF 1.x XML descriptor referencing a `streamOptimized` VMDK disk.
 pub fn write_descriptor(spec: &ExportSpec) -> Result<String, Error> {
-    if !spec.name.chars().chain(spec.guest.chars()).all(craft_xml::is_xml_char) {
+    if !spec.system_id.chars().chain(spec.name.chars()).chain(spec.guest.chars()).all(craft_xml::is_xml_char) {
         return Err(Error::InvalidXmlCharacter);
     }
     validate_local_filename(&spec.disk_name)?;
@@ -594,8 +611,9 @@ pub fn write_descriptor(spec: &ExportSpec) -> Result<String, Error> {
     let uefi = spec.firmware == Firmware::Uefi;
     let name = craft_xml::esc(&spec.name);
     let guest = craft_xml::esc(&spec.guest);
-    let system_id = craft_xml::esc(&spec.system_id);
-    let disk_name = craft_xml::esc(&spec.disk_name);
+    let system_id_text = craft_xml::esc(&spec.system_id);
+    let system_id_attr = craft_xml::esc_attr(&spec.system_id);
+    let disk_name_attr = craft_xml::esc_attr(&spec.disk_name);
     let cpus = spec.cpus;
     let memory = spec.memory_mib;
     let capacity = spec.capacity_bytes;
@@ -607,6 +625,12 @@ pub fn write_descriptor(spec: &ExportSpec) -> Result<String, Error> {
 
     let (ext_ns_attr, ext_section) = match &spec.extension {
         Some(ext) => {
+            if !is_valid_extension_prefix(&ext.prefix) || ext.namespace.is_empty() {
+                return Err(Error::InvalidExtension);
+            }
+            if !ext.namespace.chars().chain(ext.info.chars()).all(craft_xml::is_xml_char) {
+                return Err(Error::InvalidXmlCharacter);
+            }
             let p = &ext.prefix;
             let arch = spec.architecture.as_tag();
             let fw = spec.firmware.as_tag();
@@ -614,7 +638,7 @@ pub fn write_descriptor(spec: &ExportSpec) -> Result<String, Error> {
             let vars = if uefi { format!("\n      <{p}:UefiVariables>not-exported</{p}:UefiVariables>") } else { String::new() };
             let tpm = if ext.tpm_left_out { format!("\n      <{p}:Tpm>{TPM_LEFT_OUT}</{p}:Tpm>") } else { String::new() };
             (
-                format!("\n          xmlns:{p}=\"{}\"", craft_xml::esc(&ext.namespace)),
+                format!("\n          xmlns:{p}=\"{}\"", craft_xml::esc_attr(&ext.namespace)),
                 format!(
                     "\n    <{p}:MachineSection ovf:required=\"false\">\n      <Info>{info}</Info>\n      <{p}:Architecture>{arch}</{p}:Architecture>\n      <{p}:Firmware>{fw}</{p}:Firmware>\n      <{p}:Guest>{guest}</{p}:Guest>{vars}{tpm}\n    </{p}:MachineSection>"
                 ),
@@ -631,13 +655,13 @@ pub fn write_descriptor(spec: &ExportSpec) -> Result<String, Error> {
           xmlns:rasd="{RASD_NS}"
           xmlns:vbox="http://www.virtualbox.org/ovf/machine"
           xmlns:vmw="{VMW_NS}"{ext_ns_attr}>
-  <References><File ovf:id="file1" ovf:href="{disk_name}" ovf:size="{length}"/></References>
+  <References><File ovf:id="file1" ovf:href="{disk_name_attr}" ovf:size="{length}"/></References>
   <DiskSection>
     <Info>Virtual disks</Info>
     <Disk ovf:diskId="disk1" ovf:fileRef="file1" ovf:capacity="{capacity}" ovf:capacityAllocationUnits="byte"
           ovf:format="http://www.vmware.com/interfaces/specifications/vmdk.html#streamOptimized"/>
   </DiskSection>
-  <VirtualSystem ovf:id="{system_id}">
+  <VirtualSystem ovf:id="{system_id_attr}">
     <Info>Powered-off {label} machine for {boot} boot</Info>
     <Name>{name}</Name>
     <OperatingSystemSection ovf:id="1">
@@ -649,7 +673,7 @@ pub fn write_descriptor(spec: &ExportSpec) -> Result<String, Error> {
       <System>
         <vssd:ElementName>Virtual Hardware Family</vssd:ElementName>
         <vssd:InstanceID>0</vssd:InstanceID>
-        <vssd:VirtualSystemIdentifier>{system_id}</vssd:VirtualSystemIdentifier>
+        <vssd:VirtualSystemIdentifier>{system_id_text}</vssd:VirtualSystemIdentifier>
         <vssd:VirtualSystemType>virtualbox-2.2</vssd:VirtualSystemType>
       </System>
       <Item>
@@ -801,6 +825,22 @@ mod tests {
 
         let inspected = inspect_descriptor(xml.as_bytes(), &opts).unwrap();
         assert_eq!(inspected.machine, Some(desc.declared));
+
+        // Quotes in system_id are attribute-escaped so the descriptor parses cleanly.
+        let quoted = ExportSpec::new("vm\"1", "Quoted", "Linux", Architecture::X86_64, Firmware::Bios);
+        let quoted_xml = write_descriptor(&quoted).unwrap();
+        assert!(read_single_disk_descriptor(quoted_xml.as_bytes(), &InspectOptions::default()).is_ok());
+
+        // Built-in or invalid extension prefixes must be rejected.
+        for bad_prefix in ["ovf", "vssd", "rasd", "vbox", "vmw", "xmlbad", "bad:prefix", ""] {
+            let bad = ExportSpec::new("vm-1", "Bad", "Linux", Architecture::X86_64, Firmware::Bios).with_extension(ExportExtension::new(
+                bad_prefix,
+                "urn:vendor",
+                "Settings",
+                false,
+            ));
+            assert!(matches!(write_descriptor(&bad), Err(Error::InvalidExtension)), "prefix={bad_prefix:?}");
+        }
     }
 
     #[test]
@@ -829,6 +869,8 @@ mod tests {
             "CON.vmdk",
             "nul.vdi",
             "LPT1",
+            "COM\u{00B9}.vmdk",
+            "LPT\u{00B3}.vdi",
             too_long.as_str(),
         ] {
             assert!(validate_local_filename(bad).is_err(), "{bad:?}");

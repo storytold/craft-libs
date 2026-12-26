@@ -267,6 +267,8 @@ pub use craft_kra as kra;
 pub use craft_latex as latex;
 #[cfg(feature = "layers")]
 pub use craft_layers as layers;
+#[cfg(feature = "libvirt-xml")]
+pub use craft_libvirt_xml as libvirt_xml;
 #[cfg(feature = "lottie")]
 pub use craft_lottie as lottie;
 #[cfg(feature = "machine")]
@@ -329,6 +331,8 @@ pub use craft_opc as opc;
 pub use craft_openpgp as openpgp;
 #[cfg(feature = "ora")]
 pub use craft_ora as ora;
+#[cfg(feature = "ovf")]
+pub use craft_ovf as ovf;
 #[cfg(feature = "pages")]
 pub use craft_pages as pages;
 #[cfg(feature = "palette")]
@@ -482,6 +486,8 @@ pub use craft_ui as ui;
 pub use craft_update as update;
 #[cfg(feature = "usd")]
 pub use craft_usd as usd;
+#[cfg(feature = "vbox")]
+pub use craft_vbox as vbox;
 #[cfg(feature = "vcard")]
 pub use craft_vcard as vcard;
 #[cfg(feature = "vectorcraft-format")]
@@ -490,6 +496,8 @@ pub use craft_vectorcraft_format as vectorcraft_format;
 pub use craft_vectordrawable as vectordrawable;
 #[cfg(feature = "video")]
 pub use craft_video as video;
+#[cfg(feature = "vmx")]
+pub use craft_vmx as vmx;
 #[cfg(feature = "wasm")]
 pub use craft_wasm as wasm;
 #[cfg(feature = "wayland")]

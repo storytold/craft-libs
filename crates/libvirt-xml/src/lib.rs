@@ -136,6 +136,8 @@ pub enum Error {
     EncryptedDisk,
     #[error("libvirt disks with backing files are not supported")]
     BackingStoreUnsupported,
+    #[error("libvirt disks with external data stores are not supported")]
+    ExternalDataStoreUnsupported,
     #[error("invalid disk boot order in libvirt domain XML")]
     InvalidBootOrder,
     #[error("duplicate disk boot order in libvirt domain XML")]
@@ -265,6 +267,15 @@ fn parse_disks(devices: &El) -> Result<Vec<DiskSpec>, Error> {
             None => None,
         };
         let source = disk.child("source").ok_or(Error::Malformed)?;
+        if source.child("encryption").is_some() {
+            return Err(Error::EncryptedDisk);
+        }
+        if source.child("dataStore").is_some() || disk.child("dataStore").is_some() {
+            return Err(Error::ExternalDataStoreUnsupported);
+        }
+        if source.attr("fdgroup").is_some() {
+            return Err(Error::NonFileDisk);
+        }
         let raw_file = source.attr("file").ok_or(Error::NonFileDisk)?;
         let path = validate_local_disk_path(raw_file)?;
         if !seen_paths.insert(path.clone()) {
@@ -537,5 +548,32 @@ mod tests {
             let unc_xml = GNOME_BOXES_XML.replace("/home/user/.local/share/gnome-boxes/images/fedora42", share);
             assert!(matches!(read_domain(Cursor::new(unc_xml)), Err(Error::NetworkOrDevicePath)), "share={share}");
         }
+    }
+
+    #[test]
+    fn rejects_source_encryption_external_datastore_and_fdgroup() {
+        let source_enc = r#"<domain type='kvm'>
+          <name>EncSource</name>
+          <memory unit='MiB'>512</memory>
+          <os><type arch='x86_64'>hvm</type></os>
+          <devices><disk type='file' device='disk'><driver type='qcow2'/><source file='/tmp/a.qcow2'><encryption format='luks'/></source></disk></devices>
+        </domain>"#;
+        assert!(matches!(read_domain(Cursor::new(source_enc)), Err(Error::EncryptedDisk)));
+
+        let ext_data = r#"<domain type='kvm'>
+          <name>ExtData</name>
+          <memory unit='MiB'>512</memory>
+          <os><type arch='x86_64'>hvm</type></os>
+          <devices><disk type='file' device='disk'><driver type='qcow2'/><source file='/tmp/a.qcow2'><dataStore><source file='/tmp/a.raw'/></dataStore></source></disk></devices>
+        </domain>"#;
+        assert!(matches!(read_domain(Cursor::new(ext_data)), Err(Error::ExternalDataStoreUnsupported)));
+
+        let fdgroup = r#"<domain type='kvm'>
+          <name>FdGroup</name>
+          <memory unit='MiB'>512</memory>
+          <os><type arch='x86_64'>hvm</type></os>
+          <devices><disk type='file' device='disk'><driver type='raw'/><source file='/tmp/display.raw' fdgroup='disk1'/></disk></devices>
+        </domain>"#;
+        assert!(matches!(read_domain(Cursor::new(fdgroup)), Err(Error::NonFileDisk)));
     }
 }
