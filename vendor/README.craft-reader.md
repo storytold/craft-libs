@@ -38,6 +38,12 @@ unresolvable `usecmap` and an unparseable tail are skipped instead of discarding
 CMap. Its tests `tests::bad_bfchar_entry_is_skipped` and `tests::unresolvable_usecmap_is_skipped`
 come with it. One local patch: a binary `usecmap` counts against the 16-level nesting limit
 as a text one does, so a self-referencing binary CMap stops instead of overflowing the stack.
+PdfCraft #7778 (storytold/pdfcraft#6740) was open in PdfCraft when it was ported; its comments
+keep the label `PdfCraft patch (5)`. Where `bfchar`/`bfrange` mappings overlap (calibre's
+ToUnicode maps do), the lookup searches disjoint pieces of them, each owned by the mapping
+declared last, as pdf.js and poppler read them; before, the binary search could miss every
+range holding a code and its text was lost. Maps without overlaps are unchanged. Tests:
+`tests::overlapping_bfranges_are_all_found` and `tests::a_later_overlapping_mapping_wins`.
 Consuming workspaces need a `hayro-cmap` patch entry beside the other Hayro entries.
 
 `hayro-postscript` 0.1.0 is the crates.io package (upstream revision
