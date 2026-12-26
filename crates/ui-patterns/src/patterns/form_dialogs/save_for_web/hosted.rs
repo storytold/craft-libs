@@ -120,7 +120,9 @@ impl HostedSaveForWeb {
         self
     }
 
-    /// The formats the host encodes, in list order.
+    /// The formats the host encodes, in list order: [`WebFormat::STANDARD`] unless set or when empty. Add
+    /// [`WebFormat::Avif`] only when the app can write it. The dialog asks for no others: see
+    /// [`SaveForWebDialog::formats`].
     #[must_use]
     pub fn formats(mut self, formats: Vec<WebFormat>) -> Self {
         self.formats = formats;
@@ -241,6 +243,7 @@ impl HostedSaveForWeb {
             size,
             options: SaveForWebOptions::default(),
             presets: Vec::new(),
+            formats: WebFormat::STANDARD.to_vec(),
             animation: None,
             remember: None,
             pictures: WebPictures::new().original(original),
@@ -259,7 +262,6 @@ impl HostedSaveForWeb {
             view: WebView::default(),
             path: None,
             document: WebDocument::default(),
-            formats: WebFormat::ALL.to_vec(),
             color_tables: COLOR_TABLES.to_vec(),
             marks: TableMarks::default(),
             browser: BrowserPreview::default(),
@@ -379,6 +381,7 @@ fn parsed<T: serde::de::DeserializeOwned>(field: &str, value: &Value) -> Result<
 
 impl HostedSaveForWeb {
     fn finish(&mut self, action: FinishAction) -> Option<SaveForWebResult> {
+        self.options.keep_to(WebFormat::offered(&self.formats));
         let path = match action {
             FinishAction::Done => None,
             FinishAction::Save => {
@@ -389,6 +392,13 @@ impl HostedSaveForWeb {
                     }
                     return None;
                 };
+                if super::named_for_another(&path, self.options.format) {
+                    self.path = None;
+                    self.requests.clear_path_answers(super::SAVE_PATH_KEY);
+                    self.requests.request_path(save_request(&self.name, self.options.format));
+                    self.saving = true;
+                    return None;
+                }
                 Some(path)
             }
         };
@@ -403,6 +413,7 @@ impl StackDialog for HostedSaveForWeb {
     /// answered the save request with a path, as the dialog's own Save… does: without a path it asks for the file
     /// dialog as Save… does and answers none. A pending variant holds the confirmation until the choice resolves.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
+        self.options.keep_to(WebFormat::offered(&self.formats));
         self.refused_after_variant = None;
         if let Some((_, result)) = self.accepted_after_variant.take() {
             return Some(result);
@@ -513,7 +524,9 @@ impl StackDialog for HostedSaveForWeb {
             }
             "preset" => {
                 let name = value.as_str().ok_or_else(rejected)?;
-                let preset = self.presets.iter().find(|preset| preset.name == name).ok_or_else(rejected)?;
+                let offered = WebFormat::offered(&self.formats);
+                let listed = |preset: &&WebPreset| preset.name == name && offered.contains(&preset.options.format);
+                let preset = self.presets.iter().find(listed).ok_or_else(rejected)?;
                 apply_preset(&mut self.options, preset);
                 self.restore_if_reduced(before);
                 Ok(())
@@ -573,6 +586,16 @@ impl StackDialog for HostedSaveForWeb {
                 let mut link = LinkedSize::new(self.size);
                 self.options.apply_size(&mut link);
                 self.options.constrain(&mut link, constrain);
+                Ok(())
+            }
+            // Only a format the list offers.
+            "format" => {
+                let format = parsed(field, &value)?;
+                if !WebFormat::offered(&self.formats).contains(&format) {
+                    return Err(rejected());
+                }
+                self.options.format = format;
+                self.restore_if_reduced(before);
                 Ok(())
             }
             "percent" => {
@@ -696,6 +719,7 @@ impl StackDialog for HostedSaveForWeb {
             }
         }
         if let Some(request) = shown.requests.take_path() {
+            self.path = None;
             self.requests.request_path(request);
             self.saving = true;
         }
