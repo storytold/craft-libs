@@ -2136,6 +2136,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
 
+### craft-ui-widgets: the wheel over a tab strip with no hidden tabs scrolls the page
+
+- A `TabStrip` with `wheel_browse` takes a turn of the wheel only while a tab is hidden in its direction. With every tab
+  in sight, or at its first or last tab, a new turn scrolls the region around the strip (storytold/craft-libs#7314).
+- The wheel now reaches the last tabs of a strip whose tabs keep their whole titles.
+- craft-ui-contract: `Collection::wheel_room` states how far a collection that takes the wheel itself can still move.
+
 ### craft-draw: the Shape bar's Weight keeps a typed unit
 
 - `ShapeBar::weight_unit` shows the Line's Weight in a unit, and `ShapeBarOutput::weight_unit` reports the unit a typed
