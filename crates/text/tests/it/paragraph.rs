@@ -397,7 +397,13 @@ fn position_enter_on_the_tabs_page_sets_once_in_the_first_edit_frame() {
         ]);
         assert!(fixture.passes() > 1);
         assert!(dialog.borrow_mut().take_ok().is_none());
+        // The click takes the first frame. Rerun the frame that receives the held keys too.
+        discard.set(true);
+        fixture.frame(Vec::new());
+        assert!(fixture.passes() > 1);
+        assert!(dialog.borrow_mut().take_ok().is_none());
         fixture.frame(vec![key_release(Key::A, Modifiers::COMMAND), key_release(Key::Enter, Modifiers::NONE)]).idle(3);
+        assert!(dialog.borrow_mut().take_ok().is_none());
         fixture.key(Key::Enter, Modifiers::NONE);
         let stops = dialog.borrow_mut().take_ok().expect("next Enter is OK").tabs.unwrap().stops;
         assert_eq!(stops.len(), 1);
