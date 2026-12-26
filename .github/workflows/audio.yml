@@ -77,10 +77,10 @@ jobs:
       - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:
           toolchain: stable
-      - run: cargo test -p craft-audio --no-default-features --features lossless-encode --locked
-      - run: cargo test -p craft-audio --no-default-features --features pcm-encode --locked --lib
-      - run: cargo test -p craft-audio --no-default-features --features flac-encode --locked --lib
-      - run: cargo test -p craft-audio --no-default-features --features decode-native --locked
+      - run: cargo test -p craft-audio --no-default-features --features lossless-encode --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
+      - run: cargo test -p craft-audio --no-default-features --features pcm-encode --locked --lib --config .config/cargo-dev.toml --config .config/cargo-ci.toml
+      - run: cargo test -p craft-audio --no-default-features --features flac-encode --locked --lib --config .config/cargo-dev.toml --config .config/cargo-ci.toml
+      - run: cargo test -p craft-audio --no-default-features --features decode-native --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
   test:
     timeout-minutes: 20
     name: Audio tests with ffmpeg oracles and the Opus conformance vectors
