@@ -126,17 +126,17 @@ impl Backend {
 
     /// Makes document `doc`'s next write replace `left`. False when another window of the app changed or removed `left`
     /// in the settings item or in browser storage since this one read it: the draft is that window's, and this one does
-    /// not restore it.
-    pub(super) fn adopt(&self, doc: u64, left: &Leftover) -> bool {
+    /// not restore it. An error when browser storage cannot be read again to tell.
+    pub(super) fn adopt(&self, doc: u64, left: &Leftover) -> Result<bool, String> {
         match (self, &left.origin) {
             #[cfg(not(target_arch = "wasm32"))]
             (Backend::Recovery(store), Origin::Recovery(entry)) => {
                 store.adopt(doc, entry);
-                true
+                Ok(true)
             }
-            (Backend::Settings(settings), Origin::Settings(left)) => settings.adopt(doc, left),
-            (Backend::Items(items), Origin::Items(left)) => items.adopt(doc, left),
-            _ => true,
+            (Backend::Settings(settings), Origin::Settings(left)) => Ok(settings.adopt(doc, left)),
+            (Backend::Items(items), Origin::Items(left)) => items.adopt(doc, left).map_err(|error| error.to_string()),
+            _ => Ok(true),
         }
     }
 

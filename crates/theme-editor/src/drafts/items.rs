@@ -75,17 +75,14 @@ impl ItemsBox {
     }
 
     /// Adopts the record `left` for document `doc`, so the document's discard removes it. False when another tab has
-    /// changed or removed the record since this one read it.
-    pub(super) fn adopt(&self, doc: u64, left: &HeldItem) -> bool {
-        let there = match self.items.get(&left.key) {
-            Ok(now) => now.as_ref() == Some(&left.text),
-            // An item that cannot be read does not tell that the record changed.
-            Err(_) => true,
-        };
+    /// changed or removed the record since this one read it. An error when the item cannot be read now: `left` may be an
+    /// older record then, so it is not adopted.
+    pub(super) fn adopt(&self, doc: u64, left: &HeldItem) -> io::Result<bool> {
+        let there = self.items.get(&left.key)?.as_ref() == Some(&left.text);
         if there {
             lock(&self.held).insert(doc, left.clone());
         }
-        there
+        Ok(there)
     }
 
     /// Removes the record `left`, unless another tab wrote one there since or a document of this run has its key. False

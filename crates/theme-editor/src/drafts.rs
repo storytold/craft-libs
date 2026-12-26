@@ -320,7 +320,8 @@ impl Drafts {
     /// record's key is adopted, so the session's next write replaces it; an older record of the same theme is removed,
     /// and so is a record no session comes from, with a note. A record that cannot be read now stays for the next run.
     /// A record in the settings item or in browser storage that another window of the app has changed, moved or removed
-    /// since this one read it is left to that window.
+    /// since this one read it is left to that window. A record in browser storage is read once more to tell; when that
+    /// read fails, the record stays for a later restore, with a note.
     pub fn restore(&mut self, files: &dyn Files) -> Vec<ThemeSession> {
         let mut restored: Vec<ThemeSession> = Vec::new();
         for left in self.store.leftovers(files) {
@@ -339,8 +340,13 @@ impl Drafts {
                 continue;
             }
             let doc = self.doc(session.key());
-            if !self.store.adopt(doc, &left) {
-                continue;
+            match self.store.adopt(doc, &left) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    self.set_note(None, format!("A theme draft could not be restored: {error}"));
+                    continue;
+                }
             }
             self.timer.mark_autosaved(doc, session.revision());
             restored.push(session);
@@ -484,7 +490,7 @@ impl Drafts {
         }
     }
 
-    /// What the last failed write or removal said, once.
+    /// What the last failed write, removal or restore said, once.
     pub fn take_note(&mut self) -> Option<String> {
         self.note.take().map(|(_, note)| note)
     }
