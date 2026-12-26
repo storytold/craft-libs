@@ -983,6 +983,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
   component is such a face.
 
+### craft-ui-panels, craft-ui-patterns: the canvas's bottom edge resizes every row under it
+
+- Dragging the divider under the canvas of a `DockArea` makes all the rows below it taller or lower, each in proportion
+  to its height and within its limits. Before, only the row that touches the canvas grew. Columns side by side below
+  it change by the same height, each shared among its own rows. Rows beyond a side-by-side split that holds the canvas
+  keep their height. The keys and the divider's range follow. A divider between two rows moves as before.
+- `FrameRules::canvas` names the canvas for a host that builds its own rules. Without it nothing changes.
+
 ### craft-layers: a layer with Lock all on says why its blend mode, Opacity and Fill are greyed
 
 - When an app greys these controls (`LayerProperties::editable` false) on a layer with Lock all on, their tooltip names
@@ -1222,6 +1230,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A bar takes its lane and takes presses only along an axis whose content overflows. The horizontal bar of a body
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
+
+### craft-draw: Add Anchor's ⌥ drag from an anchor copies its subpath
+
+- Under `BezierTool::AddAnchor` a drag from an anchor with only ⌥ held moves a copy of the anchor's subpath, as one from
+  a segment does. It used to do nothing. `PathEdit::DuplicateSubpath` has the anchor the drag began on in `grabbed`
+  (`None` for a segment), for a host that names the two steps differently.
 
 ### craft-dialogs, craft-ui-contract, craft-ui-shell, craft-window: a floating document window stays in front of the main window
 
@@ -2136,6 +2150,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
 
+### craft-text: a styles panel can duplicate "No character style"
+
+- `TextStylesPanel::duplicate_none` enables Duplicate for character style 0 in the footer, the panel menu and the row's
+  menu, and lets its row be dragged onto New in a panel with `highlighting`. Style Options, Delete and Redefine stay
+  disabled for that row. Off by default.
+
 ### craft-draw: the Shape bar's Weight keeps a typed unit
 
 - `ShapeBar::weight_unit` shows the Line's Weight in a unit, and `ShapeBarOutput::weight_unit` reports the unit a typed
@@ -2223,6 +2243,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   `ViewportBuilder::with_owner`), and an app-modal one asks for `with_modal`. On Windows the dialog stays
   above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
   dialog disables the window while it is shown. Other platforms are unchanged.
+
+### craft-draw: several selected artboards show no handles
+
+- `ArtboardOverlay`: under rules without `multi_select`, several selected boards have no handles. A drag of a label, the
+  content or an edge of one of them moves them all. Every selected board is exposed as selected in the accessibility
+  tree, not only the active one.
 
 ### craft-draw: a drag with a path tool keeps the cursor of its press
 
@@ -2450,6 +2476,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
   pickers' "Mixed". A mixed select now reads that word as its accessible value instead of an empty one.
+
+### craft-text: Enter over an emptied size in the type bar takes the smallest size
+
+- `TypeBar`'s size field, emptied and committed with Enter, sets the bar's smallest size (0.01 pt) as one edit and
+  reports nothing. Before, it kept the size. Leaving the emptied field another way still keeps it
+  (storytold/photocraft#28401).
 
 ### craft-text: the styles panels can select several styles for Delete alone
 
@@ -3622,6 +3654,16 @@ Breaking (migrate as shown):
   above Case. The kerning menu has only Metrics and Optical.
 - `CharacterValues::upright_roman` and `CharacterChange::UprightRoman` carry the Roman alignment: `true` stands the
   letters upright in vertical type.
+
+### craft-text: the style options editor can set the scales and the language
+
+- `StyleAttribute` has `VerticalScale`, `HorizontalScale` and `Language`, which an app lists in its rows as it does
+  Kerning. They have no include check: a scale the style does not define is a blank field, and the Language list reads
+  "Multiple". Typing or picking sets the attribute. Emptying a scale reports `StyleOptionsChange::Include` with `on`
+  false.
+- The scales take whole numbers from 0 to 1000 %. Vertical scale, Horizontal scale and Baseline shift share one line when
+  they follow each other, and a line stands above Language.
+- `TextStyleOptions::languages` gives the list its `(tag, name)` pairs. Without them there is no Language row.
 
 ### Windows tool windows
 

@@ -533,7 +533,7 @@ fn a_scale_about_the_reference_point_keeps_it_still() {
 
     let opposite = dragged(p(100.0, 50.0), p(150.0, 75.0), Mods { alt: true, ..Mods::NONE }, &rules);
     assert!(near(opposite.quad[0], start.quad[0]));
-    assert!(!near(opposite.pivot, start.pivot));
+    assert!(near(opposite.pivot, start.pivot), "a point on none of the nine places stays also when the box scales about a corner");
 
     let edge = dragged(p(100.0, 25.0), p(150.0, 25.0), Mods::NONE, &rules);
     let factor = (edge.quad[1].x - start.pivot.x) / (start.quad[1].x - start.pivot.x);
@@ -582,6 +582,96 @@ fn a_distorted_boxs_centre_is_one_point_for_the_picker_and_the_relative_fields()
     assert!(near(held.pivot, held.quad[0]));
 }
 
+/// Measured in the reference application (storytold/photocraft#28331).
+#[test]
+fn a_reference_point_off_the_centre_stays_or_goes_with_its_corner_or_edge() {
+    let rect = Rect::new(200.0, 200.0, 700.0, 500.0);
+    let from = |pivot: Point| BoxState { pivot, ..BoxState::from_rect(rect) };
+    let distort = |start: &BoxState, corner: u8, by: Vec2| dragged_in(start, BoxPart::Corner(corner), by, TransformMode::Distort);
+    let (inward, right_in) = (Vec2::new(100.0, 50.0), Vec2::new(-100.0, 50.0));
+
+    let free = from(p(300.0, 260.0));
+    let skewed = drag(&free, &free, BoxPart::Edge(0), p(450.0, 200.0), p(550.0, 200.0), Mods::CMD, &BoxRules::default());
+    let scaled = dragged_in(&free, BoxPart::Corner(2), Vec2::new(100.0, 60.0), TransformMode::Free);
+    let outside = from(p(800.0, 100.0));
+    for (start, end) in [(&free, distort(&free, 0, inward)), (&free, skewed), (&free, scaled), (&outside, distort(&outside, 1, right_in))] {
+        assert_ne!(end.quad, start.quad);
+        assert_eq!(end.pivot, start.pivot, "{end:?}");
+    }
+
+    let top = distort(&from(p(450.0, 200.0)), 0, inward);
+    assert!(near(top.pivot, p(500.0, 225.0)), "{top:?}");
+    let right = distort(&from(p(700.0, 350.0)), 1, right_in);
+    assert!(near(right.pivot, p(650.0, 375.0)), "{right:?}");
+    assert!(near(right.origin_of_pivot(rect), p(700.0, 350.0)), "the relative fields count from the edge's middle");
+    let corner = distort(&from(p(200.0, 200.0)), 0, inward);
+    assert!(near(corner.pivot, corner.quad[0]), "{corner:?}");
+    assert!(near(corner.origin_of_pivot(rect), rect.origin()));
+}
+
+/// The best fit of the corners of a box this flat does not meet the middles of its edges.
+#[test]
+fn an_edges_middle_of_a_flattened_distorted_box_counts_from_that_edges_middle() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    for height in [0.0, 1e-11] {
+        let flat = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(80.0, height), p(0.0, height)], p(0.0, 0.0));
+        for (place, want) in [(Anchor9::Top, p(50.0, 0.0)), (Anchor9::Bottom, p(50.0, 50.0)), (Anchor9::Right, p(100.0, 25.0))] {
+            let origin = BoxState { pivot: flat.point_at(place), ..flat }.origin_of_pivot(rect);
+            assert!(near(origin, want), "{place:?} at height {height}: {origin:?}");
+        }
+    }
+}
+
+/// The free point no longer goes with the box, so it can lie past the horizon of the box's perspective.
+#[test]
+fn a_distorted_box_scales_evenly_about_a_reference_point_anywhere() {
+    let start = BoxState::new([p(300.0, 200.0), p(400.0, 200.0), p(700.0, 500.0), p(0.0, 500.0)], p(0.0, 0.0));
+    for pivot in [p(350.0, -400.0), p(2000.0, 90.0), p(320.0, 260.0), start.point_at(Anchor9::Top), start.quad[2]] {
+        let start = BoxState { pivot, ..start };
+        let half = start.scaled_about_pivot(0.5, 0.5);
+        assert!(half.quad.iter().zip(start.quad).all(|(a, b)| near(*a, pivot.midpoint(b))), "{half:?}");
+        assert_eq!(half.pivot, pivot);
+
+        let rules = BoxRules::default().with_scale_origin(ScaleOrigin::Reference);
+        let press = start.quad[0];
+        let dragged = drag(&start, &start, BoxPart::Corner(0), press, pivot.midpoint(press), Mods::NONE, &rules);
+        assert!(dragged.quad.iter().zip(half.quad).all(|(a, b)| near(*a, b)), "{dragged:?}");
+    }
+
+    // Folded over so that its left and right sides cancel out.
+    let folded = BoxState::new([p(0.0, 150.0), p(100.0, 150.0), p(100.0, 100.0), p(0.0, 200.0)], p(20.0, 20.0));
+    let half = folded.scaled_about_pivot(0.5, 0.5);
+    assert!(half.quad.iter().zip(folded.quad).all(|(a, b)| near(*a, folded.pivot.midpoint(b))), "{half:?}");
+    let rules = BoxRules::default().with_scale_origin(ScaleOrigin::Reference);
+    let press = folded.quad[0];
+    let dragged = drag(&folded, &folded, BoxPart::Corner(0), press, folded.pivot.midpoint(press), Mods::NONE, &rules);
+    assert!(dragged.quad.iter().zip(half.quad).all(|(a, b)| near(*a, b)), "{dragged:?}");
+}
+
+/// The sides of a distorted box lean against its axes, so the middle of an edge is off the axis through its own corner.
+#[test]
+fn a_drag_of_a_distorted_side_with_the_reference_point_on_it_scales_nothing_across_it() {
+    let rules = BoxRules::default().with_scale_origin(ScaleOrigin::Reference);
+    let quad = [p(0.0, 0.0), p(100.0, 0.0), p(100.0, 120.0), p(0.0, 100.0)];
+    let by = Vec2::new(3.0, -10.0);
+    for i in 0..4u8 {
+        let (a, b) = (quad[usize::from(i)], quad[(usize::from(i) + 1) % 4]);
+        for (pivot, far) in [(a, (i + 1) % 4), (b, i)] {
+            let start = BoxState::new(quad, pivot);
+            for mods in [Mods::NONE, Mods::SHIFT] {
+                let press = a.midpoint(b);
+                let edge = drag(&start, &start, BoxPart::Edge(i), press, press + by, mods, &rules);
+                assert_eq!(edge, start, "edge {i} about {pivot:?}");
+            }
+            // The other corner of the side: it scales along the side alone, so that side stays on its line.
+            let press = quad[usize::from(far)];
+            let corner = drag(&start, &start, BoxPart::Corner(far), press, press + by, Mods::SHIFT, &rules);
+            let across_kept = |q: Point, s: Point| if i % 2 == 0 { (q.y - s.y).abs() } else { (q.x - s.x).abs() } < 5.0;
+            assert!(corner.quad.iter().zip(quad).all(|(q, s)| across_kept(*q, s)), "corner {far} about {pivot:?}: {corner:?}");
+        }
+    }
+}
+
 /// A box distorted by one corner and one in perspective, the reference point at the centre.
 fn distorted_boxes() -> [BoxState; 2] {
     let start = BoxState::from_rect(Rect::new(100.0, 100.0, 800.0, 500.0));
@@ -591,6 +681,14 @@ fn distorted_boxes() -> [BoxState; 2] {
     ]
 }
 
+/// `start` with W and H typed as `kx` and `ky` times what the fields read.
+fn typed_size(start: &BoxState, kx: f64, ky: f64) -> BoxState {
+    let rect = Rect::new(100.0, 100.0, 800.0, 500.0);
+    let mut to = start.parts(rect, 0.0);
+    (to.w, to.h) = (to.w * kx, to.h * ky);
+    start.with_parts(rect, 0.0, to)
+}
+
 #[test]
 fn a_flip_of_a_distorted_box_about_its_centre_only_swaps_the_corners() {
     for start in distorted_boxes() {
@@ -598,6 +696,26 @@ fn a_flip_of_a_distorted_box_about_its_centre_only_swaps_the_corners() {
             let flipped = start.scaled_about_pivot(kx, ky);
             assert!(flipped.quad.iter().zip(swapped).all(|(q, k)| near(*q, start.quad[k])), "{start:?} flipped to {flipped:?}");
             assert_eq!(flipped.pivot, start.pivot);
+            assert_eq!(typed_size(&start, kx, ky), flipped, "a negative W or H typed in the fields is the same flip");
+        }
+    }
+}
+
+#[test]
+fn a_flip_of_a_distorted_box_about_an_edge_or_corner_puts_it_on_the_other_side() {
+    for start in distorted_boxes() {
+        for (place, kx, ky) in
+            [(Anchor9::Left, -1.0, 1.0), (Anchor9::TopLeft, -0.5, 1.0), (Anchor9::Bottom, 1.0, -1.0), (Anchor9::BottomRight, -1.0, -1.0)]
+        {
+            let start = BoxState { pivot: start.point_at(place), ..start };
+            let flipped = start.scaled_about_pivot(kx, ky);
+            assert!(near(flipped.point_at(place), start.pivot), "{place:?} stays: {flipped:?}");
+            let [before, after] = [&start, &flipped].map(|s| s.point_at(Anchor9::Centre) - start.pivot);
+            let mirrored = if kx < 0.0 { before.x * after.x } else { before.y * after.y };
+            assert!(mirrored < 0.0, "{place:?}: the box is on the other side: {flipped:?}");
+            assert_eq!(typed_size(&start, kx, ky), flipped, "{place:?}: a negative W or H typed in the fields is the same flip");
+            let back = flipped.scaled_about_pivot(1.0 / kx, 1.0 / ky);
+            assert!(back.quad.iter().zip(start.quad).all(|(a, b)| near(*a, b)), "{place:?}: and back again: {back:?}");
         }
     }
 }
@@ -733,7 +851,7 @@ fn a_reference_point_on_a_tiny_box_is_on_the_nearest_of_its_places() {
 /// The canvas snaps a dragged reference point to the middles between the corners; the centre of a distorted box is the
 /// mean of its corners, not where its diagonals cross (its perspective).
 #[test]
-fn a_distorted_boxs_reference_point_is_on_a_place_between_the_corners_or_in_its_perspective() {
+fn a_distorted_boxs_reference_point_is_on_a_place_between_the_corners() {
     let quad = [p(20.0, 0.0), p(80.0, 0.0), p(100.0, 80.0), p(0.0, 80.0)];
     let on = |at: Point| BoxState::new(quad, at).anchor_of_pivot();
     let centre = BoxState::new(quad, p(0.0, 0.0)).point_at(Anchor9::Centre);
