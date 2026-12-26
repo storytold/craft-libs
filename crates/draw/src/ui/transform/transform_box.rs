@@ -318,7 +318,8 @@ pub enum TransformReach {
     },
     /// [`MoveOnly`](Self::MoveOnly) for a frame that turns instead: a plain press within `points` screen points outside
     /// the frame rotates the box about its reference point. PhotoCraft's paragraph text while it is typed in. It takes
-    /// no press where the content refuses rotating.
+    /// no press where the content refuses rotating. The pointer over the strips follows the rotate zone, as over the
+    /// plain outside.
     #[non_exhaustive]
     RotateOnly {
         /// The reach outside the frame, in screen points.
@@ -1144,11 +1145,9 @@ impl<'a> TransformBox<'a> {
         // runs or Alt is held, which keep the pointer as without a reach.
         let within_reach = self
             .rotate_pointer_reach
-            .filter(|_| !dragging && !mods.alt && self.rotate_zone == RotateZone::Outside && self.move_only().is_none())
+            .filter(|_| !dragging && !mods.alt && self.rotate_zone == RotateZone::Outside)
             .map(|reach| reach.reaches_with(&screen.quad, pointer, mods));
         match (kind, part) {
-            // The strips of a rotate-only reach turn the box throughout, whatever the rotate zone is.
-            (BoxDrag::Rotate, BoxPart::Outside) if self.move_only().is_some() => turn(),
             // The knob is a handle the pointer takes hold of and swings, not a stretch of the outside.
             (BoxDrag::Rotate, BoxPart::Outside) if self.rotate_zone == RotateZone::Knob => {
                 if dragging { CursorIcon::Grabbing } else { CursorIcon::Grab }.into()

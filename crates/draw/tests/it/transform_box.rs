@@ -988,6 +988,10 @@ fn a_rotate_only_reach_turns_the_box_from_beside_it() {
     }
     let (mut fixture, view) = overlay(TransformSession::new(RECT), TransformReach::rotate_only(38.0), true);
     assert!(turns(&overlay_cursor(&mut fixture, &view, NEAR, egui::Modifiers::NONE)));
+    // Far from a corner the rotate zone's policy shows, as over the plain outside: Outside offers Alias there, though
+    // a drag on the strip still turns the box.
+    let mid = overlay_cursor(&mut fixture, &view, Point::new(RECT.x1 + 20.0, centre.y), egui::Modifiers::NONE);
+    assert_eq!(mid, Some(Cursor::System(CursorIcon::Alias)), "mid-strip under RotateZone::Outside");
 }
 
 /// The snap lines of a session box drag reach the tool host through `TransformTool`, as the crop frame's do: the host
