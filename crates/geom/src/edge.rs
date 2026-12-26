@@ -24,14 +24,20 @@ pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
         // Scale the direction before dotting, so a long segment's squared length or the
         // sample's dot product cannot overflow to infinity and turn the projection into NaN.
         // A short nonzero segment is a segment: only an exact zero length takes the fallback.
-        let u = v / s;
+        // Divide component-wise: `Vec2 / f64` multiplies by the reciprocal, which overflows for
+        // a subnormal length and turns a zero component into `0 * inf` = NaN.
+        let u = Vec2::new(v.x / s, v.y / s);
         let t = (d.dot(u) / s / u.hypot2()).clamp(0.0, 1.0);
         let r = a + v * t - p;
         // `f64::hypot` rather than `Vec2::hypot`, which squares: a far sample's distance stays finite.
         return f64::hypot(r.x, r.y);
     }
-    // A zero-length segment, or a span or sample offset whose subtraction overflowed: measure in
-    // coordinates scaled by their largest magnitude, where every difference stays finite.
+    // A zero-length segment: the distance is to that point, at full precision.
+    if a == b {
+        return f64::hypot(d.x, d.y);
+    }
+    // A span or sample offset whose subtraction overflowed: measure in coordinates scaled by
+    // their largest magnitude, where every difference stays finite.
     let m = a.x.abs().max(a.y.abs()).max(b.x.abs()).max(b.y.abs()).max(p.x.abs()).max(p.y.abs());
     if !m.is_finite() || m <= 0.0 {
         return f64::hypot(d.x, d.y);
@@ -40,10 +46,10 @@ pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
     let v = b - a;
     let s = v.x.abs().max(v.y.abs());
     if s <= 0.0 {
-        // The ends coincide (or are indistinguishable after scaling): measure from `a`.
+        // The ends are indistinguishable after scaling: measure from `a`.
         return f64::hypot(p.x - a.x, p.y - a.y) * m;
     }
-    let u = v / s;
+    let u = Vec2::new(v.x / s, v.y / s);
     let t = ((p - a).dot(u) / s / u.hypot2()).clamp(0.0, 1.0);
     let r = a + v * t - p;
     f64::hypot(r.x, r.y) * m
@@ -724,6 +730,12 @@ mod tests {
         // The endpoint of a long segment is at distance zero, not off by the projection's rounding.
         let (a, b) = (Point::new(0.0, 0.0), Point::new(2e150, 7e150));
         assert_eq!(segment_distance(b, a, b), 0.0, "the segment's own end is on it");
+        // A subnormal span: the scaled direction is divided component-wise, so the projection
+        // stays finite instead of becoming NaN.
+        assert!((segment_distance(Point::new(1.0, 0.0), Point::new(0.0, 0.0), Point::new(1e-310, 0.0)) - 1.0).abs() < 1e-9);
+        // A zero-length segment at a large origin keeps the sample's offset.
+        let at = Point::new(1e16, 1e16);
+        assert_eq!(segment_distance(Point::new(1e16 + 2.0, 1e16), at, at), 2.0, "the offset is not lost to scaling");
         // A far sample against a long diagonal edge: the dot product overflows in unreduced
         // arithmetic, and the distance must stay finite rather than become NaN.
         let diagonal = EdgeLine::new(Point::new(-1e150, -1e150), Point::new(1e150, 1e150)).expect("a long diagonal edge");
