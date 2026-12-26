@@ -814,6 +814,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   text that wraps there used to lose every line after the first.
 - A `Text` that is measured for a room of a given size wraps at the width of the room.
 
+### craft-text: the Paragraph controls report refused entries
+
+- `ParagraphControlsOutput::out_of_range` reports a number typed into an indent or space field that was clamped to its
+  range, for the host's alert. With `ParagraphControls::invalid_entries`, Enter also lets go of text that is no number
+  and `ParagraphControlsOutput::invalid_entry` reports it. A host that uses neither sees no change (photocraft#31463).
+
 ### craft-artcraft-ui: the ArtCraft account screens
 
 - New crate, `craft::artcraft_ui` behind the feature `artcraft-ui`. `SignInDialog` shows the code to compare with the

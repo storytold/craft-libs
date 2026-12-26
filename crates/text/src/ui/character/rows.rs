@@ -128,6 +128,8 @@ pub(super) struct RowLook {
     /// The field holds no number and reads this word in parentheses, "(Auto)" (an automatic leading over several font
     /// sizes), as [`Lengths::row_shown`] shows it.
     pub(super) auto: Option<Label>,
+    /// Text that is no number is reported when it is let go ([`NumberField::invalid_entries`]), in any locale.
+    pub(super) reports_text: bool,
 }
 
 impl Lengths<'_> {
@@ -209,7 +211,9 @@ impl Lengths<'_> {
         mode: RowMode,
         auto: Option<Label>,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, RowAlerts) {
-        let Some(out) = self.row_output(ui, spec, key, decimals.paint, mode, RowLook { preview: false, auto }) else { return Default::default() };
+        let Some(out) = self.row_output(ui, spec, key, decimals.paint, mode, RowLook { auto, ..RowLook::default() }) else {
+            return Default::default();
+        };
         let alerts = RowAlerts {
             out_of_range: at_decimals(out.out_of_range, decimals.report),
             invalid_entry: at_decimals(out.invalid_entry, decimals.report),
@@ -233,7 +237,7 @@ impl Lengths<'_> {
         mode: RowMode,
         look: RowLook,
     ) -> Option<NumberOutput> {
-        let RowLook { preview, auto } = look;
+        let RowLook { preview, auto, reports_text } = look;
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = if auto.is_some() { Mixed::Same(None) } else { value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value)))) };
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -245,6 +249,7 @@ impl Lengths<'_> {
                 None => field,
             };
             let field = self.targeted(field);
+            let field = if reports_text { field.invalid_entries() } else { field };
             let field = match mode {
                 RowMode::Panel => field,
                 RowMode::StrictPanel => field.strict_decimal().cancel_rejected_submit().commit_typed(true),
@@ -267,6 +272,14 @@ impl Lengths<'_> {
     /// stays silent about a clamped typed value, for the fields that have no measured alert.
     pub(crate) fn row(&self, ui: &mut Ui, spec: LengthRow<'_>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
         self.row_keyed(ui, spec, None)
+    }
+
+    /// As [`row`](Self::row) with `look`, keeping the first report of a pass in `alerts`.
+    pub(super) fn reported_row(&self, ui: &mut Ui, spec: LengthRow<'_>, look: RowLook, alerts: &mut RowAlerts) -> EditEvents<Option<f64>> {
+        let Some(out) = self.row_output(ui, spec, None, None, RowMode::Panel, look) else { return EditEvents::default() };
+        alerts.out_of_range = alerts.out_of_range.take().or(out.out_of_range);
+        alerts.invalid_entry = alerts.invalid_entry.take().or(out.invalid_entry);
+        out.edit.events
     }
 
     /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell. With

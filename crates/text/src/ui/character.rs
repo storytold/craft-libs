@@ -1494,7 +1494,7 @@ impl<'a> CharacterControls<'a> {
                             Some(keys::SIZE),
                             size_decimals,
                             mode,
-                            RowLook { preview: self.preview_font_choices, auto: None },
+                            RowLook { preview: self.preview_font_choices, ..RowLook::default() },
                         ) {
                             size_picker = Some(out.edit.response.id);
                             out_of_range = out_of_range.take().or(at_decimals(out.out_of_range, size_report_decimals));
