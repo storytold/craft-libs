@@ -778,6 +778,8 @@ pub(crate) struct RowOptions {
     refuse_typed_decimal: bool,
     numeric_only: bool,
     refuse_letters: bool,
+    /// A drag on a plain number row's label scrubs its value ([`Param::scrub_by_label`]).
+    scrub_by_label: bool,
     clamp_display: bool,
     alert_decimals: Option<usize>,
     /// A plain number row's range alert names its bounds without the unit ([`Param::alert_without_unit`]).
@@ -1493,6 +1495,13 @@ impl Param {
     #[must_use]
     pub fn refuse_letters(mut self) -> Self {
         self.options.get_or_insert_default().refuse_letters = true;
+        self
+    }
+
+    /// A drag on a plain number row's label scrubs its value by the row's step, as a range row with a popup slider does.
+    #[must_use]
+    pub fn scrub_by_label(mut self) -> Self {
+        self.options.get_or_insert_default().scrub_by_label = true;
         self
     }
 
@@ -2370,6 +2379,10 @@ impl RowOptions {
 
     pub(crate) fn refuse_letters(&self) -> bool {
         self.refuse_letters
+    }
+
+    pub(crate) fn scrub_by_label(&self) -> bool {
+        self.scrub_by_label
     }
 
     pub(crate) fn clamp_display(&self) -> bool {

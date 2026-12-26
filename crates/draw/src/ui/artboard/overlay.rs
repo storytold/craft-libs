@@ -47,6 +47,13 @@ const LABEL_LEAST: f32 = 101.0;
 /// the part of [`ArtboardItem::content`]'s rect `k` inside board `index`.
 const CONTENT: PartKey = PartKey::new("content");
 
+/// The edges of one of several selected boards under [`ArtboardRules::move_by_label`]: `EDGE.at(index)`, a press on
+/// them moves the selected boards.
+const EDGE: PartKey = PartKey::new("edge");
+
+/// How far from a board's edge [`EDGE`] takes a press, in screen points.
+const EDGE_REACH: f32 = 3.0;
+
 /// The index of the part over content rect `k` of board `index`.
 fn content_part(index: usize, k: usize) -> u64 {
     ((index as u64) << 32) | (k as u64 & 0xffff_ffff)
@@ -97,17 +104,17 @@ impl Outcome for ArtboardOverlayOutput {
 /// Shift during a label drag: holds the move to the horizontal or the vertical axis, whichever the pointer went further
 /// along. Only a Shift that goes down after the press counts; one held at the press does nothing until it is released.
 #[derive(Clone, Copy, Debug)]
-struct ShiftLock {
+pub(super) struct ShiftLock {
     /// A Shift that goes down from now on locks.
-    armed: bool,
+    pub(super) armed: bool,
     /// The last locked offset: its axis holds near the diagonal, as in the Move tool.
-    locked: Option<DocVec>,
+    pub(super) locked: Option<DocVec>,
 }
 
 impl ShiftLock {
     /// The move of `rect` for the pointer's offset `by`, in whole pixels: locked while Shift is held, then snapped
     /// through `snap` along the axes it is free on.
-    fn moved(&mut self, on_label: bool, rect: DocRect, by: DocVec, shift: bool, snap: &EdgeSnap<'_>) -> DocVec {
+    pub(super) fn moved(&mut self, on_label: bool, rect: DocRect, by: DocVec, shift: bool, snap: &EdgeSnap<'_>) -> DocVec {
         self.armed |= on_label && !shift;
         if !(self.armed && shift) {
             self.locked = None;
@@ -115,7 +122,14 @@ impl ShiftLock {
         }
         let locked = lock_direction(by, self.locked, Directions::Four);
         self.locked = Some(locked);
-        let snapped = whole(snapped_move(rect, locked, snap));
+        // The locked axis does not snap: its lookups keep the unsnapped coordinate, so a guide's extent on the free axis
+        // is judged where the box really lands, not where a snap on the locked axis would have taken it.
+        let held = move |along: Axis| if along == Axis::Y { locked.x == 0.0 } else { locked.y == 0.0 };
+        let free = EdgeSnap::new(
+            move |along, at, across| if held(along) { at } else { (snap.at)(along, at, across) },
+            move |along, at, across, moved| held(along) || (snap.holds)(along, at, across, moved),
+        );
+        let snapped = whole(snapped_move(rect, locked, &free));
         DocVec::new(if locked.x == 0.0 { 0.0 } else { snapped.x }, if locked.y == 0.0 { 0.0 } else { snapped.y })
     }
 }
@@ -177,6 +191,7 @@ struct LabelPressed(Option<(usize, f64)>);
 ///   click on a selected board's label reports `Select` as well, on its release (a locked board's on the press): an app
 ///   may show a board as selected for a layer inside it, and the click picks the board itself. The active board's eight
 ///   handles resize it (Shift on a corner keeps proportions, also when Shift goes down mid-drag; Alt about the centre).
+///   Without [`ArtboardRules::multi_select`], several selected boards move together, also by their edges, and show no handles.
 /// - Under [`ArtboardRules`]: Shift-click toggles a board, Shift-drag inside a board draws a new one, Alt-drag moves a
 ///   copy, a double click reports `OpenOptions`.
 /// - The boards, then the active board's handles, are one Tab stop. On a focused part the arrows move the selected
@@ -249,8 +264,15 @@ impl<'a> ArtboardOverlay<'a> {
         ArtboardRules { multi_select: own && self.rules.multi_select, open_on_double_click: own && self.rules.open_on_double_click, ..self.rules }
     }
 
+    /// The board the handles are on: the active one, unless it is locked or, without
+    /// [`ArtboardRules::multi_select`], one of several selected ones.
     fn handles_shown(&self) -> Option<usize> {
-        self.boards().active().filter(|&i| !self.items[i].locked)
+        self.boards().active().filter(|&i| !self.moves_as_one() && !self.items[i].locked)
+    }
+
+    /// Several boards are selected and the rules let none of them be resized alone.
+    fn moves_as_one(&self) -> bool {
+        !self.rules.multi_select && self.boards().selected.len() > 1
     }
 
     fn pointer(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, snap: Option<&Snap>) {
@@ -260,14 +282,19 @@ impl<'a> ArtboardOverlay<'a> {
         let mut held: Held = cx.press_slot::<Held>().clone().unwrap_or_default();
         let mut live = cx.press_slot::<Held>().is_some();
         let snapping = |mods: Mods| {
-            move |along: Axis, position: f64, across: (f64, f64)| {
-                snap.map_or(position, |snap| snap.apply_at(along, position, across, mods, SnapKinds::ALL))
-            }
+            EdgeSnap::new(
+                move |along: Axis, position: f64, across: (f64, f64)| {
+                    snap.map_or(position, |snap| snap.apply_at(along, position, across, mods, SnapKinds::ALL))
+                },
+                move |along: Axis, position: f64, across: (f64, f64), moved: (f64, f64)| {
+                    snap.is_none_or(|snap| snap.holds_over(along, position, across, moved, mods, SnapKinds::ALL))
+                },
+            )
         };
         let items = self.items;
         let pressed = (0..items.len()).flat_map(|index| {
             let contents = (0..items[index].content.len()).map(move |k| (index, CONTENT.at(content_part(index, k))));
-            [(index, BOARD.at(index as u64)), (index, LABEL.at(index as u64))].into_iter().chain(contents)
+            [BOARD, LABEL, EDGE].map(|key| (index, key.at(index as u64))).into_iter().chain(contents)
         });
         for (index, part) in pressed {
             let Some(result) = cx.part_if_declared(part) else { continue };
@@ -615,8 +642,9 @@ impl Component for ArtboardOverlay<'_> {
                 .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
                 .focusable()
                 .deletes();
+            let part = if self.selected.contains(&index) { part.flags(Flags::SELECTED) } else { part };
             if self.selected.first() == Some(&index) {
-                part.selected().flags(Flags::SELECTED);
+                part.selected();
             }
         }
         if self.rules.move_by_label {
@@ -635,6 +663,16 @@ impl Component for ArtboardOverlay<'_> {
                         .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
                         .pointer_only("the board's own stop selects it and the arrows move it");
                 }
+            }
+            // Where one selected board has its handles, several have edges that move them all.
+            for &index in self.selected.iter().filter(|_| self.moves_as_one()) {
+                let Some(item) = self.items.get(index) else { continue };
+                cx.part(EDGE.at(index as u64), HitShape::polyline_within(view.quad(item.rect.abs()).to_vec(), true, EDGE_REACH))
+                    .sense(Sense::DRAG | Sense::CLICK)
+                    .exact_hit()
+                    .priority(HitPriority::new(HitLevel::Body, 1))
+                    .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
+                    .pointer_only("the board's own stop selects it and the arrows move it");
             }
             // A label hidden while a press is open (zoomed out, renamed to nothing) stays declared, empty, at the
             // board's corner: the press on it still gets its release or cancel, and no new press lands on it.
