@@ -263,6 +263,18 @@ impl LayerStyleDraft {
         self.end_left_pattern_drag();
     }
 
+    /// Moves the selected instance, one just added after the last of its kind, right above `below`. Nothing moves when
+    /// `below` is of another kind, or when the add was refused and `below` is still the selected one.
+    #[cfg(feature = "ui")]
+    pub(crate) fn place_above(&mut self, below: EffectId) {
+        let LayerStylePage::Effect(added) = self.page else { return };
+        let effects = &mut self.style.effects;
+        let (Some(from), Some(to)) = (effects.iter().position(|e| e.id == added), effects.iter().position(|e| e.id == below)) else { return };
+        if from > to && effects[from].kind == effects[to].kind {
+            effects[to..=from].rotate_right(1);
+        }
+    }
+
     /// Removes instance `id`, ending a pattern drag on it. When its page was selected, the
     /// selection moves to the first remaining instance of the same kind, else to the Styles page.
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:476-491 `remove_instance` (falls back to
