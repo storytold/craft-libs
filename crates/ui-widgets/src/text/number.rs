@@ -1340,6 +1340,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
     }
 
+    /// Whether the field reads "Mixed" for `shown`: the word stands for a mixed value in the paint, the unit's room
+    /// and the access placeholder alike.
+    fn reads_mixed_word(&self, shown: Option<&V>) -> bool {
+        self.mixed_word && shown.is_none()
+    }
+
     /// Whether the field uses the dash for a missing or invalid value.
     fn shows_blank(&self, shown: Option<&V>) -> bool {
         shown.is_none() || non_finite(shown) || (self.status_zoom && shown.and_then(NumberValue::number).is_none())
@@ -1500,7 +1506,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     fn after_text(&self, cx: &MeasureCx<'_, Self>, chevrons: &[(PartKey, Label)]) -> Vec<Adornment> {
         let shared = content_sized(cx);
         // A mixed field that reads "Mixed" has no number for a unit to follow: the word takes the room.
-        let worded = self.mixed_word && cx.value().is_none();
+        let worded = self.reads_mixed_word(cx.value());
         let unit = self.shown_unit(&cx.env.units(), cx.value()).filter(|_| !worded).map(|unit| {
             let unit = Adornment::text(unit, cx.style.unit.role).apart().measured(cx);
             if shared { unit.in_column(cx.ui.ctx(), &UNITS) } else { unit }
@@ -2128,7 +2134,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.options.resting = shown.filter(|value| self.rests_apart(value, &cx.env)).map(|value| self.rest_text(value, &ruled, &cx.env));
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
-            if self.mixed_word && shown.is_none() {
+            if self.reads_mixed_word(shown) {
                 options.placeholder = Some(cx.words::<TextWords>().mixed.clone());
             } else if self.shows_blank(shown) {
                 options.placeholder = Some(BLANK.into());
@@ -2389,6 +2395,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         access.numeric(numeric.step(if access_step.is_finite() && access_step > 0.0 { access_step } else { rule.step }));
         if let Some(unit) = self.painted_unit(cx) {
             access.unit(cx.env.resolve(&unit).as_str());
+        }
+        // The painted "Mixed" is a placeholder for assistive technology too, never the value.
+        if self.options.placeholder.is_none() && self.reads_mixed_word(cx.value()) {
+            access.placeholder(cx.env.resolve(&cx.words::<TextWords>().mixed).as_str());
         }
         for (key, shown) in [(PRESETS, self.presets.is_some()), (SLIDER, self.popup_slider.is_some())] {
             if shown {

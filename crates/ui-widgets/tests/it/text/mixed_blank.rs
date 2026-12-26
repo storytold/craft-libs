@@ -72,6 +72,25 @@ fn a_mixed_number_field_can_read_mixed() {
     );
 }
 
+/// The word a mixed number field paints reaches assistive technology as its placeholder, not as its value.
+#[trial]
+fn a_mixed_number_field_exposes_mixed_as_its_placeholder() {
+    use craft_ui::text::NumberField;
+    let mut fixture = Fixture::new(|ui| {
+        NumberField::new("Size", Bind::given(Mixed::<Option<f64>>::Mixed)).mixed_word(true).show(ui);
+        NumberField::new("Leading", Bind::given(Mixed::Same(Some(12.0)))).mixed_word(true).show(ui);
+        NumberField::new("Width", Bind::given(Mixed::<Option<f64>>::Mixed)).show(ui);
+    });
+    fixture.settle();
+    let mixed = fixture.by_label("Size").expect("the mixed field");
+    assert_eq!(fixture.tree().placeholder_of(mixed.node), Some("Mixed"), "the mixed field's placeholder");
+    assert_ne!(fixture.tree().value_of(mixed.node), Some("Mixed"), "Mixed is not the value");
+    let held = fixture.by_label("Leading").expect("the field with a value");
+    assert_eq!(fixture.tree().placeholder_of(held.node), None, "a field with a value has no Mixed placeholder");
+    let dashed = fixture.by_label("Width").expect("the mixed field without the word");
+    assert_ne!(fixture.tree().placeholder_of(dashed.node), Some("Mixed"), "a field that paints the dash doesn't claim Mixed");
+}
+
 /// The word takes the room of the unit: a mixed field that reads "Mixed" shows no unit after it.
 #[trial]
 fn a_mixed_number_field_that_reads_mixed_shows_no_unit() {

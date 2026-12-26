@@ -267,6 +267,11 @@ impl AccessTree {
         self.lookup(NodeId(key.0))?.value()
     }
 
+    /// The placeholder of a node by key: the hint an empty input shows.
+    pub fn placeholder_of(&self, key: NodeKey) -> Option<&str> {
+        self.lookup(NodeId(key.0))?.placeholder()
+    }
+
     /// The text value of the node of `id`.
     pub fn value(&self, id: Id) -> Option<&str> {
         self.node(id)?.value()
