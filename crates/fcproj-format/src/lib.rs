@@ -15,7 +15,7 @@ pub type Migration = fn(Value) -> Result<Value, String>;
 /// edit a shipped one.
 pub const MIGRATIONS: &[Migration] = &[
     v1_to_v2, v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7, v7_to_v8, v8_to_v9, v9_to_v10, v10_to_v11, v11_to_v12, v12_to_v13, v13_to_v14,
-    v14_to_v15, v15_to_v16, v16_to_v17, v17_to_v18, v18_to_v19, v19_to_v20, v20_to_v21, v21_to_v22,
+    v14_to_v15, v15_to_v16, v16_to_v17, v17_to_v18, v18_to_v19, v19_to_v20, v20_to_v21, v21_to_v22, v22_to_v23,
 ];
 
 /// The schema version this build writes (and the newest it reads).
@@ -288,6 +288,15 @@ fn v21_to_v22(doc: Value) -> Result<Value, String> {
     Ok(doc)
 }
 
+/// v22 → v23: a caption track's `style` may carry the caption box settings `max_width` (the
+/// fraction of the frame width lines wrap at), `background_padding` (`[x, y]` px at 1080 lines),
+/// `corner_radius` (px at 1080 lines) and `box_mode` (`"Line"` or `"Block"`). Existing styles have
+/// none of them and keep the defaults (wrap at 0.9, automatic padding, square corners, a box per
+/// line); older builds must refuse such projects instead of dropping the settings on save.
+fn v22_to_v23(doc: Value) -> Result<Value, String> {
+    Ok(doc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,6 +425,34 @@ mod tests {
         let (file, version): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap();
         assert_eq!(version, 22);
         assert_eq!(file.project["items"]["1"]["kind"]["Sequence"]["tracks"][0]["channels"], "Surround71");
+    }
+    /// Schema 23 (caption box settings): a v22 project upgrades with its caption styles untouched,
+    /// a v23 project with the settings is read with them, and a v22 reader refuses it as too new.
+    #[test]
+    fn v22_upgrades_and_v23_caption_box_settings_are_read() {
+        let style = json!({"font": "Inter", "size": 54.0, "background": true});
+        let sequence = json!({"caption_tracks": [{"style": style}]});
+        let v22 = json!({"format": FORMAT_ID, "schema_version": 22, "project": {"items": {"1": {"kind": {"Sequence": sequence}}}, "root": {}}});
+        let up = migrate_with(MIGRATIONS, v22.clone(), 22).unwrap();
+        assert_eq!(up["schema_version"], SCHEMA_VERSION);
+        assert_eq!(up["project"], v22["project"]);
+        let mut v23 = up;
+        v23["schema_version"] = json!(23);
+        let set = json!({"max_width": 0.52, "background_padding": [24.0, 14.0], "corner_radius": 11.0, "box_mode": "Block"});
+        let st = &mut v23["project"]["items"]["1"]["kind"]["Sequence"]["caption_tracks"][0]["style"];
+        for (key, value) in set.as_object().unwrap() {
+            st[key] = value.clone();
+        }
+        let bytes = serde_json::to_vec(&v23).unwrap();
+        let (file, version): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap();
+        assert_eq!(version, 23);
+        let read = &file.project["items"]["1"]["kind"]["Sequence"]["caption_tracks"][0]["style"];
+        for (key, value) in set.as_object().unwrap() {
+            assert_eq!(&read[key], value, "{key} is read");
+        }
+        // a reader whose newest step is v21 → v22 refuses the file instead of dropping the settings
+        let v22_reader = &MIGRATIONS[..21];
+        assert!(matches!(migrate_with(v22_reader, v23, 23), Err(FormatError::TooNew { found: 23, supported: 22 })));
     }
     #[test]
     fn rejects_wrong_future_and_damaged_envelopes() {
