@@ -4,7 +4,7 @@
 use craft_behavior::dock::{NamedWorkspace, Workspace, WorkspaceChrome, WorkspaceDeletes, WorkspaceKeeps, WorkspaceSet};
 use craft_host::{AppInfo, Host};
 use craft_ui::contract::Bind;
-use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
+use craft_ui::dialog::{DialogHost, DialogResult, HoldsOk, StackDialog};
 use craft_ui::docking::WorkspaceCommands;
 use craft_ui::patterns::dock::{
     DeleteWorkspaceDialog, EditWorkspacesAction, EditWorkspacesDialog, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, SwitcherActions,
@@ -130,6 +130,39 @@ fn the_hosted_new_workspace_refuses_a_built_in_name_and_answers_through_the_host
     let answer = host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok).expect("the answer reaches the app");
     assert_eq!(answer.name, "Mine 2");
     assert_eq!(answer.keeps, WorkspaceKeeps::new(false, false, true), "the boxes set through the fields are the captures");
+}
+
+// storytold/photocraft#29131: with a held OK the app judges the name, so OK is enabled for a name the set refuses, and
+// the refusal keeps the dialog open with the name selected: typing replaces it.
+#[trial]
+fn a_held_new_workspace_takes_ok_for_any_name_and_selects_a_refused_one() {
+    type Hosted = HostedNewWorkspace<u32>;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    host.borrow_mut().open(HostedNewWorkspace::new(&workspaces()).held_ok());
+    fixture.idle(30);
+    assert!(!disabled(&fixture, "OK"), "an empty name keeps OK enabled");
+    let name = fixture.by_label("Name").unwrap();
+    fixture.click(&name).idle(4);
+    fixture.type_text("essentials").idle(4);
+    // OK takes the focus from the name.
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).idle(4);
+    let filed = host.borrow_mut().get_mut::<Hosted>().and_then(HoldsOk::take_ok).expect("OK files the refused name");
+    assert_eq!(filed.name, "essentials");
+    host.borrow_mut().get_mut::<Hosted>().unwrap().answer_ok(Err("taken".into()));
+    fixture.idle(10);
+    fixture.type_text("Mine 2").idle(4);
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).idle(4);
+    let filed = host.borrow_mut().get_mut::<Hosted>().and_then(HoldsOk::take_ok).expect("OK files again");
+    assert_eq!(filed.name, "Mine 2", "typing replaced the refused name");
+    host.borrow_mut().get_mut::<Hosted>().unwrap().answer_ok(Ok(()));
+    fixture.idle(4);
+    let answer = host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok).expect("the accepted answer closes the dialog");
+    assert_eq!(answer.name, "Mine 2");
 }
 
 /// Whether the switcher's header menu shows Reset Workspace and New Workspace…: the default workspace commands, or the

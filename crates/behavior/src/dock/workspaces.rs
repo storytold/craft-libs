@@ -146,6 +146,10 @@ pub struct WorkspaceSet<P> {
     /// Whether Delete removes the current workspace.
     #[serde(skip)]
     pub deletes: WorkspaceDeletes,
+    /// Names the app keeps for itself beside the built-in workspaces' (a task workspace that is not in the list):
+    /// [`check_name`](Self::check_name) refuses them in any case. A workspace already saved under one still works.
+    #[serde(skip)]
+    pub reserved: Vec<String>,
     /// The layouts the user saved over built-in workspaces, by id; Reset falls back to them before the code layout.
     /// Not written while empty, so a set that never saves over a built-in stores what it stored before.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -163,6 +167,7 @@ impl<P> Default for WorkspaceSet<P> {
             edits: WorkspaceEdits::default(),
             order: WorkspaceOrder::default(),
             deletes: WorkspaceDeletes::default(),
+            reserved: Vec::new(),
             overrides: BTreeMap::new(),
         }
     }
@@ -229,6 +234,12 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
     /// The set with `deletes` as its delete policy.
     pub fn deletes(mut self, deletes: WorkspaceDeletes) -> Self {
         self.deletes = deletes;
+        self
+    }
+
+    /// The set refusing `names` for a workspace, as it refuses a built-in's name.
+    pub fn reserved(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.reserved = names.into_iter().map(Into::into).collect();
         self
     }
 
@@ -347,14 +358,14 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
     }
 
     /// Whether `name` can be saved: the trimmed name, and the id of the saved workspace it would replace (any case),
-    /// if any. An empty name and a built-in's name, title or id are refused.
+    /// if any. An empty name, a built-in's name, title or id, and a [`reserved`](Self::reserved) name are refused.
     pub fn check_name<'n>(&self, name: &'n str) -> Result<(&'n str, Option<&str>), WorkspaceError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(WorkspaceError::EmptyName);
         }
         let same = |other: &str| other.to_lowercase() == name.to_lowercase();
-        if self.builtin.iter().any(|w| same(&w.name) || same(w.title()) || same(&w.id)) {
+        if self.builtin.iter().any(|w| same(&w.name) || same(w.title()) || same(&w.id)) || self.reserved.iter().any(|name| same(name)) {
             return Err(WorkspaceError::NameTaken);
         }
         Ok((name, self.saved.iter().find(|w| same(&w.name)).map(|w| w.id.as_str())))
@@ -434,7 +445,7 @@ fn slug(name: &str) -> String {
 pub enum WorkspaceError {
     /// No workspace has the id.
     UnknownId,
-    /// A built-in workspace already has the name.
+    /// A built-in workspace already has the name, or the app [reserves](WorkspaceSet::reserved) it.
     NameTaken,
     /// The name is empty after trimming.
     EmptyName,
@@ -524,6 +535,7 @@ impl<P> From<StoredSet<P>> for WorkspaceSet<P> {
             edits: WorkspaceEdits::default(),
             order: WorkspaceOrder::default(),
             deletes: WorkspaceDeletes::default(),
+            reserved: Vec::new(),
             overrides: stored.overrides,
         }
     }
