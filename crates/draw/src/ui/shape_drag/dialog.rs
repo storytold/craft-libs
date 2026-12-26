@@ -174,7 +174,8 @@ struct Memory {
 /// - OK answers [`CreatedShape`] at the click (centred on it with From Center, unrounded) and
 ///   remembers width, height, From Center and the star ratio per kind; Cancel answers nothing and
 ///   remembers nothing.
-/// - Keyboard: Enter is OK, Esc Cancel; every field is a Tab stop in reading order.
+/// - Keyboard: Enter is OK, Esc Cancel; every field is a Tab stop in reading order, then the two unit selects, so Tab
+///   goes from Width to Height.
 pub struct CreateShapeDialog {
     id: DialogId,
     options: CreateShapeOptions,
@@ -377,7 +378,8 @@ fn size_field(
         document.from_pixels(if zero { 0.0 } else { *CreateShapeOptions::SIZE.start() }, *unit, extent),
         document.from_pixels(*CreateShapeOptions::SIZE.end(), *unit, extent),
     );
-    let mut field = UnitSelect::new(caption.clone(), Bind::given(Some(shown)), Bind::given(*unit), entries).id_salt(("size", axis));
+    let mut field =
+        UnitSelect::new(caption.clone(), Bind::given(Some(shown)), Bind::given(*unit), entries).id_salt(("size", axis)).unit_tab_last(true);
     if let (Some(low), Some(high)) = (low, high) {
         field = field.range(low.min(high)..=low.max(high));
     }
