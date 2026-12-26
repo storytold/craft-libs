@@ -1593,12 +1593,12 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
     // one-bit tile picture, which the page layout carried as its bitmap before patterns were
     // modelled); a one-bit tile is recoloured with the pattern's own two colours.
     let mut recoloured: Option<Vec<u8>> = None;
-    let (raw, fill_type, title) = match (doc.settings.page_picture.as_ref(), doc.settings.page_pattern.as_ref()) {
-        (Some(pic), _) => (doc.media.get(&pic.media), pic.fill_type.as_str(), pic.title.as_str()),
+    let (raw, fill_type, title, transparency) = match (doc.settings.page_picture.as_ref(), doc.settings.page_pattern.as_ref()) {
+        (Some(pic), _) => (doc.media.get(&pic.media), pic.fill_type.as_str(), pic.title.as_str(), pic.transparency),
         (None, Some(pat)) if !pat.media.is_empty() => {
             let raw = doc.media.get(&pat.media);
             recoloured = raw.and_then(|data| coloured_pattern_tile(data, pat.fore, pat.back));
-            (raw, "tile", pat.preset.as_str())
+            (raw, "tile", pat.preset.as_str(), pat.transparency)
         }
         _ => return styles,
     };
@@ -1657,11 +1657,15 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
     if !super::kept::defined(&styles, &fill_image_def) {
         styles = styles.replacen("</office:styles>", &format!("{fill_image_def}</office:styles>"), 1);
     }
+    // The fill's transparency as ODF's page-background opacity (`draw:opacity`, §19.202: 0%
+    // transparent, 100% opaque): on `style:background-image` (§17.3, which the reference allows
+    // it on) and on the layout's own draw fill beside the `draw:fill` attributes it carries.
+    let opacity = if transparency > 0.0 { format!(" draw:opacity=\"{:.0}%\"", (100.0 - transparency).clamp(0.0, 100.0)) } else { String::new() };
     let bg_el = format!(
-        "<style:background-image xlink:href=\"{}\" xlink:type=\"simple\" xlink:actuate=\"onLoad\" style:position=\"center center\" style:repeat=\"{repeat}\"/>",
+        "<style:background-image xlink:href=\"{}\" xlink:type=\"simple\" xlink:actuate=\"onLoad\" style:position=\"center center\" style:repeat=\"{repeat}\"{opacity}/>",
         x(&name)
     );
-    let fill_attrs = format!(" draw:fill=\"bitmap\" draw:fill-image-name=\"{}\" style:repeat=\"{repeat}\"", x(&fill_name));
+    let fill_attrs = format!(" draw:fill=\"bitmap\" draw:fill-image-name=\"{}\" style:repeat=\"{repeat}\"{opacity}", x(&fill_name));
 
     // After each layout's properties' opening tag.
     let mut out = String::with_capacity(styles.len() + bg_el.len() * 4);

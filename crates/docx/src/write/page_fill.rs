@@ -209,10 +209,14 @@ enum Tile {
 }
 
 /// Whether `write_fill` writes the extra attribute `name`: it takes the first
-/// [`MAX_FILL_EXTRA_ATTRS`] of the fill's extras and skips a name it cannot write or an oversized
-/// value, so a `method` past that or too long is not the one written.
+/// [`MAX_FILL_EXTRA_ATTRS`] of the fill's extras and skips a name it cannot write, an oversized
+/// value or a relationship attribute, so a `method` past that or too long is not the one written.
 fn writes_extra(extra: &PageFillExtra, name: &str) -> bool {
-    extra.attrs.iter().take(MAX_FILL_EXTRA_ATTRS).any(|(n, v)| n == name && PageFillExtra::writable_name(n) && v.len() <= MAX_FILL_EXTRA_VALUE)
+    extra
+        .attrs
+        .iter()
+        .take(MAX_FILL_EXTRA_ATTRS)
+        .any(|(n, v)| n == name && PageFillExtra::writable_name(n) && v.len() <= MAX_FILL_EXTRA_VALUE && !crate::xml::is_rel_attr("v:fill", n))
 }
 
 /// Write `v:fill` with its modelled `attrs` and what the file said beyond them: its other
@@ -222,7 +226,14 @@ fn write_fill(w: &mut W, attrs: &[(&str, String)], extra: &PageFillExtra) {
     let mut seen: Vec<&str> = attrs.iter().map(|(k, _)| *k).collect();
     let mut pairs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     for (name, value) in extra.attrs.iter().take(MAX_FILL_EXTRA_ATTRS) {
-        if seen.contains(&name.as_str()) || !PageFillExtra::writable_name(name) || value.len() > MAX_FILL_EXTRA_VALUE {
+        // A relationship attribute is never written: its id names the input's relationships (or a
+        // hand-built model's), and this save numbers its own, so a relation the model cannot
+        // rebind is left out rather than written dangling.
+        if seen.contains(&name.as_str())
+            || !PageFillExtra::writable_name(name)
+            || value.len() > MAX_FILL_EXTRA_VALUE
+            || crate::xml::is_rel_attr("v:fill", name)
+        {
             continue;
         }
         seen.push(name.as_str());
@@ -239,7 +250,11 @@ fn write_fill(w: &mut W, attrs: &[(&str, String)], extra: &PageFillExtra) {
         let mut seen: Vec<&str> = Vec::new();
         let mut ca: Vec<(&str, &str)> = Vec::new();
         for (name, value) in child.attrs.iter().take(MAX_FILL_EXTRA_ATTRS) {
-            if seen.contains(&name.as_str()) || !PageFillExtra::writable_name(name) || value.len() > MAX_FILL_EXTRA_VALUE {
+            if seen.contains(&name.as_str())
+                || !PageFillExtra::writable_name(name)
+                || value.len() > MAX_FILL_EXTRA_VALUE
+                || crate::xml::is_rel_attr(&child.name, name)
+            {
                 continue;
             }
             seen.push(name.as_str());

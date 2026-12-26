@@ -464,6 +464,34 @@ fn refused_child_attributes_do_not_use_up_the_extras_limit() {
     assert_eq!(child.attrs.len(), 2, "only the writable, in-limit attributes are kept: {:?}", child.attrs);
 }
 
+/// A child element a save cannot write (a `w:` name is not one of the VML/Office names a saved
+/// fill carries) does not use up the extras' child limit: a writable child after it is still kept.
+#[test]
+fn refused_child_elements_do_not_use_up_the_extras_limit() {
+    let refused: String = (0..craft_wordmodel::MAX_FILL_EXTRA_CHILDREN).map(|_| "<w:foo/>".to_string()).collect();
+    let markup = format!(r#"<w:background><v:background><v:fill type="solid">{refused}<v:shadow on="t"/></v:fill></v:background></w:background>"#);
+    let d = read_markup(&markup);
+    let names: Vec<&str> = d.settings.page_fill_extra.children.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["v:shadow"], "a writable child after refused ones is kept, and only it");
+}
+
+/// A `PageFillExtra` built by hand gets the writer's relationship rule too: a relationship
+/// attribute names the package's relationships, which only the writer allocates, so it is not
+/// written — while the other attributes and the child are.
+#[test]
+fn a_hand_built_extra_writes_no_relationship_attribute() {
+    use craft_wordmodel::{PageFillExtra, VmlElement};
+    let mut d = Document::new();
+    d.settings.page_color = Some(Rgb(0x12, 0x34, 0x56));
+    d.settings.page_fill_extra = PageFillExtra {
+        attrs: vec![("id".into(), "rId7".into()), ("aspect".into(), "atmost".into())],
+        children: vec![VmlElement { name: "v:imagedata".into(), attrs: vec![("o:relid".into(), "rId7".into()), ("v:ext".into(), "view".into())] }],
+    };
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(!xml.contains("rId7"), "no relationship id a hand-built extra names is written: {xml}");
+    assert!(xml.contains(r#"aspect="atmost""#) && xml.contains(r#"v:ext="view""#), "the other extras are written: {xml}");
+}
+
 /// The writer's own `method="none"` gives way only to a `method` extra `write_fill` really writes:
 /// one past the extras' attribute limit or with an oversized value is not written, so the
 /// generated default stays instead of the VML default `sigma` applying.

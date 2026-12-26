@@ -510,10 +510,11 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
             extra.push_attr(name, value);
         }
     }
-    // `push_child` takes only the attributes it can keep, within the child limit; a child's
-    // relationship attributes go the way of the fill's own, and an attribute `push_child` would
-    // refuse (a name it cannot write, an oversized value) does not use up the limit.
-    for child in fill.els().take(MAX_FILL_EXTRA_CHILDREN) {
+    // `push_child` takes only what it can keep, within the limits: a child `push_child` would
+    // refuse (a name it cannot write) does not use up the child limit; its relationship attributes
+    // go the way of the fill's own; and an attribute `push_child` would refuse (a name it cannot
+    // write, an oversized value) does not use up the attribute limit.
+    for child in fill.els().filter(|c| PageFillExtra::writable_name(&c.name)).take(MAX_FILL_EXTRA_CHILDREN) {
         let attrs: Vec<(String, String)> = child
             .attrs
             .iter()

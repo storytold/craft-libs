@@ -952,6 +952,7 @@ fn a_gradient_or_pattern_page_background_keeps_its_fallback_in_odt() {
         styles.contains(r#"draw:fill="bitmap""#) && styles.contains("<style:background-image "),
         "a pattern's tile picture is written as the page's bitmap: {styles}"
     );
+    assert!(!styles.contains("draw:opacity="), "an opaque pattern gets no opacity: {styles}");
 }
 
 /// A DOCX-style one-bit pattern tile is exported as a coloured bitmap: its set bits take the
@@ -976,17 +977,23 @@ fn a_one_bit_pattern_tile_is_exported_with_the_patterns_colours() {
     let (fore, back) = (Rgb(0x33, 0x66, 0x99), Rgb(0xEE, 0xE8, 0xD8));
     let mut d = Document::new();
     let media = d.add_media(tile, "bmp");
-    d.settings.page_pattern = Some(PagePattern { preset: "Fancy weave".into(), fore, back, transparency: 0.0, media });
+    d.settings.page_pattern = Some(PagePattern { preset: "Fancy weave".into(), fore, back, transparency: 25.0, media });
     let saved = export(&d).unwrap();
     let styles = crate::text::tests::entry(&saved, "styles.xml");
     assert!(styles.contains(r#"draw:fill="bitmap""#) && styles.contains(r#"xlink:href="Pictures/page-background.bmp""#), "{styles}");
+    // A quarter transparent pattern is 75% opaque in ODF, on the layout and on the background element.
+    assert_eq!(styles.matches(r#"draw:opacity="75%""#).count(), 2, "the pattern's transparency is carried: {styles}");
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&saved)).unwrap();
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut archive.by_name("Pictures/page-background.bmp").unwrap(), &mut bytes).unwrap();
     assert_eq!(&bytes[..2], b"BM", "the tile is still a bitmap");
     assert_eq!(u16::from_le_bytes([bytes[28], bytes[29]]), 24, "and a coloured one: {:?}", &bytes[..54]);
+    // The `0xAA` rows are 8 pixels each, the leftmost set: every pixel is checked by position, so
+    // a swapped fore/back or a mirrored row fails.
     let pixels = &bytes[54..];
-    assert!(pixels.chunks_exact(3).any(|p| p == [fore.2, fore.1, fore.0]), "set bits carry fore: {pixels:?}");
-    assert!(pixels.chunks_exact(3).any(|p| p == [back.2, back.1, back.0]), "clear bits carry back: {pixels:?}");
+    assert_eq!(pixels.len(), 8 * 8 * 3, "8 rows of 8 pixels at 24 bits: {pixels:?}");
+    let (fore_bgr, back_bgr) = ([fore.2, fore.1, fore.0], [back.2, back.1, back.0]);
+    let expected: Vec<u8> = (0..8).flat_map(|_| (0..8).flat_map(|x| if x % 2 == 0 { fore_bgr } else { back_bgr })).collect();
+    assert_eq!(pixels, expected.as_slice(), "each row alternates fore and back from the leftmost pixel: {pixels:?}");
     assert!(!pixels.chunks_exact(3).any(|p| p == [0, 0, 0] || p == [255, 255, 255]), "no palette black or white is left: {pixels:?}");
 }
