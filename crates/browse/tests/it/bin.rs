@@ -181,14 +181,15 @@ fn a_foreign_drop_off_the_bins_goes_into_the_shown_bin() {
     }
 }
 
-/// The root holds bin 1 and the items 30 and 31; bin 1 holds the items 10 and 11.
+/// The root holds bin 1 and the items 30 and 31; bin 1 holds the bin 2 and the items 10 and 11; bin 2 holds the item 20.
 struct Folder;
 
 impl BinModel<u32> for Folder {
     fn children(&self, parent: Option<&u32>, out: &mut Vec<BinEntry<u32>>) {
         match parent {
             None => out.extend([BinEntry::Bin(1), BinEntry::Item(30), BinEntry::Item(31)]),
-            Some(1) => out.extend([BinEntry::Item(10), BinEntry::Item(11)]),
+            Some(1) => out.extend([BinEntry::Bin(2), BinEntry::Item(10), BinEntry::Item(11)]),
+            Some(2) => out.push(BinEntry::Item(20)),
             _ => {}
         }
     }
@@ -196,8 +197,10 @@ impl BinModel<u32> for Folder {
     fn item(&self, key: &u32, item: &mut BinItem) {
         item.name = match key {
             1 => "Footage",
+            2 => "Stills",
             10 => "Beach.mov",
             11 => "Dune.mov",
+            20 => "Deep.mov",
             30 => "Title.png",
             _ => "Voice.wav",
         }
@@ -209,19 +212,23 @@ impl BinModel<u32> for Folder {
     }
 
     fn is_bin(&self, key: &u32) -> bool {
-        *key == 1
+        matches!(key, 1 | 2)
     }
 
     fn parent(&self, key: &u32) -> Option<u32> {
-        matches!(key, 10 | 11).then_some(1)
+        match key {
+            2 | 10 | 11 => Some(1),
+            20 => Some(2),
+            _ => None,
+        }
     }
 
-    fn count(&self, _: &u32) -> usize {
-        2
+    fn count(&self, bin: &u32) -> usize {
+        if *bin == 1 { 3 } else { 1 }
     }
 }
 
-/// Drags the row `from` of the List view, bin 1 open and `selected` selected, to the row `to` (`None`: the empty
+/// Drags the row `from` of the List view, both bins open and `selected` selected, to the row `to` (`None`: the empty
 /// background) and `by` from its centre, under `state`'s sort and search, and gives the drops reported.
 fn folder_drag(mut state: BinState<u32>, selected: &[u32], from: &str, to: Option<&str>, by: egui::Vec2) -> Vec<(Vec<u32>, Option<u32>)> {
     let seen: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::default();
@@ -229,6 +236,7 @@ fn folder_drag(mut state: BinState<u32>, selected: &[u32], from: &str, to: Optio
     let mut selection = Selection::<u32>::default();
     selection.items = selected.to_vec();
     state.expanded.set(&1, true);
+    state.expanded.set(&2, true);
     let mut fixture = Fixture::new(move |ui| {
         let bin = MediaBin::new("Project", Bind::bound(&mut state), &Folder).selection(Bind::bound(&mut selection));
         events.borrow_mut().extend(bin.show(ui).events);
@@ -293,6 +301,34 @@ fn a_sorted_selection_from_two_bins_gathers_where_it_is_let_go() {
     let [_, sorted] = orders();
     let drops = folder_drag(sorted, &[10, 30], "Title.png", Some("Voice.wav"), vec2(0.0, 0.0));
     assert!(matches!(drops.as_slice(), [(items, None)] if items == &[10]), "{drops:?}");
+}
+
+/// A file selected together with the bin that holds it travels inside that bin: dragged by the bin, it is not taken out.
+#[trial]
+fn a_dragged_bin_keeps_its_selected_file() {
+    for state in orders() {
+        let sorted = state.settings.sort.is_some();
+        let drops = folder_drag(state.clone(), &[2, 20], "Stills", Some("Beach.mov"), vec2(0.0, 0.0));
+        assert!(drops.is_empty(), "sorted {sorted}: let go beside the bin: {drops:?}");
+        for (to, place) in [(Some("Voice.wav"), "a file outside"), (None, "the empty background")] {
+            let drops = folder_drag(state.clone(), &[2, 20], "Stills", to, vec2(0.0, 0.0));
+            assert!(matches!(drops.as_slice(), [(items, None)] if items == &[2]), "sorted {sorted}: let go on {place}: {drops:?}");
+        }
+    }
+}
+
+/// A nested bin let go on its own row or on a row inside it stays where it is: in User Order, sorted and searching.
+#[trial]
+fn a_bin_let_go_on_itself_stays_where_it_is() {
+    let [user, sorted] = orders();
+    let searching = BinState::<u32> { search: "Deep".to_owned(), ..Default::default() };
+    for (state, order) in [(user, "User Order"), (sorted, "sorted"), (searching, "searching")] {
+        let cases: [(&[u32], &str, &str); 3] = [(&[], "Stills", "Stills"), (&[], "Stills", "Deep.mov"), (&[2, 20], "Deep.mov", "Deep.mov")];
+        for (selected, from, to) in cases {
+            let drops = folder_drag(state.clone(), selected, from, Some(to), vec2(20.0, 0.0));
+            assert!(drops.is_empty(), "{order}: {from} let go on {to}, {selected:?} selected: {drops:?}");
+        }
+    }
 }
 
 /// A drag in the Icon view begun in the space beside the first tile selects the tiles its rectangle sweeps, and only
