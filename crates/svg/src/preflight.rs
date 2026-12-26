@@ -51,7 +51,7 @@ pub enum Error {
     #[error(transparent)]
     Text(#[from] crate::svgz::Error),
     /// Entity references expand past the configured limit, or are too many for the entities declared.
-    #[error("the SVG's entities expand to too much text")]
+    #[error("the SVG's entities expand to too much text or are referred to too often")]
     Entities,
     /// A doctype entity contains markup and is refused by the caller's policy.
     #[error("the SVG's document type declares an entity holding markup, which isn't supported")]

@@ -108,7 +108,8 @@ pub enum Error {
     /// Too large, a damaged or nested SVGZ, or text in no encoding SVG files use.
     #[error(transparent)]
     Text(#[from] svgz::Error),
-    #[error("the SVG's entities expand to too much text")]
+    /// Entity references expand past the limit, or are too many for the entities declared.
+    #[error("the SVG's entities expand to too much text or are referred to too often")]
     Entities,
     #[error("the SVG's document type declares an entity holding markup, which isn't supported")]
     EntityMarkup,

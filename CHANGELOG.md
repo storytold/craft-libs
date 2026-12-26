@@ -107,8 +107,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `guard::entities_expand_past` is also true when an XML reader would take more than 2^28 steps to find the entities a
   file refers to, however little their values hold. Each reference takes a step for every declared entity, and a step
-  for every 8 bytes of the names as long as its own. `preflight` and `tree` refuse such a file with `Entities`. A file
-  that declares 250 entities with short names may refer to them about a million times.
+  for every 8 bytes of the names as long as its own. `preflight` and `tree` refuse such a file with `Entities`, whose
+  message now names both limits. A file that declares 250 entities with short names may refer to them about a million
+  times.
 - The SVG documents embedded in a drawing's `<image>` data URLs share one allowance for their entity references, of
   `Limits::entity_bytes` and those steps, with `ImageResolver`, `image_resolver` and `ValidatedImageResolver`. Each
   document had an allowance of its own. `ValidatedImageResolver` reads an embedded document a second time when it
