@@ -5920,6 +5920,35 @@ fn a_nested_dialog_is_raised_in_the_frame_in_which_a_later_pass_reports_the_focu
     assert_eq!((0..4).map(|_| raises(&frame(true))).sum::<usize>(), 0, "later frames");
 }
 
+/// The window with the focus closes as a nested dialog opens and another app takes the focus. The main window's input
+/// still lists the closed window with the focus: the dialog is not raised over the other app.
+#[trial]
+fn a_nested_dialog_is_not_raised_for_the_focus_of_a_window_that_closed() {
+    let windows = nested_dialog_bed(windows_on(Os::Linux));
+    let frame = |tool: bool, nested: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            if tool {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            }
+            nested_dialogs(ui, nested);
+        })
+    };
+    after_frames(4, || frame(true, false));
+    windows.root_info(focus(false));
+    windows.focus(ViewportId::from_hash_of("another app"));
+    windows.child_listed(Some(focus(true)));
+    let opening = frame(false, true);
+    windows.child_listed(None);
+    let nested = builder_titled(&opening, "nested").0;
+    let raises = |out: &Out| {
+        let raise = (nested, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        out.commands.iter().filter(|command| **command == raise).count()
+    };
+    assert_eq!(raises(&opening), 0, "the frame in which the focused window closed");
+    windows.focus(nested);
+    assert_eq!((0..4).map(|_| raises(&frame(false, true))).sum::<usize>(), 1, "the app has the focus again");
+}
+
 /// A dialog opened from another dialog's window takes the focus as it opens: it is raised in that frame, though the main
 /// window's input does not list it yet. On Windows an app modal's window shows only in a later frame.
 #[trial]

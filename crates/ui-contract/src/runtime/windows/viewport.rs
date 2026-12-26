@@ -387,15 +387,15 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     super::native::own_on_x11(ctx, viewport);
 }
 
-/// Raises the dialogs among `windows`, the app's shown windows, that appeared since their last raise in front of the
-/// windows they were opened from. Runs at the end of the root pass, when each window has reported its focus. The raise
-/// waits while a native dialog is open or the app is away, so it does not put the dialog over the native dialog or
-/// another app. What one frame's output tells several windows reaches them in no set order, so a dialog opened from one
-/// that is raised in this frame is raised in the next.
-pub(super) fn raise_appeared(ctx: &Context, windows: &[ViewportId]) {
+/// Raises the dialogs among `windows`, the windows mounts showed in this frame, that appeared since their last raise in
+/// front of the windows they were opened from. `open` are the app's open windows. Runs at the end of the root pass, when
+/// each window has reported its focus. The raise waits while a native dialog is open or the app is away, so it does not
+/// put the dialog over the native dialog or another app. What one frame's output tells several windows reaches them in
+/// no set order, so a dialog opened from one that is raised in this frame is raised in the next.
+pub(super) fn raise_appeared(ctx: &Context, windows: &[ViewportId], open: &[ViewportId]) {
     let mut due = windows.to_vec();
     due.retain(|window| PerViewport::<Record>::with(ctx, *window, |record| record.pending_appearance_raise));
-    if due.is_empty() || crate::runtime::frame::external_modal_open(ctx) || super::app_elsewhere(ctx) {
+    if due.is_empty() || crate::runtime::frame::external_modal_open(ctx) || super::app_elsewhere(ctx, open) {
         return;
     }
     // An earlier pass of this frame may have raised an opener.
