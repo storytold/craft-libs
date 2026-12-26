@@ -14,7 +14,7 @@ use craft_ui::primitives::{Glyph, IconSpec};
 use craft_ui::runtime::env::{Label, UnitKind, Units};
 use craft_ui::runtime::memory;
 use craft_ui::style::UiTokens;
-use craft_ui::text::{NumberField, NumberOutput, NumberPick, NumberValue, RangeAlert};
+use craft_ui::text::{NamedOr, NumberField, NumberOutput, NumberPick, NumberValue, RangeAlert};
 use egui::{Color32, Id, IdSalt, Painter, Rect, Shape, Stroke, Ui, vec2};
 
 #[cfg(feature = "font-picker")]

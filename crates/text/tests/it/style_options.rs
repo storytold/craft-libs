@@ -485,8 +485,11 @@ fn blank(included: &[StyleAttribute]) -> (Fixture, Rc<RefCell<Vec<StyleOptionsCh
     (fixture, found)
 }
 
+/// The changes an editor reported.
+type Changes = Rc<RefCell<Vec<StyleOptionsChange>>>;
+
 /// As [`blank`], with `checked` entries; the count is the reports of a number outside its range or of text that is none.
-fn blank_entries(included: &[StyleAttribute], checked: bool) -> (Fixture, Rc<RefCell<Vec<StyleOptionsChange>>>, Rc<Cell<usize>>) {
+fn blank_entries(included: &[StyleAttribute], checked: bool) -> (Fixture, Changes, Rc<Cell<usize>>) {
     let mut character = CharacterValues { size: Some(12.0), tracking: Some(25.0), underline: Some(true), ..Default::default() };
     character.family = Some("Hack".to_owned());
     character.style = included.contains(&StyleAttribute::Font).then(|| "Bold".to_owned());
