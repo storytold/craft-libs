@@ -31,9 +31,14 @@ pub(crate) const MAX_RETAINED_VALUE_BYTES: usize = 64 << 20;
 const MAX_RETAINED_NAME_BYTES: usize = 64 << 20;
 /// Longest part of an element or type name quoted in a warning (characters).
 const MAX_WARNING_NAME: usize = 64;
-/// Base budget for decoded string bytes; larger chunks allow at most three times their size.
+/// Most warnings kept, apart from the one that each spent budget adds and the one that says why
+/// decoding stopped. One damaged record can stand in many places, each of which reports it.
+pub(crate) const MAX_WARNINGS: usize = 1000;
+pub(crate) const WARNINGS_OMITTED: &str = "too many warnings; the rest were omitted";
+/// Base budget for the string bytes decoded from all pools of a file; larger pools allow at most
+/// three times their size.
 const BASE_POOL_BYTES: usize = MAX_RETAINED_VALUE_BYTES;
-/// Most extra UTF-8 length candidates examined across one string pool.
+/// Most extra UTF-8 length candidates examined across the string pools of a file.
 const MAX_RECOVERY_PROBES: usize = 65_536;
 /// Most XML nodes decoded.
 const MAX_NODES: usize = 200_000;
@@ -58,6 +63,39 @@ pub fn chunk_header(data: &[u8], off: usize) -> Option<(u16, usize, usize)> {
     chunk(&Reader::new(data), off)
 }
 
+/// What the string pools of one file may still decode. A file can hold any number of pools, so
+/// they share it, the pools that a later one replaces included.
+pub(crate) struct PoolBudget {
+    /// Total size of the pools started so far. A package that names one pool for both its types and
+    /// its keys decodes it twice, so it counts twice.
+    pool_bytes: usize,
+    /// String bytes decoded so far.
+    decoded: usize,
+    /// UTF-8 recovery probes left.
+    recovery_left: usize,
+}
+
+impl PoolBudget {
+    pub(crate) fn new() -> Self {
+        PoolBudget { pool_bytes: 0, decoded: 0, recovery_left: MAX_RECOVERY_PROBES }
+    }
+
+    /// Count a pool of `size` bytes, which can raise the byte budget.
+    fn add_pool(&mut self, size: usize) {
+        self.pool_bytes = self.pool_bytes.saturating_add(size);
+    }
+
+    /// Charge the bytes of one decoded string, or `None` with nothing charged when they do not fit.
+    fn take(&mut self, bytes: usize) -> Option<()> {
+        let decoded = self.decoded.checked_add(bytes)?;
+        if decoded > BASE_POOL_BYTES.max(self.pool_bytes.saturating_mul(3)) {
+            return None;
+        }
+        self.decoded = decoded;
+        Some(())
+    }
+}
+
 /// A decoded string pool.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StringPool {
@@ -79,11 +117,11 @@ impl StringPool {
 
     /// Parse the pool whose chunk starts at `off`, retaining a prefix within the string and byte budgets.
     pub fn parse(data: &[u8], off: usize) -> Result<StringPool, Error> {
-        let mut recovery_left = MAX_RECOVERY_PROBES;
-        Self::parse_with_recovery_budget(data, off, &mut recovery_left)
+        Self::parse_with_budget(data, off, &mut PoolBudget::new())
     }
 
-    fn parse_with_recovery_budget(data: &[u8], off: usize, recovery_left: &mut usize) -> Result<StringPool, Error> {
+    /// [`StringPool::parse`] with the budget that the pools of one file share.
+    pub(crate) fn parse_with_budget(data: &[u8], off: usize, budget: &mut PoolBudget) -> Result<StringPool, Error> {
         let r = Reader::new(data);
         let (t, hdr, size) = chunk(&r, off).ok_or_else(|| Error::Truncated("string pool header".into()))?;
         if t != RES_STRING_POOL {
@@ -116,6 +154,8 @@ impl StringPool {
         let string_bytes = r.slice(strings_start, end - strings_start).ok_or_else(|| Error::Truncated("string data".into()))?;
         let strings_reader = Reader::new(string_bytes);
         let mut strings = Vec::with_capacity(count.min(MAX_STRINGS).min(65_536));
+        budget.add_pool(size);
+        // A pool cannot use what an earlier, larger one left of its share.
         let mut bytes_left = BASE_POOL_BYTES.max(size.saturating_mul(3));
         let mut recovery_omitted = 0;
         for i in 0..count.min(MAX_STRINGS) {
@@ -123,12 +163,12 @@ impl StringPool {
             let s = if at >= string_bytes.len() {
                 None
             } else if utf8 {
-                utf8_string(&strings_reader, at, string_bytes.len(), recovery_left, &mut recovery_omitted)
+                utf8_string(&strings_reader, at, string_bytes.len(), &mut budget.recovery_left, &mut recovery_omitted)
             } else {
                 utf16_string(&strings_reader, at, string_bytes.len())
             };
             let s = s.unwrap_or_default();
-            if s.len() > bytes_left {
+            if s.len() > bytes_left || budget.take(s.len()).is_none() {
                 break;
             }
             bytes_left -= s.len();
@@ -397,10 +437,33 @@ pub(crate) fn warning_name(name: &str) -> String {
     }
 }
 
+/// Add `warning`, or a single notice that the rest were omitted when the list holds [`MAX_WARNINGS`].
+pub(crate) fn push_warning(warnings: &mut Vec<String>, warning: String) {
+    if warnings.len() < MAX_WARNINGS {
+        warnings.push(warning);
+    } else if warnings.get(MAX_WARNINGS..).is_some_and(|past| !past.iter().any(|w| w == WARNINGS_OMITTED)) {
+        // Past the cap there is only this notice and the warnings that are always kept, in any order.
+        warnings.push(WARNINGS_OMITTED.into());
+    }
+}
+
+impl Document {
+    /// Mark the document partial and say why, unless it holds [`MAX_WARNINGS`] already.
+    fn warn(&mut self, warning: String) {
+        self.truncated = true;
+        push_warning(&mut self.warnings, warning);
+    }
+
+    /// Mark the document partial and say why decoding ends here, also when the list is full.
+    fn warn_stopped(&mut self, warning: String) {
+        self.truncated = true;
+        self.warnings.push(warning);
+    }
+}
+
 /// Report that decoding stopped because the names no longer fit.
 fn report_name_budget(doc: &mut Document) {
-    doc.truncated = true;
-    doc.warnings.push("XML name budget reached; the remaining events were skipped".into());
+    doc.warn_stopped("XML name budget reached; the remaining events were skipped".into());
 }
 
 /// A typed value (`Res_value`): data type and 32-bit data.
@@ -554,7 +617,9 @@ pub fn framework_attr(id: u32) -> Option<&'static str> {
 ///
 /// At most 64 MiB of names and 64 MiB of values are copied. A value that does not fit is left
 /// empty; a name that does not fit ends the document before its event. Both set
-/// [`Document::truncated`] and add a warning.
+/// [`Document::truncated`] and add a warning. All string pools of a file share one budget, and the
+/// last one names the events after it. A long list of warnings ends with a notice that the rest
+/// were omitted.
 pub fn parse(data: &[u8]) -> Result<Document, Error> {
     parse_with_limits(data, MAX_NODES, MAX_DEPTH, MAX_RETAINED_VALUE_BYTES, MAX_RETAINED_NAME_BYTES)
 }
@@ -573,10 +638,10 @@ fn parse_with_limits(data: &[u8], max_nodes: usize, max_depth: usize, max_value_
     let mut depth = 0usize;
     let mut value_budget = ValueBudget::new(max_value_bytes);
     let mut names = NameBudget::new(max_name_bytes);
+    let mut pools = PoolBudget::new();
     'events: while pos < size {
         let Some((ct, ch, cs)) = chunk(&r, pos) else {
-            doc.truncated = true;
-            doc.warnings.push(format!("unreadable chunk at offset {pos}"));
+            doc.warn_stopped(format!("unreadable chunk at offset {pos}"));
             break;
         };
         let extension = match ct {
@@ -586,25 +651,20 @@ fn parse_with_limits(data: &[u8], max_nodes: usize, max_depth: usize, max_value_
             _ => 0,
         };
         if extension != 0 && (ch < 16 || cs - ch < extension) {
-            doc.truncated = true;
-            doc.warnings.push(format!("incomplete XML node at offset {pos}"));
+            doc.warn_stopped(format!("incomplete XML node at offset {pos}"));
             break;
         }
         if matches!(ct, XML_START_NS | XML_START_ELEMENT | XML_END_ELEMENT | XML_CDATA) && doc.nodes.len() >= max_nodes {
-            doc.truncated = true;
-            doc.warnings.push("XML node limit reached; the remaining events were skipped".into());
+            doc.warn_stopped("XML node limit reached; the remaining events were skipped".into());
             break;
         }
         match ct {
-            RES_STRING_POOL => match StringPool::parse(data, pos) {
+            RES_STRING_POOL => match StringPool::parse_with_budget(data, pos, &mut pools) {
                 Ok(p) => {
-                    report_partial_string_pool(&p, "string pool", |warning| {
-                        doc.truncated = true;
-                        doc.warnings.push(warning);
-                    });
+                    report_partial_string_pool(&p, "string pool", |warning| doc.warn(warning));
                     doc.pool = p;
                 }
-                Err(e) => doc.warnings.push(format!("string pool: {e}")),
+                Err(e) => doc.warn(format!("string pool: {e}")),
             },
             XML_RESOURCE_MAP => {
                 let n = (cs - ch) / 4;
@@ -625,8 +685,7 @@ fn parse_with_limits(data: &[u8], max_nodes: usize, max_depth: usize, max_value_
             }
             XML_START_ELEMENT => {
                 if depth >= max_depth {
-                    doc.truncated = true;
-                    doc.warnings.push("XML nesting limit reached; the remaining events were skipped".into());
+                    doc.warn_stopped("XML nesting limit reached; the remaining events were skipped".into());
                     break;
                 }
                 let line = r.u32_le(pos + 8).unwrap_or(0);
@@ -641,23 +700,20 @@ fn parse_with_limits(data: &[u8], max_nodes: usize, max_depth: usize, max_value_
                 let a_size = usize::from(r.u16_le(ext + 10).unwrap_or(20));
                 let a_count = usize::from(r.u16_le(ext + 12).unwrap_or(0));
                 if a_count != 0 && (a_start < 20 || a_size < 20) {
-                    doc.truncated = true;
-                    doc.warnings.push(format!("element {}: invalid attribute table layout", warning_name(&name)));
+                    doc.warn_stopped(format!("element {}: invalid attribute table layout", warning_name(&name)));
                     break;
                 }
                 let mut attributes = Vec::new();
                 for i in 0..a_count {
                     let relative = a_start + i * a_size;
                     if relative.checked_add(a_size).is_none_or(|end| end > cs - ch) {
-                        doc.truncated = true;
-                        doc.warnings.push(format!("element {}: attribute {i} runs past its chunk", warning_name(&name)));
+                        doc.warn(format!("element {}: attribute {i} runs past its chunk", warning_name(&name)));
                         break;
                     }
                     let a = ext + relative;
                     let value_size = usize::from(r.u16_le(a + 12).unwrap_or(0));
                     if value_size < 8 || value_size > a_size - 12 {
-                        doc.truncated = true;
-                        doc.warnings.push(format!("element {}: invalid typed value size in attribute {i}", warning_name(&name)));
+                        doc.warn(format!("element {}: invalid typed value size in attribute {i}", warning_name(&name)));
                         break;
                     }
                     let ans = names.copy_optional(r.u32_le(a).and_then(|i| doc.pool.get(i)));
@@ -1168,9 +1224,9 @@ mod tests {
         let short = strings.len() as u32;
         strings.extend_from_slice(b"\x02\x02ok\0");
         let data = pool_with_offsets(&[long, long, long, short], &strings);
-        let mut left = 2;
-        let parsed = StringPool::parse_with_recovery_budget(&data, 0, &mut left).unwrap();
-        assert_eq!(left, 0);
+        let mut budget = PoolBudget { recovery_left: 2, ..PoolBudget::new() };
+        let parsed = StringPool::parse_with_budget(&data, 0, &mut budget).unwrap();
+        assert_eq!(budget.recovery_left, 0);
         assert_eq!(parsed.declared, 4);
         assert_eq!(parsed.strings.len(), 4);
         assert_eq!(parsed.get(0).map(str::len), Some(0x8000));
@@ -1187,9 +1243,9 @@ mod tests {
         offsets.push(strings.len() as u32);
         strings.extend_from_slice(b"\x02\x02ok\0");
         let data = pool_with_offsets(&offsets, &strings);
-        let mut left = 2;
-        let parsed = StringPool::parse_with_recovery_budget(&data, 0, &mut left).unwrap();
-        assert_eq!(left, 0);
+        let mut budget = PoolBudget { recovery_left: 2, ..PoolBudget::new() };
+        let parsed = StringPool::parse_with_budget(&data, 0, &mut budget).unwrap();
+        assert_eq!(budget.recovery_left, 0);
         assert_eq!(parsed.get(0).map(str::len), Some(0x8000));
         assert_eq!(parsed.get(1).map(str::len), Some(0x8000));
         assert_eq!(parsed.get(2), Some(""));
@@ -1205,9 +1261,9 @@ mod tests {
         strings.extend_from_slice(b"\x02\x02ok\0");
         let data = pool_with_offsets(&[long, short], &strings);
         for (allowance, length, remaining) in [(0, 0, 0), (1, 0, 0), (2, 0x10000, 0), (3, 0x10000, 1)] {
-            let mut left = allowance;
-            let parsed = StringPool::parse_with_recovery_budget(&data, 0, &mut left).unwrap();
-            assert_eq!(left, remaining);
+            let mut budget = PoolBudget { recovery_left: allowance, ..PoolBudget::new() };
+            let parsed = StringPool::parse_with_budget(&data, 0, &mut budget).unwrap();
+            assert_eq!(budget.recovery_left, remaining);
             assert_eq!(parsed.get(0).map(str::len), Some(length));
             assert_eq!(parsed.get(1), Some("ok"));
             assert_eq!(parsed.recovery_omitted, usize::from(length == 0));
@@ -1266,9 +1322,9 @@ mod tests {
     #[test]
     fn short_strings_and_out_of_bounds_candidates_spend_no_recovery_probes() {
         let data = pool_with_offsets(&[0, 5], b"\x80\0\x80\0x\x02\x02ok\0");
-        let mut left = 7;
-        let parsed = StringPool::parse_with_recovery_budget(&data, 0, &mut left).unwrap();
-        assert_eq!(left, 7);
+        let mut budget = PoolBudget { recovery_left: 7, ..PoolBudget::new() };
+        let parsed = StringPool::parse_with_budget(&data, 0, &mut budget).unwrap();
+        assert_eq!(budget.recovery_left, 7);
         assert_eq!(parsed.get(0), Some(""));
         assert_eq!(parsed.get(1), Some("ok"));
         assert_eq!(parsed.recovery_omitted, 0);
@@ -1324,6 +1380,99 @@ mod tests {
                 "{label}: {:?}",
                 table.warnings
             );
+        }
+    }
+
+    /// A resource table whose global pool is `global` and whose package has a type and a key pool.
+    fn table_of_pools(global: &[u8], types: &[u8], keys: &[u8]) -> crate::arsc::Table {
+        let mut package = pool_container(0x0200, 288, &[types, keys].concat());
+        package[268..272].copy_from_slice(&288u32.to_le_bytes());
+        package[276..280].copy_from_slice(&(288 + types.len() as u32).to_le_bytes());
+        crate::arsc::parse(&pool_container(2, 12, &[global, &package].concat()), crate::arsc::Limits::default()).unwrap()
+    }
+
+    #[test]
+    fn the_pools_of_a_file_share_the_byte_budget() {
+        // The first pool decodes the whole 64 MiB, so the string of a later one does not fit.
+        let (spent, small) = (shared_ascii_pool(true, 4096), shared_ascii_pool(true, 1));
+        let capped = "string pool was capped at 0 of 1 strings";
+
+        let doc = parse(&pool_container(RES_XML, 8, &small)).unwrap();
+        assert!(!doc.truncated, "{:?}", doc.warnings);
+        assert_eq!(doc.pool.get(0).map(str::len), Some(16_384));
+        let doc = parse(&pool_container(RES_XML, 8, &[&spent[..], &small].concat())).unwrap();
+        assert!(doc.truncated);
+        assert_eq!(doc.warnings, [capped]);
+        assert_eq!(doc.pool.get(0), None);
+
+        let table = table_of_pools(&small, &small, &small);
+        assert!(!table.truncated, "{:?}", table.warnings);
+        let table = table_of_pools(&spent, &small, &small);
+        assert!(table.truncated);
+        assert_eq!(table.warnings, [format!("package : type {capped}"), format!("package : key {capped}")]);
+    }
+
+    #[test]
+    fn a_larger_pool_raises_the_byte_budget_of_a_file_by_three_times_its_size() {
+        let mut budget = PoolBudget::new();
+        budget.add_pool(8);
+        assert_eq!(budget.take(BASE_POOL_BYTES), Some(()));
+        assert_eq!(budget.take(1), None);
+        budget.add_pool(BASE_POOL_BYTES);
+        assert_eq!(budget.take(2 * BASE_POOL_BYTES + 24), Some(()));
+        assert_eq!(budget.take(1), None);
+    }
+
+    #[test]
+    fn a_pool_does_not_use_what_a_larger_one_left() {
+        let mut budget = PoolBudget::new();
+        budget.add_pool(BASE_POOL_BYTES);
+        let pool = StringPool::parse_with_budget(&shared_ascii_pool(true, 4097), 0, &mut budget).unwrap();
+        assert_eq!(pool.strings.len(), 4096);
+    }
+
+    #[test]
+    fn the_pools_of_a_file_share_the_utf8_recovery_budget() {
+        let (spent, _) = utf8_recovery_exhausted_pool();
+        let mut strings = Vec::new();
+        let long = append_legacy_ascii(&mut strings, 0x8000);
+        let small = pool_with_offsets(&[long], &strings);
+        let omitted = "string pool omitted 1 strings after the UTF-8 recovery budget was exhausted";
+
+        let doc = parse(&pool_container(RES_XML, 8, &small)).unwrap();
+        assert_eq!(doc.pool.get(0).map(str::len), Some(0x8000));
+        let doc = parse(&pool_container(RES_XML, 8, &[&spent[..], &small].concat())).unwrap();
+        assert_eq!(doc.pool.get(0), Some(""));
+        assert_eq!(doc.warnings.last().map(String::as_str), Some(omitted));
+
+        assert!(!table_of_pools(&small, &small, &small).truncated);
+        let warnings = table_of_pools(&spent, &small, &small).warnings;
+        assert_eq!(warnings[1..], [format!("package : type {omitted}"), format!("package : key {omitted}")]);
+        let warnings = table_of_pools(&small, &spent, &small).warnings;
+        assert_eq!(warnings[1..], [format!("package : key {omitted}")]);
+    }
+
+    #[test]
+    fn a_document_keeps_a_bounded_number_of_warnings() {
+        // An element that declares one attribute and stores none, and a string pool with a short header.
+        let mut start = start_event(u32::MAX, u32::MAX, &[]);
+        start[28..30].copy_from_slice(&1u16.to_le_bytes());
+        let element = [start, event(XML_END_ELEMENT, &[u32::MAX, u32::MAX])].concat();
+        let pool = vec![1u8, 0, 8, 0, 8, 0, 0, 0];
+        for (what, damaged) in [("attributes", element), ("string pools", pool)] {
+            let one = parse(&pool_container(RES_XML, 8, &damaged)).unwrap();
+            assert!(one.truncated, "{what}");
+            assert_eq!(one.warnings.len(), 1, "{what}: {:?}", one.warnings);
+
+            let chunks = damaged.repeat(2 * MAX_WARNINGS);
+            let doc = parse(&pool_container(RES_XML, 8, &chunks)).unwrap();
+            assert_eq!(doc.warnings.len(), MAX_WARNINGS + 1, "{what}");
+            assert_eq!(doc.warnings.last().map(String::as_str), Some(WARNINGS_OMITTED), "{what}");
+
+            // The reason that decoding stopped is kept after a full list.
+            let doc = parse(&pool_container(RES_XML, 8, &[chunks, vec![0; 8]].concat())).unwrap();
+            assert_eq!(doc.warnings.len(), MAX_WARNINGS + 2, "{what}");
+            assert!(doc.warnings.last().is_some_and(|w| w.starts_with("unreadable chunk")), "{what}");
         }
     }
 
