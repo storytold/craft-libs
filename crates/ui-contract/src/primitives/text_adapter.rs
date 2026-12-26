@@ -1169,6 +1169,21 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
         }
         state.preedit = None;
     }
+    // An empty clearing field passes Escape on, and with no popup, list or dialog to take that Escape it gives up the
+    // focus too, so the window's own keys (Space, the letters) reach the window again. It takes no Cancel: a host
+    // reading the window's cancel still gets it.
+    let gives_up = clear
+        && focused_before
+        && base.is_empty()
+        && state.preedit.is_none()
+        && !state.completions.open
+        && !input.list_open
+        && !in_closing_dialog
+        && input.intents.untaken(&Intent::Cancel)
+        && !crate::runtime::overlay::popup_or_modal_open(ctx);
+    if gives_up {
+        crate::runtime::focus::apply(ctx, vec![crate::runtime::focus::Act::Surrender(widget)]);
+    }
 }
 
 /// Runs the text widget for one pass.

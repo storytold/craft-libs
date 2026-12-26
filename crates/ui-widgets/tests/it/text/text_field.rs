@@ -1111,6 +1111,32 @@ fn without_keeps_on_escape_plain_and_search_fields_keep_their_escape() {
     assert_eq!(*search.borrow(), "", "a search field's Escape still clears");
 }
 
+/// Escape in an empty search field with no popup or dialog over it gives up the focus, so the window's keys reach the
+/// window again; with a query typed, the first Escape only clears it and the field keeps the focus for the next one.
+#[trial]
+fn escape_in_an_empty_search_field_gives_up_the_focus() {
+    let query = Rc::new(RefCell::new(String::new()));
+    let shown = query.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::search("Search", Bind::bound(&mut *shown.borrow_mut())).show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Search").expect("the search field");
+    fixture.click(&field).settle();
+    assert!(fixture.focused_stop().is_some(), "the click focuses the empty search field");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.focused_stop().is_none(), "Escape in the empty field gives up the focus");
+
+    let field = fixture.by_label("Search").expect("the search field");
+    fixture.click(&field).type_text("abc").settle();
+    assert_eq!(*query.borrow(), "abc", "the typing reached the query");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(*query.borrow(), "", "the first Escape clears the query");
+    assert!(fixture.focused_stop().is_some(), "and the field keeps the focus");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.focused_stop().is_none(), "the next Escape, on the empty field, gives it up");
+}
+
 /// `text_lost_focus` reports a real focus loss without an edit, and nothing while the field keeps focus.
 #[trial]
 fn text_lost_focus_reports_a_focus_loss_without_an_edit() {
