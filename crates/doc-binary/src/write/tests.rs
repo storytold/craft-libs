@@ -372,7 +372,7 @@ fn placements(p: &Paragraph) -> Vec<&Float> {
 
 fn near(a: &Float, b: &Float) -> bool {
     let numbers = |f: &Float| [f.x, f.y, f.rot, f.dist, f.dist_top, f.dist_bottom];
-    let placed = |f: &Float| (f.wrap, f.h_rel, f.v_rel, f.h_align, f.v_align, f.flip_h, f.flip_v, f.outside_cell);
+    let placed = |f: &Float| (f.wrap, f.h_rel, f.v_rel, f.h_align, f.v_align, f.flip_h, f.flip_v, f.outside_cell, f.hidden);
     placed(a) == placed(b) && numbers(a).iter().zip(numbers(b)).all(|(a, b)| (a - b).abs() < 0.06)
 }
 
@@ -404,6 +404,7 @@ fn floating_pictures_keep_their_place() {
                     flip_h: j == 1,
                     flip_v: k == 2,
                     outside_cell: k == 3,
+                    hidden: (j + k) % 3 == 1,
                     ..Float::default()
                 });
             }
@@ -423,6 +424,26 @@ fn floating_pictures_keep_their_place() {
         assert_eq!(r.media.get(media), d.media.get("pic.png"));
     }
     assert_eq!(r.media.len(), 1, "one image shown many times is stored once");
+}
+
+/// A picture far from its frame stays there, as far as the reader goes: its bounds' edges at
+/// 3168 pt, which turned by 90° are 36 pt from the picture's own.
+#[test]
+fn a_picture_far_from_its_frame_keeps_its_place() {
+    let far = 3168.0;
+    for (rot, (x, y), want) in [
+        (0.0, (2000.0, -2500.0), (2000.0, -2500.0)),
+        (0.0, (4000.0, -4000.0), (far, -far)),
+        (90.0, (2000.0, -2500.0), (2000.0, -2500.0)),
+        (90.0, (4000.0, -4000.0), (far - 36.0, -far + 36.0)),
+        (0.0, (f32::NAN, f32::INFINITY), (0.0, 0.0)),
+    ] {
+        let mut d = with_png();
+        d.body = vec![para_block(anchoring("Text", vec![floating("pic.png", Float { wrap: Wrap::Square, x, y, rot, ..Float::default() })]))];
+        let r = round(&d);
+        let got = placements(r.body[0].as_para().unwrap())[0];
+        assert!((got.x - want.0).abs() < 0.06 && (got.y - want.1).abs() < 0.06, "{},{} for {want:?}", got.x, got.y);
+    }
 }
 
 /// The reader stops at 10,000 anchors: the pictures before that still open.
@@ -518,6 +539,22 @@ fn a_picture_in_a_margin_area_keeps_its_place_on_the_page() {
                 assert!((f.x - x).abs() < 0.06 && (f.y - y).abs() < 0.06, "{},{} for {x},{y}", f.x, f.y);
             }
         }
+    }
+}
+
+/// The gutter widens the left margin or, by a setting of the document, the top one.
+#[test]
+fn margin_areas_count_the_gutter_on_its_side() {
+    for (gutter_at_top, left, top) in [(false, 90.0, 50.0), (true, 80.0, 60.0)] {
+        let end = Some(FloatAlign::End);
+        let float = Float { wrap: Wrap::Square, h_rel: Anchor::LeftMargin, h_align: end, v_rel: Anchor::TopMargin, v_align: end, ..Float::default() };
+        let mut d = with_png();
+        d.settings.gutter_at_top = gutter_at_top;
+        d.last_section = SectionProps { margin_left: 80.0, margin_top: 50.0, gutter: 10.0, ..SectionProps::default() };
+        d.body = vec![para_block(anchoring("Text", vec![floating("pic.png", float)]))];
+        let r = round(&d);
+        let got = placements(r.body[0].as_para().unwrap())[0];
+        assert!((got.x - (left - 144.0)).abs() < 0.06 && (got.y - (top - 72.0)).abs() < 0.06, "{},{} at top: {gutter_at_top}", got.x, got.y);
     }
 }
 

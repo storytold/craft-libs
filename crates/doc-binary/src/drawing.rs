@@ -178,6 +178,7 @@ fn spa_float(flags: u16, p: &crate::officeart::Props) -> Float {
         dist_bottom: emu(db, 0.0),
         // Layout in table cell off: placed outside the cell the shape is anchored in.
         outside_cell: p.layout_in_cell == Some(false),
+        hidden: p.hidden == Some(true),
         ..Float::default()
     }
 }

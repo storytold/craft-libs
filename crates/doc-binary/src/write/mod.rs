@@ -86,6 +86,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocbinError> {
     if t.units.len() > MAX_CP {
         return Err(DocbinError::Limit(format!("the document has {} characters, more than a .doc holds", t.units.len())));
     }
+    check_main_stream(t.blips.bytes())?;
     log_dropped(&t.dropped);
 
     // ---- WordDocument stream: FIB, text, formatting pages, section properties.
@@ -188,7 +189,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocbinError> {
     }
     // Floating pictures: their anchors in the text, and the drawings they belong to.
     let (main, headers) = (Subdocument { start: 0, len: ccp_text }, Subdocument { start: hdd_start, len: ccp_hdd });
-    drawing::place_from_page(&mut t.floating, |cp| match cp.checked_sub(hdd_start) {
+    drawing::place_from_page(&mut t.floating, doc.settings.gutter_at_top, |cp| match cp.checked_sub(hdd_start) {
         Some(at) => section_of_header(&hdd_stories, at).and_then(|i| sections.get(i)).map(|(_, s)| s),
         None => sections.iter().find(|(end, _)| cp < *end).map(|(_, s)| s),
     });

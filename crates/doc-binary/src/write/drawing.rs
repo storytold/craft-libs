@@ -32,8 +32,10 @@ const IS_BACKGROUND: u32 = 0x0E00;
 
 /// Shape ids come in clusters of this many, each cluster one drawing's.
 const CLUSTER: u32 = 1024;
-/// Farthest a picture is placed from its frame of reference, and its largest side (points).
-const MAX_PT: f32 = 1584.0;
+/// A picture's largest side, and the farthest its edges are from its frame of reference (points),
+/// as the reader keeps them.
+const MAX_SIDE: f32 = 1584.0;
+const MAX_OFFSET: f32 = 2.0 * MAX_SIDE;
 
 /// A picture anchored at a character of the main text or of a header.
 pub(crate) struct FloatingPicture {
@@ -53,6 +55,7 @@ pub(crate) struct FloatingPicture {
 pub(crate) struct BlipStore {
     blips: Vec<(StoredBlip, u32)>,
     by_media: HashMap<String, u32>,
+    /// Size of the images, the one that went past the limit included.
     bytes: usize,
 }
 
@@ -70,11 +73,19 @@ impl BlipStore {
         }
         let [(goal_w, _), (goal_h, _)] = picture::goals_and_ratios(w, h, picture::crop_fractions(crop));
         let blip = StoredBlip::new(&Blip::of(bytes)?, (goal_w, goal_h));
-        self.bytes = self.bytes.checked_add(blip.record.len()).filter(|&total| total <= picture::MAX_DATA)?;
+        self.bytes = self.bytes.saturating_add(blip.record.len());
+        if self.bytes > picture::MAX_DATA {
+            return None;
+        }
         self.blips.push((blip, 1));
         let pib = u32::try_from(self.blips.len()).ok()?;
         self.by_media.insert(media.to_string(), pib);
         Some(pib)
+    }
+
+    /// Size of the images, past [`picture::MAX_DATA`] once one was refused for it.
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
     }
 
     /// The `OfficeArtBStoreContainer`; the images go at the end of the WordDocument stream, where
@@ -92,15 +103,16 @@ impl BlipStore {
 
 /// The format has no margin areas to place a picture in: give each picture in one the same place
 /// on the page of its section (its odd pages, where the inside margin is the left one).
-pub(crate) fn place_from_page<'s>(pictures: &mut [FloatingPicture], section_of: impl Fn(u32) -> Option<&'s SectionProps>) {
+pub(crate) fn place_from_page<'s>(pictures: &mut [FloatingPicture], gutter_at_top: bool, section_of: impl Fn(u32) -> Option<&'s SectionProps>) {
     for p in pictures {
         let Some(s) = section_of(p.cp) else { continue };
+        let (left_gutter, top_gutter) = if gutter_at_top { (0.0, s.gutter) } else { (s.gutter, 0.0) };
         let f = &mut p.float;
-        if let Some(area) = margin_area(f.h_rel, s.page_w, s.margin_left + s.gutter, s.margin_right) {
+        if let Some(area) = margin_area(f.h_rel, s.page_w, s.margin_left + left_gutter, s.margin_right) {
             f.x = place_in(area, f.h_align.take(), f.x, p.w);
             f.h_rel = Anchor::Page;
         }
-        if let Some(area) = margin_area(f.v_rel, s.page_h, s.margin_top.abs(), s.margin_bottom.abs()) {
+        if let Some(area) = margin_area(f.v_rel, s.page_h, s.margin_top.abs() + top_gutter, s.margin_bottom.abs()) {
             f.y = place_in(area, f.v_align.take(), f.y, p.h);
             f.v_rel = Anchor::Page;
         }
@@ -285,10 +297,12 @@ fn picture_shape(p: &FloatingPicture, spid: u32, anchor: u32) -> Vec<u8> {
     props.push((0x0004, stored_rotation(f)));
     props.push((0x01FF, 0x0008_0000)); // fLine off: a picture has no outline of its own
     for (pid, dist) in [(0x0384, f.dist), (0x0385, f.dist_top), (0x0386, f.dist), (0x0387, f.dist_bottom)] {
-        props.push((pid, emu(points(dist).max(0.0)) as u32));
+        props.push((pid, emu(side(dist)) as u32));
     }
-    if f.wrap == Wrap::BehindText {
-        props.push((0x03BF, 0x0020_0020)); // fBehindDocument
+    let behind = if f.wrap == Wrap::BehindText { 0x0020_0020 } else { 0 }; // fBehindDocument
+    let hidden = if f.hidden { 0x0002_0002 } else { 0 }; // fHidden
+    if behind | hidden != 0 {
+        props.push((0x03BF, behind | hidden));
     }
     let mut sp = fsp(SPT_PICTURE_FRAME, spid, flags);
     sp.extend_from_slice(&picture::fopt(props, &p.alt));
@@ -358,14 +372,15 @@ fn spa(p: &FloatingPicture, spid: u32) -> Vec<u8> {
 /// Left, top, right and bottom (points). A picture turned by 45°–135° (or 225°–315°) is anchored
 /// by its turned bounds: width and height exchanged about the same centre.
 fn anchored_bounds(p: &FloatingPicture) -> [f32; 4] {
-    let (mut x, mut y) = (points(p.float.x), points(p.float.y));
-    let (mut w, mut h) = (points(p.w).max(0.0), points(p.h).max(0.0));
+    let (mut x, mut y) = (p.float.x, p.float.y);
+    let (mut w, mut h) = (side(p.w), side(p.h));
     let turned = stored_rotation(&p.float) as f32 / 65_536.0;
     if (45.0..135.0).contains(&turned) || (225.0..315.0).contains(&turned) {
         x += (w - h) / 2.0;
         y += (h - w) / 2.0;
         std::mem::swap(&mut w, &mut h);
     }
+    let (x, y) = (within(x, MAX_OFFSET), within(y, MAX_OFFSET));
     [x, y, x + w, y + h]
 }
 
@@ -374,8 +389,12 @@ fn stored_rotation(f: &Float) -> u32 {
     fixed(normalize_degrees(f.rot))
 }
 
-fn points(v: f32) -> f32 {
-    if v.is_finite() { v.clamp(-MAX_PT, MAX_PT) } else { 0.0 }
+fn side(v: f32) -> f32 {
+    within(v, MAX_SIDE).max(0.0)
+}
+
+fn within(v: f32, limit: f32) -> f32 {
+    if v.is_finite() { v.clamp(-limit, limit) } else { 0.0 }
 }
 
 /// `Spa.wr`. A picture in line has no `Spa`.
@@ -413,6 +432,25 @@ mod tests {
         let pictures = [at(0), at(7), at(2), at(0), at(5)];
         let refs: Vec<&FloatingPicture> = pictures.iter().collect();
         assert_eq!(Drawing::new(0, 1, &refs).back_to_front(), [2, 4, 1, 0, 3]);
+    }
+
+    /// Images that go past the limit together fail the save; one that can't be stored doesn't.
+    #[test]
+    fn images_past_the_limit_are_counted() {
+        let mut bmp = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(3, 3).write_to(&mut bmp, image::ImageFormat::Bmp).unwrap();
+        let bmp = bmp.into_inner();
+        let add = |store: &mut BlipStore, name: &str, bytes: &[u8]| store.add(name, bytes, (10.0, 10.0), [0.0; 4]);
+        let mut store = BlipStore::default();
+        assert_eq!(add(&mut store, "a", &bmp), Some(1));
+        let one = store.bytes();
+        assert_eq!(add(&mut store, "text", b"not an image"), None);
+        assert_eq!(store.bytes(), one);
+
+        store.bytes = picture::MAX_DATA - one;
+        assert_eq!(add(&mut store, "b", &bmp), Some(2), "exactly at the limit");
+        assert_eq!(add(&mut store, "c", &bmp), None);
+        assert!(store.bytes() > picture::MAX_DATA);
     }
 
     #[test]

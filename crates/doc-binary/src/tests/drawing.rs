@@ -216,18 +216,23 @@ fn floating_picture_from_the_blip_store_keeps_position_and_wrap() {
 /// Layout in table cell is `fLayoutInCell` (bit 15) of the Group Shape Boolean Properties
 /// (0x03BF), valid when `fUsefLayoutInCell` (bit 31) is set; otherwise it's on, its default
 /// ([MS-ODRAW] §2.3.4.44). Off, the shape is placed outside the cell it is anchored in.
+/// `fHidden` (bit 1) hides the shape when `fUsefHidden` (bit 17) is set.
 #[test]
-fn layout_in_table_cell_off_places_the_shape_outside_its_cell() {
+fn group_shape_booleans_place_a_shape_outside_its_cell_and_hide_it() {
     let png = tiny_png();
-    for (bools, outside) in [
-        (None, false),
-        (Some(0x8000_0000), true),
+    for (bools, outside, hidden) in [
+        (None, false, false),
+        (Some(0x8000_0000), true, false),
         // fAllowOverlap and its use bit set as well, as Word writes them.
-        (Some(0x8200_0200), true),
-        (Some(0x8000_8000), false),
-        // The flag off but its use bit clear: the default, on.
-        (Some(0x0000_0000), false),
-        (Some(0x0200_0200), false),
+        (Some(0x8200_0200), true, false),
+        (Some(0x8000_8000), false, false),
+        // A flag without its use bit: the default.
+        (Some(0x0000_0000), false, false),
+        (Some(0x0200_0200), false, false),
+        (Some(0x0000_0002), false, false),
+        (Some(0x0002_0000), false, false),
+        (Some(0x0002_0002), false, true),
+        (Some(0x8002_0002), true, true),
     ] {
         let mut props = vec![(0x0104, 1)];
         props.extend(bools.map(|b| (0x03BF, b)));
@@ -240,7 +245,7 @@ fn layout_in_table_cell_off_places_the_shape_outside_its_cell() {
         let doc = read(&struct_doc(&spec)).expect("opens");
         let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
         let Some(InlineObject::Image { float, .. }) = p0.objects.first() else { panic!("no image: {:?}", p0.objects) };
-        assert_eq!((float.outside_cell, float.wrap), (outside, Wrap::TopAndBottom), "{bools:?}");
+        assert_eq!((float.outside_cell, float.hidden, float.wrap), (outside, hidden, Wrap::TopAndBottom), "{bools:?}");
     }
 }
 
