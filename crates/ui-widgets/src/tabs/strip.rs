@@ -1046,14 +1046,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         self
     }
 
-    /// Only a primary press shows a tab, as in a strip of document tabs: a secondary click asks for the tab's menu and a
-    /// middle click closes the tab, and neither shows it. Set it after `kind`, which gives the kind's own rule.
-    #[must_use]
-    pub fn primary_picks(mut self) -> Self {
-        self.items = self.items.primary_picks(true);
-        self
-    }
-
     /// A tab drag carries `map` of it, for the drop targets of type `P`; a tab the map gives `None` for does not drag
     /// unless a reorder rule is set. The drag stays one session with one ghost.
     #[must_use]

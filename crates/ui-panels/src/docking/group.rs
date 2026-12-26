@@ -1990,7 +1990,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
         strip = strip.wheel_selects();
     }
     if row.primary_picks {
-        strip = strip.primary_picks();
+        strip = strip.primary_picks(true);
     }
     // The strip takes the focus while it runs, so it runs focused and the keys of the next pass route through it.
     if row.take_focus {
