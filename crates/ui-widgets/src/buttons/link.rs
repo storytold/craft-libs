@@ -6,7 +6,7 @@ use crate::display::Shade;
 use crate::primitives::{Span, TextLayout, TextRun, Wrap};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, Stateful, StyleCx, TextLook, TypeRole};
-use craft_behavior::{CursorIcon, Flow, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
+use craft_behavior::{CursorIcon, Flow, Metrics, PartKey, PartRef, PointerButton, PressPhase, Proposal, Sense};
 use craft_theme::States;
 use craft_theme::variant::Tone;
 use egui::{Pos2, Rect, Vec2};
@@ -297,6 +297,10 @@ impl Component for Link {
             let modified = cx.activation().is_some_and(|activation| !activation.mods.is_none());
             cx.open_url(url, middle_click || modified);
         }
+    }
+
+    fn part_expanded(&self, _: PartRef) -> Option<bool> {
+        self.expanded
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {

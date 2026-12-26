@@ -841,6 +841,7 @@ impl SubNode {
     /// Makes Expand and Collapse on the node of a part with no focus stop a click on the part, for a part whose click
     /// opens and closes what [`expanded`](Self::expanded) reports: a later row of a link that wraps. The component
     /// reads it as it reads AccessKit's Click on the part, and a read-only component offers neither action there.
+    /// Where the app opens and closes it, `Component::part_expanded` says which it is when the request arrives.
     /// Without this the part gets the request itself (`Intents::take_access_where`). A part with a focus stop takes
     /// both as its activation, with or without this.
     pub fn expands_by_click(&mut self) -> &mut Self {

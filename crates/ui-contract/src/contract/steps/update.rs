@@ -39,7 +39,6 @@ pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
             core.selection_activation = Some(activation);
         }
     }
-    expand_clicks(core);
     // An AccessKit click on a part is a click on the component as a pointer click on the part is: the response
     // reports it, and a toggling part or a part reader takes it as it takes the pointer's.
     if core.intents.any_access_click() && takes_activation(core.resolved) {
@@ -49,10 +48,12 @@ pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
 }
 
 /// Turns Expand and Collapse on a part whose click opens and closes (`SubNode::expands_by_click`) into its click. The
-/// component may have turned read-only, or dropped the part, since the node offered them, so this pass's state decides.
-pub(crate) fn expand_clicks(core: &mut CxCore<'_>) {
+/// component may have turned read-only, dropped the part, or opened or closed it since the node offered them, so this
+/// pass's state decides.
+pub(crate) fn expand_clicks<C: Component>(comp: &C, core: &mut CxCore<'_>) {
     let (takes, results) = (takes_activation(core.resolved), &core.results);
-    core.intents.settle_expand_clicks(|part| takes && results.contains_key(&(part.key, part.index)));
+    let clicks = |part: PartRef, open: bool| takes && results.contains_key(&(part.key, part.index)) && comp.part_expanded(part) != Some(open);
+    core.intents.settle_expand_clicks(clicks);
 }
 
 /// Step 9, before the component: a gesture cancelled under its press is live again once the press is released.

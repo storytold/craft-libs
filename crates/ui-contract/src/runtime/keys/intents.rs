@@ -83,15 +83,16 @@ impl Intents {
     }
 
     /// Turns each Expand and Collapse that clicks a part (`SubNode::expands_by_click`) into an AccessKit Click on the
-    /// part, in its place among the intents, where `clicks` says the part takes a click this pass; takes the others.
-    pub(crate) fn settle_expand_clicks(&mut self, clicks: impl Fn(PartRef) -> bool) {
+    /// part, in its place among the intents, where `clicks` says a click this pass opens (`true`) or closes the part;
+    /// takes the others.
+    pub(crate) fn settle_expand_clicks(&mut self, clicks: impl Fn(PartRef, bool) -> bool) {
         for (item, taken) in &mut self.items {
             let Intent::Access(request) = item else { continue };
             let Some(part) = request.target.filter(|part| self.expand_clicks.contains(part)) else { continue };
             if !matches!(request.action, AccessAction::Expand | AccessAction::Collapse) {
                 continue;
             }
-            if clicks(part) {
+            if clicks(part, request.action == AccessAction::Expand) {
                 request.action = AccessAction::Click;
             } else {
                 *taken = true;

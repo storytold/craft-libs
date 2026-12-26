@@ -2,7 +2,7 @@
 //! focus stop or on a part whose click opens and closes, which take it as an activation the read-only component
 //! refuses, and still on a part that takes the request itself. Each still reports its state.
 
-use craft_behavior::{AccessAction, Input, PartKey, Sense};
+use craft_behavior::{AccessAction, Input, PartKey, PartRef, Sense};
 use craft_ui::contract::{Access, Common, Component, Cx, Focus as _, MeasureCx, Name, PartsCx, Props as _, Role, Show as _};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::StyleCx;
@@ -52,6 +52,8 @@ impl Component for Fold {
 struct Seen {
     collapsed: Cell<usize>,
     clicked: Cell<usize>,
+    /// Whether the app has closed the later part.
+    closed: Cell<bool>,
 }
 
 /// Three open parts: a focus stop, a pointer-only chevron that takes the request itself, and a pointer-only part whose
@@ -88,9 +90,13 @@ impl Component for Panel {
         cx.part(LATER, cell(2.0)).sense(Sense::CLICK).pointer_only("the stop opens and closes with the keys");
     }
 
+    fn part_expanded(&self, part: PartRef) -> Option<bool> {
+        (part == PartRef::from(LATER)).then(|| !self.seen.closed.get())
+    }
+
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
         for (part, name) in [(STOP, "Stop"), (CHEVRON, "Chevron"), (LATER, "Later")] {
-            let node = access.node(part, Role::BUTTON).expanded(true);
+            let node = access.node(part, Role::BUTTON).expanded(part != LATER || !self.seen.closed.get());
             node.name = Name::Text(name.to_owned());
             if part == LATER {
                 node.expands_by_click();
@@ -153,4 +159,14 @@ fn a_read_only_node_offers_expand_and_collapse_only_where_they_are_served() {
     read_only.set(true);
     fixture.access(AccessActionKind::Collapse, &later).settle();
     assert_eq!(seen.clicked.get(), before, "a panel that has turned read-only takes no click from an earlier Collapse");
+    // A request on the node of a part that the app opens or closes in the pass that takes the request.
+    read_only.set(false);
+    for (closes, request) in [(true, AccessActionKind::Collapse), (false, AccessActionKind::Expand)] {
+        fixture.settle();
+        let later = fixture.part(root.get(), LATER).expect("the later part's node");
+        assert_eq!(fixture.tree().expanded_of(later.node), Some(closes), "the part still reports its earlier state");
+        seen.closed.set(closes);
+        fixture.access(request, &later).settle();
+        assert_eq!(seen.clicked.get(), before, "a part that is already as {request:?} asks takes no click");
+    }
 }

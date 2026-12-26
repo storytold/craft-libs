@@ -11,8 +11,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   had.
 - A read-only component offers Expand and Collapse only where they do something. Its own node, its focus stops and its
   clicked parts offered them and ignored them. Collection rows, submenu rows and parts that open a popup keep them.
-- `SubNode::expands_by_click` makes Expand and Collapse on a part with no Tab stop a click on that part. Apps change
-  nothing.
+- `SubNode::expands_by_click` makes Expand and Collapse on a part with no Tab stop a click on that part. A
+  component whose app opens and closes the part says in `Component::part_expanded` whether it is open, so a late request
+  doesn't undo the app's change. Apps change nothing.
 
 ### craft-ui-widgets: a link that wraps reports its popup's open state on every row
 
