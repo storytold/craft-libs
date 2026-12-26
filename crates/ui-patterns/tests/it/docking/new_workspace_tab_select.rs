@@ -47,15 +47,20 @@ fn reaching_the_name_by_key_selects_it() {
 
 #[trial]
 fn a_click_into_the_name_places_the_caret() {
-    // In the room before the text, which focuses the field a pass later, on the text's own line after the name, and in
-    // the room with the pointer gone from the field before the focus arrives, which keeps the caret.
-    for (before, leaves, typed) in [(true, false, "Yabc"), (false, false, "abcY"), (true, true, "abcY")] {
+    // In the room before the text, which focuses the field a pass later, also when the pointer has left the field by then;
+    // between two letters; and on the text's own line after the name.
+    for (place, leaves, typed) in [("room", false, "Yabc"), ("room", true, "Yabc"), ("letters", false, "aYbc"), ("after", false, "abcY")] {
         let (mut fixture, value) = dialog();
         fixture.key(Key::Tab, Modifiers::NONE).idle(4);
         // Well after the first click, so the two make no double click.
         fixture.advance(1.0);
         let field = fixture.by_label("Name").expect("the name field").rect;
-        let x = if before { field.left() + 2.0 } else { field.center().x };
+        let text = fixture.texts().iter().find(|run| run.text == "abc").expect("the name is painted").rect;
+        let x = match place {
+            "room" => field.left() + 2.0,
+            "letters" => text.left() + text.width() / 3.0,
+            _ => field.center().x,
+        };
         let at = Pos2::new(x, field.center().y);
         if leaves {
             fixture.drag_at(at, Vec2::new(0.0, -8.0 * field.height())).idle(4);
@@ -63,6 +68,6 @@ fn a_click_into_the_name_places_the_caret() {
             fixture.click_at(at).idle(4);
         }
         fixture.type_text("Y").idle(4);
-        assert_eq!(value.borrow().name, typed, "before {before}, leaves {leaves}: the click selects nothing");
+        assert_eq!(value.borrow().name, typed, "{place}, leaves {leaves}: the caret is where the press landed");
     }
 }

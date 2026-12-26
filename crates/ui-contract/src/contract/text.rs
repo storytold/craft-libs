@@ -954,6 +954,9 @@ fn prepare(
         .map(|press| press.origin)
         .filter(|at| core.visible.contains(*at));
     let by_pointer = by_pointer || (decl.options.pointer_caret_on_focus && press.is_some());
+    if frame.press.is_some_and(|press| press.button == craft_behavior::PointerButton::Primary) {
+        state.pressed_at = press;
+    }
     // A press that went down this pass on a part that steps the value (`TextOptions::step_parts`).
     let step_press = core
         .results
@@ -961,7 +964,9 @@ fn prepare(
         .any(|(&(key, _), result)| decl.options.step_parts.contains(&key) && matches!(result.press.phase, craft_behavior::PressPhase::Down { .. }))
         // A scrub that starts in this pass steps from the applied value, so a draft applies first (`commit_before_step`).
         || super::steps::scrub_drag_started(scrub, core);
-    let caret_at = (arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
+    let caret_at = (arrived_before && !access_selected && !select_all)
+        .then(|| clicked_caret(&ctx, decl, state.pressed_at.or(frame.pos), core.visible))
+        .flatten();
     let by_pointer = by_pointer || caret_at.is_some();
     // The press that may select keeps the line unscrolled, so the characters stay under the pointer.
     let may_drag = drag_select.is_some() && !select_all;
@@ -1151,12 +1156,12 @@ fn select_all_after_pointer(
     }
 }
 
-/// Where a click that brought the focus to a `pointer_caret_on_focus` part before this pass puts its caret: the pointer,
-/// inside the part's `visible` rect. A scrubbing field takes the focus when the click is released, and a press in the
-/// room around the text focuses the field a pass after it, so the press is gone; the caret goes where the pointer is, as
-/// a press on the text itself puts it.
-fn clicked_caret(ctx: &egui::Context, decl: &TextPart, pointer: Option<egui::Pos2>, visible: egui::Rect) -> Option<egui::Pos2> {
-    pointer.filter(|at| decl.options.pointer_caret_on_focus && focus_by_press(ctx) && visible.contains(*at))
+/// Where a click that brought the focus to a `pointer_caret_on_focus` part before this pass puts its caret: `at`, inside
+/// the part's `visible` rect. A press in the room around the text focuses the field a pass after it, so `at` is where it
+/// went down (`TextState::pressed_at`); a scrubbing field takes the press itself and the focus when the click is released,
+/// so `at` is the pointer.
+fn clicked_caret(ctx: &egui::Context, decl: &TextPart, at: Option<egui::Pos2>, visible: egui::Rect) -> Option<egui::Pos2> {
+    at.filter(|at| decl.options.pointer_caret_on_focus && focus_by_press(ctx) && visible.contains(*at))
 }
 
 /// Whether a pointer press brought the focus the part holds.

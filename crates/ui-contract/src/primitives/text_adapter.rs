@@ -191,6 +191,9 @@ pub(crate) struct TextState {
     /// Focus arrived on a `select_on_focus` part with a pointer press that is still down: the press keeps the caret or
     /// range the pointer makes, and its release as a plain click selects the whole text, as an address bar does.
     pub select_on_click: bool,
+    /// Where the last primary press went down, when it was on the part (`AdapterIn::press`): the focus it brings can
+    /// arrive a pass later, with the pointer elsewhere by then.
+    pub pressed_at: Option<Pos2>,
     /// The running `AdapterIn::drag_select`, if any.
     drag: Option<SelectingDrag>,
     /// The selection, `(caret, anchor)`, the text part had when its edit menu, or a menu bar or menu the keyboard goes
