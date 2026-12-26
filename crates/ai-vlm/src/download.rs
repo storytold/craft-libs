@@ -58,6 +58,7 @@ pub enum DownloadError {
     Oversized { file: String, expected: u64 },
     Short { file: String, expected: u64, got: u64 },
     Verify { file: String, problem: VerifyError },
+    Busy(PathBuf),
 }
 
 impl std::fmt::Display for DownloadError {
@@ -71,6 +72,7 @@ impl std::fmt::Display for DownloadError {
             DownloadError::Oversized { file, expected } => write!(f, "{file}: the body is larger than the manifest's {expected} bytes"),
             DownloadError::Short { file, expected, got } => write!(f, "{file}: got {got} bytes, the manifest says {expected}"),
             DownloadError::Verify { file, problem } => write!(f, "{file}: {problem}"),
+            DownloadError::Busy(dir) => write!(f, "another model install is using {}", dir.display()),
         }
     }
 }
@@ -112,16 +114,60 @@ impl<W: Write> Write for LimitedWriter<W> {
     }
 }
 
-/// A hidden, unique temporary file beside its destination. The caller removes it on failure.
-fn temp_path(dir: &Path, name: &str) -> PathBuf {
-    let pid = std::process::id();
-    for attempt in 0..64u32 {
-        let path = dir.join(format!(".{name}.{pid}.{attempt}.part"));
-        if !path.exists() {
-            return path;
+/// The hidden file a directory's install lock is taken on. A manifest file name can never be
+/// this (a name starts with a letter), and the file itself carries no state: the lock is held
+/// by the operating system, which releases it if the holder exits.
+const LOCK: &str = ".craft-ai-vlm-install.lock";
+
+/// The right to install into one directory, held from the first cache check to the sidecar.
+///
+/// Without it two accepted manifests with the same file names and different digests can
+/// interleave — A installs `a.bin`, B installs both and publishes its sidecar, then A renames
+/// its `b.bin` over B's — and both return success over a directory that matches neither.
+///
+/// The exclusion is an advisory lock the operating system holds on the lock file, so there is no
+/// lease to expire and no reclamation to race: a holder that crashes, is killed or is suspended
+/// cannot be mistaken for a dead one. A second call is refused with [`DownloadError::Busy`]
+/// rather than waited on, so an unattended install never blocks.
+struct DirectoryLock {
+    file: std::fs::File,
+}
+
+impl DirectoryLock {
+    fn acquire(dir: &Path) -> Result<Self, DownloadError> {
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(LOCK))?;
+        match file.try_lock() {
+            Ok(()) => Ok(DirectoryLock { file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(DownloadError::Busy(dir.to_path_buf())),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
         }
     }
-    dir.join(format!(".{name}.{pid}.part"))
+}
+
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+/// A hidden temporary file this call owns, created exclusively.
+///
+/// The file is opened with `create_new`, so a name another process has taken — including a
+/// planted symlink, whose `exists()` is false while `create_new` still refuses it — is stepped
+/// over instead of being written through. The caller keeps the handle and writes through it,
+/// so the bytes cannot land in another file.
+fn create_temp(dir: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let pid = std::process::id();
+    let mut last = std::io::Error::other("no temporary file name was free");
+    for attempt in 0..64u32 {
+        let path = dir.join(format!(".{name}.{pid}.{attempt}.part"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => last = error,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last)
 }
 
 /// Download every missing file of `manifest` into `dir`, reporting `(done, total)` bytes, then
@@ -141,6 +187,10 @@ pub fn download_with<T: Transport>(
         return Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", dir.display())));
     }
     std::fs::create_dir_all(dir)?;
+    // Held from the first cache check to the sidecar: two installs cannot interleave here, so a
+    // successful return leaves the directory consistent with the sidecar it published. The binding
+    // has to live to the end of the function, not be dropped here.
+    let _lock = DirectoryLock::acquire(dir)?;
     let total = manifest.total_bytes();
     let mut done = 0u64;
     for file in &manifest.files {
@@ -154,8 +204,11 @@ pub fn download_with<T: Transport>(
             progress(done, total);
             continue;
         }
-        let part = temp_path(dir, name);
-        let outcome = fetch_one(transport, file, &part, &destination);
+        // The temporary file belongs to this call alone: hidden, so no manifest entry can name
+        // it, and created exclusively, so a planted symlink or a stale file is never written
+        // through.
+        let (part, handle) = create_temp(dir, name)?;
+        let outcome = fetch_one(transport, file, &part, handle, &destination);
         match outcome {
             Ok(()) => {
                 done = done.saturating_add(file.bytes).min(total);
@@ -172,8 +225,7 @@ pub fn download_with<T: Transport>(
     Ok(())
 }
 
-fn fetch_one<T: Transport>(transport: &T, file: &ModelFile, part: &Path, destination: &Path) -> Result<(), DownloadError> {
-    let handle = std::fs::File::create(part)?;
+fn fetch_one<T: Transport>(transport: &T, file: &ModelFile, part: &Path, handle: std::fs::File, destination: &Path) -> Result<(), DownloadError> {
     let mut writer = LimitedWriter { inner: std::io::BufWriter::new(handle), remaining: file.bytes, exceeded: false };
     let fetched = transport.fetch(&file.url, &mut writer);
     let flushed = writer.flush();
@@ -198,6 +250,9 @@ fn fetch_one<T: Transport>(transport: &T, file: &ModelFile, part: &Path, destina
 }
 
 /// Write the provenance sidecar after every file verified.
+///
+/// The sidecar's temporary file is created exclusively, so a planted symlink at its name is
+/// stepped over instead of written through, and the bytes go to the file this call opened.
 pub fn write_sidecar(dir: &Path, manifest: &ModelManifest) -> Result<(), std::io::Error> {
     let body = json!({
         "id": manifest.id,
@@ -206,10 +261,24 @@ pub fn write_sidecar(dir: &Path, manifest: &ModelManifest) -> Result<(), std::io
         "fingerprint": crate::consent::fingerprint(manifest).ok(),
     });
     let path = dir.join(crate::manifest::SIDECAR);
-    let tmp = dir.join(format!(".{}.{}.part", crate::manifest::SIDECAR, std::process::id()));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&body).unwrap_or_else(|_| sha256_hex(manifest.id.as_bytes()).into_bytes()))?;
-    std::fs::rename(tmp, path)
+    let bytes = serde_json::to_vec_pretty(&body).unwrap_or_else(|_| sha256_hex(manifest.id.as_bytes()).into_bytes());
+    let (tmp, mut out) = create_temp(dir, crate::manifest::SIDECAR)?;
+    let written = out.write_all(&bytes).and_then(|()| out.flush());
+    drop(out);
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(())
 }
+
+/// The most redirects one download follows.
+#[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
+const MAX_REDIRECTS: usize = 5;
 
 /// The HTTPS transport for model files, behind the `http` feature.
 #[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
@@ -217,19 +286,90 @@ pub fn write_sidecar(dir: &Path, manifest: &ModelManifest) -> Result<(), std::io
 pub struct HttpTransport;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
+impl HttpTransport {
+    /// The transport's agent: finite connect, header and body deadlines, and redirects handled by
+    /// [`HttpTransport::redirect_target`] so the URL policy applies to every hop.
+    fn agent() -> ureq::Agent {
+        ureq::Agent::config_builder()
+            // Every hop is checked by `redirect_target`; ureq must not follow one behind its back.
+            .max_redirects(0)
+            .timeout_connect(Some(std::time::Duration::from_secs(15)))
+            .timeout_recv_response(Some(std::time::Duration::from_secs(60)))
+            // Each read resets; this is the stall guard in the middle of a body.
+            .timeout_per_read(Some(std::time::Duration::from_secs(60)))
+            // The whole body, which reads do not reset: a 1.5 GiB model fits easily.
+            .timeout_recv_body(Some(std::time::Duration::from_secs(60 * 60)))
+            .build()
+            .into()
+    }
+
+    /// Where a redirect points, when that URL is HTTPS on an allowlisted model host.
+    fn redirect_target(current: &str, location: &str) -> Result<String, TransportError> {
+        let next = resolve_redirect(current, location).ok_or_else(|| TransportError::new("the server redirected to an unusable location"))?;
+        if !crate::manifest::model_url_allowed(&next) {
+            return Err(TransportError::new("refusing a redirect to a URL that is not HTTPS on an allowlisted model host"));
+        }
+        Ok(next)
+    }
+}
+
+/// Resolve a `Location` header against the URL that was requested. Only an absolute HTTPS URL or
+/// a path relative to the same origin is produced; the caller applies the URL policy to the
+/// result.
+#[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
+fn resolve_redirect(current: &str, location: &str) -> Option<String> {
+    let location = location.trim();
+    if location.is_empty() {
+        return None;
+    }
+    if location.contains("://") {
+        return Some(location.to_string());
+    }
+    let (scheme, rest) = current.split_once("://")?;
+    let (authority, path) = match rest.find(['/', '?', '#']) {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/"),
+    };
+    if let Some(protocol_relative) = location.strip_prefix("//") {
+        return Some(format!("{scheme}://{protocol_relative}"));
+    }
+    if location.starts_with('/') {
+        return Some(format!("{scheme}://{authority}{location}"));
+    }
+    let path_only = path.split(['?', '#']).next().unwrap_or("/");
+    let directory = match path_only.rfind('/') {
+        Some(index) => &path_only[..=index],
+        None => "/",
+    };
+    Some(format!("{scheme}://{authority}{directory}{location}"))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
 impl Transport for HttpTransport {
     fn fetch(&self, url: &str, sink: &mut dyn Write) -> Result<(), TransportError> {
         if !crate::manifest::model_url_allowed(url) {
             return Err(TransportError::new("refusing a URL that is not HTTPS on an allowlisted model host"));
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_connect(Some(std::time::Duration::from_secs(15)))
-            .timeout_recv_response(Some(std::time::Duration::from_secs(60)))
-            .build()
-            .into();
-        let mut response = agent.get(url).call().map_err(|error| TransportError::new(error.to_string()))?;
-        std::io::copy(&mut response.body_mut().as_reader(), sink).map_err(|error| TransportError::new(error.to_string()))?;
-        Ok(())
+        let agent = Self::agent();
+        let mut current = url.to_string();
+        for hop in 0..=MAX_REDIRECTS {
+            let mut response = agent.get(&current).call().map_err(|error| TransportError::new(error.to_string()))?;
+            if response.status().is_redirection() {
+                if hop == MAX_REDIRECTS {
+                    return Err(TransportError::new("too many redirects"));
+                }
+                let location = response
+                    .headers()
+                    .get("location")
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| TransportError::new("the server redirected without a Location header"))?;
+                current = Self::redirect_target(&current, location)?;
+                continue;
+            }
+            std::io::copy(&mut response.body_mut().as_reader(), sink).map_err(|error| TransportError::new(error.to_string()))?;
+            return Ok(());
+        }
+        Err(TransportError::new("too many redirects"))
     }
 }
 
@@ -324,5 +464,78 @@ mod tests {
         let mut progress = |_, _| {};
         download_with(&consent, &manifest, dir.path(), &transport, &mut progress).expect("install");
         assert_eq!(transport.calls.get(), 0);
+    }
+
+    #[test]
+    fn one_install_per_directory_at_a_time() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest = manifest(b"weights");
+        let transport = FakeTransport { body: b"weights".to_vec(), calls: std::cell::Cell::new(0) };
+        let mut consent = Consent::new();
+        consent.accept(&manifest).expect("accept");
+        let target = dir.path().join("model");
+        std::fs::create_dir_all(&target).expect("mkdir");
+        let held = DirectoryLock::acquire(&target).expect("the first install takes the lock");
+        assert!(matches!(download_with(&consent, &manifest, &target, &transport, &mut |_, _| {}), Err(DownloadError::Busy(_))));
+        assert_eq!(transport.calls.get(), 0, "a refused install requests nothing");
+        assert!(!target.join("m.gguf").exists(), "and installs nothing");
+        drop(held);
+        download_with(&consent, &manifest, &target, &transport, &mut |_, _| {}).expect("the directory is free again");
+        DirectoryLock::acquire(&target).expect("the lock is released once the install ends");
+    }
+
+    #[test]
+    fn a_leftover_lock_file_is_not_a_held_lock() {
+        // The kernel releases an install's lock when its holder exits; the empty file stays, and
+        // the next install must proceed.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest = manifest(b"weights");
+        let transport = FakeTransport { body: b"weights".to_vec(), calls: std::cell::Cell::new(0) };
+        let mut consent = Consent::new();
+        consent.accept(&manifest).expect("accept");
+        let target = dir.path().join("model");
+        std::fs::create_dir_all(&target).expect("mkdir");
+        std::fs::write(target.join(LOCK), b"").expect("write");
+        download_with(&consent, &manifest, &target, &transport, &mut |_, _| {}).expect("a leftover lock file does not block an install");
+        assert_eq!(std::fs::read(target.join("m.gguf")).expect("installed"), b"weights");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_symlink_at_the_temporary_path_is_not_followed() {
+        let body = b"weights";
+        let manifest = manifest(body);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let model = dir.path().join("model");
+        std::fs::create_dir_all(&model).expect("mkdir");
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, b"untouched").expect("victim");
+        let pid = std::process::id();
+        std::os::unix::fs::symlink(&victim, model.join(format!(".m.gguf.{pid}.0.part"))).expect("plant a symlink");
+        std::os::unix::fs::symlink(&victim, model.join(format!(".manifest.json.{pid}.0.part"))).expect("plant a symlink");
+        let transport = FakeTransport { body: body.to_vec(), calls: std::cell::Cell::new(0) };
+        let mut consent = Consent::new();
+        consent.accept(&manifest).expect("accept");
+        download_with(&consent, &manifest, &model, &transport, &mut |_, _| {}).expect("install");
+        assert_eq!(std::fs::read(&victim).expect("victim"), b"untouched", "the download wrote through the planted symlink");
+        assert_eq!(std::fs::read(model.join("m.gguf")).expect("installed"), body);
+        assert!(model.join(crate::manifest::SIDECAR).is_file());
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
+    #[test]
+    fn a_redirect_target_must_pass_the_same_url_policy_as_the_first_request() {
+        let base = "https://huggingface.co/o/m/resolve/r1/m.gguf";
+        // A permitted model-CDN redirect keeps working.
+        assert_eq!(
+            HttpTransport::redirect_target(base, "https://cdn-lfs-us-1.hf.co/o/m/file").expect("allowed"),
+            "https://cdn-lfs-us-1.hf.co/o/m/file"
+        );
+        // A relative location resolves on the same origin and stays allowed.
+        assert_eq!(HttpTransport::redirect_target(base, "/o/m/resolve/r2/m.gguf").expect("allowed"), "https://huggingface.co/o/m/resolve/r2/m.gguf");
+        // Another host, a plaintext downgrade and a scheme-relative hop are all refused.
+        assert!(HttpTransport::redirect_target(base, "https://evil.example/m.gguf").is_err());
+        assert!(HttpTransport::redirect_target(base, "http://huggingface.co/o/m/m.gguf").is_err());
+        assert!(HttpTransport::redirect_target(base, "//evil.example/m.gguf").is_err());
     }
 }
