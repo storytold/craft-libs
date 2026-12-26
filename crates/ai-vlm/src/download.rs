@@ -143,7 +143,19 @@ struct DirectoryLock {
 
 impl DirectoryLock {
     fn acquire(dir: &Path) -> Result<Self, DownloadError> {
-        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(LOCK))?;
+        let path = dir.join(LOCK);
+        // `create_new` is exclusive, so a planted symlink (dangling or not) makes it fail
+        // instead of being followed; an existing lock file was checked not to be a symlink.
+        let file = match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                    return Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", path.display())));
+                }
+                std::fs::OpenOptions::new().read(true).write(true).create(false).open(&path)?
+            }
+            Err(error) => return Err(error.into()),
+        };
         match file.try_lock() {
             Ok(()) => Ok(DirectoryLock { file }),
             Err(std::fs::TryLockError::WouldBlock) => Err(DownloadError::Busy(dir.to_path_buf())),
@@ -330,7 +342,9 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
     if location.is_empty() {
         return None;
     }
-    if location.contains("://") {
+    // An absolute reference has a scheme before any path, query or fragment delimiter; a
+    // same-origin path whose query mentions another URL is still relative.
+    if location.find("://").is_some_and(|index| !location[..index].contains(['/', '?', '#'])) {
         return Some(location.to_string());
     }
     let (scheme, rest) = current.split_once("://")?;
@@ -514,6 +528,24 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_planted_symlink_at_the_lock_path_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest = manifest(b"weights");
+        let transport = FakeTransport { body: b"weights".to_vec(), calls: std::cell::Cell::new(0) };
+        let mut consent = Consent::new();
+        consent.accept(&manifest).expect("accept");
+        let target = dir.path().join("model");
+        std::fs::create_dir_all(&target).expect("mkdir");
+        let victim = dir.path().join("victim");
+        std::os::unix::fs::symlink(&victim, target.join(LOCK)).expect("plant a symlink");
+        let error = download_with(&consent, &manifest, &target, &transport, &mut |_, _| {}).expect_err("refused");
+        assert!(matches!(error, DownloadError::UnsafeDestination(_)), "{error}");
+        assert!(!victim.exists(), "the lock open created its target through the planted symlink");
+        assert_eq!(transport.calls.get(), 0, "a refused install requests nothing");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_planted_symlink_at_the_temporary_path_is_not_followed() {
         let body = b"weights";
         let manifest = manifest(body);
@@ -550,6 +582,13 @@ mod tests {
             HttpTransport::redirect_target("https://huggingface.co/o/m/resolve/r1/m.gguf?x=1", "?download=1").expect("allowed"),
             "https://huggingface.co/o/m/resolve/r1/m.gguf?download=1"
         );
+        // A same-origin path whose query mentions another URL is still a relative location.
+        assert_eq!(
+            HttpTransport::redirect_target(base, "/o/m/resolve/r1/m.gguf?next=https://x").expect("allowed"),
+            "https://huggingface.co/o/m/resolve/r1/m.gguf?next=https://x"
+        );
+        // A non-HTTP scheme is an absolute reference and is refused.
+        assert!(HttpTransport::redirect_target(base, "ftp://huggingface.co/o/m/m.gguf").is_err());
         // Another host, a plaintext downgrade and a scheme-relative hop are all refused.
         assert!(HttpTransport::redirect_target(base, "https://evil.example/m.gguf").is_err());
         assert!(HttpTransport::redirect_target(base, "http://huggingface.co/o/m/m.gguf").is_err());

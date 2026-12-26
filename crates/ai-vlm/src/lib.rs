@@ -8,7 +8,7 @@
 //!   dimensions must agree before any backend encodes or sends a byte.
 //! - [`openai`]: an OpenAI-compatible vision endpoint (OpenAI, Azure, Ollama, LM Studio,
 //!   llama.cpp's server). The image travels as a `data:` URL; nothing is fetched at startup.
-//! - [`local`] (feature `local`): the local Qwen3-VL GGUF policy — a pinned manifest, a model
+//! - `local` (feature `local`): the local Qwen3-VL GGUF policy — a pinned manifest, a model
 //!   folder, an installed-state check before every request, and a loopback-only server adapter.
 //! - [`manifest`], [`consent`], [`download`]: a hostile-input-safe model manifest, the
 //!   disclosure and explicit accept a download needs, and a verified download loop. Weights are
