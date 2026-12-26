@@ -215,6 +215,133 @@ struct KeyRow {
     picked: bool,
 }
 
+impl KeyRow {
+    /// The row the keys start from in this pass: `from` when the list changed the selection or the marked row moved,
+    /// else the row they were on, unless a listed row is selected.
+    fn follow(self, from: Option<u64>, picks_shown: bool) -> KeyRow {
+        if self.picked || self.followed != from {
+            let stays = self.row.filter(|_| !picks_shown);
+            KeyRow { row: from.or(stays), followed: from, picked: false }
+        } else {
+            self
+        }
+    }
+}
+
+/// The selection the list drew its rows for: the held one with the changes the list made before it drew. A change
+/// marks `key_row` as picked.
+fn drawn_selection<E>(held: &Selection<u64>, events: &[CollectionEvent<u64, E>], key_row: &mut KeyRow) -> Selection<u64> {
+    let mut drawn = held.clone();
+    for event in events {
+        if let CollectionEvent::Selection { change, .. } = event {
+            drawn.apply(change.clone());
+            key_row.picked = true;
+        }
+    }
+    drawn
+}
+
+/// The modifiers a pick of this pass reads: those of the release in a pass with one, else the ones held.
+fn pick_mods(ui: &Ui, released: bool) -> craft_keymap::Mods {
+    if released { craft_ui::runtime::pointer::frame(ui.ctx()).click_mods } else { craft_ui::runtime::pointer::mods(ui.ctx()) }
+}
+
+/// The modifiers of the click this pass ends, and whether it was released in this pass. The first click into a window
+/// without focus can come before that window learns which keys are held: a click that names no modifier takes the held
+/// ones.
+fn layer_click(ui: &Ui) -> (craft_keymap::Mods, bool) {
+    let clicked = craft_ui::runtime::pointer::frame(ui.ctx());
+    let by = if clicked.click_mods == Default::default() { clicked.mods } else { clicked.click_mods };
+    (by, clicked.release.is_some())
+}
+
+/// The context menu of a row. A menu that closes forgets its row: a right-click that moved past the click slop asks for no
+/// menu, and must not bring back the menu of the row asked for before (photocraft#23505).
+fn show_row_menu(
+    ui: &mut Ui,
+    cx: &mut BodyCx<'_>,
+    anchor: &Response,
+    words: &TextStylesWords,
+    facts: &Facts,
+    (row, applies): (u64, bool),
+) -> Option<TextStyleAction> {
+    let label = |command: TextStyleCommand| match command {
+        TextStyleCommand::Options => &words.options,
+        TextStyleCommand::Duplicate => &words.menu_duplicate,
+        TextStyleCommand::Delete => &words.menu_delete,
+        TextStyleCommand::Redefine => &words.menu_redefine,
+        _ => &words.clear_override,
+    };
+    let menu = Menu::context(words.row_menu.clone(), anchor).show(ui, |ui, _| {
+        let mut ran = None;
+        for (at, group) in ROW_MENU.into_iter().enumerate() {
+            if at > 0 {
+                Divider::horizontal().show(ui);
+            }
+            for &command in group {
+                let found = facts.row_action(row, command, applies);
+                if MenuItem::new(label(command).clone()).enabled(found.is_some()).show(ui).ran {
+                    ran = found;
+                }
+            }
+        }
+        ran
+    });
+    if menu.output.closed.is_some() {
+        cx.memory::<RowMenu>().0 = None;
+    }
+    menu.inner.flatten()
+}
+
+/// The first row a list event activates: style 0 only where it is a base style.
+fn activated_style<K>(events: &[CollectionEvent<u64, K>], base: bool) -> Option<u64> {
+    events.iter().find_map(|event| match event {
+        CollectionEvent::Activate(id) if *id != 0 || base => Some(*id),
+        _ => None,
+    })
+}
+
+/// Tells the commands which of them the facts allow.
+fn publish_commands(cx: &mut BodyCx<'_>, facts: &Facts) {
+    for command in [
+        TextStyleCommand::ClearOverride,
+        TextStyleCommand::Redefine,
+        TextStyleCommand::New,
+        TextStyleCommand::Duplicate,
+        TextStyleCommand::Delete,
+        TextStyleCommand::Options,
+        TextStyleCommand::SelectUnused,
+    ] {
+        cx.publish(command, CommandState::new().enabled(facts.action(command).is_some()));
+    }
+}
+
+/// Whether this pass starts a press or has no press and no release: the press of the row toggle is over.
+fn starts_or_ends_press(pointer: &craft_ui::runtime::pointer::PressState) -> bool {
+    pointer.press.is_some() || (pointer.release.is_none() && pointer.buttons == Default::default())
+}
+
+/// The commands that fired since the last pass, in order; the last one the facts of that pass allow sets the action.
+fn take_commands(cx: &mut BodyCx<'_>, before: &Facts, action: &Cell<Option<TextStyleAction>>) -> Vec<TextStyleCommand> {
+    let mut taken = Vec::new();
+    while let Some((command, _)) = cx.take_command::<TextStyleCommand>() {
+        taken.push(command);
+        if let Some(found) = before.action(command) {
+            action.set(Some(found));
+        }
+    }
+    taken
+}
+
+/// Asks for another pass: the style in use was drawn for the selection before the change.
+fn redraw_rows(ui: &Ui) {
+    if craft_ui::runtime::frame::discardable(ui.ctx()) {
+        craft_ui::runtime::frame::discard_pass(ui.ctx(), "text styles: the selection changed under the rows");
+    } else {
+        ui.ctx().request_repaint();
+    }
+}
+
 /// What the panel knows of the last pass: the rules the footer, the panel menu and the keys share.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Facts {
@@ -654,27 +781,11 @@ impl<'a> TextStylesPanel<'a> {
         let shown =
             Panel::new(label.clone()).pad(Pad::None).collection_body().command_scope(TextStyleCommand::SCOPE).footer(footer).show(ui, |ui, cx| {
                 let before = cx.memory::<Facts>().clone();
-                let mut taken = Vec::new();
-                while let Some((command, _)) = cx.take_command::<TextStyleCommand>() {
-                    taken.push(command);
-                    if let Some(found) = before.action(command) {
-                        action.set(Some(found));
-                    }
-                }
+                let taken = take_commands(cx, &before, &action);
                 let held = selection.reborrow().read(cx).and_then(|held| held.same().cloned()).unwrap_or_default();
                 let picked = held.lead.or(current);
                 let facts = Facts { base, target, overridden, redefine_unchanged, current, picked, selected: held.items.clone(), pick_several };
-                for command in [
-                    TextStyleCommand::ClearOverride,
-                    TextStyleCommand::Redefine,
-                    TextStyleCommand::New,
-                    TextStyleCommand::Duplicate,
-                    TextStyleCommand::Delete,
-                    TextStyleCommand::Options,
-                    TextStyleCommand::SelectUnused,
-                ] {
-                    cx.publish(command, CommandState::new().enabled(facts.action(command).is_some()));
-                }
+                publish_commands(cx, &facts);
                 shown_facts.replace(facts.clone());
                 *cx.memory::<Facts>() = facts;
 
@@ -684,11 +795,7 @@ impl<'a> TextStylesPanel<'a> {
                 // release, not those of another button's later one. The presses and releases are the panel's inputs, and the
                 // whole pointer only in a pass with a release: a pointer that moves over the window leaves the panel alone.
                 let pointer = craft_ui::runtime::pointer::press_state(ui.ctx());
-                let mods = if pointer.release.is_some() {
-                    craft_ui::runtime::pointer::frame(ui.ctx()).click_mods
-                } else {
-                    craft_ui::runtime::pointer::mods(ui.ctx())
-                };
+                let mods = pick_mods(ui, pointer.release.is_some());
                 // `pick_several` toggles rows and selects no ranges. The list is a multiple selection only while Ctrl or Cmd
                 // is held or several rows are selected, so every other click and key does what it does in a single selection.
                 let toggles = pick_several && !mods.shift && (mods.cmd || mods.ctrl || held.items.len() > 1);
@@ -712,10 +819,7 @@ impl<'a> TextStylesPanel<'a> {
                 // The keys start from the row the panel marks: the selection's lead, or the style in use while no listed
                 // row is selected. With no row selected and no listed style in use, they stay on their row.
                 let from = if picks_shown { held.lead } else { current.filter(|id| target && rows.iter().any(|row| row.id == *id)) };
-                if key_row.picked || key_row.followed != from {
-                    let stays = key_row.row.filter(|_| !picks_shown);
-                    key_row = KeyRow { row: from.or(stays), followed: from, picked: false };
-                }
+                key_row = key_row.follow(from, picks_shown);
                 let list = if one_highlight { list.keyboard_lead(Bind::bound(&mut key_row.row)) } else { list };
                 let list = match &empty {
                     Some(text) => list.empty(text.clone()),
@@ -724,14 +828,7 @@ impl<'a> TextStylesPanel<'a> {
                 // The modifiers of the click this pass ends, as the list reads them. A plain or Alt-click picks its row on
                 // release, so a list that selects nothing in that pass leaves the selection as it is. Reading the pointer
                 // frame makes a memoized view around the panel run on every pointer move, so only `layer_clicks` reads it.
-                let clicked = layer_clicks.then(|| craft_ui::runtime::pointer::frame(ui.ctx()));
-                // The first click into a window without focus can come before that window learns which keys are held: a click
-                // that names no modifier takes the held ones.
-                let by = clicked
-                    .as_ref()
-                    .map(|clicked| if clicked.click_mods == Default::default() { clicked.mods } else { clicked.click_mods })
-                    .unwrap_or_default();
-                let released = clicked.is_some_and(|clicked| clicked.release.is_some());
+                let (by, released) = if layer_clicks { layer_click(ui) } else { Default::default() };
                 let only_alt = layer_clicks && by.alt && !by.shift && !by.cmd && !by.ctrl;
                 let only_shift = layer_clicks && by.shift && !by.alt && !by.cmd && !by.ctrl;
                 let list = if only_alt && released { list.select(SelectMode::None) } else { list };
@@ -749,21 +846,10 @@ impl<'a> TextStylesPanel<'a> {
                 });
                 // The list takes a click or a key before it draws its rows, so they can show another selection than
                 // `held`.
-                let mut drawn = held.clone();
-                for event in &shown_rows.events {
-                    if let CollectionEvent::Selection { change, .. } = event {
-                        drawn.apply(change.clone());
-                        key_row.picked = true;
-                    }
-                }
+                let drawn = drawn_selection(&held, &shown_rows.events, &mut key_row);
                 *cx.memory::<KeyRow>() = key_row;
                 if one_highlight && rows.iter().any(|row| drawn.contains(&row.id)) != picks_shown {
-                    // The style in use was drawn for the selection before the change: another pass draws it again.
-                    if craft_ui::runtime::frame::discardable(ui.ctx()) {
-                        craft_ui::runtime::frame::discard_pass(ui.ctx(), "text styles: the selection changed under the rows");
-                    } else {
-                        ui.ctx().request_repaint();
-                    }
+                    redraw_rows(ui);
                 }
                 let (events, second, by_key) = (shown_rows.events, shown_rows.activation_clicks >= 2, shown_rows.activation_clicks == 0);
                 if let Some(row) = events.iter().rev().find_map(|event| match event {
@@ -773,7 +859,7 @@ impl<'a> TextStylesPanel<'a> {
                     cx.memory::<RowMenu>().0 = Some(row);
                 }
 
-                if pointer.press.is_some() || (pointer.release.is_none() && pointer.buttons == Default::default()) {
+                if starts_or_ends_press(&pointer) {
                     cx.memory::<TogglePress>().0 = false;
                 }
                 let in_use = current.filter(|id| target && (*id != 0 || base));
@@ -820,10 +906,7 @@ impl<'a> TextStylesPanel<'a> {
                 // The list selected nothing for an Alt-click, but a double click selects the row whose options it opens.
                 if only_alt
                     && second
-                    && let Some(id) = events.iter().find_map(|event| match event {
-                        CollectionEvent::Activate(id) if *id != 0 || base => Some(*id),
-                        _ => None,
-                    })
+                    && let Some(id) = activated_style(&events, base)
                 {
                     let picked =
                         craft_behavior::EditEvent::set(craft_behavior::Mixed::Same(held.clone()), Selection::single(id), label.as_str().into(), None);
@@ -865,34 +948,7 @@ impl<'a> TextStylesPanel<'a> {
                     let selected = selection.reborrow().read(cx).and_then(|held| held.same().map(|held| held.items.clone())).unwrap_or_default();
                     let facts = Facts { selected, ..cx.memory::<Facts>().clone() };
                     let applies = target && (paragraph || text_selected);
-                    let label = |command: TextStyleCommand| match command {
-                        TextStyleCommand::Options => &words.options,
-                        TextStyleCommand::Duplicate => &words.menu_duplicate,
-                        TextStyleCommand::Delete => &words.menu_delete,
-                        TextStyleCommand::Redefine => &words.menu_redefine,
-                        _ => &words.clear_override,
-                    };
-                    let menu = Menu::context(words.row_menu.clone(), &shown_rows.response).show(ui, |ui, _| {
-                        let mut ran = None;
-                        for (at, group) in ROW_MENU.into_iter().enumerate() {
-                            if at > 0 {
-                                Divider::horizontal().show(ui);
-                            }
-                            for &command in group {
-                                let found = facts.row_action(row, command, applies);
-                                if MenuItem::new(label(command).clone()).enabled(found.is_some()).show(ui).ran {
-                                    ran = found;
-                                }
-                            }
-                        }
-                        ran
-                    });
-                    // A menu that closes forgets its row: a right-click that moved past the click slop asks for no menu, and
-                    // must not bring back the menu of the row asked for before (photocraft#23505).
-                    if menu.output.closed.is_some() {
-                        cx.memory::<RowMenu>().0 = None;
-                    }
-                    if let Some(found) = menu.inner.flatten() {
+                    if let Some(found) = show_row_menu(ui, cx, &shown_rows.response, &words, &facts, (row, applies)) {
                         action.set(Some(found));
                     }
                 }
