@@ -1412,6 +1412,13 @@ pub(crate) fn zoom_wheel_lines(ctx: &Context, side: WheelSide) -> (Vec2, Vec2, b
     (lines, if points.is_finite() { points } else { Vec2::ZERO }, zoom_fine, scroll_fine)
 }
 
+/// The `delta` of a wheel event in `unit` with `modifiers`, as read from `ctx.input().raw.events`, as the device sent it:
+/// before the runtime multiplied it by the user's wheel speed. A notch is one line however fast the user set the
+/// wheel, so code that counts notches reads them here, not from the raw delta.
+pub fn unscaled_wheel_delta(ctx: &Context, unit: MouseWheelUnit, delta: Vec2, modifiers: &egui::Modifiers) -> Vec2 {
+    unscaled(unit, delta, modifiers, crate::runtime::frame::root_input(ctx).wheel)
+}
+
 /// `delta` of a wheel event in `unit` with `modifiers` as the device sent it, before `scale_wheel` multiplied it by the
 /// user's `speed`.
 fn unscaled(unit: MouseWheelUnit, delta: Vec2, modifiers: &egui::Modifiers, speed: crate::runtime::env::WheelSpeed) -> Vec2 {
