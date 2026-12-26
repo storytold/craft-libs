@@ -35,9 +35,13 @@ assert!(answer.contains("Pens"));
 - `LocalVlm` (feature `local`) — the local Qwen3-VL GGUF path. A pinned manifest
   (`qwen3_vl_2b()`), a model folder, a re-hashing installed-state check before every request,
   and a loopback-only llama.cpp server adapter. It never spawns the server or downloads at
-  startup; `server_command(port)` shows the command a model panel can run, binding the
-  endpoint's loopback host and listing the language model (`-m`) then its `mmproj` projector
-  (`--mmproj`), the only file roles construction accepts.
+  startup; `server_command()` shows the command a model panel can run, binding the endpoint's
+  loopback host and port (`--host`/`--port` come from the endpoint) and listing the language
+  model (`-m`) then its `mmproj` projector (`--mmproj`), the only file roles construction
+  accepts. A relative model root is resolved once to an absolute path. A plain
+  `http://localhost` endpoint is rewritten to `127.0.0.1` so the client dials the address the
+  command binds; `https://localhost` keeps its hostname for certificate checks, and an
+  IPv6-only server is reached with `http://[::1]:port/v1`.
 - `ModelManifest`, `Consent`, `download` — the `crates/asr` policy: pinned sizes and SHA-256,
   safe portable file names, HTTPS on the model host only (and every redirect hop), a disclosure
   pinned to the accepted manifest, and a download loop that refuses without consent, holds one

@@ -400,7 +400,16 @@ pub fn check_dir(manifest: &ModelManifest, dir: &Path) -> ModelStatus {
     let _lock = match crate::download::DirectoryLock::acquire_shared(dir) {
         Ok(lock) => Some(lock),
         Err(crate::download::DownloadError::Busy(_)) => return status(ModelState::Incomplete, "a model install is in progress".into()),
-        // A read-only or exotic folder cannot host the lock file; the hashes below still decide.
+        Err(crate::download::DownloadError::UnsafeDestination(problem)) => {
+            return status(ModelState::Corrupt, format!("the model folder's install lock is unsafe: {problem}"));
+        }
+        Err(_) if std::fs::symlink_metadata(dir.join(crate::download::LOCK)).is_ok() => {
+            // A lock file exists but could not be opened to coordinate with an installer, so the
+            // folder may be mid-replacement: it is not ready.
+            return status(ModelState::Incomplete, "the model folder's install lock cannot be opened to coordinate with an installer".into());
+        }
+        // No lock file exists and none can be created (a genuinely read-only folder): no install
+        // can run here, so the hashes below decide.
         Err(_) => None,
     };
     let mut missing = 0usize;
@@ -509,6 +518,33 @@ mod tests {
         assert!(matches!(manifest.validate(), Err(ManifestError::ReservedName { .. })));
         manifest.id = "qwen3-vl-2b".into();
         manifest.validate().expect("a plain id is fine");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_file_a_reader_cannot_open_for_writing_still_coordinates() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let manifest = manifest();
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("model.gguf"), b"model bytes").expect("write");
+        let lock = dir.path().join(crate::download::LOCK);
+        std::fs::write(&lock, b"").expect("lock file");
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).expect("read-only lock");
+        // The shared lock only needs read access, so a read-only lock file still coordinates.
+        assert_eq!(check_dir(&manifest, dir.path()).state, ModelState::Ready);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_at_the_lock_path_is_not_ready() {
+        let manifest = manifest();
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("model.gguf"), b"model bytes").expect("write");
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, b"unrelated").expect("victim");
+        std::os::unix::fs::symlink(&victim, dir.path().join(crate::download::LOCK)).expect("plant a symlink");
+        assert_eq!(check_dir(&manifest, dir.path()).state, ModelState::Corrupt);
     }
 
     #[test]

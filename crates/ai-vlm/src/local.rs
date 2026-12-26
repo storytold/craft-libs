@@ -54,12 +54,35 @@ fn loopback_bind_host(endpoint: &str) -> String {
     if host.is_empty() || host.eq_ignore_ascii_case("localhost") { "127.0.0.1".into() } else { host.to_string() }
 }
 
-/// Replace a `localhost` host with the literal `127.0.0.1` the server command binds, so the
-/// client and the command dial the same address: `localhost` may resolve to `::1`, where another
-/// process could be listening.
+/// The port the endpoint dials: its explicit port, or the scheme's default (`80` for `http`,
+/// `443` for `https`). `server_command` writes the same number to `--port`.
+fn endpoint_port(endpoint: &str) -> u16 {
+    let endpoint = endpoint.trim();
+    let Some((scheme, rest)) = endpoint.split_once("://") else { return 80 };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let port = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split_once(']').and_then(|(_, port)| port.strip_prefix(':'))
+    } else {
+        host_port.split_once(':').map(|(_, port)| port)
+    };
+    if let Some(port) = port.and_then(|port| port.parse::<u16>().ok()) {
+        return port;
+    }
+    if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 }
+}
+
+/// Replace a `localhost` host of a plain `http://` endpoint with the literal `127.0.0.1` the
+/// server command binds, so the client and the command dial the same address: `localhost` may
+/// resolve to `::1`, where another process could be listening. An `https://` endpoint keeps its
+/// hostname so a transport can match a certificate issued for `localhost`; a separately managed
+/// IPv6-only server is reached with an explicit `[::1]` literal.
 fn canonical_loopback_endpoint(endpoint: &str) -> String {
     let endpoint = endpoint.trim();
     let Some((scheme, rest)) = endpoint.split_once("://") else { return endpoint.to_string() };
+    if !scheme.eq_ignore_ascii_case("http") {
+        return endpoint.to_string();
+    }
     let (authority, path) = match rest.find(['/', '?', '#']) {
         Some(index) => (&rest[..index], &rest[index..]),
         None => (rest, ""),
@@ -94,6 +117,10 @@ fn canonical_loopback_endpoint(endpoint: &str) -> String {
 /// lifecycle and must stop submitting requests when the server it launched exits. Installing a
 /// new revision only replaces the files: the app must restart the server before the new files
 /// answer requests.
+///
+/// A `localhost` endpoint is rewritten to `127.0.0.1` only for plain `http://`: an `https://`
+/// endpoint keeps its hostname for certificate peer-name checks, and a separately managed
+/// IPv6-only listener is reached with an explicit `http://[::1]:port/v1`.
 pub struct LocalVlm {
     manifest: ModelManifest,
     dir: PathBuf,
@@ -126,15 +153,15 @@ impl LocalVlm {
     ) -> Result<Self, VlmError> {
         manifest.validate().map_err(|error| VlmError::Manifest(error.to_string()))?;
         check_file_roles(&manifest)?;
-        // `server_command` prints the folder for a model panel to copy; a root that is not UTF-8
-        // would be shown lossily as a path that does not exist.
-        if model_root.to_str().is_none() {
-            return Err(VlmError::InvalidRequest("the model root path is not valid UTF-8".into()));
-        }
         // Resolve a relative root once: the status check and the printed command must name the
         // same folder, whatever working directory the app later launches the server from.
         let model_root =
             std::path::absolute(model_root).map_err(|error| VlmError::InvalidRequest(format!("the model root path cannot be resolved: {error}")))?;
+        // Checked on the resolved path: `server_command` prints the folder for a model panel to
+        // copy, and a root that is not UTF-8 would be shown lossily as a path that does not exist.
+        if model_root.to_str().is_none() {
+            return Err(VlmError::InvalidRequest("the model root path is not valid UTF-8".into()));
+        }
         let endpoint = canonical_loopback_endpoint(&endpoint.into());
         if !is_loopback(&endpoint) {
             return Err(VlmError::NotLocal(endpoint));
@@ -178,12 +205,13 @@ impl LocalVlm {
     ///
     /// The manifest was validated by [`LocalVlm::new`] — `files[0]` is the language model passed
     /// to `-m`, `files[1]` the `mmproj` projector passed to `--mmproj` — so every path is one
-    /// safe file name inside the model folder. `--host` is the loopback address of the endpoint
-    /// this adapter connects to (an IPv6 endpoint such as `http://[::1]:8080/v1` binds `::1`).
-    /// This builder does not check readiness: the app must confirm [`LocalVlm::status`] reports
-    /// [`ModelState::Ready`] before running the command. The app decides whether to run it; this
-    /// crate never does.
-    pub fn server_command(&self, port: u16) -> Vec<String> {
+    /// safe file name inside the model folder. `--host` and `--port` come from the endpoint this
+    /// adapter connects to (an IPv6 endpoint such as `http://[::1]:8080/v1` binds `::1` on 8080;
+    /// an endpoint without a port uses the scheme default), so the command can only serve the
+    /// address the adapter dials. This builder does not check readiness: the app must confirm
+    /// [`LocalVlm::status`] reports [`ModelState::Ready`] before running the command. The app
+    /// decides whether to run it; this crate never does.
+    pub fn server_command(&self) -> Vec<String> {
         let mut args = vec!["llama-server".to_string()];
         if let Some(model) = self.manifest.files.first().and_then(|file| file.safe_name().map(|name| self.dir.join(name))) {
             args.push("-m".into());
@@ -196,7 +224,7 @@ impl LocalVlm {
         args.push("--host".into());
         args.push(loopback_bind_host(&self.endpoint));
         args.push("--port".into());
-        args.push(port.to_string());
+        args.push(endpoint_port(&self.endpoint).to_string());
         args
     }
 
@@ -295,20 +323,42 @@ mod tests {
     }
 
     #[test]
-    fn a_localhost_endpoint_becomes_the_literal_address_the_command_binds() {
+    fn a_http_localhost_endpoint_becomes_the_literal_address_the_command_binds() {
         let root = tempfile::tempdir().expect("tempdir");
         let local = LocalVlm::qwen3_vl_2b(root.path(), "http://localhost:8080/v1", Arc::new(Never)).expect("local");
         assert_eq!(local.endpoint(), "http://127.0.0.1:8080/v1");
-        let command = local.server_command(8080);
+        let command = local.server_command();
         let index = command.iter().position(|arg| arg == "--host").expect("--host");
         assert_eq!(command[index + 1], "127.0.0.1");
+    }
+
+    #[test]
+    fn an_https_localhost_endpoint_keeps_its_hostname_and_a_literal_v6_host_works() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let tls = LocalVlm::qwen3_vl_2b(root.path(), "https://localhost:8443/v1", Arc::new(Never)).expect("local");
+        assert_eq!(tls.endpoint(), "https://localhost:8443/v1", "an https localhost keeps its name for peer-name checks");
+        assert_eq!(tls.server_command().last().map(String::as_str), Some("8443"));
+        let v6 = LocalVlm::qwen3_vl_2b(root.path(), "http://[::1]:8080/v1", Arc::new(Never)).expect("local");
+        assert_eq!(v6.endpoint(), "http://[::1]:8080/v1", "an explicit IPv6 literal is kept");
+        let command = v6.server_command();
+        let index = command.iter().position(|arg| arg == "--host").expect("--host");
+        assert_eq!(command[index + 1], "::1");
+    }
+
+    #[test]
+    fn the_server_command_port_is_the_endpoint_port() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let explicit = LocalVlm::qwen3_vl_2b(root.path(), "http://127.0.0.1:9090/v1", Arc::new(Never)).expect("local");
+        assert_eq!(explicit.server_command().last().map(String::as_str), Some("9090"));
+        let default_http = LocalVlm::qwen3_vl_2b(root.path(), "http://127.0.0.1/v1", Arc::new(Never)).expect("local");
+        assert_eq!(default_http.server_command().last().map(String::as_str), Some("80"));
     }
 
     #[test]
     fn a_relative_model_root_is_resolved_once_for_dir_and_command() {
         let local = LocalVlm::qwen3_vl_2b(Path::new("models-relative"), "http://127.0.0.1:8080/v1", Arc::new(Never)).expect("local");
         assert!(local.dir().is_absolute(), "{}", local.dir().display());
-        let command = local.server_command(8080);
+        let command = local.server_command();
         assert!(command[2].starts_with('/') || command[2].as_bytes().get(1) == Some(&b':'), "{}", command[2]);
         assert_eq!(Path::new(&command[2]).parent(), Some(local.dir()));
     }
@@ -342,7 +392,7 @@ mod tests {
     fn the_server_command_names_both_files_and_loopback() {
         let root = tempfile::tempdir().expect("tempdir");
         let local = LocalVlm::qwen3_vl_2b(root.path(), "http://127.0.0.1:8080/v1", Arc::new(Never)).expect("local");
-        let command = local.server_command(8080);
+        let command = local.server_command();
         assert_eq!(command[0], "llama-server");
         assert_eq!(command[1], "-m");
         assert!(command[2].ends_with("Qwen3VL-2B-Instruct-Q4_K_M.gguf"));
@@ -358,12 +408,13 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let host_for = |endpoint: &str| {
             let local = LocalVlm::qwen3_vl_2b(root.path(), endpoint, Arc::new(Never)).expect("local");
-            let command = local.server_command(8080);
+            let command = local.server_command();
             let index = command.iter().position(|arg| arg == "--host").expect("--host");
             command[index + 1].clone()
         };
         assert_eq!(host_for("http://[::1]:8080/v1"), "::1");
         assert_eq!(host_for("http://127.0.0.2:8080/v1"), "127.0.0.2");
         assert_eq!(host_for("http://localhost:8080/v1"), "127.0.0.1");
+        assert_eq!(host_for("http://localhost/v1"), "127.0.0.1");
     }
 }

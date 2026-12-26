@@ -255,7 +255,16 @@ impl DirectoryLock {
     /// exclusive lock makes them report busy instead of hashing a half-replaced folder, and a
     /// check in progress makes a concurrent install busy rather than interleaved.
     pub(crate) fn acquire_shared(dir: &Path) -> Result<Self, DownloadError> {
-        let file = open_lock(dir)?;
+        // A lock file an installer created may not be writable by a reader; a shared lock only
+        // needs read access, so a failed read-write open falls back to a read-only one on the
+        // same path (still no-follow). If that fails too, the first error stands.
+        let file = match open_lock(dir) {
+            Ok(file) => file,
+            Err(error) => match open_lock_read_only(dir) {
+                Ok(file) => file,
+                Err(_) => return Err(error),
+            },
+        };
         match file.try_lock_shared() {
             Ok(()) => Ok(DirectoryLock { file }),
             Err(std::fs::TryLockError::WouldBlock) => Err(DownloadError::Busy(dir.to_path_buf())),
@@ -267,6 +276,31 @@ impl DirectoryLock {
 impl Drop for DirectoryLock {
     fn drop(&mut self) {
         let _ = self.file.unlock();
+    }
+}
+
+/// Open an existing lock file read-only without following a symlink: a shared lock only needs
+/// read access, so a reader without write permission on the lock file can still coordinate.
+fn open_lock_read_only(dir: &Path) -> Result<std::fs::File, DownloadError> {
+    let path = dir.join(LOCK);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        match std::fs::OpenOptions::new().read(true).create(false).custom_flags(libc::O_NOFOLLOW).open(&path) {
+            Ok(file) => Ok(file),
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+                Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", path.display())))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", path.display())));
+        }
+        Ok(std::fs::OpenOptions::new().read(true).create(false).open(&path)?)
     }
 }
 
