@@ -13,9 +13,9 @@
 //! [`crate::manifest::check_dir`], which re-hashes every file against one manifest; an installer
 //! that replaces an installed revision in place is expected to be re-run until both files verify.
 //! The next install attempts (best effort) to reclaim every hidden
-//! `.craft-ai-vlm-part.{name}.{pid}.{attempt}.part` temporary file in the folder, including one
-//! an abandoned earlier revision left, because the lock guarantees no live install owns any of
-//! them; a listing or removal error is ignored, so a leftover may stay.
+//! `.craft-ai-vlm-part.{name}.{pid}.{attempt}.part` temporary file in the folder, whatever
+//! manifest entry it belonged to, because the lock guarantees no live install owns any of them;
+//! a listing or removal error is ignored, so a leftover may stay.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -295,7 +295,8 @@ fn create_temp(dir: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::Fil
 /// mid-transfer releases the lock but leaves its `PART_PREFIX{name}.{pid}.{attempt}.part` file,
 /// and an app that abandons an interrupted revision for another one would otherwise strand that
 /// space. Only files in the installer's own `PART_PREFIX` namespace with a numeric pid and
-/// attempt are selected, so an app's `.other.1.0.part` or `.m.gguf.backup.part` is left alone.
+/// attempt are selected, so an app's `.other.1.0.part` or `.m.gguf.backup.part` is left alone;
+/// a part file from any earlier naming scheme outside this namespace is not reclaimed.
 /// Listing or removal errors are ignored: this is a best-effort cleanup, not a guarantee.
 fn remove_stale_parts(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
