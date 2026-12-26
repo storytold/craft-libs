@@ -45,6 +45,8 @@ pub(crate) enum DraftChange {
     Text(String),
     /// The run ends with the text from before it.
     Revert,
+    /// The run ends and reports nothing: the component set the value itself.
+    Drop,
 }
 
 /// The composing text and where it sits in the draft, in characters.
@@ -201,6 +203,17 @@ pub(crate) struct TextState {
     /// The widget's undo history was cleared: the next pass starts it with the text and caret the pass begins with,
     /// before it applies any edit, so an edit in that pass is a step Undo takes back.
     pub seed_history: bool,
+}
+
+impl TextState {
+    /// Ends the typing run and reports nothing: the part shows its value's own text again.
+    pub(crate) fn drop_run(&mut self) {
+        self.draft = None;
+        self.start = None;
+        self.normalised = None;
+        self.dirty = false;
+        self.invalid = false;
+    }
 }
 
 /// The id of a text part's egui widget, which holds key focus.
@@ -1221,7 +1234,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
             edited = true;
         }
         Some(DraftChange::Revert) => state.end = Some(End::Revert),
-        None => {}
+        // `contract::text::run` ended the run before this pass's edits.
+        Some(DraftChange::Drop) | None => {}
     }
     handle_escape(state, &mut input, &base, widget, focused_before);
     let mut display = base.clone();

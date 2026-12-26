@@ -952,13 +952,14 @@ pub(crate) fn discard_held_injected_step(ctx: &Context, viewport: ViewportId, st
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.discard_injected_step(step));
 }
 
-/// Drops the reportless text-editing AccessKit requests `viewport` holds for its next frame whose target is the node of
-/// `owner` or one of its text runs.
+/// Drops what `viewport` holds for its next frame for the edit target `owner` no longer has: the Enter or Tab that waits
+/// for its list, and the reportless text-editing AccessKit requests whose target is its node or one of its text runs.
 pub(crate) fn discard_held_text_edits(ctx: &Context, viewport: ViewportId, owner: egui::Id) {
     let key = crate::runtime::egui::access::node_key(owner);
     // The owner table is read outside the viewport record, which holds the context's data while it runs.
     let mut targets = Vec::new();
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
+        record.held.discard_accepts(owner);
         record.held.discard_reportless_text_edits(|node| {
             targets.push(node);
             false
@@ -1081,6 +1082,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
         let held_back = raw_input::hold_back_presses(&mut events, frame, &mut record.held);
         (held_back, record.began.is_some_and(|began| pass_nr <= began), carried_zooms)
     });
+    keys::drop_strays(ctx, viewport, &mut events);
     raw_input::note_carried_zooms(ctx, viewport, carried_zooms);
     // The key stage probes captured text presses before the begin hook can clear restarted viewport records.
     if restarted {
@@ -1218,6 +1220,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     let written = crate::runtime::egui::access::order_children(&ctx);
     toast::end_pass(&ctx);
     crate::runtime::tip::end_pass(&ctx);
+    keys::end(&ctx);
     // Every taker of the pass has run, and the layers and the focus are the pass's still.
     keys::hand_on_cancel(&ctx);
     keys::release_on_escape(&ctx);

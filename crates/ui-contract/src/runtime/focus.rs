@@ -1865,6 +1865,12 @@ pub(crate) fn record(ctx: &Context, viewport: ViewportId) -> FocusedRecord {
     with_viewport(ctx, viewport, |state| state.record.clone())
 }
 
+/// Whether a request made since the last pass of `viewport` moves the focus from component `id` to another one. A
+/// request by document key says nothing: the component is found when the pass begins.
+pub(crate) fn leaving(ctx: &Context, viewport: ViewportId, id: Id) -> bool {
+    with_viewport(ctx, viewport, |state| matches!(state.pending, Some((FocusTarget::Id(target) | FocusTarget::Part(target, _), _)) if target != id))
+}
+
 /// The menu bar the last pass of `viewport` registered for the menu-bar keys.
 pub(crate) fn menu_bar(ctx: &Context, viewport: ViewportId) -> Option<Id> {
     with_viewport(ctx, viewport, |state| state.record.menu_bar)
