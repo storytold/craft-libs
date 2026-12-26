@@ -20,9 +20,9 @@ pub enum Message {
     /// Initial QMP server greeting (`{"QMP": ...}`).
     Greeting(Value),
     /// Successful command reply (`{"return": ...}`).
-    Return { id: Option<String>, value: Value },
+    Return { id: Option<Value>, value: Value },
     /// Command error reply (`{"error": {"class": ..., "desc": ...}}`).
-    Error { id: Option<String>, class: Option<String>, desc: String },
+    Error { id: Option<Value>, class: Option<String>, desc: String },
     /// Asynchronous event (`{"event": "...", "data": ...}`).
     Event { name: String, data: Value },
 }
@@ -30,7 +30,7 @@ pub enum Message {
 /// Parse one JSON line emitted by a QMP server.
 pub fn parse_message(line: &str) -> Option<Message> {
     let mut v: Value = serde_json::from_str(line).ok()?;
-    let id = v.get("id").and_then(Value::as_str).map(str::to_owned);
+    let id = v.get_mut("id").map(Value::take);
     if let Some(desc) = v.get("error").and_then(|e| e.get("desc")).and_then(Value::as_str) {
         let class = v.get("error").and_then(|e| e.get("class")).and_then(Value::as_str).map(str::to_owned);
         return Some(Message::Error { id, class, desc: desc.to_owned() });
@@ -72,6 +72,7 @@ pub fn read_message(reader: &mut impl BufRead) -> io::Result<Value> {
 /// message arrives, skipping intervening asynchronous events.
 pub fn execute_limited<S: Read + Write>(stream: &mut BufReader<S>, body: &Value, limit: u64) -> io::Result<Value> {
     writeln!(stream.get_mut(), "{body}")?;
+    stream.get_mut().flush()?;
     loop {
         let mut msg = read_message_limited(stream, limit)?;
         if let Some(err) = msg["error"]["desc"].as_str() {
@@ -98,9 +99,9 @@ pub fn command_with_args(name: &str, arguments: Value) -> Value {
     json!({ "execute": name, "arguments": arguments })
 }
 
-/// Build a QMP command with arguments and a request correlation `id`.
-pub fn command_with_id(name: &str, arguments: Value, id: &str) -> Value {
-    json!({ "execute": name, "arguments": arguments, "id": id })
+/// Build a QMP command with arguments and a request correlation `id` (any JSON value).
+pub fn command_with_id(name: &str, arguments: Value, id: impl Into<Value>) -> Value {
+    json!({ "execute": name, "arguments": arguments, "id": id.into() })
 }
 
 /// Build the `qmp_capabilities` handshake command.
@@ -155,6 +156,7 @@ mod tests {
     struct MockPipe {
         incoming: Cursor<Vec<u8>>,
         outgoing: Vec<u8>,
+        flushes: usize,
     }
 
     impl Read for MockPipe {
@@ -169,6 +171,7 @@ mod tests {
         }
 
         fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
             Ok(())
         }
     }
@@ -177,22 +180,34 @@ mod tests {
     fn parses_greetings_events_returns_and_errors() {
         assert!(matches!(parse_message(r#"{"QMP":{"version":{"qemu":{"major":9}}}}"#), Some(Message::Greeting(_))));
         assert_eq!(parse_message(r#"{"event":"STOP","data":{}}"#), Some(Message::Event { name: "STOP".into(), data: serde_json::json!({}) }));
-        assert_eq!(parse_message(r#"{"return":{},"id":"eject"}"#), Some(Message::Return { id: Some("eject".into()), value: serde_json::json!({}) }));
+        assert_eq!(
+            parse_message(r#"{"return":{},"id":"eject"}"#),
+            Some(Message::Return { id: Some(serde_json::json!("eject")), value: serde_json::json!({}) })
+        );
+        assert_eq!(
+            parse_message(r#"{"return":{},"id":42}"#),
+            Some(Message::Return { id: Some(serde_json::json!(42)), value: serde_json::json!({}) })
+        );
         assert_eq!(
             parse_message(r#"{"error":{"class":"GenericError","desc":"busy"},"id":"1"}"#),
-            Some(Message::Error { id: Some("1".into()), class: Some("GenericError".into()), desc: "busy".into() })
+            Some(Message::Error { id: Some(serde_json::json!("1")), class: Some("GenericError".into()), desc: "busy".into() })
         );
         assert_eq!(parse_message("not json"), None);
     }
 
     #[test]
-    fn execute_skips_async_events_and_enforces_line_limit() {
-        let pipe =
-            MockPipe { incoming: Cursor::new(b"{\"event\":\"RESUME\"}\n{\"return\":{\"status\":\"running\"}}\n".to_vec()), outgoing: Vec::new() };
+    fn execute_skips_async_events_flushes_and_enforces_line_limit() {
+        let pipe = MockPipe {
+            incoming: Cursor::new(b"{\"event\":\"RESUME\"}\n{\"return\":{\"status\":\"running\"}}\n".to_vec()),
+            outgoing: Vec::new(),
+            flushes: 0,
+        };
         let mut reader = BufReader::new(pipe);
         let reply = execute(&mut reader, &capabilities()).unwrap();
         assert_eq!(reply["status"], "running");
-        assert!(String::from_utf8(reader.into_inner().outgoing).unwrap().contains("qmp_capabilities"));
+        let pipe = reader.into_inner();
+        assert_eq!(pipe.flushes, 1);
+        assert!(String::from_utf8(pipe.outgoing).unwrap().contains("qmp_capabilities"));
 
         let mut short = Cursor::new(b"{\"return\":{}}\n");
         assert!(read_message_limited(&mut short, 4).is_err());

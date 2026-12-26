@@ -65,6 +65,8 @@ pub enum TokenError {
     InsecurePermissions,
     #[error("token file must hold one line of 32 to 512 printable ASCII characters")]
     InvalidFormat,
+    #[error("private token file permissions are not supported on this platform")]
+    UnsupportedPlatform,
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -151,6 +153,9 @@ pub fn read_head(
         let mut request = httparse::Request::new(&mut raw_headers[..cap]);
         match request.parse(buffer) {
             Ok(httparse::Status::Complete(head_end)) => {
+                if head_end > max_head {
+                    return Err(RequestError::HeadersTooLarge);
+                }
                 let method = request.method.unwrap_or_default().to_owned();
                 let path = request.path.unwrap_or_default().to_owned();
                 let headers = request.headers.iter().map(|h| (h.name.to_owned(), h.value.to_vec())).collect();
@@ -228,10 +233,38 @@ pub const fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
+fn is_valid_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~')
+        })
+}
+
+fn is_valid_header_value(value: &str) -> bool {
+    value.bytes().all(|b| b == b'\t' || (0x20..=0x7e).contains(&b))
+}
+
+fn validate_response_headers(response: &Response) -> io::Result<()> {
+    if !is_valid_header_value(&response.content_type) || !is_valid_header_value(&response.cache_control) {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "HTTP response header contains forbidden characters"));
+    }
+    for (name, value) in &response.extra_headers {
+        if !is_valid_header_name(name) || !is_valid_header_value(value) {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "HTTP response header contains forbidden characters"));
+        }
+    }
+    Ok(())
+}
+
 /// Write an HTTP/1.1 response with `X-Content-Type-Options: nosniff` and `Connection: close`,
 /// shutting down the write half and optionally draining unread request bytes (up to 64 KiB within
 /// 200 ms) so clients still uploading a rejected body receive the response cleanly.
-pub fn write_response(stream: &mut TcpStream, response: &Response, timeout: Duration, drain_unread: bool) {
+///
+/// Rejects response header names or values containing CR/LF or non-printable control characters
+/// with [`ErrorKind::InvalidInput`] before writing anything to `stream`.
+pub fn write_response(stream: &mut TcpStream, response: &Response, timeout: Duration, drain_unread: bool) -> io::Result<()> {
+    validate_response_headers(response)?;
     let reason = reason_phrase(response.status);
     let mut head = format!(
         "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nX-Content-Type-Options: nosniff\r\n",
@@ -250,25 +283,26 @@ pub fn write_response(stream: &mut TcpStream, response: &Response, timeout: Dura
     head.push_str("Connection: close\r\n\r\n");
 
     let _ = stream.set_write_timeout(Some(timeout));
-    if stream.write_all(head.as_bytes()).is_ok()
-        && stream.write_all(&response.body).is_ok()
-        && stream.shutdown(Shutdown::Write).is_ok()
-        && drain_unread
-    {
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(&response.body)?;
+    if stream.shutdown(Shutdown::Write).is_ok() && drain_unread {
+        const MAX_DRAIN: usize = 64 * 1024;
         let deadline = Instant::now() + Duration::from_millis(200);
         let mut drained = 0usize;
         let mut buf = [0u8; 4096];
-        while drained < 64 * 1024 {
+        while drained < MAX_DRAIN {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
                 break;
             }
-            match stream.read(&mut buf) {
+            let want = (MAX_DRAIN - drained).min(buf.len());
+            match stream.read(&mut buf[..want]) {
                 Ok(0) | Err(_) => break,
                 Ok(count) => drained += count,
             }
         }
     }
+    Ok(())
 }
 
 /// Extract the token slice from an HTTP `Bearer` authorization value (case-insensitive scheme per
@@ -283,46 +317,96 @@ pub fn token_matches(presented: &[u8], expected: &[u8]) -> bool {
     bool::from(presented.ct_eq(expected))
 }
 
-/// Create a private (`0600` on Unix) token file with 32 random hex-encoded bytes, or load and
-/// validate an existing private token file containing 32 to 512 printable ASCII characters.
-pub fn load_or_create_token(path: &Path) -> Result<Zeroizing<String>, TokenError> {
+const MAX_TOKEN_FILE_BYTES: usize = 1024;
+
+fn validate_token_text(text: &str) -> Result<Zeroizing<String>, TokenError> {
+    let token = text.trim();
+    if !(32..=512).contains(&token.len()) || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(TokenError::InvalidFormat);
+    }
+    Ok(Zeroizing::new(token.to_owned()))
+}
+
+#[cfg(unix)]
+fn load_existing_token(path: &Path) -> Result<Zeroizing<String>, TokenError> {
+    let file = fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    let private = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o077 == 0;
+    if !metadata.is_file() || !private {
+        return Err(TokenError::InsecurePermissions);
+    }
+    let mut text = Zeroizing::new(String::new());
+    file.take((MAX_TOKEN_FILE_BYTES + 1) as u64).read_to_string(&mut text)?;
+    if text.len() > MAX_TOKEN_FILE_BYTES {
+        return Err(TokenError::InvalidFormat);
+    }
+    validate_token_text(&text)
+}
+
+#[cfg(windows)]
+fn load_existing_token(path: &Path) -> Result<Zeroizing<String>, TokenError> {
+    let meta = fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(TokenError::InsecurePermissions);
+    }
+    let me = craft_platform::owner_only::current_user_sid()?;
+    let (sddl, bytes) = craft_platform::owner_only::read_with_sddl(path, MAX_TOKEN_FILE_BYTES as u64)?;
+    if craft_platform::owner_only::foreign_access(&sddl, &me).is_some() {
+        return Err(TokenError::InsecurePermissions);
+    }
+    if bytes.len() > MAX_TOKEN_FILE_BYTES {
+        return Err(TokenError::InvalidFormat);
+    }
+    let text = Zeroizing::new(String::from_utf8(bytes).map_err(|_| TokenError::InvalidFormat)?);
+    validate_token_text(&text)
+}
+
+#[cfg(unix)]
+fn create_private_token(path: &Path, generated: &str) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
-    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    if let Err(error) = file.write_all(generated.as_bytes()).and_then(|()| file.write_all(b"\n")) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
+}
 
-    let mut bytes = Zeroizing::new([0u8; 32]);
-    getrandom::fill(&mut *bytes).map_err(|error| TokenError::Random(error.to_string()))?;
-    let generated = Zeroizing::new(bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+#[cfg(windows)]
+fn create_private_token(path: &Path, generated: &str) -> io::Result<()> {
+    let mut payload = Zeroizing::new(String::with_capacity(generated.len() + 1));
+    payload.push_str(generated);
+    payload.push('\n');
+    craft_platform::owner_only::create_private_file_for_current_user(path, payload.as_bytes())
+}
 
-    match options.open(path) {
-        Ok(mut file) => {
-            if let Err(error) = file.write_all(generated.as_bytes()).and_then(|()| file.write_all(b"\n")) {
-                drop(file);
-                let _ = fs::remove_file(path);
-                return Err(TokenError::Io(error));
+/// Create a private (`0600` on Unix, owner-only ACL on Windows) token file with 32 random
+/// hex-encoded bytes, or load and validate an existing private token file containing 32 to 512
+/// printable ASCII characters.
+pub fn load_or_create_token(path: &Path) -> Result<Zeroizing<String>, TokenError> {
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        return Err(TokenError::UnsupportedPlatform);
+    }
+
+    #[cfg(any(unix, windows))]
+    match load_existing_token(path) {
+        Ok(token) => Ok(token),
+        Err(TokenError::Io(err)) if err.kind() == ErrorKind::NotFound => {
+            let mut bytes = Zeroizing::new([0u8; 32]);
+            getrandom::fill(&mut *bytes).map_err(|error| TokenError::Random(error.to_string()))?;
+            let generated = Zeroizing::new(bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+            match create_private_token(path, &generated) {
+                Ok(()) => Ok(generated),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => load_existing_token(path),
+                Err(error) => Err(TokenError::Io(error)),
             }
-            Ok(generated)
         }
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-            let file = fs::File::open(path)?;
-            let metadata = file.metadata()?;
-            #[cfg(unix)]
-            let private = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o077 == 0;
-            #[cfg(not(unix))]
-            let private = true;
-            if !metadata.is_file() || !private {
-                return Err(TokenError::InsecurePermissions);
-            }
-            let mut text = Zeroizing::new(String::new());
-            file.take(1024).read_to_string(&mut text)?;
-            let token = text.trim();
-            if !(32..=512).contains(&token.len()) || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
-                return Err(TokenError::InvalidFormat);
-            }
-            Ok(Zeroizing::new(token.to_owned()))
-        }
-        Err(error) => Err(TokenError::Io(error)),
+        Err(error) => Err(error),
     }
 }
 
@@ -389,7 +473,7 @@ mod tests {
             let body = read_body(&mut stream, &mut buf, head_end, len, deadline).unwrap();
             assert_eq!(body, br#"{"ok":true}"#);
             let reply = Response::json(200, br#"{"reply":1}"#).with_header("X-Test", "yes");
-            write_response(&mut stream, &reply, Duration::from_secs(2), true);
+            write_response(&mut stream, &reply, Duration::from_secs(2), true).unwrap();
         });
 
         let mut client = TcpStream::connect(addr).unwrap();
@@ -423,7 +507,21 @@ mod tests {
         let (head, _) = read_head(&mut stream, &mut buf, DEFAULT_MAX_HEAD_BYTES, 32, deadline).unwrap();
         assert!(matches!(head.header("host"), Err(RequestError::RepeatedHeader)));
         assert!(matches!(head.content_length(10), Err(RequestError::BodyTooLarge { limit: 10 })));
+        let injected = Response::json(200, b"{}").with_header("X-Bad", "ok\r\nX-Injected: yes");
+        assert!(write_response(&mut stream, &injected, Duration::from_secs(1), false).is_err());
         drop(stream);
+        client.join().unwrap();
+
+        // Complete request head exceeding max_head must still be rejected.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.write_all(b"GET /very-long-request-path HTTP/1.1\r\nHost: localhost\r\nX-Pad: 12345678901234567890\r\n\r\n").unwrap();
+        });
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = Vec::new();
+        assert!(matches!(read_head(&mut stream, &mut buf, 48, 32, Instant::now() + Duration::from_secs(2)), Err(RequestError::HeadersTooLarge)));
         client.join().unwrap();
     }
 
@@ -452,13 +550,25 @@ mod tests {
         let second = load_or_create_token(&path).unwrap();
         assert_eq!(*first, *second);
 
+        let write_private = |p: &Path, content: &[u8]| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::write(p, content).unwrap();
+                std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            #[cfg(windows)]
+            craft_platform::owner_only::create_private_file_for_current_user(p, content).unwrap();
+        };
+
         let bad_path = dir.path().join("short");
-        std::fs::write(&bad_path, "too-short\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bad_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
+        write_private(&bad_path, b"too-short\n");
         assert!(matches!(load_or_create_token(&bad_path), Err(TokenError::InvalidFormat)));
+
+        // Oversized token file with padding beyond 1024 bytes must be rejected instead of prefix-trimmed.
+        let huge_path = dir.path().join("huge");
+        let padded = format!("{}{}trailing", "a".repeat(32), " ".repeat(992));
+        write_private(&huge_path, padded.as_bytes());
+        assert!(matches!(load_or_create_token(&huge_path), Err(TokenError::InvalidFormat)));
     }
 }

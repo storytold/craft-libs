@@ -224,6 +224,8 @@ pub use craft_heif as heif;
 pub use craft_host as host;
 #[cfg(feature = "html")]
 pub use craft_html as html;
+#[cfg(feature = "http-server")]
+pub use craft_http_server as http_server;
 #[cfg(feature = "http-url")]
 pub use craft_http_url as http_url;
 pub use craft_i18n as i18n;
@@ -389,6 +391,8 @@ pub use craft_psd as psd;
 pub use craft_pst as pst;
 #[cfg(feature = "publish")]
 pub use craft_publish as publish;
+#[cfg(feature = "qmp")]
+pub use craft_qmp as qmp;
 #[cfg(feature = "quit")]
 pub use craft_quit as quit;
 #[cfg(feature = "raster-codecs")]
@@ -490,6 +494,8 @@ pub use craft_vectorcraft_format as vectorcraft_format;
 pub use craft_vectordrawable as vectordrawable;
 #[cfg(feature = "video")]
 pub use craft_video as video;
+#[cfg(feature = "vt100")]
+pub use craft_vt100 as vt100;
 #[cfg(feature = "wasm")]
 pub use craft_wasm as wasm;
 #[cfg(feature = "wayland")]

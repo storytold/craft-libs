@@ -1897,6 +1897,7 @@ dependencies = [
  "craft-heif",
  "craft-host",
  "craft-html",
+ "craft-http-server",
  "craft-http-url",
  "craft-i18n",
  "craft-i18n-build",
@@ -1980,6 +1981,7 @@ dependencies = [
  "craft-psd",
  "craft-pst",
  "craft-publish",
+ "craft-qmp",
  "craft-quit",
  "craft-raster-codecs",
  "craft-raster3d",
@@ -2031,6 +2033,7 @@ dependencies = [
  "craft-vectorcraft-format",
  "craft-vectordrawable",
  "craft-video",
+ "craft-vt100",
  "craft-wasm",
  "craft-wayland",
  "craft-web-api",
@@ -3411,6 +3414,7 @@ dependencies = [
 name = "craft-http-server"
 version = "0.1.0"
 dependencies = [
+ "craft-platform",
  "getrandom 0.4.3",
  "httparse",
  "subtle",
