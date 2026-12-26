@@ -149,6 +149,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   jiff, because chrono is unmaintained (RUSTSEC-2026-0543). They show the same UTC day as before, and the public API is
   the same.
 
+### craft-drawingml: the days of date formats are worked out with jiff instead of chrono
+
+- `numfmt::format` and `numfmt::format_dated` find the day of a serial date with jiff, because chrono is unmaintained
+  (RUSTSEC-2026-0543). They return the same text as before for every value, and the public API is the same.
+
 ### craft-pcap: packet times are written with jiff instead of chrono
 
 - `iso8601` writes a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It returns the same text as
