@@ -68,6 +68,16 @@ fn kind_styles(doc: &Document, on_outline: &std::collections::BTreeSet<String>) 
         if let Some(c) = pp.contextual_spacing {
             para.push_str(&format!(" style:contextual-spacing=\"{c}\""));
         }
+        // Written on Standard, the style follows Normal's exclusion (the default style's): it
+        // says its value where it is not Normal's, as a style based on none can be.
+        let suppress = pp.suppress_line_numbers.or_else(|| {
+            let mine =
+                doc.styles.resolve_para(&craft_wordmodel::props::ParaProps { style: Some(id.clone()), ..Default::default() }).suppress_line_numbers;
+            (doc.styles.get(&id).is_some() && mine != doc.styles.resolve_para(&Default::default()).suppress_line_numbers).then_some(mine)
+        });
+        if let Some(s) = suppress {
+            para.push_str(&format!(" text:number-lines=\"{}\"", !s));
+        }
         let outline = outline.map(|n| outline_attrs(doc, n, &pp, on_outline.contains(&id))).unwrap_or_default();
         s.push_str(&format!(
             "<style:style style:name=\"{name}\" style:display-name=\"{display}\" style:family=\"paragraph\" style:parent-style-name=\"Standard\" style:next-style-name=\"Standard\"{outline} style:class=\"{class}\"><style:paragraph-properties{para}/><style:text-properties{}/></style:style>",
@@ -129,6 +139,28 @@ fn odf_parent(doc: &Document, id: Option<&str>) -> String {
     }
 }
 
+/// Whether document style `id` leaves its paragraphs out of line numbering.
+fn suppresses(doc: &Document, id: &str) -> bool {
+    doc.styles.resolve_para(&craft_wordmodel::props::ParaProps { style: Some(id.into()), ..Default::default() }).suppress_line_numbers
+}
+
+/// Whether the ODF parent of a style based on document style `id` ([`odf_parent`]) leaves its
+/// paragraphs out of line numbering, as it is written: Standard as Normal, a kind's style as the
+/// style it is written from (Normal's when the document has none), a custom style as itself.
+fn parent_suppresses(doc: &Document, id: Option<&str>) -> bool {
+    let normal = || doc.styles.resolve_para(&Default::default()).suppress_line_numbers;
+    let kind = |k: &str| if doc.styles.get(k).is_some() { suppresses(doc, k) } else { normal() };
+    match id {
+        None | Some("Normal") => normal(),
+        Some(id) if id == "Title" || id == "Quote" || id == model::CODE_STYLE => kind(id),
+        Some(id) => match id.strip_prefix("Heading").and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=9).contains(n)) {
+            Some(n) => kind(&format!("Heading{}", n.min(6))),
+            None if model::is_custom_style(doc, id) => suppresses(doc, id),
+            None => normal(),
+        },
+    }
+}
+
 /// The custom paragraph styles in `named` and the custom styles they are based on, as common
 /// styles (ODF 1.3 §16.2): named by their document id, shown by their name, each with its own
 /// paragraph and text formatting over its parent's.
@@ -160,6 +192,15 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
         }
         if let Some(c) = pp.contextual_spacing {
             attrs.push_str(&format!(" style:contextual-spacing=\"{c}\""));
+        }
+        // Its parent as written (Standard for one based on none, or on a style written as none)
+        // may not give it its exclusion: it says its own where they differ.
+        let suppress = pp.suppress_line_numbers.or_else(|| {
+            let mine = suppresses(doc, &id);
+            (mine != parent_suppresses(doc, st.based_on.as_deref())).then_some(mine)
+        });
+        if let Some(s) = suppress {
+            attrs.push_str(&format!(" text:number-lines=\"{}\"", !s));
         }
         if pp.bidi == Some(true) {
             attrs.push_str(" style:writing-mode=\"rl-tb\"");
@@ -398,12 +439,14 @@ fn styles_xml(
     let tab = doc.settings.default_tab.clamp(1.0, 1584.0);
     let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-styles {NS}><office:styles>");
     s.push_str(&format!(
-        "<style:default-style style:family=\"paragraph\"><style:paragraph-properties{}{background}{widows} style:tab-stop-distance=\"{tab}\"/><style:text-properties fo:font-family=\"'{}'\" fo:font-size=\"{size}\" style:font-size-asian=\"{size}\"{size_cs} style:letter-kerning=\"{kern}\"{color}{lang}{scripts}/></style:default-style>",
+        "<style:default-style style:family=\"paragraph\"><style:paragraph-properties{}{background}{widows}{number_lines} style:tab-stop-distance=\"{tab}\"/><style:text-properties fo:font-family=\"'{}'\" fo:font-size=\"{size}\" style:font-size-asian=\"{size}\"{size_cs} style:letter-kerning=\"{kern}\"{color}{lang}{scripts}/></style:default-style>",
         spacing_props(defaults),
         x(&body_font),
         // Widow and orphan control as Normal has it, said either way (the standard leaves it open
         // when unsaid, and readers differ: docs/odf-interpretation.md).
         widows = if normal.widow_control { " fo:widows=\"2\" fo:orphans=\"2\"" } else { " fo:widows=\"0\" fo:orphans=\"0\"" },
+        // Normal's lines left out of line numbering: every paragraph's, unless its own says.
+        number_lines = if normal.suppress_line_numbers { " text:number-lines=\"false\"" } else { "" },
         size = pt(size),
         size_cs = if doc.styles.default_chr.size_cs.is_none() { format!(" style:font-size-complex=\"{}\"", pt(size)) } else { String::new() },
         background = if let Some(bg) = normal.shading {
