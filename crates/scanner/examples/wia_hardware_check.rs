@@ -379,7 +379,8 @@ mod check {
     }
 
     fn scratch_folder() -> Result<PathBuf, String> {
-        let root = std::env::temp_dir().join(format!("craft-wia-check-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())));
+        let root = std::env::temp_dir()
+            .join(format!("craft-wia-check-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())));
         std::fs::create_dir_all(&root).map_err(|e| format!("could not create the scan folder: {e}"))?;
         Ok(root)
     }
