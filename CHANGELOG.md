@@ -4,21 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-<<<<<<< HEAD
-### craft-behavior, craft-ui-patterns: characters a workspace name cannot have
-
-- `WorkspaceSet::check_name` refuses a name with `&`, `/`, `:` or `\` (`WorkspaceError::SpecialCharacters`) or a period
-  (`WorkspaceError::Period`), so `save` and `rename` do too. New Workspace says why under the name.
-- A name keeps the spaces around it. A name of only spaces is still refused.
-- `WorkspaceSet::save_stored` saves a workspace from old settings under a name `check_name` would refuse today.
-- `ListManager::exact_names` and `HostedListManager::exact_names` tell names apart that differ by more than case, such
-  as in accents or the spaces around them, and keep those spaces in a rename. Edit Workspaces uses it.
-=======
 ### craft-pathops: a merged face has one anchor where a curve is cut at its top
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
   The circle left after its half under a rectangle was erased had two anchors 0.007 pt apart there.
->>>>>>> origin/main
 
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
@@ -496,6 +485,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `offset_path` and `try_offset_path` no longer drop a whole island of an inset when its middle lies in the space a
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
+
+### craft-behavior, craft-ui-patterns: characters a workspace name cannot have
+
+- `WorkspaceSet::check_name` refuses a name with `&`, `/`, `:` or `\` (`WorkspaceError::SpecialCharacters`) or a period
+  (`WorkspaceError::Period`), so `save` and `rename` do too. New Workspace says why under the name.
+- A name keeps the spaces around it. A name of only spaces is still refused.
+- `WorkspaceSet::save_stored` saves a workspace from old settings under a name `check_name` would refuse today.
+- `ListManager::exact_names` and `HostedListManager::exact_names` tell names apart that differ by more than case, such
+  as in accents or the spaces around them, and keep those spaces in a rename. Edit Workspaces uses it.
 
 ### craft-ui-patterns, craft-behavior: an app can judge New Workspace's name itself
 
