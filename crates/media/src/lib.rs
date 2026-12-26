@@ -58,7 +58,7 @@ pub mod vmd;
 pub use file::{FileReader, MAX_OPEN_FILES};
 
 pub use id::{CodecId, CodecParams, Container, PcmFormat, xiph_lace};
-pub use source::{ByteSource, ReadSeekSource};
+pub use source::{ByteSource, MAX_UNIT_BYTES, ReadSeekSource};
 
 #[cfg(test)]
 extern crate self as craft_media;
