@@ -452,6 +452,7 @@ impl Marked {
             keep(&mut self.recent);
             if self.category == RECENT_CATEGORY {
                 keep(&mut self.selection);
+                self.on = self.on.filter(|_| self.selection.lead.is_some());
             }
         }
         if self.face.face() != face {
@@ -946,7 +947,7 @@ impl<'a> GlyphsPanel<'a> {
                 let in_panel_font = (0..cells.len()).find(|&at| cells[at] == cell && face_at(at) == face);
                 in_panel_font.or_else(|| cells.iter().position(|c| *c == cell))
             };
-            // The mark takes the selection when it is new or revealed, or nothing is selected. A glyph selected already, here
+            // The mark takes the selection when it is new or revealed, or no glyph was picked. A glyph selected already, here
             // or in the row, stays selected in its own font: the mark names no font.
             let in_grid = marked.selection.lead.filter(|&at| cells.get(at).copied() == marked_cell);
             let in_row = marked.recent.lead.and_then(|at| recent.get(at)).map(|(cell, _)| *cell);
@@ -959,7 +960,10 @@ impl<'a> GlyphsPanel<'a> {
             {
                 marked.select_mark(at, &ctx);
             }
-            marked.mark = marked_cell;
+            if marked_at.is_some() || marked_cell.is_none() {
+                // A mark the list lacks stays new until a list has it.
+                marked.mark = marked_cell;
+            }
             let selected = marked.selection.clone();
             match &empty {
                 Some(text) if cells.is_empty() => {

@@ -554,7 +554,7 @@ impl GlyphSource for Shifted {
 
     fn cells(&self, family: &str, _: &str, category: &str) -> Vec<GlyphCell> {
         let first = match family {
-            _ if category == "Extra" => 0x104,
+            "One" if category == "Extra" => 0x104,
             "Two" => 0x102,
             "None" => 0x400,
             _ => 0x100,
