@@ -324,6 +324,8 @@ fn a_file_the_system_failed_to_read_whole_is_not_saved() {
         Seek(u64),
         /// Telling the file's size.
         Size,
+        /// Nowhere, but the file is cut to this size once it was measured.
+        Cut(u64),
     }
     struct Failing(std::io::Cursor<Vec<u8>>, Fails);
     impl std::io::Read for Failing {
@@ -339,6 +341,11 @@ fn a_file_the_system_failed_to_read_whole_is_not_saved() {
             match (self.1, to) {
                 (Fails::Seek(from), SeekFrom::Start(at)) if at >= from => Err(std::io::Error::other("drive gone")),
                 (Fails::Size, SeekFrom::End(_)) => Err(std::io::Error::other("drive gone")),
+                (Fails::Cut(size), SeekFrom::End(_)) => {
+                    let measured = self.0.seek(to);
+                    self.0.get_mut().truncate(size as usize);
+                    measured
+                }
                 _ => self.0.seek(to),
             }
         }
@@ -359,6 +366,13 @@ fn a_file_the_system_failed_to_read_whole_is_not_saved() {
     assert_eq!(partly(&both, Fails::Seek(half)), one_face(false, true));
     assert_eq!(partly(&one, Fails::Size), one_face(true, true), "its size is not known");
     assert_eq!(partly(&both[..half as usize], Fails::Never), one_face(false, false), "a file cut short stays so");
+    // A font whose list of tables gives its names more bytes than the file has.
+    let mut past_end = one.clone();
+    let name = 12 + one[12..].chunks_exact(16).position(|record| record.starts_with(b"name")).unwrap() * 16;
+    let names_at = u32::from_be_bytes(one[name + 8..name + 12].try_into().unwrap());
+    past_end[name + 12..name + 16].copy_from_slice(&(one.len() as u32).to_be_bytes());
+    assert_eq!(partly(&past_end, Fails::Never), (vec![], false), "damaged, but read whole");
+    assert_eq!(partly(&past_end, Fails::Cut(u64::from(names_at) + 1)), (vec![], true), "cut short while it was read");
 
     let file = root.join("home/.local/share/fonts/Both.ttc");
     write(&file, &both);

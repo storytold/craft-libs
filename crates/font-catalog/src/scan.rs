@@ -992,9 +992,12 @@ pub(crate) fn reader_faces(
         match file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(&mut buf)) {
             Ok(()) => Some(buf),
             Err(error) => {
-                // Also a read that ended early, before the end of the file as it was measured.
-                let past_end = offset.saturating_add(len as u64) > file_len;
-                if !(past_end && error.kind() == std::io::ErrorKind::UnexpectedEof) {
+                // A damaged file can point past its own end. A read that ended early inside the file as it was measured
+                // failed, and so did one that points past that end once the file has lost some of its bytes.
+                let past_end = error.kind() == std::io::ErrorKind::UnexpectedEof
+                    && offset.saturating_add(len as u64) > file_len
+                    && file.seek(SeekFrom::End(0)).is_ok_and(|now| now >= file_len);
+                if !past_end {
                     failures.set(failures.get() + 1);
                     if failed.is_none() {
                         failed = Some(error);

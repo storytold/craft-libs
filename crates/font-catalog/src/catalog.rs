@@ -2037,9 +2037,12 @@ impl Catalog {
             let confinement = walk.confinement.as_ref().filter(|_| confined);
             let unlisted = source == Source::Store && listed.as_ref().is_some_and(|files| !files.contains(&path));
             let unread = matches!(found, Faces::Failed { refused: false } | Faces::Read { whole: false, .. });
-            // Not when the file changed while it was read: its faces can be another version's.
+            // Not when the file changed while it was read: its faces can be another version's. Faces say so themselves; a
+            // read that gave none is checked here.
             let verified = match &found {
-                Faces::Read { faces, .. } => faces.first().is_none_or(|face| face.info.indexed_stamp.for_fallback().is_some()),
+                Faces::Read { faces, .. } => {
+                    faces.first().map_or_else(|| FileStamp::now(&path) == Some(stamp), |face| face.info.indexed_stamp.for_fallback().is_some())
+                }
                 _ => true,
             };
             // After an earlier failed read of the same file, only faces that differ from the ones it gave are news, so a

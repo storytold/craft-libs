@@ -780,6 +780,32 @@ fn a_partial_read_of_a_changed_file_does_not_join_the_old_faces() {
     assert_eq!(&*cat.families(), ["Six", "Ten"]);
 }
 
+/// A read that gives no face of a file that changes meanwhile doesn't keep the faces an earlier one gave of the old file.
+#[test]
+fn a_read_without_faces_of_a_changed_file_does_not_keep_the_old_ones() {
+    let root = temp("read-nothing-changed");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("home/.local/share/fonts/Both.ttc");
+    let both = |one, two| collection(&[font(&spec(one, "Regular", 400)), font(&spec(two, "Regular", 400))]);
+    let second = (20 + font(&spec("One", "Regular", 400)).len()) as u64;
+    write(&file, both("One", "Two"));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    fail_reads(&file, second..u64::MAX);
+    cat.rescan();
+    assert_eq!(&*cat.families(), ["One"]);
+
+    // The next scan has looked at the file when it changes, and can read nothing of it.
+    fail_reads(&file, 0..u64::MAX);
+    let (changing, bytes) = (file.clone(), both("Six", "Ten"));
+    crate::saved::AFTER_LOOK.set(Some(Box::new(move || rewrite_in_place(&changing, &bytes, Duration::from_secs(2)))));
+    cat.rescan();
+    assert!(crate::saved::AFTER_LOOK.take().is_none(), "the scan ran the change");
+    assert!(cat.scanned_faces().is_empty());
+    fail_reads(&file, 0..0);
+    cat.rescan();
+    assert_eq!(&*cat.families(), ["Six", "Ten"]);
+}
+
 /// A file with no data whose resource fork can't be looked at isn't taken for a file without fonts.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
