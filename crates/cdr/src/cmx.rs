@@ -102,6 +102,9 @@ struct Tables<'a> {
     /// Missing entries are not reported as damage: a page is read only to judge its instructions
     /// ([`page_reads`]).
     quiet: bool,
+    /// Points stay where the file's coordinates put them, also on a page centered on the
+    /// drawing's bounds.
+    uncentered: bool,
 }
 
 /// The drawing in `bytes` (R53 to R63). When the chunks that only a recovery after stray bytes
@@ -109,10 +112,10 @@ struct Tables<'a> {
 /// warning for limits.
 pub(crate) fn drawing(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
     let fresh = budget.clone();
-    match read_drawing(bytes, budget, true) {
+    match read_drawing(bytes, budget, true, false) {
         Err(Error::Limit(_)) => {
             *budget = fresh;
-            let mut d = read_drawing(bytes, budget, false)?;
+            let mut d = read_drawing(bytes, budget, false, false)?;
             push(&mut d.warnings, Warning::TooDeep);
             Ok(d)
         }
@@ -120,14 +123,22 @@ pub(crate) fn drawing(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Erro
     }
 }
 
+/// The drawing of a vector pattern (R107), as [`drawing`] reads it but with one page, the first,
+/// with its points where the file's own coordinates put them, from which the fill's record measures,
+/// and without the second read: a `.cdr` file may hold many patterns, and what each takes of
+/// `budget` stays taken.
+pub(crate) fn pattern(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
+    read_drawing(bytes, budget, true, true)
+}
+
 /// The drawing as the reader reads it when it resumes after stray bytes only at the first chunk
 /// id found, never at a page inside that chunk (R53).
 #[cfg(any(test, feature = "synth"))]
 pub(crate) fn drawing_without_recovery(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
-    read_drawing(bytes, budget, false)
+    read_drawing(bytes, budget, false, false)
 }
 
-fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool) -> Result<Drawing, Error> {
+fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool) -> Result<Drawing, Error> {
     if !is_cmx(bytes) {
         return Err(Error::NotCmx);
     }
@@ -144,14 +155,23 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool) -> Result<Draw
     }
     let meters = Rd::at(cont, 64).f64().filter(|m| *m > 0.0 && *m <= 1.0).unwrap_or(DEFAULT_UNIT);
     let unit = meters / 0.0254 * 72.0;
-    let tables = Tables::read(&chunks, unit, budget, &mut warn)?;
+    let tables = Tables { uncentered: pattern, ..Tables::read(&chunks, unit, budget, &mut warn)? };
     // The pages read without the recovery go first, so that recovered pages spend only what the
-    // limits leave after them; the pages keep the order of the file.
-    let mut pages = Vec::new();
-    for c in chunks.iter().filter(|c| c.id == *b"page" && !c.recovered) {
-        pages.push((c.start, PageRead::new(&tables, unit, budget, &mut warn).read(c)?));
+    // limits leave after them; the pages keep the order of the file. A pattern shows its first page
+    // alone, and the ones after it take nothing from the limits.
+    let mut order: Vec<&Chunk> = chunks.iter().filter(|c| c.id == *b"page").collect();
+    if !pattern {
+        order.sort_by_key(|c| c.recovered);
     }
-    for c in chunks.iter().filter(|c| c.id == *b"page" && c.recovered) {
+    let mut pages = Vec::new();
+    for c in order {
+        if pattern && !pages.is_empty() {
+            break;
+        }
+        if !c.recovered {
+            pages.push((c.start, PageRead::new(&tables, unit, budget, &mut warn).read(c)?));
+            continue;
+        }
         // A recovered page is judged however much the recoveries spent. One that a limit stops,
         // or leaves without objects, is left out with the warning that says so; one the limits
         // cut short is read as far as they allow, as the other pages are.
@@ -892,7 +912,9 @@ impl<'t, 'b> PageRead<'t, 'b> {
         let (w, h) = ((rt - l).abs(), (t - b).abs());
         if w > 0.0 && h > 0.0 {
             self.size = Some((w, h));
-            self.center = ((l + rt) / 2.0, (t + b) / 2.0);
+            if !self.tables.uncentered {
+                self.center = ((l + rt) / 2.0, (t + b) / 2.0);
+            }
         }
     }
 

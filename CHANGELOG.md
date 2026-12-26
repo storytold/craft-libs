@@ -1775,6 +1775,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Breaking: `Shape` gains a public field, so a struct literal adds `tiles: None` or starts from `Shape::new`.
 - `write` refuses a drawing with tiles, and `write_cmx` leaves them out and sets `Written::left_out`.
 
+### craft-cdr: vector pattern fills read as tiles of their drawing
+
+- `Shape::vector_tiles` (`VectorTiles`) holds a vector pattern fill of a `.cdr` drawing from version 6: the objects of
+  the pattern's drawing, the part of it that one tile shows and the matrix that places the first tile. `Shape::fill` and
+  `Shape::tiles` stay `None` for it. Before, these shapes read unfilled with `Warning::UnsupportedFills`; the warning is
+  now given only for what of such a fill is not read, so a caller that does not draw vector tiles checks the field.
+- Breaking: `Shape` gains a public field, so a struct literal adds `vector_tiles: None` or starts from `Shape::new`.
+- The chunks, objects and coordinates of a pattern's drawing count toward `Limits`.
+- `write` refuses a drawing with vector tiles, and `write_cmx` leaves them out and sets `Written::left_out`.
+
 ### craft-cdr: tile fills have a memory limit of their own
 
 - The pictures of tile fills count toward the new `Limits::tile_bytes` (320 MiB, 160 MiB on wasm32) and no longer toward

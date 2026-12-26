@@ -818,7 +818,7 @@ impl<'d> Writer<'d> {
     /// list. `clip` names the group it clips.
     fn shape(&mut self, out: &mut Out, s: &Shape, clip: Option<u32>) -> Result<(), Error> {
         self.take_object()?;
-        if s.tiles.is_some() {
+        if s.tiles.is_some() || s.vector_tiles.is_some() {
             return Err(Error::Unwritable("pattern and texture fills"));
         }
         if s.arrowheads != Arrowheads::default() {

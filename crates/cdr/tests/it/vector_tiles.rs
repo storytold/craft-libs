@@ -1,0 +1,353 @@
+//! Vector pattern fills (R107): the drawing they repeat, the part of it a tile shows, where the
+//! tiles lie, what is left out with a warning, the limits and hostile records.
+
+use std::sync::Arc;
+
+use craft_cdr::model::{Color, Drawing, Geometry, Matrix, Object, Pt, Shape, VectorTiles};
+use craft_cdr::synth::{self, Bitmap, Node, Tile, V, chunk, list};
+use craft_cdr::synth_cmx as cmx;
+use craft_cdr::{Limits, Warning, WriteError, read, write, write_cmx};
+use proptest::prelude::*;
+
+/// Every layout of the records: before version 13, from it, and from 16 in data streams.
+const VERSIONS: [u16; 5] = [600, 700, 1200, 1300, 1700];
+const AT: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 100.0, 50.0];
+/// Half an inch by a quarter: 36 × 18 points.
+const TILE: Tile = Tile { picture: 9, size: [127_000, 63_500], start: [0, 0], stagger: 0, flags: 0 };
+/// An inch around the center of the pattern's page: left, top, right and bottom.
+const PART: [i32; 4] = [-127_000, 127_000, 127_000, -127_000];
+
+/// A drawing of `version` whose fill record 1 is `fill`, with `patterns` and one layer of `objects`.
+fn drawing(version: u16, fill: Vec<u8>, patterns: Vec<Node>, objects: Vec<Node>) -> Vec<u8> {
+    let v = V(version);
+    let body = [
+        chunk(b"vrsn", version.to_le_bytes().to_vec()),
+        list(b"doc ", vec![list(b"filt", vec![chunk(b"fild", fill)]), list(b"vect", patterns)]),
+        synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "Art", objects)]),
+    ];
+    if version >= 1600 { synth::package16(version, &body, true, &[]) } else { synth::riff(version, &body) }
+}
+
+/// A `.cmx` file whose page starts with `begin` and holds `objects`, with coordinates of `size`
+/// (`b'4'` for 32 bits).
+fn file(size: u8, begin: Vec<u8>, objects: &[Vec<u8>]) -> Vec<u8> {
+    let mut instructions = vec![begin, cmx::begin_layer("Art", None)];
+    instructions.extend_from_slice(objects);
+    instructions.extend([cmx::end_layer(), cmx::end_page()]);
+    let mut children = vec![cmx::cont(size, 1e-7), cmx::page(&instructions)];
+    children.extend(cmx::tables());
+    cmx::riff(&children)
+}
+
+/// A red square of half an inch, up and right from the center of a page of ten.
+fn square() -> Vec<u8> {
+    file(b'4', cmx::begin_page(Some((2_540_000, 2_540_000))), &[cmx::square(&cmx::attrs(Some(1), None, false), 0, 0, 127_000)])
+}
+
+/// A curve of fill 1 around the box from the origin to (`w`, `h`), placed by `matrix`.
+fn shape(v: V, w: f64, h: f64, matrix: [f64; 6]) -> Node {
+    let points = v.points(&[(0.0, 0.0, 0), (w, 0.0, 0x40), (w, h, 0x40), (0.0, h, 0x40), (0.0, 0.0, 0x48)]);
+    synth::object(v, 3, &[(20, 1u32.to_le_bytes().to_vec()), (30, points)], Some(matrix))
+}
+
+/// `object` with a matrix of its fill in the list that holds its `loda`.
+fn with_fill_matrix(mut object: Node, matrix: [f64; 6]) -> Node {
+    let Node::List(_, kids) = &mut object else { panic!("not an object list") };
+    let Some(Node::List(_, own)) = kids.last_mut() else { panic!("no list with the loda") };
+    own.push(chunk(b"ftil", matrix.map(f64::to_le_bytes).concat()));
+    object
+}
+
+/// The one shape on the page, also when it lies in a group.
+fn only(d: &Drawing) -> &Shape {
+    let mut objects = &d.pages[0].layers[0].objects;
+    while let [Object::Group { objects: inner, .. }] = objects.as_slice() {
+        objects = inner;
+    }
+    let [Object::Shape(s)] = objects.as_slice() else { panic!("{objects:?}") };
+    s
+}
+
+fn tiles(d: &Drawing) -> &VectorTiles {
+    let s = only(d);
+    assert!(s.fill.is_none() && s.tiles.is_none());
+    s.vector_tiles.as_ref().unwrap()
+}
+
+/// The bottom left and top right corners of the first tile.
+fn corners(t: &VectorTiles) -> [f64; 4] {
+    let [x0, y0, x1, y1] = t.part;
+    let (a, b) = (t.matrix.apply(Pt { x: x0, y: y0 }), t.matrix.apply(Pt { x: x1, y: y1 }));
+    [a.x, a.y, b.x, b.y]
+}
+
+/// The point the first object's path starts at, in the drawing's own space.
+fn start(t: &VectorTiles) -> Pt {
+    let Some(Object::Shape(s)) = t.objects.first() else { panic!("{:?}", t.objects) };
+    let Geometry::Path(p) = &s.geometry else { panic!("{:?}", s.geometry) };
+    p.subpaths[0].start
+}
+
+fn near<const N: usize>(a: [f64; N], b: [f64; N]) {
+    assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01), "{a:?} is not {b:?}");
+}
+
+/// The drawing of one shape that `fill` fills, with `patterns`.
+fn filled(version: u16, fill: Vec<u8>, patterns: Vec<Node>) -> Drawing {
+    read(&drawing(version, fill, patterns, vec![shape(V(version), 72.0, 36.0, AT)]), Limits::default()).unwrap()
+}
+
+#[test]
+fn a_vector_pattern_reads_as_tiles_of_its_drawing_from_the_bottom_left_corner() {
+    for version in VERSIONS {
+        // The second layout, with the part and the id 2 bytes later, is one of versions from 13.
+        for late in [false, true].into_iter().take(if version < 1300 { 1 } else { 2 }) {
+            let d = filled(version, V(version).vector_pattern(1, TILE, PART, late), vec![synth::vpat(8, b""), synth::vpat(9, &square())]);
+            assert!(d.warnings.is_empty(), "{version} {late}: {:?}", d.warnings);
+            let t = tiles(&d);
+            near(t.part, [-36.0, -36.0, 36.0, 36.0]);
+            near(corners(t), [100.0, 50.0, 136.0, 68.0]);
+            let [Object::Shape(s)] = t.objects.as_slice() else { panic!("{:?}", t.objects) };
+            assert_eq!(s.fill, Some(Color::Rgb([1.0, 0.0, 0.0])), "{version} {late}");
+            // The square's corner lies at the center of the part, and so of the tile.
+            let Pt { x, y } = t.matrix.apply(start(t));
+            near([x, y], [118.0, 59.0]);
+        }
+    }
+}
+
+/// In a record of the later layout, the bytes where the other one has its id are the end of the
+/// part and the start of the id.
+#[test]
+fn the_later_layout_does_not_take_the_drawing_two_fields_would_name() {
+    let begin = cmx::begin_page(Some((2_540_000, 2_540_000)));
+    let other = file(b'4', begin, &[cmx::square(&cmx::attrs(Some(3), None, false), 0, 0, 127_000)]);
+    let [_, _, b, c] = PART[3].to_le_bytes();
+    let [d, e, _, _] = TILE.picture.to_le_bytes();
+    let patterns = vec![synth::vpat(u32::from_le_bytes([b, c, d, e]), &other), synth::vpat(9, &square())];
+    let d = filled(1300, V(1300).vector_pattern(1, TILE, PART, true), patterns);
+    let [Object::Shape(s)] = tiles(&d).objects.as_slice() else { panic!("{:?}", tiles(&d).objects) };
+    assert_eq!(s.fill, Some(Color::Rgb([1.0, 0.0, 0.0])));
+}
+
+/// Only the first page of a pattern's drawing is shown: the ones after it take nothing from the
+/// limits.
+#[test]
+fn later_pages_of_a_patterns_drawing_are_not_read() {
+    let red = cmx::square(&cmx::attrs(Some(1), None, false), 0, 0, 127_000);
+    let page = |objects: usize| {
+        let mut instructions = vec![cmx::begin_page(Some((2_540_000, 2_540_000))), cmx::begin_layer("Art", None)];
+        instructions.extend(vec![red.clone(); objects]);
+        instructions.extend([cmx::end_layer(), cmx::end_page()]);
+        cmx::page(&instructions)
+    };
+    let mut children = vec![cmx::cont(b'4', 1e-7), page(1), page(50)];
+    children.extend(cmx::tables());
+    let v = V(700);
+    let two = vec![shape(v, 72.0, 36.0, AT), shape(v, 10.0, 10.0, AT)];
+    let bytes = drawing(700, v.vector_pattern(1, TILE, PART, false), vec![synth::vpat(9, &cmx::riff(&children))], two);
+    let d = read(&bytes, Limits { objects: 3, ..Limits::default() }).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    let objects = &d.pages[0].layers[0].objects;
+    assert_eq!(objects.len(), 2);
+    assert!(objects.iter().all(|o| matches!(o, Object::Shape(s) if s.vector_tiles.as_ref().is_some_and(|t| t.objects.len() == 1))));
+}
+
+#[test]
+fn the_corners_of_the_part_may_come_in_either_order() {
+    let [left, top, right, bottom] = PART;
+    let d = filled(1200, V(1200).vector_pattern(1, TILE, [right, bottom, left, top], false), vec![synth::vpat(9, &square())]);
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    near(tiles(&d).part, [-36.0, -36.0, 36.0, 36.0]);
+}
+
+/// A page without a size of its own is centered on its bounds when a `.cmx` file is read alone. The
+/// part a tile shows counts in the coordinates of the file, so the drawing keeps them.
+#[test]
+fn a_pattern_on_a_page_sized_to_its_bounds_keeps_the_files_coordinates() {
+    let bounds = [0, 127_000, 127_000, 0];
+    let [left, top, right, bottom] = bounds;
+    let pattern = file(b'4', cmx::begin_page_in_bounds(left, top, right, bottom), &[cmx::square(&cmx::attrs(Some(1), None, false), 0, 0, 127_000)]);
+    let d = filled(700, V(700).vector_pattern(1, TILE, bounds, false), vec![synth::vpat(9, &pattern)]);
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    let t = tiles(&d);
+    let Pt { x, y } = start(t);
+    near([x, y], [0.0, 0.0]);
+    near(t.matrix.0, [1.0, 0.0, 0.0, 0.5, 100.0, 50.0]);
+}
+
+#[test]
+fn a_tile_may_be_a_share_of_the_shape() {
+    let t = Tile { size: [50, 100], flags: 4, ..TILE };
+    let d = filled(700, V(700).vector_pattern(1, t, PART, false), vec![synth::vpat(9, &square())]);
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    near(corners(tiles(&d)), [100.0, 50.0, 136.0, 86.0]);
+}
+
+/// The matrix of a linked group moves and doubles the shape in it, and its tiles start at the
+/// corner of the box it has then, in their own size.
+#[test]
+fn tiles_start_at_the_corner_a_linked_groups_matrix_gives_the_shape() {
+    let v = V(1200);
+    let linked = |matrix| synth::linked_group(v, 15, Some(matrix), None, vec![shape(v, 72.0, 36.0, AT)]);
+    let fill = v.vector_pattern(1, TILE, PART, false);
+    let object = linked([2.0, 0.0, 0.0, 2.0, 100.0, -30.0]);
+    let d = read(&drawing(1200, fill.clone(), vec![synth::vpat(9, &square())], vec![object]), Limits::default()).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    near(corners(tiles(&d)), [300.0, 70.0, 336.0, 88.0]);
+    // Past what an f64 holds, the tiles have no place.
+    let object = linked([f64::MAX, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    let d = read(&drawing(1200, fill, vec![synth::vpat(9, &square())], vec![object]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, vec![Warning::UnsupportedFills]);
+    assert!(only(&d).vector_tiles.is_none());
+}
+
+#[test]
+fn tiles_that_start_elsewhere_are_staggered_or_have_a_matrix_read_plain_with_a_warning() {
+    let v = V(700);
+    let plain = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    for (t, matrix, warnings) in [
+        (TILE, plain, vec![]),
+        (TILE, [0.5, 0.0, 0.0, 0.0, 0.5, 0.0], vec![Warning::UnsupportedFills]),
+        (TILE, [1.0, 0.0, 0.0, 0.0, 1.0, -200_000.0], vec![Warning::UnsupportedFills]),
+        (Tile { start: [50, 0], ..TILE }, plain, vec![Warning::UnsupportedFills]),
+        (Tile { stagger: 50, ..TILE }, plain, vec![Warning::UnsupportedFills]),
+    ] {
+        let object = with_fill_matrix(shape(v, 72.0, 36.0, AT), matrix);
+        let bytes = drawing(700, v.vector_pattern(1, t, PART, false), vec![synth::vpat(9, &square())], vec![object]);
+        let d = read(&bytes, Limits::default()).unwrap();
+        assert_eq!(d.warnings, warnings, "{t:?} {matrix:?}");
+        near(corners(tiles(&d)), [100.0, 50.0, 136.0, 68.0]);
+    }
+}
+
+#[test]
+fn a_pattern_that_cannot_be_read_leaves_the_shape_unfilled_with_a_warning() {
+    let begin = || cmx::begin_page(Some((2_540_000, 2_540_000)));
+    let nothing = file(b'4', begin(), &[]);
+    let narrow = file(b'2', begin(), &[]);
+    let pageless = cmx::riff(&[cmx::cont(b'4', 1e-7)]);
+    for version in VERSIONS {
+        let v = V(version);
+        let fill = || v.vector_pattern(1, TILE, PART, false);
+        for (what, fill, patterns, warnings) in [
+            ("no such chunk", fill(), vec![synth::vpat(8, &square())], vec![Warning::UnsupportedFills]),
+            ("16-bit coordinates", fill(), vec![synth::vpat(9, &narrow)], vec![Warning::UnsupportedFills]),
+            ("no drawing", fill(), vec![synth::vpat(9, b"")], vec![Warning::Damaged]),
+            ("no page", fill(), vec![synth::vpat(9, &pageless)], vec![Warning::Damaged]),
+            ("no part", v.vector_pattern(1, TILE, [0; 4], false), vec![synth::vpat(9, &square())], vec![Warning::UnsupportedFills]),
+            ("no size", v.vector_pattern(1, Tile { size: [0, 5], ..TILE }, PART, false), vec![synth::vpat(9, &square())], vec![Warning::Damaged]),
+            // An empty drawing paints nothing, and nothing is lost.
+            ("an empty drawing", fill(), vec![synth::vpat(9, &nothing)], vec![]),
+        ] {
+            let d = filled(version, fill, patterns);
+            assert_eq!(d.warnings, warnings, "{version}: {what}");
+            let s = only(&d);
+            assert!(s.fill.is_none() && s.tiles.is_none() && s.vector_tiles.is_none(), "{version}: {what}");
+        }
+        // A record cut anywhere after its fill type is damage.
+        for cut in [1, 20, 30] {
+            let mut short = fill();
+            short.truncate(short.len() - cut);
+            assert_eq!(filled(version, short, vec![synth::vpat(9, &square())]).warnings, vec![Warning::Damaged], "{version}: {cut}");
+        }
+    }
+}
+
+/// The bytes after a record that is too short for its id are not that id.
+#[test]
+fn an_id_past_the_length_of_the_record_is_damage() {
+    for late in [false, true] {
+        let mut fill = V(1300).vector_pattern(1, TILE, PART, late);
+        // The id, the head of the outer record, the type, the record tagged 1600 and the inner tag.
+        let length = 4 + 8 + 2 + 24 + 4;
+        assert_eq!(fill[length], 36);
+        fill[length] = 32;
+        assert_eq!(filled(1300, fill, vec![synth::vpat(9, &square())]).warnings, vec![Warning::Damaged], "{late}");
+    }
+}
+
+/// A pattern that is not shown takes nothing from the limits.
+#[test]
+fn a_pattern_without_a_part_to_show_leaves_the_limits_to_the_drawing() {
+    let v = V(700);
+    let two = vec![shape(v, 72.0, 36.0, AT), shape(v, 10.0, 10.0, AT)];
+    let bytes = drawing(700, v.vector_pattern(1, TILE, [0; 4], false), vec![synth::vpat(9, &square())], two);
+    let d = read(&bytes, Limits { objects: 2, ..Limits::default() }).unwrap();
+    assert_eq!(d.warnings, vec![Warning::UnsupportedFills]);
+    assert_eq!(d.pages[0].layers[0].objects.len(), 2);
+}
+
+#[test]
+fn what_a_patterns_drawing_loses_is_named() {
+    let pattern = file(
+        b'4',
+        cmx::begin_page(Some((2_540_000, 2_540_000))),
+        &[cmx::square(&cmx::attrs_fill_type(2), 0, 0, 127_000), cmx::square(&cmx::attrs(Some(1), None, false), 0, 0, 127_000)],
+    );
+    let d = filled(700, V(700).vector_pattern(1, TILE, PART, false), vec![synth::vpat(9, &pattern)]);
+    assert_eq!(d.warnings, vec![Warning::UnsupportedFills]);
+    // Front to back: the square drawn last comes first.
+    let fills: Vec<_> = tiles(&d).objects.iter().map(|o| if let Object::Shape(s) = o { s.fill.clone() } else { None }).collect();
+    assert_eq!(fills, vec![Some(Color::Rgb([1.0, 0.0, 0.0])), None]);
+}
+
+#[test]
+fn shapes_share_one_drawing_that_counts_once_toward_the_limits() {
+    let v = V(1300);
+    let two = vec![shape(v, 72.0, 36.0, AT), shape(v, 10.0, 10.0, AT)];
+    let bytes = drawing(1300, v.vector_pattern(1, TILE, PART, false), vec![synth::vpat(9, &square())], two);
+    // Two shapes and the pattern's square.
+    let d = read(&bytes, Limits { objects: 3, ..Limits::default() }).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    let [Object::Shape(a), Object::Shape(b)] = d.pages[0].layers[0].objects.as_slice() else { panic!("{:?}", d.pages) };
+    assert!(Arc::ptr_eq(&a.vector_tiles.as_ref().unwrap().objects, &b.vector_tiles.as_ref().unwrap().objects));
+}
+
+#[test]
+fn a_drawing_past_the_limits_is_left_out_and_the_shape_stays() {
+    let bytes = drawing(700, V(700).vector_pattern(1, TILE, PART, false), vec![synth::vpat(9, &square())], vec![shape(V(700), 72.0, 36.0, AT)]);
+    let unread = |limits| {
+        let d = read(&bytes, limits).unwrap();
+        assert_eq!(d.warnings, vec![Warning::TooDeep]);
+        assert!(only(&d).vector_tiles.is_none());
+    };
+    unread(Limits { objects: 1, ..Limits::default() });
+    // The shape has 5 points, and so has the pattern's square.
+    unread(Limits { coordinates: 9, ..Limits::default() });
+    // The fewest chunks the drawing itself is read with leave none for the pattern's file.
+    let chunks = (1..200).find(|&chunks| read(&bytes, Limits { chunks, ..Limits::default() }).is_ok()).unwrap();
+    unread(Limits { chunks, ..Limits::default() });
+}
+
+#[test]
+fn a_bitmap_object_does_not_take_vector_tiles() {
+    let v = V(1300);
+    let stored = Bitmap { model: 1, bpp: 24, width: 1, height: 2, palette: vec![], rows: vec![vec![1, 2, 3], vec![4, 5, 6]] };
+    let object = synth::bitmap_object_with(v, 7, (0.0, 2.0), (1.0, 0.0), None, &[(20, 1u32.to_le_bytes().to_vec())]);
+    let patterns = vec![synth::bmp(v, 7, &stored, None), synth::vpat(9, &square())];
+    let d = read(&drawing(1300, v.vector_pattern(1, TILE, PART, false), patterns, vec![object]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, vec![Warning::UnsupportedFills]);
+    assert!(matches!(&d.pages[0].layers[0].objects[..], [Object::Image(i)] if i.fill.is_none()));
+}
+
+#[test]
+fn the_writers_do_not_drop_vector_tiles_in_silence() {
+    let d = filled(1300, V(1300).vector_pattern(1, TILE, PART, false), vec![synth::vpat(9, &square())]);
+    assert_ne!(tiles(&d).matrix, Matrix::IDENTITY);
+    assert_eq!(write(&d, Limits::default()), Err(WriteError::Unwritable("pattern and texture fills")));
+    assert!(write_cmx(&d, Limits::default()).unwrap().left_out);
+}
+
+proptest! {
+    #[test]
+    fn never_panics_on_mutated_vector_tiles(version in prop::sample::select(VERSIONS.to_vec()), late: bool, edits in prop::collection::vec((any::<usize>(), any::<u8>()), 1..24)) {
+        let fill = V(version).vector_pattern(1, TILE, PART, late && version >= 1300);
+        let mut b = drawing(version, fill, vec![synth::vpat(9, &square())], vec![shape(V(version), 72.0, 36.0, AT)]);
+        let n = b.len();
+        for (at, x) in edits {
+            b[at % n] = x;
+        }
+        let _ = read(&b, Limits::default());
+    }
+}
