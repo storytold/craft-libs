@@ -267,14 +267,15 @@ impl<'a> BitReader<'a> {
     /// an exponent code, a byte-wise mantissa with back-references.
     ///
     /// The two-bit zero code has no sign bit. Back-reference offsets 1 to 5 are all accepted,
-    /// distance 1 included (PDF Association pdf-issues #769).
+    /// distance 1 included: WriteDouble [WD 11.18] searches from the byte just written.
     ///
     /// # Errors
     /// [`PrcError::UnknownDoubleCode`], [`PrcError::Truncated`], or [`PrcError::Malformed`]
     /// for a back-reference outside the value.
     pub fn double(&mut self) -> Result<f64, PrcError> {
-        // prc-rs: the decoding steps (code lookup, sign, exponent, byte-wise mantissa with
-        // back-references) follow prc-rs's.
+        // The inverse of WriteDouble [WD 11.18]: code lookup, sign, mantissa-present bit,
+        // nibble, then per byte a literal (1 + 8 bits) or a back-reference (0 + 3 bits), with
+        // offset 0 filling the rest and offset 6 filling it but for a literal low byte.
         let mut code = 0u32;
         let mut entry = None;
         for n in 1..=acof::MAX_CODE_BITS {

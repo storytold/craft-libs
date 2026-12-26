@@ -681,12 +681,15 @@ fn transformation(behaviour: u8, fields: &[f64]) -> super::Matrix {
 }
 
 #[test]
-fn a_mirrored_rotation_takes_y_cross_x_and_both_scales_multiply() {
+fn a_mirrored_rotation_takes_y_cross_x_and_a_non_uniform_scale_wins() {
     let x_y = [1., 0., 0., 0., 1., 0.];
     assert_eq!(transformation(0x02, &x_y).at(2, 2), 1.);
     assert_eq!(transformation(0x02 | 0x04, &x_y).at(2, 2), -1.);
-    let m = transformation(0x10 | 0x08, &[1., 2., 3., 2.]);
-    assert_eq!([m.at(0, 0), m.at(1, 1), m.at(2, 2)], [2., 4., 6.]);
+    // With both scale bits set only the vector is stored [WD 7.4.11.1].
+    let m = transformation(0x10 | 0x08, &[1., 2., 3.]);
+    assert_eq!([m.at(0, 0), m.at(1, 1), m.at(2, 2)], [1., 2., 3.]);
+    let m = transformation(0x08, &[2.]);
+    assert_eq!([m.at(0, 0), m.at(1, 1), m.at(2, 2)], [2., 2., 2.]);
     let m = transformation(0x40, &[0., 0., 0.5, 2.]);
     assert_eq!(m.0[3], [0., 0., 0.5, 2.]);
 }
