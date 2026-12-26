@@ -176,7 +176,8 @@ impl Outcome for DeleteWorkspaceDialogOutput {
 ///   shows disabled with its reason, since `WorkspaceSet::delete` refuses it, and the pick starts on the first saved
 ///   workspace that is not current; under [`WorkspaceDeletes::Current`] it can be picked too, and the pick starts on
 ///   the first saved workspace.
-/// - OK is refused while nothing deletable is picked. Enter is OK and Escape cancels.
+/// - The accepting button reads Delete and is refused while nothing deletable is picked. Enter presses it and Escape
+///   cancels.
 /// - The host deletes the answer with `WorkspaceSet::delete_live`, passing its live workspace, which switches to the
 ///   first built-in when the answer is the current workspace (`WorkspaceSet::delete` where the current one is never
 ///   offered).
@@ -220,6 +221,7 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
         if let Some(open) = open {
             form = form.opened(open);
         }
+        form = form.ok_label(Env::of(ui).words::<ListManagerWords>().delete.clone());
         let label: Label = words.workspace.clone();
         let shown = form.show(ui, |ui, cx, value| {
             if owns
