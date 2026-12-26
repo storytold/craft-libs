@@ -1229,9 +1229,9 @@ struct ColumnAt<P> {
     bare: bool,
 }
 
-/// A column that scrolls, or whose saved heights are taller than it, while the pointer drags the divider between two of
-/// its groups: a fact the column's next pass reads. A pass that does not show the column drops it, so a drag that ends
-/// while the column is hidden saves nothing when it shows again.
+/// A column while the pointer drags the divider between two of its groups, where it scrolls, its saved heights are taller
+/// than it, or it shows a group that was never resized: a fact the column's next pass reads. A pass that does not show the
+/// column drops it, so a drag that ends while the column is hidden saves nothing when it shows again.
 #[derive(Clone, Debug, PartialEq)]
 struct Divided<P> {
     /// The column's component id.
@@ -1240,7 +1240,12 @@ struct Divided<P> {
     generation: u64,
     /// The column's height, which the drag does not make shorter; 0 until the column scrolls.
     height: f32,
-    /// The saved heights of its groups when the drag began (`stacked_saved_height`), which size a floating window.
+    /// The column scrolled, or its saved heights were taller than it, in a pass of the drag.
+    tight: bool,
+    /// The drag changed the height of a group.
+    moves: bool,
+    /// The saved heights of its groups (`stacked_saved_height`) before the first pass that was `tight`, which size a
+    /// floating window.
     saved: f32,
     /// The shown heights of the groups that were never resized (`DockColumnOutput::dividing`).
     unsized_groups: Vec<(P, f32)>,
@@ -3995,23 +4000,22 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let least_of = |column: &Column<P>| if bare { cell.height() } else { stacked_height(column, &spec, &scene.sizes) + around };
             let least = least_of(column);
             // A drag of the divider above the last group makes a scrolling column shorter, which at the end of its
-            // scroll would move the divider away from the pointer: the column gets no shorter until the release. When its
-            // groups then fit, it keeps its height in the pass of the release too, which saves the heights of `Divided`.
+            // scroll would move the divider away from the pointer: the column gets no shorter until the release. It keeps
+            // its height in the pass of the release too, which can bring the drag's last move and saves the heights of
+            // `Divided`.
             let ctx = ui.ctx().clone();
             let shows = |divided: &&Divided<P>| divided.column == column_id && divided.generation == scene.generation;
             let divided = Facts::<Divided<P>>::with_last_pass(&ctx, |facts| facts.iter().find(shows).cloned());
             // Read during a divider drag alone: a pass that reads it runs again at every press and release.
             let pressed = || !crate::runtime::pointer::press_state(&ctx).buttons.is_empty();
-            let fits = !column_scrolls(least, cell.height());
-            let is_unsized = |column: &Column<P>, panel: &P| column.groups.iter().any(|group| group.height.is_none() && group.panels.contains(panel));
-            let saves = |divided: &Divided<P>| divided.unsized_groups.iter().any(|(panel, _)| is_unsized(column, panel));
-            let holds = divided.as_ref().filter(|divided| pressed() || (fits && saves(divided)));
-            let height = holds.map_or(least, |divided| divided.height.max(least));
-            let saved = holds.map_or_else(|| stacked_saved_height(column, &spec, &scene.sizes), |divided| divided.saved);
+            let height = divided.as_ref().map_or(least, |divided| divided.height.max(least));
+            let was_tight = divided.as_ref().filter(|divided| divided.tight);
+            let saved = was_tight.map_or_else(|| stacked_saved_height(column, &spec, &scene.sizes), |divided| divided.saved);
+            let was_tight = was_tight.is_some();
             let scrolls = column_scrolls(height, cell.height());
             // The window grew past the height the drag holds, or the column did not scroll when it began: the groups that
             // were never resized keep the heights the drag showed, and only the release saves them.
-            let held = holds.filter(|_| !scrolls).map(|divided| {
+            let held = divided.as_ref().filter(|_| !scrolls).map(|divided| {
                 let mut held = column.clone();
                 for group in held.groups.iter_mut().filter(|group| group.height.is_none()) {
                     group.height = divided.unsized_groups.iter().find(|(panel, _)| group.panels.contains(panel)).map(|(_, height)| *height);
@@ -4046,24 +4050,35 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     }
                 }
                 // The saved heights are taller than the column, which shows its last group shorter than the height saved for
-                // it instead of scrolling. A move there saves the height that group shows, so it is a drag to hold too.
+                // it instead of scrolling. A move there saves the height that group shows.
                 let shortened = !scrolls && !output.resized.is_empty() && column_scrolls(saved + around, cell.height());
                 // The column drew its held heights as saved ones, so it does not report those groups: the drag's record has
                 // them, also when a key moves a divider in the pass of the release.
                 let holding = held.is_some();
-                let scrolled = scrolls || holds.is_some_and(|divided| divided.height > 0.0);
-                let dividing = output.dividing.take().filter(|_| scrolls || holding || shortened);
+                let scrolled = scrolls || divided.as_ref().is_some_and(|divided| divided.height > 0.0);
+                let tight = scrolls || shortened || was_tight;
+                // A group that was never resized shares the room anew once the move saves the heights around it, so a move
+                // is held wherever the column shows one.
+                let dividing = output.dividing.take().filter(|shown| tight || holding || !shown.is_empty());
+                let moves = !output.resized.is_empty() || divided.as_ref().is_some_and(|divided| divided.moves);
+                // The pass of the release kept what the drag held: the next one lets the column take its own.
+                if divided.is_some() && !pressed() {
+                    crate::runtime::frame::request_repaint(&ctx);
+                }
                 let ended = match dividing.map(|shown| held.map_or(shown, |(_, unsized_groups)| unsized_groups)) {
                     Some(unsized_groups) if pressed() => {
                         let generation = scene.generation;
                         let height = if scrolled { height } else { 0.0 };
-                        Facts::register(&ctx, Divided { column: column_id, generation, height, saved, unsized_groups });
+                        Facts::register(&ctx, Divided { column: column_id, generation, height, tight, moves, saved, unsized_groups });
                         None
                     }
-                    // A key moved the divider, which is a whole move of its own.
+                    // A key moved the divider, which is a whole move of its own, or the drag's last move came with its
+                    // release.
                     Some(unsized_groups) => Some(unsized_groups),
                     None => divided.map(|divided| divided.unsized_groups),
                 };
+                // A drag along the divider in a column with room for its groups moved nothing, so it saves nothing.
+                let ended = ended.filter(|_| tight || moves);
                 // The move ended. Where the groups fit, they would share the free room with the groups that were never
                 // resized. The heights of those that would change are saved, so they and the divider stay where the move
                 // showed them. A saved height changes how the others share the room, so the groups are laid out again after
@@ -4096,7 +4111,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 // not the one to save.
                 let sized_to_groups = || column.panels().all(|panel| spec(panel).float_fits_content) || scene.sizes.stepped(column, &spec).is_some();
                 if in_window
-                    && (scrolls || holding || column_scrolls(saved, cell.height()))
+                    && (scrolls || was_tight || column_scrolls(saved, cell.height()))
                     && !output.resized.is_empty()
                     && sized_to_groups()
                     && let Some(last) = column.groups.iter().rfind(|group| !group.minimized)

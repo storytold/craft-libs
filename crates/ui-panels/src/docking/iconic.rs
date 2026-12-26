@@ -1,6 +1,6 @@
 //! `IconicColumn`: a column collapsed to one icon per panel, and the flyouts its icons open.
 
-use super::divider::{self, Divider, Drag};
+use super::divider::{self, Divider};
 use super::dock_column::{
     BarRecord, CHEVRON, ColumnArrow, ColumnBar, ColumnRowsFn, bar_band, bar_slots, card_bar_style, card_rect, card_style, column_grip,
     describe_chevron, paint_card, paint_chevron, register_edges, show_bar,
@@ -871,7 +871,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         }
         if self.bar == ColumnBar::Own {
             let edge = self.edge_divider(rect, &sizes.column);
-            if let Some(coord) = divider::pointer(cx, EDGE, 0, &edge).and_then(Drag::coord) {
+            if let Some(coord) = divider::pointer_coord(cx, EDGE, 0, &edge) {
                 self.move_edge(rect, &edge, coord);
             }
             if let Some((_, coord)) = divider::keys(cx, EDGE, &[(0, edge)], sizes.column.step, sizes.column.jump) {
