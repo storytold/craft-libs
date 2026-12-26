@@ -392,7 +392,14 @@ impl Component for Navigator<'_> {
             let (zooming, moves_by_drag) = (held.zoom, held.on_proxy);
             let at = |pos: Pos2, origin: Pos2| {
                 if moves_by_drag {
-                    let moved = (pos - origin) / scale as f32;
+                    let mut moved = (pos - origin) / scale as f32;
+                    if press.mods.shift {
+                        if moved.x.abs() >= moved.y.abs() {
+                            moved.y = 0.0;
+                        } else {
+                            moved.x = 0.0;
+                        }
+                    }
                     centred(&from, Point::new(from.center.x + f64::from(moved.x), from.center.y + f64::from(moved.y)), document)
                 } else {
                     centred(&from, view_center_for(fitted, document, pos), document)

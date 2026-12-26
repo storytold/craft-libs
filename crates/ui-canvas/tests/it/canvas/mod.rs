@@ -36,6 +36,8 @@ pub(crate) mod home_end_keys;
 
 pub(crate) mod navigator;
 
+pub(crate) mod navigator_shift_drag;
+
 pub(crate) mod node_graph;
 
 pub(crate) mod opacity_keys;
