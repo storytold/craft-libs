@@ -912,7 +912,7 @@ fn a_looping_curve_closes_a_gap_from_its_second_pass() {
 fn gap_end_matching_costs_one_unit_per_place_on_a_shared_path() {
     // Places here are lengths along their path, and the way between two is their difference.
     let joined = |from: &[(usize, f64)], to: &[(usize, f64)], reach: f64, left: &mut usize| {
-        joined(from, to, reach, f64::total_cmp, |_, a: f64, b: f64, _: &mut usize| Ok((a - b).abs()), left)
+        joined(from, &mut to.to_vec(), reach, f64::total_cmp, |_, a: &f64, b: &f64, _: &mut usize| Ok((a - b).abs()), left)
     };
     // 20,000 places at each end, each on a path of its own: no work and no match.
     let from: Vec<(usize, f64)> = (0..20_000).map(|j| (j, 0.0)).collect();
@@ -932,6 +932,46 @@ fn gap_end_matching_costs_one_unit_per_place_on_a_shared_path() {
         let mut left = 20_000;
         assert_eq!(joined(&from, &[to], 3.0, &mut left), Ok(found), "{to:?}");
     }
+}
+
+/// An open path traced 50 times round a tall loop passes both ends of a gap on each round, with a
+/// way of 21 pt between them where 8 pt would close it. Each pass of one end is compared with the
+/// passes of the other before and after it, and the lengths round each pass are measured once.
+#[test]
+fn gap_end_matching_measures_each_place_once() {
+    let mut points = [(0.0, -10.0), (0.0, 10.0), (1.0, 10.0), (1.0, -10.0)].repeat(50);
+    points.push((0.0, -10.0));
+    let gap = [Point::ZERO, Point::new(1.0, 0.0)];
+    let (spans, places, measured) = spanned_marks(&[open(&points, 0)], gap, 1.0).expect("within the work budget");
+    assert!(!spans, "every way round the loop is too long");
+    assert_eq!(places, 100, "the path passes each end 50 times");
+    assert_eq!(measured, places);
+}
+
+/// The crossings of a zigzag with a line are handed over one at a time as they are found, so the
+/// search keeps no list of them: when the caller stops at the first, only the walk along the 1,000
+/// segments and one comparison have been charged.
+#[test]
+fn gap_search_hands_over_each_crossing_as_it_is_found() {
+    let zigzag: Vec<(f64, f64)> = (0..=1_000).map(|i| (f64::from(i), if i % 2 == 0 { -1.0 } else { 1.0 })).collect();
+    let s = [open(&zigzag, 0), line((-1.0, 0.0), (1_001.0, 0.0), 1)];
+    let (all, whole) = first_crossings(&s, 1e-6, usize::MAX);
+    assert_eq!(all.len(), 1_000, "each segment crosses the line once");
+    let (first, stopped) = first_crossings(&s, 1e-6, 1);
+    assert_eq!(first, all[..1]);
+    assert_eq!(whole - stopped, 999, "the other comparisons have not been made");
+}
+
+/// A line crosses the diagonal of another line 7e-10 pt beyond its end. That crossing counts, at
+/// the end, when points that far apart are one, and does not count when they are not.
+#[test]
+fn gap_search_keeps_a_crossing_just_past_an_end_within_the_tolerance() {
+    let far = 2.0 * (1.0 + 5e-10);
+    let s = [line((0.0, far), (far, 0.0), 0), line((0.0, 0.0), (1.0, 1.0), 1)];
+    let (kept, _) = first_crossings(&s, 1e-6, usize::MAX);
+    assert!(matches!(kept.as_slice(), [((0, t), (0, u))] if (t - 0.5).abs() < 1e-9 && *u == 1.0), "{kept:?}");
+    let (kept, _) = first_crossings(&s, 1e-10, usize::MAX);
+    assert!(kept.is_empty(), "{kept:?}");
 }
 
 /// An open path that starts 1e16 pt away, where a float steps by 2, and then runs from one end of
@@ -1704,6 +1744,89 @@ fn rect_index_counts_each_entry_it_reads() {
     assert_eq!(index.at(Point::new(500.0, 0.0), 300.0).count(), 10);
     let work = work_done() - started;
     assert!(work >= 50, "{work} reads");
+}
+
+/// Finding the input anchor each result anchor lands on reads a few anchors a lookup, however many
+/// share one x or one place, and also where rounding has moved them off it.
+#[test]
+fn input_anchors_on_one_upright_line_or_at_one_point_are_not_all_read() {
+    let n = 20_000usize;
+    for (name, step, jitter) in [("one x", 0.01, 0.0), ("almost one x", 0.01, 1e-12), ("one point", 0.0, 0.0), ("almost one point", 0.0, 1e-12)] {
+        let place = |k: usize| Point::new(100.0 + jitter * ((k * 7919) % n) as f64, step * k as f64);
+        let anchors = InputAnchors::new((0..n).map(place), 1e-6);
+        let started = work_done();
+        for k in 0..n {
+            let found = anchors.near(place(k) + kurbo::Vec2::new(3e-7, -3e-7)).expect("an anchor within the tolerance");
+            assert_eq!(found.y, place(k).y, "{name}: anchor {k}");
+        }
+        let work = work_done() - started;
+        assert!(work <= 8 * n as u64, "{name}: {work} reads for {n} lookups");
+    }
+    // Anchors in a cell the lookup reads, but all too far to its right or to its left.
+    let anchors = InputAnchors::new((0..n).map(|k| Point::new(100.0 + 1e-7 + 1e-12 * k as f64, 0.0)), 1e-6);
+    for x in [100.0 - 0.95e-6, 100.0 + 1.6e-6] {
+        let started = work_done();
+        assert_eq!(anchors.near(Point::new(x, 0.0)), None);
+        let work = work_done() - started;
+        assert!((1..=8).contains(&work), "at {x}: {work} reads");
+    }
+    // An anchor in reach, with many above, below and to the right of it that are not.
+    let around = (0..n).flat_map(|k| [0.3, 2.6].map(|y| Point::new(0.25, y + 1e-6 * k as f64)));
+    let anchors = InputAnchors::new(around.chain([Point::new(0.0, 1.5)]), 1.0);
+    let started = work_done();
+    assert_eq!(anchors.near(Point::new(0.0, 1.5)), Some(Point::new(0.0, 1.5)));
+    let work = work_done() - started;
+    assert!((1..=8).contains(&work), "{work} reads past the anchor");
+    // The same with many at one x above and below, all to the left of the anchor in reach.
+    let around = (0..n).flat_map(|k| [-1.2, 1.1].map(|y| Point::new(0.0, y + 5e-6 * k as f64)));
+    let anchors = InputAnchors::new(around.chain([Point::new(0.5, 0.0)]), 1.0);
+    let started = work_done();
+    assert_eq!(anchors.near(Point::new(0.0, 0.0)), Some(Point::new(0.5, 0.0)));
+    let work = work_done() - started;
+    assert!((1..=8).contains(&work), "{work} reads up to the anchor");
+}
+
+/// A long list is not searched when its first item stays, as for a run of anchors that all have
+/// their own x.
+#[test]
+fn past_leading_looks_at_one_item_when_it_skips_none() {
+    let items: Vec<usize> = (0..20_000).collect();
+    for (skipped, most) in [(0, 1), (1, 32), (12_345, 32), (items.len(), 32)] {
+        let looks = std::cell::Cell::new(0);
+        let left = past_leading(&items, |&k| {
+            looks.set(looks.get() + 1);
+            k < skipped
+        });
+        assert_eq!(left, &items[skipped..]);
+        assert!((1..=most).contains(&looks.get()), "{} looks to skip {skipped}", looks.get());
+    }
+    assert!(past_leading(&items[..0], |_| true).is_empty());
+}
+
+/// The anchor found is the first by x and then by y of those within the tolerance, as a search
+/// through all of them finds it, also for anchors on the tolerance's edge and at negative places.
+#[test]
+fn the_nearby_input_anchor_is_the_first_of_all_within_the_tolerance() {
+    let mut seed = 11u64;
+    let mut place = || {
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 40) % 81) as f64 * 0.25 - 10.0
+        };
+        Point::new(next(), next())
+    };
+    let mut inputs: Vec<Point> = (0..150).map(|_| place()).collect();
+    inputs.extend([Point::new(f64::NAN, 0.0), Point::new(f64::INFINITY, 0.0)]);
+    let anchors = InputAnchors::new(inputs.iter().copied(), 1.0);
+    inputs.sort_by(|p, q| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
+    let mut missed = 0;
+    for _ in 0..4000 {
+        let p = place();
+        let first = inputs.iter().copied().find(|q| (q.x - p.x).abs() <= 1.0 && (q.y - p.y).abs() <= 1.0);
+        assert_eq!(anchors.near(p), first, "at {p:?}");
+        missed += usize::from(first.is_none());
+    }
+    assert!((1..4000).contains(&missed), "lookups with and without an anchor nearby: {missed} without");
 }
 
 /// The grid's memory stays linear in the item count: pieces of one segment falling in the same

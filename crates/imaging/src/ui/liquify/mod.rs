@@ -756,18 +756,18 @@ impl Edit {
         self.events.push(LiquifyEvent::Replay(Vec::new()));
     }
 
-    /// Cancels the gesture the current tool holds (a Liquify tool's stroke, lasso or resize, or the Hand's or Zoom's
-    /// drag) through the host, and the tool's own state if the host held none. Without a context (a request between
-    /// passes) only the tool's own state is dropped.
+    /// Cancels the gesture on the canvas (a Liquify tool's stroke, lasso or resize, or a drag of the Hand or Zoom, the
+    /// momentary ones included) through the host, and the tool's own state if the host held none. Without a context (a
+    /// request between passes) only the tool's own state is dropped.
     fn cancel_gesture(&mut self, ctx: Option<&Context>, state: &mut LiquifyView, reason: CancelReason) {
         let cursor = self.cursor_options;
         let LiquifyView { canvas, canvas_id, .. } = state;
         if let (Some(ctx), Some(id)) = (ctx, *canvas_id) {
             // These tools request no URLs, so the cancel response has nothing to open.
             let _ = match self.settings.tool {
-                LiquifyTool::Hand => ToolHost::new().cancel(ctx, id, &mut canvas.hand, reason),
-                LiquifyTool::Zoom => ToolHost::new().cancel(ctx, id, &mut canvas.zoom, reason),
-                _ => ToolHost::new().cancel(ctx, id, &mut canvas.tool(&mut self.settings, &cursor), reason),
+                LiquifyTool::Hand => FullWindowCanvas::cancel(ctx, id, Some(&mut canvas.hand), reason),
+                LiquifyTool::Zoom => FullWindowCanvas::cancel(ctx, id, Some(&mut canvas.zoom), reason),
+                _ => FullWindowCanvas::cancel(ctx, id, Some(&mut canvas.tool(&mut self.settings, &cursor)), reason),
             };
         }
         if canvas.busy() {

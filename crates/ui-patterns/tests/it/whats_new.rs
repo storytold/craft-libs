@@ -3,9 +3,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use craft_host::{AppInfo, Host};
+use craft_theme::{Contrast, Mode};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{Bind, MemoView, Role};
 use craft_ui::patterns::whats_new::{
@@ -16,7 +17,7 @@ use craft_ui::runtime::env::{Direction, Scale, Words, WordsOverride, with_env};
 use craft_ui::runtime::memory::{SaveKey, saved_value};
 use craft_ui::runtime::open::OpenRequest;
 use craft_ui::style::StyleCx;
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Color32, ColorImage, Context, ImageData, Key, Modifiers, Ui, vec2};
 
 const NOTES: &str = "https://example.org/notes";
@@ -347,6 +348,70 @@ fn uploaded(picture: WhatsNewPicture, scale: f32, shape: [usize; 2]) -> [usize; 
         assert!((100..=155).contains(&pixel.r()), "a pixel holds both stripes, not one of them: {pixel:?} at {scale}x");
     }
     image.size
+}
+
+/// A long list decodes the pictures the user can see or is about to, and each of them once.
+#[trial]
+fn a_picture_is_decoded_when_its_entry_scrolls_into_view() {
+    const COUNT: usize = 16;
+    let decoded: Arc<Vec<AtomicUsize>> = Arc::new((0..COUNT).map(|_| AtomicUsize::new(0)).collect());
+    let entry = |at: usize| {
+        let log = decoded.clone();
+        let picture = WhatsNewPicture::decoded(move || {
+            log[at].fetch_add(1, Ordering::SeqCst);
+            Arc::new(ColorImage::filled([3, 2], Color32::RED))
+        });
+        WhatsNewEntry::new(format!("e{at}"), format!("Feature {at}"), "What it does.", picture)
+    };
+    let mut rig = rig(WhatsNew::new((0..COUNT).map(entry)).expect("distinct ids"));
+    let counts = || decoded.iter().map(|count| count.load(Ordering::SeqCst)).collect::<Vec<_>>();
+    let opened = counts();
+    assert_eq!(opened[0], 1, "the first picture shows: {opened:?}");
+    assert_eq!(opened[COUNT - 1], 0, "the last one is far below: {opened:?}");
+    let over = rig.labelled("Show Me: Feature 0").center();
+    // Every entry comes into view on the way down.
+    for _ in 0..8 {
+        rig.fixture.frame(vec![pointer::moved(over), pointer::wheel(-300.0)]).idle(1);
+        rig.settle();
+    }
+    let scrolled = counts();
+    assert_eq!(scrolled[COUNT - 1], 1, "the last picture was scrolled into view: {scrolled:?}");
+    assert!(scrolled.iter().all(|count| *count == 1), "each picture is decoded once: {scrolled:?}");
+}
+
+/// The theme in use decides which of an entry's two pictures is decoded.
+#[trial]
+fn only_the_picture_of_the_theme_in_use_is_decoded() {
+    for (mode, expected) in [(Mode::Light, [1, 0]), (Mode::Dark, [0, 1])] {
+        let asked = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let picture = |which: usize| {
+            let log = asked.clone();
+            WhatsNewPicture::decoded(move || {
+                log[which].fetch_add(1, Ordering::SeqCst);
+                Arc::new(ColorImage::filled([3, 2], Color32::RED))
+            })
+        };
+        let entry = WhatsNewEntry::new("a", "Feature a", "What a does.", picture(0).dark(picture(1)));
+        let mut rig = rig(WhatsNew::default());
+        rig.fixture.theme(mode, Contrast::Standard);
+        *rig.list.borrow_mut() = WhatsNew::new([entry]).expect("one id");
+        rig.settle();
+        let asked = [asked[0].load(Ordering::SeqCst), asked[1].load(Ordering::SeqCst)];
+        assert_eq!(asked, expected, "the light and the dark picture in {mode:?}");
+    }
+}
+
+#[trial]
+fn a_heading_stands_over_the_entries_of_its_section() {
+    let entries = [entry("a"), entry("b").section("Drawing"), entry("c").section("Drawing"), entry("d").section("Files")];
+    let rig = rig(WhatsNew::new(entries).expect("distinct ids"));
+    let tops = |text: &str| -> Vec<f32> { rig.fixture.texts().iter().filter(|run| run.text == text).map(|run| run.rect.min.y).collect() };
+    let order = ["Feature a", "Drawing", "Feature b", "Feature c", "Files", "Feature d"].map(|text| {
+        let found = tops(text);
+        assert_eq!(found.len(), 1, "{text} shows once");
+        found[0]
+    });
+    assert!(order.is_sorted_by(|above, below| above < below), "from top to bottom: {order:?}");
 }
 
 #[trial]
