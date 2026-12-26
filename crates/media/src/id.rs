@@ -291,7 +291,7 @@ impl PcmFormat {
 /// | ALAC | the magic cookie (`ALACSpecificConfig`) |
 /// | AC-3 / E-AC-3 | the MP4 `dac3` / `dec3` payload, or empty |
 /// | MP1/MP2/MP3, PCM | empty |
-/// | H.264 / HEVC / AV1 | the `avcC` / `hvcC` / `av1C` record |
+/// | H.264 / HEVC / AV1 | the `avcC` / `hvcC` / `av1C` record; for H.264 and HEVC in Annex B byte streams, their parameter sets as one, or empty when the packets have them |
 /// | VP9 | the MP4 `vpcC` payload, or Matroska's codec feature metadata |
 /// | APV | the `apvC` record |
 /// | FFV1 | the version 3 configuration record (dimensions are required separately) |

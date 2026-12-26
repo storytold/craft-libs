@@ -24,7 +24,7 @@ avi = []
 # Bink 1 (BIK) demuxer (`craft_media::bink`).
 bink = []
 # MXF demuxer and writer (`craft_media::mxf`); the writer formats dates with chrono.
-mxf = ["dep:chrono"]
+mxf = ["bitstream", "dep:chrono"]
 # MPEG-2 Systems demuxer: transport streams and program streams (`craft_media::mpegts`), and the
 # transport stream writer (`craft_media::mpegts::mux`).
 mpegts = []

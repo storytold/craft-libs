@@ -26,7 +26,8 @@ impl Rng {
     }
 }
 
-/// OP1a: long-GOP AVC (temporal offsets, key and B flags) with stereo 16-bit and mono 24-bit sound.
+/// OP1a: long-GOP AVC (temporal offsets, key and B flags) with its parameter sets only in the first
+/// picture, and with stereo 16-bit and mono 24-bit sound.
 fn op1a_avc() -> Vec<u8> {
     let rate = Rational::new(30_000, 1001);
     let mut cfg = WriterConfig::new(Pattern::Op1a, rate, PackageIds::from_seed("hostile", "Hostile"));
@@ -38,7 +39,8 @@ fn op1a_avc() -> Vec<u8> {
         [(0, CodedKind::Intra, true), (3, CodedKind::Predicted, false), (1, CodedKind::Bidirectional, false), (2, CodedKind::Bidirectional, false)];
     for gop in 0..3i64 {
         for (i, (d, kind, key)) in order.iter().enumerate() {
-            let au = [&[0, 0, 0, 1, if *key { 0x65 } else { 0x41 }][..], &[i as u8; 40]].concat();
+            let sets: &[u8] = if gop == 0 && i == 0 { &[0, 0, 0, 1, 0x67, 100, 0, 40, 0x80, 0, 0, 0, 1, 0x68, 0xEE, 0x80] } else { &[] };
+            let au = [sets, &[0, 0, 0, 1, if *key { 0x65 } else { 0x41 }], &[i as u8; 40]].concat();
             w.push_picture(&au, FrameInfo { key: *key, kind: *kind, display: Some(gop * 4 + d) }).unwrap();
             w.push_sound(0, &vec![i as u8; 1602 * 4]).unwrap();
             w.push_sound(1, &vec![gop as u8; 1602 * 3]).unwrap();

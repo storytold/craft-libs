@@ -541,3 +541,47 @@ fn interlaced_pictures_are_described_as_two_fields() {
     let p = written(false, true);
     assert_eq!((p.frame_layout, p.field_dominance, p.stored_height, p.frame_height()), (0, 0, 1080, 1080));
 }
+
+/// AVC parameter sets only in the first picture (ST 381-3 Tables 7 and 8, RP 2027 §6) are in the
+/// codec configuration, so that decoding can start at any key picture. A file that repeats them
+/// needs no configuration, and one without any has none to give.
+#[test]
+fn avc_parameter_sets_of_the_first_picture_only_are_in_the_configuration() {
+    const SPS: &[u8] = &[0x67, 122, 16, 41, 0x80];
+    const PPS: &[u8] = &[0x68, 0xEE, 0x80];
+    let nal = |n: &[u8]| [&[0, 0, 0, 1], n].concat();
+    let idr = [nal(&[0x65, 0x88]), vec![0x55; 20_000]].concat();
+    let inter = nal(&[0x41, 0x9A, 0x55]);
+    // An access unit delimiter, the sets, and zero bytes up to the first slice, as AVC-Intra has them.
+    let mut with_sets = [nal(&[9, 0x10]), nal(SPS), nal(PPS)].concat();
+    with_sets.resize(19 * 512, 0);
+    with_sets.extend_from_slice(&idr);
+    // The second set goes on past what is read to find it.
+    let cut = [nal(SPS), nal(&[0x68; 20_000]), idr.clone()].concat();
+    // The second set ends where the slice's start code takes the last 3 bytes that are read.
+    let long_pps = [&[0x68][..], &vec![0xEE; 16 * 1024 - 3 - 2 * 4 - SPS.len() - 1]].concat();
+    let at_the_limit = [nal(SPS), nal(&long_pps), vec![0, 0, 1, 0x65, 0x88], vec![0x55; 20_000]].concat();
+
+    let configuration = |pattern, intra, pictures: &[(&[u8], CodedKind)]| {
+        let mut cfg = WriterConfig::new(pattern, Rational::new(25, 1), PackageIds::from_seed("sets", "Sets"));
+        cfg.picture = Some(PictureDesc::new(PictureCoding::Avc { profile_idc: 122, intra }, 1920, 1080));
+        let mut w = MxfWriter::new(Cursor::new(Vec::new()), cfg).unwrap();
+        for (i, (data, kind)) in pictures.iter().enumerate() {
+            w.push_picture(data, FrameInfo { key: *kind == CodedKind::Intra, kind: *kind, display: Some(i as i64) }).unwrap();
+        }
+        let m = open(&w.finish().unwrap().into_inner()).unwrap();
+        m.tracks[m.track_of_kind(TrackKind::Picture).unwrap()].codec_params().extradata
+    };
+    let (i, p) = (CodedKind::Intra, CodedKind::Predicted);
+    let sets = [nal(SPS), nal(PPS)].concat();
+    for pattern in [Pattern::Op1a, Pattern::OpAtom] {
+        assert_eq!(configuration(pattern, true, &[(&with_sets, i), (&idr, i), (&idr, i)]), sets);
+        assert!(configuration(pattern, true, &[(&with_sets, i), (&with_sets, i)]).is_empty());
+    }
+    // Long GOP: only the pictures decoding can start at count.
+    assert_eq!(configuration(Pattern::Op1a, false, &[(&with_sets, i), (&inter, p), (&idr, i), (&inter, p)]), sets);
+    assert!(configuration(Pattern::Op1a, false, &[(&with_sets, i), (&inter, p), (&with_sets, i)]).is_empty());
+    assert!(configuration(Pattern::Op1a, true, &[(&idr, i), (&idr, i)]).is_empty());
+    assert!(configuration(Pattern::Op1a, true, &[(&cut, i), (&idr, i)]).is_empty());
+    assert_eq!(configuration(Pattern::Op1a, true, &[(&at_the_limit, i), (&idr, i)]), [nal(SPS), nal(&long_pps)].concat());
+}

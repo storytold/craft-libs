@@ -238,6 +238,8 @@ pub struct EssenceTrack {
     pub needs_reorder: bool,
     /// Random-access flags came from an index table.
     pub indexed: bool,
+    /// AVC: the first picture's parameter sets (Annex B), when the next key picture has none.
+    parameter_sets: Vec<u8>,
 }
 
 impl EssenceTrack {
@@ -245,10 +247,12 @@ impl EssenceTrack {
     /// the codec ([`Codec::codec_id`]), the frame size of a picture track, and the sample rate,
     /// channels and layout of plain PCM (little-endian; 8-bit is unsigned, as in WAVE). MXF essence
     /// carries its configuration in band (AVC is a byte stream with its parameter sets), so
-    /// `extradata` is empty. AES3 element data (D-10 sound) is not plain PCM and gets no layout:
-    /// [`MxfFile::read_pcm`] decodes it.
+    /// `extradata` is empty, with one exception: AVC whose parameter sets are only in the first
+    /// picture (ST 381-3 Tables 7 and 8 allow it) has them here too, as an Annex B byte stream, so
+    /// that a decoder can start at any key picture. AES3 element data (D-10 sound) is not plain PCM
+    /// and gets no layout: [`MxfFile::read_pcm`] decodes it.
     pub fn codec_params(&self) -> crate::CodecParams {
-        let mut p = crate::CodecParams::new(self.codec.codec_id());
+        let mut p = crate::CodecParams::new(self.codec.codec_id()).with_extradata(self.parameter_sets.clone());
         if let Some(pic) = &self.picture {
             p = p.with_size(pic.frame_width(), pic.frame_height());
         }
@@ -1095,6 +1099,7 @@ fn build_track(
         temporal_offsets: false,
         needs_reorder: false,
         indexed: false,
+        parameter_sets: Vec::new(),
     };
     match r.kind {
         TrackKind::Picture => {
@@ -1123,6 +1128,9 @@ fn build_track(
             t.codec = codec;
             t.picture = Some(pi);
             build_pictures(src, &mut t, elements, index, r.require_unclaimed_element.then_some(r.body_sid), remaining_clip_edit_units, warnings)?;
+            if matches!(t.codec, Codec::Avc { .. }) {
+                t.parameter_sets = first_picture_only_parameter_sets(src, &t.samples)?;
+            }
         }
         TrackKind::Sound => {
             let si = desc.map(|d| sound_info(d)).unwrap_or(SoundInfo { channels: 1, bits: 16, ..Default::default() });
@@ -1313,6 +1321,41 @@ fn build_pictures(
     t.samples = samples;
     t.display_order = display;
     Ok(())
+}
+
+/// The parameter sets of the first AVC picture (Annex B) when the next key picture has none, so
+/// that no decoder could start there; empty otherwise.
+fn first_picture_only_parameter_sets(src: &(impl ByteSource + ?Sized), samples: &[Sample]) -> Result<Vec<u8>> {
+    let mut keys = samples.iter().filter(|s| s.key && s.size > 0);
+    let (Some(first), Some(next)) = (keys.next(), keys.next()) else { return Ok(Vec::new()) };
+    let Some(sets) = leading_parameter_sets(src, first)? else { return Ok(Vec::new()) };
+    Ok(if leading_parameter_sets(src, next)?.is_none() { sets } else { Vec::new() })
+}
+
+/// The SPS and PPS NAL units before the first slice of an AVC picture, as an Annex B byte stream;
+/// `None` unless there is at least one of each.
+fn leading_parameter_sets(src: &(impl ByteSource + ?Sized), picture: &Sample) -> Result<Option<Vec<u8>>> {
+    // AVC-Intra has 19 × 512 bytes before its first slice (RP 2027 §6).
+    const HEAD: usize = 16 * 1024;
+    let size = picture.size as usize;
+    let mut head = read_upto(src, picture.offset, size.min(HEAD))?;
+    if size > HEAD {
+        // What follows the last start code may be cut; what ends at it is whole.
+        let last = head.windows(3).rposition(|w| w == [0, 0, 1]).unwrap_or(0);
+        head.truncate(last);
+    }
+    let (mut sets, mut sps, mut pps) = (Vec::new(), false, false);
+    for nal in crate::bitstream::annexb_nals(&head) {
+        match nal.first().map(|b| b & 0x1F) {
+            Some(1..=5) => break,
+            Some(7) => sps = true,
+            Some(8) => pps = true,
+            _ => continue,
+        }
+        sets.extend_from_slice(&[0, 0, 0, 1]);
+        sets.extend_from_slice(nal);
+    }
+    Ok((sps && pps).then_some(sets))
 }
 
 /// Whether a picture can start decoding (no index): AVC IDR / recovery point, MPEG-2 sequence
@@ -1539,6 +1582,7 @@ mod aes3_read_tests {
             temporal_offsets: false,
             needs_reorder: false,
             indexed: false,
+            parameter_sets: Vec::new(),
         };
         let file = MxfFile {
             run_in: 0,
