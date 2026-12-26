@@ -122,6 +122,22 @@ fn components(seg: &Obj) -> &[Obj] {
 fn length(item: &Obj) -> Result<i64> {
     item.i64(pid::LENGTH).filter(|n| *n >= 0).ok_or_else(|| bad("Invalid component length"))
 }
+/// The clips of a component that is `original` long and keeps `span` between the cut points beside it. One declared with
+/// no length is empty, so it has none. Neither has one that lies wholly under the dissolves on its two sides: their cut
+/// points meet, and so do the clips beside it. Those are counted in `covered`.
+fn played<'a>(clips: &'a [Obj], (original, span): (i64, i64), width: &mut Option<usize>, covered: &mut usize) -> Result<&'a [Obj]> {
+    if clips.is_empty() || original == 0 {
+        return Ok(&[]);
+    }
+    if *width.get_or_insert(clips.len()) != clips.len() {
+        return Err(bad("Inconsistent channel count"));
+    }
+    if span == 0 {
+        *covered += 1;
+        return Ok(&[]);
+    }
+    Ok(clips)
+}
 fn same_span(parent: &Obj, child: &Obj) -> bool {
     data_kind(child) == DataKind::Sound && child.i64(pid::LENGTH) == parent.i64(pid::LENGTH)
 }
@@ -396,6 +412,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
         let items = components(seg);
         let mut lanes: [Vec<Cut>; 2] = Default::default();
         let mut width = None;
+        let mut covered_clips = 0usize;
         let mut cursor = 0i64;
         let mut head = 0;
         component_count = component_count.checked_add(items.len()).filter(|n| *n <= 100_000).ok_or_else(|| bad("Too many audio components"))?;
@@ -446,12 +463,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
                     return Err(at(bad(format!("Unsupported audio {kind}"))));
                 }
             };
-            // A clip declared with no length is empty, so it adds no cut. A clip that dissolves
-            // consume entirely is an error.
-            let clips = if original == 0 { &[][..] } else { clips };
-            if !clips.is_empty() && (span == 0 || *width.get_or_insert(clips.len()) != clips.len()) {
-                return Err(at(bad("Empty cut or inconsistent channel count")));
-            }
+            let clips = played(clips, (original, span), &mut width, &mut covered_clips).map_err(&at)?;
             for (lane, clip) in lanes.iter_mut().zip(clips) {
                 if clip.mob_id(pid::SOURCE_ID) == Some([0; 32]) {
                     out.warnings.push(format!("Read a SourceClip with no source in {name} as silence"));
@@ -480,6 +492,8 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
         if mix.dissolve {
             out.warnings.push(format!("{name}: replaced dissolves with hard cuts at their cut points"))
         }
+        let covered = || format!("{name}: left out clips that lie wholly under their two dissolves ({covered_clips} occurrences)");
+        out.warnings.extend((covered_clips > 0).then(covered));
         let width = width.unwrap_or(1);
         if width == 2 {
             out.warnings.push(format!("{name}: split channel pair into ordered mono tracks"))

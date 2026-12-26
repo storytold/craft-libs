@@ -1922,3 +1922,22 @@ fn turnover_follows_a_single_composition_source_but_rejects_extra_recordings() {
     *seg = audio_group(def::TRACK_EFFECTS, n, vec![dry, insert(clip)]);
     assert!(read(&root).err().unwrap().to_string().contains("OperationGroup"));
 }
+
+/// A clip as short as each of the dissolves on its two sides lies wholly under them. It is left out with a warning, and
+/// the clips beside it meet where the dissolves' cut points do.
+#[test]
+fn a_turnover_clip_wholly_under_two_dissolves_is_left_out_and_the_rest_reads() {
+    let mut doc = crate::testdoc::sound_only(None);
+    let at = |n: i64| Tick::from_units(n, 25);
+    let edit = |start: i64, len: i64| CItem::Clip(crate::model::CClip { len: at(len), source: 0, start: at(start), gain: None, name: "a".into() });
+    let dissolve = || CItem::Transition(crate::model::CTransition { len: at(6), cut: at(3), effect: "constant_power".into() });
+    doc.compositions[0].tracks[0].items = vec![edit(0, 10), dissolve(), edit(20, 6), dissolve(), edit(40, 10)];
+    let bytes = written(&doc, false);
+    for result in [turnover::read(&bytes, None), turnover::read_from(std::io::Cursor::new(bytes.clone()), None)].map(Result::unwrap) {
+        let track = &result.tracks[0];
+        let frames = |r: turnover::Ratio| (r.0 * 25) / r.1;
+        let cuts: Vec<_> = track.cuts.iter().map(|c| [c.start, c.end, c.offset].map(frames)).collect();
+        assert_eq!(cuts, [[0, 7, 0], [7, 14, 43]]);
+        assert!(result.warnings.iter().any(|w| w.contains("wholly under")), "{:?}", result.warnings);
+    }
+}
