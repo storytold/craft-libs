@@ -2710,7 +2710,6 @@ name = "craft-docx"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "chrono",
  "craft-cfb",
  "craft-drawingml",
  "craft-flow",
@@ -2721,6 +2720,7 @@ dependencies = [
  "craft-wordmodel",
  "craft-xml",
  "image",
+ "jiff",
  "log",
  "proptest",
  "quick-xml 0.41.0",
