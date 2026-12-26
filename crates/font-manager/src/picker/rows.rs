@@ -1284,15 +1284,49 @@ impl SearchLead {
 
 /// The first row that can be picked of the results `searched` stands for, once for each search: it is highlighted, so
 /// it shows wherever the list was scrolled to, and after that the results stay where the user scrolls them. `shown`
-/// keeps the results this was done for, also while a typo lists no rows: the list then keeps its highlight.
-fn new_results_top(slots: &[Slot], searched: Option<u64>, shown: &mut Option<u64>) -> Option<SlotKey> {
+/// keeps the results this was done for, also while a typo lists no rows: the list then keeps its highlight. A reveal also
+/// moves the highlight, and the list applies it after the pass's keys, so when `moved_off` says those keys take the
+/// highlight off the first row, the results count as shown and nothing is revealed: the list has scrolled to the row
+/// the keys reached.
+fn new_results_top(slots: &[Slot], searched: Option<u64>, shown: &mut Option<u64>, moved_off: impl FnOnce() -> bool) -> Option<SlotKey> {
     if searched.is_none() || searched == *shown {
         *shown = searched;
         return None;
     }
     let first = slots.iter().find(|slot| !matches!(slot, Slot::Gap(_) | Slot::Heading(_) | Slot::HostHeading { .. }))?;
     *shown = searched;
-    Some(first.key())
+    if moved_off() { None } else { Some(first.key()) }
+}
+
+/// The moves the list `id` finds waiting in this pass, in order. They are a copy: the list still gets them.
+fn waiting_moves(ctx: &egui::Context, id: egui::Id) -> Vec<NavMove> {
+    let mut intents = intents_of(ctx, Some(id), false);
+    std::iter::from_fn(|| intents.take_move().map(|(step, _)| step)).collect()
+}
+
+/// Whether the list, with its highlight on the first row that can be picked, ends a pass that holds `moves` on another
+/// row. `entering`: the first Down enters the results, so it leaves the highlight on the first row. A move that has
+/// nowhere to go (Up on the first row, Down on the only row) leaves it where it is.
+fn leaves_first_row(source: &Slots<'_>, moves: &[NavMove], entering: bool) -> bool {
+    let rows: Vec<usize> = (0..source.len()).filter(|&at| source.enabled(at) && !source.is_section(at)).collect();
+    let last = rows.len().saturating_sub(1);
+    let (mut at, mut entering) = (0, entering);
+    for step in moves {
+        match step {
+            NavMove::Down if entering => entering = false,
+            NavMove::Down | NavMove::PageDown => at = (at + 1).min(last),
+            NavMove::Up | NavMove::PageUp => at = at.saturating_sub(1),
+            NavMove::Start => at = 0,
+            NavMove::End => at = last,
+            // An open family in the tree takes Forward to its first style; a style takes Back to its family.
+            NavMove::Forward if rows.get(at).is_some_and(|&row| source.has_children(row) && source.open(row)) => at = (at + 1).min(last),
+            NavMove::Back if rows.get(at).is_some_and(|&row| source.depth(row) > 0) => {
+                at = rows[..at].iter().rposition(|&row| source.depth(row) == 0).unwrap_or(0);
+            }
+            _ => {}
+        }
+    }
+    at != 0
 }
 
 /// The family list. When Down `enters_results` it starts from no lead, so it goes to the first row that can be picked.
@@ -1622,7 +1656,11 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     }
                 }
                 let searched = (open && !query.trim().is_empty()).then_some(stamp);
-                let first_result = if sizing { None } else { new_results_top(&slots, searched, &mut search_shown) };
+                let moved_off = || {
+                    let source = Slots { slots: &slots, style_search, row: sample_size.row, opens: !similar_view };
+                    leaves_first_row(&source, &waiting_moves(ui.ctx(), families), enters_results)
+                };
+                let first_result = if sizing { None } else { new_results_top(&slots, searched, &mut search_shown, moved_off) };
                 let revealed = current.filter(|_| brings_current).map(|at| slots[at].key()).or(first_result);
                 let mut list = |ui: &mut egui::Ui| {
                     if information_loading {
