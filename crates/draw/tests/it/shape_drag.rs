@@ -772,15 +772,85 @@ fn create_triangle_takes_one_corner_radius() {
     fixture.settle();
     let names: Vec<String> =
         fixture.by_role(Role::SPIN_BUTTON).into_iter().filter_map(|field| fixture.tree().name_of(field.node).map(str::to_owned)).collect();
-    assert_eq!(names.iter().filter(|name| name.as_str() == "Radius").count(), 1, "one Radius field: {names:?}");
+    assert_eq!(names.iter().filter(|name| name.as_str() == "Corner Radius").count(), 1, "one Radius field: {names:?}");
     assert!(!names.iter().any(|name| name == "Top Left" || name == "Sides"), "no rectangle radii or sides: {names:?}");
-    let radius =
-        fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some("Radius")).expect("the Radius field");
+    let radius = fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|field| fixture.tree().name_of(field.node) == Some("Corner Radius"))
+        .expect("the Corner Radius field");
     fixture.click(&radius).settle();
     fixture.key(Key::A, Modifiers::COMMAND).type_text("30");
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     let radii = host.borrow().get::<CreateShapeDialog>().map(|dialog| dialog.options().radii);
     assert_eq!(radii, Some([30.0; 4]), "the typed radius is the triangle's");
+}
+
+#[trial]
+fn create_triangle_equilateral_uses_the_shorter_dimension_and_retains_the_radius() {
+    use craft_ui::testing::relations::{above, left_of};
+
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let at = Point::new(400.0, 300.0);
+    let mut options = CreateShapeOptions::initial(ShapeKind::Triangle, at).recalled();
+    options.size = (150.0, 80.0);
+    let id = host.open(CreateShapeDialog::new(options));
+    assert_eq!(fields(&host, id)["equilateral"], false);
+    assert!(host.set_json_field(&ctx, id, "equilateral", json!("on")).is_err());
+    host.set_json_field(&ctx, id, "equilateral", json!(true)).unwrap();
+    host.set_json_field(&ctx, id, "cornerRadius", json!(5000)).unwrap();
+    let shape = confirm(&mut host, &ctx).expect("a valid equilateral triangle");
+    assert!(shape.equilateral);
+    let ShapeGeometry::Triangle { rect, corner_radius } = shape.geometry else { panic!("expected triangle") };
+    assert_eq!(corner_radius, 5000.0);
+    let equal_side = (rect.height()).hypot(rect.width() / 2.0);
+    assert!((equal_side - rect.width()).abs() < 1e-9);
+    assert!((rect.height() - 0.75 * options.size.1).abs() < 1e-9);
+    assert_eq!(rect.y0, at.y);
+    assert_eq!(rect.center().x, at.x + options.size.1 / 2.0);
+
+    open_create(&mut host, ShapeKind::Triangle);
+    let reopened = confirm(&mut host, &ctx).expect("the remembered dimensions");
+    assert_eq!(reopened.geometry.bounds().size(), kurbo::Size::new(options.size.0, options.size.1));
+
+    let id = open_create(&mut host, ShapeKind::Rectangle);
+    assert!(fields(&host, id).get("equilateral").is_none());
+    assert!(host.set_json_field(&ctx, id, "equilateral", json!(true)).is_err());
+
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::Vec2::new(1200.0, 900.0));
+    options.equilateral = true;
+    options.from_center = true;
+    let id = host.borrow_mut().open(CreateShapeDialog::new(options));
+    fixture.settle();
+
+    let check = fixture.by_label("Equilateral").expect("constraint checkbox");
+    let center = fixture.by_label("From Center").expect("origin checkbox");
+    let radius = fixture.by_label("Corner Radius").expect("corner radius control");
+    let (width, height) = {
+        let fields = fixture.by_role(Role::SPIN_BUTTON);
+        let get = |name| fields.iter().find(|field| fixture.tree().name_of(field.node) == Some(name)).expect("dimension field").rect;
+        (get("Width"), get("Height"))
+    };
+    assert!(left_of(width, height) && (width.center().y - height.center().y).abs() < 1.0, "the dimensions share a row: {width:?} {height:?}");
+    assert!(above(width, check.rect) && above(height, check.rect) && above(check.rect, radius.rect) && above(radius.rect, center.rect));
+
+    use craft_ui::testing::focus::AccessActionKind;
+    assert_eq!(fixture.tree().role_of(check.node), Some(Role::CHECK_BOX));
+    assert_eq!(fixture.tree().toggled_of(check.node), Some(craft_behavior::Mixed::Same(true)));
+    fixture.access(AccessActionKind::Focus, &check).settle();
+    assert_eq!(fixture.tree().focused_key(), check.node);
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(fields(&host.borrow(), id)["equilateral"], false);
+    assert_eq!(fixture.tree().toggled_of(check.node), Some(craft_behavior::Mixed::Same(false)));
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    let shape = confirm(&mut host.borrow_mut(), fixture.ctx()).expect("the checked constraint answers on OK");
+    let ShapeGeometry::Triangle { rect, .. } = shape.geometry else { panic!("expected triangle") };
+    assert_eq!(rect.center().x, at.x);
+    assert_eq!(rect.y0, at.y - options.size.1 / 2.0);
 }
 
 /// Preview edits affect the drawn line immediately and never the committed Star outline.
