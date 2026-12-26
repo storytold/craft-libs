@@ -137,12 +137,13 @@ pub struct DockConfig {
     pub native_windows: bool,
     /// Docked groups' menus get Minimize and Move Group Up and Down.
     pub group_order_items: bool,
-    /// Right-clicking a docked group's tab opens a tab menu of its own instead of the group's panel menu: the Close
-    /// rows `close_menu_items` shows, the Minimize row `group_order_items` shows, a separator, and the column's
+    /// Right-clicking a docked or floating group's tab opens a tab menu of its own instead of the group's panel menu: the
+    /// Close rows `close_menu_items` shows, the Minimize row `group_order_items` shows, a separator, and the column's
     /// Collapse to Icons and Auto-Collapse Iconic Panels rows, with the host's [`tab_rows`] rows after them.
     /// A tab group in a row under the canvas gets the same menu without Collapse to Icons.
-    /// The menu of a docked column's icon gets the host's `tab_rows` rows after its own too. The panel menu button keeps
-    /// the full menu either way; floating groups, accordion sections and iconic flyouts keep today's context menu.
+    /// The menu of a collapsed column's icon, docked or in a floating window, gets the host's `tab_rows` rows after its
+    /// own too. The panel menu button keeps the full menu either way; accordion sections and iconic flyouts keep the
+    /// panel menu on a right click.
     ///
     /// [`tab_rows`]: crate::docking::DockPanels::tab_rows
     pub tab_context_menu: bool,
@@ -264,7 +265,7 @@ impl DockConfig {
         self
     }
 
-    /// The tab menu of docked groups on or off ([`tab_context_menu`](Self::tab_context_menu)).
+    /// The tab menu of docked and floating groups on or off ([`tab_context_menu`](Self::tab_context_menu)).
     #[must_use]
     pub fn tab_context_menu(mut self, on: bool) -> Self {
         self.tab_context_menu = on;
