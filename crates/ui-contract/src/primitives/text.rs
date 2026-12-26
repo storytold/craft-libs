@@ -1228,7 +1228,8 @@ pub(crate) mod memo_tests {
             for (text, wrap) in [("@mira", Wrap::Elide), ("@mirabelle", Wrap::Elide), ("pictures/mirabelle", Wrap::ElidePath)] {
                 let plain = least(text, wrap).width;
                 let marked = least(&format!("\u{2068}{text}\u{2069}"), wrap).width;
-                assert!((plain - marked).abs() < 0.5, "{text}: {marked} with marks, {plain} without");
+                let rounding = f32::EPSILON * plain.max(marked);
+                assert!((plain - marked).abs() <= rounding, "{text}: {marked} with marks, {plain} without");
             }
             let short = least("\u{2068}@mira\u{2069}", Wrap::Elide);
             assert!(short.width >= short.whole.size().x, "a short name is never cut");
