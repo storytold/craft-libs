@@ -268,9 +268,7 @@ fn the_composer_row_picks_how_a_paragraph_breaks_its_lines() {
     let mut fixture = Fixture::new(move |ui| {
         let mut values = StyleOptionValues::new("Heading", CharacterValues::default());
         TextStyleOptions::new("Character Style Options", &values, &[StyleAttribute::Composer], &[], &[]).unchecked().show(ui);
-        let mut paragraph = ParagraphValues::default();
-        paragraph.every_line_composer = Some(false);
-        values.paragraph = Some(paragraph);
+        values.paragraph = Some(ParagraphValues { every_line_composer: Some(false), ..Default::default() });
         let out = TextStyleOptions::new("Style Options", &values, &[StyleAttribute::Composer], &[], &[]).unchecked().show(ui);
         sink.borrow_mut().extend(out.edits.into_iter().filter(|edit| matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })));
     });
