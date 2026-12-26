@@ -221,8 +221,13 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
                 ctx.request_repaint_of(viewport);
             } else {
                 let level = standing(ctx, viewport, level).level;
-                PerViewport::<Record>::with(ctx, viewport, |record| record.sent_level = Some(level));
+                let before = applied_level(ctx, viewport);
+                PerViewport::<Record>::with(ctx, viewport, |record| {
+                    record.level_before_set.get_or_insert(before);
+                    record.sent_level = Some(level);
+                });
                 viewports::command(ctx, viewport, egui::ViewportCommand::WindowLevel(level));
+                super::note_levels(ctx, viewport, before, &[level]);
             }
         }
         WindowAction::SetTitle(title) => {

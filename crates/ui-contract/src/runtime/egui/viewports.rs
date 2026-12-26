@@ -241,24 +241,111 @@ pub(crate) struct Commanded<'a> {
     pub levels: Vec<WindowLevel>,
     pub passes_pointer: Option<bool>,
     pub visible: Option<bool>,
+    /// The places the commands give the top-left corner of the window's frame, and the inner sizes, in the window's points.
+    pub corners: Vec<Pos2>,
+    pub sizes: Vec<SentSize>,
 }
 
-/// The viewports whose level, visibility or pointer passthrough the commands in `output` set, in the order the output
-/// lists them: the backend runs the commands in that order.
-pub(crate) fn commanded(output: &egui::FullOutput) -> impl Iterator<Item = Commanded<'_>> {
-    output.viewport_output.iter().filter_map(|(viewport, output)| {
-        let (mut levels, mut passes_pointer, mut visible) = (Vec::new(), None, None);
-        for command in &output.commands {
+/// The inner size a command gives a window, in the window's points. The backend resizes a window that a limit does not
+/// allow as it is.
+#[derive(Clone, Copy)]
+pub(crate) enum SentSize {
+    Exact(Vec2),
+    AtLeast(Vec2),
+    AtMost(Vec2),
+}
+
+impl SentSize {
+    /// The sizes a window of the sizes `now` can get: the one where the window system takes an exact size outside the
+    /// window's limits, as Wayland does, and the one where it keeps the window within them, as Windows does. A limit goes
+    /// into `limits`: the backend takes away the whole limit for one that is not finite on both axes. It asks for at least
+    /// a point on each axis of an exact size.
+    pub(crate) fn of(self, [free, held]: [Vec2; 2], limits: &mut SizeLimits) -> [Vec2; 2] {
+        let free = match self {
+            SentSize::Exact(size) => {
+                let size = size.max(Vec2::splat(1.0));
+                return [size, limits.hold(size)];
+            }
+            SentSize::AtLeast(size) => {
+                limits.least = if size.is_finite() { size } else { SizeLimits::default().least };
+                free.max(limits.least)
+            }
+            SentSize::AtMost(size) => {
+                limits.greatest = if size.is_finite() { size } else { SizeLimits::default().greatest };
+                free.min(limits.greatest)
+            }
+        };
+        [free, limits.hold(held)]
+    }
+}
+
+/// The inner sizes a window is kept within, in its points.
+#[derive(Clone, Copy)]
+pub(crate) struct SizeLimits {
+    least: Vec2,
+    greatest: Vec2,
+}
+
+impl Default for SizeLimits {
+    fn default() -> Self {
+        Self { least: Vec2::ZERO, greatest: Vec2::INFINITY }
+    }
+}
+
+impl SizeLimits {
+    /// The limits of a window that opens as `builder` says.
+    pub(crate) fn of(builder: &ViewportBuilder) -> Self {
+        let none = Self::default();
+        Self { least: builder.min_inner_size.unwrap_or(none.least), greatest: builder.max_inner_size.unwrap_or(none.greatest) }
+    }
+
+    fn hold(self, size: Vec2) -> Vec2 {
+        size.max(self.least).min(self.greatest)
+    }
+}
+
+impl<'a> Commanded<'a> {
+    /// What `commands` say of the window of `viewport`, built as `builder`.
+    pub(crate) fn of(viewport: ViewportId, builder: &'a ViewportBuilder, commands: &[ViewportCommand]) -> Self {
+        let mut commanded =
+            Commanded { viewport, builder, levels: Vec::new(), passes_pointer: None, visible: None, corners: Vec::new(), sizes: Vec::new() };
+        for command in commands {
             match command {
-                ViewportCommand::WindowLevel(level) => levels.push(*level),
-                ViewportCommand::MousePassthrough(on) => passes_pointer = Some(*on),
-                ViewportCommand::Visible(on) => visible = Some(*on),
+                ViewportCommand::WindowLevel(level) => commanded.levels.push(*level),
+                ViewportCommand::MousePassthrough(on) => commanded.passes_pointer = Some(*on),
+                ViewportCommand::Visible(on) => commanded.visible = Some(*on),
+                ViewportCommand::OuterPosition(corner) => commanded.corners.push(*corner),
+                ViewportCommand::InnerSize(size) => commanded.sizes.push(SentSize::Exact(*size)),
+                ViewportCommand::MinInnerSize(size) => commanded.sizes.push(SentSize::AtLeast(*size)),
+                ViewportCommand::MaxInnerSize(size) => commanded.sizes.push(SentSize::AtMost(*size)),
                 _ => {}
             }
         }
-        let any = visible.is_some() || passes_pointer.is_some() || !levels.is_empty();
-        any.then_some(Commanded { viewport: *viewport, builder: &output.builder, levels, passes_pointer, visible })
-    })
+        commanded
+    }
+
+    /// Whether the commands say nothing of where the window stands. Its builder can.
+    pub(crate) fn is_empty(&self) -> bool {
+        let stays = self.levels.is_empty() && self.corners.is_empty() && self.sizes.is_empty();
+        stays && self.passes_pointer.is_none() && self.visible.is_none()
+    }
+}
+
+/// What the builders and the commands in `output` say of its viewports, in the order the output lists them: the backend
+/// runs the commands in that order.
+pub(crate) fn commanded(output: &egui::FullOutput) -> impl Iterator<Item = Commanded<'_>> {
+    output.viewport_output.iter().map(|(viewport, output)| Commanded::of(*viewport, &output.builder, &output.commands))
+}
+
+/// The commands that wait for the open windows, each with its viewport and that viewport's builder: outside a pass, those
+/// the app sent from its logic. They are in the order an output lists its viewports in, by their ids.
+pub(crate) fn queued(ctx: &Context) -> Vec<(ViewportId, ViewportBuilder, Vec<ViewportCommand>)> {
+    let open: std::collections::BTreeSet<ViewportId> =
+        reported(ctx).into_iter().map(|(viewport, _)| viewport).chain(std::iter::once(ViewportId::ROOT)).collect();
+    let waiting = |viewport| {
+        ctx.viewport_for(viewport, |state| (!state.commands.is_empty()).then(|| (viewport, state.builder.clone(), state.commands.clone())))
+    };
+    open.into_iter().filter_map(waiting).collect()
 }
 
 /// The running viewport's builder, as its opener last gave it.
