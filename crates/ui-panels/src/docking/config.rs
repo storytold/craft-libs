@@ -264,7 +264,7 @@ impl DockConfig {
         self
     }
 
-    /// The tab menu of docked groups on or off ([`tab_context_menu`](Self::tab_context_menu)).
+    /// The tab menu of docked groups, and of the tabs behind the shown one in a flyout, on or off ([`tab_context_menu`](Self::tab_context_menu)).
     #[must_use]
     pub fn tab_context_menu(mut self, on: bool) -> Self {
         self.tab_context_menu = on;
