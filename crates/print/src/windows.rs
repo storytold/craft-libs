@@ -472,7 +472,8 @@ fn driver_ticket(
             .iter()
             .map(|m| {
                 let (width, height) = media_micrometres(m);
-                Paper { width, height, name: m.display_name(), keyword: paper_identity(m).is_some_and(|(namespace, _)| namespace == NS_PSK) }
+                let standard = paper_identity(m).filter(|(namespace, _)| *namespace == NS_PSK).map(|(_, name)| name);
+                Paper { width, height, name: m.display_name(), keyword: standard.is_some(), standard }
             })
             .collect();
         ticket::matching_paper(&papers, sheet.0, sheet.1).and_then(|i| medias.get(i))

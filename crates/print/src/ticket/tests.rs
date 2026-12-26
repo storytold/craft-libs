@@ -677,13 +677,42 @@ fn a_referenced_paper_side_is_resolved_through_the_parameter_it_names() {
     assert_eq!(verify_ticket(&unset, Some(a4), false), Ok(a4), "a parameter the ticket does not set is a missing side");
 }
 
+/// storytold/pdfcraft#9850: a RICOH IM C3510 driver gives its A5 as 148.5 × 210 mm, half a
+/// millimetre wider than the sheet, so no size matched and the job was refused. A standard sheet
+/// is the driver's option of that Print Schema name while its size is about right.
+#[cfg(windows)]
+#[trial]
+fn a_standard_sheet_is_the_drivers_paper_of_that_name_when_its_size_is_a_little_off() {
+    let paper = |width, height, standard: Option<&'static str>| Paper { width, height, name: None, keyword: standard.is_some(), standard };
+    let (a5, a5_landscape) = ((419.53, 595.28), (595.28, 419.53));
+    let letter = paper(215_900, 279_400, Some("NorthAmericaLetter"));
+    let ricoh = [letter.clone(), paper(148_500, 210_000, Some("ISOA5"))];
+    for sheet in [a5, a5_landscape] {
+        assert_eq!(matching_paper(&ricoh, sheet.0, sheet.1), Some(1), "{sheet:?}");
+    }
+    // A paper of the sheet's own size still comes first, a vendor's one too.
+    let exact = [paper(148_500, 210_000, Some("ISOA5")), paper(148_000, 210_000, None)];
+    assert_eq!(matching_paper(&exact, a5.0, a5.1), Some(1), "the paper of the exact size");
+    // The name alone is not enough, and neither is the size alone.
+    let refused = [
+        ("another size under the name", paper(152_000, 210_000, Some("ISOA5"))),
+        ("a vendor's paper", paper(148_500, 210_000, None)),
+        ("another standard paper", paper(148_500, 210_000, Some("ISOA5Rotated"))),
+    ];
+    for (what, other) in refused {
+        assert_eq!(matching_paper(&[letter.clone(), other], a5.0, a5.1), None, "{what}");
+    }
+    // A custom sheet near A5 is no A5: it keeps the quarter of a millimetre.
+    assert_eq!(matching_paper(&ricoh, a5.0 + 2.8, a5.1), None, "a custom sheet 149 mm wide");
+}
+
 /// A paper the driver keeps one side of (storytold/craft-libs#7230) is a candidate of last
 /// resort only: no full entry matched, a Print Schema keyword entry, and its known side
 /// agrees with the sheet.
 #[cfg(windows)]
 #[trial]
 fn a_partially_known_paper_is_a_candidate_of_last_resort_only() {
-    let paper = |width, height, name, keyword| Paper { width, height, name, keyword };
+    let paper = |width, height, name, keyword| Paper { width, height, name, keyword, standard: None };
     let partial = paper(0, 297_000, Some("A4"), true);
     let alone = [partial.clone()];
     assert_eq!(matching_paper(&alone, 595.28, 841.89), Some(0), "no full entry: the partial one is taken");
@@ -704,7 +733,7 @@ fn a_partially_known_paper_is_a_candidate_of_last_resort_only() {
 #[cfg(windows)]
 #[trial]
 fn a_single_partially_known_paper_that_agrees_is_still_taken() {
-    let paper = |width, height, name, keyword| Paper { width, height, name, keyword };
+    let paper = |width, height, name, keyword| Paper { width, height, name, keyword, standard: None };
     assert_eq!(matching_paper(&[paper(215_900, 0, Some("Legal 215.9 x 355.6 mm"), true)], 612.0, 1008.0), Some(0), "named like the sheet");
     assert_eq!(matching_paper(&[paper(215_900, 0, None, true)], 612.0, 1008.0), Some(0), "or without a name at all");
     assert_eq!(matching_paper(&[paper(0, 297_250, None, true)], 595.28, 841.89), Some(0), "exactly the tolerance");
@@ -720,7 +749,7 @@ fn a_single_partially_known_paper_that_agrees_is_still_taken() {
 #[cfg(windows)]
 #[trial]
 fn a_single_partially_known_paper_whose_known_name_contradicts_the_sheet_is_refused() {
-    let paper = |width, height, name, keyword| Paper { width, height, name, keyword };
+    let paper = |width, height, name, keyword| Paper { width, height, name, keyword, standard: None };
     assert_eq!(
         matching_paper(&[paper(215_900, 0, Some("Letter 215.9 x 279.4 mm"), true)], 612.0, 1008.0),
         None,
@@ -740,7 +769,7 @@ fn a_single_partially_known_paper_whose_known_name_contradicts_the_sheet_is_refu
 #[cfg(windows)]
 #[trial]
 fn two_partially_known_papers_that_agree_are_told_apart_by_their_names() {
-    let paper = |width, height, name, keyword| Paper { width, height, name, keyword };
+    let paper = |width, height, name, keyword| Paper { width, height, name, keyword, standard: None };
     let both = [paper(215_900, 0, Some("Letter"), true), paper(215_900, 0, Some("Legal"), true)];
     assert_eq!(matching_paper(&both, 612.0, 1008.0), Some(1), "the partial named like the sheet wins");
     assert_eq!(matching_paper(&both, 612.0, 792.0), Some(0), "and for a Letter sheet, the Letter one");
