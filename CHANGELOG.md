@@ -85,6 +85,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   is longer than 0.000001 and 1/10,000 of the gap length searched for, as they did before outlines that touch got a
   shared anchor. They left out every such gap up to 0.000014 long.
 
+### craft-doc-binary: a cropped inline picture keeps its size
+
+- `read` shows a cropped inline picture at the size its file gives. The `mx` and `my` of [MS-DOC] `PICMID` are the ratio
+  of the final size to the uncropped one, so they count the crop already. The crop was taken off a second time, and a
+  picture with half its width cropped came out at half the width it should have.
+- `read` takes an `mx` or `my` under 1 % as it stands, for every inline picture. It was raised to 1 %. The least size
+  `read` and `write` give an inline picture is the 15 twips of the format in place of one point.
+- `write` stores that ratio for a cropped picture. It stored 100 %, which tells other apps to stretch what is left after
+  the crop over the uncropped size. A crop whose uncropped picture is larger than 22 inches no longer shrinks the
+  picture.
+- A crop that leaves less than 1 % of a side counts as it stands in `read` and `write`.
+- A cropped picture in a `.doc` file that an earlier `write` saved now opens at its uncropped size, which is the size
+  that file gives.
+
 ### craft-font-manager: the date of a font list comes from craft-i18n instead of chrono
 
 - The fonts panel and the font sources work out the day a font list was issued with `craft_i18n::DateTime`, which uses
