@@ -2191,7 +2191,7 @@ fn a_length_row_keeps_the_typed_unit() {
     let mut enter = |text: &str| {
         let field = fixture.by_label("Width").expect("the length row");
         fixture.click(&field).settle();
-        fixture.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Tab, Modifiers::NONE).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
         (values.borrow().number("width").expect("a value"), shows(&fixture, "in"))
     };
     let (typed, kept) = enter("2in");
