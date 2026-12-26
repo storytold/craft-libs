@@ -1839,6 +1839,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
 
+### craft-draw: Delete Anchor's ⌥ drag from an anchor copies its subpath
+
+- Under `BezierTool::DeleteAnchor` a drag from an anchor with only ⌥ held moves a copy of the anchor's subpath, on a path
+  that takes copies (`EditPath::copies`), reported as `PathEdit::DuplicateSubpath` with the anchor in `grabbed`. It used
+  to do nothing. A click still picks the subpath.
+
 ### craft-draw: Shift draws a square artboard
 
 - `ArtboardTool`: while a board is drawn, Shift makes it a square of the drag's shorter side. Under rules with
