@@ -299,24 +299,34 @@ fn slope(handle: &HandleMove) -> f64 {
     (handle.value - 30.0) / (handle.time - secs(2.0)).seconds()
 }
 
+/// Gives the first key a neighbour before it, half a point of value under it, for its incoming handle to end at.
+fn add_key_before(model: &Rc<RefCell<Model>>) {
+    model.borrow_mut().curves[0].keys.push(GraphKey::new(KeyframeId::new(3), secs(0.5), 29.5, KeyframeInterpolation::Linear));
+}
+
 /// A live graph's handle follows the pointer in time and in value. Past the neighbour it ends there and still points at
-/// the pointer.
+/// the pointer. The incoming handle does so towards the key before.
 #[trial]
 fn a_live_handle_moves_in_time_and_value_and_ends_at_its_neighbour() {
-    let (mut fixture, _, seen) = live_graph();
-    let handle = target(&fixture, " outgoing handle");
-    fixture.drag(&handle, vec2(50.0, -30.0));
-    let near = *seen.borrow().handles.last().expect("handle drag");
-    assert!(near.time > secs(3.0) && near.time < secs(6.0) && near.value > 30.0, "{near:?}");
-
-    let (mut fixture, _, seen) = live_graph();
-    let key = target(&fixture, "").center();
-    let handle = target(&fixture, " outgoing handle");
-    let past = key + 3.0 * (handle.center() + vec2(50.0, -30.0) - key);
-    fixture.drag(&handle, past - handle.center());
-    let far = *seen.borrow().handles.last().expect("handle drag");
-    assert_eq!((far.time, far.influence), (secs(6.0), 1.0));
-    assert!((slope(&far) - slope(&near)).abs() < 1e-3 * slope(&near), "the same direction: {far:?} {near:?}");
+    for (suffix, by, inner, neighbour) in
+        [(" outgoing handle", vec2(50.0, -30.0), secs(3.0), secs(6.0)), (" incoming handle", vec2(-10.0, -20.0), secs(1.0), secs(0.5))]
+    {
+        let drag = |reach: f32| {
+            let (mut fixture, model, seen) = live_graph();
+            add_key_before(&model);
+            fixture.settle();
+            let key = target(&fixture, "").center();
+            let handle = target(&fixture, suffix);
+            let to = key + reach * (handle.center() + by - key);
+            fixture.drag(&handle, to - handle.center());
+            *seen.borrow().handles.last().expect("handle drag")
+        };
+        let near = drag(1.0);
+        assert!(near.time > inner.min(neighbour) && near.time < inner.max(neighbour) && near.value > 30.0, "{near:?}");
+        let far = drag(3.0);
+        assert_eq!((far.time, far.influence), (neighbour, 1.0));
+        assert!((slope(&far) - slope(&near)).abs() < 1e-3 * slope(&near).abs(), "the same direction: {far:?} {near:?}");
+    }
 }
 
 /// Once a live handle drag ends, by its release or by Escape, the range widens to the curve it left.
@@ -367,16 +377,21 @@ fn a_level_handle_past_its_neighbour_stays_at_the_pointer() {
 /// A live handle stays on its own side of its key, whether or not the curve has a key to end at there.
 #[trial]
 fn a_live_handle_never_crosses_its_key() {
-    for alone in [false, true] {
-        let (mut fixture, model, seen) = live_graph();
-        if alone {
-            model.borrow_mut().curves[0].keys.truncate(1);
+    for (suffix, direction) in [(" outgoing handle", 1.0_f32), (" incoming handle", -1.0)] {
+        for neighbour in [false, true] {
+            let (mut fixture, model, seen) = live_graph();
+            if !neighbour {
+                model.borrow_mut().curves[0].keys.truncate(1);
+            } else if direction < 0.0 {
+                add_key_before(&model);
+            }
             fixture.settle();
+            let handle = target(&fixture, suffix);
+            fixture.drag(&handle, vec2(-90.0 * direction, 0.0));
+            let last = *seen.borrow().handles.last().expect("handle drag");
+            let away = (last.time - secs(2.0)).seconds() * f64::from(direction);
+            assert!(away > 0.0 && away < 0.1, "{suffix}, neighbour: {neighbour}, {last:?}");
         }
-        let handle = target(&fixture, " outgoing handle");
-        fixture.drag(&handle, vec2(-90.0, 0.0));
-        let last = *seen.borrow().handles.last().expect("handle drag");
-        assert!(last.time > secs(2.0) && last.time < secs(2.1), "alone: {alone}, {last:?}");
     }
 }
 

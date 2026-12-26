@@ -245,10 +245,10 @@ pub struct HandleMove {
     /// The handle's new value.
     pub value: f64,
     /// The two handles of the key move independently: Alt was held when the drag began. In a
-    /// [`live`](GraphEditor::live) graph: Alt is held now, and was not pressed after Shift.
+    /// [`live`](GraphEditor::live) graph: Alt is held now, and Shift is not, or was not pressed before Alt.
     pub broken: bool,
-    /// The two handles of the key go back in one line: Shift is held now, and was not pressed after or with Alt. Only a
-    /// [`live`](GraphEditor::live) graph sets it.
+    /// The two handles of the key go back in one line: Shift is held now, and Alt is not, or was pressed after Shift.
+    /// Only a [`live`](GraphEditor::live) graph sets it.
     pub rejoin: bool,
     /// The handle's reach as a share of its segment, clamped to 0.01 to 1.
     pub influence: f64,
