@@ -337,3 +337,13 @@ their provenance in their headers.
 The media catalog tests generate their OP-Atom files and Broadcast Wave recordings at runtime with Craft-Libs writers and synthetic samples, under MIT OR Apache-2.0. The catalog uses [rusqlite](https://github.com/rusqlite/rusqlite) and libsqlite3-sys (MIT), which bundles [SQLite](https://sqlite.org/copyright.html) (public domain). File digests use the existing [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) dependency. Versions are pinned in Cargo.lock and the SQLite dependency notices are in NOTICE.
 
 The OP-Atom rename regression in `crates/aaf/src/aaf/tests.rs` generates its AAF edits and both mono MXFs at runtime from literal identifiers and synthetic PCM samples. The fixture generator and inputs are original Craft-Libs test material under MIT OR Apache-2.0.
+
+## Lenient ZIP local member identity
+
+The local-header consistency checks and their original mutation regression are ported from
+Afloat16's Craft Anything commit `741564268305ac2ab03cc6e74b9b26f8c46d9726`
+([PR #1138](https://github.com/storytold/craft-anything/pull/1138), MIT OR Apache-2.0).
+Afloat16 is the original contributor of that fix. The extended name, Unicode Path and seekable-read
+regressions in `crates/zip/src/lenient/tests.rs` generate their archives in Rust from synthetic
+names and payloads using the existing test builders; they contain no external files or personal data.
+They are original test inputs contributed by Afloat16 under this repository's Apache-2.0 licence.
