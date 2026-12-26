@@ -533,6 +533,68 @@ impl File {
     }
 }
 
+/// What [`build_sequence`] writes: an image sequence (brand `msf1`) without a still image.
+pub struct SequenceSpec<'a> {
+    /// The pictures, each [`TILE`] square.
+    pub pictures: Vec<Sampler<'a>>,
+    /// Pictures per chunk of the file. Every chunk follows eight bytes of something else.
+    pub per_chunk: usize,
+    /// The first sync sample, from 1; `None` when the file says nothing of them (all are).
+    pub first_sync: Option<u32>,
+    /// The first four values of the track's matrix (a, b, c, d), whole numbers.
+    pub matrix: [i32; 4],
+    /// Boxes of the sample entry after its `hvcC`.
+    pub entry_boxes: Vec<u8>,
+}
+
+/// Writes the image sequence `spec` describes, 8 bits per sample.
+pub fn build_sequence(spec: &SequenceSpec<'_>) -> Vec<u8> {
+    let coded: Vec<Coded> = spec.pictures.iter().map(|s| picture(8, false, s)).collect();
+    let mut file = bx(b"ftyp", b"msf1\0\0\0\0msf1hevc");
+    let mut data = Vec::new();
+    let mut chunks = Vec::new();
+    for chunk in coded.chunks(spec.per_chunk) {
+        data.extend_from_slice(&[0xff; 8]);
+        chunks.push((file.len() + 8 + data.len()) as u32);
+        data.extend(chunk.iter().flat_map(|c| c.data.iter().copied()));
+    }
+    file.extend(bx(b"mdat", &data));
+
+    let words = |v: &[u32]| v.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
+    let table = |kind, entries: &[u32], each: usize| full_box(kind, 0, &words(&[&[(entries.len() / each) as u32], entries].concat()));
+    let mut entry = vec![0; 78];
+    entry[7] = 1; // data reference
+    entry[25] = TILE as u8;
+    entry[27] = TILE as u8;
+    entry.extend(bx(b"hvcC", &coded[0].hvcc));
+    entry.extend_from_slice(&spec.entry_boxes);
+    let last = (coded.len() % spec.per_chunk) as u32;
+    let mut runs = vec![1, spec.per_chunk as u32, 1];
+    if last != 0 {
+        runs.extend([chunks.len() as u32, last, 1]);
+    }
+    let sizes: Vec<u32> = coded.iter().map(|c| c.data.len() as u32).collect();
+    let samples = bx(
+        b"stbl",
+        &[
+            full_box(b"stsd", 0, &[words(&[1]), bx(b"hvc1", &entry)].concat()),
+            spec.first_sync.map_or_else(Vec::new, |n| table(b"stss", &[n], 1)),
+            table(b"stsc", &runs, 3),
+            full_box(b"stsz", 0, &words(&[&[0, sizes.len() as u32], &sizes[..]].concat())),
+            table(b"stco", &chunks, 1),
+        ]
+        .concat(),
+    );
+    let mut tkhd = vec![0; 80];
+    for (i, v) in [0, 1, 3, 4].into_iter().zip(spec.matrix) {
+        tkhd[36 + 4 * i..][..4].copy_from_slice(&(v << 16).to_be_bytes());
+    }
+    let handler = full_box(b"hdlr", 0, b"\0\0\0\0pict\0\0\0\0\0\0\0\0\0\0\0\0\0");
+    let media = bx(b"mdia", &[handler, bx(b"minf", &samples)].concat());
+    file.extend(bx(b"moov", &bx(b"trak", &[full_box(b"tkhd", 0, &tkhd), media].concat())));
+    file
+}
+
 /// Writes the HEIF file `spec` describes.
 pub fn build(spec: &Spec<'_>) -> Vec<u8> {
     let mut f = File { hvcc_padding: spec.hvcc_padding, ..File::default() };

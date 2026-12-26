@@ -26,6 +26,8 @@ mod census;
 pub mod items;
 #[cfg(feature = "decode")]
 mod orient;
+#[cfg(feature = "decode")]
+mod sequence;
 /// Lossless synthetic HEIF files for tests, here and in the crates above (feature `test-support`,
 /// or its former name `testdata`).
 #[cfg(any(test, feature = "test-support"))]
@@ -124,7 +126,7 @@ pub struct Decoded {
 /// Why a file could not be decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// A valid file using something this decoder does not handle (image sequences, overlays…).
+    /// A valid file using something this decoder does not handle (overlays, identity derivations…).
     Unsupported(&'static str),
     /// The image is larger than [`Options::max_pixels`] or holds an oversized box.
     Limit(String),
@@ -152,7 +154,7 @@ pub fn read_metadata(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>), 
 }
 
 #[cfg(any(feature = "decode", feature = "metadata"))]
-const SEQUENCE: &str = "this file holds an image sequence; only HEIF still images can be opened";
+const SEQUENCE: &str = "this file holds an image sequence without an HEVC picture that can be opened";
 
 #[cfg(feature = "decode")]
 /// heic-rs 0.1.1 reconstructs 4:2:0 and monochrome pictures exactly but fails on the 4:2:2 and
@@ -183,13 +185,13 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
 /// check their limits first. Also refuses a file cut short: every coded picture of the primary
 /// image must lie within `bytes`.
 pub fn probe(bytes: &[u8]) -> Result<Info, Error> {
-    guarded(|| probe_unguarded(bytes))
+    guarded(|| probe_unguarded(&sequence::as_still(bytes)?))
 }
 
 #[cfg(feature = "decode")]
 fn probe_unguarded(bytes: &[u8]) -> Result<Info, Error> {
     census::cap(bytes)?;
-    // No `meta` box: no still image, only a `moov` image sequence (a video track).
+    // No `meta` box: an image sequence that [`sequence::as_still`] found no HEVC picture in.
     let open_error = |e| match e {
         heic_rs::Error::MissingBox("meta") => Error::Unsupported(SEQUENCE),
         e => err(e),
@@ -301,6 +303,8 @@ fn item_visits(ctx: &Context<'_>, id: u32, depth: u32, visits: &mut usize) -> Re
 /// [`probe`]. `(None, None)` for a file that carries neither.
 pub fn read_metadata(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>), Error> {
     guarded(|| {
+        let still = sequence::as_still(bytes)?;
+        let bytes: &[u8] = &still;
         census::cap(bytes)?;
         let ctx = Context::open(bytes).map_err(|e| match e {
             heic_rs::Error::MissingBox("meta") => Error::Unsupported(SEQUENCE),
@@ -312,9 +316,10 @@ pub fn read_metadata(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>), 
 }
 
 #[cfg(feature = "decode")]
-/// Decodes the primary image, with its metadata.
+/// Decodes the primary image, with its metadata. Of an image sequence without one (a burst of
+/// photos), it is the first picture that is coded on its own.
 pub fn decode(bytes: &[u8], options: &Options) -> Result<Decoded, Error> {
-    guarded(|| decode_unguarded(bytes, options))
+    guarded(|| decode_unguarded(&sequence::as_still(bytes)?, options))
 }
 
 #[cfg(feature = "decode")]
@@ -326,6 +331,8 @@ pub fn decode(bytes: &[u8], options: &Options) -> Result<Decoded, Error> {
 /// has no profile of its own, the ICC profile) are the primary image's.
 pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Result<Option<Decoded>, Error> {
     guarded(|| {
+        let still = sequence::as_still(bytes)?;
+        let bytes: &[u8] = &still;
         census::cap(bytes)?;
         let ctx = Context::open(bytes).map_err(err)?;
         check_lookups(&ctx)?;
@@ -995,6 +1002,9 @@ fn metadata(ctx: &Context<'_>) -> (Option<Vec<u8>>, Option<String>) {
 #[cfg(test)]
 #[cfg(feature = "decode")]
 mod tests_icc;
+#[cfg(test)]
+#[cfg(feature = "decode")]
+mod tests_sequence;
 #[cfg(test)]
 #[cfg(feature = "decode")]
 mod tests_synthetic;

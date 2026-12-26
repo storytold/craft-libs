@@ -70,11 +70,15 @@ pub fn is_heif(bytes: &[u8]) -> bool {
 
 /// The photo's EXIF (its TIFF stream, see [`exif_tiff`]) and XMP packet, as
 /// [`crate::read_metadata`] returns them: the primary image's items first, then those tied to no
-/// image; the first that reads well wins. An error when the file is not HEIF ([`is_heif`]) or has
-/// no `meta` box (an image sequence); an item that can't be read is left out rather than reported.
+/// image; the first that reads well wins. An image sequence without a `meta` box has neither. An
+/// error when the file is not HEIF ([`is_heif`]) or holds no image at all; an item that can't
+/// be read is left out rather than reported.
 pub fn read(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>), Error> {
     let c = Container::read(bytes, MAX_CANDIDATES).ok_or_else(not_heif)?;
     if !c.has_meta {
+        if c.has_movie {
+            return Ok((None, None));
+        }
         return Err(Error::Unsupported(SEQUENCE));
     }
     let ranked = |kind: Kind| {
@@ -241,6 +245,8 @@ struct Container<'a> {
     file: &'a [u8],
     /// A top-level `meta` box was found.
     has_meta: bool,
+    /// A top-level `moov` box was found: the file holds an image sequence.
+    has_movie: bool,
     idat: Option<&'a [u8]>,
     iloc: Option<Iloc<'a>>,
     /// The primary image, when `pitm` names an item `iinf` lists.
@@ -266,6 +272,7 @@ impl<'a> Container<'a> {
         let mut c = Container {
             file: bytes,
             has_meta: false,
+            has_movie: false,
             idat: None,
             iloc: None,
             primary: None,
@@ -278,6 +285,7 @@ impl<'a> Container<'a> {
         let mut budget = MAX_BOXES;
         let top = boxes(bytes, 0, bytes.len(), &mut budget);
         c.catalog_complete = top.last().is_some_and(|b| b.end == bytes.len());
+        c.has_movie = top.iter().any(|b| &b.kind == b"moov");
         // A complete file without an item `meta` has no item catalog (e.g. a sequence).
         let Some(meta) = top.iter().find(|b| &b.kind == b"meta") else { return Some(c) };
         c.has_meta = true;
