@@ -350,6 +350,11 @@ impl ValidatedImageResolver {
                 state.svg_count = state.svg_count.saturating_add(1);
                 Some(usvg::ImageKind::SVG(tree))
             }
+            Err(Error::Stylesheet(_)) => {
+                state.svg_limits = state.svg_limits.saturating_add(1);
+                state.svg_resource_limits = state.svg_resource_limits.saturating_add(1);
+                None
+            }
             Err(_) => {
                 state.invalid_svg = state.invalid_svg.saturating_add(1);
                 None
