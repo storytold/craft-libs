@@ -122,10 +122,11 @@ pub struct DockAreaOutput<P> {
     /// The edits of the whole workspace this pass, in order: a split divider's size, a floating window's move, the sizes
     /// set by the dividers of columns, flyouts and accordions, and the other `actions` as one undo step. A drag is one
     /// gesture from `Begin` to `Commit`. The commit of a column's divider drag holds the heights the area saves at the
-    /// release, and its `before` holds the sizes the drag began with beside every other edit made since. A workspace
-    /// bound by reference takes them itself; a given one needs the host to apply them. Use [`Self::install_edit`] to
-    /// install the final snapshot, or stage the events on a candidate for [`Self::install`]. The snapshots carry the
-    /// dock's window ID floor.
+    /// release, and its `before` holds the sizes the drag began with beside every other edit made since. When one of the
+    /// other `actions`, such as closing a panel, runs during such a drag, the gesture ends before it, at the sizes the
+    /// drag has reached. A workspace bound by reference takes the edits itself; a given one needs the host to apply
+    /// them. Use [`Self::install_edit`] to install the final snapshot, or stage the events on a candidate for
+    /// [`Self::install`]. The snapshots carry the dock's window ID floor.
     pub edit: EditEvents<Arc<Workspace<P>>>,
     /// Where commands float a panel, group or column: the area's float bounds and the sizes of what it drew.
     pub float_space: Option<FloatSpace<P>>,
