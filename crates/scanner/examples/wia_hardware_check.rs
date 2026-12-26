@@ -1,14 +1,21 @@
 //! One-run hardware check for Windows scanners. A scanner owner runs it once, with the scanner attached, and pastes its
-//! final summary block into the pull request:
+//! summary block into the pull request:
 //!
 //! ```text
-//! cargo run -p craft-scanner --example wia_hardware_check -- [part of the scanner's name or id]
+//! cargo run -p craft-scanner --example wia_hardware_check -- [part of the scanner's name] [git revision]
 //! ```
 //!
+//! The revision is the commit under test. `CRAFT_SCANNER_REV` may name it instead; with neither, the summary says
+//! "not recorded". The scanner is chosen by part of its name, or by number. The summary shows the scanner's model and a
+//! shortened SHA-256 of its device id, never the id itself, and no full folder path.
+//!
 //! It scans one page on the glass, then from the feeder with the scan cancelled after the first page completes. It prints
-//! each page returned and each page kept for recovery, with its SHA-256 and whether its file ends as a whole image or
-//! document, then checks the device opens again. It uses the `windows_scan` API and the crate's public types, and `chrono`
-//! for timestamps, which the crate already depends on; it adds no dependency. On other platforms it prints that it is
+//! each file returned and each file kept for recovery, with its size, its SHA-256 and whether its end marker is there,
+//! then checks that the device opens again. The SHA-256 is of the bytes the library returned or recovered; it is not
+//! compared with anything the driver wrote on its own. An end marker shows only that a file was not cut short; it is not
+//! a decode. A page count is checked only for PNG and JPEG, one image per file; other formats are NOT CHECKED. The format
+//! is the driver's choice, as the public `Settings` has no format option. The run uses the `windows_scan` API and the
+//! crate's public types, and `chrono` for timestamps; it adds no dependency. On other platforms it prints that it is
 //! unsupported and exits.
 
 #[cfg(not(windows))]
@@ -24,18 +31,19 @@ fn main() {
 #[cfg(windows)]
 mod check {
     use chrono::Utc;
-    use craft_scanner::windows_scan::{self, WindowsScanner};
+    use craft_scanner::windows_scan::{self, WindowsScan, WindowsScanner};
     use craft_scanner::{Capabilities, ScanError, ScanEvent, Settings, Source, StopOutcome};
-    use std::io::{self, BufRead, Write};
+    use std::io::{self, BufRead, Read, Write};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
+    /// Ordered from best to worst, so the worst of several verdicts is their maximum.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     enum Verdict {
         Pass,
-        Fail,
         NotChecked,
+        Fail,
     }
 
     impl Verdict {
@@ -48,85 +56,202 @@ mod check {
         }
     }
 
-    /// One line of the summary block.
+    /// One line of the summary block, and the lines printed under it.
     struct Check {
         name: &'static str,
         verdict: Verdict,
         detail: String,
+        /// One line per file: its name, size, SHA-256, format and end marker.
+        files: Vec<String>,
+    }
+
+    impl Check {
+        fn new(name: &'static str, verdict: Verdict, detail: impl Into<String>) -> Self {
+            Self { name, verdict, detail: detail.into(), files: Vec::new() }
+        }
     }
 
     struct Summary {
         started: String,
+        revision: String,
+        platform: String,
         device: String,
+        settings: Vec<String>,
+        /// Text the receipt must not show, each with its replacement: the raw device id and the folders, whose paths name the user.
+        secrets: Vec<(String, &'static str)>,
         checks: Vec<Check>,
+        /// Why the run stopped before its last check, when it did.
+        incomplete: Option<String>,
+    }
+
+    impl Summary {
+        fn new(started: String, revision: String, platform: String, self_check: Check) -> Self {
+            Self {
+                started,
+                revision,
+                platform,
+                device: "not opened".into(),
+                settings: Vec::new(),
+                secrets: Vec::new(),
+                checks: vec![self_check],
+                incomplete: None,
+            }
+        }
     }
 
     /// One scan: what Windows returned, whether a cancel was sent, and the completed-file count the driver reported.
     struct Run {
-        result: Result<windows_scan::WindowsScan, ScanError>,
+        result: Result<WindowsScan, ScanError>,
         cancelled: bool,
         completed: u32,
     }
 
-    /// A file's name and its bytes.
-    type Page = (String, Vec<u8>);
-
+    const GLASS_PAGE: &str = "glass: page returned";
     const FEEDER_FIRST_PAGE: &str = "feeder: first page returned after the cancel";
+    const FEEDER_RETURNED: &str = "feeder: returned pages";
     /// How long to wait for a cancelled scan's folder to be released: the completion watcher's own limit.
     const SETTLE_LIMIT: Duration = Duration::from_secs(600);
     /// How often the wait reports that it is still going.
     const PROGRESS_EVERY: Duration = Duration::from_secs(15);
 
-    pub fn run() {
-        match session() {
-            Ok(summary) => print_summary(&summary),
-            Err(message) => println!("RESULT: NOT COMPLETED: {message}"),
+    /// Files are hashed in chunks of this size, so a file is never read whole into memory.
+    const CHUNK: usize = 64 * 1024;
+    /// The first bytes that name a file's format, and the last bytes in which its end marker is looked for.
+    const HEAD: usize = 8;
+    const TAIL: usize = 1024;
+
+    /// A file's size, SHA-256, and what its first and last bytes show.
+    struct Digest {
+        name: String,
+        len: u64,
+        sha256: String,
+        format: &'static str,
+        /// `Some(true)` when the format's end marker is there, `Some(false)` when it is not, `None` when the format's
+        /// end marker is not read here.
+        end_marker: Option<bool>,
+    }
+
+    /// Accumulates a file's digest from its chunks.
+    struct Hashing {
+        sha: Sha256,
+        len: u64,
+        head: Vec<u8>,
+        tail: Vec<u8>,
+    }
+
+    impl Hashing {
+        fn new() -> Self {
+            Self { sha: Sha256::new(), len: 0, head: Vec::with_capacity(HEAD), tail: Vec::with_capacity(TAIL + CHUNK) }
         }
+
+        fn feed(&mut self, chunk: &[u8]) {
+            self.sha.update(chunk);
+            self.len += chunk.len() as u64;
+            let room = HEAD - self.head.len();
+            self.head.extend_from_slice(&chunk[..room.min(chunk.len())]);
+            self.tail.extend_from_slice(chunk);
+            if self.tail.len() > TAIL {
+                let excess = self.tail.len() - TAIL;
+                self.tail.drain(..excess);
+            }
+        }
+
+        fn finish(self, name: String) -> Digest {
+            let (format, end_marker) = classify(&self.head, &self.tail);
+            Digest { name, len: self.len, sha256: self.sha.finish(), format, end_marker }
+        }
+    }
+
+    pub fn run() {
+        let started = now();
+        println!("Started (UTC): {started}");
+        let revision = revision();
+        println!("Revision: {revision}");
+        let platform = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
+        let self_check = digest_self_check();
+        let proceed = self_check.verdict != Verdict::Fail;
+        let mut summary = Summary::new(started, revision, platform, self_check);
+        if proceed && let Err(message) = session(&mut summary) {
+            summary.incomplete = Some(message);
+        }
+        print_summary(&summary);
     }
 
     fn now() -> String {
         Utc::now().to_rfc3339()
     }
 
-    fn session() -> Result<Summary, String> {
-        let started = now();
-        println!("Started (UTC): {started}");
+    /// The git revision named by the second argument, else `CRAFT_SCANNER_REV`, else "not recorded".
+    fn revision() -> String {
+        std::env::args()
+            .nth(2)
+            .or_else(|| std::env::var("CRAFT_SCANNER_REV").ok())
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| "not recorded".to_owned())
+    }
+
+    /// The device's shortened SHA-256: enough to tell devices apart in a receipt, without the id itself.
+    fn short_id(id: &str) -> String {
+        sha256_hex(id.as_bytes()).chars().take(12).collect()
+    }
+
+    fn describe_settings(settings: &Settings) -> String {
+        format!("{:?}: {} dpi, {:?} colour, {:?} paper", settings.source, settings.dpi, settings.colour, settings.paper)
+    }
+
+    fn session(summary: &mut Summary) -> Result<(), String> {
         let devices = windows_scan::installed().map_err(|e| format!("could not list the installed scanners: {e}"))?;
         if devices.is_empty() {
             return Err("Windows lists no installed scanner.".into());
         }
         let (id, name) = choose(&devices, std::env::args().nth(1))?;
-        let device = format!("{name} [{id}]");
-        println!("Device: {device}");
         let (scanner, caps) = WindowsScanner::open(&id, &name).map_err(|e| format!("could not open the scanner: {e}"))?;
-        println!("Model: {}", caps.model);
+        summary.device = format!("{} (device id sha256 {})", caps.model, short_id(&id));
+        println!("Device: {}", summary.device);
         println!("Sources: {:?}", caps.sources());
         let root = scratch_folder()?;
-        println!("Scan folders (kept for inspection): {}", root.display());
-        let mut checks = Vec::new();
+        println!("Scan files are kept in {} under the system temporary folder; the full path is not printed.", display_name(&root));
+        // Scratch paths are replaced first, as the temporary folder is their parent.
+        summary.secrets = vec![
+            (id.clone(), "<device id>"),
+            (root.display().to_string(), "<scratch folder>"),
+            (std::env::temp_dir().display().to_string(), "<temp folder>"),
+        ];
+        for source in [Source::Glass, Source::Feeder] {
+            if caps.sources().contains(&source) {
+                summary.settings.push(match settings_for(&caps, source) {
+                    Ok(settings) => describe_settings(&settings),
+                    Err(message) => format!("{source:?}: {message}"),
+                });
+            }
+        }
+        summary.settings.push(
+            "format: chosen by the driver, as the public Settings has no format option; each file names its format".into(),
+        );
         if caps.sources().contains(&Source::Glass) {
-            checks.push(glass(&scanner, &caps, &root)?);
+            summary.checks.push(glass(&scanner, &caps, &root)?);
         } else {
-            checks.push(not_run("glass page returned and complete", "the device offers no flatbed"));
+            summary.checks.push(not_run(GLASS_PAGE, "the device offers no flatbed"));
         }
         if caps.sources().contains(&Source::Feeder) {
-            checks.extend(feeder(&scanner, &caps, &root)?);
+            summary.checks.extend(feeder(&scanner, &caps, &root)?);
         } else {
-            checks.push(not_run("feeder: first page returned after the cancel", "the device offers no feeder"));
+            summary.checks.push(not_run(FEEDER_FIRST_PAGE, "the device offers no feeder"));
         }
-        checks.push(released(&id, &name));
-        Ok(Summary { started, device, checks })
+        summary.checks.push(released(&id, &name));
+        Ok(())
     }
 
     fn not_run(name: &'static str, detail: &str) -> Check {
-        Check { name, verdict: Verdict::NotChecked, detail: detail.to_owned() }
+        Check::new(name, Verdict::NotChecked, detail)
     }
 
     /// The chosen device's (id, name): the only one whose name or id contains `filter` (ignoring case), else the one the
-    /// operator picks by number.
+    /// operator picks by number. The id is not printed; its shortened SHA-256 identifies each device in the list.
     fn choose(devices: &[(String, String)], filter: Option<String>) -> Result<(String, String), String> {
         for (number, (id, name)) in devices.iter().enumerate() {
-            println!("  {}. {name} [{id}]", number + 1);
+            println!("  {}. {name} (device id sha256 {})", number + 1, short_id(id));
         }
         let needle = filter.map(|text| text.to_lowercase());
         let matching: Vec<usize> = devices
@@ -173,13 +298,13 @@ mod check {
 
     fn scratch_folder() -> Result<PathBuf, String> {
         let root = std::env::temp_dir().join(format!("craft-wia-check-{}", Utc::now().format("%Y%m%d-%H%M%S")));
-        std::fs::create_dir_all(&root).map_err(|e| format!("could not create {}: {e}", root.display()))?;
+        std::fs::create_dir_all(&root).map_err(|e| format!("could not create the scan folder: {e}"))?;
         Ok(root)
     }
 
     fn make_folder(root: &Path, label: &str) -> Result<PathBuf, String> {
         let folder = root.join(label);
-        std::fs::create_dir_all(&folder).map_err(|e| format!("could not create {}: {e}", folder.display()))?;
+        std::fs::create_dir_all(&folder).map_err(|e| format!("could not create the {label} folder: {e}"))?;
         Ok(folder)
     }
 
@@ -215,31 +340,26 @@ mod check {
 
     /// A source that could not be scanned at all: its line is a FAIL, and the run goes on to the rest.
     fn unscanned(name: &'static str, message: String) -> Check {
-        Check { name, verdict: Verdict::Fail, detail: message }
+        Check::new(name, Verdict::Fail, message)
     }
 
     fn glass(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Check, String> {
         pause("Place one page face down on the glass.")?;
-        Ok(glass_scan(scanner, caps, root).unwrap_or_else(|message| unscanned("glass page returned and complete", message)))
+        Ok(glass_scan(scanner, caps, root).unwrap_or_else(|message| unscanned(GLASS_PAGE, message)))
     }
 
     fn glass_scan(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Check, String> {
         let settings = settings_for(caps, Source::Glass)?;
-        println!("{} glass scan: {:?}, {} dpi, {:?}", now(), settings.colour, settings.dpi, settings.paper);
+        println!("{} glass scan: {}", now(), describe_settings(&settings));
         let run = scan_once(scanner, settings, &make_folder(root, "glass")?, false)?;
         println!("  completed files reported by the driver: {}", run.completed);
         let check = match &run.result {
             Ok(scan) => {
                 print_warning(scan.warning.as_deref());
-                println!("  returned {} page(s); stop: {:?}", scan.files.len(), scan.stop);
-                if scan.files.is_empty() {
-                    Check { name: "glass page returned and complete", verdict: Verdict::Fail, detail: "no page was returned".into() }
-                } else {
-                    let (verdict, detail) = judge(&scan.files);
-                    Check { name: "glass page returned and complete", verdict, detail }
-                }
+                println!("  returned {} file(s); stop: {:?}", scan.files.len(), scan.stop);
+                judged(GLASS_PAGE, &digests_of(&scan.files), "returned")
             }
-            Err(error) => Check { name: "glass page returned and complete", verdict: Verdict::Fail, detail: error.to_string() },
+            Err(error) => Check::new(GLASS_PAGE, Verdict::Fail, error.to_string()),
         };
         println!("{} glass scan ended", now());
         Ok(check)
@@ -253,30 +373,38 @@ mod check {
     fn feeder_scan(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Vec<Check>, String> {
         let settings = settings_for(caps, Source::Feeder)?;
         let folder = make_folder(root, "feeder")?;
-        println!("{} feeder scan: {:?}, {} dpi, {:?}", now(), settings.colour, settings.dpi, settings.paper);
+        println!("{} feeder scan: {}", now(), describe_settings(&settings));
         let run = scan_once(scanner, settings, &folder, true)?;
         println!("{} feeder scan ended; completed files reported by the driver: {}", now(), run.completed);
         wait_for_scan_folders(&folder);
         let mut checks = vec![first_page(&run)];
-        if let Ok(scan) = &run.result {
-            print_warning(scan.warning.as_deref());
-            println!("  returned {} page(s); stop: {:?}", scan.files.len(), scan.stop);
-            let (verdict, detail) = if scan.files.is_empty() { (Verdict::Fail, "no page was returned".to_owned()) } else { judge(&scan.files) };
-            checks.push(Check { name: "feeder: returned pages complete", verdict, detail });
-        }
-        checks.push(kept_for_recovery_check(&folder));
+        let returned = match &run.result {
+            Ok(scan) => {
+                print_warning(scan.warning.as_deref());
+                println!("  returned {} file(s); stop: {:?}", scan.files.len(), scan.stop);
+                digests_of(&scan.files)
+            }
+            Err(_) => Vec::new(),
+        };
+        checks.push(judged(FEEDER_RETURNED, &returned, "returned"));
+        let (kept_result, kept) = kept_check(&folder);
+        checks.push(kept_result);
+        checks.push(incomplete_check(&returned, &kept));
         checks.push(folders_free(&folder));
         Ok(checks)
     }
 
     /// Wait, for up to `SETTLE_LIMIT`, while a `craft-scan-` folder under `folder` is still in use: a job whose stop is
     /// unconfirmed keeps its folder until its watcher lets go. Reports the wait every `PROGRESS_EVERY`. Returns when none
-    /// is in use or the limit is reached; `folders_free` then reports any still in use.
+    /// is in use, when the limit is reached, or when the folders cannot be listed; `folders_free` then reports which.
     fn wait_for_scan_folders(folder: &Path) {
         let started = Instant::now();
         let mut next_report = PROGRESS_EVERY;
         loop {
-            let busy = named_in(folder, "craft-scan-").iter().filter(|scan| windows_scan::scan_folder_in_use(scan)).count();
+            let Ok(scans) = named_in(folder, "craft-scan-") else {
+                return;
+            };
+            let busy = scans.iter().filter(|scan| windows_scan::scan_folder_in_use(scan)).count();
             let elapsed = started.elapsed();
             if busy == 0 || elapsed >= SETTLE_LIMIT {
                 return;
@@ -301,57 +429,80 @@ mod check {
             }
             Ok(scan) => (Verdict::Pass, format!("{} page(s) returned, stop: {:?}", scan.files.len(), scan.stop)),
         };
-        Check { name: FEEDER_FIRST_PAGE, verdict, detail }
+        Check::new(FEEDER_FIRST_PAGE, verdict, detail)
     }
 
-    /// Whether the pages kept for recovery are whole. Without a `craft-recovery-` folder nothing was kept to check.
-    fn kept_for_recovery_check(folder: &Path) -> Check {
-        let name = "feeder: kept for recovery complete (no incomplete page offered)";
-        let folders = named_in(folder, "craft-recovery-");
-        if folders.is_empty() {
-            return Check { name, verdict: Verdict::NotChecked, detail: "no recovery folder was made, so nothing was kept to check".to_owned() };
-        }
-        match kept_for_recovery(&folders) {
-            Ok(retained) => {
-                println!("Kept for recovery: {} file(s)", retained.len());
-                let (verdict, detail) = if retained.is_empty() {
-                    (Verdict::Pass, "no page was kept for recovery".to_owned())
-                } else {
-                    judge(&retained)
-                };
-                Check { name, verdict, detail }
+    /// The files kept for recovery under `folder`. Without a `craft-recovery-` folder nothing was kept to check; an
+    /// unreadable folder fails, as pages kept there may be unseen.
+    fn kept_check(folder: &Path) -> (Check, Vec<Digest>) {
+        const NAME: &str = "feeder: kept for recovery";
+        let folders = match named_in(folder, "craft-recovery-") {
+            Ok(folders) => folders,
+            Err(message) => {
+                let detail = format!("could not list the recovery folders, so kept pages are not checked: {message}");
+                return (Check::new(NAME, Verdict::Fail, detail), Vec::new());
             }
-            Err(message) => Check { name, verdict: Verdict::Fail, detail: format!("could not read the recovery folder: {message}") },
-        }
-    }
-
-    /// The files kept for recovery in the given `craft-recovery-` folders.
-    fn kept_for_recovery(folders: &[PathBuf]) -> Result<Vec<Page>, String> {
-        let mut pages = Vec::new();
-        for folder in folders {
-            pages.extend(read_folder(folder)?);
-        }
-        Ok(pages)
-    }
-
-    /// Whether every scan folder under `root` has been released by its job.
-    fn folders_free(root: &Path) -> Check {
-        let folders = named_in(root, "craft-scan-");
-        let busy: Vec<String> = folders.iter().filter(|folder| windows_scan::scan_folder_in_use(folder)).map(|folder| display_name(folder)).collect();
-        let (verdict, detail) = if busy.is_empty() {
-            (Verdict::Pass, format!("{} scan folder(s), none in use", folders.len()))
-        } else {
-            (Verdict::Fail, format!("still in use: {}", busy.join(", ")))
         };
-        Check { name: "feeder: scan folder released after the job ended", verdict, detail }
+        if folders.is_empty() {
+            return (Check::new(NAME, Verdict::NotChecked, "no recovery folder was made, so nothing was kept to check"), Vec::new());
+        }
+        match read_kept(&folders) {
+            Err(message) => {
+                let detail = format!("could not read the recovery folder, so kept pages are not checked: {message}");
+                (Check::new(NAME, Verdict::Fail, detail), Vec::new())
+            }
+            Ok(kept) if kept.is_empty() => {
+                (Check::new(NAME, Verdict::NotChecked, "a recovery folder was made but holds no file, so nothing kept was checked"), kept)
+            }
+            Ok(kept) => (judged(NAME, &kept, "kept for recovery"), kept),
+        }
     }
 
-    /// Whether the device opens again, which needs its job's lease to be released.
+    /// Whether an incomplete file was seen among those returned or kept. That is evidence an incomplete page occurred;
+    /// its absence is not evidence that none did, so the check is NOT CHECKED unless it is found.
+    fn incomplete_check(returned: &[Digest], kept: &[Digest]) -> Check {
+        const NAME: &str = "feeder: incomplete page from the cancel";
+        let seen: Vec<&str> =
+            returned.iter().chain(kept).filter(|digest| digest.end_marker == Some(false)).map(|digest| digest.name.as_str()).collect();
+        if seen.is_empty() {
+            let detail = format!(
+                "none among the {} returned or kept file(s); whether the cancel left an incomplete page that was neither returned nor kept is not checked",
+                returned.len() + kept.len()
+            );
+            Check::new(NAME, Verdict::NotChecked, detail)
+        } else {
+            Check::new(NAME, Verdict::Fail, format!("incomplete file(s) among those returned or kept: {}", seen.join(", ")))
+        }
+    }
+
+    /// Whether every scan folder under `root` has been released by its job. A listing that finds none, or cannot be read,
+    /// is not a release.
+    fn folders_free(root: &Path) -> Check {
+        const NAME: &str = "feeder: scan folder released after the job ended";
+        let folders = match named_in(root, "craft-scan-") {
+            Ok(folders) => folders,
+            Err(message) => {
+                let detail = format!("could not list the scan folders, so the release is not checked: {message}");
+                return Check::new(NAME, Verdict::NotChecked, detail);
+            }
+        };
+        if folders.is_empty() {
+            return Check::new(NAME, Verdict::NotChecked, "no scan folder was found, so the release is not checked");
+        }
+        let busy: Vec<String> = folders.iter().filter(|folder| windows_scan::scan_folder_in_use(folder)).map(|folder| display_name(folder)).collect();
+        if busy.is_empty() {
+            Check::new(NAME, Verdict::Pass, format!("{} scan folder(s), none in use", folders.len()))
+        } else {
+            Check::new(NAME, Verdict::Fail, format!("still in use: {}", busy.join(", ")))
+        }
+    }
+
+    /// Whether the device opens again after the scans.
     fn released(id: &str, name: &str) -> Check {
-        let check_name = "device released after the scans";
+        const NAME: &str = "device opens again after the scans";
         match WindowsScanner::open(id, name) {
-            Ok(_) => Check { name: check_name, verdict: Verdict::Pass, detail: "the device opens again".into() },
-            Err(error) => Check { name: check_name, verdict: Verdict::Fail, detail: format!("the device did not open again: {error}") },
+            Ok(_) => Check::new(NAME, Verdict::Pass, "the device opens again"),
+            Err(error) => Check::new(NAME, Verdict::Fail, format!("the device did not open again: {error}")),
         }
     }
 
@@ -361,66 +512,135 @@ mod check {
         }
     }
 
-    /// Print each page with its size, SHA-256 and whether its file ends whole, and give the verdict on them all.
-    fn judge(pages: &[Page]) -> (Verdict, String) {
-        let mut verdict = Verdict::Pass;
-        for (name, bytes) in pages {
-            let (format, whole) = complete(bytes);
-            let state = match whole {
-                Some(true) => "ends whole",
-                Some(false) => "INCOMPLETE",
-                None => "format not checked",
-            };
-            println!("  {name}  {} bytes  sha256 {}  {format}  {state}", bytes.len(), sha256_hex(bytes));
-            verdict = match (verdict, whole) {
-                (_, Some(false)) => Verdict::Fail,
-                (Verdict::Pass, None) => Verdict::NotChecked,
-                (current, _) => current,
-            };
-        }
-        let detail = format!("{} page(s); each shown above with its SHA-256", pages.len());
-        (verdict, detail)
-    }
-
-    /// The format of a file, and whether it ends as a whole image or document (`None` for a format not read here).
-    fn complete(bytes: &[u8]) -> (&'static str, Option<bool>) {
-        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            ("PNG", Some(bytes.ends_with(b"IEND\xaeB`\x82")))
-        } else if bytes.starts_with(&[0xff, 0xd8]) {
-            ("JPEG", Some(bytes.ends_with(&[0xff, 0xd9])))
-        } else if bytes.starts_with(b"%PDF") {
-            let tail = &bytes[bytes.len().saturating_sub(1024)..];
-            ("PDF", Some(tail.windows(5).any(|window| window == b"%%EOF")))
-        } else {
-            ("unknown", None)
-        }
-    }
-
-    fn named_in(root: &Path, prefix: &str) -> Vec<PathBuf> {
-        std::fs::read_dir(root)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.is_dir() && display_name(path).starts_with(prefix))
+    /// Digests of files the library returned, whose bytes are already in memory.
+    fn digests_of(files: &[(String, Vec<u8>)]) -> Vec<Digest> {
+        files
+            .iter()
+            .map(|(name, bytes)| {
+                let mut hashing = Hashing::new();
+                for chunk in bytes.chunks(CHUNK) {
+                    hashing.feed(chunk);
+                }
+                hashing.finish(name.clone())
+            })
             .collect()
+    }
+
+    /// Digest a file on disk, reading it in chunks of `CHUNK` bytes.
+    fn digest_file(path: &Path) -> Result<Digest, String> {
+        let name = display_name(path);
+        let mut file = std::fs::File::open(path).map_err(|e| format!("could not open {name}: {e}"))?;
+        let mut hashing = Hashing::new();
+        let mut buffer = vec![0u8; CHUNK];
+        loop {
+            match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => hashing.feed(&buffer[..read]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(format!("could not read {name}: {error}")),
+            }
+        }
+        Ok(hashing.finish(name))
+    }
+
+    /// The format a file's first bytes name, and whether its end marker is in its last bytes. Only PNG, JPEG and PDF
+    /// have an end marker read here; TIFF and anything else is named, if at all, with no end marker checked.
+    fn classify(head: &[u8], tail: &[u8]) -> (&'static str, Option<bool>) {
+        if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+            ("PNG", Some(tail.ends_with(b"IEND\xaeB`\x82")))
+        } else if head.starts_with(&[0xff, 0xd8]) {
+            ("JPEG", Some(tail.ends_with(&[0xff, 0xd9])))
+        } else if head.starts_with(b"%PDF") {
+            ("PDF", Some(tail.windows(5).any(|window| window == b"%%EOF")))
+        } else if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
+            ("TIFF", None)
+        } else {
+            ("unidentified", None)
+        }
+    }
+
+    /// A file alone: an incomplete one fails; a PNG or JPEG with its end marker passes, one image per file; any other
+    /// format is not checked for its page count, so it is not a pass.
+    fn file_verdict(digest: &Digest) -> Verdict {
+        match (digest.format, digest.end_marker) {
+            (_, Some(false)) => Verdict::Fail,
+            ("PNG" | "JPEG", Some(true)) => Verdict::Pass,
+            _ => Verdict::NotChecked,
+        }
+    }
+
+    fn file_line(digest: &Digest) -> String {
+        let marker = match digest.end_marker {
+            Some(true) => "end marker present",
+            Some(false) => "END MARKER MISSING (incomplete)",
+            None => "end marker not checked",
+        };
+        let pages = if matches!(digest.format, "PNG" | "JPEG") { "" } else { ", page count NOT CHECKED" };
+        format!("{}  {} bytes  sha256 {}  {}  {marker}{pages}", digest.name, digest.len, digest.sha256, digest.format)
+    }
+
+    /// The verdict on a set of files, printed with one line per file. End markers show only that a file was not cut short.
+    fn judged(name: &'static str, digests: &[Digest], what: &str) -> Check {
+        if digests.is_empty() {
+            return Check::new(name, Verdict::Fail, format!("no file was {what}"));
+        }
+        let verdict = digests.iter().map(file_verdict).fold(Verdict::Pass, Verdict::max);
+        let files: Vec<String> = digests.iter().map(file_line).collect();
+        for line in &files {
+            println!("  {line}");
+        }
+        let mut unchecked: Vec<&str> = digests.iter().filter(|digest| !matches!(digest.format, "PNG" | "JPEG")).map(|digest| digest.format).collect();
+        unchecked.sort_unstable();
+        unchecked.dedup();
+        let mut detail = format!("{} file(s) {what}; end markers show only that a file was not cut short, not that it decodes", digests.len());
+        if !unchecked.is_empty() {
+            detail.push_str(&format!("; page count NOT CHECKED for {}, which can hold several pages", unchecked.join(", ")));
+        }
+        Check { name, verdict, detail, files }
+    }
+
+    /// The folders directly under `root` whose names start with `prefix`. An unreadable `root` is an error, not an empty list.
+    fn named_in(root: &Path, prefix: &str) -> Result<Vec<PathBuf>, String> {
+        let entries = std::fs::read_dir(root).map_err(|e| format!("could not read the scan folder: {e}"))?;
+        let mut folders = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("could not read a folder entry: {e}"))?;
+            let is_dir = entry.file_type().map_err(|e| format!("could not read a folder entry: {e}"))?.is_dir();
+            if is_dir && display_name(&entry.path()).starts_with(prefix) {
+                folders.push(entry.path());
+            }
+        }
+        folders.sort();
+        Ok(folders)
+    }
+
+    /// The files directly in `folder`, in name order. Any entry that cannot be read is an error.
+    fn files_in(folder: &Path) -> Result<Vec<PathBuf>, String> {
+        let entries = std::fs::read_dir(folder).map_err(|e| format!("could not read a recovery folder: {e}"))?;
+        let mut files = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("could not read a recovery entry: {e}"))?;
+            if entry.file_type().map_err(|e| format!("could not read a recovery entry: {e}"))?.is_file() {
+                files.push(entry.path());
+            }
+        }
+        files.sort();
+        Ok(files)
+    }
+
+    /// Every file kept for recovery under the given `craft-recovery-` folders, digested from disk.
+    fn read_kept(folders: &[PathBuf]) -> Result<Vec<Digest>, String> {
+        let mut kept = Vec::new();
+        for folder in folders {
+            for path in files_in(folder)? {
+                kept.push(digest_file(&path)?);
+            }
+        }
+        Ok(kept)
     }
 
     fn display_name(path: &Path) -> String {
         path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
-    }
-
-    fn read_folder(folder: &Path) -> Result<Vec<Page>, String> {
-        let mut pages = Vec::new();
-        for entry in std::fs::read_dir(folder).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            if entry.file_type().map_err(|e| e.to_string())?.is_file() {
-                let bytes = std::fs::read(entry.path()).map_err(|e| e.to_string())?;
-                pages.push((display_name(&entry.path()), bytes));
-            }
-        }
-        pages.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(pages)
     }
 
     fn overall(checks: &[Check]) -> &'static str {
@@ -433,38 +653,115 @@ mod check {
         }
     }
 
+    /// `text` with each secret replaced by its stand-in.
+    fn redact(text: &str, secrets: &[(String, &'static str)]) -> String {
+        secrets.iter().fold(text.to_owned(), |text, (secret, stand_in)| {
+            if secret.is_empty() { text } else { text.replace(secret.as_str(), stand_in) }
+        })
+    }
+
     fn print_summary(summary: &Summary) {
+        let secrets = &summary.secrets;
         println!();
         println!("=== WIA hardware check (paste into the PR) ===");
         println!("Started (UTC):  {}", summary.started);
         println!("Finished (UTC): {}", now());
-        println!("Device: {}", summary.device);
-        for check in &summary.checks {
-            println!("{:<12}{}: {}", check.verdict.word(), check.name, check.detail);
+        println!("Revision:       {}", summary.revision);
+        println!("Platform:       {}", summary.platform);
+        println!("Scanner:        {}", redact(&summary.device, secrets));
+        for line in &summary.settings {
+            println!("Settings:       {}", redact(line, secrets));
         }
-        println!("RESULT: {}", overall(&summary.checks));
+        for check in &summary.checks {
+            println!("{:<12}{}: {}", check.verdict.word(), check.name, redact(&check.detail, secrets));
+            for line in &check.files {
+                println!("             {}", redact(line, secrets));
+            }
+        }
+        match &summary.incomplete {
+            Some(message) => println!("RESULT: NOT COMPLETED: {}", redact(message, secrets)),
+            None => println!("RESULT: {}", overall(&summary.checks)),
+        }
         println!("=== end ===");
     }
 
-    /// The SHA-256 of `data` as lowercase hex (FIPS 180-4), in whole blocks and a padded tail.
-    fn sha256_hex(data: &[u8]) -> String {
-        let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-        let (blocks, tail) = data.as_chunks::<64>();
-        for block in blocks {
-            compress(&mut h, block);
+    /// Known SHA-256 values: the empty input; "abc" fed in two pieces, so the streaming path is checked; and the 56-byte
+    /// NIST message, whose padding needs a second final block. A mismatch means every digest here is wrong, so no scan is made.
+    fn digest_self_check() -> Check {
+        const NAME: &str = "SHA-256 self-check (empty input, \"abc\" in two pieces, 56-byte NIST message)";
+        const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        const NIST_56: &str = "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1";
+        let mut abc = Sha256::new();
+        abc.update(b"a");
+        abc.update(b"bc");
+        let nist = sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+        if sha256_hex(b"") == EMPTY && abc.finish() == ABC && nist == NIST_56 {
+            Check::new(NAME, Verdict::Pass, "matches the published values")
+        } else {
+            Check::new(NAME, Verdict::Fail, "does not match the published values, so the digests are not trusted and no scan was made")
         }
-        // The 0x80 byte, zeros, then the length in bits: one final block, or two when the tail leaves no room for the length.
-        let mut last = [0u8; 128];
-        last[..tail.len()].copy_from_slice(tail);
-        last[tail.len()] = 0x80;
-        let end = if tail.len() < 56 { 64 } else { 128 };
-        let bits = (data.len() as u64).wrapping_mul(8);
-        last[end - 8..end].copy_from_slice(&bits.to_be_bytes());
-        for block in last[..end].as_chunks::<64>().0 {
-            compress(&mut h, block);
-        }
-        h.iter().map(|word| format!("{word:08x}")).collect()
     }
+
+    /// The SHA-256 of `data` as lowercase hex.
+    fn sha256_hex(data: &[u8]) -> String {
+        let mut sha = Sha256::new();
+        sha.update(data);
+        sha.finish()
+    }
+
+    /// SHA-256 (FIPS 180-4), fed in pieces so a file is hashed in chunks of any size.
+    struct Sha256 {
+        state: [u32; 8],
+        block: [u8; 64],
+        filled: usize,
+        length: u64,
+    }
+
+    impl Sha256 {
+        fn new() -> Self {
+            Self { state: H0, block: [0; 64], filled: 0, length: 0 }
+        }
+
+        fn update(&mut self, mut data: &[u8]) {
+            self.length = self.length.wrapping_add(data.len() as u64);
+            if self.filled > 0 {
+                let take = (64 - self.filled).min(data.len());
+                self.block[self.filled..self.filled + take].copy_from_slice(&data[..take]);
+                self.filled += take;
+                data = &data[take..];
+                if self.filled < 64 {
+                    return;
+                }
+                let block = self.block;
+                compress(&mut self.state, &block);
+                self.filled = 0;
+            }
+            let (blocks, rest) = data.as_chunks::<64>();
+            for block in blocks {
+                compress(&mut self.state, block);
+            }
+            self.block[..rest.len()].copy_from_slice(rest);
+            self.filled = rest.len();
+        }
+
+        fn finish(mut self) -> String {
+            let bits = self.length.wrapping_mul(8);
+            let mut last = [0u8; 128];
+            last[..self.filled].copy_from_slice(&self.block[..self.filled]);
+            last[self.filled] = 0x80;
+            // The padding is one final block, or two when the tail leaves no room for the 8-byte length.
+            let end = if self.filled < 56 { 64 } else { 128 };
+            last[end - 8..end].copy_from_slice(&bits.to_be_bytes());
+            for block in last[..end].as_chunks::<64>().0 {
+                compress(&mut self.state, block);
+            }
+            self.state.iter().map(|word| format!("{word:08x}")).collect()
+        }
+    }
+
+    /// SHA-256's initial hash values: the first 32 bits of the fractional parts of the square roots of the first 8 primes.
+    const H0: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
 
     fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
         let mut w = [0u32; 64];
