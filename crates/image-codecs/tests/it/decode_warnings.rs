@@ -533,3 +533,259 @@ fn fits_source_probe_preserves_nonimage_payload_and_allows_empty_extensions() {
         assert_eq!(has_unretained_source_data(&bytes).unwrap(), data, "empty primary versus skipped one-dimensional payload");
     }
 }
+
+// ---------------------------------------------------------------------------
+// A PNG cut off inside its image data
+// ---------------------------------------------------------------------------
+
+const PNG_TRUNCATED: DecodeWarning = DecodeWarning::Truncated { format: Format::Png };
+
+fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut crc = flate2::Crc::new();
+    crc.update(kind);
+    crc.update(data);
+    [&(data.len() as u32).to_be_bytes()[..], kind, data, &crc.sum().to_be_bytes()].concat()
+}
+
+/// A `side`×`side` PNG of colour type `color` at `depth` bits, `extra` chunks (PLTE, tRNS) before
+/// its one IDAT of `zlib`.
+fn png_file(side: u32, color: u8, depth: u8, extra: &[Vec<u8>], zlib: &[u8]) -> Vec<u8> {
+    let ihdr = [&side.to_be_bytes()[..], &side.to_be_bytes(), &[depth, color, 0, 0, 0]].concat();
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    out.extend(png_chunk(b"IHDR", &ihdr));
+    extra.iter().for_each(|c| out.extend_from_slice(c));
+    out.extend(png_chunk(b"IDAT", zlib));
+    out.extend(png_chunk(b"IEND", &[]));
+    out
+}
+
+/// Rows of noise behind filter byte 0; palette indices stay below 4.
+fn png_rows(side: u32, color: u8, depth: u8, seed: u64) -> Vec<Vec<u8>> {
+    let channels = [1, 0, 3, 1, 2, 0, 4][usize::from(color)];
+    let len = (side as usize * channels * usize::from(depth)).div_ceil(8);
+    let mut rng = Rng::new(seed);
+    (0..side).map(|_| std::iter::once(0).chain((0..len).map(|_| rng.next_u64() as u8 & if color == 3 { 3 } else { 0xFF })).collect()).collect()
+}
+
+fn zlib(raw: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    z.write_all(raw).unwrap();
+    z.finish().unwrap()
+}
+
+/// Where the IDAT data starts, and how long it is.
+fn idat(png: &[u8]) -> (usize, usize) {
+    let i = png.windows(4).position(|w| w == b"IDAT").unwrap();
+    (i + 4, u32::from_be_bytes(png[i - 4..i].try_into().unwrap()) as usize)
+}
+
+/// The first 4-entry palette colour is not black, so a fill that leaks index 0 shows.
+fn plte() -> Vec<u8> {
+    png_chunk(b"PLTE", &[200, 100, 50, 10, 20, 30, 40, 50, 60, 70, 80, 90])
+}
+
+#[test]
+fn a_png_cut_off_in_its_image_data_keeps_its_rows_and_fills_the_rest() {
+    let trns_gray = png_chunk(b"tRNS", &[0, 7]);
+    let trns_index = png_chunk(b"tRNS", &[0, 128]);
+    let cases = [
+        ("gray8", 0, 8, vec![], ChannelLayout::Gray),
+        ("gray1", 0, 1, vec![], ChannelLayout::Gray),
+        ("gray8 tRNS", 0, 8, vec![trns_gray], ChannelLayout::GrayA),
+        ("gray-alpha", 4, 8, vec![], ChannelLayout::GrayA),
+        ("rgb8", 2, 8, vec![], ChannelLayout::Rgb),
+        ("rgb16", 2, 16, vec![], ChannelLayout::Rgb),
+        ("rgba8", 6, 8, vec![], ChannelLayout::Rgba),
+        ("palette", 3, 8, vec![plte()], ChannelLayout::Rgb),
+        ("palette tRNS", 3, 8, vec![plte(), trns_index], ChannelLayout::Rgba),
+    ];
+    for (name, color, depth, extra, layout) in cases {
+        let whole = png_file(64, color, depth, &extra, &zlib(&png_rows(64, color, depth, 7).concat()));
+        let full = decode(&whole).unwrap();
+        assert_eq!((full.layout(), full.warnings.as_slice()), (layout, &[][..]), "{name}");
+        let (at, len) = idat(&whole);
+        let cut = decode(&whole[..at + len / 2]).unwrap();
+        assert_eq!(cut.warnings, [PNG_TRUNCATED], "{name}");
+        assert_eq!((cut.dimensions(), cut.layout(), cut.sample_type()), (full.dimensions(), layout, full.sample_type()), "{name}");
+        let line = full.data().len() / 64;
+        let (got, want): (Vec<_>, Vec<_>) = (cut.data().chunks(line).collect(), full.data().chunks(line).collect());
+        let kept = got.iter().zip(&want).take_while(|(a, b)| a == b).count();
+        assert!(kept > 0 && kept < 64, "{name}: {kept} rows kept");
+        // Zero samples: opaque black without alpha, transparent with it (never palette entry 0).
+        assert!(got[kept..].iter().all(|row| row.iter().all(|&v| v == 0)), "{name}: rows past the cut are filled");
+    }
+}
+
+#[test]
+fn damaged_png_image_data_stays_an_error() {
+    // A bad filter byte on row 20, cut off well past it: damage, not truncation.
+    let mut rows = png_rows(64, 0, 8, 3);
+    let good = png_file(64, 0, 8, &[], &zlib(&rows.concat()));
+    rows[20][0] = 9;
+    let bad = png_file(64, 0, 8, &[], &zlib(&rows.concat()));
+    let (at, len) = idat(&bad);
+    assert_eq!(decode(&good[..at + len * 3 / 4]).unwrap().warnings, [PNG_TRUNCATED], "the same cut of good data decodes");
+    assert!(decode(&bad[..at + len * 3 / 4]).is_err(), "a bad filter byte");
+
+    // One whole row, then a filter byte and eight samples of the next, cut off inside a stored
+    // block: a bad filter byte in the unfinished row is damage too.
+    let rows = png_rows(64, 0, 8, 4);
+    for (filter, cut_ok) in [(0, true), (9, false)] {
+        let raw = [&rows[0][..], &[filter], &rows[1][1..9]].concat();
+        let block = [&[0x78, 0x01, 0x00][..], &130u16.to_le_bytes(), &(!130u16).to_le_bytes(), &raw].concat();
+        let png = png_file(64, 0, 8, &[], &[&block[..], &[0; 64]].concat());
+        let (at, _) = idat(&png);
+        let got = decode(&png[..at + block.len()]);
+        assert_eq!(got.as_ref().ok().map(|img| img.warnings.clone()), cut_ok.then(|| vec![PNG_TRUNCATED]), "filter {filter} in the cut row");
+    }
+
+    // png holds back inflated output (here it stops at row 504 on some cuts), so it can stop rows
+    // short of what a cut file holds: a bad filter byte in a row past the last one png delivered is
+    // damage too.
+    let mut rows: Vec<Vec<u8>> = (0..600).map(|_| [&[0][..], &[1; 64]].concat()).collect();
+    rows[510][0] = 9;
+    let bad_at = 510 * 65;
+    for level in [1, 6, 9] {
+        use std::io::Write;
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(level));
+        z.write_all(&rows.concat()).unwrap();
+        let ihdr = [&64u32.to_be_bytes()[..], &600u32.to_be_bytes(), &[8, 0, 0, 0, 0]].concat();
+        let idat_chunk = png_chunk(b"IDAT", &z.finish().unwrap());
+        let bad = [&b"\x89PNG\r\n\x1a\n"[..], &png_chunk(b"IHDR", &ihdr), &idat_chunk, &png_chunk(b"IEND", &[])].concat();
+        let (at, len) = idat(&bad);
+        let mut errors = 0;
+        for n in 1..len {
+            let mut inflate = flate2::Decompress::new(true);
+            let _ = inflate.decompress(&bad[at..at + n], &mut vec![0; 1 << 20], flate2::FlushDecompress::None);
+            let holds_bad_row = inflate.total_out() > bad_at;
+            match decode(&bad[..at + n]) {
+                Ok(_) => assert!(!holds_bad_row, "level {level}, cut at {n}: the bad filter byte passed as truncation"),
+                Err(_) => errors += 1,
+            }
+        }
+        assert!(errors > 0 && errors < len - 1, "level {level}: {errors} of {} cuts fail", len - 1);
+    }
+
+    // Ten rows in a stored block, then a block of the reserved type, cut off after it.
+    let rows = png_rows(64, 0, 8, 5);
+    let raw = rows[..10].concat();
+    let len16 = raw.len() as u16;
+    let stored = [&[0x78, 0x01, 0x00][..], &len16.to_le_bytes(), &(!len16).to_le_bytes(), &raw].concat();
+    let ok = png_file(64, 0, 8, &[], &[&stored[..], &[0; 64]].concat());
+    let (at, _) = idat(&ok);
+    assert_eq!(decode(&ok[..at + stored.len()]).unwrap().warnings, [PNG_TRUNCATED], "ten rows then the end of the file");
+    let reserved = png_file(64, 0, 8, &[], &[&stored[..], &[0x07], &[0; 64]].concat());
+    assert!(decode(&reserved[..at + stored.len() + 32]).is_err(), "a corrupt deflate stream");
+
+    // Every row, then a block of the reserved type as the last byte the file holds: png holds that
+    // byte back, but it is damage; the same file cut just before it is a clean cut after the rows.
+    let raw = png_rows(64, 0, 8, 6).concat();
+    let len16 = raw.len() as u16;
+    let stored = [&[0x78, 0x01, 0x00][..], &len16.to_le_bytes(), &(!len16).to_le_bytes(), &raw].concat();
+    let reserved = png_file(64, 0, 8, &[], &[&stored[..], &[0x07], &[0; 64]].concat());
+    let (at, _) = idat(&reserved);
+    assert_eq!(decode(&reserved[..at + stored.len()]).unwrap().warnings, [PNG_TRUNCATED], "cut right after the last row");
+    assert!(decode(&reserved[..at + stored.len() + 1]).is_err(), "a corrupt deflate block after the last row");
+
+    // Every row decodes, but the image data's CRC is wrong.
+    let mut crc = png_file(64, 0, 8, &[], &zlib(&png_rows(64, 0, 8, 9).concat()));
+    let (at, len) = idat(&crc);
+    crc[at + len] ^= 1;
+    assert!(decode(&crc).is_err(), "a bad IDAT CRC");
+}
+
+/// A very compressible image cut early holds far fewer IDAT bytes than the 1032:1 bound allows for the
+/// whole image, yet still holds whole rows: the bound counts the chunk the file was cut in at its declared length.
+#[test]
+fn a_very_compressible_png_cut_early_keeps_its_rows() {
+    let (w, h) = (1000u32, 800u32);
+    let raw = [vec![0u8], vec![9u8; w as usize * 3]].concat().repeat(h as usize);
+    let ihdr = [&w.to_be_bytes()[..], &h.to_be_bytes(), &[8, 2, 0, 0, 0]].concat();
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    std::io::Write::write_all(&mut z, &raw).unwrap();
+    let whole = [&b"\x89PNG\r\n\x1a\n"[..], &png_chunk(b"IHDR", &ihdr), &png_chunk(b"IDAT", &z.finish().unwrap()), &png_chunk(b"IEND", &[])].concat();
+    let (at, len) = idat(&whole);
+    let cut = &whole[..at + len / 10];
+    assert!(len / 10 < w as usize * h as usize * 3 / 1032, "the cut data alone is below the inflate bound");
+    let img = decode(cut).unwrap();
+    assert_eq!((img.dimensions(), img.warnings.as_slice()), ((w, h), &[PNG_TRUNCATED][..]));
+    assert_eq!(&img.data()[..3], &[9, 9, 9]);
+    assert!(img.data().ends_with(&[0, 0, 0]));
+}
+
+/// The chunk header of a cut file declares the whole image data, which lifts the inflate bound; the few rows the
+/// held bytes decode to must still be in proportion to the image they are asked to fill.
+#[test]
+fn a_tiny_png_cut_early_does_not_fill_a_huge_image() {
+    let side = 8192u32;
+    let raw = vec![0u8; (side as usize + 1) * side as usize];
+    let whole = png_file(side, 0, 8, &[], &zlib(&raw));
+    let (at, _) = idat(&whole);
+    assert!(decode(&whole[..at + 200]).is_err(), "a few hundred bytes must not make an 8192-row image");
+}
+
+#[test]
+fn a_png_cut_off_before_its_first_row_stays_an_error() {
+    let whole = png_file(64, 2, 8, &[], &zlib(&png_rows(64, 2, 8, 1).concat()));
+    let (at, _) = idat(&whole);
+    assert!(decode(&whole[..at]).is_err(), "cut right after the IDAT tag");
+    assert!(decode(&whole[..at + 8]).is_err(), "less than one row of data");
+}
+
+#[test]
+fn every_prefix_of_a_png_decodes_or_errors() {
+    for (color, depth, extra) in [(0, 1, vec![]), (2, 16, vec![]), (6, 8, vec![]), (3, 8, vec![plte(), png_chunk(b"tRNS", &[0])])] {
+        let whole = png_file(8, color, depth, &extra, &zlib(&png_rows(8, color, depth, 11).concat()));
+        let full = decode(&whole).unwrap();
+        for n in 0..whole.len() {
+            if let Ok(img) = decode_as(Format::Png, &whole[..n]) {
+                assert_eq!(img.dimensions(), full.dimensions(), "colour {color}, {n} bytes");
+                assert!(img.warnings == [PNG_TRUNCATED] || img.data() == full.data(), "colour {color}, {n} bytes: silently different pixels");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cut_off_png_decoded_in_steps_fills_its_missing_rows_a_step_at_a_time() {
+    let whole = png_file(64, 0, 8, &[], &zlib(&png_rows(64, 0, 8, 13).concat()));
+    let (at, len) = idat(&whole);
+    let cut = &whole[..at + len / 2];
+    let once = decode(cut).unwrap();
+    let mut rows = PngDecodeRows::new(cut, &Limits::default()).unwrap();
+    let mut steps = 0;
+    let stepped = loop {
+        steps += 1;
+        if let Some(img) = rows.step(&mut || false).unwrap() {
+            break img;
+        }
+        assert!(steps < 1000, "the decoder never finished");
+    };
+    // A caller that yields after every row gets every row in its own step, the filled ones too.
+    assert!(steps >= 64, "{steps} steps for 64 rows");
+    assert_eq!((stepped.data(), stepped.warnings.as_slice()), (once.data(), &[PNG_TRUNCATED][..]));
+}
+
+#[test]
+fn checking_a_large_cut_off_png_never_blocks_a_step() {
+    // The check of the data png didn't deliver inflates the image data again from its start: a
+    // caller that yields after every step gets it spread over steps, never a MiB of it in one.
+    let side = 2048;
+    let whole = png_file(side, 0, 8, &[], &zlib(&png_rows(side, 0, 8, 17).concat()));
+    let (at, len) = idat(&whole);
+    let cut = &whole[..at + len * 9 / 10];
+    let mut inflate = flate2::Decompress::new(true);
+    let _ = inflate.decompress(&cut[at..], &mut vec![0; 8 << 20], flate2::FlushDecompress::None);
+    let mut rows = PngDecodeRows::new(cut, &Limits::default()).unwrap();
+    let mut steps = 0u64;
+    let img = loop {
+        steps += 1;
+        if let Some(img) = rows.step(&mut || false).unwrap() {
+            break img;
+        }
+    };
+    assert_eq!(img.warnings, [PNG_TRUNCATED]);
+    let checked = inflate.total_out();
+    assert!(steps - u64::from(side) >= checked / (1 << 20), "{steps} steps for {side} rows and {checked} bytes to check");
+}

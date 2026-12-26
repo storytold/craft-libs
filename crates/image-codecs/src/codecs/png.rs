@@ -16,23 +16,120 @@ const METERS_PER_INCH: f32 = 0.0254;
 /// Deflate's largest expansion: a 258-byte match coded in two bits, 1032 bytes out per byte in.
 const MAX_DEFLATE_RATIO: u64 = 1032;
 
-/// The bytes of the file's first run of IDAT chunks, as much of each chunk as the file holds. The image is inflated
+/// The data of the file's first run of IDAT chunks, as much of each chunk as the file holds. The image is inflated
 /// from these alone: ancillary chunks (text, ICC, an unused trailing run) hold no pixels, and the decoder refuses
 /// an IDAT after other chunks.
-fn idat_bytes(b: &[u8]) -> u64 {
-    let (mut p, mut total, mut in_run) = (8usize, 0u64, false);
-    while let (Some(len), Some(kind)) = (b.get(p..p.saturating_add(4)), b.get(p.saturating_add(4)..p.saturating_add(8))) {
-        let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
-        let data = p.saturating_add(8);
-        if kind == b"IDAT" {
-            in_run = true;
-            total = total.saturating_add(len.min(b.len().saturating_sub(data)) as u64);
-        } else if in_run {
-            break;
+fn idat_chunks(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+    idat_chunks_declared(b).map(|(data, _)| data)
+}
+
+/// [`idat_chunks`], each with the length its chunk header declares (more than the data held, for a chunk the file ends in).
+fn idat_chunks_declared(b: &[u8]) -> impl Iterator<Item = (&[u8], u64)> {
+    idat_chunks_from(b, 8).map(|(_, data, declared)| (data, declared))
+}
+
+/// [`idat_chunks_declared`] from the chunk header at `p` (the signature's end, or an IDAT chunk's header), each with
+/// its header's position: a resumed walk never parses the chunks before `p` again.
+fn idat_chunks_from(b: &[u8], mut p: usize) -> impl Iterator<Item = (usize, &[u8], u64)> {
+    let mut in_run = false;
+    std::iter::from_fn(move || {
+        while let (Some(len), Some(kind)) = (b.get(p..p.saturating_add(4)), b.get(p.saturating_add(4)..p.saturating_add(8))) {
+            let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
+            let (at, data) = (p, p.saturating_add(8));
+            p = data.saturating_add(len).saturating_add(4);
+            if kind == b"IDAT" {
+                in_run = true;
+                return Some((at, b.get(data..data.saturating_add(len).min(b.len())).unwrap_or_default(), len as u64));
+            } else if in_run {
+                break;
+            }
         }
-        p = data.saturating_add(len).saturating_add(4);
+        p = usize::MAX;
+        None
+    })
+}
+
+/// How many bytes [`idat_chunks`] holds.
+fn idat_bytes(b: &[u8]) -> u64 {
+    idat_chunks(b).map(|c| c.len() as u64).sum()
+}
+
+/// [`idat_bytes`] with the chunk the file ends in counted at the length its header declares. A file cut off inside its
+/// image data holds only the rows before the cut, so the bytes it holds could not make the whole image, but the chunk
+/// it was cut in was meant to hold more. A header is easily forged, so this lifts the inflate bound only for such a
+/// file; the zero-fill of the rows it lacks is bounded separately, by what the file really holds ([`check_cut_fill`]).
+fn idat_declared_bytes(b: &[u8]) -> u64 {
+    idat_chunks_declared(b).map(|(data, declared)| (data.len() as u64).max(declared)).sum()
+}
+
+/// The most inflated bytes (and compressed bytes read) one [`CutCheck::batch`] handles before it
+/// returns: checking a cut-off file's data never blocks a step much longer than a decoded row does.
+const CUT_CHECK_BATCH: u64 = 256 * 1024;
+
+/// The check of a file cut off inside its image data, resumable across steps. png checks a row's
+/// filter byte only once it delivers the whole row, and it holds back inflated output (and the
+/// last input bytes), so the data a cut file holds may reach rows, or damage, past what png
+/// delivered. This inflates all the IDAT data the file holds again from its start, a bounded batch
+/// at a time, and refuses a damaged deflate stream anywhere in it, or a bad filter byte at a row
+/// start from `next` up to the image's extent. It inflates raw deflate past the zlib header png
+/// already accepted, so the Adler-32, which png ignores, is not checked either.
+struct CutCheck {
+    z: flate2::Decompress,
+    /// The header position of the IDAT chunk inflated next, and how many of its bytes are already used.
+    chunk: usize,
+    offset: usize,
+    /// The zlib header bytes still to skip.
+    header: usize,
+    /// The next row start to check, the bytes per row (filter byte included), and the image's extent.
+    next: u64,
+    row_len: u64,
+    end: u64,
+    scratch: Vec<u8>,
+}
+
+impl CutCheck {
+    fn new(from: u64, row_len: u64, end: u64) -> Self {
+        let z = flate2::Decompress::new(false);
+        Self { z, chunk: 8, offset: 0, header: 2, next: from, row_len: row_len.max(1), end, scratch: vec![0; 32 * 1024] }
     }
-    total
+
+    /// Inflates about [`CUT_CHECK_BATCH`] more bytes of `b`'s image data; `true` once all the file
+    /// holds of it is checked.
+    fn batch(&mut self, b: &[u8]) -> Result<bool, CodecError> {
+        let (start_in, start_out) = (self.z.total_in(), self.z.total_out());
+        for (at, chunk, _) in idat_chunks_from(b, self.chunk) {
+            self.chunk = at;
+            // Until the inflater makes no progress: this also drains output it holds once the chunk is used up.
+            loop {
+                let (before_in, before_out) = (self.z.total_in(), self.z.total_out());
+                if before_out.saturating_sub(start_out) >= CUT_CHECK_BATCH || before_in.saturating_sub(start_in) >= CUT_CHECK_BATCH {
+                    return Ok(false);
+                }
+                let skip = self.header.min(chunk.len().saturating_sub(self.offset));
+                (self.header, self.offset) = (self.header - skip, self.offset.saturating_add(skip));
+                let input = chunk.get(self.offset..).unwrap_or_default();
+                let input = input.get(..input.len().min(self.scratch.len())).unwrap_or_default();
+                let status = self.z.decompress(input, &mut self.scratch, flate2::FlushDecompress::None).map_err(err)?;
+                while self.next < self.z.total_out().min(self.end) {
+                    let i = usize::try_from(self.next.saturating_sub(before_out)).unwrap_or(usize::MAX);
+                    if let Some(&filter @ 5..) = self.scratch.get(i) {
+                        return Err(err(format!("unknown filter method {filter} in the image data the file is cut off in")));
+                    }
+                    self.next = self.next.saturating_add(self.row_len);
+                }
+                let read = usize::try_from(self.z.total_in().saturating_sub(before_in)).unwrap_or(usize::MAX);
+                self.offset = self.offset.saturating_add(read);
+                if status == flate2::Status::StreamEnd {
+                    return Ok(true);
+                }
+                if read == 0 && self.z.total_out() == before_out {
+                    break;
+                }
+            }
+            self.offset = 0;
+        }
+        Ok(true)
+    }
 }
 
 /// The most bytes `idat` bytes of zlib data can inflate to, with the 1 MiB of slack
@@ -45,6 +142,24 @@ fn inflate_capacity(idat: u64) -> u64 {
 fn check_inflatable(image_bytes: u64, idat: u64) -> Result<(), CodecError> {
     if image_bytes > inflate_capacity(idat) {
         return Err(CodecError::LimitExceeded(format!("{idat} bytes of PNG image data cannot make {image_bytes} bytes of image")));
+    }
+    Ok(())
+}
+
+/// How many times the rows a cut-off file decoded its image may have in all, when the data it holds could not make
+/// the whole image by itself.
+const CUT_FILL_ROWS: usize = 16;
+
+/// Refuses to zero-fill the rows a file cut off after `rows` of its `height` rows lacks (`row_len` stored bytes
+/// each) when the image is out of proportion to the data the file really holds: either the `idat` bytes it holds
+/// could inflate to the whole image, or the image is at most [`CUT_FILL_ROWS`] times the rows that decoded. The chunk
+/// header's declared length lifts only `check_inflatable`, and a forged one must not also decide how much is filled.
+fn check_cut_fill(rows: usize, height: usize, row_len: u64, idat: u64) -> Result<(), CodecError> {
+    let image_bytes = (height as u64).saturating_mul(row_len);
+    if image_bytes > inflate_capacity(idat) && height / CUT_FILL_ROWS > rows {
+        return Err(CodecError::LimitExceeded(format!(
+            "{idat} bytes of PNG image data holding {rows} of {height} rows cannot make the rest of the image"
+        )));
     }
     Ok(())
 }
@@ -88,7 +203,7 @@ pub(crate) fn probe(bytes: &[u8], limits: &Limits) -> Result<(u32, u32, Option<V
         limits.check_size(w, h)?;
         idat = idat_bytes(bytes);
         let stored = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(info.bits_per_pixel() as u64).div_ceil(8);
-        check_inflatable(stored, idat)?;
+        check_inflatable(stored, idat_declared_bytes(bytes))?;
     }
     let reader = decoder.read_info().map_err(map_png_err)?;
     if reader.info().interlaced {
@@ -184,6 +299,11 @@ impl<B: AsRef<[u8]>> AsRef<[u8]> for SharedInput<B> {
 ///
 /// An interlaced (Adam7) PNG decodes in a single step: its passes land at stride positions all
 /// over the image, so no row is final before the last pass.
+///
+/// A file cut off inside its image data, after at least one whole row, decodes with
+/// [`DecodeWarning::Truncated`]: the rows that decoded, the rest zero (opaque black, or
+/// transparent when the output has alpha). Damaged data (a bad deflate stream, filter byte or
+/// CRC) stays an error, as does a cut-off interlaced file.
 pub struct PngDecodeRows<B: AsRef<[u8]>> {
     reader: png::Reader<Tracked<SharedInput<B>>>,
     at: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -202,6 +322,14 @@ pub struct PngDecodeRows<B: AsRef<[u8]>> {
     /// For [`PngDecodeRows::step_stream`]: the first row of the group held in `buf`.
     group_start: usize,
     interlaced: bool,
+    /// The image data ended (the file was cut off): the rows from then on are filled with zero
+    /// samples (opaque black, or transparent when it has alpha) without reading the file again.
+    truncated: bool,
+    /// For a file cut off inside a row: the check of the image data png did not deliver, which
+    /// must pass before the image is complete.
+    cut: Option<CutCheck>,
+    /// Every row is decoded (or filled) and the image data read to its end.
+    rows_read: bool,
     images: u64,
     /// The chunks after the pixels: scanned from `text_at` up to `text_end`, a batch at a time,
     /// with `text` keeping what was accepted and the decompressor's state.
@@ -246,9 +374,11 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
             // zlib never beats 1032:1; refuse a file whose IDAT data is too small for the declared
             // image before the output buffer exists. Measured on the stored samples: palette, tRNS
             // and 1, 2 or 4-bit expansion multiply them by up to 32 with no more data, so a sound
-            // bound on the expanded output is no tighter than this one.
+            // bound on the expanded output is no tighter than this one. A file cut off inside its
+            // image data counts the chunk it was cut in at its declared length: the bytes it holds
+            // cover only the rows before the cut.
             let stored = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(info.bits_per_pixel() as u64).div_ceil(8);
-            check_inflatable(stored, idat)?;
+            check_inflatable(stored, idat_declared_bytes(bytes.as_ref()))?;
         }
         let reader = decoder.read_info().map_err(map_png_err)?;
         // APNG: the IDAT image is the first frame, or an extra default image when no fcTL precedes it.
@@ -297,7 +427,8 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
         // doesn't zero-fill the whole image (a stall on the web build). Only as much as the IDAT
         // data can inflate to: a 1-bit image expands up to 32 times, so a few dozen kilobytes may
         // declare gigabytes of output. A real one (a solid or sparse 1-bit image) grows the buffer
-        // as its rows decode; a forged one fails on its first rows without the reservation.
+        // as its rows decode. A forged one that ends early is zero-filled to its declared size
+        // (bounded by `check_inflatable` and the limits) a row at a time, without this reservation.
         let mut buf = Vec::new();
         if reserve {
             let first = size.min(usize::try_from(inflate_capacity(idat)).unwrap_or(usize::MAX));
@@ -319,6 +450,9 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
             rows: 0,
             group_start: 0,
             interlaced,
+            truncated: false,
+            cut: None,
+            rows_read: false,
             images,
             text_at: 8,
             text_end: 0,
@@ -436,25 +570,66 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
                     self.buf.resize(end, 0);
                 }
                 let row = self.buf.get_mut(at..end).ok_or_else(|| err("the image data is longer than the image"))?;
-                self.reader.read_row(row).map_err(map_png_err)?.ok_or_else(|| err("the image data ended early"))?;
-                if self.sample == SampleType::U16 {
-                    to_native_endian(row);
+                // Once the file is cut off, the rows it lacks are zero (opaque black, or
+                // transparent with alpha), one row per turn of this loop like a decoded row: a
+                // large image's fill never blocks a step that `more()` asks to stop.
+                if !self.truncated {
+                    match self.reader.read_row(row) {
+                        Ok(Some(_)) => {
+                            if self.sample == SampleType::U16 {
+                                to_native_endian(row);
+                            }
+                        }
+                        Ok(None) => return Err(err("the image data ended early")),
+                        // A file cut off inside its image data keeps the rows that decoded, as Word
+                        // draws it; damaged data (deflate, filter, checksum) stays an error.
+                        Err(png::DecodingError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof && self.rows > 0 => {
+                            let row_len = self.reader.info().raw_row_length_from_width(self.width) as u64;
+                            check_cut_fill(self.rows, self.height, row_len, idat_bytes(self.bytes.as_ref()))?;
+                            let (from, end) = ((self.rows as u64).saturating_mul(row_len), (self.height as u64).saturating_mul(row_len));
+                            self.cut = Some(CutCheck::new(from, row_len, end));
+                            row.fill(0);
+                            self.truncated = true;
+                        }
+                        Err(e) => return Err(map_png_err(e)),
+                    }
                 }
                 self.rows += 1;
                 if self.rows < self.height && !more() {
                     return Ok(None);
                 }
             }
-            if !self.interlaced {
+            if !self.interlaced && !self.rows_read {
+                self.rows_read = true;
                 #[cfg(test)]
                 {
                     self.pixel_finalizations += 1;
                 }
-                // No row is left: this reads on to the end of the image data.
-                if self.reader.read_row(&mut []).map_err(map_png_err)?.is_some() {
-                    return Err(err("the image has more rows than its header declares"));
+                // No row is left: this reads on to the end of the image data, which a file cut
+                // off right after its last row doesn't reach.
+                if !self.truncated {
+                    match self.reader.read_row(&mut []) {
+                        Ok(None) => {}
+                        Ok(Some(_)) => return Err(err("the image has more rows than its header declares")),
+                        // png may hold back the last bytes the file holds: the deflate data is
+                        // checked below (every row was delivered, so no filter byte is).
+                        Err(png::DecodingError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                            self.cut = Some(CutCheck::new(0, 1, 0));
+                            self.truncated = true;
+                        }
+                        Err(e) => return Err(map_png_err(e)),
+                    }
                 }
                 self.buf.truncate(self.line.saturating_mul(self.height));
+            }
+            // The data png did not deliver of a cut-off file, a bounded batch per turn like a row:
+            // the image is complete only once it passes.
+            while let Some(cut) = &mut self.cut {
+                if cut.batch(self.bytes.as_ref())? {
+                    self.cut = None;
+                } else if !more() {
+                    return Ok(None);
+                }
             }
             // The chunks after the pixels, one bounded batch at a time: a large text chunk never
             // makes one step block, and what was accepted stays accepted when a step stops.
@@ -476,7 +651,8 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
     /// return, and the decoder keeps only that group. Decodes at least one row, then goes on while
     /// `more()` returns true; `Some` with the extras once the file is read to its end, with the
     /// resolution a format that lacks one takes from its EXIF or XMP. A damaged file fails with
-    /// the error `decode` gives, after however many rows were delivered. An orientation (an
+    /// the error `decode` gives, after however many rows were delivered; so does a file cut off
+    /// inside its image data, which `decode` fills in. An orientation (an
     /// `eXIf` after the image data may set one) is for the caller to apply. A new group size
     /// must exceed any partial group retained from an earlier yield; otherwise this returns
     /// an error without consuming another row.
@@ -777,6 +953,9 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
         img.cicp = extras.cicp;
         img.meta = extras.meta;
         img.warnings = extras.warnings;
+        if self.truncated {
+            img.warnings.push(DecodeWarning::Truncated { format: F });
+        }
         Ok(img)
     }
 }
@@ -830,7 +1009,7 @@ pub type PngRowSink<'a, E> = dyn FnMut(u32, &[u8]) -> Result<(), E> + 'a;
 /// has been read to its end, or `None` (having called neither closure) when the rows can't be
 /// had in final order: an interlaced (Adam7) file, and an APNG, whose first frame may be a
 /// sub-rectangle. A damaged file fails with the error [`decode`] gives, after however many rows
-/// were delivered. The limits are checked before the first row; an orientation, which an `eXIf`
+/// were delivered; so does a file cut off inside its image data, which [`decode`] fills in. The limits are checked before the first row; an orientation, which an `eXIf`
 /// after the image data may set, is for the caller to apply.
 pub(crate) fn decode_rows<E: From<CodecError>>(
     bytes: &[u8],
