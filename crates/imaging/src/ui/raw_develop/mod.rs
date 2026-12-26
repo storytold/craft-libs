@@ -816,20 +816,30 @@ impl RawDevelopWorkspace {
         changed.into_iter().map(|index| self.item_event(index)).collect()
     }
 
-    /// The title's subject: the shown raw's name with its place in the filmstrip, or with how many raws are selected.
+    /// The title's subject: the shown raw's name with its place in the filmstrip, or with how many raws are selected, and
+    /// after it the raw's format, which is its file extension in capitals. A filter's subject is a layer, which has none.
     fn subject_label(&self, env: &Env, words: &RawDevelopWords) -> String {
-        let Some(item) = self.filmstrip.get(self.current).filter(|_| self.filmstrip.len() > 1) else { return self.subject.clone() };
-        let format = env.format();
-        let count = format.integer(self.filmstrip.len() as u64);
-        let selected = self.selected().len();
-        if selected > 1 {
-            words.title_selected.fill(&[("name", item.name.as_str()), ("k", format.integer(selected as u64).as_str()), ("count", count.as_str())])
-        } else {
-            words.title_place.fill(&[
-                ("name", item.name.as_str()),
-                ("n", format.integer(self.current as u64 + 1).as_str()),
-                ("count", count.as_str()),
-            ])
+        let item = self.filmstrip.get(self.current).filter(|_| self.filmstrip.len() > 1);
+        let name = item.map_or(self.subject.as_str(), |item| item.name.as_str());
+        let label = match item {
+            None => self.subject.clone(),
+            Some(_) => {
+                let format = env.format();
+                let count = format.integer(self.filmstrip.len() as u64);
+                let selected = self.selected().len();
+                if selected > 1 {
+                    words.title_selected.fill(&[("name", name), ("k", format.integer(selected as u64).as_str()), ("count", count.as_str())])
+                } else {
+                    words.title_place.fill(&[("name", name), ("n", format.integer(self.current as u64 + 1).as_str()), ("count", count.as_str())])
+                }
+            }
+        };
+        let extension = std::path::Path::new(name).extension().and_then(std::ffi::OsStr::to_str).filter(|extension| !extension.is_empty());
+        match extension {
+            Some(extension) if self.target == RawTarget::OpenRaw => {
+                words.title_format.fill(&[("subject", label.as_str()), ("format", extension.to_uppercase().as_str())])
+            }
+            _ => label,
         }
     }
 
