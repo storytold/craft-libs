@@ -1425,8 +1425,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             let memory = body.memory::<AreaMemory<P>>();
             let window_floor = memory.window_floor.max(current.layout().window_floor());
             memory.window_floor = window_floor;
-            let given = workspace.reborrow().is_given();
-            if given
+            if workspace.reborrow().is_given()
                 && let Some(held) = memory.resizing.as_mut()
                 && held.reached == host_workspace
                 && !holds_sizes(&host_workspace, &held.start, &held.resized)
@@ -1458,18 +1457,20 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 host_style: &host_style,
             };
             let mut result = show_area(ui, body, &input, &drops, rights, &mut *panels, flyout.as_mut());
-            result.edit = result.edit.map(|mut snapshot| {
+            let raise_window_floor = |mut snapshot: Arc<Workspace<P>>| {
                 if snapshot.layout().window_floor() < window_floor {
                     Arc::make_mut(&mut snapshot).raise_window_floor(window_floor);
                 }
                 snapshot
-            });
+            };
+            result.edit = result.edit.map(raise_window_floor);
             let mut left_out = false;
             for edit in std::mem::take(&mut result.edit) {
                 let Some(edit) = checked_edit(&workspace.reborrow(), edit) else {
                     left_out = true;
                     continue;
                 };
+                let edit = edit.map(raise_window_floor);
                 // The value the check gave in place of another is no new proposal, and the check may change it again.
                 let written = workspace.reborrowed().check(|_| Validity::Ok).reborrow().write(body, &edit);
                 // The check may give the drag another size than the pointer proposed, also one the binding holds already.
@@ -1484,10 +1485,9 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             if left_out && result.edit.is_empty() {
                 result.geometry.clear();
             }
-            // A binding that took the drag holds what it reached. Another workspace there is then an edit of the host, also
-            // when it is the one this pass began with.
+            // Once the host shows a drag update, the area uses the workspace the host supplies on each pass.
             if let Some(held) = &body.memory::<AreaMemory<P>>().resizing
-                && (given || !held.written)
+                && !held.written
             {
                 Facts::register(&ctx, Pending { dock: id, host: Arc::clone(&host_workspace), reached: Arc::clone(&held.reached) });
             }

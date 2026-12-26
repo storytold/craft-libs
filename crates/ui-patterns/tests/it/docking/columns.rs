@@ -2254,35 +2254,33 @@ fn a_column_divider_commit_is_checked_once() {
 fn a_column_divider_drag_the_host_takes_back_stays_ended() {
     let start = floor_workspace([None, Some(500.0), None]);
     let up = Vec2::new(0.0, -100.0);
-    for policy in [Some(EditPolicy::WriteThrough), None] {
-        let mut area = hosted_area(&start, policy, |_| Validity::Ok);
-        let grip = last_grip(&area.shown);
-        area.fixture.drag_hold_at(grip, up);
-        let restored = if policy.is_some() {
-            // The workspace that the last pass began with.
+    for (host, policy) in [("bound with WriteThrough", Some(EditPolicy::WriteThrough)), ("given", None)] {
+        for (restore, previous_pass) in [("restore the start of the last pass", true), ("restore the drag's start", false)] {
+            let name = format!("{host}, {restore}");
+            let mut area = hosted_area(&start, policy, |_| Validity::Ok);
+            let grip = last_grip(&area.shown);
+            area.fixture.drag_hold_at(grip, up);
             let earlier = Arc::clone(&area.workspace.borrow());
             area.fixture.frame(vec![pointer::moved(grip + up * 1.5)]);
-            assert_ne!(*area.workspace.borrow(), earlier, "the drag goes on");
-            earlier
-        } else {
-            Arc::clone(&start)
-        };
-        *area.workspace.borrow_mut() = Arc::clone(&restored);
-        area.fixture.frame(vec![pointer::moved(grip + up * 0.5)]).idle(2);
-        assert_eq!(*area.workspace.borrow(), restored, "{policy:?}: the held divider leaves the host's sizes");
-        area.fixture.release_at(grip + up * 0.5).settle();
-        assert_eq!(*area.workspace.borrow(), restored, "{policy:?}: the release saves nothing");
-        {
-            let events = area.edits.borrow();
-            let last = events.last().expect("the drag was reported");
-            let ended = matches!(last, EditEvent::Cancel { reason: CancelReason::HostChanged, before: None, .. });
-            assert!(ended, "{policy:?}: no gesture follows the end of the drag: {events:?}");
-        }
+            assert_ne!(*area.workspace.borrow(), earlier, "{name}: the drag goes on");
+            let restored = if previous_pass { earlier } else { Arc::clone(&start) };
+            *area.workspace.borrow_mut() = Arc::clone(&restored);
+            area.fixture.frame(vec![pointer::moved(grip + up * 0.5)]).idle(2);
+            assert_eq!(*area.workspace.borrow(), restored, "{name}: the held divider leaves the host's sizes");
+            area.fixture.release_at(grip + up * 0.5).settle();
+            assert_eq!(*area.workspace.borrow(), restored, "{name}: the release saves nothing");
+            {
+                let events = area.edits.borrow();
+                let last = events.last().unwrap_or_else(|| panic!("{name}: expected a drag event"));
+                let ended = matches!(last, EditEvent::Cancel { reason: CancelReason::HostChanged, before: None, .. });
+                assert!(ended, "{name}: no gesture follows the end of the drag: {events:?}");
+            }
 
-        area.edits.borrow_mut().clear();
-        let grip = last_grip(&area.shown);
-        area.fixture.drag_hold_at(grip, up).release_at(grip + up).settle();
-        area.gesture("the next drag");
+            area.edits.borrow_mut().clear();
+            let grip = last_grip(&area.shown);
+            area.fixture.drag_hold_at(grip, up).release_at(grip + up).settle();
+            area.gesture(&format!("{name}: the next drag"));
+        }
     }
 }
 
