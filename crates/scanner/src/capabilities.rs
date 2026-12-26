@@ -216,7 +216,7 @@ impl Profile {
         self.resolutions.contains(&dpi) || self.ranges.iter().any(|r| r.contains(dpi))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(windows, test)))]
     pub(crate) fn region(&self, settings: Settings) -> Option<(u32, u32)> {
         if self.mode != settings.source || !self.colours.contains(&settings.colour) || !self.accepts_dpi(settings.dpi) {
             return None;
