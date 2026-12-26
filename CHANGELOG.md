@@ -129,6 +129,25 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - In a browser on a Mac, a key held with Cmd still acts at each repeat: the browser reports no release of a key while Cmd
   is held, so a repeat looks like a second press.
 
+### craft-ui-contract: a held Enter or Space flips a toggle, a disclosure or a popup once
+
+- Enter or Space held on something that flips acts at the press and leaves out the auto-repeats, which flipped it back
+  and forth: check boxes, switches, toggle buttons, the current star of a `Rating`, `AltTextField`'s decorative check,
+  the link between two row thumbnails, a row thumbnail that shows and hides what it opens, a marked menu row that keeps
+  its menu open, a section's disclosure and gate switch, the dock's fold and collapse arrows and rail icons, a track
+  group's disclosure, a step of a `StepLane`, the outline's group buttons, `GraphEditor`'s bar toggles and a transport's
+  Play and toggles. The same holds for the face that opens a picker's popup, a control bound to a toggle command or to
+  one that reports a checked state, a part with `PartBuilder::toggles`, `PopupHandle::trigger` with `Trigger::Click`,
+  and a layer `Overlay::opened_by` opens without an open binding.
+- A held letter that runs a marked menu row by its mnemonic flips the row once while its menu stays open, and the Enter
+  or Tab a text field hands to its open list tells the list whether it is an auto-repeat.
+- The chord that toggles a `NodeGraph`'s focused wire and the X that swaps a `CropOverlay`'s sides act once while held.
+- Other activations still repeat, such as a button that steps one frame.
+- `Component::flips_on_activation` tells which activations of a component flip something. By default, those of a
+  component that shows a `bool` do, with the focus on the component itself; a component that keeps its own on and off
+  state, or flips it from a part, overrides it. `Activation::repeat`, `Intents::take_press` and
+  `Cx::take_claimed_press` are public, for a component that reads the keys itself.
+
 ### craft-pathops: outlines that touch at a point close the area between them
 
 - `shape_builder`, `live_paint` and `adjacency` give outlines that touch without crossing, to within 1.6e-5, one anchor

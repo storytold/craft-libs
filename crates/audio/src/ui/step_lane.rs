@@ -708,6 +708,11 @@ impl Component for StepLane<'_> {
         }
     }
 
+    /// A step that is on or off, as opposed to a bar's value.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<PartRef>) -> bool {
+        part.is_some_and(|part| part.key == STEP) && matches!(self.steps, StepCells::Toggles(_))
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if self.controls.is_none() {
             cx.join_roving();

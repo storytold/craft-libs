@@ -188,6 +188,10 @@ impl Component for AltTextField<'_> {
         Some(self.value.reborrow())
     }
 
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == DECORATIVE)
+    }
+
     /// A click or key activation on the check flips the flag, and on a mixed check sets every target decorative. The
     /// text part of the edit is the shown one, so a mixed text stays as each target has it.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {

@@ -798,7 +798,8 @@ fn pointer_commands_name_the_thumbnail_and_leave_the_selection() {
 fn a_thumbnail_button_takes_the_focus_enter_and_the_menu_key() {
     use craft_ui::contract::Role;
     use craft_ui::list::{ThumbSize, ThumbTarget};
-    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::testing::focus::{AccessActionKind, key_release};
+    use craft_ui::testing::input::{key_press, key_repeat};
     use egui::{Key, Modifiers};
     use std::cell::Cell;
     let seen = Rc::new(RefCell::new(Vec::new()));
@@ -832,8 +833,11 @@ fn a_thumbnail_button_takes_the_focus_enter_and_the_menu_key() {
     fixture.access(AccessActionKind::Focus, &thumb).settle();
     assert_eq!(fixture.tree().focused_key(), thumb.node, "the thumbnail takes the focus");
 
-    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]).settle();
     assert!(open.get(), "Enter on the focused thumbnail is its click");
+    fixture.frame(vec![key_repeat(Key::Enter, Modifiers::NONE)]).settle();
+    assert!(open.get(), "a repeat of the held Enter does not click it again");
+    fixture.frame(vec![key_release(Key::Enter, Modifiers::NONE)]).settle();
     let thumb = fixture.by_label(&name).expect("the thumbnail stays");
     {
         let tree = fixture.tree();

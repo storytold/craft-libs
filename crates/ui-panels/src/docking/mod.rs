@@ -774,6 +774,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         cx.part_activated(FOLD).is_some()
     }
 
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == FOLD)
+    }
+
     /// The handles: edge parts above the groups, each its own Tab stop that the arrow keys move. A pair with a fold
     /// adds the fold button at its handle's centre, its own Tab stop.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {

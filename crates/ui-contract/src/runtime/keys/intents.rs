@@ -50,6 +50,8 @@ pub struct Intents {
     horizontal_keys: Vec<bool>,
     /// Whether each of `items` is an edit command a hold binding fired (`keys::Item::from_hold`), read by index.
     held_edits: Vec<bool>,
+    /// The one of `items` the pipeline took as the component's activation.
+    activation: Option<usize>,
     /// Only focusable numeric parts opt into the default move fallback; other parts have their own access actions.
     numeric_parts: Vec<PartRef>,
     took_arrows: Vec<NavMove>,
@@ -67,7 +69,9 @@ impl Intents {
     /// Makes the first activation consumed by the component pipeline available in arrival order again.
     /// A component can then read it with navigation through [`take_where`](Self::take_where).
     pub fn restore_activation(&mut self) {
-        self.pass_on(Intent::Activate);
+        if let Some(at) = self.activation.take() {
+            self.items[at].1 = false;
+        }
     }
 
     /// Takes an AccessKit Click on the component's own node or on `part`'s, once per pass: a text part reports it as
@@ -147,18 +151,32 @@ impl Intents {
         }
     }
 
-    /// Takes keyboard activation and returns the modifiers of the press that caused it, with the press's place among the
-    /// frame's events.
-    pub(crate) fn take_activation(&mut self) -> Option<(Mods, Option<usize>)> {
-        let at = self.items.iter().position(|(item, taken)| !taken && item.same_kind(&Intent::Activate))?;
+    /// Takes keyboard activation and returns the modifiers of the press that caused it, and whether it was an
+    /// auto-repeat of a held key: the first press, or with none the first repeat. With `presses`, every repeat is taken
+    /// and none returned, so no later reader gets one.
+    pub(crate) fn take_activation(&mut self, ctx: &Context, presses: bool) -> Option<(Mods, bool)> {
+        let mut found: Option<(usize, Mods, bool)> = None;
+        for (at, (item, taken)) in self.items.iter_mut().enumerate() {
+            if *taken || !item.same_kind(&Intent::Activate) {
+                continue;
+            }
+            let source = self.sources.get(at).copied().flatten();
+            let repeat = super::is_repeat(ctx, source.map(|source| source.place));
+            if repeat && presses {
+                *taken = true;
+            } else if found.is_none_or(|(_, _, found_repeat)| found_repeat && !repeat) {
+                found = Some((at, source.map_or(Mods::NONE, |source| source.mods), repeat));
+            }
+        }
+        let (at, mods, repeat) = found?;
         self.items[at].1 = true;
-        let source = self.sources.get(at).copied().flatten();
-        Some((source.map_or(Mods::NONE, |source| source.mods), source.map(|source| source.place)))
+        self.activation = Some(at);
+        Some((mods, repeat))
     }
 
     /// Takes the pass's `intent`s up to the first that a press gave, leaving out the auto-repeats of a held key: for an
     /// intent that toggles something. Returns whether there was such a press.
-    pub(crate) fn take_press(&mut self, ctx: &Context, intent: &Intent) -> bool {
+    pub fn take_press(&mut self, ctx: &Context, intent: &Intent) -> bool {
         while let Some((_, place)) = self.take_where_placed(|held| held == intent) {
             if !super::is_repeat(ctx, place) {
                 return true;
@@ -471,6 +489,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         reported,
         horizontal_keys,
         held_edits,
+        activation: None,
         numeric_parts: routed.numeric_parts,
         took_arrows: Vec::new(),
         scalar_moves: routed.scalar_moves.into_iter().map(|movement| (movement, false)).collect(),

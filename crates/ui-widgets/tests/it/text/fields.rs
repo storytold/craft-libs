@@ -1,13 +1,16 @@
 //! Typing runs, submit and escape, undo, completion, the number field and the caret blink.
 
 use super::kit::Rig;
+use craft_behavior::Intent;
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::primitives::{Completer, Completion};
-use craft_ui::testing::input::key_press;
+use craft_ui::testing::focus::intents_of;
+use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::text::{caret, painted};
 use craft_ui::testing::trial;
 use craft_ui::text::{NumberField, TextField};
 use egui::{Event, Key, Modifiers};
+use std::cell::Cell;
 use std::ops::Range;
 
 struct Prefixes;
@@ -112,6 +115,39 @@ fn enter_accepts_a_completion_only_where_the_field_completes_on_enter() {
         }
         let expected = if on_enter { "alpha" } else { "al" };
         assert_eq!(rig.text, expected, "Enter with complete_on_enter {on_enter}");
+    }
+}
+
+/// The Enter a field hands to its open list keeps its place among the pass's events, so the list tells the press from
+/// the auto-repeats of the held key.
+#[trial]
+fn a_held_enter_reaches_the_completion_list_as_one_press() {
+    for marked in [true, false] {
+        let mut rig = Rig::new("");
+        rig.focus();
+        let presses = Cell::new(0);
+        let frame = |rig: &mut Rig, events: Vec<Event>| {
+            let (text, seen) = (&mut rig.text, &mut rig.seen);
+            let list = seen.id.with("completions");
+            rig.frames.frame(events, |ui| {
+                let ctx = ui.ctx().clone();
+                let mut intents = intents_of(&ctx, Some(list), false);
+                while intents.take_press(&ctx, &Intent::Activate) {
+                    presses.set(presses.get() + 1);
+                }
+                let field = TextField::new("Name", Bind::bound(&mut *text)).complete(Prefixes).complete_on_enter().id_salt("name");
+                let out = field.show(ui);
+                seen.rect = out.response.rect;
+                seen.id = out.response.id;
+            });
+        };
+        frame(&mut rig, vec![Event::Text("al".into())]);
+        for _ in 0..4 {
+            frame(&mut rig, vec![]);
+        }
+        let repeat = if marked { key_repeat(Key::Enter, Modifiers::NONE) } else { key_press(Key::Enter, Modifiers::NONE) };
+        frame(&mut rig, vec![key_press(Key::Enter, Modifiers::NONE), repeat]);
+        assert_eq!(presses.get(), 1, "the list reads one press and no repeat, repeats marked: {marked}");
     }
 }
 

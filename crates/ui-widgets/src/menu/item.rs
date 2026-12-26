@@ -9,7 +9,7 @@ use crate::display::Kbd;
 use crate::list::RowStyleCx as _;
 use crate::primitives::{IconSpec, StrokeWidth, TextRun, glyph};
 use crate::runtime::access::PopupKind;
-use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
+use crate::runtime::commands::{CommandKind, CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::{EnvView, Label};
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
@@ -123,7 +123,7 @@ impl RowInput {
         let hovered = cx.response.hovered() || crate::runtime::pointer::hovers(&cx.core.ctx, cx.id) || cx.opening_drag_over();
         let focused = cx.is_focused();
         let keyboard = level.keyboard();
-        let by_key = cx.activation().is_some_and(|activation| activation.by_key);
+        let key = cx.activation().filter(|activation| activation.by_key);
         let id = cx.id;
         let rest = cx.memory::<Rest>();
         let gained = focused && !rest.focused;
@@ -132,10 +132,10 @@ impl RowInput {
         rest.keyboard = keyboard;
         let opened = focused && crate::runtime::focus::focus_came_with_open(&cx.core.ctx);
         let lit = level.active_enabled();
-        let withheld = started && by_key && opened && lit != Some(id);
+        let withheld = started && key.is_some() && opened && lit != Some(id);
         if withheld {
             match lit {
-                Some(row) => level.run(row),
+                Some(row) => level.run(cx.core.ctx.cumulative_pass_nr(), row, key.is_some_and(|key| key.repeat)),
                 None => {
                     let ctx = &cx.core.ctx;
                     if let Some(menu) = crate::runtime::focus::running_menu(ctx) {
@@ -633,6 +633,13 @@ impl<'a> MenuItem<'a> {
         self.icon.clone().or_else(|| MenuItem::command_icon(command))
     }
 
+    /// Whether each run of the row switches something on or off: its toggle command, or the entry of a marked row that
+    /// leaves its menu open. Any other row, such as one that zooms in, runs again while its key is held.
+    fn switches(&self, command: Option<&ResolvedCommand>) -> bool {
+        command.is_some_and(|command| command.kind == CommandKind::Toggle || command.checked.is_some())
+            || (self.keep_open && (self.mixed || self.check.is_some() || self.entry.is_some()))
+    }
+
     /// The mark in the mark column: the caller's own, the bound command's, or the entry's. A `mixed` row shows the
     /// dash whatever the bound command reports: the dash is the caller's statement about its targets.
     fn mark(&self, command: Option<&ResolvedCommand>, level: &MenuLevel) -> Option<Mark> {
@@ -962,6 +969,10 @@ impl Component for MenuItem<'_> {
         cx.part(SHORTCUT, rect);
     }
 
+    fn flips_on_activation(&self, cx: &Cx<'_, Self>, _: Option<craft_behavior::PartRef>) -> bool {
+        self.switches(cx.command.as_deref())
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if self.heading {
             return;
@@ -1026,7 +1037,8 @@ impl Component for MenuItem<'_> {
         {
             frame::request_repaint_after(&ctx, AIM_REST - rested);
         }
-        let typed = enabled && level.take_run(cx.id);
+        // A field that drives the menu hands the row its held key's repeats too.
+        let typed = enabled && level.take_run(cx.id).is_some_and(|repeat| !(repeat && self.switches(cx.command.as_deref())));
         self.withheld = first_key;
         let asked = enabled && (typed || (cx.activation().is_some() && !first_key));
         if self.submenu {

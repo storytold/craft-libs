@@ -476,6 +476,10 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.comp.tooltip_anchor(self.cx)
     }
 
+    fn flips_on_activation(&self) -> bool {
+        self.comp.flips_on_activation(self.cx, self.cx.core.active_now())
+    }
+
     fn activated(&self) -> bool {
         self.comp.activated(self.cx)
     }

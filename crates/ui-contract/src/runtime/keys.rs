@@ -30,6 +30,10 @@ pub use claims::capture;
 #[doc(hidden)]
 pub use claims::take_claimed;
 #[doc(hidden)]
+pub use claims::take_claimed_press;
+#[doc(hidden)]
+pub use claims::take_claimed_repeat;
+#[doc(hidden)]
 pub use claims::take_first_claimed;
 pub use claims::take_first_claimed_placed;
 #[doc(hidden)]
@@ -65,7 +69,8 @@ pub(crate) use intents::{
 pub use intents::{with_canvas_window_intents, with_window_intents};
 pub(crate) use nodes::{mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_keeps_focus, register_node};
 pub(crate) use route::{
-    activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
+    activated_member, begin, focus_in_modal_dialog, layout_of, member_repeats, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to,
+    take_shortcuts,
 };
 pub use route::{escape_mods, focus_holds, leftover_events, unclaimed_events};
 
@@ -521,7 +526,8 @@ pub(crate) struct Stage {
     last_nodes: HashMap<u64, Node>,
     /// Opt-in real rows declared this pass; taken at the next begin, so unmounted rows cannot accumulate.
     scalar_rows: Vec<scalar::ScalarRow>,
-    activated: IdMap<Id>,
+    /// The member each group root's `Activate` names, and whether only the auto-repeats of a held key activated it.
+    activated: IdMap<(Id, bool)>,
     alt: AltTrack,
     /// The keys down now, as the input hook read them before it withheld any press, each with the press that put it
     /// down: a held chord is matched against that press (`HeldKeys::holds`).

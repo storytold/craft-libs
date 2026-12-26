@@ -20,8 +20,8 @@ use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput,
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::frame::take_output;
 use craft_ui::style::{DataColor, StyleCx};
-use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::testing::focus::{AccessActionKind, key_release};
+use craft_ui::testing::{Fixture, input, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -833,6 +833,39 @@ fn wire_selection_stays_available_in_read_only_graphs() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The chords that toggle the focused wire toggle it once however long they are held, so the wire is not left picked or
+/// not by chance.
+#[trial]
+fn a_held_toggle_chord_toggles_the_focused_wire_once() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(240.0, 40.0)];
+    let wires = vec![Wire::new(11, port(0, 1), port(1, 0))];
+    let part = craft_behavior::PartKey::new("wire").at(11);
+    for chord in [COLLECTION_TOGGLE_CHORD, Chord::new(Mods::CMD, ChordKey::Enter)] {
+        for marked in [true, false] {
+            let mut rig = rig(Setup { wires: wires.clone(), ..Setup::cards(kinds.clone(), places.clone()) });
+            rig.fixture.os(Os::Windows).settle();
+            for _ in 0..8 {
+                if rig.fixture.focused_stop().is_some_and(|(_, focused)| focused == Some(part)) {
+                    break;
+                }
+                rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
+            }
+            assert_eq!(rig.fixture.focused_stop().and_then(|(_, focused)| focused), Some(part), "Tab reaches the wire");
+            let (key, mods) = chord.to_egui_input(craft_keymap::egui::platform(rig.fixture.ctx()));
+            let repeat = if marked { input::key_repeat(key, mods) } else { input::key_press(key, mods) };
+            rig.fixture.hold(mods).frame(vec![input::key_press(key, mods)]);
+            assert_eq!(rig.wires_selected(), [11], "{chord:?} picks the wire at its press");
+            rig.fixture.frame(vec![repeat.clone()]).settle();
+            assert_eq!(rig.wires_selected(), [11], "{chord:?} leaves a repeat out, marked: {marked}");
+            rig.fixture.frame(vec![repeat.clone(), repeat.clone()]).frame(vec![repeat]).settle();
+            assert_eq!(rig.wires_selected(), [11], "{chord:?} leaves the later repeats out, marked: {marked}");
+            rig.fixture.frame(vec![key_release(key, mods)]).hold(Modifiers::NONE).chord(chord).settle();
+            assert!(rig.wires_selected().is_empty(), "the next press of {chord:?} toggles the wire again");
         }
     }
 }

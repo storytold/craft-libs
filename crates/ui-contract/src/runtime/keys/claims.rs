@@ -22,6 +22,39 @@ pub fn take_claimed(ctx: &Context, id: Id, chord: Chord) -> bool {
     })
 }
 
+/// Like [`take_claimed`], for a chord that toggles something: consumes the first press and every auto-repeat of the held
+/// chord, and is true only for a press.
+#[doc(hidden)]
+pub fn take_claimed_press(ctx: &Context, id: Id, chord: Chord) -> bool {
+    if crate::runtime::measure::active(ctx) {
+        return false;
+    }
+    let of = |owner: Id, claimed: Chord| owner == id && claimed == chord;
+    let places: Vec<_> =
+        current(ctx, |stage| stage.claimed.iter().filter(|(owner, claimed, _)| of(*owner, *claimed)).map(|(_, _, place)| *place).collect());
+    let repeats: Vec<_> = places.into_iter().filter(|place| super::is_repeat(ctx, *place)).collect();
+    if !repeats.is_empty() {
+        current(ctx, |stage| stage.claimed.retain(|(owner, claimed, place)| !(of(*owner, *claimed) && repeats.contains(place))));
+    }
+    take_claimed(ctx, id, chord)
+}
+
+/// Like [`take_claimed`], and tells whether the chord it consumed came from an auto-repeat of a held key; `None` when the
+/// chord did not arrive this pass. A press goes ahead of a repeat.
+#[doc(hidden)]
+pub fn take_claimed_repeat(ctx: &Context, id: Id, chord: Chord) -> Option<bool> {
+    if crate::runtime::measure::active(ctx) {
+        return None;
+    }
+    current(ctx, |stage| {
+        let mine = stage.claimed.iter().enumerate().filter(|(_, (owner, claimed, _))| *owner == id && *claimed == chord);
+        let (at, repeat) =
+            mine.map(|(at, (_, _, place))| (at, place.is_some_and(|place| stage.repeats.contains(&place)))).min_by_key(|(_, repeat)| *repeat)?;
+        stage.claimed.remove(at);
+        Some(repeat)
+    })
+}
+
 /// Reads the earliest claimed chord of `id` that is one of `chords`, consuming it: the claimed chords of a frame come
 /// back in the order they were pressed.
 #[doc(hidden)]

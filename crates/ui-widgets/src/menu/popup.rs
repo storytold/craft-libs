@@ -606,11 +606,11 @@ impl Component for Menu<'_> {
         }
         // Enter routed from the field arrives as the menu's own activation by key: the row it names runs, and the run
         // closes the menus, not the activation.
-        if cx.activation().is_some_and(|activation| activation.by_key)
+        if let Some(activation) = cx.activation().filter(|activation| activation.by_key)
             && let Some(row) = level.active_or_first()
         {
             cx.keep_open();
-            level.run(row);
+            level.run(cx.core.ctx.cumulative_pass_nr(), row, activation.repeat);
             frame::request_repaint(&cx.core.ctx);
         }
         // The rows run after this. Follow entry and changed positions, preserving keyboard selection on repeated moves.
@@ -638,20 +638,29 @@ impl Component for Menu<'_> {
         // app. A greyed row's letter is claimed too and does nothing: the menu stays open and no shortcut runs behind
         // it.
         self.lettered = level.lettered_rows();
+        let mut typed = Vec::new();
         for &(letter, row, enabled) in &self.lettered {
             let Some(key) = Key::from_char(letter) else { continue };
             let chord = Chord::plain(key);
             cx.claim(chord);
-            if cx.take_claimed(chord) && enabled {
-                if self.focus_mnemonics {
-                    level.activate_row(row);
-                    cx.roving_lead(row);
-                    crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));
-                } else {
-                    level.run(row);
-                }
-                frame::request_repaint(&cx.core.ctx);
+            if let Some(repeat) = crate::runtime::keys::take_claimed_repeat(&cx.core.ctx, cx.core.id, chord)
+                && enabled
+            {
+                typed.push((row, repeat));
             }
+        }
+        // A press goes ahead of a held letter's auto-repeat, whichever row comes first.
+        let pressed = typed.iter().any(|(_, repeat)| !repeat);
+        for (row, repeat) in typed.into_iter().filter(|(_, repeat)| !(*repeat && pressed)) {
+            if self.focus_mnemonics {
+                level.activate_row(row);
+                cx.roving_lead(row);
+                crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));
+            } else {
+                // The row leaves out a held letter's auto-repeats when each run flips it.
+                level.run(cx.core.ctx.cumulative_pass_nr(), row, repeat);
+            }
+            frame::request_repaint(&cx.core.ctx);
         }
     }
 
@@ -830,7 +839,7 @@ impl Component for MenuFieldRow<'_> {
         input.activate(&ctx, cx.id, &level, enabled);
         self.active = enabled && level.active() == Some(cx.id);
         cx.host_row_children();
-        let typed = enabled && level.take_run(cx.id);
+        let typed = enabled && level.take_run(cx.id).is_some();
         let asked = enabled && (typed || (cx.activation().is_some() && !input.withheld));
         if asked {
             cx.keep_open();

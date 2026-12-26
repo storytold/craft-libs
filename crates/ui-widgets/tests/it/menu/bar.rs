@@ -277,6 +277,124 @@ fn a_letter_runs_the_row_it_marks_in_a_menu_a_title_click_opened() {
     assert!(fixture.by_label("Save").is_none(), "and the run closes the menu");
 }
 
+/// A held letter flips the marked row it names once, in a menu that stays open; a row that is not marked runs again at
+/// each repeat.
+#[trial]
+fn a_held_letter_flips_a_marked_row_once_and_keeps_running_a_plain_one() {
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::{key_press, key_repeat, text};
+
+    for marked in [true, false] {
+        let (flips, steps) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (flipped, stepped) = (Rc::clone(&flips), Rc::clone(&steps));
+        let mut fixture = Fixture::new(move |ui| {
+            let titles = vec![MenuTitle::new("&View", |ui| {
+                if MenuItem::new("&Zoom In").keep_open(true).show(ui).ran {
+                    stepped.set(stepped.get() + 1);
+                }
+                if MenuItem::new("&Grid").check(flipped.get() % 2 == 1).keep_open(true).show(ui).ran {
+                    flipped.set(flipped.get() + 1);
+                }
+            })];
+            MenuBar::new("Main menu", titles).show(ui);
+        });
+        fixture.os(Os::Linux).settle();
+        let view = fixture.by_label("View").expect("the View title");
+        fixture.click(&view).settle();
+        assert!(fixture.by_label("Grid").is_some(), "View is open");
+        let mut hold = |key, letter| {
+            let repeat = if marked { key_repeat(key, Modifiers::NONE) } else { key_press(key, Modifiers::NONE) };
+            fixture.frame(vec![key_press(key, Modifiers::NONE), text(letter)]);
+            for _ in 0..3 {
+                fixture.frame(vec![repeat.clone(), text(letter)]);
+            }
+            fixture.frame(vec![key_release(key, Modifiers::NONE)]).settle();
+        };
+        hold(Key::G, "g");
+        assert_eq!(flips.get(), 1, "the held letter flips the marked row once, repeats marked: {marked}");
+        hold(Key::G, "g");
+        assert_eq!(flips.get(), 2, "the next press flips it again");
+        hold(Key::Z, "z");
+        assert!(steps.get() > 1, "the repeats run the plain row again: {}", steps.get());
+        assert!(fixture.by_label("Grid").is_some(), "the menu stays open");
+
+        // A press of one letter in the pass of a repeat of another runs its row.
+        let before = steps.get();
+        let repeat = if marked { key_repeat(Key::G, Modifiers::NONE) } else { key_press(Key::G, Modifiers::NONE) };
+        fixture.frame(vec![key_press(Key::G, Modifiers::NONE), text("g")]);
+        fixture.frame(vec![key_press(Key::Z, Modifiers::NONE), text("z"), repeat, text("g")]).settle();
+        assert_eq!((flips.get(), steps.get()), (3, before + 1), "the press runs its row and the repeat flips nothing");
+    }
+}
+
+/// A letter's row goes away in the pass of its press, and a row with the same letter takes its place while the key is
+/// held: the repeats run the new row, though no row took the press.
+#[trial]
+fn a_held_letter_runs_the_row_that_replaced_the_one_it_named() {
+    use craft_ui::testing::input::{key_press, key_repeat, text};
+
+    let (replaced, steps) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+    let (shown, stepped) = (Rc::clone(&replaced), Rc::clone(&steps));
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&View", |ui| {
+            MenuItem::new("&Zoom In").keep_open(true).show(ui);
+            if !shown.get() {
+                MenuItem::new("&Grid").id_salt("grid").keep_open(true).show(ui);
+            } else if MenuItem::new("&Go On").id_salt("go on").keep_open(true).show(ui).ran {
+                stepped.set(stepped.get() + 1);
+            }
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let view = fixture.by_label("View").expect("the View title");
+    fixture.click(&view).settle();
+    assert!(fixture.by_label("Grid").is_some(), "View is open");
+
+    replaced.set(true);
+    fixture.frame(vec![key_press(Key::G, Modifiers::NONE), text("g")]);
+    let before = steps.get();
+    for _ in 0..3 {
+        fixture.frame(vec![key_repeat(Key::G, Modifiers::NONE), text("g")]);
+    }
+    fixture.settle();
+    assert!(fixture.by_label("Go On").is_some(), "the menu stays open");
+    assert!(steps.get() > before, "the repeats run the row that has the letter now: {} after {before}", steps.get());
+}
+
+/// In a menu whose letters move the focus, a press of one letter goes ahead of a repeat of another in the same pass,
+/// whichever of the two rows comes first.
+#[trial]
+fn a_letter_moves_the_focus_ahead_of_a_held_letters_repeat() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{ShowContainer as _, Trigger};
+    use craft_ui::menu::Menu;
+    use craft_ui::testing::input::{key_press, key_repeat, text};
+
+    const ROWS: [(Key, &str); 2] = [(Key::G, "g"), (Key::Z, "z")];
+    for held in [0, 1] {
+        let ids = Rc::new(Cell::new([Id::NULL; 2]));
+        let seen = Rc::clone(&ids);
+        let mut fixture = Fixture::new(move |ui| {
+            let opener = Button::new("Show").show(ui);
+            Menu::new("Show menu").focus_mnemonics(true).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                seen.set(["&Grid", "&Zoom In"].map(|label| MenuItem::new(label).show(ui).response.id));
+            });
+        });
+        fixture.os(Os::Linux).settle();
+        let opener = fixture.by_label("Show").expect("the opener");
+        fixture.click(&opener).settle();
+        let focused = |fixture: &Fixture| fixture.focused_stop().map(|(id, _)| id);
+
+        let ((held_key, held_text), (key, letter)) = (ROWS[held], ROWS[1 - held]);
+        fixture.frame(vec![key_press(held_key, Modifiers::NONE), text(held_text)]).settle();
+        assert_eq!(focused(&fixture), Some(ids.get()[held]), "the letter {held_text} moves the focus to its row");
+        let repeat = key_repeat(held_key, Modifiers::NONE);
+        fixture.frame(vec![key_press(key, Modifiers::NONE), text(letter), repeat, text(held_text)]).settle();
+        assert_eq!(focused(&fixture), Some(ids.get()[1 - held]), "the press of {letter} moves it on, past the repeat of {held_text}");
+    }
+}
+
 /// The output's `natural` is the width of every title side by side: the titles' width in a room that holds them all, and
 /// the same width in a room that folds some into "…", where the drawn titles are narrower.
 #[trial]
