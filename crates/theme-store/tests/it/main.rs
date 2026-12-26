@@ -72,3 +72,20 @@ fn an_app_with_its_own_appearance_shows_only_the_rows_it_keeps() {
         assert!(kept.by_label(label).is_some(), "the kept page keeps {label}");
     }
 }
+
+// The star of a keyed theme chip has a key of its own under the chip's, so an app's explanation of the chip ("use this
+// theme") does not stand in for the star's.
+#[trial]
+fn the_star_of_a_theme_chip_is_keyed_under_its_chip() {
+    use craft_theme_store::ui::ThemeChip;
+    use craft_ui::contract::{Props as _, Show as _};
+    let theme = builtins()[0].clone();
+    let name = theme.name.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ThemeChip::new(&theme, true).favorite(true).automation_key("chip").show(ui);
+    });
+    fixture.settle();
+    let star = fixture.by_label(&format!("Remove from Favorites: {name}")).map(|star| star.node);
+    let key = star.and_then(|star| fixture.tree().key_of(star));
+    assert_eq!(key, Some("chip.favorite"), "the star is keyed under its chip");
+}
