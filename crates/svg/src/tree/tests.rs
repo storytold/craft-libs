@@ -245,7 +245,7 @@ fn style_sheets_past_what_the_parser_keeps_are_refused() {
 fn many_sheets_with_rules_that_go_before_others_are_refused() {
     let checked = |first: &str, others: &str| {
         let sheets = format!("<style>{first}</style>{}", format!("<style>{others}</style>").repeat(2000));
-        check_styles(&roxmltree::Document::parse(&svg(&sheets)).unwrap(), None)
+        check_styles(&roxmltree::Document::parse(&svg(&sheets)).unwrap(), None, None)
     };
     // 60,000 rules in front of 2,000 sheets are 120,000,000 rules to put in order again when each has to go before them.
     let many = "#a{b:c}".repeat(60_000);
@@ -433,6 +433,72 @@ mod resource_limit_usage {
                 assert_eq!(counts(resolver.usage()), expected, "{attribute_work} {xml_nodes}");
             }
         }
+    }
+
+    /// What both resolvers count for the drawing holding `images`.
+    fn assert_counts(images: &str, expected: (usize, usize, usize, usize), what: &str) {
+        let (_, usage) = resolved(&svg(images), shallow(), 1);
+        assert_eq!(counts(usage), expected, "{what}");
+        #[cfg(feature = "tree-render")]
+        {
+            let resolver = ValidatedImageResolver::new(shallow());
+            resolver.parse_preflight(preflight(&svg(images), &shallow()).unwrap(), usvg::Options::default()).unwrap();
+            assert_eq!(counts(resolver.usage()), expected, "{what}");
+        }
+    }
+
+    #[test]
+    fn embedded_svgs_share_the_styles_one_document_may_hold() {
+        let styled = |css: &str, body: &str| svg(&format!("<style>{css}</style><rect width='1' height='1'/>{body}"));
+        // 1,000 rules of 999 declarations are 1,000,000 in all, a quarter of what the documents may hold.
+        let quarter = embed(&styled(&rule_set(1000, 999), ""));
+        let small = embed(&styled("a{b:c}", ""));
+        let plain = embed(&svg("<rect width='1' height='1'/>"));
+        let past = embed(&styled(&rule_set(2000, 2000), ""));
+        let nested = embed(&styled(&rule_set(1000, 999), &quarter.repeat(3)));
+        assert_counts(&quarter.repeat(4), (4, 0, 0, 0), "as many as one document may hold");
+        // The validated context reads these twice, for the image URL it repairs, and their styles count once.
+        let repaired = embed(&styled(&rule_set(1000, 999), "<image width='1' height='1' href='data:image/png;base64,A'/>"));
+        assert_counts(&repaired.repeat(4), (4, 0, 0, 0), "as many, with an image to repair");
+        assert_counts(&format!("{}{small}{plain}", quarter.repeat(4)), (5, 1, 1, 0), "one more, and one without styles");
+        assert_counts(&format!("{nested}{small}"), (4, 1, 1, 0), "one more after three in another");
+        // Too many on its own: they have been read, so nothing is left for the next.
+        assert_counts(&format!("{quarter}{past}{small}"), (1, 2, 2, 0), "too many on its own");
+    }
+
+    #[test]
+    fn embedded_svgs_share_the_selector_tests_one_document_may_take() {
+        // Each of 1,000 rectangles looks for a `q` in all those before it: 499,500 tests for a selector.
+        let tested = |selectors: usize| {
+            let css = ["q~rect"].repeat(selectors).join(",");
+            embed(&svg(&format!("{}<style>{css}{{fill:red}}</style>", "<rect width='1' height='1'/>".repeat(1000))))
+        };
+        let plain = embed(&svg("<rect width='1' height='1'/>"));
+        assert_counts(&tested(5).repeat(2), (2, 0, 0, 0), "4,995,000 tests");
+        assert_counts(&format!("{}{plain}", tested(5).repeat(3)), (3, 1, 1, 0), "7,492,500 tests");
+        assert_counts(&format!("{}{plain}", tested(11)), (1, 0, 0, 1), "too many on its own");
+    }
+
+    #[test]
+    fn an_allowance_for_other_resolvers_shares_the_styles_and_their_order() {
+        let mut allowance = EmbeddedAllowance::new(shallow());
+        let (plain, sheet) = (svg(""), rule_set(1000, 999));
+        // The caller's own sheet counts for each document.
+        for _ in 0..4 {
+            assert_eq!(allowance.check_text(&plain, Some(&sheet)), Ok(()));
+        }
+        assert!(matches!(allowance.check_text(&plain, Some("a{b:c}")), Err(Error::Stylesheet(_))));
+        // A sheet without a declaration needs nothing.
+        for sheet in ["/* none */", "a{}"] {
+            assert_eq!(allowance.check_text(&plain, Some(sheet)), Ok(()));
+        }
+
+        // 60,000 rules go behind each of 1,000 sheets: 60,000,000 rules to put in order again.
+        let sheets = svg(&format!("<style>{}</style>{}", "#a{b:c}".repeat(60_000), "<style>a{b:c}</style>".repeat(1000)));
+        let mut allowance = EmbeddedAllowance::new(shallow());
+        assert_eq!(allowance.check_text(&sheets, None), Ok(()));
+        assert!(matches!(allowance.check_text(&sheets, None), Err(Error::Stylesheet(_))));
+        assert_eq!(allowance.check_text(&svg("<style>a{b:c}</style>"), None), Ok(()));
     }
 
     #[test]

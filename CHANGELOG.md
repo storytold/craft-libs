@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-svg, craft-pdf: embedded SVGs share the style sheet limits
+
+- The style sheets of the SVG documents embedded in a drawing's `<image>` data URLs may together come to what those of
+  one document may: 4,000,000 rules and declarations, each declaration counted once for every selector of its rule,
+  100,000,000 rules put in order again, and 5,000,000 selector tests along parents and siblings. Each document had as
+  much for itself. The drawing around them keeps its own, and apps change nothing. This holds for `ImageResolver`,
+  `image_resolver`, `ValidatedImageResolver` and `tree::EmbeddedAllowance`, and so for craft-pdf's `write::svg`.
+- An embedded SVG that needs more than the ones before it left is left out. `ImageUsage` counts it in
+  `svg_limit_images` and `svg_resource_limit_images`. One with more rules and declarations than are left uses up the
+  rest, so the styled ones after it are left out too.
+- The caller's own style sheet, `usvg::Options::style_sheet`, counts for each embedded SVG. The selector tests count at
+  each read: `ValidatedImageResolver` reads a document again when it repairs an image URL in it.
+
 ### craft-pathops: a merged face has one anchor where a curve is cut at its top
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.

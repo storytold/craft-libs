@@ -217,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn embedded_svgs_share_the_node_and_entity_limits() {
+    fn embedded_svgs_share_the_node_entity_and_style_limits() {
         // Whether each of three equal documents embedded in one drawing is read.
         let read = |svg: &str, limits: Limits| {
             let usage = Usage::new(limits);
@@ -237,6 +237,11 @@ mod tests {
             "&a;".repeat(1 << 10)
         );
         assert_eq!(read(&expanding, Limits::default()), [true, true, false]);
+
+        // 1,000 rules of 1,999 declarations are 2,000,000 in all, and all of them may hold 4,000,000.
+        let css = format!("{}{{{}}}", ["a"].repeat(1000).join(","), "b:c;".repeat(1999));
+        let styled = format!("<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><style>{css}</style></svg>");
+        assert_eq!(read(&styled, Limits::default()), [true, true, false]);
     }
 
     #[test]

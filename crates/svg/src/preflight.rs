@@ -94,12 +94,20 @@ pub(crate) struct Allowance {
     entities: EntityAllowance,
     attribute_work: usize,
     xml_nodes: u32,
+    #[cfg(feature = "tree-core")]
+    pub(crate) styles: crate::tree::StyleAllowance,
 }
 
 impl Allowance {
     /// As much as one document may cost under `limits`.
     pub(crate) fn new(limits: &Limits) -> Self {
-        Allowance { entities: EntityAllowance::new(limits.entity_bytes), attribute_work: limits.attribute_work, xml_nodes: limits.xml_nodes }
+        Allowance {
+            entities: EntityAllowance::new(limits.entity_bytes),
+            attribute_work: limits.attribute_work,
+            xml_nodes: limits.xml_nodes,
+            #[cfg(feature = "tree-core")]
+            styles: crate::tree::StyleAllowance::new(),
+        }
     }
 }
 
