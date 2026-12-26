@@ -1,6 +1,7 @@
 //! PPTX import: package → [`Presentation`].
 
 pub(crate) mod chart;
+mod objects;
 mod shapes;
 mod timing;
 
@@ -38,6 +39,8 @@ pub struct Imp<'a> {
     pub vml_previews: HashMap<String, HashMap<String, String>>,
     /// Aggregate byte count of retained chart sidecars across the presentation.
     pub kept_sidecar_bytes: usize,
+    /// Bytes of opaque diagram definition parts retained across the presentation.
+    pub diagram_xml_bytes: usize,
     /// Data slots of the charts decoded so far (see `MAX_PRESENTATION_CHART_POINTS`).
     pub chart_points: usize,
     /// Points the presentation may hold across modelled charts.
@@ -55,9 +58,8 @@ pub struct Imp<'a> {
     pub tag_bytes: usize,
     /// The tag budget ran out and the warning was given.
     pub tags_capped: bool,
-    /// Whether a part has relationships of its own, by normalized part name: looked up once
-    /// however many embedded objects point at the part.
-    pub has_rels: HashMap<String, bool>,
+    /// Checked relationships per retained part, including cached refusal of unreadable/large lists.
+    pub part_rels: HashMap<String, Option<Arc<Rels>>>,
     /// Shape ids the slides read so far use. PowerPoint keeps a shape id unique within its slide
     /// only; the model keeps it unique in the presentation, so a later slide's shape that repeats
     /// one is given a fresh id (the slide's own references follow it through its [`shapes::IdCtx`]).
@@ -82,6 +84,7 @@ impl<'a> Imp<'a> {
             table_style_ids: Vec::new(),
             vml_previews: HashMap::new(),
             kept_sidecar_bytes: 0,
+            diagram_xml_bytes: 0,
             chart_points: 0,
             chart_points_cap,
             kept_charts: HashMap::new(),
@@ -90,7 +93,7 @@ impl<'a> Imp<'a> {
             tags_by_part: HashMap::new(),
             tag_bytes: 0,
             tags_capped: false,
-            has_rels: HashMap::new(),
+            part_rels: HashMap::new(),
             slide_shape_ids: HashSet::new(),
             warnings: vec![],
         }
