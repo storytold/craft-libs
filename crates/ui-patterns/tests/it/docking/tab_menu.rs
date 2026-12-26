@@ -444,6 +444,8 @@ fn a_group_s_grip_opens_the_menu_of_its_icon_column() {
         .into_iter()
         .filter(|part| fixture.tree().name_of(part.node) == Some("Move tab group"))
         .map(|part| part.center())
+        // The group beside the column has a grip too.
+        .filter(|grip| grip.x < ICONIC_COLUMN)
         .collect();
     grips.sort_by(|a, b| a.y.total_cmp(&b.y));
     assert_eq!(grips.len(), 2, "every group has a grip");
