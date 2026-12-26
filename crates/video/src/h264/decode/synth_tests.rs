@@ -6,7 +6,7 @@
 
 use crate::frame::{Samples, VideoFrame};
 use crate::h264::decode::cabac::{Cabac, NEXT_STATE, RANGE_TAB_LPS};
-use crate::h264::decode::{ChromaFormat, DecodedPicture, Decoder, Plane};
+use crate::h264::decode::{ChromaFormat, DecodedPicture, Decoder, Picture, Plane};
 use craft_media::bitstream::{BitWriter, escape_rbsp};
 
 const MB_W: usize = 4;
@@ -335,7 +335,7 @@ fn slice_nal(p: &Pic, cabac: bool) -> Vec<u8> {
                 write_pcm(&mut w, s);
                 e.init();
             }
-            e.terminate(&mut w, i + 1 == NMB); // end_of_slice_flag
+            e.terminate(&mut w, i + 1 == p.mbs.len()); // end_of_slice_flag
         }
         w.align_zero();
     }
@@ -828,6 +828,75 @@ fn slice_qp_addition_does_not_overflow() {
         stream.extend(nal(3, 5, &w.finish()));
         let r = Decoder::with_threads(1).decode(&stream, 0).map(|pics| pics.len());
         assert!(matches!(&r, Err(crate::h264::decode::Error::Invalid(m)) if m.contains("slice QP")), "slice_qp_delta {qp_delta}: {r:?}");
+    }
+}
+
+/// An IDR picture of I_PCM macroblocks whose only slice ends after the first macroblock row, and
+/// the samples of that row. With `cut`, the slice goes on into a fifth macroblock whose I_PCM
+/// samples break off (lost data).
+fn partial_picture(cut: bool, cabac: bool) -> (Vec<u8>, Vec<Option<Vec<u8>>>) {
+    let mut seed = 21u32;
+    let row: Vec<Option<Vec<u8>>> = (0..MB_W).map(|_| Some(random_mb(&mut seed))).collect();
+    let mut mbs = row.clone();
+    if cut {
+        mbs.push(Some(random_mb(&mut seed)));
+    }
+    let mut slice = slice_nal(&Pic { idr: true, frame_num: 0, ref_idc: 3, mbs, ..Default::default() }, cabac);
+    if cut {
+        slice.truncate(slice.len() - 200);
+    }
+    (slice, row)
+}
+
+/// Macroblocks that no slice decoded (the slice ended early, or its data broke off inside one)
+/// are mid-gray, the same whatever pictures the decoder decoded before and with any number of
+/// threads. Picture buffers are recycled, and which earlier picture's buffer a picture got
+/// depended on when the other pictures' jobs finished: these macroblocks showed that picture's
+/// old samples (black in a new buffer), so damaged input decoded differently from run to run
+/// (#9343).
+#[test]
+fn macroblocks_no_slice_decoded_are_gray_whatever_was_decoded_before() {
+    let (w, h) = (MB_W * 16, MB_H * 16);
+    let gray = (vec![128u8; w * h], vec![128u8; w * h / 4], vec![128u8; w * h / 4]);
+    let mut seed = 31u32;
+    let full: Vec<Option<Vec<u8>>> = (0..NMB).map(|_| Some(random_mb(&mut seed))).collect();
+    for (cabac, cut) in [(false, false), (false, true), (true, false), (true, true)] {
+        let earlier = slice_nal(&Pic { idr: true, frame_num: 0, ref_idc: 3, mbs: full.clone(), ..Default::default() }, cabac);
+        let mut head = sps(if cabac { 77 } else { 66 }, 1, false, PocType::T2);
+        head.extend(pps(cabac, false));
+        let (partial, row) = partial_picture(cut, cabac);
+        let mbs: Vec<Option<Vec<u8>>> = (0..NMB).map(|i| row.get(i).cloned().flatten()).collect();
+        let want = render(&mbs, Some(&gray));
+        let mut seen: Vec<(String, Picture)> = Vec::new();
+        for threads in [1, 4] {
+            for before in 0..3 {
+                let mut stream = head.clone();
+                for _ in 0..before {
+                    stream.extend(&earlier);
+                }
+                stream.extend(&partial);
+                let mut dec = Decoder::with_threads(threads);
+                let (mut out, mut failed) = match dec.decode(&stream, 0) {
+                    Ok(pics) => (pics, false),
+                    Err(_) => (Vec::new(), true),
+                };
+                out.extend(dec.flush());
+                failed |= dec.take_error().is_some();
+                let case = format!("cabac {cabac}, cut {cut}, {threads} threads, {before} pictures before");
+                // The broken-off macroblock is an error; a decoding thread may report it after
+                // `flush` has returned, so only the inline decoder is held to it here.
+                if threads == 1 {
+                    assert_eq!(failed, cut, "{case}: error reported");
+                }
+                assert_eq!(out.len(), before + 1, "{case}");
+                seen.push((case, out.swap_remove(before)));
+            }
+        }
+        let (alone, first) = &seen[0];
+        for (case, p) in &seen[1..] {
+            assert!(p.y == first.y && p.u == first.u && p.v == first.v, "{case}: the partial picture differs from {alone}");
+        }
+        assert!(first.y == want.0 && first.u == want.1 && first.v == want.2, "cabac {cabac}, cut {cut}: missing macroblocks are not gray");
     }
 }
 

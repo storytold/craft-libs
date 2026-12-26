@@ -50,6 +50,9 @@ oracles and fixture generators.
   when luma and chroma are 8-bit, else `Plane::U16`, with `ChromaFormat` and both bit depths).
   `craft_video::TrackDecoder` uses `decode_pictures`.
 - Frame-level multithreading (see below).
+- Damaged input: macroblocks that no slice decoded (slice data lost or cut short, or broken off
+  inside a macroblock) are mid-gray, the same with any number of threads and whatever pictures
+  were decoded before (picture buffers are recycled, and their old samples never show).
 - Draft mode for reduced-resolution playback (off by default): non-reference pictures skip the
   deblocking filter and are flagged `Picture::draft`; every other picture stays bit-exact.
 
@@ -148,7 +151,9 @@ with ffmpeg + libx264; tests print a message and skip when `/opt/homebrew/bin/ff
   8-325..8-330 (`transform.rs`).
 - Robustness: avcC input with pts round trip; randomly corrupted, truncated and garbage input never
   panics or deadlocks (single- and multi-threaded), also for 4:2:2 8- and 10-bit seeds (decoded
-  with `decode_pictures`).
+  with `decode_pictures`); a picture with missing macroblocks (CAVLC and CABAC, a slice that ends
+  early or breaks off inside a macroblock) decodes the same alone and after other pictures, with
+  1 and 4 threads (`synth_tests.rs`).
 - Conformance (`tests/it/conformance.rs`): every fixture is decoded single-threaded, with 3 threads
   and with every core, and compared byte-for-byte with `ffmpeg -f rawvideo -pix_fmt yuv420p` (the
   4:2:2 and High 10 fixtures through `decode_pictures`, against `yuv422p`, `yuv422p10le` or
