@@ -13,6 +13,11 @@ const CB_HEADER: usize = 0x44;
 /// Offsets inside PICF: `PICMID.dxaGoal/dyaGoal/mx/my` start at 28.
 const OFF_PICMID: usize = 28;
 
+/// The least and the greatest final display size of an inline picture in points: 15 twips and
+/// 22 inches ([MS-DOC] §2.9.193 PICMID).
+pub(crate) const MIN_SHOWN: f32 = 0.75;
+pub(crate) const MAX_SHOWN: f32 = 1584.0;
+
 /// Most distinct pictures one document materialises from the Data stream.
 const MAX_PICTURES: usize = 5_000;
 /// Most picture bytes one document copies out of the Data stream, all pictures together.
@@ -215,7 +220,13 @@ fn locate(data: &[u8], fc_pic: u32, pics: &mut Pictures) -> Option<Found> {
     let dya_goal = i16::from_le_bytes([m[2], m[3]]) as f32;
     let mx = u16::from_le_bytes([m[4], m[5]]) as f32;
     let my = u16::from_le_bytes([m[6], m[7]]) as f32;
-    let scale = |r: f32| if r > 0.0 { (r / 1000.0).clamp(0.01, 100.0) } else { 1.0 };
+    // `mx` and `my` give the final display size from the goal size, the crop included, and have no
+    // lower limit of their own; the size has one ([MS-DOC] §2.9.193 PICMID). A ratio of 0 shows
+    // what the crop leaves, unscaled.
+    let shown = |goal: f32, r: f32, cropped: f32| {
+        let ratio = if r > 0.0 { r / 1000.0 } else { (1.0 - cropped).max(0.0) };
+        (goal / 20.0 * ratio).clamp(MIN_SHOWN, MAX_SHOWN)
+    };
     let end = lcb.min(pic.len());
     if mm == MM_SHAPE || mm == MM_SHAPEFILE {
         let mut at = cb_header;
@@ -223,14 +234,11 @@ fn locate(data: &[u8], fc_pic: u32, pics: &mut Pictures) -> Option<Found> {
             at = at.checked_add(1 + *pic.get(at)? as usize)?;
         }
         let (key, props) = inline_shape(pic.get(at..end)?, data, pics)?;
-        // The goal size is before cropping; the crop fractions take their share off it.
         let [cl, ct, cr, cb] = props.crop;
-        let w = (dxa_goal / 20.0 * (1.0 - cl - cr).max(0.01) * scale(mx)).clamp(1.0, 1584.0);
-        let h = (dya_goal / 20.0 * (1.0 - ct - cb).max(0.01) * scale(my)).clamp(1.0, 1584.0);
+        let (w, h) = (shown(dxa_goal, mx, cl + cr), shown(dya_goal, my, ct + cb));
         return Some(Found::Shape { w, h, key, props });
     }
-    let w = (dxa_goal / 20.0 * scale(mx)).clamp(1.0, 1584.0);
-    let h = (dya_goal / 20.0 * scale(my)).clamp(1.0, 1584.0);
+    let (w, h) = (shown(dxa_goal, mx, 0.0), shown(dya_goal, my, 0.0));
     let body = pic.get(cb_header..end)?;
     let at = sniff(body)?;
     let image = body.get(at..)?;
