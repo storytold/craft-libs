@@ -409,6 +409,10 @@ impl<P: Clone> Shift for Pending<P> {
     fn shifted(&self, _: &egui::RecordShift) -> Self {
         self.clone()
     }
+
+    fn snapped(&self, _: &Self, _: f32) -> Self {
+        self.clone()
+    }
 }
 
 impl<P> Default for AreaMemory<P> {
@@ -4737,7 +4741,7 @@ fn sized_panel<P>(action: &Action<P>) -> Option<&P> {
 fn panels_beside<'w, P: Clone + Eq + Hash>(workspace: &'w Workspace<P>, panel: &P) -> Option<Vec<Vec<&'w P>>> {
     let layout = workspace.layout();
     let place = layout.place(panel)?;
-    if let Some(Node::Stack { entries }) = layout.node_of(&place) {
+    if let Some(Node::Stack { entries, .. }) = layout.node_of(&place) {
         return Some(entries.iter().map(|entry| vec![&entry.panel]).collect());
     }
     Some(layout.column(&place)?.groups.iter().map(|group| group.panels.iter().collect()).collect())
