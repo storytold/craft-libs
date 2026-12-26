@@ -3370,6 +3370,7 @@ mod native {
             table_style_xdata_from_dxf(&mut doc, older || read_version < acadrust::DxfVersion::AC1021)?;
             dimension_flags(&mut doc);
             heavy_polylines(&mut doc);
+            xref_dependent_owners(&mut doc);
             let mut unwritten = drop_unwritable(&mut doc, &fixed_styles);
             for (kind, n) in proxies {
                 let total = unwritten.entry(kind).or_insert(0);
@@ -3512,6 +3513,38 @@ mod native {
                 ..Polyline2D::new()
             };
             *entity = EntityType::Polyline2D(heavy);
+        }
+    }
+
+    /// A layer, linetype or text style an attached xref brought in (group 70 flag 16, named
+    /// `xref|name`) points in a DWG at that xref's block record. acadrust (0.6.9) reads only the
+    /// flag from a DXF and leaves the pointer null, and `AutoCAD` drops every dependent entry with
+    /// a null pointer when it opens the DWG (cadcraft#3428). So each one gets the handle of the
+    /// xref named before the first `|`, matched as table names are, without regard to case. An
+    /// entry that already has a pointer, or whose xref isn't in the drawing, is left as it is.
+    fn xref_dependent_owners(doc: &mut acadrust::CadDocument) {
+        let blocks = &doc.block_records;
+        let owner = |dependent: bool, name: &str, handle: acadrust::Handle| {
+            if !dependent || !handle.is_null() {
+                return None;
+            }
+            let (xref, _) = name.split_once('|')?;
+            blocks.get(xref).filter(|b| b.flags.is_xref || b.flags.is_xref_overlay).map(|b| b.handle)
+        };
+        for layer in doc.layers.iter_mut() {
+            if let Some(h) = owner(layer.flags.xref_dependent, &layer.name, layer.xref_block_record_handle) {
+                layer.xref_block_record_handle = h;
+            }
+        }
+        for linetype in doc.line_types.iter_mut() {
+            if let Some(h) = owner(linetype.xref_dependent, &linetype.name, linetype.xref_block_record_handle) {
+                linetype.xref_block_record_handle = h;
+            }
+        }
+        for style in doc.text_styles.iter_mut() {
+            if let Some(h) = owner(style.xref_dependent, &style.name, style.xref_block_record_handle) {
+                style.xref_block_record_handle = h;
+            }
         }
     }
 
@@ -4904,6 +4937,47 @@ mod tests {
         ] {
             assert_eq!(back.drawing_variable(name), Some(value), "{name}");
         }
+    }
+
+    /// A layer, linetype and text style that came from an attached xref (group 70 flag 16, named
+    /// `xref|name`) point at that xref's block record in the DWG. A null pointer made AutoCAD
+    /// drop every one of them on open (cadcraft#3428). The xref's name is matched without regard
+    /// to case, as AutoCAD matches table names.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn xref_dependent_table_entries_point_at_their_xref() {
+        let dxf = concat!(
+            "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n",
+            "  0\nSECTION\n  2\nTABLES\n",
+            "  0\nTABLE\n  2\nLTYPE\n 70\n1\n",
+            "  0\nLTYPE\n  2\nsite|Dashed\n 70\n48\n  3\n__ __\n 72\n65\n 73\n0\n 40\n0.0\n",
+            "  0\nENDTAB\n",
+            "  0\nTABLE\n  2\nLAYER\n 70\n2\n",
+            "  0\nLAYER\n  2\n0\n 70\n0\n 62\n7\n  6\nContinuous\n",
+            "  0\nLAYER\n  2\nSITE|Walls\n 70\n48\n 62\n1\n  6\nContinuous\n",
+            "  0\nENDTAB\n",
+            "  0\nTABLE\n  2\nSTYLE\n 70\n1\n",
+            "  0\nSTYLE\n  2\nSite|Notes\n 70\n48\n 40\n0.0\n 41\n1.0\n 50\n0.0\n 71\n0\n 42\n2.5\n  3\ntxt\n  4\n\n",
+            "  0\nENDTAB\n",
+            "  0\nTABLE\n  2\nBLOCK_RECORD\n 70\n1\n",
+            "  0\nBLOCK_RECORD\n  2\nSITE\n",
+            "  0\nENDTAB\n",
+            "  0\nENDSEC\n",
+            "  0\nSECTION\n  2\nBLOCKS\n",
+            "  0\nBLOCK\n  8\n0\n  2\nSITE\n 70\n4\n 10\n0\n 20\n0\n 30\n0\n  3\nSITE\n  1\nsite.dwg\n",
+            "  0\nENDBLK\n  8\n0\n",
+            "  0\nENDSEC\n  0\nEOF\n",
+        );
+        let dwg = dxf_to_dwg_as(dxf.as_bytes(), "AC1032").unwrap();
+        let doc = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().unwrap();
+        let site = doc.block_records.get("SITE").expect("the xref block record is kept");
+        assert!(site.flags.is_xref, "SITE is still an xref");
+        let layer = doc.layers.get("SITE|Walls").expect("the dependent layer is kept");
+        assert_eq!(layer.xref_block_record_handle, site.handle, "layer");
+        let linetype = doc.line_types.get("site|Dashed").expect("the dependent linetype is kept");
+        assert_eq!(linetype.xref_block_record_handle, site.handle, "linetype");
+        let style = doc.text_styles.get("Site|Notes").expect("the dependent text style is kept");
+        assert_eq!(style.xref_block_record_handle, site.handle, "text style");
     }
 
     /// A multileader style written to a 2004 (AC1018) DWG carries the `ACAD_MLEADERVER` xdata
