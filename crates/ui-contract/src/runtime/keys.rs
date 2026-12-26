@@ -30,6 +30,10 @@ pub use claims::capture;
 #[doc(hidden)]
 pub use claims::take_claimed;
 #[doc(hidden)]
+pub use claims::take_claimed_press;
+#[doc(hidden)]
+pub use claims::take_claimed_repeat;
+#[doc(hidden)]
 pub use claims::take_first_claimed;
 pub use claims::take_first_claimed_placed;
 #[doc(hidden)]
@@ -46,8 +50,8 @@ pub use input::keyed;
 pub use input::textless_paste;
 pub use input::{HeldKeys, held, held_keys};
 pub(crate) use input::{
-    any_held, claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, queue_nav, queue_window_cycle, sent, stirred,
-    take_menu_keys, take_nav,
+    any_held, claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, presses_history, queue_nav, queue_window_cycle, sent,
+    stirred, take_menu_keys, take_nav,
 };
 pub use intents::Intents;
 #[doc(hidden)]
@@ -63,9 +67,12 @@ pub(crate) use intents::{
     lend, release_on_escape, request_context, route_whole_reset, scope_escape, take_cancel, take_every_escape, take_routed_input, take_window_cancel,
 };
 pub use intents::{with_canvas_window_intents, with_window_intents};
-pub(crate) use nodes::{mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_keeps_focus, register_node};
+pub(crate) use nodes::{
+    mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_expands_by_click, register_keeps_focus, register_node,
+};
 pub(crate) use route::{
-    activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
+    activated_member, begin, focus_in_modal_dialog, layout_of, member_repeats, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to,
+    take_shortcuts,
 };
 pub use route::{escape_mods, focus_holds, leftover_events, unclaimed_events};
 
@@ -102,8 +109,20 @@ pub fn key_without_command_mods(ctx: &Context, place: usize) -> Option<bool> {
 
 /// Whether the key press at `place` among this pass's events is an auto-repeat of a held key; `None` when no key press
 /// has that place.
+///
+/// A press of a key that was already down is a repeat, marked as one by the platform or not. In a browser on a Mac, which
+/// sends no release of a key while Cmd is held, an unmarked press with Cmd is not one.
 pub fn key_repeat_at(ctx: &Context, place: usize) -> Option<bool> {
-    current(ctx, |stage| input::press_repeat_at(&stage.events, place))
+    current(ctx, |stage| {
+        let marked = input::press_repeat_at(&stage.events, place)?;
+        Some(marked || stage.repeats.contains(&place))
+    })
+}
+
+/// Whether what came at `place` among this pass's events, an intent or a claimed chord, came from an auto-repeat of a
+/// held key. One with no place (an access action, a fired command's claim) did not.
+pub(crate) fn is_repeat(ctx: &Context, place: Option<usize>) -> bool {
+    place.is_some_and(|place| current(ctx, |stage| stage.repeats.contains(&place)))
 }
 
 /// Whether `key` is down now and its release will be routed, named as a [`release`] names it: by its physical key, or
@@ -302,6 +321,9 @@ struct Batch {
     claimed: Vec<Chord>,
     /// The place among the frame's events ([`Batch::place`]) of each of `claimed`.
     claimed_places: Vec<usize>,
+    /// The places among the frame's events ([`Batch::place`]) of the presses that are auto-repeats, and of the texts they
+    /// typed that stand for a claimed chord.
+    repeats: Vec<usize>,
     nav: NavKeys,
     menu: Vec<MenuKey>,
     /// A lone Alt tap ended in this pass and a tool claimed it.
@@ -355,6 +377,8 @@ struct LastPress {
     claimed: bool,
     /// A digit shortcut owns only its matching digit text. Explicit claims still own all their text.
     digit_only: bool,
+    /// An auto-repeat of a key that is still held.
+    repeat: bool,
 }
 
 impl LastPress {
@@ -420,6 +444,8 @@ struct Routed {
     set_value: Option<(Option<PartRef>, f64)>,
     /// The node an AccessKit Click named this pass: the component's own (`None`) or a part's.
     access_click: Option<Option<PartRef>>,
+    /// The parts AccessKit's Expand and Collapse click this pass (`SubNode::expands_by_click`).
+    expand_clicks: Vec<PartRef>,
     /// A `Reset` the label step routed: it resets the whole binding, whatever part holds focus.
     whole_reset: bool,
 }
@@ -438,6 +464,8 @@ struct Node {
     expanded: Option<bool>,
     /// A submenu row opens on activation even when already open. Forward the requested direction.
     submenu: bool,
+    /// Expand and Collapse on a part with no focus stop are a click on the part (`nodes::register_expands_by_click`).
+    expands_by_click: bool,
     /// The part of the owner that opens the popup whose state the node reports, when that part has no node of its own:
     /// Expand and Collapse on the node go to the part instead of activating the owner.
     toggle: Option<PartRef>,
@@ -457,7 +485,8 @@ struct AltTrack {
     other_key: bool,
     /// The window lost the focus and has not got it back: an Alt held now went down in another window.
     away: bool,
-    /// The right Alt key is down: text typed with it (AltGr) teaches the layout nothing.
+    /// The right Alt key is down: text typed with it (AltGr) teaches the layout nothing, and on Windows a press with it is a
+    /// Ctrl+Alt press outside typing (`Strip::alt_gr_chord`).
     right: bool,
     /// The pointer buttons held for the Alt rules: the ones egui holds as the pass begins, less the `stale` ones and the
     /// ones the system reports up, then pressed and released by the pass's events, except the events held for the next
@@ -474,6 +503,8 @@ pub(crate) struct Stage {
     events: Vec<(usize, Event)>,
     /// Each key press's place among the frame's events, and whether it went down without Alt, Ctrl or Command.
     key_plain: Vec<(usize, bool)>,
+    /// The places of this pass's auto-repeats ([`Batch::repeats`]).
+    repeats: Vec<usize>,
     /// The places of this pass's Escape presses that are not repeats.
     escape_places: Vec<usize>,
     releases: Vec<(Key, KeyRelease)>,
@@ -502,7 +533,8 @@ pub(crate) struct Stage {
     last_nodes: HashMap<u64, Node>,
     /// Opt-in real rows declared this pass; taken at the next begin, so unmounted rows cannot accumulate.
     scalar_rows: Vec<scalar::ScalarRow>,
-    activated: IdMap<Id>,
+    /// The member each group root's `Activate` names, and whether only the auto-repeats of a held key activated it.
+    activated: IdMap<(Id, bool)>,
     alt: AltTrack,
     /// The keys down now, as the input hook read them before it withheld any press, each with the press that put it
     /// down: a held chord is matched against that press (`HeldKeys::holds`).
@@ -622,6 +654,53 @@ pub(crate) fn register_hover_keys(ctx: &Context, id: Id, keys: HoverKeys) {
             stage.hover_keys.push((id, keys));
         }
     });
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod held_key_tests {
+    use super::input::{note_down, repeats_held, still_held};
+    use crate::runtime::egui::input::KeyEvent;
+    use crate::testing::trial;
+    use craft_keymap::{Key, KeyInput, Mods};
+
+    /// A press of a key that is down repeats it. Where Cmd hides the releases (a browser on a Mac), a second tap with
+    /// Cmd held, and a tap of the key after Cmd came up, are presses of their own.
+    #[trial]
+    fn a_second_cmd_tap_is_no_repeat_where_cmd_hides_the_release() {
+        let press = |mods: Mods| KeyInput::new(mods).with_typed(Key::Comma);
+        let down = |mods: Mods| [(Key::Comma, press(mods))];
+        for (held, pressed) in [(Mods::CMD, Mods::CMD), (Mods::CMD, Mods::NONE), (Mods::NONE, Mods::CMD)] {
+            assert!(still_held(&down(held), &press(pressed), false), "{held:?} then {pressed:?}: the key is down");
+            assert!(!still_held(&down(held), &press(pressed), true), "{held:?} then {pressed:?}: the key may have come up");
+        }
+        assert!(still_held(&down(Mods::NONE), &press(Mods::NONE), true), "without Cmd the browser reports every release");
+        assert!(!still_held(&[], &press(Mods::CMD), false), "a first press is no repeat");
+    }
+
+    /// Where Cmd hides the releases, a key pressed with Cmd, or down as Cmd goes down, may have come up, so its next press
+    /// without Cmd is one of its own. The presses after that one repeat it.
+    #[trial]
+    fn a_press_after_cmd_hid_a_release_starts_a_new_hold() {
+        let press = |mods| KeyEvent::Press {
+            key: Key::L,
+            input: KeyInput::new(mods).with_typed(Key::L).with_physical(Key::L),
+            repeat: false,
+            keypad_enter: false,
+        };
+        let pressed_with_cmd = vec![press(Mods::CMD), press(Mods::NONE), press(Mods::NONE), press(Mods::NONE)];
+        let cmd_during_the_hold =
+            vec![press(Mods::NONE), KeyEvent::Modifiers(Mods::CMD), KeyEvent::Modifiers(Mods::NONE), press(Mods::NONE), press(Mods::NONE)];
+        for (events, expected) in [(pressed_with_cmd, vec![false, false, true, true]), (cmd_during_the_hold, vec![false, false, false, false, true])]
+        {
+            let mut down = Vec::new();
+            let mut repeats = Vec::new();
+            for event in &events {
+                repeats.push(repeats_held(&mut down, event, true));
+                note_down(&mut down, event);
+            }
+            assert_eq!(repeats, expected, "whether each event repeats a held key");
+        }
+    }
 }
 
 #[cfg(feature = "suite")]

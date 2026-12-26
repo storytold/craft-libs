@@ -8,6 +8,7 @@ pub(crate) mod warp_toggle_greyed_tests;
 
 use super::session::{Interpolation, TransformEdit, TransformPhase, TransformSession, TransformSettings, TransformWarp};
 use super::transform_fields::{TransformFields, TransformGroups, TransformRow, size_unit_of};
+use craft_behavior::kurbo::Point;
 use craft_behavior::{EditEvent, IconId, Mixed, RulerUnits};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::IconButton;
@@ -107,6 +108,7 @@ pub struct TransformBar<'a, W> {
     after_fields: Option<BarSlot<'a>>,
     extra: Option<BarSlot<'a>>,
     units: (RulerText, RulerText),
+    position_zero: Point,
     size_units: Option<&'a [Entry<UnitKind>]>,
     unavailable: &'a [Interpolation],
     warp_greyed: bool,
@@ -126,6 +128,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             after_fields: None,
             extra: None,
             units: (pixels, pixels),
+            position_zero: Point::ZERO,
             size_units: None,
             unavailable: &[],
             warp_greyed: false,
@@ -155,6 +158,13 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
     /// The app's own group after the fields and the [`after_fields`](Self::after_fields) slot.
     pub fn extra(mut self, slot: BarSlot<'a>) -> Self {
         self.extra = Some(slot);
+        self
+    }
+
+    /// The document point X and Y count from, such as the corner of an artboard; the document's origin by default. A
+    /// relative position ignores it.
+    pub fn position_zero(mut self, zero: Point) -> Self {
+        self.position_zero = zero;
         self
     }
 
@@ -204,6 +214,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             mut after_fields,
             mut extra,
             units,
+            position_zero,
             size_units,
             unavailable,
             warp_greyed,
@@ -241,7 +252,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                     .bar()
                     .groups(groups)
                     .relative(Bind::given(current.relative_position))
-                    .rulers(craft_ui::canvas::CanvasRulers::new(units.0, units.1, craft_behavior::kurbo::Point::ZERO))
+                    .rulers(craft_ui::canvas::CanvasRulers::new(units.0, units.1, position_zero))
                     .size_unit(size_unit_of(unit, units.0, points))
                     .interpolation(Bind::given(session.interpolation()))
                     .unavailable_interpolations(unavailable)

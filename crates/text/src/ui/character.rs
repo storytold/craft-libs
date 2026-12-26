@@ -30,7 +30,7 @@ use craft_ui::primitives::MixedMark;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 #[cfg(feature = "font-picker")]
 use craft_ui::runtime::memory::SaveKey;
-use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _, RangeAlert};
+use craft_ui::text::{NamedOr, NumberName, NumberPick, NumberValue as _, RangeAlert};
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 pub(crate) mod format_text;
@@ -50,9 +50,9 @@ pub use paragraph_dialog::{
     ParagraphPreview, ParagraphPreviewStyle, ParagraphTab, SpacingKind, SpecialIndent,
 };
 use rows::{
-    LengthRow, Lengths, PlainRow, RowLook, RowMode, Toggle, agree, at_decimals, dressed_select_row, family_field_keyed, font_height_entries,
-    hidden_side, leading_events, leading_menu, mark, mixed, number_change, number_presets, plain, refused, select_row, size_menu, string_entries,
-    toggle_row,
+    LeadingField, LengthRow, Lengths, PlainRow, RowLook, RowMode, Toggle, agree, at_decimals, dressed_select_row, family_field_keyed,
+    font_height_entries, hidden_side, leading_menu, mark, mixed, named_leading_row, number_change, number_presets, plain, refused, select_row,
+    size_menu, string_entries, toggle_row,
 };
 pub use style_options::{
     STYLE_COLOR_KEY, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions, TextStyleOptionsOutput, TextStyleOptionsWords,
@@ -779,6 +779,15 @@ impl KerningName {
     }
 }
 
+/// What a kerning field shows for `kerning`: the number, or the name of its presets row.
+fn kerning_shown(kerning: Kerning) -> NamedOr<KerningName> {
+    match kerning {
+        Kerning::Manual(value) => NamedOr::Number(f64::from(value)),
+        Kerning::Metrics => NamedOr::Named(KerningName::Metrics),
+        Kerning::Optical => NamedOr::Named(KerningName::Optical),
+    }
+}
+
 /// The kerning a kerning field's value stands for; a value that is neither a number nor one of the names is the
 /// default, Metrics.
 fn kerning_of(value: NamedOr<KerningName>) -> Kerning {
@@ -849,6 +858,8 @@ pub struct CharacterValues {
     pub underline: Option<bool>,
     /// The strikethrough.
     pub strikethrough: Option<bool>,
+    /// The standard alignment of Roman letters in vertical type: upright (`true`) or lying sideways along the column.
+    pub upright_roman: Option<bool>,
     /// The OpenType features that are on, by tag: the [`OPENTYPE_FEATURES`] and the tags of the host's
     /// [`CharacterControls::opentype_rows`], whose button is pressed while its tag is here unless the host gives
     /// that row's state with [`OpenTypeRow::on`].
@@ -933,6 +944,7 @@ impl CharacterValues {
             position: agree(&self.position, &other.position),
             underline: agree(&self.underline, &other.underline),
             strikethrough: agree(&self.strikethrough, &other.strikethrough),
+            upright_roman: agree(&self.upright_roman, &other.upright_roman),
             opentype: self.opentype.iter().copied().filter(|tag| other.opentype.contains(tag)).collect(),
             digits: agree(&self.digits, &other.digits),
             language: agree(&self.language, &other.language),
@@ -986,6 +998,8 @@ pub enum CharacterChange {
     Underline(bool),
     /// Strikethrough.
     Strikethrough(bool),
+    /// Roman letters stand upright in vertical type.
+    UprightRoman(bool),
     /// An OpenType feature switched on or off.
     #[non_exhaustive]
     OpenType {
@@ -1295,12 +1309,17 @@ impl<'a> CharacterControls<'a> {
         // With fine sizes, a field shown in points goes down to 0.01 pt and writes the decimals its range ends in, so
         // what it paints stays inside its range; every other field keeps 0.1 pt and its unit's display.
         let (size_range, size_decimals) = if self.fine_point_sizes && unit.kind == UnitKind::Points {
-            (FINE_SIZE_RANGE, fraction_decimals(&units, unit, FINE_SIZE_RANGE))
+            (FINE_SIZE_RANGE, fraction_decimals(&units, unit, FINE_SIZE_RANGE, values.size.map(f64::from)))
         } else {
             (SIZE_RANGE, None)
         };
         let (leading_range, leading_decimals) = if self.fine_point_sizes && leading_unit.kind == UnitKind::Points {
-            (FINE_LEADING_RANGE, fraction_decimals(&units, leading_unit, FINE_LEADING_RANGE))
+            let held = match values.leading {
+                Some(Leading::Fixed(points)) => Some(points),
+                Some(Leading::Auto) => values.size.map(|size| size * AUTO_LEADING),
+                None => None,
+            };
+            (FINE_LEADING_RANGE, fraction_decimals(&units, leading_unit, FINE_LEADING_RANGE, held.map(f64::from)))
         } else {
             (LEADING_RANGE, None)
         };
@@ -1319,8 +1338,10 @@ impl<'a> CharacterControls<'a> {
             size_presets.clone()
         };
         // The menus write in the shown unit, so a leading unit that differs only in its bare-number unit shares them.
-        let leading_sizes =
-            (leading_unit.kind != unit.kind || leading_unit.pixels_per_inch != unit.pixels_per_inch).then(|| size_menu(&units, leading_unit));
+        let shares_menu = leading_unit.kind == unit.kind
+            && leading_unit.pixels_per_inch == unit.pixels_per_inch
+            && leading_unit.stored_points_per_inch == unit.stored_points_per_inch;
+        let leading_sizes = (!shares_menu).then(|| size_menu(&units, leading_unit));
         let leading_presets = leading_menu(&words, values.leading, leading_sizes.as_deref().unwrap_or(&size_presets));
         let tracking_presets = number_presets(&units, TRACKING_PRESETS.iter().copied());
         let kerning_numbers = if self.grouped_menus {
@@ -1342,12 +1363,6 @@ impl<'a> CharacterControls<'a> {
         let style_entries = string_entries(styles.iter().map(|name| (name.clone(), name.clone())));
         let digit_entries = self.digits.map(|digits| string_entries(digits.iter().cloned()));
         let language_entries = languages.map(|languages| string_entries(languages.iter().cloned()));
-
-        let kerning_shown = values.kerning.map(|kerning| match kerning {
-            Kerning::Manual(value) => NamedOr::Number(f64::from(value)),
-            Kerning::Metrics => NamedOr::Named(KerningName::Metrics),
-            Kerning::Optical => NamedOr::Named(KerningName::Optical),
-        });
 
         let mut edits: Vec<EditEvent<CharacterChange>> = Vec::new();
         let mut preview_family = Preview::Unchanged;
@@ -1455,7 +1470,7 @@ impl<'a> CharacterControls<'a> {
                         presets: &presets,
                         disabled: None,
                     };
-                    let (event, _, alert) = lengths.plain_keyed(ui, row, None);
+                    let (event, _, alert) = lengths.plain_keyed(ui, row, None, false);
                     if cell.reports_clamp() {
                         out_of_range = out_of_range.take().or(alert);
                     }
@@ -1479,7 +1494,7 @@ impl<'a> CharacterControls<'a> {
                             Some(keys::SIZE),
                             size_decimals,
                             mode,
-                            RowLook { preview: self.preview_font_choices, auto: None },
+                            RowLook { preview: self.preview_font_choices, ..RowLook::default() },
                         ) {
                             size_picker = Some(out.edit.response.id);
                             out_of_range = out_of_range.take().or(at_decimals(out.out_of_range, size_report_decimals));
@@ -1502,49 +1517,16 @@ impl<'a> CharacterControls<'a> {
                     }
                     Cell::Leading => {
                         let side = mark(GlyphLabel::text("A↕"), Some(words.leading_hint.clone()), FieldLayout::Inside);
-                        // Auto over one size shows that size × the auto-leading. Over several sizes there is no one
-                        // number, but the leading is not mixed: the field holds the Auto name and reads "(Auto)".
-                        let shown = match values.leading {
-                            Some(Leading::Fixed(points)) => Some(NamedOr::Number(f64::from(points))),
-                            Some(Leading::Auto) => {
-                                Some(values.size.map_or(NamedOr::Named(AutoLeading), |size| NamedOr::Number(f64::from(size * AUTO_LEADING))))
-                            }
-                            None => None,
+                        let setup = LeadingField {
+                            range: leading_range.clone(),
+                            decimals: leading_decimals,
+                            report_decimals: leading_report_decimals,
+                            presets: &leading_presets,
+                            key: Some(keys::LEADING),
                         };
-                        let value = mixed(shown);
-                        // Auto leading reads "(Auto)" at rest, over one size or several; focus still starts an edit
-                        // from the worked-out number (or the name, over several sizes).
-                        let auto_word = (values.leading == Some(Leading::Auto)).then(|| words.auto.clone());
-                        let label = words.leading.clone();
-                        let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
-                            let field = NumberField::named(label.clone(), Bind::given(value))
-                                .lengths(leading_unit.lengths())
-                                .range(leading_range.clone())
-                                .presets(&leading_presets)
-                                .scrub_by_label()
-                                .mixed_word(true)
-                                .sizing(Sizing::FillWidth)
-                                .doc_key(keys::LEADING);
-                            let field = match leading_decimals {
-                                Some(decimals) => field.max_decimals(decimals),
-                                None => field,
-                            };
-                            let field = match auto_word.clone() {
-                                Some(word) => field.derived(true).derived_word(word),
-                                None => field,
-                            };
-                            let field = match leading_lengths.target {
-                                Some(target) => field.edit_target(target),
-                                None => field,
-                            };
-                            let out = field.show(ui);
-                            (out.edit.events, out.out_of_range)
-                        });
-                        let (events, alert) = field.inner.unwrap_or_default();
-                        out_of_range = out_of_range.take().or(at_decimals(alert, leading_report_decimals));
-                        edits.extend(leading_events(ui, events, values.leading, |value: NamedOr<AutoLeading>| {
-                            Some(value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32)))
-                        }));
+                        let (found, alert) = named_leading_row(&leading_lengths, ui, &words, side, values.leading, values.size, setup);
+                        out_of_range = out_of_range.take().or(alert);
+                        edits.extend(found);
                     }
                     Cell::FontHeight => {
                         let entries = font_height_entries(&words);
@@ -1561,13 +1543,16 @@ impl<'a> CharacterControls<'a> {
                     Cell::Kerning => {
                         // PLAN: `NumberField::named` has no per-value display text, so the field shows the name
                         // (Metrics, Optical) and `auto_kerning` is not shown.
-                        let event = lengths.kerning(
+                        let (event, _) = lengths.kerning(
                             ui,
-                            words.kerning.clone(),
-                            mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(words.kerning_hint.clone()), FieldLayout::Inside),
-                            kerning_shown,
+                            (
+                                words.kerning.clone(),
+                                mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(words.kerning_hint.clone()), FieldLayout::Inside),
+                            ),
+                            values.kerning.map(kerning_shown),
                             &kerning_presets,
                             Some(keys::KERNING),
+                            false,
                         );
                         edits.extend(event.map(|value| CharacterChange::Kerning(kerning_of(value))));
                     }
@@ -1581,7 +1566,7 @@ impl<'a> CharacterControls<'a> {
                             presets: &tracking_presets,
                             disabled: None,
                         };
-                        let (event, _, alert) = lengths.plain_keyed(ui, tracking, Some(keys::TRACKING));
+                        let (event, _, alert) = lengths.plain_keyed(ui, tracking, Some(keys::TRACKING), false);
                         out_of_range = out_of_range.take().or(alert);
                         edits.extend(number_change(event, CharacterChange::Tracking));
                     }

@@ -261,6 +261,82 @@ fn a_drop_below_the_rows_lands_at_the_bottom_of_the_top_level() {
     assert_eq!(marked_drop(&mut fixture, &app, from, to).1, Some((vec![top], inner, LayerPosition::After, false)), "the lower edge of Inner");
 }
 
+/// An Alt-drag of the only layer, or of every layer, copies it beside itself: above over the top half of its row, else
+/// below, and never below a Background. The same drag without Alt reports nothing. (storytold/photocraft#27084)
+#[trial]
+fn an_alt_drag_of_the_only_layer_copies_it_beside_itself() {
+    let only = |kind: LayerKind, open: Option<bool>, background: bool| {
+        let mut tree = FakeLayers::default();
+        let mut info = LayerInfo::new("Only", kind);
+        info.background = background;
+        let layer = tree.add(None, info, open == Some(true));
+        if open.is_some() {
+            tree.add(Some(layer), LayerInfo::new("Inside", LayerKind::Pixel), false);
+        }
+        tree
+    };
+    for (what, tree) in [
+        ("a layer", only(LayerKind::Pixel, None, false)),
+        ("the Background", only(LayerKind::Pixel, None, true)),
+        ("a closed group", only(LayerKind::Group, Some(false), false)),
+        ("an open group", only(LayerKind::Group, Some(true), false)),
+    ] {
+        let background = tree.layers[0].info.background;
+        let last = if tree.layers[0].open { "Inside" } else { "Only" };
+        let (mut fixture, app) = rig(tree);
+        let shown = row(&fixture, "Only");
+        let from = shown.center();
+        let under = Pos2::new(from.x, row(&fixture, last).rect.bottom() + 20.0);
+        for (to, above) in [(at(&shown, 0.1), true), (at(&shown, 0.4), true), (at(&shown, 0.6), false), (at(&shown, 0.9), false), (under, false)] {
+            let position = if above || background { LayerPosition::Before } else { LayerPosition::After };
+            fixture.hold(Modifiers::ALT);
+            let (mark, landed) = marked_drop(&mut fixture, &app, from, to);
+            assert_eq!(landed, Some((vec![1], 1, position, true)), "{what} at {to:?}");
+            assert!(matches!(mark, Some(DropMark::Line { .. })), "{what} at {to:?} shows a line: {mark:?}");
+            fixture.hold(Modifiers::NONE);
+            assert_eq!(marked_drop(&mut fixture, &app, from, to).1, None, "{what} at {to:?} without Alt");
+        }
+    }
+}
+
+/// The host's rule on where a layer move lands also covers a copy beside itself: the side it refuses shows no marker and
+/// reports nothing, the other side still takes the copy.
+#[trial]
+fn an_alt_drag_of_the_only_layer_keeps_out_of_a_place_the_host_refuses() {
+    let mut tree = FakeLayers::default();
+    let layer = tree.add(None, LayerInfo::new("Only", LayerKind::Pixel), false);
+    tree.refused_layer_move = Some((layer, LayerPosition::Before));
+    let (mut fixture, app) = rig(tree);
+    let shown = row(&fixture, "Only");
+    fixture.hold(Modifiers::ALT);
+    assert_eq!(marked_drop(&mut fixture, &app, shown.center(), at(&shown, 0.1)), (None, None), "above, which the host refuses");
+    let below = marked_drop(&mut fixture, &app, shown.center(), at(&shown, 0.9)).1;
+    assert_eq!(below, Some((vec![layer], layer, LayerPosition::After, true)), "below");
+}
+
+/// A group beside another layer still takes no copy of itself, and an Alt-drag of every layer copies them at the gap.
+#[trial]
+fn an_alt_drag_of_several_layers_names_the_place_it_is_released_at() {
+    let mut tree = FakeLayers::default();
+    let group = tree.add(None, LayerInfo::new("Group", LayerKind::Group), true);
+    tree.add(Some(group), LayerInfo::new("Inside", LayerKind::Pixel), false);
+    let other = tree.add(None, LayerInfo::new("Other", LayerKind::Pixel), false);
+    tree.selection.layers = vec![group];
+    let (mut fixture, app) = rig(tree);
+    fixture.hold(Modifiers::ALT);
+    let (from, other_row) = (row(&fixture, "Group").center(), row(&fixture, "Other"));
+    assert_eq!(dropped(&mut fixture, &app, from, from + by(0.0, 2.0)), None, "a group onto itself");
+    let beside = dropped(&mut fixture, &app, from, at(&other_row, 0.9));
+    assert_eq!(beside, Some((vec![group], other, LayerPosition::After, true)), "below the other layer");
+
+    app.borrow_mut().tree.selection.layers = vec![group, other];
+    fixture.settle();
+    for (share, target, position) in [(0.1, other, LayerPosition::Before), (0.9, other, LayerPosition::After)] {
+        let landed = dropped(&mut fixture, &app, from, at(&other_row, share));
+        assert_eq!(landed, Some((vec![group, other], target, position, true)), "both layers onto Other at {share}");
+    }
+}
+
 #[trial]
 fn sublayer_center_drops_include_empty_sublayers_and_keep_sibling_edges() {
     let mut tree = FakeLayers::default();

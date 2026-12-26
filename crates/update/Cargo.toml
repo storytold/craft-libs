@@ -49,7 +49,7 @@ base64 = "0.22"
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "pem"] }
 toml = { version = "=1.1.8", default-features = false, features = ["parse", "serde", "std"] }
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "gzip", "platform-verifier"] }
-chrono = { workspace = true }
+jiff = { workspace = true }
 semver = { version = "1", features = ["serde"] }
 
 [dev-dependencies]

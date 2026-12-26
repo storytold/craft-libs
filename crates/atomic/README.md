@@ -98,6 +98,9 @@ file is written in the moved folder, and a check error is returned as a "the fol
 instead of unchanged. Where the system does not report a moved folder's new path (FreeBSD, or
 Linux without `/proc`), the check is not called again and the save fails with that error.
 
+`WriteOptions::atomic_write_checked` is the same write with the options' permissions for a new
+file. `copy_when_refused` does not apply to it.
+
 ### Removing Orphaned Staging Files
 
 ```rust

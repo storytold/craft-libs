@@ -12,9 +12,9 @@ use craft_draw::ui::brush_presets::{
     RecentTool, brush_row,
 };
 use craft_draw::ui::brush_settings::TipAngle;
-use craft_ui::contract::{Bind, Role, SaveKey};
+use craft_ui::contract::{Bind, MemoProps, MemoView, Role, SaveKey, Tracked, bind_tracked};
 use craft_ui::dialog::{Alert, DialogHost, HostedAlert};
-use craft_ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
+use craft_ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::{env::Env, focus, frame};
 use craft_ui::testing::access::{NodeKey, name};
@@ -23,7 +23,7 @@ use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
 use craft_ui::text::RangeAlert;
 use craft_ui::value_drag::SliderScale;
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
+use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -179,6 +179,336 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
         assert_collection_delete_restores_without_announcement(&mut fixture, &include_soft, &picks, view);
         assert!(!picks.borrow().iter().any(|pick| matches!(pick, BrushPick::Select(_) | BrushPick::Activate(_))));
     }
+}
+
+/// A Brushes panel over [`panel_rows`] in `view`, with Hard Round loaded and the picks it reports.
+fn brushes_panel(view: PresetView) -> (Fixture, Rc<RefCell<Vec<BrushPick<u32>>>>) {
+    let mut state = PresetState::new();
+    state.view = view;
+    let mut diameter = 12.0;
+    let picks = Rc::new(RefCell::new(Vec::new()));
+    let seen_picks = Rc::clone(&picks);
+    let mut fixture = Fixture::new(move |ui| {
+        let source = PresetSource::new(true, PresetFns::new(panel_rows));
+        let out = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0).selected(HARD).show(ui);
+        seen_picks.borrow_mut().extend(out.picks);
+    });
+    fixture.room(Vec2::new(480.0, 480.0)).settle();
+    (fixture, picks)
+}
+
+fn click_with(fixture: &mut Fixture, label: &str, modifiers: Modifiers) {
+    let at = fixture.by_label(label).expect("the row shows").center();
+    fixture.hold(modifiers).click_at(at).settle();
+    fixture.hold(Modifiers::NONE).settle();
+}
+
+fn loads_a_brush(picks: &RefCell<Vec<BrushPick<u32>>>) -> bool {
+    picks.borrow().iter().any(|pick| matches!(pick, BrushPick::Select(_)))
+}
+
+/// A brush's stroke takes much of its row in the list, so a modified click on it selects as one on the name does. With
+/// no brush selected, a Shift click ranges from the lead the press found, not from the brush clicked.
+#[trial]
+fn modified_clicks_on_a_stroke_in_the_brushes_panels_list_select_several_brushes() {
+    for (modifiers, loaded) in
+        [(Modifiers::COMMAND, Some(HARD)), (Modifiers::SHIFT, Some(HARD)), (Modifiers::SHIFT, None), (Modifiers::SHIFT | Modifiers::COMMAND, None)]
+    {
+        let mut state = PresetState::new();
+        state.view = PresetView::List;
+        let mut diameter = 12.0;
+        let picks = Rc::new(RefCell::new(Vec::new()));
+        let seen_picks = Rc::clone(&picks);
+        let mut fixture = Fixture::new(move |ui| {
+            let source = PresetSource::new(BrushCardParts::default(), PresetFns::new(two_rows));
+            let mut panel = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0);
+            if let Some(key) = loaded {
+                panel = panel.selected(key);
+            }
+            let out = panel.show(ui);
+            seen_picks.borrow_mut().extend(out.picks);
+        });
+        fixture.room(Vec2::new(480.0, 480.0)).settle();
+        // With no brush loaded, the second row is the one clicked: the range reaches back to the first.
+        let clicked = if loaded.is_some() { "Soft Round, 45 px" } else { "Hard Round, 12 px" };
+        let row = fixture.by_label(clicked).expect("the row shows").rect;
+        fixture.hold(modifiers).click_at(Pos2::new(row.left() + 50.0, row.center().y)).settle();
+        fixture.hold(Modifiers::NONE).settle();
+        for name in ["Soft Round, 45 px", "Hard Round, 12 px"] {
+            assert!(brush_is_outlined(&fixture, name), "{modifiers:?} {loaded:?}: {name} is selected");
+        }
+        assert!(!loads_a_brush(&picks), "{modifiers:?} {loaded:?}: no brush is loaded");
+    }
+}
+
+/// The outline marks the loaded brush until a pick moves it. A primary click on a group's title picks no brush and
+/// leaves it there.
+#[trial]
+fn a_click_on_a_group_in_the_brushes_panel_leaves_the_outline() {
+    for view in [PresetView::Grid, PresetView::List] {
+        let (mut fixture, picks) = brushes_panel(view);
+        // A click on a group's title in the grid closes the group and the next one, too late for a double
+        // click, opens it. In the list a click only takes the title.
+        for _ in 0..2 {
+            click_with(&mut fixture, "General Brushes", Modifiers::NONE);
+            fixture.advance(1.0).settle();
+        }
+        assert!(brush_is_outlined(&fixture, "Hard Round"), "{view:?}: a click on a group's title leaves the outline");
+        assert!(!loads_a_brush(&picks), "{view:?}: and loads no brush");
+
+        click_with(&mut fixture, "Soft Round", Modifiers::NONE);
+        assert!(brush_is_outlined(&fixture, "Soft Round"), "{view:?}: a plain click moves the outline");
+        assert!(picks.borrow().contains(&BrushPick::Select(1)), "{view:?}: and loads the brush");
+    }
+}
+
+/// Modified clicks select several brushes without loading one; the row menu's Delete and the footer's report each of
+/// them.
+#[trial]
+fn modified_clicks_in_the_brushes_panel_select_several_brushes_that_delete_reports() {
+    for view in [PresetView::Grid, PresetView::List] {
+        for modifiers in [Modifiers::COMMAND, Modifiers::SHIFT] {
+            let (mut fixture, picks) = brushes_panel(view);
+            click_with(&mut fixture, "Soft Round", modifiers);
+            for name in ["Soft Round", "Hard Round"] {
+                assert!(brush_is_outlined(&fixture, name), "{view:?} {modifiers:?}: {name} is selected");
+            }
+            assert!(!loads_a_brush(&picks), "{view:?} {modifiers:?}: no brush is loaded");
+
+            let deletes = || {
+                let found = picks
+                    .borrow()
+                    .iter()
+                    .filter_map(|pick| if let BrushPick::List(PresetEvent::Delete(key)) = pick { Some(*key) } else { None })
+                    .collect();
+                picks.borrow_mut().clear();
+                found
+            };
+            let button = fixture
+                .by_role(Role::BUTTON)
+                .into_iter()
+                .find(|target| name(fixture.tree(), target.node) == Some("Delete"))
+                .expect("the footer's Delete");
+            fixture.click(&button).settle();
+            let reported: Vec<u32> = deletes();
+            assert_eq!(reported, [1, HARD], "{view:?} {modifiers:?}: the footer's Delete");
+
+            let at = fixture.by_label("Hard Round").expect("the row shows").center();
+            for pressed in [true, false] {
+                fixture.frame(vec![
+                    Event::PointerMoved(at),
+                    Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE },
+                ]);
+            }
+            fixture.settle();
+            let item = fixture
+                .by_role(Role::MENU_ITEM)
+                .into_iter()
+                .find(|target| name(fixture.tree(), target.node) == Some("Delete"))
+                .expect("the row menu's Delete");
+            fixture.click(&item).settle();
+            let reported: Vec<u32> = deletes();
+            assert_eq!(reported, [1, HARD], "{view:?} {modifiers:?}: the row menu's Delete");
+        }
+    }
+}
+
+/// Delete on a group, by its row menu or the keys, reports that group alone, though brushes of other groups are
+/// selected with it.
+#[trial]
+fn delete_on_a_selected_group_in_the_brushes_panel_reports_the_group_alone() {
+    for view in [PresetView::Grid, PresetView::List] {
+        let mut state = PresetState::new();
+        state.view = view;
+        let mut diameter = 12.0;
+        let picks = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&picks);
+        let mut fixture = Fixture::new(move |ui| {
+            let source = PresetSource::new(true, PresetFns::new(panel_rows));
+            let panel = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0);
+            seen.borrow_mut().extend(panel.selected(HARD).select_groups(true).show(ui).picks);
+        });
+        fixture.room(Vec2::new(480.0, 480.0)).settle();
+        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+        click_with(&mut fixture, "General Brushes", Modifiers::COMMAND);
+        for name in ["Soft Round", "General Brushes", "Hard Round"] {
+            assert!(brush_is_outlined(&fixture, name), "{view:?}: {name} is selected");
+        }
+        let deletes = || {
+            let found: Vec<u32> = picks
+                .borrow()
+                .iter()
+                .filter_map(|pick| if let BrushPick::List(PresetEvent::Delete(key)) = pick { Some(*key) } else { None })
+                .collect();
+            picks.borrow_mut().clear();
+            found
+        };
+
+        fixture.key(Key::Delete, Modifiers::NONE).settle();
+        assert_eq!(deletes(), [3], "{view:?}: the Delete key on the group");
+
+        let at = fixture.by_label("General Brushes").expect("the group's row").center();
+        for pressed in [true, false] {
+            fixture.frame(vec![
+                Event::PointerMoved(at),
+                Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE },
+            ]);
+        }
+        fixture.settle();
+        let item = fixture
+            .by_role(Role::MENU_ITEM)
+            .into_iter()
+            .find(|target| name(fixture.tree(), target.node) == Some("Delete Group"))
+            .expect("the row menu's Delete Group");
+        fixture.click(&item).settle();
+        assert_eq!(deletes(), [3], "{view:?}: the row menu's Delete Group");
+
+        // With the focus back on a selected brush, the keys act on the selection, the group among it.
+        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+        deletes();
+        fixture.key(Key::Delete, Modifiers::NONE).settle();
+        assert_eq!(deletes(), [1, 3, HARD], "{view:?}: the Delete key on a selected brush");
+    }
+}
+
+/// With `select_groups` a click on a group outlines it instead of the loaded brush, loads no brush, and in the grid
+/// still closes the group (storytold/photocraft#28236).
+#[trial]
+fn a_click_selects_a_group_when_the_host_asks_for_it() {
+    for view in [PresetView::Grid, PresetView::List] {
+        for enabled in [false, true] {
+            let mut state = PresetState::new();
+            state.view = view;
+            let mut diameter = 12.0;
+            let picks = Rc::new(RefCell::new(Vec::new()));
+            let seen = Rc::clone(&picks);
+            let mut fixture = Fixture::new(move |ui| {
+                let source = PresetSource::new(true, PresetFns::new(panel_rows));
+                let panel = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0);
+                seen.borrow_mut().extend(panel.selected(HARD).select_groups(enabled).show(ui).picks);
+            });
+            fixture.room(Vec2::new(480.0, 480.0));
+            fixture.settle();
+            let group = fixture.by_label("General Brushes").expect("the group's row");
+            fixture.click(&group).settle();
+            assert_eq!(brush_is_outlined(&fixture, "General Brushes"), enabled, "{view:?}");
+            let reported =
+                picks.borrow().iter().any(|pick| matches!(pick, BrushPick::List(PresetEvent::Selection(SelectionChange::Set(keys))) if keys == &[3]));
+            assert_eq!(reported, enabled, "{view:?}: the host hears of the group");
+            let closed = fixture.by_label("Hard Round").is_none();
+            assert_eq!(closed, view == PresetView::Grid, "{view:?}: a click opens and closes only the grid's header");
+            assert!(!picks.borrow().iter().any(|pick| matches!(pick, BrushPick::Select(_) | BrushPick::Activate(_))), "{view:?}: no brush is loaded");
+        }
+    }
+}
+
+/// Space on the focused brush loads it as a click does, though the panel selects several: it does not toggle the brush
+/// in the selection (Ctrl+Space does).
+#[trial]
+fn space_in_the_brushes_panel_loads_the_brush_the_arrow_keys_moved_to() {
+    for view in [PresetView::Grid, PresetView::List] {
+        let (mut fixture, picks) = brushes_panel(view);
+        // A modified click focuses the panel and takes the lead to Soft Round without loading it; Hard Round is
+        // selected with it. The arrow keys move the lead away and back.
+        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+        for key in [Key::ArrowDown, Key::ArrowDown, Key::ArrowUp, Key::ArrowUp] {
+            fixture.key(key, Modifiers::NONE).settle();
+        }
+        picks.borrow_mut().clear();
+        fixture.key(Key::Space, Modifiers::NONE).settle();
+        assert!(picks.borrow().contains(&BrushPick::Select(1)), "{view:?}: Space loads the focused brush");
+        assert!(brush_is_outlined(&fixture, "Soft Round"), "{view:?}: and outlines it");
+        assert!(!brush_is_outlined(&fixture, "Hard Round"), "{view:?}: alone");
+    }
+}
+
+/// Escape on the panel stays with the app: it does not empty the selection the outline shows.
+#[trial]
+fn escape_in_the_brushes_panel_leaves_the_outline() {
+    for view in [PresetView::Grid, PresetView::List] {
+        let (mut fixture, _picks) = brushes_panel(view);
+        click_with(&mut fixture, "Soft Round", Modifiers::NONE);
+        assert!(brush_is_outlined(&fixture, "Soft Round"), "{view:?}: the brush is outlined");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(brush_is_outlined(&fixture, "Soft Round"), "{view:?}: Escape leaves the outline");
+    }
+}
+
+/// The Delete key follows the row menu's rule: the selected brushes when the focused one is selected, else the focused
+/// brush alone, such as one a Ctrl or Cmd click just took out.
+#[trial]
+fn delete_in_the_brushes_panel_acts_on_the_focused_brush_that_is_not_selected() {
+    for view in [PresetView::Grid, PresetView::List] {
+        let (mut fixture, picks) = brushes_panel(view);
+        let deleted = |fixture: &mut Fixture| {
+            picks.borrow_mut().clear();
+            fixture.key(Key::Delete, Modifiers::NONE).settle();
+            let picks = picks.borrow();
+            picks.iter().filter_map(|pick| if let BrushPick::List(PresetEvent::Delete(key)) = pick { Some(*key) } else { None }).collect::<Vec<_>>()
+        };
+        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+        assert_eq!(deleted(&mut fixture), [1, HARD], "{view:?}: the focused brush is selected");
+        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+        assert_eq!(deleted(&mut fixture), [1], "{view:?}: the brush just taken out of the selection");
+        click_with(&mut fixture, "Hard Round", Modifiers::COMMAND);
+        assert_eq!(deleted(&mut fixture), [HARD], "{view:?}: nothing is selected, so the focused brush");
+    }
+}
+
+/// A selected brush in a closed group is not shown, and the footer's Delete leaves it out.
+#[trial]
+fn delete_in_the_brushes_panel_leaves_a_selected_brush_in_a_closed_group() {
+    let (mut fixture, picks) = brushes_panel(PresetView::Grid);
+    click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+    // A click on a group's title in the grid closes the group.
+    click_with(&mut fixture, "General Brushes", Modifiers::NONE);
+    fixture.advance(1.0).settle();
+    assert!(fixture.by_label("Hard Round").is_none(), "the group is closed");
+    picks.borrow_mut().clear();
+    let button =
+        fixture.by_role(Role::BUTTON).into_iter().find(|target| name(fixture.tree(), target.node) == Some("Delete")).expect("the footer's Delete");
+    fixture.click(&button).settle();
+    let deletes: Vec<u32> =
+        picks.borrow().iter().filter_map(|pick| if let BrushPick::List(PresetEvent::Delete(key)) = pick { Some(*key) } else { None }).collect();
+    assert_eq!(deletes, [1], "only the brush that is shown");
+}
+
+/// The app's keys can count positions. A selection told of the new keys stays on its brushes, the loaded one's outline
+/// too, and does not start again at the loaded brush.
+#[trial]
+fn a_selection_told_of_new_keys_stays_on_its_brushes() {
+    // The brushes in list order; a brush's key is its place.
+    let order = Rc::new(RefCell::new(vec!["Ink", "Chalk", "Wash", "Rake"]));
+    let shown = Rc::clone(&order);
+    let browser = Id::unique("the brushes");
+    let mut state = PresetState::new();
+    state.view = PresetView::List;
+    let mut diameter = 12.0;
+    let mut fixture = Fixture::new(move |ui| {
+        let names = shown.borrow().clone();
+        let loaded = names.iter().position(|name| *name == "Ink").and_then(|at| u32::try_from(at).ok());
+        let rows =
+            |names: &Vec<&'static str>, _: &Env| (0..).zip(names).map(|(key, name)| PresetRow::item(key, *name, 0)).collect::<Vec<PresetRow<u32>>>();
+        let source = PresetSource::new(names, PresetFns::new(rows));
+        let mut panel = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0).browser_id(browser);
+        if let Some(loaded) = loaded {
+            panel = panel.selected(loaded);
+        }
+        let _ = panel.show(ui);
+    });
+    fixture.room(Vec2::new(480.0, 480.0)).settle();
+    click_with(&mut fixture, "Chalk", Modifiers::COMMAND);
+    let outlined = |fixture: &Fixture| ["Ink", "Chalk", "Wash", "Rake"].map(|name| brush_is_outlined(fixture, name));
+    assert_eq!(outlined(&fixture), [true, true, false, false]);
+
+    // Two edits before the next pass: Wash goes to the front, then Rake is deleted and Ink and Chalk swap.
+    let ctx = fixture.ctx().clone();
+    PresetBrowser::<u32>::rekey_selection(&ctx, browser, vec![(0, Some(1)), (1, Some(2)), (2, Some(0))]);
+    PresetBrowser::<u32>::rekey_selection(&ctx, browser, vec![(1, Some(2)), (2, Some(1)), (3, None)]);
+    *order.borrow_mut() = vec!["Wash", "Chalk", "Ink"];
+    fixture.settle();
+    assert_eq!(outlined(&fixture), [true, true, false, false], "the selection follows both edits");
 }
 
 struct Host {
@@ -818,6 +1148,96 @@ fn show_recent_brushes_round_trips_through_the_settings() {
     assert!(old.recent_row, "settings without the key show the row");
 }
 
+const NEWEST: u32 = 40;
+
+/// Two groups of 20 brushes, the second holding the newest one last.
+fn grouped_rows(_: &(), env: &Env) -> Vec<PresetRow<u32>> {
+    let paint = BrushRowPaint::new(FacePaint::new(1, |_, _| {}), FacePaint::new(2, |_, _| {}));
+    let brush = |key: u32| brush_row(key, format!("Brush {key}"), 1, 45.0, BrushCardParts::ALL, env, &paint);
+    let mut rows = vec![PresetRow::group(100, "First", 0)];
+    rows.extend((1..=20).map(brush));
+    rows.push(PresetRow::group(101, "Second", 0));
+    rows.extend((21..=NEWEST).map(brush));
+    rows
+}
+
+/// The inputs of an app's memoized view of the picker, opened at [`POINT`].
+#[derive(MemoProps)]
+struct ViewProps<'a> {
+    current: Option<u32>,
+    state: &'a mut Tracked<BrushPickerState<u32>>,
+    open: bool,
+}
+
+fn picker_view(props: &mut ViewProps<'_>, ui: &mut egui::Ui) {
+    let rows = PresetSource::new((), PresetFns::new(grouped_rows));
+    let values = BrushPickerValues::new(12.0, Some(1.0));
+    let _ = BrushPresetPicker::new("Brush Preset picker", Bind::bound(&mut props.current), &rows, bind_tracked!(props.state), values)
+        .open_at(POINT, Bind::bound(&mut props.open))
+        .show(ui);
+}
+
+/// The app's side of [`picker_view`].
+struct Viewed {
+    current: Option<u32>,
+    state: Tracked<BrushPickerState<u32>>,
+    open: bool,
+}
+
+/// [`picker_view`] in a memoized view, open, with preset 1 current and the second group closed.
+fn view_rig() -> (Fixture, Rc<RefCell<Viewed>>) {
+    let mut state = BrushPickerState::new();
+    state.browser.toggled.insert(101);
+    let host = Rc::new(RefCell::new(Viewed { current: Some(1), state: Tracked::new(state), open: true }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let Viewed { current, state, open } = &mut *shown.borrow_mut();
+        let _ = MemoView::new("picker", ViewProps { current: *current, state, open: *open }, picker_view).show(ui);
+    });
+    fixture.room(Vec2::new(640.0, 720.0));
+    fixture.settle();
+    (fixture, host)
+}
+
+/// The app asks the open picker for a preset in a closed group below the visible rows (storytold/photocraft#28239): its
+/// group opens and it scrolls into view once, so the user can scroll away. The memoized view around the picker runs it
+/// in a measuring run first, which leaves the request to the real run.
+#[trial]
+fn an_open_picker_scrolls_to_the_preset_the_app_asks_for_once() {
+    let (mut fixture, host) = view_rig();
+    let newest = format!("Brush {NEWEST}, 45 px");
+    assert!(fixture.by_label(&newest).is_none(), "its group is closed");
+
+    host.borrow_mut().current = Some(NEWEST);
+    host.borrow_mut().state.reveal(NEWEST);
+    fixture.idle(5);
+    let popup = popover(&fixture);
+    let tile = fixture.by_label(&newest).expect("the preset shows").rect;
+    assert!(popup.contains_rect(tile), "{tile:?} is wholly in the picker {popup:?}");
+
+    fixture.frame(vec![Event::PointerMoved(tile.center())]);
+    fixture.frame(vec![Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, 5000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    }]);
+    fixture.idle(30);
+    let after = fixture.by_label(&newest).map(|target| target.rect);
+    assert!(after.is_none_or(|after| after.min.y > tile.min.y), "the list scrolled away and stays there: {after:?}");
+}
+
+/// The app closes the picker and asks it for a preset before the next pass: the closed picker opens no group.
+#[trial]
+fn a_picker_the_app_closed_opens_no_group_for_a_request() {
+    let (mut fixture, host) = view_rig();
+    host.borrow_mut().open = false;
+    host.borrow_mut().state.reveal(NEWEST);
+    fixture.idle(3);
+    assert!(host.borrow().state.browser.toggled.contains(&101), "the second group stays closed");
+}
+
 /// A picker over two presets with no current preset and the recent row holding Soft Round then Hard Round, opened
 /// from its field.
 fn recent_rig() -> (Fixture, Rc<RefCell<Host>>) {
@@ -1172,4 +1592,32 @@ fn escape_after_a_keyboard_pick_in_the_recent_row_keeps_the_pick() {
     fixture.idle(3);
     assert_eq!(host.borrow().reverted_preset, None, "Escape sets no preset back after a recent-row pick");
     assert_eq!(host.borrow().current, Some(HARD), "and the pick stays");
+}
+
+/// A secondary click below the Brushes panel's last row opens no menu while a preset is selected, in both views.
+#[trial]
+fn a_secondary_click_below_the_brushes_panels_rows_opens_no_menu() {
+    for view in [PresetView::List, PresetView::Grid] {
+        let mut state = PresetState::new();
+        state.view = view;
+        let mut diameter = 12.0;
+        let mut fixture = Fixture::new(move |ui| {
+            let source = PresetSource::new(true, PresetFns::new(panel_rows));
+            let _ = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0).selected(HARD).show(ui);
+        });
+        fixture.room(Vec2::new(480.0, 480.0)).settle();
+        assert!(brush_is_outlined(&fixture, "Hard Round"), "{view:?}: a preset is selected");
+        let secondary_click = |fixture: &mut Fixture, at: Pos2| {
+            fixture.frame(vec![Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                fixture.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }]);
+            }
+            fixture.settle();
+        };
+        let hard = fixture.by_label("Hard Round").expect("the preset shows").rect;
+        secondary_click(&mut fixture, Pos2::new(hard.center().x, hard.bottom() + 60.0));
+        assert!(fixture.by_role(Role::MENU).is_empty(), "{view:?}: the empty area opens no menu");
+        secondary_click(&mut fixture, hard.center());
+        assert!(!fixture.by_role(Role::MENU).is_empty(), "{view:?}: the preset opens its menu");
+    }
 }

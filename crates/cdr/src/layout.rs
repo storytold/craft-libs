@@ -20,8 +20,11 @@ pub(crate) struct Profile {
     pub(crate) outl_after_stretch: usize,
     pub(crate) outl_after_angle: usize,
     pub(crate) outl_after_color: usize,
-    /// Where the start marker id lies after the first dash (R13); `None` where no source says.
-    pub(crate) marker_after_dash: Option<usize>,
+    /// Where the start arrowhead's id lies after the first dash (R12); version 3 has no outline
+    /// records.
+    pub(crate) marker_after_dash: usize,
+    /// The bits of an arrowhead's id that name it: the low 16 in version 4 (R105).
+    pub(crate) head_ids: u32,
     /// Rectangles carry four corner radii, not one (R15).
     pub(crate) four_radii: bool,
     /// Rectangles are f64 sizes with radii as shares of half the shorter side (R29).
@@ -112,13 +115,8 @@ const fn profile(from: u16) -> Profile {
             0
         },
         outl_after_color: if short { 10 } else { 16 },
-        marker_after_dash: if from >= 1300 {
-            Some(20)
-        } else if from >= 600 {
-            Some(22)
-        } else {
-            None
-        },
+        marker_after_dash: if from >= 600 && from < 1300 { 22 } else { 20 },
+        head_ids: if from >= 400 && from < 500 { 0xffff } else { u32::MAX },
         four_radii: from >= 900,
         f64_rect: from >= 1500,
         old_master_flags: from < 1400,
@@ -202,11 +200,11 @@ mod tests {
         assert!(for_version(1400).is_some_and(|p| p.tagged && !p.f64_rect && !p.old_master_flags));
         assert!(for_version(1500).is_some_and(|p| p.tagged && p.f64_rect && p.mcfg_skip == 12 && p.paths));
         assert!(for_version(2430).is_some_and(|p| p.f64_rect && p.paths && p.utf16_names));
-        assert!(for_version(500).is_some_and(|p| p.short && p.mcfg_skip == 0 && p.marker_after_dash.is_none() && p.bmp_head.is_none()));
-        assert!(for_version(600).is_some_and(|p| !p.short && p.mcfg_skip == 28 && p.marker_after_dash == Some(22) && p.bmp_head == Some(0)));
+        assert!(for_version(500).is_some_and(|p| p.short && p.mcfg_skip == 0 && p.marker_after_dash == 20 && p.bmp_head.is_none()));
+        assert!(for_version(600).is_some_and(|p| !p.short && p.mcfg_skip == 28 && p.marker_after_dash == 22 && p.bmp_head == Some(0)));
         assert!(for_version(700).is_some_and(|p| p.bmp_head == Some(4)));
-        assert!(for_version(801).is_some_and(|p| p.mcfg_skip == 0 && p.marker_after_dash == Some(22)));
-        assert!(for_version(999).is_some_and(|p| !p.paths && p.marker_after_dash == Some(22)));
+        assert!(for_version(801).is_some_and(|p| p.mcfg_skip == 0 && p.marker_after_dash == 22));
+        assert!(for_version(999).is_some_and(|p| !p.paths && p.marker_after_dash == 22));
         assert!(for_version(1000).is_some_and(|p| p.mcfg_skip == 4 && p.four_radii && !p.utf16_names && p.paths));
         assert!(for_version(1300).is_some_and(|p| p.tagged && p.trfd_head == 8 && p.outl_after_angle == 46));
         // The table is in order, so the search finds each range's own row.

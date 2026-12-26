@@ -68,5 +68,5 @@ jobs:
       command: |
         unset CRAFT_HOSTILE_DIVISOR PROPTEST_CASES
         cargo clippy -p craft-pdf --all-targets --all-features --locked -- -D warnings
-        cargo test -p craft-pdf --all-features --locked
+        cargo test -p craft-pdf --all-features --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
         cargo test --manifest-path crates/pdf/read-only-contract/Cargo.toml --locked

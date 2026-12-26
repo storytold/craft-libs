@@ -197,6 +197,9 @@ pub enum SpaceAction {
     /// Picks the lead row in a collection that selects, else activates it.
     #[default]
     Activate,
+    /// Picks the lead row alone as a click on it does, also in a collection that selects several rows, where `Activate`
+    /// toggles it in the selection; else activates it. Ctrl+Space still toggles the lead's pick.
+    PickLead,
     /// Activates the lead like Enter, including when it is already selected.
     ActivateLead,
     /// Flips the lead row's first enabled toggle cell; with several rows selected, the cell of every selected row.
@@ -285,6 +288,20 @@ impl RowHeight {
     }
 }
 
+/// What Tab and Shift+Tab in an open rename do at an item (`Collection::rename_tab`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RenameTab {
+    /// They pass the item.
+    Skip,
+    /// They select the item and open its rename field.
+    Rename,
+    /// They select the item and open no field: the walk ends there. Shift+Tab with no item to stop at above goes to the
+    /// last such item (a layer stack's Background). Where the selection is a pick beside the current item
+    /// ([`CollectionProps::picks_beside_current`]), they move the current item and leave the picks as they are.
+    Select,
+}
+
 /// What a collection reads from the app: plain data. A new builder's name is added to the forwarder list in
 /// `crates/ui-macros/src/props.rs`, so the components that embed these props forward it.
 #[derive(Clone, Debug)]
@@ -310,6 +327,9 @@ pub struct CollectionProps {
     /// The rename editor selects the name without its extension, the text before its last dot, as a file browser
     /// renames a file; off, it selects the whole name.
     pub rename_selects_name: bool,
+    /// The most UTF-16 units the rename editor's text grows to by typing, pasting or dictation, cut at whole characters;
+    /// `None` sets no limit. A name that is longer already opens and commits whole.
+    pub rename_max_utf16_units: Option<usize>,
     /// A double click on the label of a renamable item opens its rename editor instead of activating it; a double
     /// click elsewhere on the row activates it, on the release.
     pub label_double_click_rename: bool,
@@ -317,6 +337,12 @@ pub struct CollectionProps {
     /// double click on the rest of the column activates the item. An item that reports no name rect, or one with no
     /// width (an empty label), still renames across the whole column. Off, the whole column renames for every item.
     pub rename_on_name_only: bool,
+    /// The plain Down arrow does nothing in the rename editor, which stays open with the typed text; off, it moves the lead to
+    /// the next item, which commits the name.
+    pub rename_ignores_down: bool,
+    /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the rename editor, which stays open with the typed text; off, they
+    /// commit the name.
+    pub rename_plain_enter: bool,
     /// Empty: no columns and no header row.
     pub columns: Vec<ColumnSpec>,
     /// The sorted column and direction; `None` while the rows are unsorted.
@@ -330,6 +356,9 @@ pub struct CollectionProps {
     /// A press on the empty space below the rows empties the selection. Off: only a key or a press on an item
     /// changes it, so a history list keeps its mark.
     pub allow_empty: bool,
+    /// Escape on a focused collection that selects several items empties the selection. Off: the key stays with the
+    /// commands around the collection, as it does for a single selection.
+    pub escape_clears: bool,
     /// Where the lead starts.
     pub lead_on_open: LeadOnOpen,
     /// What the pointer moving over the rows changes: the lead, and for some lists the selection too.
@@ -416,8 +445,13 @@ pub struct CollectionProps {
     pub current: Option<Arc<dyn Any + Send + Sync>>,
     /// The selection is a pick kept beside the current item (Acrobat's Pages panel): a plain click on an item moves
     /// the lead there and empties the selection, and Cmd/Ctrl- and Shift-clicks pick without moving the lead, counting
-    /// the current item as picked while nothing is. Off, a plain click selects the item it lands on.
+    /// the current item as picked while nothing is. Tab in a rename (`Collection::rename_tab`) moves the lead without
+    /// emptying the picks. Off, a plain click selects the item it lands on.
     pub picks_beside_current: bool,
+    /// A click with modifiers on a part that picks its item (a row's thumbnail) picks as a click on the item's own area
+    /// does: Cmd/Ctrl toggles, Shift extends. For items whose thumbnail has no command of its own. Off (the default),
+    /// a modified click on such a part is left to the part: a layer thumbnail's Cmd-click loads a selection.
+    pub thumb_modified_picks: bool,
     /// What an item drag shows by the pointer, with [`RowPreview::Item`]. `None` shows the name chip.
     pub drag_picture: Option<DragPicture>,
     /// Copy on the focused collection puts the selected rows' text on the clipboard, in display order, one per line.
@@ -552,14 +586,18 @@ impl CollectionProps {
             rename_column: None,
             slow_click_rename: false,
             rename_selects_name: false,
+            rename_max_utf16_units: None,
             label_double_click_rename: false,
             rename_on_name_only: false,
+            rename_ignores_down: false,
+            rename_plain_enter: false,
             columns: Vec::new(),
             sort: None,
             empty: None,
             activate: ActivateOn::DoubleClick,
             striped: false,
             allow_empty: false,
+            escape_clears: true,
             lead_on_open: LeadOnOpen::Selected,
             hover_lead: HoverLead::Off,
             arrows_select: true,
@@ -591,6 +629,7 @@ impl CollectionProps {
             pages: false,
             current: None,
             picks_beside_current: false,
+            thumb_modified_picks: false,
             drag_picture: None,
             copy_rows: false,
             select_all: true,
@@ -726,6 +765,13 @@ impl CollectionProps {
         self
     }
 
+    /// The rename editor takes text up to `units` UTF-16 units, cut at whole characters. A longer name stays whole.
+    #[must_use]
+    pub const fn rename_max_utf16_units(mut self, units: usize) -> Self {
+        self.rename_max_utf16_units = Some(units);
+        self
+    }
+
     /// A double click on the label of a renamable item (`rename`, `Collection::can_rename`) opens its rename editor;
     /// the double click elsewhere on the row activates it, on the release.
     #[must_use]
@@ -739,6 +785,21 @@ impl CollectionProps {
     #[must_use]
     pub const fn rename_on_name_only(mut self, on: bool) -> Self {
         self.rename_on_name_only = on;
+        self
+    }
+
+    /// The plain Down arrow does nothing in the rename editor instead of committing the name and moving the lead.
+    #[must_use]
+    pub const fn rename_ignores_down(mut self, on: bool) -> Self {
+        self.rename_ignores_down = on;
+        self
+    }
+
+    /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the rename editor instead of committing the name; Enter and
+    /// Alt+Enter still commit it.
+    #[must_use]
+    pub const fn rename_plain_enter(mut self, on: bool) -> Self {
+        self.rename_plain_enter = on;
         self
     }
 
@@ -774,6 +835,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn allow_empty(mut self, on: bool) -> Self {
         self.allow_empty = on;
+        self
+    }
+
+    /// Escape on a focused collection that selects several items empties the selection; off, the key stays with the
+    /// commands around it.
+    #[must_use]
+    pub const fn escape_clears(mut self, on: bool) -> Self {
+        self.escape_clears = on;
         self
     }
 
@@ -1007,6 +1076,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn picks_beside_current(mut self, on: bool) -> Self {
         self.picks_beside_current = on;
+        self
+    }
+
+    /// A click with modifiers on an item's thumbnail picks as on the item's own area (see
+    /// [`CollectionProps::thumb_modified_picks`]).
+    #[must_use]
+    pub const fn thumb_modified_picks(mut self, on: bool) -> Self {
+        self.thumb_modified_picks = on;
         self
     }
 

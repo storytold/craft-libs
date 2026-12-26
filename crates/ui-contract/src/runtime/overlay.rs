@@ -159,6 +159,9 @@ pub struct OpenEntry {
     pub role: LayerRole,
     /// The anchor in screen space.
     pub anchor: Option<Rect>,
+    /// The rect in screen space a press on which is not outside the layer: the anchor, or the opener alone for a layer
+    /// beside its opener's panel. `None` is the anchor.
+    pub(crate) pressable: Option<Rect>,
     /// The rects in screen space of the other parts of the owner that open popups: a press on one is not outside,
     /// so the press reaches it and it switches the open popup.
     pub peers: Vec<Rect>,
@@ -214,6 +217,7 @@ impl Shift for OpenEntry {
     fn shifted(&self, by: &egui::RecordShift) -> Self {
         OpenEntry {
             anchor: self.anchor.shifted(by),
+            pressable: self.pressable.shifted(by),
             peers: self.peers.shifted(by),
             rect: self.rect.shifted(by),
             region: self.region.shifted(by),
@@ -224,6 +228,7 @@ impl Shift for OpenEntry {
     fn snapped(&self, to: &Self, within: f32) -> Self {
         OpenEntry {
             anchor: self.anchor.snapped(&to.anchor, within),
+            pressable: self.pressable.snapped(&to.pressable, within),
             peers: self.peers.snapped(&to.peers, within),
             rect: self.rect.snapped(&to.rect, within),
             region: self.region.snapped(&to.region, within),
@@ -243,6 +248,7 @@ impl OpenEntry {
             keys,
             role: LayerRole::default(),
             anchor: None,
+            pressable: None,
             peers: Vec::new(),
             rect,
             side: None,
@@ -266,6 +272,11 @@ impl OpenEntry {
             liftable: false,
             full_window: false,
         }
+    }
+
+    /// The rects a press on which is not outside the layer: its own, what opened it and its peers.
+    fn press_rects(&self) -> impl Iterator<Item = Rect> {
+        std::iter::once(self.rect).chain(self.pressable.or(self.anchor)).chain(self.peers.iter().copied())
     }
 
     /// Whether the layer is a modal over its whole window: a modal contained in a region blocks only inside it, and the
@@ -306,6 +317,8 @@ pub(crate) struct Pass {
     activated: Vec<(Id, Vec<Id>)>,
     /// The components whose activation this pass opened or closed a popup (`claim_activation`).
     claimed: Vec<Id>,
+    /// The components an auto-repeat of a held key activated this pass (`note_repeat`).
+    repeated: Vec<Id>,
     /// The layers a primary press landed outside of, this pass, while their dismissal keeps them open.
     pressed_outside: Vec<Id>,
     /// Where navigation takes a primary press, and what that press needs held, as this pass's canvases noted
@@ -434,7 +447,10 @@ impl RunningPopups {
 }
 
 fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
-    let viewport = pass::current_viewport(ctx);
+    with_pass_of(ctx, pass::current_viewport(ctx), f)
+}
+
+fn with_pass_of<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut Pass) -> R) -> R {
     PerViewport::<Stamped<Pass>>::with_pass(
         ctx,
         viewport,
@@ -452,6 +468,7 @@ fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
             pass.spaces.clear();
             pass.activated.clear();
             pass.claimed.clear();
+            pass.repeated.clear();
             pass.pressed_outside.clear();
             pass.navigation.clear();
             pass.dragged_release = None;
@@ -496,6 +513,22 @@ pub fn request_close_when_shown(ctx: &Context, id: Id, why: CloseReason) {
         return;
     }
     push_close(ctx, id, why, Wait::Owner);
+}
+
+/// Queues a close of the layer `id` that the latest pass of another viewport showed, and wakes that viewport to take it;
+/// nothing when that pass did not show the layer. A viewport waiting in its pass for the running child it opened may not
+/// have come to the layer yet; its pass before then says whether the layer is shown.
+pub(crate) fn request_close_in(ctx: &Context, viewport: ViewportId, id: Id, why: CloseReason) {
+    let waiting = pass_state::outer_running(ctx, viewport);
+    let shown = PerViewport::<Stamped<Pass>>::with_existing(ctx, viewport, |pass| {
+        let pass = pass.value();
+        let of = |entries: &[OpenEntry]| entries.iter().find(|entry| entry.id == id).map(|entry| !entry.exiting);
+        of(&pass.current).or_else(|| if waiting { of(&pass.last) } else { None }).unwrap_or(false)
+    });
+    if shown == Some(true) {
+        push_close(ctx, id, why, Wait::Owner);
+        crate::runtime::egui::repaint::request_of(ctx, viewport);
+    }
 }
 
 /// Queues a close of every popup layer of the running viewport shown last frame that a command closes
@@ -1045,13 +1078,15 @@ pub(crate) fn note_dragged_release(ctx: &Context, popup: Id, at: Pos2) {
     with_pass(ctx, |pass| pass.dragged_release = Some((popup, at)));
 }
 
-/// Whether a press that opened the layer whose body is running ended inside `rect` (screen space) in this pass.
-pub(crate) fn released_inside(ctx: &Context, rect: Rect) -> bool {
-    with_pass(ctx, |pass| pass.dragged_release.is_some_and(|(popup, at)| pass.drawing.iter().any(|(id, _)| *id == popup) && rect.contains(at)))
+/// Whether a press that opened the layer whose body is running ended inside `rect` (screen space) of the egui layer
+/// `layer` in this pass, with no other layer above it there: a submenu over its parent menu's rows takes the release.
+pub(crate) fn released_inside(ctx: &Context, layer: Layer, rect: Rect) -> bool {
+    let released = with_pass(ctx, |pass| pass.dragged_release.filter(|(popup, _)| pass.drawing.iter().any(|(id, _)| id == popup)).map(|(_, at)| at));
+    released.is_some_and(|at| rect.contains(at) && crate::runtime::egui::areas::layer_at(ctx, at).is_none_or(|top| top == layer))
 }
 
-/// Whether the press that opened the drawing layer is still being dragged inside `rect` in screen space.
-pub(crate) fn opening_drag_inside(ctx: &Context, rect: Rect) -> bool {
+/// Whether the press that opened the drawing layer is still being dragged.
+pub(crate) fn opening_drag(ctx: &Context) -> bool {
     let Some(layer) = with_pass(ctx, |pass| pass.drawing.last().map(|(id, _)| *id).filter(|_| pass.exiting.last() == Some(&false))) else {
         return false;
     };
@@ -1059,7 +1094,7 @@ pub(crate) fn opening_drag_inside(ctx: &Context, rect: Rect) -> bool {
         return false;
     }
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Pointer);
-    pointer::with_pass_raw(ctx, |read| read.primary_down && read.frame.as_ref().and_then(|frame| frame.pos).is_some_and(|at| rect.contains(at)))
+    pointer::with_pass_raw(ctx, |read| read.primary_down)
 }
 
 /// Brings the family of the open layer `id` in front of the other families of its class at the end of this pass, as a
@@ -1093,6 +1128,17 @@ pub(crate) fn note_activated(ctx: &Context, id: Id) {
     };
     let closes = crate::runtime::focus::menus_closed_from(ctx, layer);
     with_pass(ctx, |pass| pass.activated.push((id, closes)));
+}
+
+/// Records that an auto-repeat of a held key activated the component `id`, whose response does not tell it from the
+/// key's press: a layer it opens (`Overlay::opened_by`) toggles at the press only.
+pub(crate) fn note_repeat(ctx: &Context, id: Id) {
+    with_pass(ctx, |pass| pass.repeated.push(id));
+}
+
+/// Whether an auto-repeat of a held key activated the component `id` in this pass (`note_repeat`).
+pub(crate) fn activated_by_repeat(ctx: &Context, id: Id) -> bool {
+    with_pass(ctx, |pass| pass.repeated.contains(&id))
 }
 
 /// Records a pick made in the body of the innermost running layer by a control that does not activate as a menu row
@@ -1344,7 +1390,14 @@ pub fn hold_for_new_modal(ctx: &Context) {
 /// the focus inside them back to the opener, and the next frame's keys go there.
 #[doc(hidden)]
 pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
-    let shown: Vec<Id> = with_pass(ctx, |pass| {
+    end_stack_dialog_in(ctx, pass::current_viewport(ctx), dialog);
+}
+
+/// [`end_stack_dialog`] for a dialog whose layers showed in the window `viewport`, which is not the running one when the
+/// dialog showed in its parent's own window and closes from the host's.
+#[doc(hidden)]
+pub fn end_stack_dialog_in(ctx: &Context, viewport: ViewportId, dialog: Id) {
+    let shown: Vec<Id> = with_pass_of(ctx, viewport, |pass| {
         let shown = pass.current.iter().chain(&pass.last).filter(|entry| entry.dialog == Some(dialog)).map(|entry| entry.id).collect();
         pass.current.retain(|entry| entry.dialog != Some(dialog));
         shown
@@ -1352,7 +1405,7 @@ pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
     for id in shown {
         crate::runtime::memory::end_shown(ctx, id);
         crate::runtime::memory::forget(ctx, crate::runtime::memory::open_slot(id));
-        crate::runtime::focus::end_scope(ctx, id);
+        crate::runtime::focus::end_scope(ctx, viewport, id);
     }
 }
 
@@ -1448,11 +1501,7 @@ fn absorb_zone(top: &OpenEntry, members: &[OpenEntry]) -> Vec<Rect> {
             included.push(member.id);
         }
     }
-    members
-        .iter()
-        .filter(|member| included.contains(&member.id))
-        .flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied()))
-        .collect()
+    members.iter().filter(|member| included.contains(&member.id)).flat_map(|member| member.press_rects()).collect()
 }
 
 /// The end hook: raises the families that appeared, also one that reopened during its own exit fade, those that were
@@ -1602,9 +1651,8 @@ pub(crate) fn end_pass(ctx: &Context) {
             .find_map(|members| members.iter().rev().find(|entry| !entry.exiting && entry.takes_keys()).map(|top| (top, members)));
         persist.absorb_zone = top_family.filter(|(top, _)| top.absorbs).map(|(top, members)| absorb_zone(top, members));
         // An asking layer's owner hears of a press beside its whole family and the family's anchors.
-        persist.ask_zone = top_family.filter(|(top, _)| top.asks).map(|(_, members)| {
-            members.iter().flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied())).collect()
-        });
+        persist.ask_zone =
+            top_family.filter(|(top, _)| top.asks).map(|(_, members)| members.iter().flat_map(|member| member.press_rects()).collect());
         (order, lifted, floats, asked, modal_changed)
     });
     // Palettes drawn earlier in the frame read the previous modal state of this window.
@@ -1764,14 +1812,9 @@ pub(crate) fn popup_under_modal(ctx: &Context, layer: Id) -> bool {
         })
 }
 
-/// The live viewports with a modal open, each with its place in the modal stack: a modal layer as of their last
+/// The viewports among `open` with a modal open, each with its place in the modal stack: a modal layer as of their last
 /// finished pass (`Persist::modal`), or the app's own egui modal (`FrameInput::app_modal`), which blocks the app's other
 /// windows as a modal layer does. With both, the one that opened later is the window's top modal.
-fn modal_viewports(ctx: &Context) -> impl Iterator<Item = (ViewportId, u64)> + '_ {
-    modals_among(ctx, pass::live_viewports(ctx))
-}
-
-/// [`modal_viewports`] among the viewports `open` instead of the live ones.
 fn modals_among(ctx: &Context, open: Vec<ViewportId>) -> impl Iterator<Item = (ViewportId, u64)> + '_ {
     let app_modal = crate::runtime::frame::app_modal(ctx);
     open.into_iter().filter_map(move |viewport| {
@@ -1784,9 +1827,14 @@ fn modals_among(ctx: &Context, open: Vec<ViewportId>) -> impl Iterator<Item = (V
 /// The window a blocked press raises: the viewport outside `viewport`'s modal family with the latest modal, if it
 /// opened in a later frame than every modal in the family.
 pub(crate) fn modal_viewport(ctx: &Context, viewport: ViewportId) -> Option<ViewportId> {
+    modal_viewport_among(ctx, viewport, &pass::live_viewports(ctx))
+}
+
+/// [`modal_viewport`] among the viewports `open`, for the end of a root pass ([`app_modal_among`]).
+pub(crate) fn modal_viewport_among(ctx: &Context, viewport: ViewportId, open: &[ViewportId]) -> Option<ViewportId> {
     let family = crate::runtime::windows::modal_family(ctx, viewport);
-    let own = modal_viewports(ctx).filter(|(shown, _)| family.contains(shown)).map(|(_, opened)| opened).max();
-    modal_viewports(ctx)
+    let own = modals_among(ctx, open.to_vec()).filter(|(shown, _)| family.contains(shown)).map(|(_, opened)| opened).max();
+    modals_among(ctx, open.to_vec())
         .filter(|(other, opened)| !family.contains(other) && own.is_none_or(|own| *opened > own))
         .max_by_key(|(_, opened)| *opened)
         .map(|(other, _)| other)

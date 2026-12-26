@@ -4,14 +4,14 @@ use super::hit::{HitSink, ResizeEdge, hit_sink_installed};
 use super::host::scale_of;
 #[cfg(doc)]
 use super::logic;
-use super::shell::{base_shell, os_of, window_info};
+use super::shell::{base_shell, maximized_now, os_of, window_info};
 use super::spec::{Standing, WindowLevel};
 use super::viewport::{applied_level, owners_below};
 use super::{HandOff, Record, SEARCH_EVERY, shared};
 use crate::runtime::egui::{pass, repaint, viewports};
 use crate::runtime::frame::{PerViewport, Stored};
 use craft_host::target::{Caps, DoubleClick, Os, WindowState};
-use craft_window::native::{NativeWindow, X11Search};
+use craft_window::native::{NativeWindow, X11Search, X11Window};
 use craft_window::policy::Frame;
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use std::sync::Arc;
@@ -76,7 +76,7 @@ pub enum WindowAction {
 /// What a double click on a window's free move band (its title bar, or the strip a modal leaves over it) asks of the
 /// window in `frame`: an integrated or macOS inset frame follows the system setting `setting` (zoom, the default,
 /// maximizes or restores; GNOME's setting comes from `craft_window::desktop::double_click`); a native frame is the
-/// OS's.
+/// OS's. `maximized` is the window's state at the click ([`WindowHost::maximized_now`](super::WindowHost::maximized_now)).
 pub fn double_click_action(frame: &Frame, setting: DoubleClick, maximized: bool) -> Option<WindowAction> {
     match (frame, setting) {
         (Frame::Native, _) => None,
@@ -84,6 +84,23 @@ pub fn double_click_action(frame: &Frame, setting: DoubleClick, maximized: bool)
         (Frame::Integrated(_) | Frame::Inset(_), DoubleClick::Minimize) => Some(WindowAction::Minimize),
         _ => None,
     }
+}
+
+/// Whether `action` changes where its window is or how large it is, or can: AppKit enlarges a window that is smaller
+/// than a new smallest size. The app places a root window that lies over the desktop, so [`act`] refuses these for it.
+fn places_window(action: &WindowAction) -> bool {
+    matches!(
+        action,
+        WindowAction::ToggleMaximize
+            | WindowAction::ToggleFullscreen
+            | WindowAction::SetFullscreen(_)
+            | WindowAction::SetMaximized(_)
+            | WindowAction::StartMove
+            | WindowAction::StartResize(_)
+            | WindowAction::SetOuterPosition(_)
+            | WindowAction::SetInnerSize(_)
+            | WindowAction::SetMinInnerSize(_)
+    )
 }
 
 /// Sends `action` to `viewport`. It is the only sender of window commands: it checks the capabilities and the
@@ -95,6 +112,9 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
     let viewport = if matches!(action, WindowAction::Close) { viewport } else { crate::runtime::egui::root::target(ctx, viewport) };
     if let WindowAction::SetOpacity(opacity) = action {
         return set_opacity(ctx, viewport, opacity);
+    }
+    if places_window(&action) && super::lies_over_desktop(ctx, viewport) {
+        return false;
     }
     let base = base_shell(ctx);
     let commands = base.caps.contains(Caps::WINDOW_COMMANDS);
@@ -148,7 +168,7 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
             }
         }
         WindowAction::Minimize => viewports::command(ctx, viewport, egui::ViewportCommand::Minimized(true)),
-        WindowAction::ToggleMaximize => viewports::command(ctx, viewport, egui::ViewportCommand::Maximized(window.state != WindowState::Maximized)),
+        WindowAction::ToggleMaximize => viewports::command(ctx, viewport, egui::ViewportCommand::Maximized(!maximized_now(ctx, viewport))),
         WindowAction::ToggleFullscreen => set_fullscreen(ctx, viewport, window.state != WindowState::Fullscreen),
         WindowAction::SetFullscreen(on) => set_fullscreen(ctx, viewport, on),
         WindowAction::SetMaximized(on) => viewports::command(ctx, viewport, egui::ViewportCommand::Maximized(on)),
@@ -201,8 +221,13 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
                 ctx.request_repaint_of(viewport);
             } else {
                 let level = standing(ctx, viewport, level).level;
-                PerViewport::<Record>::with(ctx, viewport, |record| record.sent_level = Some(level));
+                let before = applied_level(ctx, viewport);
+                PerViewport::<Record>::with(ctx, viewport, |record| {
+                    record.level_before_set.get_or_insert(before);
+                    record.sent_level = Some(level);
+                });
                 viewports::command(ctx, viewport, egui::ViewportCommand::WindowLevel(level));
+                super::note_levels(ctx, viewport, before, &[level]);
             }
         }
         WindowAction::SetTitle(title) => {
@@ -335,13 +360,49 @@ pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) 
     }
 }
 
+/// The root window on X11, or a window marked as belonging to it ([`own_on_x11`]).
+#[derive(Clone, Copy)]
+pub(super) enum OnX11 {
+    /// A window of the X server.
+    Server(X11Window),
+    /// A window of a test without an X server, where each mark is taken.
+    #[cfg(feature = "testing")]
+    Scripted,
+}
+
+impl OnX11 {
+    /// Marks the window [`X11Window::own_titled`] finds as belonging to this one, and returns it.
+    fn own_titled(self, title: &str, client_origin: [i32; 2]) -> Option<Self> {
+        match self {
+            OnX11::Server(window) => window.own_titled(title, client_origin).map(OnX11::Server),
+            #[cfg(feature = "testing")]
+            OnX11::Scripted => Some(self),
+        }
+    }
+
+    /// Takes back the mark of [`Self::own_titled`].
+    pub(super) fn disown(self) {
+        match self {
+            OnX11::Server(window) => window.disown(),
+            #[cfg(feature = "testing")]
+            OnX11::Scripted => {}
+        }
+    }
+}
+
 /// Keeps the X11 window that owns the app's floating windows, the root window `window` names.
 #[doc(hidden)]
-pub fn note_x11_root(ctx: &Context, window: impl FnOnce() -> Option<craft_window::native::X11Window>) {
+pub fn note_x11_root(ctx: &Context, window: impl FnOnce() -> Option<X11Window>) {
     if shared(ctx, |shared| shared.x11_root.is_none()) {
-        let window = window();
+        let window = window().map(OnX11::Server);
         shared(ctx, |shared| shared.x11_root = window);
     }
+}
+
+/// Makes the root window one of X11 that every window takes as its owner, as [`note_x11_root`] does with an X server.
+#[cfg(feature = "testing")]
+pub(crate) fn script_x11_root(ctx: &Context) {
+    shared(ctx, |shared| shared.x11_root = Some(OnX11::Scripted));
 }
 
 /// Marks the owned document window or lifted modal `viewport` as belonging to the root window on X11, where egui's owner
