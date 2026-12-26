@@ -30,6 +30,9 @@ FILE_CFG = re.compile(r"^#!" + CFG, re.M | re.S)
 ITEM_CFG = re.compile("#" + CFG, re.S)
 # A `mod name;` or `mod name {` with its indentation and the comments and attributes above it.
 MODULE = re.compile(r"^([ \t]*)((?:(?://[^\n]*\n|#\[(?:[^\[\]]|\[[^\[\]]*\])*\])\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*([;{])", re.M)
+# A line comment, the start of a block comment, a raw string, a string or a character.
+TOKEN = re.compile(r'''//[^\n]*|/\*|r(#*)".*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.[^'\n]*|[^\\'\n])\'''', re.S)
+COMMENT_EDGE = re.compile(r"/\*|\*/")
 MODULE_PATH = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
 MARKER = re.compile(r"^\s*//\s*wasm-tests:\s*(.*?)\s*$", re.M)
 ALLOW = re.compile(r"allow\(.*\S.*\)")
@@ -67,13 +70,15 @@ def parse_cfg(text):
     return predicate()
 
 
-def wasm_only(predicate):
+def wasm_only(predicate, negated=False):
+    """Whether a predicate, or with `negated` its opposite, holds in no other build than a wasm32 one."""
     name, value = predicate
-    if name == "all":
-        return any(map(wasm_only, value))
-    if name == "any":
-        return bool(value) and all(map(wasm_only, value))
-    return predicate in WASM
+    if name == "not":
+        return wasm_only(value[0], not negated)
+    if name in ("all", "any"):
+        one_is_enough = (name == "all") != negated
+        return bool(value) and (any if one_is_enough else all)(wasm_only(part, negated) for part in value)
+    return not negated and predicate in WASM
 
 
 def holds(predicate, features):
@@ -88,8 +93,24 @@ def holds(predicate, features):
     return predicate in WASM or predicate in (("test", None), ("target_os", "unknown"), ("target_pointer_width", "32"), ("target_endian", "little"))
 
 
+def rust_code(path):
+    """The text of a file with its block comments and the strings of more than one line blank, line for line.
+
+    A `mod` or `cfg` in a string of one line does not start the line, so it is not read as one."""
+    text, kept, index = path.read_text(encoding="utf-8"), [], 0
+    while match := TOKEN.search(text, index):
+        start, end = match.span()
+        depth = 1 if match[0] == "/*" else 0
+        while depth and (edge := COMMENT_EDGE.search(text, end)):  # A block comment may hold others.
+            depth, end = depth + (1 if edge[0] == "/*" else -1), edge.end()
+        token = text[start:end]
+        kept += text[index:start], re.sub(r"[^\n]", " ", token) if token.startswith("/*") or "\n" in token else token
+        index = end
+    return "".join(kept) + text[index:]
+
+
 def file_cfgs(path):
-    return [parse_cfg(cfg) for cfg in FILE_CFG.findall(path.read_text(encoding="utf-8"))]
+    return [parse_cfg(cfg) for cfg in FILE_CFG.findall(rust_code(path))]
 
 
 def modules(source, folder, beside):
@@ -126,14 +147,16 @@ class Crate:
         self.folder, self.package = folder, self.manifest["package"]["name"]
         self.builds = {}  # {file: [(target's name, its Cargo.toml table, every cfg on the way to the file)]}
         tests = folder / "tests"
-        roots = [(test, folder / test.get("path", f"tests/{test['name']}.rs")) for test in self.manifest.get("test", [])]
+        roots = []
+        for test in self.manifest.get("test", []):  # Without a `path`, a target is one file or a folder with a `main.rs`.
+            places = [folder / test["path"]] if "path" in test else [tests / f"{test['name']}.rs", tests / test["name"] / "main.rs"]
+            roots += [(test, place) for place in places if place.is_file()][:1]
         if self.manifest["package"].get("autotests", True):
             named = {root for _, root in roots}
             roots += [({"name": root.stem if root.parent == tests else root.parent.name}, root)
                       for root in [*tests.glob("*.rs"), *tests.glob("*/main.rs")] if root not in named]
         for test, root in roots:
-            if root.is_file():
-                self.take((test["name"], test), root, root.parent, [])
+            self.take((test["name"], test), root, root.parent, [])
         # The library's own test executable, whose name here is None, takes in the files that its modules name by path.
         library = self.manifest.get("lib", {})
         root = folder / library.get("path", "src/lib.rs")
@@ -146,7 +169,7 @@ class Crate:
             return
         cfgs = cfgs + file_cfgs(file)
         self.builds.setdefault(file, []).append((*target, cfgs))
-        for child, item, inside in modules(file.read_text(encoding="utf-8"), folder, file.parent):
+        for child, item, inside in modules(rust_code(file), folder, file.parent):
             self.take(target, child, inside, cfgs + item, (*seen, file))
 
     def wasm_only(self, file):
@@ -154,12 +177,28 @@ class Crate:
         builds = [cfgs for _, _, cfgs in self.builds.get(file, [])] or [file_cfgs(file)]
         return all(any(map(wasm_only, cfgs)) for cfgs in builds)
 
+    def dependency_features(self):
+        """{name: whether a wasm32 build has it} of the optional dependencies that are features by their own name.
+
+        Those are the ones that no feature names with `dep:`."""
+        found, tables = {}, [(True, self.manifest)]
+        for target, table in self.manifest.get("target", {}).items():
+            cfg = re.fullmatch(r"cfg\((.*)\)", target, re.S)
+            tables.append((holds(parse_cfg(cfg[1]), set()) if cfg else target == "wasm32-unknown-unknown", table))
+        for built, table in tables:
+            for kind in ("dependencies", "build-dependencies"):
+                for name, dependency in table.get(kind, {}).items():
+                    if isinstance(dependency, dict) and dependency.get("optional"):
+                        found[name] = found.get(name, False) or built
+        named = {item for items in self.manifest.get("features", {}).values() for item in items}
+        return {name: built for name, built in found.items() if f"dep:{name}" not in named}
+
     def features(self, options):
         """The features a command turns on, with those that they turn on in the crate."""
-        table = self.manifest.get("features", {})
+        table, dependencies = self.manifest.get("features", {}), self.dependency_features()
         names = {name for name, _ in options}
         if "--all-features" in names:
-            return set(table)
+            return {*table, *dependencies}
         given = [feature.removeprefix(f"{self.package}/") for name, value in options if name in ("-F", "--features")
                  for feature in re.split(r"[ ,]+", value)]
         given +=[] if "--no-default-features" in names else ["default"]
@@ -168,7 +207,8 @@ class Crate:
             feature = given.pop()
             if feature not in enabled:
                 enabled.add(feature)
-                given += table.get(feature, [])
+                # `name/feature` turns on the optional dependency too where the build has it, and `name?/feature` does not.
+                given += table.get(feature, []) + [name for name, built in dependencies.items() if built and feature.startswith(f"{name}/")]
         return enabled
 
     def runs(self, options, file, root):
@@ -198,15 +238,36 @@ def indent_of(line):
     return len(re.match(r"\s*(?:- +)*", line)[0])
 
 
+def rest_of_value(lines, index, indent):
+    """The lines from `index` on that continue the value of a key in column `indent`."""
+    last = index
+    while last < len(lines) and (not lines[last].strip() or len(lines[last]) - len(lines[last].lstrip()) > indent):
+        last += 1
+    return lines[index:last]
+
+
+def joined(value, rest):
+    """A value and the lines that continue it as one line, without the comments among them."""
+    return " ".join([value, *(line.strip() for line in rest if not line.lstrip().startswith("#"))]).strip()
+
+
 def on_pull_requests(lines):
     """A workflow's lines with those of each step and job that does not run on a pull request blank.
 
     That is one under `if: false`, or under an `if` that names the event or the ref, other than the plain
     `github.event_name == 'pull_request'` and `github.event_name != 'push'`."""
-    kept = list(lines)
+    kept, script_end = list(lines), 0
     for index, line in enumerate(lines):
-        condition = re.match(r"""\s*(?:- +)?if: *["']?(?:\$\{\{)? *(.*?) *(?:\}\})?["']? *(?:#.*)?$""", line)
-        if condition is None or not re.search(r"^false$|github\.(event|event_name|(base_|head_)?ref)\b", condition[1]) or re.fullmatch(
+        key = re.match(r"\s*(?:- +)*(if|run):(\s|$)", line)
+        if key is None or index < script_end:  # An `if:` in the text of a script is no condition.
+            continue
+        rest = rest_of_value(lines, index + 1, indent_of(line))
+        if key[1] == "run":
+            script_end = index + 1 + len(rest)
+            continue
+        value = joined(re.sub(r"\s#.*", "", line).partition("if:")[2], rest)
+        condition = re.match(r"""\s*(?:[>|][-+\d]*\s)?\s*["']?(?:\$\{\{)?\s*(.*?)\s*(?:\}\})?["']?\s*$""", value)
+        if not re.search(r"^false$|github\.(event|event_name|(base_|head_)?ref)\b", condition[1]) or re.fullmatch(
                 r"github\.event_name *(== *'pull_request|!= *'(push|schedule|workflow_dispatch))'?", condition[1]):
             continue
         indent, first, last = indent_of(line), index, index + 1
@@ -229,15 +290,13 @@ def scripts(workflow):
         index += 1
         if match is None:
             continue
-        value = match[1].strip()
-        if value[:1] not in ("|", ">"):
-            yield value[1:-1] if value[:1] in ("'", '"') and value[-1:] == value[:1] else value
+        value, block = match[1].strip(), rest_of_value(lines, index, indent)
+        index += len(block)
+        if value[:1] in ("|", ">"):
+            yield ("\n" if value[0] == "|" else " ").join(block)
             continue
-        block = []
-        while index < len(lines) and (not lines[index].strip() or len(lines[index]) - len(lines[index].lstrip()) > indent):
-            block.append(lines[index])
-            index += 1
-        yield ("\n" if value[0] == "|" else " ").join(block)
+        value = joined(value, block)
+        yield value[1:-1] if value[:1] in ("'", '"') and value[-1:] == value[:1] else value
 
 
 def test_options(words):
@@ -329,6 +388,8 @@ def filter_matches(path, patterns):
     """Whether GitHub's path or branch filter lets `path` through; a later pattern overrides an earlier one."""
     matched = False
     for pattern in patterns:
+        if re.search(r"[?+\[\]\\]", pattern):
+            raise AssertionError(f"a pull_request filter this check cannot read: {pattern}")
         expression = "".join({"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}.get(part, re.escape(part))
                              for part in re.split(r"(\*\*/|\*\*|\*)", pattern.removeprefix("!")))
         if re.fullmatch(expression, path):
@@ -341,7 +402,7 @@ def test_files(root):
     crates, found = {}, {}
     for path in sorted((root / "crates").glob("**/tests/**/*.rs")):
         folder = next((parent for parent in path.parents if (parent / "Cargo.toml").is_file()), None)
-        if folder is None or "fixtures" in path.parts or folder / "tests" not in path.parents:
+        if folder is None or "fixtures" in path.relative_to(root).parts or folder / "tests" not in path.parents:
             continue
         if folder not in crates:
             crates[folder] = Crate(folder)
@@ -380,10 +441,10 @@ class WasmTestTargets(unittest.TestCase):
     MANIFEST = '[package]\nname = "craft-web"\n[features]\ndefault = ["js"]\njs = []\nbrowser = ["dom"]\ndom = []\n'
     RUN = "cargo test -p craft-web --locked --target wasm32-unknown-unknown"
 
-    def check(self, files, command=RUN, on='  pull_request:\n    paths: ["crates/web/**"]\n', manifest=MANIFEST):
+    def check(self, files, command=RUN, on='  pull_request:\n    paths: ["crates/web/**"]\n', manifest=MANIFEST, checkout="."):
         """The findings in a repository of one crate and one workflow, by file."""
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder).resolve()
+            root = (Path(folder) / checkout).resolve()
             files = {f"crates/web/{name}": text for name, text in files.items()}
             files["crates/web/Cargo.toml"] = manifest
             files[".github/workflows/web.yml"] = f"name: Web\non:\n{on}jobs:\n  test:\n    steps:\n      - run: {command}\n"
@@ -411,6 +472,10 @@ class WasmTestTargets(unittest.TestCase):
             ('not(target_arch = "wasm32")', False),
             ('any(target_arch = "wasm32", unix)', False),
             ('all(unix, not(target_arch = "wasm32"))', False),
+            ('not(not(target_arch = "wasm32"))', True),
+            ('not(any(not(target_arch = "wasm32"), unix))', True),
+            ('not(all(not(target_arch = "wasm32"), unix))', False),
+            ('not(target_arch = "x86_64")', False),
             ('feature = "js"', False),
             ("unix", False),
         ):
@@ -444,6 +509,20 @@ class WasmTestTargets(unittest.TestCase):
         files = {"tests/page.rs": self.GATE + "mod web;\n", "tests/desk.rs": "mod web;\n", "tests/web/mod.rs": ""}
         self.assertEqual(self.check(files, command="cargo build"), ["tests/page.rs"])
 
+    def test_the_text_of_a_comment_or_string_declares_nothing(self):
+        module = "mod web;\n"
+        for hidden in (f"/*\n{module}*/\n", f"/* /* */\n{module}*/\n", f'const CODE: &str = "\n{module}";\n',
+                       f'const CODE: &str = r#""\n{module}"#;\n', f"const QUOTE: char = '\"';\n/*\n{module}*/\nconst END: char = '\"';\n"):
+            with self.subTest(hidden):
+                files = {"tests/it/main.rs": self.GATE + hidden, "tests/it/web.rs": self.GATE}
+                self.assertEqual(self.check(files, command=self.RUN + " --test it"), ["tests/it/web.rs"])
+        for shown in (module, f"// It isn't in a /* comment.\n{module}", f'const OPEN: &str = "/*";\n{module}', f"/* one */\n{module}",
+                      f'#[cfg(feature = "js")]\n/* The page. */\n{module}'):
+            with self.subTest(shown):
+                files = {"tests/it/main.rs": self.GATE + shown, "tests/it/web.rs": self.GATE}
+                self.assertEqual(self.check(files, command=self.RUN + " --test it"), [])
+        self.assertEqual(self.check({"tests/page.rs": f"/*\n{self.GATE}*/\n"}, command="cargo build"), [])
+
     def test_commands_that_run_the_file(self):
         for command in (
             self.RUN,
@@ -461,6 +540,9 @@ class WasmTestTargets(unittest.TestCase):
             f"{self.RUN}\n        if: ${{{{ !cancelled() }}}}\n      - run: true\n        if: false",
             f"{self.RUN}\n        if: github.event_name == 'pull_request'",
             f"{self.RUN}\n        if: ${{{{ github.event_name != 'push' }}}}",
+            f"{self.RUN}\n        if: >-  # Not on main.\n          github.event_name\n          != 'push'",
+            f"{self.RUN}\n          --test page",
+            f"|\n          cat > note.yml <<END\n          if:\n            github.event_name == 'push'\n          END\n          {self.RUN}",
         ):
             with self.subTest(command):
                 self.assertEqual(self.check({"tests/page.rs": self.GATE}, command=command), [])
@@ -489,6 +571,13 @@ class WasmTestTargets(unittest.TestCase):
             f"{self.RUN}\n        if: github.event_name != 'pull_request'",
             f"{self.RUN}\n        if: github.base_ref == 'release'",
             f"{self.RUN}\n        if: github.event_name == 'pull_request' && github.ref == 'refs/heads/main'",
+            f"{self.RUN}\n        if: >-\n          github.event_name == 'push'",
+            f"{self.RUN}\n        if: |  # Only on main.\n          ${{{{ github.event_name == 'push' }}}}",
+            f"{self.RUN}\n        if: github.event_name != 'push'\n          && github.ref == 'refs/heads/main'",
+            f"{self.RUN}\n        if: ${{{{ false }}}}\n          # Off for now.",
+            f"{self.RUN}\n          page::loads",
+            f"true\n          # Not here; {self.RUN}",
+            f"true\n      - if: >-\n          false\n        run: {self.RUN}",
             f"true\n      - if: ${{{{ false }}}}\n        run: {self.RUN}",
             f"true\n  off:\n    if: false\n    steps:\n      - run: {self.RUN}",
         ):
@@ -519,6 +608,44 @@ class WasmTestTargets(unittest.TestCase):
                 self.assertEqual(self.check(gated(feature), command=f"{self.RUN} {options}"), [] if runs else ["tests/page.rs"])
         required = self.MANIFEST + '[[test]]\nname = "page"\nrequired-features = ["browser"]\n'
         self.assertEqual(self.check({"tests/page.rs": self.GATE}, manifest=required), ["tests/page.rs"])
+
+    def test_an_optional_dependency_is_a_feature_unless_dep_names_it(self):
+        camera = 'camera = { version = "1", optional = true }\n'
+        for table, options, runs in (
+            (f"[dependencies]\n{camera}", "--all-features", True),
+            (f"[target.'cfg(target_arch = \"wasm32\")'.dependencies]\n{camera}", "--all-features", True),
+            (f"[dependencies]\n{camera}", "--features camera", True),
+            (f"[dependencies]\n{camera}", "--features lens", True),  # `camera/zoom` turns on `camera`.
+            (f"[target.'cfg(unix)'.dependencies]\n{camera}", "--features lens", False),  # Not in a build without the dependency.
+            (f"[dependencies]\n{camera}", "--features soft", False),  # `camera?/zoom` does not.
+            (f"[dependencies]\n{camera}", "", False),
+            ('[dependencies]\ncamera = "1"\n', "--all-features", False),
+            (f'photo = ["dep:camera"]\n[dependencies]\n{camera}', "--all-features", False),
+        ):
+            for needs in ("cfg", "required-features"):
+                with self.subTest(table, options=options, needs=needs):
+                    manifest = self.MANIFEST + 'lens = ["camera/zoom"]\nsoft = ["camera?/zoom"]\n' + table
+                    page = self.GATE
+                    if needs == "cfg":
+                        page = '#![cfg(all(target_arch = "wasm32", feature = "camera"))]\n'
+                    else:
+                        manifest += '[[test]]\nname = "page"\nrequired-features = ["camera"]\n'
+                    found = self.check({"tests/page.rs": page}, command=f"{self.RUN} {options}", manifest=manifest)
+                    self.assertEqual(found, [] if runs else ["tests/page.rs"])
+
+    def test_a_target_without_a_path_may_be_a_folder(self):
+        named = '[[test]]\nname = "it"\nrequired-features = ["browser"]\n'
+        for auto in ("false", "true"):
+            with self.subTest(autotests=auto):
+                manifest = self.MANIFEST.replace("[package]", f"[package]\nautotests = {auto}") + named
+                files = {"tests/it/main.rs": self.GATE + "mod web;\n", "tests/it/web.rs": ""}
+                self.assertEqual(self.check(files, command=self.RUN + " --test it -F browser", manifest=manifest), [])
+                self.assertEqual(self.check(files, command=self.RUN + " --test it", manifest=manifest), ["tests/it/main.rs", "tests/it/web.rs"])
+
+    def test_only_a_fixtures_folder_of_the_repository_is_left_out(self):
+        self.assertEqual(self.check({"tests/page.rs": self.GATE}, command="cargo build", checkout="fixtures/repo"), ["tests/page.rs"])
+        crate = {"tests/fixtures/app/Cargo.toml": '[package]\nname = "app"\n', "tests/fixtures/app/tests/page.rs": self.GATE}
+        self.assertEqual(self.check(crate | {"tests/fixtures/page.rs": self.GATE}, command="cargo build"), [])
 
     def test_a_file_the_library_takes_in_runs_with_its_tests(self):
         manifest = self.MANIFEST.replace("[package]", "[package]\nautotests = false")
@@ -560,7 +687,10 @@ class WasmTestTargets(unittest.TestCase):
         ):
             with self.subTest(on):
                 self.assertEqual(self.check({"tests/page.rs": self.GATE}, on=on), [] if starts else ["tests/page.rs"])
-        for on in ("  pull_request:\n    paths-ignore: ['docs/**']\n", "  pull_request: {paths: ['docs/**']}\n"):
+        for on in ("  pull_request:\n    paths-ignore: ['docs/**']\n", "  pull_request: {paths: ['docs/**']}\n",
+                   "  pull_request:\n    paths: ['crates/web/**', '!crates/web/tests/pag?e.rs']\n",
+                   "  pull_request:\n    paths:\n      - 'crates/web/tests/page+.rs'\n",
+                   "  pull_request:\n    paths:\n      - 'crates/web/tests/[a-z]*.rs'\n"):
             with self.subTest(on), self.assertRaises(AssertionError):
                 self.check({"tests/page.rs": self.GATE}, on=on)
 
