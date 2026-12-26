@@ -122,6 +122,8 @@ pub struct ParagraphValues {
     pub space_after: Option<f32>,
     /// The hyphenate.
     pub hyphenate: Option<bool>,
+    /// Lines are broken with the whole paragraph in view (`true`) or one at a time (`false`).
+    pub every_line_composer: Option<bool>,
 }
 
 impl ParagraphValues {
@@ -137,6 +139,7 @@ impl ParagraphValues {
             space_before: agree(&self.space_before, &other.space_before),
             space_after: agree(&self.space_after, &other.space_after),
             hyphenate: agree(&self.hyphenate, &other.hyphenate),
+            every_line_composer: agree(&self.every_line_composer, &other.every_line_composer),
         }
     }
 }
@@ -161,6 +164,8 @@ pub enum ParagraphChange {
     SpaceAfter(f32),
     /// Hyphenate.
     Hyphenate(bool),
+    /// Break lines with the whole paragraph in view (`true`) or one at a time (`false`).
+    EveryLineComposer(bool),
 }
 
 /// What the Paragraph controls did this pass.

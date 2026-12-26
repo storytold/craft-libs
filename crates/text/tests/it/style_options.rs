@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use craft_behavior::EditEvent;
 use craft_text::ui::character::{
-    BaselinePosition, Caps, CharacterChange, CharacterValues, Kerning, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions,
+    BaselinePosition, Caps, CharacterChange, CharacterValues, Kerning, ParagraphChange, ParagraphValues, StyleAttribute, StyleOptionValues,
+    StyleOptionsChange, TextStyleOptions,
 };
 use craft_ui::contract::Bind;
 use craft_ui::patterns::form_dialogs::FormDialog;
@@ -257,4 +258,27 @@ fn unchecked_rows_take_input_without_an_include_check() {
     let underline = fixture.by_label("Underline").expect("the Underline checkbox");
     fixture.click(&underline).idle(4);
     assert_eq!(changes(&edits).last(), Some(&StyleOptionsChange::Character(CharacterChange::Underline(true))));
+}
+
+/// photocraft#29171: a paragraph style sets how its lines are broken; a character style has no such row.
+#[trial]
+fn the_composer_row_picks_how_a_paragraph_breaks_its_lines() {
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut values = StyleOptionValues::new("Heading", CharacterValues::default());
+        TextStyleOptions::new("Character Style Options", &values, &[StyleAttribute::Composer], &[], &[]).unchecked().show(ui);
+        let mut paragraph = ParagraphValues::default();
+        paragraph.every_line_composer = Some(false);
+        values.paragraph = Some(paragraph);
+        let out = TextStyleOptions::new("Style Options", &values, &[StyleAttribute::Composer], &[], &[]).unchecked().show(ui);
+        sink.borrow_mut().extend(out.edits.into_iter().filter(|edit| matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })));
+    });
+    fixture.idle(10);
+    // The first list of that name: the character style's, whose edits go nowhere, if it had one.
+    let select = fixture.by_label("Composer").expect("the Composer list");
+    fixture.click(&select).idle(6);
+    let row = fixture.by_label("Every-line Composer").expect("the entry");
+    fixture.click(&row).idle(6);
+    assert_eq!(changes(&edits).last(), Some(&StyleOptionsChange::Paragraph(ParagraphChange::EveryLineComposer(true))));
 }

@@ -51,6 +51,9 @@ craft_ui::words! {
         position: "styleOptions.position" = "Position";
         normal: "styleOptions.normal" = "Normal";
         upright_roman: "styleOptions.uprightRoman" = "Standard vertical Roman alignment";
+        composer: "styleOptions.composer" = "Composer";
+        single_line_composer: "styleOptions.singleLineComposer" = "Single-line Composer";
+        every_line_composer: "styleOptions.everyLineComposer" = "Every-line Composer";
     }
 }
 
@@ -103,6 +106,8 @@ pub enum StyleAttribute {
     Position,
     /// The standard vertical alignment of Roman letters, which stands them upright in vertical type.
     UprightRoman,
+    /// How a paragraph's lines are broken: one at a time or with the whole paragraph in view.
+    Composer,
 }
 
 impl StyleAttribute {
@@ -121,7 +126,7 @@ impl StyleAttribute {
         StyleAttribute::Strikethrough,
     ];
 
-    /// The rows of a paragraph style.
+    /// The rows every paragraph style editor offers. Composer is extra: an app that stores it lists it itself.
     pub const PARAGRAPH: [StyleAttribute; 7] = [
         StyleAttribute::Align,
         StyleAttribute::FirstLineIndent,
@@ -131,6 +136,11 @@ impl StyleAttribute {
         StyleAttribute::SpaceAfter,
         StyleAttribute::Hyphenate,
     ];
+
+    /// Whether the attribute belongs to paragraphs, which a character style has none of.
+    fn of_paragraph(self) -> bool {
+        self == StyleAttribute::Composer || StyleAttribute::PARAGRAPH.contains(&self)
+    }
 }
 
 /// The values the options editor shows: the style's name, its attribute values, and which attributes it defines.
@@ -324,6 +334,8 @@ impl<'a> TextStyleOptions<'a> {
             Entry::new(BaselinePosition::Superscript, cw.superscript.clone()),
             Entry::new(BaselinePosition::Subscript, cw.subscript.clone()),
         ];
+
+        let composer_entries = [Entry::new(false, words.single_line_composer.clone()), Entry::new(true, words.every_line_composer.clone())];
 
         let style_entries = string_entries(styles.iter().map(|name| (name.clone(), name.clone())));
         let align_entries: Vec<Entry<String>> = ALIGNS
@@ -590,9 +602,14 @@ impl<'a> TextStyleOptions<'a> {
                         let out = Checkbox::new(Bind::given(mixed(c.upright_roman))).label(words.upright_roman.clone()).show(ui);
                         character(out.events.map(CharacterChange::UprightRoman))
                     }),
+                    StyleAttribute::Composer => include_row(ui, &words, columns, attribute, on, |ui| {
+                        let (side, value) = (text_side(&words.composer), mixed(paragraph.every_line_composer));
+                        let change = ParagraphChange::EveryLineComposer;
+                        paragraph_changes(select_row(ui, &words.composer, side, value, &composer_entries, Some(Sizing::FillWidth), change))
+                    }),
                 }
             };
-            let mut rows = rows.iter().copied().filter(|row| has_paragraph || !StyleAttribute::PARAGRAPH.contains(row)).peekable();
+            let mut rows = rows.iter().copied().filter(|row| has_paragraph || !row.of_paragraph()).peekable();
             while let Some(attribute) = rows.next() {
                 if attribute == StyleAttribute::Case {
                     Divider::horizontal().show(ui);
@@ -662,6 +679,7 @@ fn attribute_name(attribute: StyleAttribute, words: &TextStyleOptionsWords, cw: 
         StyleAttribute::Case => words.case.clone(),
         StyleAttribute::Position => words.position.clone(),
         StyleAttribute::UprightRoman => words.upright_roman.clone(),
+        StyleAttribute::Composer => words.composer.clone(),
     }
 }
 
