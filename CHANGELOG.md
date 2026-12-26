@@ -1463,6 +1463,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - For tests, `craft_ui::testing::style::report_os_caret_blink` and `SystemReader::report_caret_blink` report a setting,
   and `os_activation_count` and `SystemReader::activation_count` count the activations.
 
+### craft-platform: a text caret on Cinnamon follows the desktop's blink setting
+
+- On Cinnamon `Watcher::caret_blink()` and `SystemReader::caret_blink()` read `cursor-blink` and `cursor-blink-time` of
+  `org.cinnamon.desktop.interface`, through the settings portal and, for a key it has no value for, `gsettings` (on the
+  host from a Flatpak). Before, they read only the user's GTK `settings.ini` files, which do not hold the desktop's
+  setting.
+
 ### craft-automation: the agent link reads and writes its files off the UI thread
 
 - `AgentLink::sync` no longer reads or writes the token and connection files on the calling thread. A slow settings
