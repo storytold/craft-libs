@@ -225,6 +225,14 @@ fn a_second_reader_gets_the_value_relative_input_applies_to() {
     let codec = NumberCodec::default().or_parse_from(from);
     assert_eq!(codec.parse("+5!", &Some(10.0)), Ok(Some(10.0)));
     assert_eq!(codec.parse("+5!", &None), Ok(Some(-1.0)));
-    assert_eq!(codec.clone().absolute_plus().parse("+5!", &Some(10.0)), Ok(Some(-1.0)), "a sign is not relative input");
+    for signed in [
+        codec.clone().absolute_plus(),
+        codec.clone().explicit_plus(),
+        codec.clone().leading_plus_absolute(true),
+        NumberCodec::new(Reader::new().leading_plus_absolute(true), 2).or_parse_from(from),
+    ] {
+        assert_eq!(signed.parse("+5!", &Some(10.0)), Ok(Some(-1.0)), "a sign is not relative input");
+        assert_eq!(signed.parse("*2!", &Some(10.0)), Ok(Some(10.0)), "other operators stay relative");
+    }
     assert_eq!(codec.clone().or_parse(|_| Some(1.0)).parse("+5!", &Some(10.0)), Ok(Some(1.0)), "one second reader");
 }
