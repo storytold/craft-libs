@@ -2044,11 +2044,11 @@ fn has_tab_menu<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panel: &P) -> bool {
 }
 
 /// The rows of the tab menu of a column group's shown panel, with `DockConfig::tab_context_menu`: the Close rows the
-/// config shows first (each only where the host's `show_dock_menu_command` shows it, as in the group menu), then the
-/// Minimize row it shows, a separator, the column's Collapse to Icons row and the Auto-Collapse Iconic Panels row, and
-/// the host's `tab_rows` rows after them. A group in a row under the canvas is in no column, so its menu has no Collapse
-/// to Icons row. The command rows reach the group's
-/// command scope, whose published states enable and check the Close and Collapse rows.
+/// config shows first, then the Minimize row it shows (each of these only where the host's `show_dock_menu_command`
+/// shows it, as in the group menu), a separator, the column's Collapse to Icons row and the Auto-Collapse Iconic Panels
+/// row, and the host's `tab_rows` rows after them. A group in a row under the canvas is in no column, so its menu has no
+/// Collapse to Icons row. The command rows reach the group's command scope, whose published states enable and check the
+/// Close and Collapse rows.
 fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
     let config = scene.config;
     let command = |command: DockCommands| PanelRow::Command(CommandRef::from(command));
@@ -2061,7 +2061,7 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
             rows.push(command(DockCommands::CloseGroup));
         }
     }
-    if config.group_order_items {
+    if config.group_order_items && panels.show_dock_menu_command(panel, DockCommands::ToggleMinimized) {
         rows.push(command(DockCommands::ToggleMinimized));
     }
     if !rows.is_empty() {

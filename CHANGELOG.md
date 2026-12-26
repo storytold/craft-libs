@@ -65,7 +65,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - With `DockConfig::tab_context_menu`, a right click on a tab of a floating group opens the short tab menu a docked tab
   has, and the icon menu of a floating window collapsed to icons ends with the host's `DockPanels::tab_rows`. The panel
-  menu button keeps the full menu. An app that turned the option on changes nothing.
+  menu button keeps the full menu. An app with the option off sees no change in these menus.
+- The tab menu leaves out Minimize where the host's `DockPanels::show_dock_menu_command` hides it, on docked tabs too.
+- Show All Menu Items in the icon menu of a collapsed column shows the rows the host hid. Until now it did nothing.
 
 ### craft-barcode: Code 128 and QR Code symbols from text
 
