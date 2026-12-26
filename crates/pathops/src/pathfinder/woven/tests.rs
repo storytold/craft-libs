@@ -1,0 +1,410 @@
+use craft_geom::{Point, SubPath, shapes};
+use proptest::prelude::*;
+
+use super::*;
+use crate::{PathfinderOp as Op, area, pathfinder_with};
+
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> PathData {
+    shapes::rectangle(Rect::new(x0, y0, x1, y1))
+}
+
+fn shape(path: PathData, key: u64) -> Shape {
+    Shape::new(path, FillRule::NonZero, key)
+}
+
+fn raised(part: usize, area: PathData) -> Raised {
+    Raised { part, area, rule: FillRule::NonZero }
+}
+
+/// Each of `n` shapes from `start` a part of its own.
+fn weave(start: usize, n: usize, raised: Vec<Raised>) -> Weave {
+    Weave { parts: (start..start + n).map(|i| i..i + 1).collect(), raised }
+}
+
+/// The key and area of each result, sorted.
+fn areas(results: &[Shape]) -> Vec<(u64, f64)> {
+    let mut v: Vec<(u64, f64)> = results.iter().map(|s| (s.key, (area(&s.path, s.rule) * 1e3).round() / 1e3)).collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    v
+}
+
+/// Two 10 by 10 squares that overlap from x 5 to 10. In the upper half of the overlap, the lower one is
+/// raised, in an area that reaches past both.
+fn two() -> (Vec<Shape>, Vec<Weave>) {
+    let shapes = vec![shape(rect(0.0, 0.0, 10.0, 10.0), 1), shape(rect(5.0, 0.0, 15.0, 10.0), 2)];
+    (shapes, vec![weave(0, 2, vec![raised(0, rect(2.0, -5.0, 20.0, 5.0))])])
+}
+
+const EVERY_OP: [Op; 12] = [
+    Op::Unite,
+    Op::MinusFront,
+    Op::Intersect,
+    Op::Exclude,
+    Op::Divide,
+    Op::Trim,
+    Op::Merge,
+    Op::Crop,
+    Op::Outline,
+    Op::MinusBack,
+    Op::HardMix,
+    Op::SoftMix,
+];
+
+#[test]
+fn a_raised_part_is_in_front_in_its_area() {
+    let (shapes, weaves) = two();
+    let run = |op| areas(&pathfinder_woven(op, &shapes, &weaves, 0.01));
+    // The edges of the area split neither square outside the overlap.
+    let faces = [(1, 25.0), (1, 50.0), (2, 25.0), (2, 50.0)];
+    assert_eq!(run(Op::Divide), faces);
+    assert_eq!(run(Op::HardMix), faces);
+    assert_eq!(run(Op::Trim), [(1, 75.0), (2, 75.0)]);
+    assert_eq!(run(Op::Merge), [(1, 75.0), (2, 75.0)]);
+    let divided = pathfinder_woven(Op::Divide, &shapes, &weaves, 0.01);
+    assert_eq!(divided.iter().map(|s| s.path.anchor_count()).collect::<Vec<_>>(), [4; 4], "rectangles: {divided:?}");
+}
+
+#[test]
+fn the_other_operations_and_stacks_without_areas_are_the_plain_ones() {
+    let (shapes, weaves) = two();
+    let empty = [weave(0, 2, vec![]), weave(0, 2, vec![raised(0, PathData::default())]), weave(0, 2, vec![raised(7, rect(0.0, 0.0, 9.0, 9.0))])];
+    for op in EVERY_OP {
+        let plain = pathfinder_with(op, &shapes, 0.01);
+        assert!(!plain.is_empty(), "{op:?}");
+        assert_eq!(pathfinder_woven(op, &shapes, &empty, 0.01), plain, "{op:?}");
+        if matches!(op, Op::Unite | Op::MinusFront | Op::MinusBack | Op::Intersect | Op::Exclude | Op::Outline) {
+            assert_eq!(pathfinder_woven(op, &shapes, &weaves, 0.01), plain, "{op:?}");
+        }
+    }
+    for split in [WovenSplit::Front, WovenSplit::Order] {
+        assert_eq!(regions_woven(&shapes, &empty, 0.01, split), regions_with(&shapes, 0.01));
+    }
+}
+
+/// An area that raises nothing over another shape changes no result.
+#[test]
+fn an_area_that_changes_no_order_splits_nothing() {
+    let shapes = two().0;
+    let one_over = weave(0, 2, vec![raised(1, rect(2.0, -5.0, 20.0, 5.0)), raised(0, rect(0.0, 0.0, 4.0, 10.0))]);
+    for op in [Op::Divide, Op::Trim, Op::Merge, Op::HardMix] {
+        let woven = areas(&pathfinder_woven(op, &shapes, std::slice::from_ref(&one_over), 0.01));
+        assert_eq!(woven, areas(&pathfinder_with(op, &shapes, 0.01)), "{op:?}");
+    }
+}
+
+/// Crop crops to the last shape, also where another part is raised over it, and shows the raised part
+/// of the others.
+#[test]
+fn crop_shows_raised_parts_inside_the_last_shape() {
+    let (mut shapes, mut weaves) = two();
+    shapes.push(shape(rect(2.0, 2.0, 13.0, 8.0), 3));
+    assert_eq!(areas(&pathfinder_woven(Op::Crop, &shapes, &weaves, 0.01)), [(1, 3.0 * 6.0 + 5.0 * 3.0), (2, 3.0 * 6.0 + 5.0 * 3.0)]);
+    let all = weave(0, 3, vec![raised(0, rect(-5.0, -5.0, 20.0, 20.0))]);
+    weaves = vec![all];
+    assert_eq!(areas(&pathfinder_woven(Op::Crop, &shapes, &weaves, 0.01)), [(1, 8.0 * 6.0), (2, 3.0 * 6.0)]);
+    assert_eq!(pathfinder_woven(Op::Crop, &shapes[..1], &weaves, 0.01), []);
+}
+
+/// Three shapes over each other: a later area is above an earlier one, and a shape in front of both
+/// parts is not split where they change places.
+#[test]
+fn later_areas_are_above_earlier_ones() {
+    let square = || rect(0.0, 0.0, 10.0, 10.0);
+    let shapes = [shape(square(), 1), shape(square(), 2), shape(square(), 3)];
+    let left = || rect(-1.0, -1.0, 5.0, 11.0);
+    let top = || rect(-1.0, -1.0, 11.0, 5.0);
+    let both = weave(0, 3, vec![raised(1, left()), raised(0, top())]);
+    assert_eq!(areas(&pathfinder_woven(Op::Trim, &shapes, &[both], 0.01)), [(1, 50.0), (2, 25.0), (3, 25.0)]);
+    let below = [weave(0, 2, vec![raised(0, left())])];
+    assert_eq!(areas(&pathfinder_woven(Op::Divide, &shapes, &below, 0.01)), [(3, 100.0)]);
+    let front = regions_woven(&shapes, &below, 0.01, WovenSplit::Front);
+    assert_eq!(front.iter().map(|r| r.sources.clone()).collect::<Vec<_>>(), [vec![0, 1, 2]]);
+    let mut orders: Vec<_> = regions_woven(&shapes, &below, 0.01, WovenSplit::Order).into_iter().map(|r| r.sources).collect();
+    orders.sort();
+    assert_eq!(orders, [[0, 1, 2], [1, 0, 2]]);
+}
+
+/// Of two weaves of the same shapes, the later one raises its part over the shape that is in front of
+/// what the earlier one raises.
+#[test]
+fn a_later_weave_of_the_same_shapes_is_above() {
+    let square = || rect(0.0, 0.0, 10.0, 10.0);
+    let shapes = [shape(square(), 1), shape(square(), 2), shape(square(), 3)];
+    let below = weave(0, 2, vec![raised(0, rect(-1.0, -1.0, 11.0, 11.0))]);
+    let above = weave(0, 3, vec![raised(1, rect(-1.0, -1.0, 5.0, 11.0))]);
+    let regions = regions_woven(&shapes, &[below, above], 0.01, WovenSplit::Order);
+    let mut orders: Vec<_> = regions.into_iter().map(|r| r.sources).collect();
+    orders.sort();
+    assert_eq!(orders, [[0, 2, 1], [1, 0, 2]]);
+}
+
+/// The shapes of a part move together, and those of a weave inside a part keep their own order.
+#[test]
+fn a_weave_in_a_part_of_another_keeps_its_order() {
+    let square = || rect(0.0, 0.0, 10.0, 10.0);
+    let shapes = [shape(square(), 1), shape(square(), 2), shape(square(), 3), shape(square(), 4)];
+    let inner = weave(0, 2, vec![raised(0, rect(-1.0, -1.0, 5.0, 11.0))]);
+    let outer = Weave { parts: vec![0..2, 2..3], raised: vec![raised(0, rect(-1.0, -1.0, 11.0, 5.0))] };
+    let orders = |weaves: &[Weave]| {
+        let mut v: Vec<_> = regions_woven(&shapes, weaves, 0.01, WovenSplit::Order).into_iter().map(|r| r.sources).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(orders(&[inner, outer]), [[0, 1, 2, 3], [1, 0, 2, 3], [2, 0, 1, 3], [2, 1, 0, 3]]);
+}
+
+/// Merge joins the raised part with the shapes of its key around it.
+#[test]
+fn merge_joins_a_raised_part_with_its_key() {
+    let shapes = [shape(rect(0.0, 0.0, 10.0, 10.0), 1), shape(rect(4.0, -5.0, 6.0, 15.0), 2), shape(rect(20.0, 0.0, 30.0, 10.0), 1)];
+    let over = [weave(0, 2, vec![raised(0, rect(0.0, 0.0, 10.0, 5.0))])];
+    assert_eq!(areas(&pathfinder_woven(Op::Merge, &shapes, &[], 0.01)), [(1, 40.0), (1, 40.0), (1, 100.0), (2, 40.0)]);
+    assert_eq!(areas(&pathfinder_woven(Op::Merge, &shapes, &over, 0.01)), [(1, 90.0), (1, 100.0), (2, 10.0), (2, 20.0)]);
+}
+
+/// An open path still cuts the shapes, and its pieces take the raised part.
+#[test]
+fn divide_with_an_open_path_takes_raised_parts() {
+    let (mut shapes, weaves) = two();
+    shapes.push(shape(PathData::single(SubPath::polyline(&[Point::new(-5.0, 2.0), Point::new(20.0, 2.0)], false)), 9));
+    let plain = areas(&pathfinder_with(Op::Divide, &shapes, 0.01));
+    assert_eq!(plain, [(1, 10.0), (1, 40.0), (2, 10.0), (2, 10.0), (2, 40.0), (2, 40.0)]);
+    let cut = areas(&pathfinder_woven(Op::Divide, &shapes, &weaves, 0.01));
+    assert_eq!(cut, [(1, 10.0), (1, 10.0), (1, 15.0), (1, 40.0), (2, 10.0), (2, 25.0), (2, 40.0)]);
+}
+
+/// Open paths with too many segments cut nothing, and then nothing is raised either.
+#[test]
+fn divide_with_too_many_open_segments_is_the_plain_one() {
+    let (shapes, weaves) = two();
+    let with_line = |segments: usize| {
+        let points: Vec<Point> = (0..=segments).map(|i| Point::new(i as f64, 1000.0)).collect();
+        [shapes.as_slice(), &[shape(PathData::single(SubPath::polyline(&points, false)), 9)]].concat()
+    };
+    let few = with_line(1);
+    assert_eq!(areas(&pathfinder_woven(Op::Divide, &few, &weaves, 0.01)), [(1, 25.0), (1, 50.0), (2, 25.0), (2, 50.0)]);
+    let many = with_line(crate::SHAPE_BUILDER_MAX_SEGMENTS);
+    let plain = pathfinder_with(Op::Divide, &many, 0.01);
+    assert_eq!(areas(&plain), [(1, 50.0), (2, 50.0), (2, 50.0)]);
+    assert_eq!(pathfinder_woven(Op::Divide, &many, &weaves, 0.01), plain);
+}
+
+/// The areas that miss a piece count as work too: with too many of them for the pieces, Divide with an
+/// open path is the plain one.
+#[test]
+fn divide_counts_the_areas_that_miss_every_piece() {
+    const AREAS: usize = 4096;
+    // The last piece to be looked at takes the work past the limit.
+    let pieces = crate::SHAPE_BUILDER_MAX_SEGMENTS / (AREAS / 16) + 1;
+    let x = |i: usize| 20.0 * i as f64;
+    let row = || PathData::new((0..pieces).flat_map(|i| rect(x(i), 0.0, x(i) + 10.0, 10.0).subpaths).collect());
+    let line = PathData::single(SubPath::polyline(&[Point::new(0.0, 1000.0), Point::new(10.0, 1000.0)], false));
+    let shapes = [shape(row(), 1), shape(row(), 2), shape(line, 9)];
+    let plain = pathfinder_with(Op::Divide, &shapes, 0.01);
+    assert_eq!(plain.iter().map(|s| s.key).collect::<Vec<_>>(), vec![2; pieces]);
+    // One area is over a piece: the first, a middle or the last one, whatever order they come in.
+    for i in [0, pieces / 2, pieces - 1] {
+        let near = raised(0, rect(x(i) - 1.0, -1.0, x(i) + 11.0, 11.0));
+        let alone = pathfinder_woven(Op::Divide, &shapes, &[weave(0, 2, vec![near.clone()])], 0.01);
+        assert_eq!(alone.iter().filter(|s| s.key == 1).count(), 1, "piece {i}");
+        let gaps = (1..AREAS).map(|_| raised(0, rect(12.0, 0.0, 18.0, 10.0)));
+        let weaves = [weave(0, 2, std::iter::once(near).chain(gaps).collect())];
+        assert_eq!(pathfinder_woven(Op::Divide, &shapes, &weaves, 0.01), plain, "piece {i}");
+    }
+}
+
+/// A distant raised area leaves Divide, Trim, Merge, and regions unchanged and preserves a thin shape.
+#[test]
+fn a_distant_area_preserves_a_thin_shape() {
+    let shapes = [shape(rect(0.0, 0.0, 10.0, 0.005), 1), shape(rect(2.0, -1.0, 8.0, 1.0), 2), shape(rect(4.0, -2.0, 12.0, 2.0), 3)];
+    let near = raised(0, rect(1.0, -0.5, 6.0, 0.5));
+    let far = raised(0, rect(1e12, 0.0, 1e12 + 10.0, 10.0));
+    let local = [weave(0, 3, vec![near.clone()])];
+    let both = [weave(0, 3, vec![near, far])];
+    let precision = 0.0001;
+    let point = Point::new(5.0, 0.0025);
+    for op in [Op::Divide, Op::Trim, Op::Merge] {
+        let result = pathfinder_woven(op, &shapes, &both, precision);
+        assert_eq!(result, pathfinder_woven(op, &shapes, &local, precision), "{op:?}");
+        assert_eq!(mislabeled(&keys(result), &[(point, Some(1))]), None, "{op:?}");
+    }
+    for split in [WovenSplit::Front, WovenSplit::Order] {
+        let result = regions_woven(&shapes, &both, precision, split);
+        assert_eq!(result, regions_woven(&shapes, &local, precision, split), "{split:?}");
+        let labeled: Vec<_> = result.into_iter().map(|r| (r.path, r.sources)).collect();
+        assert_eq!(mislabeled(&labeled, &[(point, Some(vec![1, 2, 0]))]), None, "{split:?}");
+    }
+}
+
+/// An area that lies over the part it raises and reaches far past it keeps thin shapes, also in Divide
+/// with an open path, and raises the part where it lies over it.
+#[test]
+fn an_area_that_reaches_far_keeps_a_thin_shape() {
+    let thin = || rect(0.0, 0.0, 10.0, 0.005);
+    let closed = vec![shape(thin(), 1), shape(thin(), 2)];
+    let line = PathData::single(SubPath::polyline(&[Point::new(0.0, -10.0), Point::new(10.0, -10.0)], false));
+    let open = [closed.as_slice(), &[shape(line, 9)]].concat();
+    let r = 1e10;
+    let round = || shapes::ellipse(Rect::new(-r, -r, r, r));
+    let cases = [
+        // The part in front is raised: nothing changes.
+        (raised(1, rect(-1.0, -2.0, 1e12, 2.0)), vec![(2, 0.05)]),
+        (raised(0, rect(-1.0, -2.0, 1e12, 2.0)), vec![(1, 0.05)]),
+        (raised(0, rect(5.0, -1e12, 1e12, 1e12)), vec![(1, 0.025), (2, 0.025)]),
+        (raised(0, round()), vec![(1, 0.05)]),
+    ];
+    for (area, expected) in cases {
+        let weaves = [weave(0, 2, vec![area])];
+        for shapes in [&closed, &open] {
+            assert_eq!(areas(&pathfinder_woven(Op::Divide, shapes, &weaves, 0.0001)), expected, "{} shapes, {weaves:?}", shapes.len());
+        }
+        let regions = regions_woven(&closed, &weaves, 0.0001, WovenSplit::Front);
+        assert_eq!(regions.len(), expected.len(), "{weaves:?}");
+    }
+}
+
+/// An outline that is cut off covers the same points inside the limit, and its handles do not lie past
+/// it.
+#[test]
+fn an_outline_cut_off_covers_the_same_points() {
+    let limit = 100.0;
+    let polygon = |points: &[(f64, f64)]| PathData::single(SubPath::polyline(&points.iter().map(|&p| p.into()).collect::<Vec<Point>>(), true));
+    let parts = [shapes::ellipse(Rect::new(-500.0, -90.0, 80.0, 700.0)), rect(-60.0, -20.0, 40.0, 900.0), rect(200.0, 200.0, 300.0, 300.0)];
+    let ring = PathData::new(parts.into_iter().flat_map(|p| p.subpaths).collect());
+    // Loops around the limits and back through them, and a point on one.
+    let folded = polygon(&[(-300.0, -50.0), (300.0, -30.0), (300.0, 300.0), (100.0, 40.0), (-20.0, 400.0), (-20.0, 10.0), (-400.0, 20.0)]);
+    let around = polygon(&[(-1000.0, -900.0), (1100.0, -1000.0), (900.0, 1000.0), (-1000.0, 950.0)]);
+    // A curve that rises to the limit and has a handle past it.
+    let handle = PathData::from_bezpath(&BezPath::from_svg("M-50 0C-20 126 20 88 50 100L50 -50L-50 -50Z").unwrap());
+    for area in [ring, folded, around, handle] {
+        let (whole, cut) = (fill_bezpath(&area), held_within(&area, limit));
+        assert!(reach(&whole) > limit && reach(&cut) <= limit * (1.0 + 1e-12), "{cut:?}");
+        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+            // Off the straight edges.
+            for p in (0..400).map(|i| Point::new(f64::from(i % 20) * 10.0 - 94.7, f64::from(i / 20) * 10.0 - 93.3)) {
+                let over = |path| craft_geom::hit::fill_contains(path, rule, p);
+                assert_eq!(over(&cut), over(&whole), "{rule:?} at {p:?} of {cut:?}");
+            }
+        }
+    }
+    let near = rect(-100.0, 5.0, 60.0, 100.0);
+    assert_eq!(held_within(&near, limit), fill_bezpath(&near));
+}
+
+/// An area that can't be swept leaves the shapes as they lie in the stack. One with points that are not
+/// finite takes no other area with it.
+#[test]
+fn an_area_out_of_range_is_left_out() {
+    let (shapes, good) = two();
+    for far in [f64::NAN, f64::INFINITY, 1e15] {
+        let triangle = SubPath::polyline(&[Point::ZERO, Point::new(far, 0.0), Point::new(9.0, far)], true);
+        let weaves = [weave(0, 2, vec![raised(0, PathData::single(triangle))])];
+        for op in [Op::Divide, Op::Trim, Op::Merge, Op::Crop, Op::HardMix] {
+            assert_eq!(pathfinder_woven(op, &shapes, &weaves, 0.01), pathfinder_with(op, &shapes, 0.01), "{far} {op:?}");
+            if !far.is_finite() {
+                let both = [weaves.as_slice(), &good].concat();
+                assert_eq!(pathfinder_woven(op, &shapes, &both, 0.01), pathfinder_woven(op, &shapes, &good, 0.01), "{far} {op:?}");
+            }
+        }
+    }
+}
+
+/// The order of the shapes over `p`, painted as a drawing would paint them.
+fn painted(shapes: &[Shape], weave: &Weave, p: Point) -> Vec<usize> {
+    let over = |path: &PathData, rule| craft_geom::hit::fill_contains(&path.to_bezpath(), rule, p);
+    let mut order: Vec<usize> = (0..shapes.len()).collect();
+    for r in weave.raised.iter().filter(|r| over(&r.area, r.rule)) {
+        let of_part: Vec<usize> = order.iter().copied().filter(|i| weave.parts[r.part].contains(i)).collect();
+        let place = order.iter().rposition(|i| weave.parts.iter().any(|p| p.contains(i))).unwrap() + 1;
+        order.splice(place..place, of_part.iter().map(|i| i + shapes.len()));
+        order.retain(|i| !of_part.contains(i));
+        for i in &mut order {
+            *i %= shapes.len();
+        }
+    }
+    order.retain(|&i| over(&shapes[i].path, shapes[i].rule));
+    order
+}
+
+/// The first of `points` that is not in one result with the label it is given with, or that is in a
+/// result when it is given with none.
+fn mislabeled<T: PartialEq>(results: &[(PathData, T)], points: &[(Point, Option<T>)]) -> Option<Point> {
+    let paths: Vec<_> = results.iter().map(|(path, label)| (path.to_bezpath(), label)).collect();
+    let wrong = |(p, label): &&(Point, Option<T>)| {
+        let over = paths.iter().filter(|(path, _)| craft_geom::hit::fill_contains(path, FillRule::NonZero, *p));
+        !over.map(|(_, label)| *label).eq(label.iter())
+    };
+    points.iter().find(wrong).map(|&(p, _)| p)
+}
+
+fn keys(results: Vec<Shape>) -> Vec<(PathData, u64)> {
+    results.into_iter().map(|s| (s.path, s.key)).collect()
+}
+
+/// A result that lies on both sides of an area's edge is wrong on one of them.
+#[test]
+fn a_piece_that_an_area_should_split_is_found() {
+    let (shapes, weaves) = two();
+    let points = [(3.0, 2.0), (7.5, 7.5), (7.5, 2.5), (12.0, 8.0), (18.0, 2.0)].map(|p| {
+        let p = Point::from(p);
+        (p, painted(&shapes, &weaves[0], p).last().map(|&i| shapes[i].key))
+    });
+    assert_eq!(points.map(|(_, key)| key), [Some(1), Some(2), Some(1), Some(2), None]);
+    for op in [Op::Divide, Op::Trim, Op::Merge] {
+        assert_eq!(mislabeled(&keys(pathfinder_with(op, &shapes, 0.01)), &points), Some(Point::new(7.5, 2.5)), "{op:?}");
+        assert_eq!(mislabeled(&keys(pathfinder_woven(op, &shapes, &weaves, 0.01)), &points), None, "{op:?}");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    /// Circles in a weave between two that are not in it, raised in circles: every result has the key
+    /// of the shape that is painted last at a point in it and at points on both sides of every edge,
+    /// the results fill what the shapes fill, and a face for each order lists the shapes as they are
+    /// painted.
+    #[test]
+    fn results_take_what_is_painted_last(
+        circles in proptest::collection::vec((0.0..60.0f64, 0.0..60.0f64, 8.0..25.0f64), 5),
+        areas_of in proptest::collection::vec((0usize..3, 0.0..60.0f64, 0.0..60.0f64, 5.0..25.0f64), 1..5),
+    ) {
+        let circle = |x: f64, y: f64, r: f64| shapes::ellipse(Rect::new(x - r, y - r, x + r, y + r));
+        let shapes: Vec<Shape> = circles.iter().enumerate().map(|(i, &(x, y, r))| shape(circle(x, y, r), i as u64)).collect();
+        let raised: Vec<Raised> = areas_of.iter().map(|&(p, x, y, r)| raised(p, circle(x, y, r))).collect();
+        let weaves = [weave(1, 3, raised)];
+        let filled = area(&crate::unite_all(&shapes.iter().map(|s| (&s.path, s.rule)).collect::<Vec<_>>()), FillRule::NonZero);
+        // Points just inside and outside each circle, away from the edges of the others.
+        let edges: Vec<(Point, f64)> =
+            circles.iter().copied().chain(areas_of.iter().map(|&(_, x, y, r)| (x, y, r))).map(|(x, y, r)| (Point::new(x, y), r)).collect();
+        let around = |&(center, r): &(Point, f64)| {
+            (0..16i32).map(move |i| {
+                let side = if i % 2 == 0 { -0.2 } else { 0.2 };
+                center + craft_geom::Vec2::from_angle(f64::from(i / 2) * std::f64::consts::FRAC_PI_4 + 0.1) * (r + side)
+            })
+        };
+        let points: Vec<(Point, Vec<usize>)> = edges
+            .iter()
+            .flat_map(around)
+            .filter(|p| edges.iter().all(|&(center, r)| (p.distance(center) - r).abs() > 0.15))
+            .map(|p| (p, painted(&shapes, &weaves[0], p)))
+            .collect();
+        let fronts: Vec<(Point, Option<u64>)> = points.iter().map(|(p, order)| (*p, order.last().map(|&i| i as u64))).collect();
+        for op in [Op::Divide, Op::Trim, Op::Merge] {
+            let results = pathfinder_woven(op, &shapes, &weaves, 0.01);
+            prop_assert_eq!(mislabeled(&keys(results.clone()), &fronts), None, "{:?}", op);
+            let total: f64 = results.iter().map(|s| area(&s.path, s.rule)).sum();
+            prop_assert!((total - filled).abs() < 0.5, "{op:?}: {total} of {filled}");
+            for s in &results {
+                let p = crate::interior_point(&s.path).unwrap();
+                prop_assert_eq!(Some(s.key), painted(&shapes, &weaves[0], p).last().map(|&i| i as u64), "{:?} at {:?}", op, p);
+            }
+        }
+        let regions = regions_woven(&shapes, &weaves, 0.01, WovenSplit::Order);
+        let orders: Vec<_> = points.into_iter().map(|(p, order)| (p, (!order.is_empty()).then_some(order))).collect();
+        prop_assert_eq!(mislabeled(&regions.iter().map(|r| (r.path.clone(), r.sources.clone())).collect::<Vec<_>>(), &orders), None);
+        for r in regions {
+            let p = crate::interior_point(&r.path).unwrap();
+            prop_assert_eq!(r.sources, painted(&shapes, &weaves[0], p), "at {:?}", p);
+        }
+    }
+}
