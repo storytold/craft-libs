@@ -140,6 +140,27 @@ fn unpack_byte_run1(src: &[u8], out: &mut [u8]) -> Result<usize, CodecError> {
     Ok(i)
 }
 
+/// ILBM Appendix A gives the last property before BODY precedence. Keep a
+/// borrowed payload until then, since a later GRAB may replace a malformed one.
+fn body_and_grab(b: &[u8], chunky: bool) -> Result<(&[u8], Option<[i16; 2]>), CodecError> {
+    let mut grab = None;
+    for chunk in chunks(b) {
+        match &chunk.id {
+            b"GRAB" if !chunky => grab = Some(chunk.data),
+            b"BODY" => {
+                let point = match grab {
+                    None => None,
+                    Some(&[xh, xl, yh, yl]) => Some([i16::from_be_bytes([xh, xl]), i16::from_be_bytes([yh, yl])]),
+                    Some(_) => return Err(bad("GRAB must contain exactly four bytes")),
+                };
+                return Ok((chunk.data, point));
+            }
+            _ => {}
+        }
+    }
+    Err(bad("no BODY chunk"))
+}
+
 pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     if !looks_like_iff(b) {
         return Err(bad("not an IFF/ILBM file (no FORM ... ILBM)"));
@@ -166,7 +187,16 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         }
     };
 
-    let body = chunks(b).find(|c| &c.id == b"BODY").map(|c| c.data).ok_or_else(|| bad("no BODY chunk"))?;
+    let (body, grab) = body_and_grab(b, h.chunky)?;
+    const GRAB_KEYS: [&str; 2] = ["IFF:GRAB:X", "IFF:GRAB:Y"];
+    if grab.is_some() {
+        // Two text entries, each with a key and up to six signed decimal bytes.
+        let text_bytes = 2 * (std::mem::size_of::<(String, String)>() + GRAB_KEYS[0].len() + 6);
+        let pixel_bytes = u64::from(h.width) * u64::from(h.height) * layout.channels() as u64;
+        if pixel_bytes + text_bytes as u64 > limits.max_alloc {
+            return Err(CodecError::LimitExceeded("ILBM image and brush handle exceed max_alloc".into()));
+        }
+    }
     let (w, hh) = (h.width as usize, h.height as usize);
     // Each plane row is stored as a whole number of 16-bit words.
     let plane_row = if h.chunky { w.div_ceil(2) * 2 } else { w.div_ceil(16) * 2 };
@@ -218,7 +248,14 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
             }
         }
     }
-    Image::from_u8(h.width, h.height, layout, out)
+    let mut image = Image::from_u8(h.width, h.height, layout, out)?;
+    if let Some(point) = grab {
+        image.meta.text.try_reserve_exact(2).map_err(|_| CodecError::LimitExceeded("cannot allocate the ILBM brush handle".into()))?;
+        for (key, coordinate) in GRAB_KEYS.into_iter().zip(point) {
+            image.meta.text.push((key.into(), coordinate.to_string()));
+        }
+    }
+    Ok(image)
 }
 
 /// The bit for pixel `x` of a stored plane row at `base` (bits run MSB-first).
@@ -366,6 +403,91 @@ mod tests {
         let size = (b.len() - 8) as u32;
         b[4..8].copy_from_slice(&size.to_be_bytes());
         b
+    }
+
+    fn with_grab(mut file: Vec<u8>, before: &[&[u8]], after: Option<&[u8]>) -> Vec<u8> {
+        // Insert after our test builder's FORM header and 20-byte BMHD.
+        let tail = file.split_off(12 + 8 + 20);
+        for point in before {
+            push_chunk(&mut file, b"GRAB", point).unwrap();
+        }
+        file.extend_from_slice(&tail);
+        if let Some(point) = after {
+            push_chunk(&mut file, b"GRAB", point).unwrap();
+        }
+        let len = (file.len() - 8) as u32;
+        file[4..8].copy_from_slice(&len.to_be_bytes());
+        file
+    }
+
+    #[test]
+    fn grab_keeps_the_last_signed_point_before_body_and_leaves_rgba_unchanged() {
+        let point = [0x80, 0, 0x7f, 0xff];
+        for masking in [1, 2] {
+            for compression in [0, 1] {
+                // In mask mode both indices are zero. Only the mask plane can
+                // distinguish their alpha. In key mode index zero is transparent.
+                let rows: &[[u8; 2]] = if masking == 1 { &[[0, 0], [0x40, 0]] } else { &[[0x40, 0]] };
+                let mut body = Vec::new();
+                for row in rows {
+                    if compression == 1 {
+                        body.push(1); // ByteRun1 literal of two bytes.
+                    }
+                    body.extend_from_slice(row);
+                }
+                let mut file = ilbm(2, 1, 1, &[[7, 11, 17], [31, 47, 63]], compression, &body);
+                file[29] = masking;
+                let plain = crate::decode(&file).unwrap();
+                assert!(plain.meta.text.is_empty());
+                let expected = if masking == 1 { [7, 11, 17, 0, 7, 11, 17, 255] } else { [7, 11, 17, 0, 31, 47, 63, 255] };
+                assert_eq!(plain.data(), &expected);
+                let file = with_grab(file, &[&[1], &point], Some(&[0; 4]));
+                let image = crate::decode(&file).unwrap();
+                assert_eq!(image.data(), plain.data());
+                assert_eq!(image.meta.text, [("IFF:GRAB:X".into(), "-32768".into()), ("IFF:GRAB:Y".into(), "32767".into())]);
+            }
+        }
+    }
+
+    #[test]
+    fn grab_rejects_bad_effective_sizes_but_ignores_properties_after_body() {
+        let source = ilbm(2, 1, 1, &[], 0, &[0x40, 0]);
+        for malformed in [&[][..], &[1, 2, 3], &[1, 2, 3, 4, 5]] {
+            let invalid = with_grab(source.clone(), &[&[0; 4], malformed], None);
+            assert!(matches!(crate::decode(&invalid), Err(CodecError::Malformed { .. })));
+            let late = with_grab(source.clone(), &[], Some(malformed));
+            assert!(crate::decode(&late).unwrap().meta.text.is_empty());
+        }
+    }
+
+    #[test]
+    fn grab_at_the_origin_is_present_and_iff_export_reports_its_loss() {
+        let file = with_grab(ilbm(2, 1, 1, &[], 0, &[0x40, 0]), &[&[0; 4]], None);
+        let image = crate::decode(&file).unwrap();
+        assert_eq!(image.meta.text, [("IFF:GRAB:X".into(), "0".into()), ("IFF:GRAB:Y".into(), "0".into())]);
+        assert!(crate::fidelity_warnings(&image, F).contains(&crate::FidelityWarning::TextDropped));
+        let written = crate::encode(&image, F, &crate::EncodeOptions::default()).unwrap();
+        let reloaded = crate::decode(&written).unwrap();
+        assert_eq!(reloaded.data(), image.data());
+        assert!(reloaded.meta.text.is_empty());
+    }
+
+    #[test]
+    fn grab_does_not_change_chunky_pbm_handling() {
+        let mut file = ilbm(2, 1, 8, &[], 0, &[0, 255]);
+        file[8..12].copy_from_slice(b"PBM ");
+        let plain = crate::decode(&file).unwrap();
+        let decoded = crate::decode(&with_grab(file, &[&[1]], None)).unwrap();
+        assert_eq!(decoded.data(), plain.data());
+        assert!(decoded.meta.text.is_empty());
+    }
+
+    #[test]
+    fn grab_metadata_counts_toward_the_decode_limit() {
+        let limits = Limits::new(2, 1, 2, 6);
+        let file = ilbm(2, 1, 1, &[], 0, &[0x40, 0]);
+        assert!(decode(&file, &limits).is_ok());
+        assert!(matches!(decode(&with_grab(file, &[&[0; 4]], None), &limits), Err(CodecError::LimitExceeded(_))));
     }
 
     #[test]

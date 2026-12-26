@@ -59,7 +59,7 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<
 | DPX | yes | yes | U8, U16 (10/12-bit code values read and written exactly through U16) | Gray, RGB, RGBA | yes | no | no | no | no | DPX header fields only (creator, project, copyright, creation time, transfer, colorimetric, frame position, frame rate, time code) | no | built in |
 | Cineon | yes | yes | U16 (10-bit code values read and written exactly through U16) | Gray, RGB | no | no | no | no | no | no | no | built in |
 | DICOM | yes | **no** | U8, U16 | Gray, RGB | no | no | no | no | no | no | n/a | built in |
-| Amiga IFF (ILBM/PBM) | yes | yes (24-bit ILBM) | U8 | RGB, RGBA | yes (1-bit mask plane on write) | no | no | no | no | no | no | built in |
+| Amiga IFF (ILBM/PBM) | yes | yes (24-bit ILBM) | U8 | RGB, RGBA | yes (1-bit mask plane on write) | no | no | no | no | read ILBM handle only | no | built in |
 | JPEG 2000 (`.jp2`, `.j2k`) | with feature `jp2` (default) | **no** | U8 | Gray, GrayA, RGB, RGBA, CMYK | yes | yes | no | no | no | no | no | `hayro-jpeg2000` |
 | Sun Raster (`.ras`) | with feature `sunraster` (incl. RLE and colour maps) | with feature `sunraster` (uncompressed) | U8 | Gray, RGB, RGBA | yes | no | no | no | no | no | no | `sunraster` (off by default) |
 | SGI (`.sgi`, `.rgb`, `.bw`) | with feature `sgi` | with feature `sgi` (RLE) | U8, U16 | Gray, Gray+A, RGB, RGBA | yes | no | no | no | no | no | no | `sgi` (off by default) |
@@ -227,6 +227,13 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   65535 × 65535 pixels. An image with alpha gets a mask plane (masking 1): alpha of 128 or more
   is opaque, and `AlphaBinarized` is raised when any pixel is not fully opaque. Gray is
   expanded to RGB, and 16-bit and float images are reduced to 8 bits.
+
+  For ILBM brushes, the decoder stores the original handle in `Image::meta.text` under
+  `IFF:GRAB:X` and `IFF:GRAB:Y`. The values are signed decimal pixel offsets from the
+  upper-left corner. Coordinates outside the image are preserved. A missing handle
+  leaves both keys absent. The last [GRAB](https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap#GRAB)
+  before `BODY` must contain exactly four bytes. The decoder ignores later `GRAB` chunks.
+  The IFF writer omits this metadata and reports `TextDropped` when metadata is requested.
 
 * **Camera raw files** (DNG, CR2, NEF, ARW… which are TIFF-structured) are recognised and refused
   with `CodecError::Unsupported`: they are sensor data, not flat images. `photocraft-raw` decodes
