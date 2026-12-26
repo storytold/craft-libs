@@ -24,12 +24,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
 
-### craft-ui-patterns, craft-behavior: an app can judge New Workspace's name itself
-
-- `HostedNewWorkspace::held_ok` keeps OK enabled for any name and files the answer for the app, which accepts it or
-  refuses it with a reason. After a refusal the dialog stays open with the name selected. Without it nothing changes.
-- `WorkspaceSet::reserved` holds names the app keeps for itself; `check_name` refuses them like a built-in's name.
-
 ### craft-host: background jobs have a larger stack
 
 - `ThreadJobs` gives each job's thread an explicit stack size, larger than the platform default, so a job that reads a
@@ -41,6 +35,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `offset_path` and `try_offset_path` no longer drop a whole island of an inset when its middle lies in the space a
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
+
+### craft-ui-patterns, craft-behavior: an app can judge New Workspace's name itself
+
+- `HostedNewWorkspace::held_ok` keeps OK enabled for any name and files the answer for the app, which accepts it or
+  refuses it with a reason. After a refusal the dialog stays open with the name selected. Without it nothing changes.
+- `WorkspaceSet::reserved` holds names the app keeps for itself; `check_name` refuses them like a built-in's name.
 
 ### craft-barcode: Code 128 and QR Code symbols from text
 
