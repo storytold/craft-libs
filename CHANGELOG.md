@@ -7,15 +7,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-suite-account: a token refresh does not undo `Store::forget`
 
 - `Store::forget` moves the account's row to its next generation when it clears the token. A token refresh that was under
-  way stored its token again, and the account was signed in again. It now gets `Error::StaleGeneration`. The row stays on
-  the list, and an app that kept the account from before the call reads it again before its next `update_token`.
-- When the keychain refuses, the list is put back, and the account and its refreshes go on as before. When the list can
-  be read and not written, also because it is too large, the token is cleared and `forget` returns `Error::Io`.
+  way stored its token, and the account was signed in again. It now gets `Error::StaleGeneration`, unless `forget`
+  returned an error. The row stays on the list, and an app that kept the account from before the call reads it again
+  before its next `update_token`.
+- When the list can be read and not written, or has no room for the change, the token is cleared and `forget` returns
+  `Error::Io`. A refresh from before the call can still store its token then, so an app calls `forget` again.
+- When the keychain refuses, `forget` puts the list back, and the account and its refreshes go on as before. If the list
+  cannot be put back, the token stays and the account's refreshes get `Error::StaleGeneration`.
+- When only the last write of the list fails, `forget` returns `Ok`, and `update_token` returns `Error::StaleGeneration`
+  also for an account that was read again. In both cases another `forget`, a `discard` or a sign-in ends that.
 - `forget` takes the accounts lock in every folder. When another app holds it for too long, that is `Error::Io` and the
   token stays. Before, only a folder with a sign-in from an earlier build waited for the lock.
 - `migrate::adopt` returns `Error::StaleGeneration`, and leaves the session file for the next call, when another app calls
-  `forget` for a listed account at the same time. It stored the token of the file in the same call, or deleted the file
-  when the keychain had just answered that the token was there.
+  `forget` for a listed account before `adopt` has looked at the list for the last time. It stored the token of the file
+  in the same call, or deleted the file when the keychain had just answered that the token was there. A `forget` after
+  that last look is as one after `adopt`: the answer is `Adopted::Taken` and the file is gone.
 
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 

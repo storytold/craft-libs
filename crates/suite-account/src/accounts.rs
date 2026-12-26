@@ -390,6 +390,27 @@ impl Accounts {
         }
         Ok(())
     }
+
+    /// The list for a write that has no room for the `last_used` of `id`, with that time at 0.
+    ///
+    /// Where the time decided that the account's service uses it, the other accounts there have none
+    /// either, and the order of the rows says which one was used last. No row takes more room than it did.
+    fn without_last_use(&self, id: &str) -> Accounts {
+        let mut list = self.clone();
+        let Some(row) = list.accounts.iter_mut().find(|a| a.id == id) else { return list };
+        row.last_used = 0;
+        let service = normalise(&row.service);
+        let in_use = |list: &Accounts| list.current_for_service(&service).map(|a| a.id.clone());
+        if in_use(&list) == in_use(self) {
+            return list;
+        }
+        let mut latest_first: Vec<&Account> = self.accounts.iter().filter(|a| base(&a.service) == service).collect();
+        latest_first.sort_by_key(|a| std::cmp::Reverse(a.last_used));
+        for (row, account) in list.accounts.iter_mut().filter(|a| base(&a.service) == service).zip(latest_first) {
+            *row = Account { last_used: 0, ..account.clone() };
+        }
+        list
+    }
 }
 
 /// The handle for an account at a deployment.
@@ -559,27 +580,30 @@ pub(crate) fn encode(path: &Path, accounts: &Accounts) -> Result<Vec<u8>, Error>
 
 /// [`encode`] for a list that [`Accounts::bury`] was called on for `id`, which holds more than the one
 /// that was read. When it is too large, the line breaks go. When it is too large without them too, the
-/// row goes in without [`DETAILS`].
+/// row goes in without [`DETAILS`]. Its service goes on using the same account; see
+/// [`Accounts::without_last_use`].
 ///
 /// Without them a list that this crate wrote always fits. `None` takes a file whose rows did not have
 /// all their fields and that is full to the last bytes.
 pub(crate) fn encode_leaving(path: &Path, accounts: &Accounts, id: &str) -> Option<Vec<u8>> {
-    encode_without(path, accounts, id, &DETAILS)
+    encode_whole(path, accounts).or_else(|| encode_without(path, &accounts.without_last_use(id), id, &DETAILS))
 }
 
-/// [`encode_leaving`] for the list once the token of `id` is cleared and its tombstone is gone. The row
+/// The list without the fields of the row of `id` that only a user interface shows, and without line
+/// breaks. For a list whose token of `id` is cleared, when [`encode_whole`] has no room for it. The row
 /// keeps its `last_used`, which can decide the account its service uses.
 pub(crate) fn encode_forgotten(path: &Path, accounts: &Accounts, id: &str) -> Option<Vec<u8>> {
     encode_without(path, accounts, id, &["display", "email", "added", "linked"])
 }
 
-/// [`encode`], or what fits instead: the list without line breaks, and then without these `fields` in the
-/// row of `id` too.
+/// [`encode`], or the list without line breaks when only that fits.
+pub(crate) fn encode_whole(path: &Path, accounts: &Accounts) -> Option<Vec<u8>> {
+    encode(path, accounts).or_else(|_| capped(path, serde_json::to_vec(accounts))).ok()
+}
+
+/// The list without line breaks and without these `fields` in the row of `id`, when that fits.
 fn encode_without(path: &Path, accounts: &Accounts, id: &str, fields: &[&str]) -> Option<Vec<u8>> {
-    encode(path, accounts)
-        .or_else(|_| capped(path, serde_json::to_vec(accounts)))
-        .or_else(|_| capped(path, without_fields(accounts, id, fields).and_then(|list| serde_json::to_vec(&list))))
-        .ok()
+    capped(path, without_fields(accounts, id, fields).and_then(|list| serde_json::to_vec(&list))).ok()
 }
 
 /// The fields of a row that finding its token, checking its address and refusing a refresh do not need.

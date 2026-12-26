@@ -842,55 +842,104 @@ fn an_account_of_a_full_list_can_be_forgotten() {
 }
 
 /// An earlier build wrote the list, without the account in use at each service. There is room for the
-/// tombstone and not for those.
+/// tombstone and not for those. A long name would make room for them, and stays.
 #[test]
 fn an_account_of_a_full_list_from_an_earlier_build_can_be_forgotten() {
-    let computer = Computer::new();
-    let store = computer.installed();
-    let id = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
-    let mut list = store.accounts().unwrap();
-    list.active_by_service.clear();
-    list.accounts[0].display.clear();
-    list.accounts[0].email = None;
-    let other = "https://pictures.example.com";
-    list.accounts.push(Account { id: accounts::handle(other, "pat"), service: other.to_owned(), user: "pat".to_owned(), ..Account::default() });
-    let room = usize::try_from(accounts::MAX_BYTES).unwrap() - serde_json::to_vec(&list).unwrap().len();
-    list.accounts[1].display = "x".repeat(room);
-    std::fs::write(store.path().unwrap(), serde_json::to_vec(&list).unwrap()).unwrap();
+    for display in ["", "Sam ".repeat(100).as_str()] {
+        let computer = Computer::new();
+        let store = computer.installed();
+        let id = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+        let mut list = store.accounts().unwrap();
+        list.active_by_service.clear();
+        list.accounts[0].display = display.to_owned();
+        list.accounts[0].email = None;
+        let other = "https://pictures.example.com";
+        list.accounts.push(Account { id: accounts::handle(other, "pat"), service: other.to_owned(), user: "pat".to_owned(), ..Account::default() });
+        let room = usize::try_from(accounts::MAX_BYTES).unwrap() - serde_json::to_vec(&list).unwrap().len();
+        list.accounts[1].display = "x".repeat(room);
+        std::fs::write(store.path().unwrap(), serde_json::to_vec(&list).unwrap()).unwrap();
 
-    store.forget(&id).unwrap();
-    assert_eq!(computer.keychain.count(), 0);
-    list.accounts[0].generation += 1;
-    assert_eq!(store.accounts().unwrap(), list, "the next generation, and no tombstone");
+        store.forget(&id).unwrap();
+        assert_eq!(computer.keychain.count(), 0);
+        list.accounts[0].generation += 1;
+        assert!(store.accounts().unwrap() == list, "the next generation, the name of {} bytes and no tombstone", display.len());
+    }
 }
 
-/// Another program wrote a row without all its fields. The list has room for the next generation only
-/// without the time the account was last used.
+/// The row of an account at generation 9, without a name and an address.
+fn plain_row(account: Account) -> Account {
+    let Account { id, service, user, .. } = account;
+    Account { id, service, user, added: NOW, last_used: NOW, generation: 9, ..Account::default() }
+}
+
+/// Writes these rows and one more as another program can, without all the fields of that one. The list has
+/// room for the next generation of the account `id` only without the time that account was last used.
+fn leave_room_for_the_generation_alone(store: &Store<Memory>, mut rows: Vec<Account>, id: &str) {
+    let last = rows.len();
+    rows.push(Account { id: "other".to_owned(), ..Account::default() });
+    let mut list = Accounts { accounts: rows, active: Some("other".to_owned()), ..Accounts::default() };
+    let mut json = serde_json::to_value(&list).unwrap();
+    for field in ["service", "user", "email", "added", "last_used"] {
+        json["accounts"][last].as_object_mut().unwrap().remove(field);
+    }
+    let room = usize::try_from(accounts::MAX_BYTES).unwrap() - serde_json::to_vec(&json).unwrap().len();
+    list.accounts[last].display = "x".repeat(room);
+    json["accounts"][last]["display"] = list.accounts[last].display.clone().into();
+    let path = store.path().unwrap();
+    std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    list.accounts.iter_mut().find(|account| account.id == id).unwrap().generation = 10;
+    assert!(accounts::encode_forgotten(&path, &list, id).is_none() && accounts::encode_leaving(&path, &list, id).is_some());
+}
+
 #[test]
 fn an_account_can_be_forgotten_when_the_list_has_room_for_the_generation_alone() {
     let computer = Computer::new();
     let store = computer.installed();
-    let signed_in = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap();
-    let Account { id, service, user, .. } = signed_in;
-    let row = Account { id, service, user, added: NOW, last_used: NOW, generation: 9, ..Account::default() };
-    let mut list = Accounts { accounts: vec![row.clone(), Account { id: "other".to_owned(), ..Account::default() }], ..Accounts::default() };
-    let mut json = serde_json::to_value(&list).unwrap();
-    for field in ["service", "user", "email", "added", "last_used"] {
-        json["accounts"][1].as_object_mut().unwrap().remove(field);
-    }
-    let room = usize::try_from(accounts::MAX_BYTES).unwrap() - serde_json::to_vec(&json).unwrap().len();
-    list.accounts[1].display = "x".repeat(room);
-    json["accounts"][1]["display"] = list.accounts[1].display.clone().into();
-    let path = store.path().unwrap();
-    std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-    list.accounts[0].generation = 10;
-    assert!(accounts::encode_forgotten(&path, &list, &row.id).is_none() && accounts::encode_leaving(&path, &list, &row.id).is_some());
+    let row = plain_row(store.sign_in(&sam(), &secret("a-session"), NOW).unwrap());
+    leave_room_for_the_generation_alone(&store, vec![row.clone()], &row.id);
 
     store.forget(&row.id).unwrap();
     assert_eq!(computer.keychain.count(), 0);
     let left = store.accounts().unwrap();
     assert_eq!(left.accounts[0], Account { generation: 10, added: 0, last_used: 0, ..row });
     assert!(left.tombstones.is_empty());
+}
+
+/// Only the time of its last use says that the service uses Sam's account. Another person's session must
+/// not be the answer there once Sam's token is cleared.
+#[test]
+fn a_service_goes_on_using_a_forgotten_account_whose_last_use_has_no_room() {
+    let computer = Computer::new();
+    let store = computer.installed();
+    let [pat, lee] = ["pat", "lee"].map(|user| {
+        let person = NewAccount { service: SERVICE.to_owned(), user: user.to_owned(), ..NewAccount::default() };
+        plain_row(store.sign_in(&person, &secret("another-session"), NOW).unwrap())
+    });
+    let sam = plain_row(store.sign_in(&sam(), &secret("a-session"), NOW).unwrap());
+    let rows = vec![Account { last_used: NOW - 20, ..pat.clone() }, Account { last_used: NOW - 10, ..lee.clone() }, sam.clone()];
+    leave_room_for_the_generation_alone(&store, rows, &sam.id);
+    let in_use = |list: &Accounts| list.current_for_service(SERVICE).unwrap().id.clone();
+    let before = store.accounts().unwrap();
+    assert_eq!(in_use(&before), sam.id);
+
+    store.forget(&sam.id).unwrap();
+    let left = store.accounts().unwrap();
+    assert_eq!(in_use(&left), sam.id);
+    assert!(!matches!(store.shared_for_service(SERVICE).unwrap(), Shared::Session { .. }), "nobody else is signed in instead");
+    let order: Vec<(&str, i64)> = left.accounts.iter().take(3).map(|account| (account.id.as_str(), account.last_used)).collect();
+    assert_eq!(order, [(sam.id.as_str(), 0), (lee.id.as_str(), 0), (pat.id.as_str(), 0)], "the last one used is the first");
+
+    // The list with the tombstone is what a call that is cut short leaves.
+    let mut leaving = before;
+    let too_much = serde_json::to_vec(&leaving).unwrap().len() - usize::try_from(accounts::MAX_BYTES).unwrap();
+    let filled = &mut leaving.accounts.last_mut().unwrap().display;
+    filled.truncate(filled.len() - too_much);
+    leaving.bury(&sam.id, 9).unwrap();
+    let path = store.path().unwrap();
+    assert!(accounts::encode_whole(&path, &leaving).is_none());
+    let leaving: Accounts = serde_json::from_slice(&accounts::encode_leaving(&path, &leaving, &sam.id).unwrap()).unwrap();
+    assert_eq!(in_use(&leaving), sam.id);
+    assert_eq!(leaving.accounts[0].last_used, 0);
 }
 
 /// Another program wrote the rows without all their fields, so not even the smallest form of the list

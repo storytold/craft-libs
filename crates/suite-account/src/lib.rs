@@ -845,11 +845,20 @@ impl<S: TokenStore> Store<S> {
     /// When another application holds the accounts lock for too long, that is [`Error::Io`] and the entry
     /// is as it was. When the keychain refuses, the list is put back and a refresh under way goes
     /// through. The entry is also cleared when the list cannot be read or the lock file cannot be opened,
-    /// and no refresh goes through then. When the list can be read and not written, the entry is cleared
-    /// and the answer is [`Error::Io`], because a refresh under way can still store its token.
+    /// and no refresh goes through then. When the list can be read and not written, or has no room for the
+    /// change, the entry is cleared and the answer is [`Error::Io`], because a refresh under way can still
+    /// store its token. Calling this again once the list can be written ends that.
+    ///
+    /// The list is written twice, as in [`Store::discard`]. When only the second write fails, the answer
+    /// is `Ok` and the row stays marked as leaving. When the keychain refuses and the list cannot be put
+    /// back, the token stays and the row is marked too. Every refresh of a marked row is
+    /// [`Error::StaleGeneration`], also after the list is read again, until this, [`Store::discard`] or a
+    /// sign-in ends it.
     ///
     /// In a list so close to the size limit that a longer generation does not fit, the row is without its
-    /// name, address, link and the time it was added until the next sign-in.
+    /// name, address, link and the time it was added until the next sign-in. When the time of its last use
+    /// does not fit either and decided the account its service uses, no account of the service has one,
+    /// and the row used last is the first of them.
     pub fn forget(&self, id: &str) -> Result<(), Error> {
         let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
         let path = paths::file(dir);
@@ -896,10 +905,13 @@ fn clear_and_move_on(path: &Path, id: &str, clear: impl FnOnce() -> Result<(), E
             settled.put_back(row);
         }
         // `put_back` also records the account in use at each service. A list with room for the tombstone
-        // can have none for those, and is then written without them. The last form always fits when the
-        // tombstone did. It goes without the row's `last_used` too, or a refresh could store its token.
+        // can have none for those, and is then written as it was read, before anything of the row is left
+        // out. The last form always fits when the tombstone did. It goes without the row's `last_used`
+        // too, or a refresh could store its token.
         list.tombstones.retain(|tombstone| tombstone.id != id);
-        let after = accounts::encode_forgotten(path, &settled, id)
+        let after = accounts::encode_whole(path, &settled)
+            .or_else(|| accounts::encode_whole(path, &list))
+            .or_else(|| accounts::encode_forgotten(path, &settled, id))
             .or_else(|| accounts::encode_forgotten(path, &list, id))
             .or_else(|| accounts::encode_leaving(path, &list, id));
         Ok::<_, Error>(Some((before, leaving, after)))

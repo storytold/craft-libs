@@ -150,7 +150,9 @@ pub fn read(path: &Path) -> Result<Option<Legacy>, Error> {
 ///
 /// When another application signs the account in or out, or clears its token with [`Store::forget`],
 /// while this runs, that can be [`Error::StaleGeneration`]. Nothing is stored then, and the file stays
-/// for the next call.
+/// for the next call. A sign-out or a [`Store::forget`] that comes after this has looked at the list for the
+/// last time is not noticed. The answer is then [`Adopted::Taken`] and the file goes, as when it comes
+/// after this has returned.
 ///
 /// An account that is already on the list does not become the one in use, so [`Store::shared`] can
 /// answer with another account, or with nobody, after [`Adopted::Taken`]. The application can offer
