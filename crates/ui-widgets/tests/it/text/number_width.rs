@@ -142,6 +142,29 @@ fn a_formatted_range_is_sized_by_the_text_of_both_ends() {
     assert!(formatted > plain + SLACK, "the format's text sizes the range, not its digits: {formatted} against {plain}");
 }
 
+/// A field that takes two typed decimals and shows up to twelve is sized for the twelve: over a range it is as wide as a
+/// field sized by such a value alone.
+#[trial]
+fn a_range_is_sized_for_the_decimals_shown_past_the_typed_ones() {
+    let seen = Rc::new(Cell::new([0.0; 2]));
+    let shown = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let width = |ui: &mut egui::Ui, ranged: bool, salt: &'static str| {
+            let field = NumberField::new("N", Bind::given(Some(0.999999999999)))
+                .typing_decimals(2)
+                .display_max_decimals(12)
+                .sizing(Sizing::Content)
+                .id_salt(salt);
+            let field = if ranged { field.range(0.0..=1.0) } else { field };
+            field.show(ui).response.rect.width()
+        };
+        shown.set([width(ui, true, "range"), width(ui, false, "alone")]);
+    });
+    fixture.settle();
+    let [ranged, alone] = seen.get();
+    assert!(ranged + SLACK >= alone, "the range holds twelve decimals: {ranged} against {alone}");
+}
+
 /// Widening a readout must leave the larger digits at the reading end in either direction.
 #[trial]
 fn a_readout_can_hold_a_wider_target_with_a_larger_value_at_the_reading_end() {

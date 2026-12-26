@@ -228,6 +228,18 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - These calls return `FontFileError::Io` when the fork changes while they read it, as they do for other font files. An
   app can load the face again.
 
+### craft-ui-patterns and craft-ui-widgets: a range row without a unit kind shows the decimals it keeps
+
+- A `ParamKind::Range` row that keeps more than three decimals and has no `UnitKind` shows them all: 0.12345 at
+  `decimals(5)` reads "0.12345". It read "0.123" over the full stored value. Rows with a unit kind already did this, and
+  apps change nothing.
+- A content-sized number field with a range is wide enough for the decimals `display_max_decimals` shows past the typed
+  ones. It was sized for the typed ones.
+- `SliderField::truncate_display` wins over `FieldDecimals::AtMost`. A percent cut at two decimals reads "66.70" with
+  both set. It read "66.7".
+- At `NumberPrecision::Stepped`, Alt with an arrow key in a number field whose step is in the twelfth decimal moves by
+  the whole step. It moved by a tenth of it, which no field can show.
+
 ### craft-ui-contract: the rows of a disabled list look disabled
 
 - `enabled(false)` on a collection (`List`, `Table`, `TileGrid` and the others) now reaches everything it lays out, as it

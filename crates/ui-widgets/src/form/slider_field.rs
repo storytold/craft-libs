@@ -73,7 +73,7 @@ pub enum FieldDecimals {
     /// a colour channel's.
     Fixed(usize),
     /// At most this many decimals (capped at 12), with trailing zeros trimmed. Steps use the precision the field
-    /// would otherwise show.
+    /// would otherwise show. `truncate_display` wins over it.
     AtMost(usize),
 }
 
@@ -673,7 +673,8 @@ impl Look {
             None => field,
         };
         let field = match self.field_decimals {
-            FieldDecimals::AtMost(decimals) => field.display_max_decimals(decimals.min(12)),
+            // A cut display has its own count of decimals: the field's look then says which zeros it writes.
+            FieldDecimals::AtMost(decimals) if self.truncate_display.is_none() => field.display_max_decimals(decimals.min(12)),
             _ => field,
         };
         let field = match self.unit_kind {

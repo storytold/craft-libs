@@ -1767,7 +1767,8 @@ impl Param {
     }
 
     /// The most digits shown after the decimal mark on a [`ParamKind::OptionalNumber`] or [`ParamKind::Range`] row
-    /// (`0` for an integer); other kinds are unchanged. A Range row stores its value rounded to these digits, and `0`
+    /// (`0` for an integer); other kinds are unchanged. A Range row with more [`typed_decimals`](Self::typed_decimals)
+    /// shows up to those, so an exact endpoint reads whole. A Range row stores its value rounded to these digits, and `0`
     /// stores a [`FieldValue::Int`], or a [`FieldValue::Number`] where an `i64` cannot hold the value. A row with an
     /// [`arrow_step`](Self::arrow_step) keeps exact endpoints, including fractional endpoints when `places` is zero. A
     /// whole-only length popup with different stored and shown units retains the precision needed to represent a whole

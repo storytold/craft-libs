@@ -174,6 +174,32 @@ fn a_codec_field_at_the_stepped_precision_writes_its_decimals_in_full() {
     assert!(stepped.len() > standard.len() && stepped.contains(['.', ',']), "the stepped precision writes them: {stepped:?}");
 }
 
+/// Alt with an arrow key takes a tenth of the step only where the field can show it. A field shows twelve decimals at
+/// most, so at the stepped precision a step in the twelfth moves whole, and one in the eleventh by its tenth.
+#[trial]
+fn a_fine_step_past_the_twelfth_decimal_moves_by_the_whole_step() {
+    let moved = |step: f64| {
+        let value = Rc::new(Cell::new(Some(0.0)));
+        let held = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            NumberField::new("Offset", Bind::bound(&mut now)).range(0.0..=1.0).step(step).commit_decimals(12).show(ui);
+            held.set(now);
+        });
+        fixture.root_value(NumberPrecision::Stepped);
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        fixture.key(Key::ArrowUp, Modifiers::ALT).settle();
+        value.get().unwrap_or_default()
+    };
+    let (twelfth, sixfold, eleventh) = (moved(1e-12), moved(6e-12), moved(1e-11));
+    assert!((twelfth - 1e-12).abs() < 1e-15, "a step in the twelfth decimal moves whole: {twelfth:e}");
+    assert!((sixfold - 6e-12).abs() < 1e-15, "and so does one whose tenth would round up to a shown decimal: {sixfold:e}");
+    assert!((eleventh - 1e-12).abs() < 1e-15, "a step in the eleventh moves by its tenth: {eleventh:e}");
+    let rounded = moved(1.26e-10);
+    assert!((rounded - 1.3e-11).abs() < 1e-15, "a tenth of 1.26e-11 moves by the twelve decimals that show: {rounded:e}");
+}
+
 /// At the hundredths precision a point size shows the second decimal the standard precision rounds away, an inch
 /// length drops the standard's third, and a percentage reads whole.
 #[trial]
