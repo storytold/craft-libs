@@ -162,33 +162,6 @@ fn synth_asc(object_type: u8, rate: f64, out_rate: Option<f64>, channels: u64, s
     v
 }
 
-/// Split a Xiph-laced `CodecPrivate` (Vorbis/Theora headers).
-fn split_xiph(p: &[u8]) -> Vec<Vec<u8>> {
-    let Some(&n) = p.first() else { return Vec::new() };
-    let mut pos = 1;
-    let mut sizes = Vec::new();
-    for _ in 0..n {
-        let mut s = 0usize;
-        loop {
-            let Some(&b) = p.get(pos) else { return Vec::new() };
-            pos += 1;
-            s += b as usize;
-            if b != 255 {
-                break;
-            }
-        }
-        sizes.push(s);
-    }
-    let mut out = Vec::new();
-    for s in sizes {
-        let Some(h) = p.get(pos..pos + s) else { return Vec::new() };
-        out.push(h.to_vec());
-        pos += s;
-    }
-    out.push(p[pos.min(p.len())..].to_vec());
-    out
-}
-
 /// Map a CodecID + CodecPrivate (+ audio params for legacy AAC / PCM) to a [`Codec`].
 pub(crate) fn map_codec(id: &str, private: &[u8], audio: Option<&crate::matroska::AudioInfo>) -> Codec {
     let p = private.to_vec();
@@ -213,7 +186,7 @@ pub(crate) fn map_codec(id: &str, private: &[u8], audio: Option<&crate::matroska
         }
         "A_AAC" => Codec::Aac { asc: p },
         "A_OPUS" => Codec::Opus { head: p },
-        "A_VORBIS" => Codec::Vorbis { headers: split_xiph(private) },
+        "A_VORBIS" => Codec::Vorbis { headers: crate::xiph_unlace(private).map(|h| h.into_iter().map(<[u8]>::to_vec).collect()).unwrap_or_default() },
         "A_FLAC" => Codec::Flac { private: p },
         "A_PCM/INT/LIT" | "A_PCM/INT/BIG" | "A_PCM/FLOAT/IEEE" => {
             let bits = audio.and_then(|a| a.bit_depth).unwrap_or(if id == "A_PCM/FLOAT/IEEE" { 32 } else { 16 }) as u16;

@@ -25,7 +25,7 @@ that codec crates use to describe a file and configure a decoder.
 | `mxf` | `craft_media::mxf` | `chrono` |
 | `mpegts` | `craft_media::mpegts` | none |
 | `vmd` | `craft_media::vmd` | none |
-| (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave`, `craft_media::timing`, `craft_media::dolby_vision` | none |
+| (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `xiph_unlace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave`, `craft_media::timing`, `craft_media::dolby_vision` | none |
 | `serde` | `Serialize`/`Deserialize` on `Container`, `CodecId`, `CodecParams`, `PcmFormat` and `DolbyVisionSummary` | `serde` |
 
 `default = ["isobmff"]`, so `bitstream` and `isobmff` build. `matroska` is opt-in: it is about as
@@ -207,7 +207,7 @@ Boxes with 64-bit sizes and with size 0 (runs to the end of the file) are suppor
 | `apch apcn apcs apco ap4h ap4x` | `ProRes { fourcc }` |
 | `jpeg mjpa mjpb` | `Jpeg { fourcc }` |
 | `AVdn AVdh` | `Dnx { fourcc }` |
-| `mp4a` + `esds` (in `wave` too) | `Aac(AacConfig)`: ASC bytes + decoded object type/rate/channels; `Mp3` for OTI 0x69/0x6B |
+| `mp4a` + `esds` (in `wave` too) | by the object type (OTI): `Aac(AacConfig)` for 0x40 and 0x66–0x68: ASC bytes + decoded object type/rate/channels; `Mp3` for 0x69/0x6B; `Vorbis { headers }` for 0xDD (as ffmpeg writes it): the three headers split from the Xiph-laced decoder-specific info, none when it holds other than three; any other OTI is `Aac` when its decoder-specific info is an AAC AudioSpecificConfig (ffmpeg plays an `mp4a` entry of a type it does not know as AAC), else `Unknown` |
 | `.mp3`/`.mp2` | `Mp3`: MPEG-1/2 audio of any layer (each frame header names it; `Track::codec_params()` reports `Mp1`, `Mp2` or `Mp3` from the first frame) |
 | PCM fourccs | `Pcm(PcmConfig)`: bits, float, endianness (`enda`, lpcm flags, `pcmC`), channels, rate |
 | `alac` | `Alac { cookie }` |
