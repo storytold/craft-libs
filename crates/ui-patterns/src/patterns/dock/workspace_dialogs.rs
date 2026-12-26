@@ -170,12 +170,18 @@ impl Outcome for DeleteWorkspaceDialogOutput {
     }
 }
 
+/// What Delete Workspace answers in place of a workspace's id when its All Saved Workspaces entry was picked. No
+/// workspace the set saves gets it as its id, since those come from trimmed names. Without the entry it means nothing.
+pub const ALL_SAVED_WORKSPACES: &str = " all";
+
 /// Window › Workspace › Delete Workspace…: one of the saved workspaces.
 ///
 /// - The list holds the saved workspaces. Under the set's default [`WorkspaceDeletes::NotCurrent`] the current one
 ///   shows disabled with its reason, since `WorkspaceSet::delete` refuses it, and the pick starts on the first saved
 ///   workspace that is not current; under [`WorkspaceDeletes::Current`] it can be picked too, and the pick starts on
 ///   the first saved workspace.
+/// - With [`all_saved`](Self::all_saved) the list ends with a separator and All Saved Workspaces, which answers
+///   [`ALL_SAVED_WORKSPACES`]. What that deletes is the host's rule.
 /// - OK is refused while nothing deletable is picked. Enter is OK and Escape cancels.
 /// - The host deletes the answer with `WorkspaceSet::delete_live`, passing its live workspace, which switches to the
 ///   first built-in when the answer is the current workspace (`WorkspaceSet::delete` where the current one is never
@@ -191,19 +197,23 @@ pub struct DeleteWorkspaceDialog<'a, P> {
     /// Binds the picked workspace's id to `value`.
     #[prop(name = "value")]
     bound: Option<Bind<'a, String>>,
+    /// Offers All Saved Workspaces after the workspaces: enabled when `true`. Pass `false` when the host's rule leaves
+    /// none to delete: the entry is greyed, and its reason says that none would be. Without it the list has no such entry.
+    #[prop]
+    all_saved: Option<bool>,
 }
 
 impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
     /// Delete Workspace over the saved workspaces of `set`.
     pub fn new(set: &'a WorkspaceSet<P>) -> Self {
-        DeleteWorkspaceDialog { set, open: None, bound: None }
+        DeleteWorkspaceDialog { set, open: None, bound: None, all_saved: None }
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> DeleteWorkspaceDialogOutput {
-        let DeleteWorkspaceDialog { set, open, bound } = self;
+        let DeleteWorkspaceDialog { set, open, bound, all_saved } = self;
         let words = Env::of(ui).words::<WorkspaceDialogWords>();
-        let entries: Vec<Entry<String>> = set
+        let mut entries: Vec<Entry<String>> = set
             .saved
             .iter()
             .map(|w| {
@@ -211,6 +221,11 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
                 if can_delete(set, &w.id) { entry } else { entry.enabled(false).disabled_reason(words.current.clone()) }
             })
             .collect();
+        if let Some(enabled) = all_saved {
+            let all = Entry::new(ALL_SAVED_WORKSPACES.to_owned(), words.all_saved.clone());
+            entries.push(Entry::separator());
+            entries.push(if enabled { all } else { all.enabled(false).disabled_reason(words.none_saved.clone()) });
+        }
         // A host that binds the value seeds it; only the dialog's own value starts on the first deletable workspace.
         let owns = bound.is_none();
         let mut form = match bound {
@@ -233,7 +248,7 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
                     value.clone_from(picked);
                 }
             });
-            can_delete(set, value)
+            can_pick(set, all_saved, value)
         });
         DeleteWorkspaceDialogOutput { response: shown.response, closed: shown.closed, accepted: shown.accepted }
     }
@@ -262,6 +277,15 @@ fn first_deletable<P>(set: &WorkspaceSet<P>) -> Option<&String> {
 /// rule.
 fn can_delete<P>(set: &WorkspaceSet<P>, id: &str) -> bool {
     (set.deletes == WorkspaceDeletes::Current || id != set.current) && set.saved.iter().any(|w| w.id == id)
+}
+
+/// Whether Delete Workspace answers `picked`: a workspace [`can_delete`] accepts, or All Saved Workspaces while it is
+/// offered enabled.
+fn can_pick<P>(set: &WorkspaceSet<P>, all_saved: Option<bool>, picked: &str) -> bool {
+    match all_saved {
+        Some(enabled) if picked == ALL_SAVED_WORKSPACES => enabled,
+        _ => can_delete(set, picked),
+    }
 }
 
 /// The `Rejects` message of `field` for `value`.
@@ -373,18 +397,33 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedNewWorkspace<P
 }
 
 /// A [`DeleteWorkspaceDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns, over a copy of the workspace set. It
-/// answers with the id of the picked workspace at OK.
+/// answers with the id of the picked workspace at OK, or with [`ALL_SAVED_WORKSPACES`].
 pub struct HostedDeleteWorkspace<P> {
     id: DialogId,
     set: WorkspaceSet<P>,
     value: String,
     open: bool,
+    all_saved: Option<bool>,
 }
 
 impl<P: Clone> HostedDeleteWorkspace<P> {
     /// Delete Workspace over a copy of the saved workspaces of `set`.
     pub fn new(set: &WorkspaceSet<P>) -> Self {
-        HostedDeleteWorkspace { id: dialog_id(DELETE_KEY), value: first_deletable(set).cloned().unwrap_or_default(), set: set.clone(), open: true }
+        HostedDeleteWorkspace {
+            id: dialog_id(DELETE_KEY),
+            value: first_deletable(set).cloned().unwrap_or_default(),
+            set: set.clone(),
+            open: true,
+            all_saved: None,
+        }
+    }
+
+    /// Offers All Saved Workspaces, as [`DeleteWorkspaceDialog::all_saved`]. The dialog then has the automation field
+    /// `all` beside `name`.
+    #[must_use]
+    pub fn all_saved(mut self, enabled: bool) -> Self {
+        self.all_saved = Some(enabled);
+        self
     }
 }
 
@@ -396,7 +435,11 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<String>> {
-        let shown = DeleteWorkspaceDialog::new(&self.set).value(Bind::bound(&mut self.value)).opened(Bind::bound(&mut self.open)).show(ui);
+        let mut dialog = DeleteWorkspaceDialog::new(&self.set).value(Bind::bound(&mut self.value)).opened(Bind::bound(&mut self.open));
+        if let Some(enabled) = self.all_saved {
+            dialog = dialog.all_saved(enabled);
+        }
+        let shown = dialog.show(ui);
         match (shown.accepted, shown.closed) {
             (Some(id), _) => Some(DialogResult::Ok(id)),
             (None, Some(_)) => Some(DialogResult::Cancel),
@@ -408,17 +451,34 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
         Some(DELETE_KEY)
     }
 
-    /// The answer OK gives: the picked id while it is a saved workspace the set lets go.
+    /// The answer OK gives: the picked id while it is a saved workspace the set lets go, or All Saved Workspaces.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
-        can_delete(&self.set, &self.value).then(|| self.value.clone())
+        can_pick(&self.set, self.all_saved, &self.value).then(|| self.value.clone())
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
-        let name = self.set.saved.iter().find(|w| w.id == self.value).map_or(self.value.as_str(), |w| w.name.as_str());
-        Some(serde_json::json!({ "name": name }))
+        let all = self.all_saved.is_some() && self.value == ALL_SAVED_WORKSPACES;
+        let picked = self.set.saved.iter().find(|w| w.id == self.value);
+        let name = if all { "" } else { picked.map_or(self.value.as_str(), |w| w.name.as_str()) };
+        let mut fields = serde_json::json!({ "name": name });
+        if self.all_saved.is_some() {
+            fields["all"] = all.into();
+        }
+        Some(fields)
     }
 
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        if field == "all" && self.all_saved.is_some() {
+            match value {
+                serde_json::Value::Bool(true) if self.all_saved == Some(true) => ALL_SAVED_WORKSPACES.clone_into(&mut self.value),
+                serde_json::Value::Bool(false) if self.value == ALL_SAVED_WORKSPACES => {
+                    self.value = first_deletable(&self.set).cloned().unwrap_or_default();
+                }
+                serde_json::Value::Bool(false) => {}
+                _ => return Err(rejected(field, &value)),
+            }
+            return Ok(());
+        }
         if field != "name" {
             return Err(FieldRefusal::Unknown.message(field));
         }
