@@ -31,6 +31,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   trackpad or a fine wheel used to step one, so a short swipe ran through many fonts. Parts of a notch now add up during
   a gesture. No call changes.
 - A wheel turn of several lines steps a `ComboBox` by as many options. It stepped one.
+- A `FontPicker` that waits for font information keeps the end of a wheel gesture longer than the 64 frames of input it
+  holds. The gesture was not committed, and the next one joined it.
 
 ### craft-platform: a captured clipboard offer says when the copying app didn't answer
 

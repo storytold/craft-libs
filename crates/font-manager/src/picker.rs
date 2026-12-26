@@ -1042,8 +1042,9 @@ struct Typing {
     expanded: Arc<Vec<String>>,
     rested: HashSet<String>,
     focused: bool,
-    /// The closed field's arrow and wheel input that waits to replay in a later pass, at most [`MAX_QUEUED_INPUTS`]. While
-    /// the filtered order waits on font reads, it holds the input of every pass until the reads finish.
+    /// The closed field's arrow and wheel input that waits to replay in a later pass, at most [`MAX_QUEUED_INPUTS`] and
+    /// one wheel end without steps after them. While the filtered order waits on font reads, it holds the input of every
+    /// pass until the reads finish.
     steps: Vec<ClosedInput>,
     /// `steps` were deferred with the stops ready, only to keep two edits apart, so they replay after the focus leaves;
     /// steps that wait on font information do not.
@@ -1052,6 +1053,9 @@ struct Typing {
     /// `steps_origin` holds a family the replay wrote, so a host that clears its host row for it has not changed it.
     steps_origin_family: bool,
     discard_wheel: bool,
+    /// The last wheel share the closed field took is one of a gesture that goes on. `steps` does not tell: parts of a
+    /// notch and the input past a full queue are not in it.
+    wheel_running: bool,
     /// The open list waited on font information in the last pass, so its loading and its result are announced once.
     loading: bool,
     /// The face whose unavailable preview the open list's banner announced last, so it is announced once.
@@ -1110,6 +1114,7 @@ fn deferred_origin(cx: &mut Cx<'_, FontPicker<'_>>, current_host: Option<&String
 fn drop_steps(cx: &mut Cx<'_, FontPicker<'_>>, current_host: Option<&String>) {
     let typing = cx.memory::<Typing>();
     let had_steps = !typing.steps.is_empty();
+    typing.wheel_running = false;
     typing.steps.clear();
     typing.steps_ready = false;
     let family_written = std::mem::take(&mut typing.steps_origin_family);
@@ -1964,6 +1969,10 @@ impl Component for FontPicker<'_> {
         let typing = cx.memory::<Typing>();
         let mut inputs = std::mem::take(&mut typing.steps);
         typing.steps_ready = false;
+        let wheel_was_running = typing.wheel_running;
+        if let Some(wheel) = &wheel {
+            typing.wheel_running = !matches!(wheel.phase, WheelPhase::End | WheelPhase::Cancel);
+        }
         // A device that cancels its gesture takes back the gesture's queued notches: the inputs from the canceled
         // gesture's start (after the last ended gesture, or at the last gesture's start) lose their wheel part, and
         // their arrow moves stay.
@@ -1973,6 +1982,8 @@ impl Component for FontPicker<'_> {
                 .rposition(|input| input.wheel_ended || matches!(input.wheel_along, Some((WheelPhase::Start, _))))
                 .map_or(0, |at| if inputs[at].wheel_ended { at + 1 } else { at });
             for input in &mut inputs[from..] {
+                // The canceled gesture's start still ends the gesture before it.
+                input.wheel_ended |= matches!(input.wheel_along, Some((WheelPhase::Start, _)));
                 input.wheel_along = None;
             }
             inputs.retain(|input| !input.moves.is_empty() || input.wheel_along.is_some() || input.wheel_ended);
@@ -1990,9 +2001,8 @@ impl Component for FontPicker<'_> {
         let family_written = std::mem::take(&mut typing.steps_origin_family);
         if typing.steps_origin.take().is_some_and(|before| before.0 != origin.0 || (before.1 != origin.1 && !(family_written && origin.1.is_none())))
         {
-            let wheel_active = inputs.iter().rev().find_map(|input| if input.wheel_ended { Some(false) } else { input.wheel_along.map(|_| true) });
-            let wheel_active = wheel_active.unwrap_or_else(|| cx.in_wheel_run());
-            cx.memory::<Typing>().discard_wheel |= wheel_active;
+            // The rest of a gesture that runs since an earlier pass is not input for the host's new selection.
+            typing.discard_wheel |= wheel_was_running;
             inputs.clear();
             if cx.in_wheel_run() {
                 cx.cancel(CancelReason::HostChanged);
@@ -2021,10 +2031,15 @@ impl Component for FontPicker<'_> {
             return;
         }
         // The queue holds [`MAX_QUEUED_INPUTS`] passes' input: a pass past that is dropped, newest first, so a held key
-        // or a spinning wheel cannot grow it while the passes before it wait. A dropped pass is not replayed, a wheel end
-        // among them.
-        if (!moves.is_empty() || wheel_along.is_some() || wheel_ended) && inputs.len() < MAX_QUEUED_INPUTS {
-            inputs.push(ClosedInput { moves, wheel_along, wheel_ended, replay_alone: false });
+        // or a spinning wheel cannot grow it while the passes before it wait. The steps of a dropped pass are not
+        // replayed, but the first one that ends the queued gesture, by its end or by the next one's start, leaves an end
+        // without steps, one input past the full queue. So the gesture is committed and no later one joins it.
+        if inputs.len() < MAX_QUEUED_INPUTS {
+            if !moves.is_empty() || wheel_along.is_some() || wheel_ended {
+                inputs.push(ClosedInput { moves, wheel_along, wheel_ended, replay_alone: false });
+            }
+        } else if inputs.len() == MAX_QUEUED_INPUTS && (wheel_ended || matches!(wheel_along, Some((WheelPhase::Start, _)))) {
+            inputs.push(ClosedInput { moves: Vec::new(), wheel_along: None, wheel_ended: true, replay_alone: false });
         }
         let settings = self.read_settings(cx);
         let filters = self.read_filters(cx).unwrap_or_default();
