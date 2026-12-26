@@ -1855,36 +1855,38 @@ impl<'p> Pass<'p> {
                     // its line, as in a row of options.
                     let beside = !in_row && nested.iter().any(|param| param.nested_under() == Some(id.as_str()) && param.option().beside());
                     let mut option = |ui: &mut Ui| {
-                        let mut radio = Radio::new(id.clone()).enabled(line.param.option_enabled(id) && line.enabled);
-                        if let Some(key) = &option_prefix {
-                            radio = radio.automation_key(crate::runtime::access::part_key(key, id));
-                        }
-                        if let Some(reason) = line.param.disabled_reason(id) {
-                            radio = radio.tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
-                        }
-                        if let Some(detail) = details.get(at) {
-                            radio = radio.detail(detail.clone());
-                        }
+                        // Built anew wherever it shows: a content-sized stack runs its body more than once a pass (an
+                        // invisible measuring run, then the real one), and each run must draw the whole radio.
+                        let radio = || {
+                            let mut radio = Radio::new(id.clone()).enabled(line.param.option_enabled(id) && line.enabled);
+                            if let Some(key) = &option_prefix {
+                                radio = radio.automation_key(crate::runtime::access::part_key(key, id));
+                            }
+                            if let Some(reason) = line.param.disabled_reason(id) {
+                                radio = radio.tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
+                            }
+                            if let Some(detail) = details.get(at) {
+                                radio = radio.detail(detail.clone());
+                            }
+                            radio
+                        };
                         match line.param.option_description_text(id) {
                             Some(text) => {
                                 let side = SideLabel::new().layout(FieldLayout::After).detail(text.clone());
-                                cx.labelled(ui, id.as_str(), label.clone(), side, radio);
+                                cx.labelled(ui, id.as_str(), label.clone(), side, radio());
                             }
                             None if beside => {
                                 let least = LeastWidth::Points(widest.ceil().clamp(0.0, f32::from(u16::MAX)) as u16);
-                                let mut radio = Some(radio.label(label.clone()));
                                 Stack::new().least_width(least).show(ui, |ui, _| {
-                                    if let Some(radio) = radio.take() {
-                                        let left = ui.min_rect().left();
-                                        let shown = radio.show(ui);
-                                        // The radio's whole run, its label included: the content it took in the stack.
-                                        let right = ui.min_rect().right().max(Outcome::response(&shown).rect.right());
-                                        measured.set(measured.get().max(right - left));
-                                    }
+                                    let left = ui.min_rect().left();
+                                    let shown = radio().label(label.clone()).show(ui);
+                                    // The radio's whole run, its label included: the content it took in the stack.
+                                    let right = ui.min_rect().right().max(Outcome::response(&shown).rect.right());
+                                    measured.set(measured.get().max(right - left));
                                 });
                             }
                             None => {
-                                radio.label(label.clone()).show(ui);
+                                radio().label(label.clone()).show(ui);
                             }
                         }
                         self.under(ui, nested, id, in_row || beside);
