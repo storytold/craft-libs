@@ -1008,7 +1008,7 @@ struct PendingRecovery {
 
 fn recovery_link_size(metadata: std::io::Result<fs::Metadata>, limit: u64) -> Option<u64> {
     match metadata {
-        Ok(meta) => (meta.is_file() && meta.len() <= limit).then(|| meta.len()),
+        Ok(meta) => (meta.is_file() && meta.len() <= limit).then_some(meta.len()),
         // An I/O error does not prove a link was lost, and tells us nothing about its size.
         Err(error) => (error.kind() != std::io::ErrorKind::NotFound).then_some(0),
     }
