@@ -79,3 +79,30 @@ fn the_info_units_menu_is_opt_in_and_needs_a_document() {
         assert_eq!(fixture.by_label("No document").is_some(), document.is_none());
     }
 }
+
+/// The coordinate opener follows the dropdown preference and leaves the extent decorative.
+#[trial]
+fn the_info_units_triangle_points_down_beside_the_position() {
+    use craft_ui::controls::disclosure::DropdownArrow;
+
+    for (arrow, filled) in [(DropdownArrow::Chevron, false), (DropdownArrow::Triangle, true)] {
+        let mut fixture = Fixture::new(|ui| {
+            let readings = InfoReadings::new().document(Some([640, 480]));
+            let _ = InfoPanel::new("Info", &readings).show_with_ruler_units(ui, &UNITS, UnitKind::Inches);
+        });
+        fixture.ctx().tessellation_options_mut(|options| options.feathering = false);
+        fixture.root_value(arrow).room(vec2(320.0, 600.0)).settle();
+        let opener = fixture.by_label(MENU).expect("the coordinate block's menu button");
+        assert_eq!(fixture.by_role(Role::COMBO_BOX).len(), 1);
+        assert_eq!(fixture.tree().role_of(opener.node), Some(Role::COMBO_BOX));
+        let arrow_side = |point: egui::Pos2| opener.rect.contains(point) && point.x > opener.rect.center().x;
+        let triangle = fixture.frame_shapes().iter().any(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() && mesh.indices.len() == 3 && mesh.vertices.len() == 3 => {
+                mesh.vertices.iter().all(|vertex| arrow_side(vertex.pos))
+                    && mesh.vertices.iter().any(|tip| mesh.vertices.iter().filter(|vertex| vertex.pos.y < tip.pos.y).count() == 2)
+            }
+            _ => false,
+        });
+        assert_eq!(triangle, filled, "{arrow:?} controls the filled downward triangle");
+    }
+}

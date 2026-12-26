@@ -6,6 +6,7 @@ use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{IconButton, PopupMark};
 use craft_ui::contract::{Entry, Gap, Outcome as _, Pattern, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::controls::disclosure::DropdownArrow;
 use craft_ui::display::{Divider, Icon, Text};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout::{CellAlign, GridFit};
@@ -342,6 +343,10 @@ fn block(ui: &mut Ui, [left, right]: &Block) {
 /// The position and extent block with a units menu beside X/Y and a decorative icon beside W/H.
 fn position_with_units(ui: &mut Ui, [left, right]: &Block, label: &Label, units: &[UnitKind], current: UnitKind) -> Option<UnitKind> {
     let numbers = Env::of(ui).units();
+    let mark = match Env::of(ui).get::<DropdownArrow>() {
+        DropdownArrow::Triangle => PopupMark::Beside,
+        _ => PopupMark::Menu,
+    };
     let opener = Grid::new(&HALVES)
         .fit(GridFit::Fixed)
         .cells(CellAlign::Top)
@@ -350,7 +355,7 @@ fn position_with_units(ui: &mut Ui, [left, right]: &Block, label: &Label, units:
                 let opener = IconButton::new(IconId::new("sampler"))
                     .label(label.clone())
                     .popup(PopupKind::Menu)
-                    .popup_mark(PopupMark::Menu)
+                    .popup_mark(mark)
                     .choice(numbers.name(current))
                     .show(ui);
                 half(ui, left);
