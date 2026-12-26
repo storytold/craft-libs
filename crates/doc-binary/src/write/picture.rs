@@ -139,13 +139,15 @@ fn fixed(f: f32) -> u32 {
 /// worked out from the rounded ratio, so the two multiply back to `shown`; it is at most 22 inches.
 fn goal_and_ratio(shown: f32, cropped: f32) -> (f32, u16) {
     let shown = if shown.is_nan() { MIN_SHOWN } else { shown.clamp(MIN_SHOWN, MAX_SHOWN) };
-    // The file holds whole twips: with the ratio taken from those, a rounded goal does not put the
-    // final size under the least. A goal over 22 inches takes the next ratio that brings it under.
+    // The file holds whole twips, and the ratio is taken from those. At the least size the goal and
+    // the ratio round up, so the final size is not under it and less than a twip over it. A goal
+    // over 22 inches takes the next ratio that brings it under.
     let twips = |pt: f32| (pt * 20.0).round() as u32;
     let shown = twips(shown);
-    let kept = ((1.0 - cropped) * 1000.0).round().max(10.0) as u32;
+    let kept = ((1.0 - cropped) * 1000.0).round().max(1.0) as u32;
     let kept = kept.max((shown * 1000).div_ceil(twips(MAX_SHOWN)));
-    let goal = (shown * 1000 + kept / 2) / kept;
+    let at_least = shown == twips(MIN_SHOWN);
+    let goal = if at_least { (shown * 1000).div_ceil(kept) } else { (shown * 1000 + kept / 2) / kept };
     let least = (twips(MIN_SHOWN) * 1000).div_ceil(goal);
     let ratio = ((shown * 1000 + goal / 2) / goal).max(least);
     (goal as f32 / 20.0, ratio as u16)
@@ -254,6 +256,8 @@ mod tests {
         assert_eq!(picmid(144.0, 72.0, [0.0; 4]), [2880, 1440, 1000, 1000]);
         // A quarter off the left and a quarter off the right; a fifth off the bottom.
         assert_eq!(picmid(72.0, 144.0, [0.25, 0.0, 0.25, 0.2]), [2880, 3600, 500, 800]);
+        // Two crops that leave 0.5 % of the width.
+        assert_eq!(picmid(3.0, 72.0, [0.5, 0.0, 0.495, 0.0]), [12_000, 1440, 5, 1000]);
     }
 
     /// A final size is 15 to 31680 twips. An infinite size is stored as the greatest, and one that
@@ -263,7 +267,7 @@ mod tests {
         assert_eq!(picmid(f32::INFINITY, f32::NAN, [0.0; 4]), [31_680, 15, 1000, 1000]);
         assert_eq!(picmid(f32::NEG_INFINITY, f32::INFINITY, [0.0; 4]), [15, 31_680, 1000, 1000]);
         assert_eq!(picmid(0.8, 0.1, [0.0; 4]), [16, 15, 1000, 1000]);
-        for crop in [0.01, 0.333, 0.348, 0.5, 0.9] {
+        for crop in [0.01, 0.333, 0.348, 0.5, 0.9, 0.986] {
             let [goal, _, mx, _] = picmid(0.75, 20.0, [crop, 0.0, 0.0, 0.0]);
             assert!((15_000..15_100).contains(&(goal * mx)), "{crop} cropped: {goal} twips at {mx}");
         }

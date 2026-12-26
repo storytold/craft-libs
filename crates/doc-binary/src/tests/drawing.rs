@@ -157,6 +157,22 @@ fn a_ratio_under_one_percent_counts_as_it_stands() {
     assert!((w - 3.6).abs() < 0.01 && (h - 0.8).abs() < 0.01, "0.5 % of 720 × 160 pt in the raw form: {w} × {h}");
 }
 
+/// With a ratio of 0 a picture shows what its crop leaves, also under 1 % of the goal size. Crops
+/// that take the whole side or more leave the least size, 15 twips.
+#[test]
+fn a_deep_crop_without_a_ratio_shows_what_it_leaves() {
+    // 0.5 and 0.495 off the left and right; 0.5 and 0.75 off the top and bottom.
+    let crops = [(0x0100, 0x8000), (0x0101, 0xC000), (0x0102, 0x8000), (0x0103, 0x7EB8), (0x0104, 1)];
+    let shape = sp(&[fsp(75, 1025, 0xA00), fopt(&crops, &[])]);
+    let mut data = picf_shape_scaled(0, 0, &[shape, fbse_png(&tiny_png())].concat());
+    data[28..30].copy_from_slice(&20_000i16.to_le_bytes());
+    // The format does not allow a goal size under 0. It must not turn a crop over 100 % into a size.
+    data[30..32].copy_from_slice(&(-20_000i16).to_le_bytes());
+    let pic = crate::media::Pictures::default().get(&data, 0).cloned().expect("reads");
+    assert!((pic.w - 5.0).abs() < 0.01, "0.5 % of 1000 pt: {}", pic.w);
+    assert_eq!(pic.h, 0.75);
+}
+
 #[test]
 fn inline_officeart_picture_with_crop_and_alt_text() {
     let png = tiny_png();

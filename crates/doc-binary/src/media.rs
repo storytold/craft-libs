@@ -224,7 +224,7 @@ fn locate(data: &[u8], fc_pic: u32, pics: &mut Pictures) -> Option<Found> {
     // lower limit of their own; the size has one ([MS-DOC] §2.9.193 PICMID). A ratio of 0 shows
     // what the crop leaves, unscaled.
     let shown = |goal: f32, r: f32, cropped: f32| {
-        let ratio = if r > 0.0 { r / 1000.0 } else { (1.0 - cropped).max(0.01) };
+        let ratio = if r > 0.0 { r / 1000.0 } else { (1.0 - cropped).max(0.0) };
         (goal / 20.0 * ratio).clamp(MIN_SHOWN, MAX_SHOWN)
     };
     let end = lcb.min(pic.len());

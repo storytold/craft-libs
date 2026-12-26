@@ -65,6 +65,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `write` stores that ratio for a cropped picture. It stored 100 %, which tells other apps to stretch what is left after
   the crop over the uncropped size. A crop whose uncropped picture is larger than 22 inches no longer shrinks the
   picture.
+- A crop that leaves less than 1 % of a side counts as it stands in `read` and `write`.
 - A cropped picture in a `.doc` file that an earlier `write` saved now opens at its uncropped size, which is the size
   that file gives.
 
