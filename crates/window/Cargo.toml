@@ -32,7 +32,7 @@ serde_json = { workspace = true }
 # floating window as the main window's, whose handle `raw-window-handle` gives.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
 wayland-client = "0.31"
-x11rb = { version = "0.13", default-features = false, features = ["xkb"] }
+x11rb = { version = "0.14", default-features = false, features = ["xkb"] }
 raw-window-handle = "0.6"
 
 # `watch_caps_lock` (feature `wayland`); craft-wayland holds the `unsafe` calls.
@@ -45,7 +45,7 @@ raw-window-handle = { version = "0.6", optional = true }
 # `system::ListingWindows` (`NSScreen`'s visible frames), `native_menu` (muda menus, AppKit titles).
 [target.'cfg(target_os = "macos")'.dependencies]
 craft-appkit = { workspace = true, optional = true }
-muda = { version = "0.21.2", default-features = false, optional = true }
+muda = { version = "0.22.3", default-features = false, optional = true }
 objc2 = { version = "0.6.4", default-features = false, features = ["std"], optional = true }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSButton", "NSCell", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSPanel", "NSColorPanel", "NSColor", "NSColorSpace", "NSResponder", "NSScreen", "NSTextInputContext", "NSUserInterfaceLayout", "NSView", "NSWindow"], optional = true }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEventSource", "CGEventTypes", "CGRemoteOperation"], optional = true }
