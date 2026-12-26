@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use crate::{AsrError, AudioBuffer};
@@ -28,20 +28,41 @@ impl StreamError {
         StreamError { text: Mutex::new(None), pending: AtomicBool::new(false) }
     }
 
+    /// Remember the first stream error and raise the pending flag.
+    ///
+    /// The realtime callback never waits for the slot: it takes the slot without waiting, and a
+    /// busy slot still raises the flag, so the reader reports a generic failure rather than
+    /// losing the notification. The flag is raised while the slot is held, so a stored
+    /// diagnostic always carries its notification, and the reader that clears the flag takes the
+    /// diagnostic with it.
     fn record(&self, e: &cpal::Error) {
-        self.pending.store(true, Ordering::Release);
-        if let Ok(mut kept) = self.text.try_lock()
-            && kept.is_none()
-        {
-            *kept = Some(e.to_string());
+        match self.text.try_lock() {
+            Ok(mut kept) => {
+                if kept.is_none() {
+                    *kept = Some(e.to_string());
+                }
+                self.pending.store(true, Ordering::Release);
+            }
+            Err(TryLockError::Poisoned(poison)) => {
+                let mut kept = poison.into_inner();
+                if kept.is_none() {
+                    *kept = Some(e.to_string());
+                }
+                self.pending.store(true, Ordering::Release);
+            }
+            // The slot is busy: the flag alone still notifies the reader.
+            Err(TryLockError::WouldBlock) => self.pending.store(true, Ordering::Release),
         }
     }
 
     fn take(&self) -> Option<String> {
+        // The flag and the diagnostic are cleared under the same lock the callback stores them
+        // with, so the reader never reports a diagnostic that no notification covers.
+        let mut kept = self.text.lock().unwrap_or_else(PoisonError::into_inner);
         if !self.pending.swap(false, Ordering::AcqRel) {
             return None;
         }
-        self.text.lock().unwrap_or_else(PoisonError::into_inner).take().or_else(|| Some("audio stream error".to_string()))
+        kept.take().or_else(|| Some("audio stream error".to_string()))
     }
 }
 
@@ -120,18 +141,7 @@ impl Capture {
 
     /// The next chunk, waiting at most `timeout` (zero returns what is queued right now).
     pub fn recv(&self, timeout: Duration) -> Option<AudioBuffer> {
-        let start = Instant::now();
-        loop {
-            // A poisoned queue (a panic in the realtime callback) must not silently stop the
-            // captions: the audio already queued is still valid, so recover the guard.
-            if let Some(chunk) = self.queue.lock().unwrap_or_else(PoisonError::into_inner).pop() {
-                return Some(chunk);
-            }
-            if start.elapsed() >= timeout {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        wait_for_chunk(&self.queue, timeout)
     }
 
     /// The first stream error since it was last reported.
@@ -176,11 +186,37 @@ fn build(
     stream.map_err(|e| AsrError::provider(format!("cannot open the microphone: {e}")))
 }
 
+/// The next chunk from the queue, waiting at most `timeout` (zero returns what is queued right now).
+fn wait_for_chunk(queue: &Mutex<Queue>, timeout: Duration) -> Option<AudioBuffer> {
+    let start = Instant::now();
+    loop {
+        // A poisoned queue (a panic in the realtime callback) must not silently stop the
+        // captions: the audio already queued is still valid, so recover the guard.
+        if let Some(chunk) = queue.lock().unwrap_or_else(PoisonError::into_inner).pop() {
+            return Some(chunk);
+        }
+        let delay = poll_delay(timeout, start.elapsed())?;
+        std::thread::sleep(delay);
+    }
+}
+
+/// How long [`wait_for_chunk`] sleeps before polling the queue again, or `None` once `timeout` has
+/// passed. Each sleep is clamped to the remaining wait, so a short timeout is not overshot by a
+/// full poll interval.
+fn poll_delay(timeout: Duration, waited: Duration) -> Option<Duration> {
+    let remaining = timeout.saturating_sub(waited);
+    (!remaining.is_zero()).then(|| remaining.min(Duration::from_millis(2)))
+}
+
 /// Add a chunk to the queue, dropping the oldest audio when the cap is reached. Never blocks a
 /// busy queue (the worker holds the lock for microseconds).
 fn offer(queue: &Mutex<Queue>, chunk: AudioBuffer) {
-    let Ok(mut q) = queue.try_lock() else { return };
-    q.push(chunk);
+    match queue.try_lock() {
+        Ok(mut q) => q.push(chunk),
+        // A poisoned queue recovered by `recv` keeps accepting audio, matching `recv`'s guard.
+        Err(TryLockError::Poisoned(poison)) => poison.into_inner().push(chunk),
+        Err(TryLockError::WouldBlock) => {}
+    }
 }
 
 /// Every input device the host reports, by name.
@@ -219,6 +255,76 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_diagnostic_always_carries_its_notification() {
+        // Regression: `record` published the pending flag before storing the diagnostic, so a
+        // concurrent `take` could clear the flag, find no text and report the generic error,
+        // while the diagnostic landed in the slot with no notification. The next error could
+        // then not replace it, so `take_error` reported the previous error instead.
+        let slot = Arc::new(StreamError::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let orphaned = Arc::new(AtomicBool::new(false));
+        let mut threads = Vec::new();
+        for _ in 0..4 {
+            let (slot, stop) = (slot.clone(), stop.clone());
+            threads.push(std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    slot.record(&cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
+                }
+            }));
+        }
+        for _ in 0..4 {
+            let (slot, stop, orphaned) = (slot.clone(), stop.clone(), orphaned.clone());
+            threads.push(std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = slot.take();
+                    // A diagnostic in the slot without a notification is one the reader never
+                    // reports, so the next error would be answered with it.
+                    let kept = slot.text.lock().unwrap_or_else(PoisonError::into_inner);
+                    if kept.is_some() && !slot.pending.load(Ordering::Acquire) {
+                        orphaned.store(true, Ordering::Relaxed);
+                    }
+                }
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        stop.store(true, Ordering::Relaxed);
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert!(!orphaned.load(Ordering::Relaxed), "a diagnostic was stored with no notification");
+    }
+
+    #[test]
+    fn the_recv_poll_is_clamped_to_the_remaining_timeout() {
+        assert_eq!(poll_delay(Duration::from_millis(1), Duration::ZERO), Some(Duration::from_millis(1)));
+        assert_eq!(poll_delay(Duration::from_millis(10), Duration::from_millis(1)), Some(Duration::from_millis(2)));
+        assert_eq!(poll_delay(Duration::from_millis(10), Duration::from_millis(9)), Some(Duration::from_millis(1)));
+        assert_eq!(poll_delay(Duration::from_millis(10), Duration::from_millis(10)), None);
+        assert_eq!(poll_delay(Duration::ZERO, Duration::ZERO), None);
+    }
+
+    #[test]
+    fn an_empty_queue_gives_up_when_the_timeout_passes() {
+        let q: Mutex<Queue> = Mutex::new(Queue::new());
+        assert!(wait_for_chunk(&q, Duration::ZERO).is_none(), "a zero timeout returns nothing");
+        assert!(wait_for_chunk(&q, Duration::from_millis(5)).is_none(), "an empty queue waits for nothing");
+    }
+
+    #[test]
+    fn a_short_timeout_is_not_overshot_by_a_whole_poll_interval() {
+        // Regression: the poll slept a fixed 2 ms, so a timeout shorter than that was exceeded
+        // by the sleep alone. The best of several runs keeps the timing noise out of it.
+        let q: Mutex<Queue> = Mutex::new(Queue::new());
+        let mut best = Duration::MAX;
+        for _ in 0..5 {
+            let start = Instant::now();
+            assert!(wait_for_chunk(&q, Duration::from_millis(1)).is_none(), "an empty queue waits for nothing");
+            best = best.min(start.elapsed());
+        }
+        assert!(best < Duration::from_millis(2), "the wait of 1 ms took {best:?}");
+    }
+
+    #[test]
     fn the_queue_is_bounded_and_keeps_the_newest_audio() {
         let q: Mutex<Queue> = Mutex::new(Queue::new());
         let chunk = AudioBuffer::new(vec![0.0; MAX_QUEUED_SAMPLES / 4], 48_000, 2);
@@ -246,6 +352,10 @@ mod tests {
         // `recv` needs a Capture; the recovery is the same guard, so assert it directly here.
         let chunk = q.lock().unwrap_or_else(PoisonError::into_inner).pop();
         assert_eq!(chunk.map(|c| c.samples.len()), Some(8), "the queued audio survives the poison");
+        // `offer` recovers the poisoned guard too, so audio captured after the panic is queued.
+        offer(&q, AudioBuffer::new(vec![0.25; 4], 16_000, 1));
+        let chunk = q.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        assert_eq!(chunk.map(|c| c.samples.len()), Some(4), "audio offered after the poison is queued");
     }
 
     #[test]
