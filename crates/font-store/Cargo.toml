@@ -50,6 +50,10 @@ tar = { version = "0.4", default-features = false }
 # Blocking HTTPS with rustls and webpki roots: no async runtime, no OpenSSL.
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 
+# The rename that never replaces (`security::rename_new`), for what goes back where it was.
+[target.'cfg(windows)'.dependencies]
+craft-win32 = { workspace = true }
+
 [dev-dependencies]
 write-fonts = { version = "0.54", features = ["read"] }
 

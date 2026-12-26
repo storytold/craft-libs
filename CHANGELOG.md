@@ -1210,6 +1210,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
   character.
 
+### craft-font-store: files are read and moved in the folder the store holds
+
+- For a family an app made, installs and removals read the files through the folder they hold open, as they already moved
+  them. When a link or another folder took the folder's place before the files were compared, an install could report the
+  family as installed. It now gives `OwnFontError::InTheWay`.
+- An install or removal that finds a link in the place of `.staging/` or `.removing/` when it makes its temporary folder
+  there gives `Error::Io`, and no old temporary folder is deleted through the link. An app that linked one of them to
+  another folder has to remove the link.
+- A failed install puts the files it replaced back also when `.staging/` was renamed meanwhile.
+- When a failed removal puts a folder or a link back, it no longer replaces a file or a link made in its place at the same
+  moment. What can't go back stays under `.removing/`, and the error names the path.
+
 ### craft-font-store: a withdrawn font stays withdrawn when the ledger could not be saved after it
 
 - When `withdraw` or `remove_family` deleted a family's copies in the OS user font folder but could not save
