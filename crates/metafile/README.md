@@ -221,7 +221,10 @@ VERSION.
   attributes while edges are visible. A polygon set inside a figure adds its boundary to the
   figure, which is outlined as one shape: its hidden edges are outlined with the rest.
 - Markers are small paths, text, restricted text and appended text are `Text` items (the
-  character height is the cap height, 0.7 of the type size), and cell arrays are bitmaps.
+  character height is the cap height, 0.7 of the type size, and the characters widen by the ratio
+  of the base vector's length to the up vector's), and cell arrays are bitmaps, clear where a cell
+  has the TRANSPARENT CELL COLOUR while it is on.
+- Font names are ISO 8859-1, or UTF-8 or UTF-16 when BEGIN METAFILE's string designates one.
 - The clip rectangle is each item's `region` while the clip indicator is on.
 
 Where the file leaves a value to the device, the reader uses its own: a nominal line or edge is
