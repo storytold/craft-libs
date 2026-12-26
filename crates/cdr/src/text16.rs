@@ -79,12 +79,6 @@ pub(crate) struct Para {
     pub(crate) chars: Vec<(usize, Unit)>,
 }
 
-/// The paragraphs of a chunk, and what they take of the read's text limit.
-pub(crate) struct Read {
-    pub(crate) paras: Vec<Para>,
-    pub(crate) taken: usize,
-}
-
 /// What a parse may still take of the text limit, counted before the data is read.
 struct Count {
     left: usize,
@@ -159,14 +153,12 @@ fn units(descs: &[u8], text: &[u8]) -> Option<Vec<(usize, Unit)>> {
 }
 
 /// The chunk `b` (R108), against the `left` paragraphs, style entries, JSON texts and characters
-/// the read may still take.
-pub(crate) fn txsm(b: &[u8], left: usize) -> Result<Read, Refused> {
+/// the read may still take: its paragraphs or why it is refused, and what the reading took, which a
+/// refused chunk takes too, since its styles were read.
+pub(crate) fn txsm(b: &[u8], left: usize) -> (Result<Vec<Para>, Refused>, usize) {
     let mut count = Count { left, over: false };
-    match parse(b, &mut count) {
-        Ok(paras) => Ok(Read { paras, taken: left - count.left }),
-        Err(Refused::Damaged) if count.over => Err(Refused::Limit),
-        Err(e) => Err(e),
-    }
+    let read = parse(b, &mut count).map_err(|e| if count.over { Refused::Limit } else { e });
+    (read, left - count.left)
 }
 
 fn parse(b: &[u8], count: &mut Count) -> Result<Vec<Para>, Refused> {
@@ -411,8 +403,8 @@ mod tests {
         for version in [1600, 2400] {
             let mut t = crate::synth::Tx16Text::plain("a", true);
             t.paras[0].base.font = Some(name.into());
-            let read = txsm(&crate::synth::txsm16(crate::synth::V(version), &t), usize::MAX).ok().unwrap();
-            assert_eq!(read.paras[0].looks[0].font.as_deref(), Some(name), "{version}");
+            let read = txsm(&crate::synth::txsm16(crate::synth::V(version), &t), usize::MAX).0.unwrap();
+            assert_eq!(read[0].looks[0].font.as_deref(), Some(name), "{version}");
         }
     }
 
@@ -423,7 +415,7 @@ mod tests {
             let _ = txsm(&bytes, usize::MAX);
             let t = crate::synth::Tx16Text::plain("text", true);
             let mut b = crate::synth::txsm16(crate::synth::V(version), &t);
-            prop_assert!(txsm(&b, usize::MAX).is_ok());
+            prop_assert!(txsm(&b, usize::MAX).0.is_ok());
             let n = b.len();
             for (at, v) in edits {
                 b[at % n] = v;

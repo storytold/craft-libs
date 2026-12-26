@@ -122,14 +122,35 @@ impl Reader<'_> {
         }
     }
 
-    /// A number or literal: the characters of one, which must be at least one.
+    /// A number, `true`, `false` or `null`.
     fn bare(&mut self) -> Option<()> {
-        let start = self.at;
-        while matches!(self.peek(), Some(b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'-' | b'+' | b'.')) {
-            self.at += 1;
-        }
-        (self.at > start).then_some(())
+        let rest = self.b.get(self.at..)?;
+        let end = rest.iter().position(|c| !matches!(c, b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'-' | b'+' | b'.')).unwrap_or(rest.len());
+        let token = rest.get(..end)?;
+        self.at += end;
+        (matches!(token, b"true" | b"false" | b"null") || is_number(token)).then_some(())
     }
+}
+
+/// Whether `t` is a JSON number: an integer without leading zeros, then maybe a fraction and an
+/// exponent.
+fn is_number(t: &[u8]) -> bool {
+    /// What follows the digits `t` starts with, of which there must be one.
+    fn digits(t: &[u8]) -> Option<&[u8]> {
+        let n = t.iter().take_while(|c| c.is_ascii_digit()).count();
+        if n == 0 { None } else { t.get(n..) }
+    }
+    let t = t.strip_prefix(b"-").unwrap_or(t);
+    let Some(mut rest) = t.strip_prefix(b"0").or_else(|| digits(t)) else { return false };
+    if let Some(fraction) = rest.strip_prefix(b".") {
+        let Some(r) = digits(fraction) else { return false };
+        rest = r;
+    }
+    if let Some(e) = rest.strip_prefix(b"e").or_else(|| rest.strip_prefix(b"E")) {
+        let Some(r) = digits(e.strip_prefix(b"+").or_else(|| e.strip_prefix(b"-")).unwrap_or(e)) else { return false };
+        rest = r;
+    }
+    rest.is_empty()
 }
 
 /// The JSON `text` holds, or `None` when it is not one value alone, nests past [`MAX_DEPTH`] or holds
@@ -269,6 +290,17 @@ mod tests {
             "[,]",
         ] {
             assert_eq!(parse(bad, 100), None, "{bad:?}");
+        }
+    }
+
+    /// Values that are not strings or containers are JSON's literals and numbers, nothing near them.
+    #[test]
+    fn numbers_and_literals_are_checked() {
+        for good in ["true", "false", "null", "0", "-0", "12", "-1.50", "0.5", "1e9", "2E+10", "3.25e-7"] {
+            assert_eq!(parse(good, 1), Some(Value::Other), "{good}");
+        }
+        for bad in ["tru", "nullx", "True", "-", "+1", "01", "1.", ".5", "1.2.3", "1e", "1e+", "--1", "NaN", "Infinity"] {
+            assert_eq!(parse(bad, 1), None, "{bad}");
         }
     }
 

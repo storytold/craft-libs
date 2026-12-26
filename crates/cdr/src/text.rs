@@ -109,14 +109,24 @@ struct Variant {
 const VARIANTS: [Variant; 3] =
     [Variant { frame_34: false, extra_64: false }, Variant { frame_34: true, extra_64: false }, Variant { frame_34: false, extra_64: true }];
 
-/// The `txsm` chunk `b` of a drawing of `version` (7 and later). Its paragraphs, characters and
+/// The `txsm` chunk `b` of a drawing of `version` (7 and later), as [`txsm`] or, from version 16,
+/// `text16.rs` reads it, and what a refused chunk takes of `left`: from version 16 what was read of
+/// it before the refusal, so that many such chunks cannot each read as much as one may.
+pub(crate) fn read(b: &[u8], version: u16, left: usize) -> (Result<Txsm, Refused>, usize) {
+    if version < AFTER {
+        return (txsm(b, version, left), 0);
+    }
+    let (styled, taken) = crate::text16::txsm(b, left);
+    match styled {
+        Ok(styled) => (Ok(Txsm { paras: Vec::new(), styled, on_path: false, taken, frames: 0 }), 0),
+        Err(e) => (Err(e), taken),
+    }
+}
+
+/// The `txsm` chunk `b` of a drawing of `version` (7 to 15). Its paragraphs, characters and
 /// character styles are counted before they are read, against the `left` the read may still take; a layout whose
 /// counts go past it is refused at the limit when no other layout reads the chunk.
 pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused> {
-    if version >= AFTER {
-        let read = crate::text16::txsm(b, left)?;
-        return Ok(Txsm { paras: Vec::new(), styled: read.paras, on_path: false, taken: read.taken, frames: 0 });
-    }
     let mut refused = Refused::Damaged;
     for var in VARIANTS {
         let mut walk = Walk { on_path: false, frames: 0, left, over: false };

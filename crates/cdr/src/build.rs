@@ -1360,7 +1360,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         Object::Clip { container, objects }
     }
 
-    /// A text object of versions 7 to 15, placed as `placed` says, from the `txsm` chunk its list
+    /// A text object of version 7 or later, placed as `placed` says, from the `txsm` chunk its list
     /// holds (R81). Its characters take `fill` and `outline`, the object's, unless their style
     /// names others. A list without a `txsm` chunk, such as a later frame of paragraph text that
     /// flows from frame to frame, is left out as not read; one whose chunk doesn't parse, or a
@@ -1485,7 +1485,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         #[cfg(test)]
         TEXTS_PARSED.with(|count| count.set(count.get().saturating_add(1)));
-        let t = text::txsm(self.ix.data(c), self.ix.version(), self.budget.text_left()).map(Rc::new);
+        let (t, refused) = text::read(self.ix.data(c), self.ix.version(), self.budget.text_left());
+        self.budget.take_text(refused);
+        let t = t.map(Rc::new);
         // Text that parses is kept only inside a clipped group, the one way an object is read
         // again, and only up to MAX_TEXT_KEPT entries, each text counting at least one; elsewhere
         // it is freed once the object is built.

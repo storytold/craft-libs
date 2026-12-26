@@ -3410,6 +3410,26 @@ fn json_styled_text_is_bounded_by_the_text_limit() {
     assert!(d.warnings.contains(&Warning::TooDeep), "{:?}", d.warnings);
 }
 
+/// Text that is refused after its styles are read takes from the text limit too, so a file of many
+/// such chunks does not read each against the whole limit.
+#[test]
+fn refused_json_styled_text_takes_from_the_text_limit() {
+    use synth::Tx16Text;
+    let v = V(2400);
+    let object = |on_path: bool| {
+        let mut t = Tx16Text::plain(&"a".repeat(60), true);
+        t.on_path = on_path;
+        synth::text_object16(v, 4, &[(20, 1u32.to_le_bytes().to_vec()), (30, [v.coord(0.0), v.coord(0.0)].concat())], None, &t)
+    };
+    let limits = Limits { text: 100, ..Limits::default() };
+    let alone = read(&text_drawing(2400, vec![object(false)]), limits).unwrap();
+    assert_eq!(texts(&alone).len(), 1);
+    let after = read(&text_drawing(2400, vec![object(true), object(false)]), limits).unwrap();
+    assert!(texts(&after).is_empty());
+    assert_eq!(after.left_out.text, 2);
+    assert!(after.warnings.contains(&Warning::TooDeep), "{:?}", after.warnings);
+}
+
 proptest! {
     /// Any edit of the `txsm` chunk of version 16 and later text is read or left out, never a panic.
     #[test]
