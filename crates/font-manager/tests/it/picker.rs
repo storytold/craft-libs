@@ -880,10 +880,11 @@ pub(crate) fn named_face(family: &str, style: &str, postscript: &str, weight: u1
 
 /// The language tags [`translated_face`] writes in a face's own list, for languages without a Windows language ID. Their
 /// language IDs count from 0x8000.
-const OWN_TAGS: [&str; 3] = ["zh-Latn-TW", "mni-Beng-IN", "mni-Mtei-IN"];
+const OWN_TAGS: [&str; 4] = ["zh-Latn-TW", "mni-Beng-IN", "mni-Mtei-IN", "zh-Phag-CN"];
 const ZH_LATN_TW: u16 = 0x8000;
 const MNI_BENG: u16 = 0x8001;
 const MNI_MTEI: u16 = 0x8002;
+const ZH_PHAG_CN: u16 = 0x8003;
 
 /// [`named_face`] with its family name in other languages too, each after its Windows language ID or the ID of one of
 /// [`OWN_TAGS`].
@@ -983,6 +984,12 @@ fn a_family_shows_its_name_in_the_script_of_the_interface() {
     let manipuri = face(&[(MNI_BENG, "টেস্ট ইশৈ"), (MNI_MTEI, "ꯇꯦꯁ꯭ꯠ ꯏꯁꯩ")]);
     assert_eq!(shown_in(&manipuri, "mni-Mtei"), "ꯇꯦꯁ꯭ꯠ ꯏꯁꯩ");
     assert_eq!(shown_in(&manipuri, "mni"), "টেস্ট ইশৈ");
+
+    // Nor is Phags-pa, and Chinese in it is not Chinese in Han characters.
+    let phags_pa = face(&[(CN, "测试宋体"), (ZH_PHAG_CN, "ꡄꡠ ꡛꡟꡃ")]);
+    assert_eq!(shown_in(&phags_pa, "zh-Phag"), "ꡄꡠ ꡛꡟꡃ");
+    let english_in_han = face(&[(CN, "Test Song"), (ZH_PHAG_CN, "ꡄꡠ ꡛꡟꡃ")]);
+    assert_eq!(shown_in(&english_in_han, "zh-CN"), "Test Song", "the repeated English name before Phags-pa");
 }
 
 /// A face that repeats the English family name for the interface language leaves the family the name another of its

@@ -742,7 +742,9 @@ fn unread_script(tag: &str) -> Option<String> {
         _ => None,
     })?;
     // Kana, Bopomofo and Jamo stand beside their language's usual scripts (`ja-Hrkt`), which `scripts` gives for them.
-    if craft_i18n::scripts(tag).iter().any(|s| s.cjk()) {
+    // Any other script that is not read is apart from those too (`zh-Phag`).
+    let beside_han = matches!(script.as_str(), "hira" | "kana" | "hrkt" | "bopo" | "hanb" | "jamo");
+    if beside_han && craft_i18n::scripts(tag).iter().any(|s| s.cjk()) {
         return None;
     }
     // `Zinh`, `Zyyy` and `Zzzz` name no script, and the others are styles of Arabic, Cyrillic, Georgian, Latin and
