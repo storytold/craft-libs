@@ -247,14 +247,15 @@ fn a_bound_page_key_runs_its_command_and_an_unbound_one_pages_the_canvas() {
 }
 
 /// An arrow with Cmd, Ctrl or Alt that the app binds to a command runs it with the canvas focused, as with nothing
-/// focused, instead of nudging (storytold/photocraft#27028). A plain arrow stays the canvas's nudge.
+/// focused, instead of nudging (storytold/photocraft#27028), and so does Cmd or Ctrl+Enter, instead of a forced submit
+/// (storytold/photocraft#22326). A plain arrow stays the canvas's nudge.
 #[trial]
 fn a_bound_arrow_with_modifiers_runs_its_command_with_the_canvas_focused() {
     let mut fixture = Fixture::new(|ui| {
         let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(2000.0, 2000.0), 1.0);
         Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(view).show(ui, |_, _| {});
     });
-    let bindings = ["Ctrl+Right", "Alt+Up", "Right"].map(|chord| Binding::parse(chord).expect("the trial's chord parses"));
+    let bindings = ["Ctrl+Right", "Alt+Up", "Right", "Cmd+Enter"].map(|chord| Binding::parse(chord).expect("the trial's chord parses"));
     let command = bindings.into_iter().fold(CommandDef::new(NEXT_ARTBOARD, "Next Artboard", Scope::app()), CommandDef::with_default);
     fixture.commands(CommandInput::new().catalog(AppCatalog::new(vec![command], 1).expect("the catalog is valid")));
     fixture.settle();
@@ -264,9 +265,12 @@ fn a_bound_arrow_with_modifiers_runs_its_command_with_the_canvas_focused() {
             fixture.click(&canvas);
         }
         assert_eq!(fixture.focused().is_some(), focused);
-        for (key, mods, runs) in
-            [(Key::ArrowRight, Modifiers::CTRL, true), (Key::ArrowUp, Modifiers::ALT, true), (Key::ArrowRight, Modifiers::NONE, false)]
-        {
+        for (key, mods, runs) in [
+            (Key::ArrowRight, Modifiers::CTRL, true),
+            (Key::ArrowUp, Modifiers::ALT, true),
+            (Key::ArrowRight, Modifiers::NONE, false),
+            (Key::Enter, Modifiers::COMMAND, true),
+        ] {
             frame::take_output(fixture.ctx());
             fixture.key(key, mods).settle();
             let fired = frame::take_output(fixture.ctx()).fired.len();

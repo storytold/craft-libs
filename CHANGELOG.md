@@ -1168,6 +1168,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   focus, as it does with nothing focused. Before, the focused canvas took every arrow as a nudge. An unbound arrow, a
   plain one and one with Shift alone nudge as before, and a text editor keeps its caret keys.
 
+### craft-ui-contract: a shortcut on Cmd or Ctrl+Enter runs with the document canvas focused
+
+- Cmd or Ctrl+Enter that the keymap binds to an enabled command runs it while the document canvas has the focus, as it
+  does with nothing focused. Before, the focused canvas took Cmd+Enter (Ctrl+Enter off the Mac) as a forced submit.
+  Unbound, that chord still is one, and a text editor keeps it.
+
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
 - `RootEnv::scale_over_window` (`ScaleChoice::OverWindow`) sets the interface scale over the window's own scale, with

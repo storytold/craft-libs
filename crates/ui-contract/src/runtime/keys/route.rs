@@ -469,15 +469,16 @@ fn remap_mods(mods: &[(usize, Mods)], kept: &[bool]) -> Vec<(usize, Mods)> {
     mods.iter().map(|(at, held)| (kept.get(..*at).unwrap_or(kept).iter().filter(|stays| **stays).count(), *held)).collect()
 }
 
-/// Whether `press`, a page key (Page Up or Down, Home, End) or an arrow with Cmd, Ctrl or Alt, of the window's document
-/// canvas `canvas`, focused or the unfocused window's key target, runs the command the window's keymap binds it to
-/// (`commands::runs_now`): that app shortcut goes ahead of the canvas's page scroll (Q370) and of its nudge. A plain
-/// arrow and one with Shift alone are the canvas's steps whatever is bound to them. A canvas's editor part keeps its keys
-/// as its input.
+/// Whether `press`, a page key (Page Up or Down, Home, End), an arrow with Cmd, Ctrl or Alt, or Enter with Cmd or Ctrl,
+/// of the window's document canvas `canvas`, focused or the unfocused window's key target, runs the command the window's
+/// keymap binds it to (`commands::runs_now`): that app shortcut goes ahead of the canvas's page scroll (Q370), of its
+/// nudge and of the forced submit (`Intent::SubmitForce`). A plain arrow and one with Shift alone are the canvas's steps
+/// whatever is bound to them. A canvas's editor part keeps its keys as its input.
 fn canvas_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
     let keys = &canvas.stop.keys;
     let candidate = matches!(press.key, Key::PageUp | Key::PageDown | Key::Home | Key::End)
-        || (is_arrow(press.key) && (press.mods.cmd || press.mods.ctrl || press.mods.alt));
+        || (is_arrow(press.key) && (press.mods.cmd || press.mods.ctrl || press.mods.alt))
+        || (press.key == Key::Enter && (press.mods.cmd || press.mods.ctrl));
     keys.chrome_key
         && !keys.is_document_editor()
         && candidate
