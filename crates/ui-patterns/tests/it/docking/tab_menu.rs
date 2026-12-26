@@ -458,6 +458,7 @@ fn a_group_s_grip_opens_the_menu_of_its_icon_column() {
     }
     let expand = fixture.by_label("Expand Panels").expect("the menu's first row");
     fixture.click(&expand).idle(3);
-    let Some(Node::Split { first, .. }) = &workspace.borrow().layout().root else { panic!("the split is still there") };
+    let workspace = workspace.borrow();
+    let Some(Node::Split { first, .. }) = &workspace.layout().root else { panic!("the split is still there") };
     assert!(matches!(&**first, Node::Dock { columns, .. } if !columns[0].iconic && columns[0].groups.len() == 2), "the whole column expanded");
 }
