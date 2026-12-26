@@ -8,7 +8,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A flyout whose panel holds only text fields opens with the focus on its icon, and the next Tab now goes to the first
   field. It went to the next panel's icon and passed the open flyout by. The same holds for each layer that opens with
-  `Initial::Control`, and for a floating window opened from a control that has the keyboard. Apps change nothing.
+  `Initial::Control`, and for a floating window opened from a control that has the keyboard. A flyout in an OS window of
+  its own is not covered, and with `RootEnv::tab_toggles_chrome` Tab after a click on the icon still hides the panels.
+  Apps change nothing.
 
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
