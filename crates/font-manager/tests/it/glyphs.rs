@@ -491,6 +491,44 @@ fn a_recent_glyph_keeps_the_font_it_was_picked_from() {
     assert_eq!(loaded, *settings.borrow(), "the fonts are saved");
 }
 
+/// The selections are positions in lists that change under them.
+#[trial]
+fn enter_takes_no_other_glyph_after_the_font_or_the_category_changed() {
+    let font = |family: &str| GlyphFont::new(family, "Regular");
+    let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));
+    settings.borrow_mut().recent =
+        vec![RecentGlyph::from("€"), RecentGlyph::new('€', font("One")), RecentGlyph::new('→', font("Two")), RecentGlyph::new('ß', font("Three"))];
+    let family = Rc::new(RefCell::new("Plain".to_owned()));
+    let inserted = Rc::new(RefCell::new(Vec::new()));
+    let (held, shown, reported) = (Rc::clone(&settings), Rc::clone(&family), Rc::clone(&inserted));
+    let mut style = "Regular".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let (mut settings, mut family) = (held.borrow_mut(), shown.borrow_mut());
+        let out = GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut *family), Bind::bound(&mut style), Bind::bound(&mut *settings))
+            .can_insert(true)
+            .show(ui);
+        reported.borrow_mut().extend(out.activated.zip(out.font).map(|(cell, font)| (cell, font, out.recent)));
+    });
+    fx.in_room(Room::Window).settle();
+
+    // In the font `One` both euros are the same entry, so the glyphs after them move up.
+    let arrow = fx.by_label("→, U+2192, Two Regular").expect("the third recent glyph");
+    fx.click(&arrow).settle();
+    *family.borrow_mut() = "One".to_owned();
+    fx.frame(Vec::new()).settle();
+    fx.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*inserted.borrow(), [(GlyphCell::Char('→'), font("Two"), true)], "the selected glyph, not the one now in its place");
+
+    let first = fx.by_label(&name(FIRST)).expect("a grid cell");
+    fx.click(&first).click(&first).settle();
+    assert_eq!(inserted.borrow().last(), Some(&(GlyphCell::Char(FIRST), font("One"), false)), "a grid cell is not a recent glyph");
+    let before = inserted.borrow().len();
+    settings.borrow_mut().category = "Recently Used".to_owned();
+    fx.frame(Vec::new()).settle();
+    fx.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(inserted.borrow().len(), before, "the cell in the same place of another category was not selected");
+}
+
 #[trial]
 fn the_zoom_slider_in_the_footer_writes_the_settings() {
     let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));

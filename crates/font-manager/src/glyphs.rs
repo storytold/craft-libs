@@ -287,6 +287,9 @@ pub struct GlyphsPanelOutput {
     /// The font the `activated` or `alternate` glyph was shown in: a recent glyph's own, else the panel's. The host
     /// inserts the glyph in it.
     pub font: Option<GlyphFont>,
+    /// Whether the `activated` glyph was a recent one, from the row or the "Recently Used" category. Such a glyph keeps
+    /// its font also where that is the panel's.
+    pub recent: bool,
     /// The family or style changed in the panel's own pickers.
     pub font_changed: bool,
     /// The grid cell a context menu was asked for, with the grid response the menu hangs from.
@@ -356,6 +359,9 @@ impl Outcome for GlyphsPanelOutput {
     }
 }
 
+/// The id of the category that shows the recents.
+const RECENT_CATEGORY: &str = "Recently Used";
+
 /// How many recent glyphs are kept (Photoshop).
 const RECENT_LIMIT: usize = 25;
 /// The cell size of the grid and its zoom: factors of the medium thumbnail.
@@ -407,6 +413,44 @@ struct Marked {
     selection: Selection<usize>,
     recent: Selection<usize>,
     host: Option<(GlyphCell, usize)>,
+    /// The category the grid's selection and the host's mark count in.
+    category: String,
+    /// The recents the selections were made in, and the panel's face at that time.
+    shown: Arc<Vec<(GlyphCell, GlyphFont)>>,
+    face: GlyphFont,
+}
+
+impl Marked {
+    /// Keeps the selections on their glyphs: they are positions, and the recents or the category changed under them.
+    fn follow(&mut self, category: &str, recent: &Arc<Vec<(GlyphCell, GlyphFont)>>, face: (&str, &str)) {
+        if self.shown != *recent {
+            let (old, old_face) = (std::mem::replace(&mut self.shown, Arc::clone(recent)), std::mem::take(&mut self.face));
+            let now = |at: usize| {
+                let (cell, font) = old.get(at)?;
+                let find = |face: (&str, &str)| recent.iter().position(|(c, f)| c == cell && f.face() == face);
+                // An entry without a font of its own went along with the panel's.
+                find(font.face()).or_else(|| (*font == old_face).then(|| find(face)).flatten())
+            };
+            let keep = |selection: &mut Selection<usize>| {
+                if let Some(lead) = selection.lead {
+                    *selection = now(lead).map(Selection::single).unwrap_or_default();
+                }
+            };
+            keep(&mut self.recent);
+            if self.category == RECENT_CATEGORY {
+                keep(&mut self.selection);
+                // The host's mark moves with its glyph too, so that it does not take the selection back.
+                self.host = self.host.and_then(|(cell, at)| Some((cell, now(at)?)));
+            }
+        }
+        if self.face.face() != face {
+            self.face = GlyphFont::new(face.0, face.1);
+        }
+        if self.category != category {
+            self.category = category.to_owned();
+            (self.selection, self.host) = (Selection::default(), None);
+        }
+    }
 }
 
 /// The glyph a context menu was opened on, and the face it was opened in. Later passes keep this glyph: the grid
@@ -462,21 +506,17 @@ fn recent_cells(recent: &[RecentGlyph], face: (&str, &str)) -> Vec<(GlyphCell, G
     seen
 }
 
-/// Names the order of the recents. A grid's keyboard lead is a position, so a changed order must set it again from the
-/// selection, which [`follow_recent`] keeps on its glyph.
-fn order_stamp(recent: &[(GlyphCell, GlyphFont)]) -> u64 {
+/// Names the list a grid shows, for `rows_stamp`: its category and, for the recents, their order. The keyboard lead is a
+/// position, so another list must set it again from the selection, which [`Marked::follow`] keeps on its glyph.
+fn list_stamp(category: &str, recent: &[(GlyphCell, GlyphFont)]) -> u64 {
     let mut hasher = DefaultHasher::new();
-    for (cell, font) in recent {
-        (cell, font.face()).hash(&mut hasher);
+    category.hash(&mut hasher);
+    if category == RECENT_CATEGORY {
+        for (cell, font) in recent {
+            (cell, font.face()).hash(&mut hasher);
+        }
     }
     hasher.finish()
-}
-
-/// Keeps `selection`, a row of the recents `old`, on its glyph where the glyph now stands in `new`.
-fn follow_recent(selection: &mut Selection<usize>, old: &[(GlyphCell, GlyphFont)], new: &[(GlyphCell, GlyphFont)]) {
-    let Some(lead) = selection.lead else { return };
-    let at = old.get(lead).and_then(|entry| new.iter().position(|other| other == entry));
-    *selection = at.map(Selection::single).unwrap_or_default();
 }
 
 /// The source's cells of the category, read again when the source's `revision` (read once for the pass) is not the
@@ -647,12 +687,21 @@ impl<'a> GlyphsPanel<'a> {
                 });
             });
             craft_ui::runtime::frame::request_repaint_after(ui.ctx(), SCAN_POLL_SECONDS);
-            return GlyphsPanelOutput { response: shown.output, activated: None, alternate: None, font: None, font_changed: false, menu: None };
+            return GlyphsPanelOutput {
+                response: shown.output,
+                activated: None,
+                alternate: None,
+                font: None,
+                recent: false,
+                font_changed: false,
+                menu: None,
+            };
         }
         let ctx = ui.ctx().clone();
         let mut activated_out: Option<GlyphCell> = None;
         let mut picked: Option<AlternatePick> = None;
         let mut font: Option<GlyphFont> = None;
+        let mut recent_out = false;
         let mut font_changed = false;
         let mut menu: Option<GlyphCellMenu> = None;
         let settings = RefCell::new(settings);
@@ -753,19 +802,20 @@ impl<'a> GlyphsPanel<'a> {
 
             // Recently used.
             Text::new(words.recent.clone()).show(ui);
-            let recent = recent_cells(&state.recent, face);
+            let recent = Arc::new(recent_cells(&state.recent, face));
             let recent_chars: Vec<GlyphCell> = recent.iter().map(|(cell, _)| *cell).collect();
-            let order = order_stamp(&recent);
             let plain = CellInfo::default();
             let mut marked = cx.memory::<Marked>().clone();
+            marked.follow(&state.category, &recent, face);
             let mut activated: Option<(GlyphCell, GlyphFont)> = None;
+            let mut from_recent = false;
             let strip = TileGrid::<usize>::new(words.recent.clone())
                 .thumb_size(ThumbSize::Medium)
                 .zoom(GridZoom::Fixed(RECENT_ZOOM))
                 .caption(CaptionPlace::None)
                 .select(SelectMode::Single)
                 .selection(Bind::bound(&mut marked.recent))
-                .rows_stamp(order)
+                .rows_stamp(list_stamp(RECENT_CATEGORY, &recent))
                 .sizing(craft_ui::contract::Sizing::FillWidth)
                 .surface(SurfaceKind::Sunken)
                 .pad(Pad::Control)
@@ -777,13 +827,14 @@ impl<'a> GlyphsPanel<'a> {
                     && let Some(entry) = recent.get(key)
                 {
                     activated = Some(entry.clone());
+                    from_recent = true;
                 }
             }
 
             // The grid. One revision read serves the pass: a menu cell is stamped with the revision its list was read
             // at, so a source that moves on mid-pass cannot give an old glyph id the new revision.
             let revision = source.revision();
-            let shows_recent = state.category == "Recently Used";
+            let shows_recent = state.category == RECENT_CATEGORY;
             let cells = if shows_recent {
                 Arc::new(recent_chars)
             } else {
@@ -816,7 +867,7 @@ impl<'a> GlyphsPanel<'a> {
                         .caption(CaptionPlace::None)
                         .select(SelectMode::Single)
                         .selection(Bind::bound(&mut marked.selection))
-                        .rows_stamp(if shows_recent { order } else { 0 });
+                        .rows_stamp(list_stamp(&state.category, &recent));
                     if let Some(at) = reveal_cell.and_then(index_of) {
                         grid = grid.reveal(at);
                     }
@@ -860,7 +911,12 @@ impl<'a> GlyphsPanel<'a> {
                     *cx.memory::<HeldMenu>() = held;
                     for event in shown_grid.response.events {
                         match event {
-                            CollectionEvent::Activate(key) => activated = cells.get(key).map(|cell| (*cell, font_at(key))).or(activated),
+                            CollectionEvent::Activate(key) => {
+                                if let Some(&cell) = cells.get(key) {
+                                    activated = Some((cell, font_at(key)));
+                                    from_recent = shows_recent;
+                                }
+                            }
                             CollectionEvent::Item(key, TilePartEvent::Action(0)) => {
                                 if let Some(&cell) = cells.get(key) {
                                     let font = font_at(key);
@@ -932,23 +988,16 @@ impl<'a> GlyphsPanel<'a> {
                     let font = (!picked_from.family.is_empty()).then(|| picked_from.clone());
                     state.recent.insert(0, RecentGlyph { glyph: c.to_string(), font });
                     state.recent.truncate(RECENT_LIMIT);
-                    // The used glyph moved to the front: a selection stays on its glyph, not on its place.
-                    let now = recent_cells(&state.recent, face);
-                    follow_recent(&mut marked.recent, &recent, &now);
-                    if shows_recent {
-                        follow_recent(&mut marked.selection, &recent, &now);
-                        // The host's mark moved with its glyph too, so that it does not take the selection back.
-                        marked.host = marked.host.and_then(|(cell, at)| Some((cell, now.iter().position(|entry| recent.get(at) == Some(entry))?)));
-                    }
                 }
                 if can_insert {
                     activated_out = Some(cell);
+                    recent_out = from_recent;
                     font = Some(picked_from);
                 }
             }
             *cx.memory::<Marked>() = marked;
             *pass.borrow_mut() = Some((state, info));
         });
-        GlyphsPanelOutput { response: shown.output, activated: activated_out, alternate: picked, font, font_changed, menu }
+        GlyphsPanelOutput { response: shown.output, activated: activated_out, alternate: picked, font, recent: recent_out, font_changed, menu }
     }
 }
