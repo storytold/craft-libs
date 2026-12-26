@@ -67,6 +67,12 @@ pub trait Codec {
         text.trim().is_empty()
     }
 
+    /// Whether `text` holds no value of its own and [`parse`](Self::parse) gives a set one for it: a text part shows
+    /// such a draft invalid, though it commits and holds nothing back. The default never does.
+    fn misreads(&self, _text: &str) -> bool {
+        false
+    }
+
     /// Whether a rewrite (`TypingRun::rewrite`: a Tab or a press that holds the draft) writes `text` in its normal
     /// form. A draft the commit has more to say about, such as a number past a range it is clamped to, stays as typed.
     fn rewrites(&self, _text: &str) -> bool {
@@ -142,6 +148,10 @@ impl<C: Codec + ?Sized> Codec for &C {
 
     fn is_blank(&self, text: &str) -> bool {
         (**self).is_blank(text)
+    }
+
+    fn misreads(&self, text: &str) -> bool {
+        (**self).misreads(text)
     }
 
     fn rewrites(&self, text: &str) -> bool {
@@ -235,6 +245,8 @@ pub struct NumberCodec {
     plus: bool,
     /// The value empty text reads as ([`NumberCodec::empty_as`]); `None` reads it as no value.
     empty: Option<f64>,
+    /// The value text the codec cannot read stands for ([`NumberCodec::unreadable_as`]).
+    unreadable: Option<f64>,
     /// Only decimal digits, the locale decimal mark and a minus may be inserted.
     numeric_only: bool,
     /// Letters are refused on insertion; digits, the locale decimal mark and `+ - * /` are kept ([`NumberCodec::refuse_letters`]).
@@ -280,6 +292,7 @@ impl fmt::Debug for NumberCodec {
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
             .field("empty", &self.empty)
+            .field("unreadable", &self.unreadable)
             .finish()
     }
 }
@@ -312,6 +325,7 @@ impl PartialEq for NumberCodec {
             && self.keep_marks == other.keep_marks
             && self.plus == other.plus
             && self.empty.map(f64::to_bits) == other.empty.map(f64::to_bits)
+            && self.unreadable.map(f64::to_bits) == other.unreadable.map(f64::to_bits)
             && self.absolute_plus == other.absolute_plus
             && self.whole_percent == other.whole_percent
             && self.strict == other.strict
@@ -387,6 +401,7 @@ impl NumberCodec {
             round_trip_f32: false,
             plus: false,
             empty: None,
+            unreadable: None,
             numeric_only: false,
             refuse_letters: false,
             keep_unit_text: false,
@@ -621,8 +636,26 @@ impl NumberCodec {
         self
     }
 
+    /// The same codec reading text that is no number as `value`: a word, a lone sign, a decimal with a mark a strict
+    /// codec refuses, and empty text unless [`empty_as`](Self::empty_as) gives it a value. The text commits, and
+    /// [`Codec::misreads`] is true of it, so a field shows it invalid while it is typed. A value that is not finite is
+    /// ignored. As with `empty_as`, a field whose value has no blank or shows mixed values rejects empty text itself.
+    pub fn unreadable_as(mut self, value: f64) -> Self {
+        self.unreadable = value.is_finite().then_some(value);
+        self
+    }
+
     /// Parse the input and its note before converting the result to `f32`.
     pub fn parse_unrounded(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
+        let read = self.read_own(text, start);
+        match self.unreadable {
+            Some(value) if !is_number(&read) => Ok((Some(value), ParseNote::default())),
+            _ => read,
+        }
+    }
+
+    /// The reading of `text` before [`unreadable_as`](Self::unreadable_as) stands in for one that is no number.
+    fn read_own(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             Ok((self.empty, ParseNote::default()))
@@ -764,6 +797,11 @@ impl Default for NumberCodec {
     }
 }
 
+/// Whether a reading is a number the text itself holds, not no value or the leading part of text that is none.
+fn is_number(read: &Result<(Option<f64>, ParseNote), NotAValue>) -> bool {
+    matches!(read, Ok((Some(_), note)) if !note.wrong_decimal)
+}
+
 impl Codec for NumberCodec {
     type Value = Option<f64>;
 
@@ -829,6 +867,11 @@ impl Codec for NumberCodec {
             return number.is_finite().then_some((Some(f64::from(number)), note)).ok_or(NotAValue);
         }
         Ok((value, note))
+    }
+
+    /// Relative text ("*2") reads from a start value here, as it does in a field that holds one.
+    fn misreads(&self, text: &str) -> bool {
+        self.unreadable.is_some() && !is_number(&self.read_own(text, Some(1.0)))
     }
 
     /// Zoom typing takes digits of any script the reader reads, `/` (and `:` with [`NumberCodec::colon_ratio`]) and the

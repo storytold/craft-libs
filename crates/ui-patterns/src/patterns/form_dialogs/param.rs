@@ -778,6 +778,8 @@ pub(crate) struct RowOptions {
     refuse_typed_decimal: bool,
     numeric_only: bool,
     refuse_letters: bool,
+    unreadable_as: Option<f64>,
+    clamp_quietly: bool,
     clamp_display: bool,
     alert_decimals: Option<usize>,
     /// A plain number row's range alert names its bounds without the unit ([`Param::alert_without_unit`]).
@@ -1493,6 +1495,24 @@ impl Param {
     #[must_use]
     pub fn refuse_letters(mut self) -> Self {
         self.options.get_or_insert_default().refuse_letters = true;
+        self
+    }
+
+    /// Text a plain number row cannot read as a number, empty text included, shows the field invalid while it is typed
+    /// and is `value` once the field is left or OK or Enter answers the dialog, which it does not hold back
+    /// (`NumberField::unreadable_as`). With [`refuse_letters`](Self::refuse_letters) both `.` and `,` still type;
+    /// a number with the one the locale does not write is unreadable, also before three digits.
+    #[must_use]
+    pub fn unreadable_as(mut self, value: f64) -> Self {
+        self.options.get_or_insert_default().unreadable_as = Some(value);
+        self
+    }
+
+    /// A number typed past a plain number row's bounds is held to them without the range alert, so the Enter that
+    /// commits it also answers the dialog.
+    #[must_use]
+    pub fn clamp_quietly(mut self) -> Self {
+        self.options.get_or_insert_default().clamp_quietly = true;
         self
     }
 
@@ -2370,6 +2390,14 @@ impl RowOptions {
 
     pub(crate) fn refuse_letters(&self) -> bool {
         self.refuse_letters
+    }
+
+    pub(crate) fn unreadable_value(&self) -> Option<f64> {
+        self.unreadable_as
+    }
+
+    pub(crate) fn clamps_quietly(&self) -> bool {
+        self.clamp_quietly
     }
 
     pub(crate) fn clamp_display(&self) -> bool {

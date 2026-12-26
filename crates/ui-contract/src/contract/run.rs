@@ -464,6 +464,7 @@ fn blank_core<'a>(
         editor: None,
         editor_inputs: Vec::new(),
         text_invalid: false,
+        text_misread: false,
         text_unparsed: None,
         text_takes_pointer: false,
         grid: crate::runtime::access::GridPlace::default(),

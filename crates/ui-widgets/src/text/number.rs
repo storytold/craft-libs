@@ -582,6 +582,12 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// refused and typed arithmetic still works; parsing remains unchanged (`NumberCodec::refuse_letters`).
     #[prop]
     refuse_letters: bool,
+    /// Text that is no number shows the field invalid while it is typed and commits as this value, in shown units,
+    /// instead of being dropped (`NumberCodec::unreadable_as`). With [`refuse_letters`](Self::refuse_letters) both `.`
+    /// and `,` still type. The mark the locale does not write is never a group mark, as with
+    /// [`strict_decimal`](Self::strict_decimal), so a decimal with it is unreadable and not a longer number.
+    #[prop]
+    unreadable_as: Option<f64>,
     /// Show, step and scrub from the bounded number without changing the binding or the gesture's original stored value.
     /// Relative text input still starts from that stored value, before display clamping.
     #[prop]
@@ -812,6 +818,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             commit_fractions: false,
             numeric_only: false,
             refuse_letters: false,
+            unreadable_as: None,
             clamp_display: false,
             keeps_on_rounding: false,
             truncate_display: None,
@@ -1351,7 +1358,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
         let codec = if let Some(places) = self.truncate_display { codec.truncate_display(places) } else { codec };
         let codec = if self.numeric_only { codec.numeric_only() } else { codec };
-        let codec = if self.refuse_letters { codec.refuse_letters() } else { codec };
+        let codec = match (self.refuse_letters, self.unreadable_as) {
+            (true, Some(_)) => codec.refuse_letters_but_marks(),
+            (true, None) => codec.refuse_letters(),
+            (false, _) => codec,
+        };
+        let codec = if let Some(value) = self.unreadable_as { codec.unreadable_as(value).strict_decimal() } else { codec };
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
         let codec = if self.strict_decimal { codec.strict_decimal() } else { codec };

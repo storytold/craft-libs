@@ -623,6 +623,10 @@ impl<V: NumberValue> Codec for Ruled<V> {
         self.unwritten(text).trim().is_empty()
     }
 
+    fn misreads(&self, text: &str) -> bool {
+        self.name_of(text).is_none() && self.inner.misreads(self.unwritten(text))
+    }
+
     /// A waiting entry stays as typed, so the commit after a Tab or a held press still clamps it and reports the range.
     fn rewrites(&self, text: &str) -> bool {
         !self.waits(text)

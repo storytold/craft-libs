@@ -246,6 +246,8 @@ pub struct CxCore<'a> {
     pub(crate) editor_inputs: Vec<(crate::contract::editor::Order, craft_behavior::EditorInput)>,
     /// The text part's draft is not a value of its codec.
     pub(crate) text_invalid: bool,
+    /// The text part's draft shows invalid though it parses (`Codec::misreads`).
+    pub(crate) text_misread: bool,
     /// The text part's `TextOptions::unparsed` while its draft does not parse: the refusal the pass reports when the
     /// binding gives none.
     pub(crate) text_unparsed: Option<crate::runtime::env::Message>,
