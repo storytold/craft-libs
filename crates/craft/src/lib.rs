@@ -40,6 +40,8 @@ pub use craft_audio_dsp as audio_dsp;
 pub use craft_automation as automation;
 #[cfg(feature = "avid-media-composer")]
 pub use craft_avid_media_composer as avid_media_composer;
+#[cfg(feature = "barcode")]
+pub use craft_barcode as barcode;
 pub use craft_behavior as behavior;
 #[cfg(feature = "ber")]
 pub use craft_ber as ber;

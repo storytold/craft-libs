@@ -213,8 +213,8 @@ pub const MIXER_COMBINATIONS: [Option<(f64, f64, f64)>; 13] = [
 /// The index of the first combination of each group (Dry, Moist, Wet, Very Wet); a separator goes above each.
 pub const MIXER_GROUP_STARTS: [usize; 4] = [1, 4, 7, 10];
 
-/// The percents a field of the bar holds, whether it takes input, whether it takes only digits, `-` and `%` as
-/// typed, the tooltip over the control, and whether a disabled field shows an empty field instead of its value, which
+/// The percents a field of the bar holds, whether it takes input, whether it takes only digits, `-`, `%` and the
+/// locale's decimal separator as typed, the tooltip over the control, and whether a disabled field shows an empty field instead of its value, which
 /// the Mixer Brush's Mix does while Wet is 0.
 struct Percents {
     range: RangeInclusive<f64>,
@@ -259,7 +259,7 @@ impl Percents {
         Percents { pointer_caret: on, ..self }
     }
 
-    /// The same percents, taking only digits, `-` and `%` as typed when `whole` is set.
+    /// The same percents, taking only digits, `-`, `%` and the locale's decimal separator as typed when `whole` is set.
     fn whole_typing(self, whole: bool) -> Self {
         Percents { whole, ..self }
     }
@@ -434,9 +434,9 @@ impl<'a, M: Value> PaintBar<'a, M> {
         self
     }
 
-    /// Whether Opacity and Flow take only digits, `-` and `%` as typed, so a letter or a decimal separator never
-    /// reaches them ("a7b" types as 7, "5.5" as 55). Off by default; Smoothing and the Mixer Brush's fields always
-    /// take any text.
+    /// Whether Opacity and Flow take only digits, `-`, `%` and the locale's decimal separator as typed, so a letter or
+    /// the other separator never reaches them: "a7b" types as 7, and with a decimal comma "5.5" as 55 while "5,5" rounds
+    /// to 6. Off by default; Smoothing and the Mixer Brush's fields always take any text.
     pub fn whole_percent_typing(mut self, on: bool) -> Self {
         self.whole_percent_typing = on;
         self

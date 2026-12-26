@@ -77,7 +77,7 @@ A dialog on the host is a `StackDialog`: the app builds the value, `open`s it, a
 
 Rules of the host:
 
-- One modal at a time: the newest open dialog takes the input. `open_child` opens a dialog over its parent; it closes with the parent.
+- One modal at a time: the newest open dialog takes the input. `open_child` opens a dialog over its parent; it closes with the parent. Over a parent in an OS window of its own (`viewport`), it shows in that window.
 - One open dialog per type and `StackDialog::instance`. Opening a second one cancels the first and drops its untaken result. `open_unless_open` refuses while one is open.
 - A result stays until it is taken or a dialog of the same type and instance opens.
 - `enqueue` queues a startup modal by `StartupStage` (recovery, first-launch offer, warning, update). Each opens when no modal dialog is open, one at a time; a modeless dialog stays open beside it.

@@ -12,7 +12,7 @@ use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::primitives::MixedMark;
 use craft_ui::runtime::env::Direction;
-use craft_ui::testing::pointer::moved;
+use craft_ui::testing::pointer::{moved, press};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, Ui, Vec2, vec2};
 
@@ -877,4 +877,116 @@ fn a_mixed_pair_well_shows_the_mark_it_is_given() {
             assert!(marks[0].distance(asked.center()) < 1.0, "the front well's question mark is in its middle");
         }
     }
+}
+
+/// A press moved off its well and let go over the other well or outside the pair reports that well as `released_away`
+/// and is no click; a click, and a press let go elsewhere on its own well, report no release away. A well that drags a
+/// payload reports its drop only.
+#[trial]
+fn a_press_released_off_its_well_reports_the_pressed_well() {
+    for drags in [false, true] {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let seen = log.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let wells = [PairWell::new("Fore", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Back", Srgba::WHITE)];
+            let pair = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false);
+            let (clicked, away) = if drags {
+                let out = pair.drags([Some(1u8), Some(2)]).show(ui);
+                (out.clicked, out.released_away)
+            } else {
+                let out = pair.show(ui);
+                (out.clicked, out.released_away)
+            };
+            if clicked.is_some() || away.is_some() {
+                seen.borrow_mut().push((clicked, away));
+            }
+        });
+        fixture.room(vec2(200.0, 200.0)).settle();
+        let wells = fixture.by_role(Role::RADIO_BUTTON);
+        let (primary, secondary) = (wells[0].rect, wells[1].rect);
+        let outside = egui::pos2(190.0, 190.0);
+        let mut drag = |from: egui::Pos2, to: egui::Pos2| {
+            fixture.drag_at(from, to - from);
+            std::mem::take(&mut *log.borrow_mut())
+        };
+        let away = |well| if drags { vec![] } else { vec![(None, Some(well))] };
+        assert_eq!(drag(in_primary(primary), outside), away(Well::Primary));
+        assert_eq!(drag(in_secondary(secondary), outside), away(Well::Secondary));
+        assert_eq!(drag(in_primary(primary), in_secondary(secondary)), away(Well::Primary), "over the other well");
+        // The wells overlap: there the pointer is on the front one, whichever well's square it is in.
+        assert_eq!(drag(in_secondary(secondary), primary.intersect(secondary).center()), away(Well::Secondary), "under the front well");
+        assert_eq!(drag(primary.lerp_inside(vec2(0.1, 0.1)), primary.lerp_inside(vec2(0.9, 0.9))), vec![], "on its own well");
+        fixture.click_at(in_primary(primary));
+        fixture.settle();
+        assert_eq!(*log.borrow(), vec![(Some(Well::Primary), None)], "a click");
+    }
+}
+
+/// A press on the shown part of a clipped well that ends where the clip hides the well is let go away from it.
+#[trial]
+fn a_press_released_on_the_clipped_part_of_its_well_is_released_away() {
+    let (clip, away) = (Rc::new(Cell::new(Rect::EVERYTHING)), Rc::new(Cell::new(None)));
+    let (shown, seen) = (clip.clone(), away.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_clip_rect(shown.get().intersect(ui.clip_rect()));
+        let wells = [PairWell::new("Fore", Srgba::BLACK), PairWell::new("Back", Srgba::WHITE)];
+        let out = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+        seen.set(seen.get().or(out.released_away));
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let well = fixture.by_role(Role::RADIO_BUTTON)[0].rect;
+    let (from, to) = (well.lerp_inside(vec2(0.2, 0.1)), well.lerp_inside(vec2(0.2, 0.9)));
+    fixture.drag_at(from, to - from);
+    assert_eq!(away.get(), None, "the whole well shows");
+    clip.set(Rect::everything_above(well.center().y));
+    fixture.settle();
+    fixture.drag_at(from, to - from);
+    assert_eq!(away.get(), Some(Well::Primary), "the clip hides the well's lower half");
+}
+
+/// A payload drag whose well turns mixed on the way, and so offers its payload no more, still ends as a drag: no release
+/// away.
+#[trial]
+fn a_payload_drag_that_turns_its_well_mixed_reports_no_release_away() {
+    let (mixed, started, away) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+    let (is_mixed, seen_start, seen_away) = (mixed.clone(), started.clone(), away.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let fore = if is_mixed.get() { Mixed::Mixed } else { Mixed::Same(Srgba::BLACK) };
+        let wells = [PairWell::new("Fore", fore), PairWell::new("Back", Srgba::WHITE)];
+        let pair = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false);
+        let out = pair.drags([Some(1u8), None]).accepts(|_, _| true).show(ui);
+        seen_start.set(seen_start.get() || out.over.is_some());
+        seen_away.set(seen_away.get().or(out.released_away));
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let wells = fixture.by_role(Role::RADIO_BUTTON);
+    let (from, over) = (in_primary(wells[0].rect), in_secondary(wells[1].rect));
+    fixture.drag_hold_at(from, over - from);
+    assert!(started.get(), "the payload is dragged over the other well");
+    mixed.set(true);
+    fixture.frame(vec![moved(egui::pos2(190.0, 190.0))]);
+    fixture.release_at(egui::pos2(190.0, 190.0));
+    assert_eq!(away.get(), None);
+}
+
+/// A press whose well turns mixed before it moves past slop drags no payload, so its release away is reported.
+#[trial]
+fn a_well_that_turns_mixed_before_its_drag_reports_its_release_away() {
+    let (mixed, away) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+    let (is_mixed, seen) = (mixed.clone(), away.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let fore = if is_mixed.get() { Mixed::Mixed } else { Mixed::Same(Srgba::BLACK) };
+        let wells = [PairWell::new("Fore", fore), PairWell::new("Back", Srgba::WHITE)];
+        let out = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false).drags([Some(1u8), None]).show(ui);
+        seen.set(seen.get().or(out.released_away));
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let from = in_primary(fixture.by_role(Role::RADIO_BUTTON)[0].rect);
+    let outside = egui::pos2(190.0, 190.0);
+    fixture.frame(vec![moved(from)]);
+    fixture.frame(vec![press(from)]);
+    mixed.set(true);
+    fixture.frame(vec![moved(outside)]);
+    fixture.release_at(outside);
+    assert_eq!(away.get(), Some(Well::Primary));
 }

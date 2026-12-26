@@ -567,6 +567,12 @@ impl<P> DockPlacement<P> {
     pub fn column(after: bool) -> Self {
         Self::Column { after }
     }
+
+    /// Builds [`DockPlacement::SplitSized`]: the new split takes `size`, and the enclosing split that gives the room takes
+    /// `outer`.
+    pub fn split_sized(zone: DockSide, size: SplitSize, outer: SplitSize) -> Self {
+        Self::SplitSized { zone, size, outer }
+    }
 }
 
 impl<P> DockPlacement<P> {

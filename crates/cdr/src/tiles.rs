@@ -1,11 +1,11 @@
-//! Places a fill of repeated tiles (R89) on the shape that carries it: the tiles start at the
+//! Places a fill of repeated tiles (R89, R107) on the shape that carries it: the tiles start at the
 //! bottom left corner of the shape's box in the drawing, and keep upright however the shape is
 //! turned.
 
 use crate::Warning;
 use crate::geometry::{corner_radii, turns};
 use crate::model::{Geometry, Matrix, Object, Path, Pt, Raster, Segment};
-use crate::records::TileSize;
+use crate::records::{Part, TileSize};
 use crate::riff::push;
 
 /// The box of a shape or its first tile is past what an f64 holds.
@@ -76,12 +76,31 @@ pub(crate) fn settle(objects: &mut [Object], warn: &mut Vec<Warning>) {
             }
             Object::Image(_) | Object::Text(_) => continue,
         };
-        let Some(t) = &mut s.tiles else { continue };
-        match start(t.size, t.transforms, &s.geometry, &s.matrix, warn) {
-            Some(tile) => t.matrix = place(tile, &t.raster),
-            None => s.tiles = None,
+        if let Some(t) = &mut s.tiles {
+            match start(t.size, t.transforms, &s.geometry, &s.matrix, warn) {
+                Some(tile) => t.matrix = place(tile, &t.raster),
+                None => s.tiles = None,
+            }
+        }
+        if let Some(t) = &mut s.vector_tiles {
+            match start(t.size, t.transforms, &s.geometry, &s.matrix, warn).and_then(|tile| fit(tile, t.part, warn)) {
+                Some(matrix) => t.matrix = matrix,
+                None => s.vector_tiles = None,
+            }
         }
     }
+}
+
+/// The matrix that shows `part` of a drawing on the tile [`start`] gave (R107), or `None`, with the
+/// unsupported-fills warning, for one past what an f64 holds.
+pub(crate) fn fit([left, top, w, h]: [f64; 4], [x0, y0, x1, y1]: Part, warn: &mut Vec<Warning>) -> Option<Matrix> {
+    let (sx, sy) = (w / (x1 - x0), h / (y1 - y0));
+    let m = [sx, 0.0, 0.0, sy, left - x0 * sx, top - y1 * sy];
+    if m.iter().all(|v| v.is_finite()) {
+        return Some(Matrix(m));
+    }
+    push(warn, Warning::UnsupportedFills);
+    None
 }
 
 /// The matrix that shows `raster` on the tile [`start`] gave.
@@ -91,6 +110,17 @@ pub(crate) fn place([left, top, w, h]: [f64; 4], raster: &Raster) -> Matrix {
 
 /// The box of `g` as `m` places it: left, bottom, right and top. `None` for an empty path.
 fn bounds(g: &Geometry, m: &Matrix) -> Result<Option<[f64; 4]>, TooFar> {
+    let b = measure(g, m);
+    if b.too_far { Err(TooFar) } else { Ok(b.sides) }
+}
+
+/// The box [`bounds`] gives, also for a shape past what an f64 holds: its sides may then be
+/// infinite, and a coordinate that is not a number reaches nowhere.
+pub(crate) fn reach(g: &Geometry, m: &Matrix) -> Option<[f64; 4]> {
+    measure(g, m).sides
+}
+
+fn measure(g: &Geometry, m: &Matrix) -> Bounds {
     let mut b = Bounds::default();
     match g {
         Geometry::Path(p) => path_bounds(p, m, &mut b),
@@ -109,7 +139,7 @@ fn bounds(g: &Geometry, m: &Matrix) -> Result<Option<[f64; 4]>, TooFar> {
         }
         Geometry::Ellipse { w, h } => ellipse_bounds(Pt { x: w / 2.0, y: h / 2.0 }, w / 2.0, h / 2.0, m, &mut b),
     }
-    if b.too_far { Err(TooFar) } else { Ok(b.sides) }
+    b
 }
 
 /// The quarter circle of radius `r` that rounds `corner`, where `out_x` and `out_y` (1 or -1) point
@@ -318,6 +348,16 @@ mod tests {
         let rect = Geometry::Rect { w: 10.0, h: 1.0, radii: [0.0; 4] };
         assert!(first(size, &rect, &wide).is_ok_and(|t| t.is_some()));
         assert_eq!(first(TileSize::Share(3.0, 1.0), &rect, &wide), Err(TooFar));
+    }
+
+    #[test]
+    fn a_part_of_a_drawing_spans_its_tile() {
+        let mut warn = Vec::new();
+        assert_eq!(fit([1.0, 8.0, 4.0, 6.0], [-1.0, 2.0, 1.0, 4.0], &mut warn), Some(Matrix([2.0, 0.0, 0.0, 3.0, 3.0, -4.0])));
+        assert!(warn.is_empty(), "{warn:?}");
+        // The tile's width is a number, a thousand times it is not.
+        assert_eq!(fit([0.0, 6.0, f64::MAX, 6.0], [0.0, 0.0, 0.001, 1.0], &mut warn), None);
+        assert_eq!(warn, vec![Warning::UnsupportedFills]);
     }
 
     #[test]

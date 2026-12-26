@@ -62,7 +62,7 @@ use craft_behavior::edit_history::Step;
 use craft_keymap::{Chord, Overrides};
 use egui::{Context, Id, ViewportId};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -90,8 +90,9 @@ impl AppCatalog {
     /// context scope, so the app could never fire it.
     pub fn new(defs: Vec<CommandDef>, generation: u64) -> Result<Self, CommandDefError> {
         let mut index = HashMap::with_capacity(defs.len());
+        let contexts = context_scopes();
         for (at, def) in defs.iter().enumerate() {
-            if is_context_scope(&def.scope) {
+            if contexts.contains(def.scope.as_str()) {
                 return Err(CommandDefError::NotApp { command: def.command.id.clone() });
             }
             registry::index_id(&mut index, &def.command.key_text(), at)?;
@@ -152,12 +153,10 @@ impl AppCatalog {
     }
 }
 
-/// Whether `scope` is a context scope of a linked set: one its momentary commands hold or one it types in.
-fn is_context_scope(scope: &Scope) -> bool {
-    let name = scope.as_str();
-    registry::sets()
-        .iter()
-        .any(|set| set.typing.is_some_and(|typing| typing.name() == name) || (set.holds)().iter().any(|(_, held)| held.name() == name))
+/// The context scopes of the linked sets: those their momentary commands hold and those they type in.
+fn context_scopes() -> HashSet<&'static str> {
+    let sets = registry::sets();
+    sets.iter().flat_map(|set| set.typing.into_iter().chain((set.holds)().into_iter().map(|(_, held)| held))).map(|scope| scope.name()).collect()
 }
 
 /// A typed set of commands, written by `#[derive(CommandSet)]`.
@@ -964,6 +963,17 @@ pub fn holds(ctx: &Context, layer: LayerKey, rect: egui::Rect, commands: &Arc<[C
     }
 }
 
+/// Records, for [`shown`], a control that shows a command it is not bound to, at `rect` in `ui`'s layer: the button of
+/// a tool group, which wears the tool it shows. `behind` are the commands its popup holds, reported as a holder's.
+/// Neither is reported while `ui`'s clip cuts the control off.
+pub fn shows_group(ui: &egui::Ui, rect: egui::Rect, label: Label, face: &Arc<CommandRef>, behind: &Arc<[CommandRef]>) {
+    let (ctx, layer, clip) = (ui.ctx(), ui.layer_id(), crate::runtime::Clip::new(ui.clip_rect()));
+    if !behind.is_empty() {
+        register_shown(ctx, layer, rect, label.clone(), ShownCommands::Held(Arc::clone(behind)), Some(clip));
+    }
+    register_shown(ctx, layer, rect, label, ShownCommands::Bound(Arc::clone(face)), Some(clip));
+}
+
 /// Records a bound component and the clip it must lie wholly inside.
 /// A replay reevaluates that condition before registering the command
 /// as shown for the pass and viewport.
@@ -998,6 +1008,12 @@ pub fn shown_commands(ctx: &Context) -> Vec<Arc<CommandRef>> {
 /// Where `command` was shown in the last pass: a bound component's clipped rect or a holder's rect. `None` unless it
 /// was wholly in view and not under another window.
 pub fn shown(ctx: &Context, command: &CommandRef) -> Option<Shown> {
+    shown_all(ctx, command).into_iter().next()
+}
+
+/// Every place [`shown`] can answer with, in registration order: a menu command that a panel's button runs too is shown
+/// by the button and held by its menu's title.
+pub fn shown_all(ctx: &Context, command: &CommandRef) -> Vec<Shown> {
     let viewport = pass::current_viewport(ctx);
     let top_cover = overlay::top_modal_in(ctx, viewport).and_then(|top| top.cover);
     // A fact inside the canvas a stack of modals keeps open is under none of their covers; elsewhere only the top
@@ -1014,8 +1030,9 @@ pub fn shown(ctx: &Context, command: &CommandRef) -> Option<Shown> {
     let showing: Vec<ShownFact> = Facts::<ShownFact>::with_last_pass(ctx, |facts| facts.iter().filter(|fact| fact.shows(command)).cloned().collect());
     showing
         .into_iter()
-        .find(|fact| !areas::rects_over(ctx, fact.layer, &scrims(fact.rect)).iter().any(|over| over.intersects(fact.rect)))
+        .filter(|fact| !areas::rects_over(ctx, fact.layer, &scrims(fact.rect)).iter().any(|over| over.intersects(fact.rect)))
         .map(|fact| Shown { rect: fact.rect, viewport, label: fact.label, holder: matches!(fact.commands, ShownCommands::Held(_)) })
+        .collect()
 }
 
 /// Where a command was shown, from [`shown`].

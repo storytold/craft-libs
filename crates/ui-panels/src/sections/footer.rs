@@ -800,11 +800,12 @@ impl EnvValue for ArmedFor {
     }
 }
 
-/// What a footer with armed buttons keeps between frames: the seconds it has been shown, the frame it last was, and
-/// the host's dialog it was shown for.
+/// What a footer with armed buttons keeps between frames: the seconds it has been shown, whether the time since its last
+/// pass counts, the frame it last was, and the host's dialog it was shown for.
 #[derive(Clone, Copy, Default)]
 struct Arming {
     shown: f64,
+    counting: bool,
     frame: Option<u64>,
     dialog: Option<Id>,
 }
@@ -1514,7 +1515,8 @@ impl Component for FooterBar {
 
     /// Counts the seconds the footer has been shown in the focused window, for the buttons with an `armed_after`. A
     /// pass adds its own elapsed time, which is zero on a frame's later passes; a pointer button, Enter or Space held
-    /// before every button armed holds the count.
+    /// before every button armed holds the count. An idle window draws no frames, so the time before a pass counts only
+    /// when the pass before it showed the footer in the focused window with nothing held and the focus stayed since.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(longest) = self.arms.iter().copied().reduce(f64::max) else { return };
         let ctx = cx.ctx.clone();
@@ -1522,21 +1524,26 @@ impl Component for FooterBar {
             return;
         }
         let Some(pass) = frame::running(&ctx) else { return };
-        let focused = WindowHost::of(&ctx).facts(pass.viewport).is_some_and(|facts| facts.focused);
+        let focused = WindowHost::of(&ctx).focused(pass.viewport);
         let held =
             !crate::runtime::pointer::frame(&ctx).buttons.is_empty() || keys::held(&ctx).iter().any(|key| matches!(key, Key::Enter | Key::Space));
         let dialog = crate::runtime::overlay::running_dialog(&ctx);
         let arming = cx.keep::<Arming>();
         // A host's next dialog shown in the same place with the same ids waits its own delay.
         let continues = arming.dialog == dialog && arming.frame.is_some_and(|last| pass.frame_nr == last || pass.frame_nr == last + 1);
-        if !(continues && focused) {
+        // A window that drew nothing while it was away reports the focus it lost and got back in one pass.
+        let lost_focus = crate::runtime::pointer::with_pass_pointer(&ctx, |pointer| pointer.focus_lost);
+        if !continues || !focused || lost_focus {
             arming.shown = 0.0;
+            arming.counting = false;
         }
         arming.frame = Some(pass.frame_nr);
         arming.dialog = dialog;
-        if focused && !(held && arming.shown < longest) {
+        let counts = focused && !(held && arming.shown < longest);
+        if counts && arming.counting {
             arming.shown += pass.elapsed;
         }
+        arming.counting = counts;
         self.armed_for = arming.shown;
         if let Some(next) = self.arms.iter().copied().filter(|seconds| *seconds > self.armed_for).reduce(f64::min) {
             frame::request_repaint_after(&ctx, next - self.armed_for);
