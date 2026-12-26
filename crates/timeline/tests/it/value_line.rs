@@ -805,6 +805,8 @@ fn a_pen_click_near_a_line_end_between_frames_adds_its_key_on_the_line() {
             {
                 let mut model = model.borrow_mut();
                 model.on_track = on_track;
+                // tall enough for a name band above the line's band
+                model.height = Some(90.0);
                 model.view = TimeView::new(seconds(CLIP_START - 0.05), points_per_second);
                 model.keys = if occupied { taken.map(|at| ValueKey::new(at, LEVEL)).to_vec() } else { Vec::new() };
                 model.points = std::iter::once((first, LEVEL))
@@ -836,7 +838,11 @@ fn a_pen_click_near_a_line_end_between_frames_adds_its_key_on_the_line() {
                     let case = format!("track {on_track}, height {y}, click at {inside:?}");
                     match sets(&seen.borrow()).as_slice() {
                         [] if occupied => {}
-                        [ValueLineEdit::AddKey { at, .. }] if !occupied => {
+                        [ValueLineEdit::AddKey { at, position, .. }] if !occupied => {
+                            // above the line's band, so on the name band: the key is at the top
+                            if !on_track && y < clip.top() + 4.0 {
+                                assert!(*position >= 1.0, "{case}: a name band click adds at the top: {position}");
+                            }
                             assert!(*at >= first && *at <= last, "{case}: the key is on the line, {first:?} to {last:?}: {at:?}");
                             assert_eq!(rate.snap_nearest(*at), *at, "{case}: the key is on a frame: {at:?}");
                         }
@@ -849,6 +855,22 @@ fn a_pen_click_near_a_line_end_between_frames_adds_its_key_on_the_line() {
                 }
             }
         }
+    }
+}
+
+/// Regression: a track's line is hit a few points past its end, and a track takes keys there. A Pen click on the line's
+/// height just past the end adds its key past the end, as a click above it in the lane does, not on the end.
+#[trial]
+fn a_pen_click_just_past_a_track_lines_end_adds_its_key_past_the_end() {
+    let (mut fixture, model, seen) = panel();
+    model.borrow_mut().on_track = true;
+    seen.borrow_mut().tool = TimelineTool::Pen;
+    fixture.settle();
+    let line = fixture.by_label("Track volume").expect("the track's line is shown").rect;
+    fixture.click_at(pos2(line.right() + 3.0, line.center().y));
+    match sets(&seen.borrow()).as_slice() {
+        [ValueLineEdit::AddKey { at, .. }] => assert!(*at > seconds(CLIP_END), "the key is past the line's end: {at:?}"),
+        other => panic!("one click past the end adds one key: {other:?}"),
     }
 }
 

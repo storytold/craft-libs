@@ -7,7 +7,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-timeline: a click near a value line's end adds a key on the line
 
 - A line end between two frames (an audio clip edited on samples) no longer puts a clicked key on the frame outside
-  the line: a click within the line's times adds its key within them.
+  the line: a click within the line's times adds its key within them. A click past a track's or the strip's line still
+  adds its key at its own frame.
 - A Pen or Draw click on a clip's body or name band adds nothing where a key already stands at that frame, as a click
   on the line or in a track's band does.
 

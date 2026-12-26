@@ -898,7 +898,7 @@ impl<'a> ValueLine<'a> {
                 }
                 PressPhase::Release { start, click: true, .. } if !add_key => events.passed = Some((press.mods, start.origin)),
                 PressPhase::Release { start, click: true, .. } if start.clicks < 2 => {
-                    let at = self.added_at(axis, start.origin.x);
+                    let at = self.added_on_line(axis, start.origin.x);
                     // At high zoom a click outside the handle can still snap to its frame.
                     // DeleteKey is only a valid inverse if this edit creates a new key.
                     if keys.binary_search_by_key(&at, |key| key.at).is_ok() {
@@ -1010,8 +1010,14 @@ impl<'a> ValueLine<'a> {
         at.max(lo).min(hi)
     }
 
-    /// [`added_at`](Self::added_at) for a click off the line, on a clip or in a band: only a click within the line's
-    /// times is kept on it, and one before or past the line adds its key at its own frame.
+    /// The time a click on the line itself adds a key at. A clip hides keys past its line, so its line keeps every click
+    /// on it. A track's or the strip's line takes keys past its ends, where the line is still hit, as its band does.
+    fn added_on_line(&self, axis: &TimeAxis, x: f32) -> Tick {
+        if self.spans_band() { self.added_off_line(axis, x) } else { self.added_at(axis, x) }
+    }
+
+    /// [`added_at`](Self::added_at) for a click on a clip off its line, in a band, or on a track's or the strip's line:
+    /// only a click within the line's times is kept on it, and one before or past the line adds its key at its own frame.
     fn added_off_line(&self, axis: &TimeAxis, x: f32) -> Tick {
         let t = axis.tick_at(x, self.band.left());
         match (self.info.points.first(), self.info.points.last()) {
