@@ -400,6 +400,35 @@ fn vml_gradient_colors_keep_both_endpoints() {
     assert_eq!(g.stops.len(), craft_wordmodel::wordart::MAX_STOPS, "{:?}", g.stops);
     assert!(g.stops.iter().any(|s| (s.pos - 80.0).abs() < 0.01), "the 80% stop is kept: {:?}", g.stops);
     assert_eq!(g.stops.last().map(|s| (s.pos, s.color)), Some((100.0, Rgb(0x00, 0x00, 0xFF))), "{:?}", g.stops);
+
+    // A full list that already ends at 100% keeps its 100% entry: the room for the 0% end comes
+    // from an intermediate stop, not from dropping the list's own 100% end.
+    let colors: Vec<String> = (1..=10).map(|i| format!("{}% #00FF00", i * 10)).collect();
+    let markup = format!(
+        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="{}"/></v:background></w:background>"#,
+        colors.join(";")
+    );
+    let g = read_markup(&markup).settings.page_gradient.expect("gradient");
+    assert_eq!(g.stops.len(), craft_wordmodel::wordart::MAX_STOPS, "{:?}", g.stops);
+    assert_eq!(g.stops.first().map(|s| s.pos), Some(0.0), "the 0% end is added: {:?}", g.stops);
+    assert_eq!(g.stops.last().map(|s| (s.pos, s.color)), Some((100.0, Rgb(0x00, 0xFF, 0x00))), "the list's 100% end stays: {:?}", g.stops);
+}
+
+/// A tiled page background's own `size`, `origin` and `position` — WordCraft #7281 — are beyond
+/// what the model holds, so they sit in the fill's extras and a no-edit save writes them back.
+#[test]
+fn a_tiled_picture_background_keeps_its_size_origin_and_position() {
+    let markup = r#"<w:background><v:background><v:fill r:id="rIdImg" type="tile" size="48pt,24pt" origin="0.25,0.25" position="0.1,0.1" o:title="Paper"/></v:background></w:background>"#;
+    let d = craft_docx::read(&package(markup, &[("rIdImg", "image", "media/paper.png")], &[("word/media/paper.png", &png())])).expect("read");
+    let extra = &d.settings.page_fill_extra;
+    for (name, value) in [("size", "48pt,24pt"), ("origin", "0.25,0.25"), ("position", "0.1,0.1")] {
+        assert!(extra.attrs.contains(&(name.to_string(), value.to_string())), "{name} kept: {:?}", extra.attrs);
+    }
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    for attr in [r#"size="48pt,24pt""#, r#"origin="0.25,0.25""#, r#"position="0.1,0.1""#] {
+        assert!(fill.contains(attr), "{attr} written back: {fill}");
+    }
 }
 
 /// A pattern is written as Word writes one: an 8 × 8 one-bit BMP of the preset, its set bits the

@@ -607,13 +607,20 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
         listed
     } else if from_colors {
         let mut stops = listed;
-        // Keep room only for the ends that are not already in the list.
-        let missing = usize::from(stops.first().is_none_or(|s| s.pos > 0.0)) + usize::from(stops.last().is_none_or(|s| s.pos < 100.0));
-        stops.truncate(MAX_STOPS.saturating_sub(missing));
-        if stops.first().is_none_or(|s| s.pos > 0.0) {
+        // The ends the list itself holds stay; the room for the ones it does not carry comes
+        // from the stops in between, so an end is never dropped for an intermediate.
+        let holds_start = stops.first().is_some_and(|s| s.pos <= 0.0);
+        let holds_end = stops.last().is_some_and(|s| s.pos >= 100.0);
+        let interior = stops.len().saturating_sub(usize::from(holds_start) + usize::from(holds_end));
+        let excess = interior.saturating_sub(MAX_STOPS.saturating_sub(2));
+        if excess > 0 {
+            let end = stops.len() - usize::from(holds_end);
+            stops.drain(end - excess..end);
+        }
+        if !holds_start {
             stops.insert(0, stop(0.0, ending[0]));
         }
-        if stops.last().is_none_or(|s| s.pos < 100.0) {
+        if !holds_end {
             stops.push(stop(100.0, ending[1]));
         }
         stops
