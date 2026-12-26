@@ -6465,6 +6465,7 @@ fn a_popup_slider_removed_during_its_drag_commits_it_and_comes_back_closed() {
             let field = NumberField::new("Amount", Bind::bound(&mut value)).range(0.0..=100.0).popup_slider_escape(escape);
             let field = if host_removed.get() { field } else { field.popup_slider(0.0..=100.0) };
             let shown = field.show(ui);
+            assert!(!shown.slid || !shown.edit.events.is_empty(), "a pass without an edit reports no slider edit, restores={restores}");
             host_slid.set(host_slid.get() || shown.slid);
             let ended = |event: &&EditEvent<_>| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. });
             host_ends.borrow_mut().extend(shown.edit.events.iter().filter(ended).map(|event| (event.clone(), shown.slid)));

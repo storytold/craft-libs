@@ -2492,9 +2492,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             .flatten()
             .map(|before| self.range_alert(before, Some(before)));
         NumberOutput {
+            // The slider's gesture can stay open over passes in which it edits nothing.
+            slid: self.slid && !edit.events.is_empty(),
             edit,
             stepped: self.step_ran,
-            slid: self.slid,
             preset: self.picked,
             preset_preview: self.preset_preview,
             typed_unit: committed.and_then(|note| note.unit).and_then(UnitKind::from_tag),
