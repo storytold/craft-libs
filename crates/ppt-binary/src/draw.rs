@@ -29,6 +29,11 @@ pub mod prop {
     pub const VERTICES: u16 = 0x0145;
     pub const SEGMENT_INFO: u16 = 0x0146;
     pub const ADJUST_VALUE: u16 = 0x0147;
+    pub const GTEXT_UNICODE: u16 = 0x00C0;
+    pub const GTEXT_ALIGN: u16 = 0x00C2;
+    pub const GTEXT_SIZE: u16 = 0x00C3;
+    pub const GTEXT_FONT: u16 = 0x00C5;
+    pub const GTEXT_BOOLS: u16 = 0x00FF;
     pub const FILL_TYPE: u16 = 0x0180;
     pub const FILL_COLOR: u16 = 0x0181;
     pub const FILL_OPACITY: u16 = 0x0182;

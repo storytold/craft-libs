@@ -652,6 +652,11 @@ impl<'a> Ctx<'a> {
         }
         if let Some(block) = self.text_block(raw, scope) {
             s.text = Some(self.text_body(&block, scope, &props));
+        } else if let Some(body) = self.word_art(raw.shape_type, &props, s.fill.as_ref(), s.line.as_ref()) {
+            // WordArt draws its fill and line on the letters, not on the shape's box.
+            s.text = Some(body);
+            s.fill = Some(Fill::None);
+            s.line = Some(Line::none());
         } else if ph.is_some() {
             // An empty placeholder draws nothing (its prompt shows only while editing).
             s.text = Some(TextBody::default());
@@ -881,6 +886,61 @@ impl<'a> Ctx<'a> {
             ..Default::default()
         };
         TextBody { body, paragraphs: self.paragraphs(block, scope), ..Default::default() }
+    }
+
+    /// A WordArt shape's text: the geometry-text properties' string, font, size and style, with the
+    /// shape's fill and line on the letters and the shape type's text warp. `None` for another
+    /// shape, or a WordArt with no text.
+    fn word_art(&self, shape_type: u16, props: &Props, fill: Option<&Fill>, line: Option<&Line>) -> Option<TextBody> {
+        if !geom::is_word_art(shape_type) {
+            return None;
+        }
+        let text = props.string(prop::GTEXT_UNICODE)?;
+        // Bold, italic and underline are bits 5, 4 and 3 of the geometry-text bools, each with
+        // its fUse bit 16 above ([MS-ODRAW] §2.3.22.10).
+        let flag = |bit| props.flag(prop::GTEXT_BOOLS, bit).unwrap_or(false);
+        // The size is 16.16 points, 36 when the file says none ([MS-ODRAW] §2.3.22.4).
+        let size = props.fixed(prop::GTEXT_SIZE).filter(|s| (1.0..=4000.0).contains(s)).unwrap_or(36.0);
+        let run = RunProps {
+            font: props.string(prop::GTEXT_FONT),
+            size: Some(size),
+            bold: Some(flag(5)),
+            italic: Some(flag(4)),
+            underline: Some(if flag(3) { "sng" } else { "none" }.into()),
+            fill: fill.filter(|f| !f.is_none()).cloned(),
+            outline: line.filter(|l| l.fill.as_ref().is_some_and(|f| !f.is_none())).cloned(),
+            ..Default::default()
+        };
+        let align = match props.get(prop::GTEXT_ALIGN) {
+            Some(2) => Align::Left,
+            Some(3) => Align::Right,
+            _ => Align::Center,
+        };
+        // Lines are separated by CR; control characters other than tab are dropped.
+        let mut paragraphs = vec![];
+        for part in text.replace("\r\n", "\r").split(['\r', '\n']) {
+            if !text::take_text_item(&self.text_items) {
+                break;
+            }
+            let part: String = part.chars().filter(|&c| c >= ' ' || c == '\t').collect();
+            let mut para = Paragraph { props: ParaProps { align: Some(align), ..Default::default() }, end_props: run.clone(), ..Default::default() };
+            para.runs.push(Run::with(part, run.clone()));
+            para.normalize();
+            paragraphs.push(para);
+        }
+        let body = BodyProps {
+            inset_l: Some(0.0),
+            inset_t: Some(0.0),
+            inset_r: Some(0.0),
+            inset_b: Some(0.0),
+            anchor: Some(TextAnchor::Middle),
+            anchor_ctr: Some(true),
+            wrap: Some(false),
+            autofit: Some(AutoFit::None),
+            warp: geom::text_warp(shape_type).map(Into::into),
+            ..Default::default()
+        };
+        Some(TextBody { body, paragraphs, ..Default::default() })
     }
 
     fn paragraphs(&self, block: &TextBlock, scope: &Scope) -> Vec<Paragraph> {
