@@ -3967,10 +3967,12 @@ fn a_right_click_in_the_rename_field_opens_its_edit_menu_and_keeps_the_rename() 
     right_click(&mut fixture);
     assert!(fixture.by_label("Select All").is_some(), "the edit menu opens over the field: {:?}", seen.borrow());
     assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::ContextMenu(_))), "the row asks for no menu: {:?}", seen.borrow());
+    assert_eq!(fixture.tree().value(field), Some("Cover"), "the typed name stays in the field under the menu");
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert!(fixture.by_label("Select All").is_none(), "Escape closes the menu");
     assert_eq!(egui_focused(fixture.ctx()), Some(field), "the field has the focus back");
     assert!(!ended(&seen), "the rename still runs: {:?}", seen.borrow());
+    assert_eq!(fixture.tree().value(field), Some("Cover"), "the typed name stays in the field after the menu closes");
 
     right_click(&mut fixture);
     let all = fixture.by_label("Select All").expect("the edit menu opens again");
