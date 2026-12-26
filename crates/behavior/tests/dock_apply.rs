@@ -226,6 +226,8 @@ fn until_saved_workspaces_keep_only_the_current_edit_and_saved_changes() {
     assert_eq!(set.rename("edit", "Cut"), Err(WorkspaceError::BuiltinKeepsName));
     assert_eq!(set.rename(&mine, "other"), Err(WorkspaceError::NameTaken), "another saved workspace has the name");
     assert_eq!(set.rename(&mine, "Color"), Err(WorkspaceError::NameTaken), "a built-in has the name");
+    set.reserved = vec!["Focus Room".to_owned()];
+    assert_eq!(set.check_name(" focus room"), Err(WorkspaceError::NameTaken), "the app reserves the name");
     set.rename(&mine, "Mine Too").unwrap();
     assert_eq!(set.find(&mine).map(|w| w.name.as_str()), Some("Mine Too"));
     assert_eq!(set.current, other, "a rename leaves the current workspace current");
