@@ -6,7 +6,8 @@ pub struct UnsupportedComponents(pub u8);
 
 /// Convert grayscale, RGB or CMYK samples to opaque RGBA, ignoring incomplete trailing pixels.
 pub fn to_rgba8(samples: &[u8], components: u8) -> Result<Vec<u8>, UnsupportedComponents> {
-    let mut rgba = Vec::with_capacity(samples.len().saturating_mul(4));
+    let pixels = samples.len() / usize::from(components.max(1));
+    let mut rgba = Vec::with_capacity(pixels.saturating_mul(4));
     match components {
         1 => {
             for &gray in samples {
@@ -33,6 +34,18 @@ pub fn to_rgba8(samples: &[u8], components: u8) -> Result<Vec<u8>, UnsupportedCo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The buffer a caller keeps is about the size of the picture. It was three times that for RGB and four for CMYK.
+    #[test]
+    fn the_pixels_take_no_more_memory_than_they_need() -> Result<(), UnsupportedComponents> {
+        for components in [1, 3, 4] {
+            let rgba = to_rgba8(&vec![0; 640 * 480 * usize::from(components)], components)?;
+            assert_eq!(rgba.len(), 640 * 480 * 4);
+            assert!(rgba.capacity() < 2 * rgba.len(), "{components} components: {} bytes for {}", rgba.capacity(), rgba.len());
+        }
+        Ok(())
+    }
+
     #[test]
     fn gray_rgb_and_cmyk_conversion_matches_integer_rules() -> Result<(), UnsupportedComponents> {
         assert_eq!(to_rgba8(&[12], 1)?, [12, 12, 12, 255]);
