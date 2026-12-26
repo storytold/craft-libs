@@ -578,6 +578,22 @@ fn transparency_setting_keeps_shadows_glows_bevel_and_satin() {
 }
 
 #[test]
+fn gradient_and_directional_feathers_that_are_off_stay_off() {
+    use craft_idml::model::{DirectionalFeatherValues, GradientFeatherValues, TransparencySetting};
+
+    let setting = TransparencySetting {
+        gradient_feather: Some(GradientFeatherValues { applied: false, ..Default::default() }),
+        directional_feather: Some(DirectionalFeatherValues { applied: false, widths: [Some(2.0), None, None, None] }),
+        ..Default::default()
+    };
+    let written = setting.to_el("u1");
+    for name in ["GradientFeatherSetting", "DirectionalFeatherSetting"] {
+        assert_eq!(written.child(craft_idml::Local(name)).and_then(|e| e.attr("Applied")), Some("false"), "{name}");
+    }
+    assert_eq!(TransparencySetting::from_el(&written), setting);
+}
+
+#[test]
 fn part_transparency_settings_keep_their_element_and_unique_stop_ids() {
     use craft_idml::model::{BlendingGroup, GradientFeatherValues, OpacityStopValues, TransparencySetting};
 
