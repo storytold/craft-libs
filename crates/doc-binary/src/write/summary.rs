@@ -83,13 +83,37 @@ pub(crate) fn stream(core: &CoreProps) -> Vec<u8> {
 
 /// A FILETIME (100 ns since 1601) from an ISO 8601 date.
 fn filetime(iso: &str) -> Option<u64> {
-    let t = super::parse_time(iso)?.and_utc().timestamp();
-    let ft = (t.checked_add(11_644_473_600)?).checked_mul(10_000_000)?;
+    let ft = (super::time::parse_time(iso)?.checked_add(11_644_473_600)?).checked_mul(10_000_000)?;
     u64::try_from(ft).ok()
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn filetimes_of_dates() {
+        for (iso, ft) in [
+            ("2024-05-06T07:08:09Z", Some(133_594_528_890_000_000)),
+            ("2024-05-06T09:08:09.75+02:00", Some(133_594_528_890_000_000)),
+            ("2024-3-5", Some(133_540_704_000_000_000)),
+            ("2016-12-31T23:59:60Z", Some(131_277_023_990_000_000)),
+            // A FILETIME starts in 1601.
+            ("1601-01-01T00:00:00Z", Some(0)),
+            ("1600-12-31T23:59:59Z", None),
+            ("1601-01-01T00:59:59+01:00", None),
+            ("9999-12-31T23:59:59Z", Some(2_650_467_743_990_000_000)),
+            ("+10000-01-01T00:00:00Z", Some(2_650_467_744_000_000_000)),
+            // The last second whose count fits an `i64`.
+            ("+30828-09-14T02:48:05Z", Some(9_223_372_036_850_000_000)),
+            ("+30828-09-14T02:48:06Z", None),
+            ("+2147483647-12-31", None),
+            ("-2147483648-01-01", None),
+            ("2023-02-29", None),
+            ("", None),
+        ] {
+            assert_eq!(super::filetime(iso), ft, "{iso:?}");
+        }
+    }
+
     #[test]
     fn summary_reads_back() {
         let core = craft_wordmodel::CoreProps {

@@ -2672,12 +2672,12 @@ name = "craft-doc-binary"
 version = "0.1.0"
 dependencies = [
  "cfb",
- "chrono",
  "craft-cfb",
  "craft-codepage",
  "craft-offcrypto",
  "craft-wordmodel",
  "image",
+ "jiff",
  "log",
  "md4",
  "miniz_oxide 0.9.1",
