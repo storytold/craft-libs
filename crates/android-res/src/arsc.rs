@@ -72,7 +72,8 @@ impl Budgets {
             bag_items: max_bag_bytes / BAG_ITEM_BYTES,
             bags_warned: false,
             configs_warned: false,
-            pools: PoolBudget::new(),
+            // Set from the size of the table once its header is read.
+            pools: PoolBudget::new(0),
         }
     }
 
@@ -452,6 +453,7 @@ fn parse_with_budgets(data: &[u8], limits: Limits, mut budgets: Budgets) -> Resu
         return Err(Error::Truncated("resource table header".into()));
     }
     let data = data.get(..size).ok_or_else(|| Error::Truncated("resource table payload".into()))?;
+    budgets.pools = PoolBudget::new(size);
     let r = Reader::new(data);
     let mut table = Table::default();
     let mut global = StringPool::default();

@@ -35,8 +35,8 @@ const MAX_WARNING_NAME: usize = 64;
 /// adds and the one that says why decoding stopped. One damaged record can stand in many places, each of which reports it.
 pub(crate) const MAX_WARNINGS: usize = 1000;
 pub(crate) const WARNINGS_OMITTED: &str = "too many warnings; the rest were omitted";
-/// Base budget for the string bytes decoded from all pools of a file; larger pools allow at most
-/// three times their size.
+/// Base budget for the string bytes decoded from one pool, and from all pools of a file. A larger
+/// pool allows at most three times its size, and a larger file three times its own.
 const BASE_POOL_BYTES: usize = MAX_RETAINED_VALUE_BYTES;
 /// Most extra UTF-8 length candidates examined across the string pools of a file.
 const MAX_RECOVERY_PROBES: usize = 65_536;
@@ -66,31 +66,22 @@ pub fn chunk_header(data: &[u8], off: usize) -> Option<(u16, usize, usize)> {
 /// What the string pools of one file may still decode. A file can hold any number of pools, so
 /// they share it, the pools that a later one replaces included.
 pub(crate) struct PoolBudget {
-    /// Total size of the pools started so far.
-    pool_bytes: usize,
-    /// String bytes decoded so far.
-    decoded: usize,
+    /// String bytes left to decode.
+    bytes_left: usize,
     /// UTF-8 recovery probes left.
     recovery_left: usize,
 }
 
 impl PoolBudget {
-    pub(crate) fn new() -> Self {
-        PoolBudget { pool_bytes: 0, decoded: 0, recovery_left: MAX_RECOVERY_PROBES }
-    }
-
-    /// Count a pool of `size` bytes, which can raise the byte budget.
-    fn add_pool(&mut self, size: usize) {
-        self.pool_bytes = self.pool_bytes.saturating_add(size);
+    /// The budget of a file of `file_size` bytes. It is set before the first pool is decoded, so
+    /// the order of the pools does not change what fits.
+    pub(crate) fn new(file_size: usize) -> Self {
+        PoolBudget { bytes_left: BASE_POOL_BYTES.max(file_size.saturating_mul(3)), recovery_left: MAX_RECOVERY_PROBES }
     }
 
     /// Charge the bytes of one decoded string, or `None` with nothing charged when they do not fit.
     fn take(&mut self, bytes: usize) -> Option<()> {
-        let decoded = self.decoded.checked_add(bytes)?;
-        if decoded > BASE_POOL_BYTES.max(self.pool_bytes.saturating_mul(3)) {
-            return None;
-        }
-        self.decoded = decoded;
+        self.bytes_left = self.bytes_left.checked_sub(bytes)?;
         Some(())
     }
 }
@@ -116,7 +107,7 @@ impl StringPool {
 
     /// Parse the pool whose chunk starts at `off`, retaining a prefix within the string and byte budgets.
     pub fn parse(data: &[u8], off: usize) -> Result<StringPool, Error> {
-        Self::parse_with_budget(data, off, &mut PoolBudget::new())
+        Self::parse_with_budget(data, off, &mut PoolBudget::new(data.len()))
     }
 
     /// [`StringPool::parse`] with the budget that the pools of one file share.
@@ -153,8 +144,7 @@ impl StringPool {
         let string_bytes = r.slice(strings_start, end - strings_start).ok_or_else(|| Error::Truncated("string data".into()))?;
         let strings_reader = Reader::new(string_bytes);
         let mut strings = Vec::with_capacity(count.min(MAX_STRINGS).min(65_536));
-        budget.add_pool(size);
-        // A pool cannot use what an earlier, larger one left of its share.
+        // Each pool is also held to its own size, whatever the rest of the file allows.
         let mut bytes_left = BASE_POOL_BYTES.max(size.saturating_mul(3));
         let mut recovery_omitted = 0;
         for i in 0..count.min(MAX_STRINGS) {
@@ -637,7 +627,7 @@ fn parse_with_limits(data: &[u8], max_nodes: usize, max_depth: usize, max_value_
     let mut depth = 0usize;
     let mut value_budget = ValueBudget::new(max_value_bytes);
     let mut names = NameBudget::new(max_name_bytes);
-    let mut pools = PoolBudget::new();
+    let mut pools = PoolBudget::new(size);
     'events: while pos < size {
         let Some((ct, ch, cs)) = chunk(&r, pos) else {
             doc.warn_stopped(format!("unreadable chunk at offset {pos}"));
@@ -1223,7 +1213,7 @@ mod tests {
         let short = strings.len() as u32;
         strings.extend_from_slice(b"\x02\x02ok\0");
         let data = pool_with_offsets(&[long, long, long, short], &strings);
-        let mut budget = PoolBudget { recovery_left: 2, ..PoolBudget::new() };
+        let mut budget = PoolBudget { recovery_left: 2, ..PoolBudget::new(data.len()) };
         let parsed = StringPool::parse_with_budget(&data, 0, &mut budget).unwrap();
         assert_eq!(budget.recovery_left, 0);
         assert_eq!(parsed.declared, 4);
@@ -1242,7 +1232,7 @@ mod tests {
         offsets.push(strings.len() as u32);
         strings.extend_from_slice(b"\x02\x02ok\0");
         let data = pool_with_offsets(&offsets, &strings);
-        let mut budget = PoolBudget { recovery_left: 2, ..PoolBudget::new() };
+        let mut budget = PoolBudget { recovery_left: 2, ..PoolBudget::new(data.len()) };
         let parsed = StringPool::parse_with_budget(&data, 0, &mut budget).unwrap();
         assert_eq!(budget.recovery_left, 0);
         assert_eq!(parsed.get(0).map(str::len), Some(0x8000));
@@ -1260,7 +1250,7 @@ mod tests {
         strings.extend_from_slice(b"\x02\x02ok\0");
         let data = pool_with_offsets(&[long, short], &strings);
         for (allowance, length, remaining) in [(0, 0, 0), (1, 0, 0), (2, 0x10000, 0), (3, 0x10000, 1)] {
-            let mut budget = PoolBudget { recovery_left: allowance, ..PoolBudget::new() };
+            let mut budget = PoolBudget { recovery_left: allowance, ..PoolBudget::new(data.len()) };
             let parsed = StringPool::parse_with_budget(&data, 0, &mut budget).unwrap();
             assert_eq!(budget.recovery_left, remaining);
             assert_eq!(parsed.get(0).map(str::len), Some(length));
@@ -1321,7 +1311,7 @@ mod tests {
     #[test]
     fn short_strings_and_out_of_bounds_candidates_spend_no_recovery_probes() {
         let data = pool_with_offsets(&[0, 5], b"\x80\0\x80\0x\x02\x02ok\0");
-        let mut budget = PoolBudget { recovery_left: 7, ..PoolBudget::new() };
+        let mut budget = PoolBudget { recovery_left: 7, ..PoolBudget::new(data.len()) };
         let parsed = StringPool::parse_with_budget(&data, 0, &mut budget).unwrap();
         assert_eq!(budget.recovery_left, 7);
         assert_eq!(parsed.get(0), Some(""));
@@ -1418,20 +1408,35 @@ mod tests {
     }
 
     #[test]
-    fn a_larger_pool_raises_the_byte_budget_of_a_file_by_three_times_its_size() {
-        let mut budget = PoolBudget::new();
-        budget.add_pool(8);
-        assert_eq!(budget.take(BASE_POOL_BYTES), Some(()));
-        assert_eq!(budget.take(1), None);
-        budget.add_pool(BASE_POOL_BYTES);
-        assert_eq!(budget.take(2 * BASE_POOL_BYTES + 24), Some(()));
-        assert_eq!(budget.take(1), None);
+    fn a_file_may_decode_three_times_its_size() {
+        for (file_size, bytes) in [(8, BASE_POOL_BYTES), (BASE_POOL_BYTES, 3 * BASE_POOL_BYTES)] {
+            let mut budget = PoolBudget::new(file_size);
+            assert_eq!(budget.take(bytes + 1), None, "a string that does not fit is not charged");
+            assert_eq!(budget.take(bytes), Some(()));
+            assert_eq!(budget.take(1), None);
+        }
     }
 
     #[test]
-    fn a_pool_does_not_use_what_a_larger_one_left() {
-        let mut budget = PoolBudget::new();
-        budget.add_pool(BASE_POOL_BYTES);
+    fn a_large_pool_makes_room_for_the_pools_before_it() {
+        // The first pool decodes 64 MiB. The file is large enough for the string of the second
+        // one, because of a third that comes after both.
+        let (spent, small) = (shared_ascii_pool(true, 4096), shared_ascii_pool(true, 1));
+        let mut strings = b"\x02\x02ok\0".to_vec();
+        strings.resize(BASE_POOL_BYTES / 3 + 16_384, 0);
+        let large = pool_with_offsets(&[0], &strings);
+
+        let doc = parse(&pool_container(RES_XML, 8, &[&spent[..], &small, &large].concat())).unwrap();
+        assert!(!doc.truncated, "{:?}", doc.warnings);
+        assert_eq!(doc.pool.get(0), Some("ok"));
+
+        let table = table_of_pools(&spent, &small, &large);
+        assert!(!table.truncated, "{:?}", table.warnings);
+    }
+
+    #[test]
+    fn a_pool_does_not_use_what_the_rest_of_the_file_allows() {
+        let mut budget = PoolBudget::new(BASE_POOL_BYTES);
         let pool = StringPool::parse_with_budget(&shared_ascii_pool(true, 4097), 0, &mut budget).unwrap();
         assert_eq!(pool.strings.len(), 4096);
     }
