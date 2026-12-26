@@ -1162,6 +1162,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `withdraw` and `remove_family` give `Error::Io` when a copy can't be read, and the family stays available. Before, that
   copy was left in place and dropped from `os-fonts.json`.
 
+### craft-font-store: font copies in a folder that can't be opened stay listed
+
+- When a family's folder in the OS user font folder can't be opened, `withdraw` and `remove_family` give `Error::Io` and
+  the family's copies stay in `os-fonts.json`, so a later withdrawal deletes them. The store took them for gone and
+  dropped them from the file, which left the copies in place with nothing to delete them.
+- A change to another family no longer drops a copy that a crash left, or a system file the store refers to, while its
+  folder can't be opened.
+
 ### craft-font-store, craft-font-manager: font previews load again after their threads could not start
 
 - `Previews::request` gives a request back as the new `PreviewError::NotStarted` when no thread of the pool can start,
