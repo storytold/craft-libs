@@ -4,6 +4,7 @@
 //! plates rendered from a PDF, coverage and a color preview read from the plates, and process
 //! color conversion through craft-cms. See the README.
 
+pub mod blending;
 pub mod cms;
 pub mod composite;
 pub mod coverage;
@@ -17,6 +18,7 @@ pub mod output;
 pub mod pdfx1a;
 pub mod plates;
 
+pub use blending::{BlendingFrom, IntentUse, PageBlending, page_blending, pages_blending};
 pub use cms::{CmsConversion, ProfileError};
 pub use coverage::{Above, Coverage, InkStats, MAX_REGIONS, Region, Stats};
 pub use density::{MAX_NEUTRAL_DENSITY, MIN_NEUTRAL_DENSITY, checked_neutral_density, neutral_density_from_l};
