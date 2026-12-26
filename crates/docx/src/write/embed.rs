@@ -663,6 +663,41 @@ impl super::Writer<'_> {
     }
 }
 
+/// Give a 3D model (`am3d:model3d`) the frame `w` × `h` points, and its view (`viewportSz`, a
+/// length on the page) the size it has in a frame scaled like that.
+pub(super) fn fit_model_3d(model: &mut El, w: f32, h: f32) {
+    let mut grown = 1.0;
+    for part in model.els_mut() {
+        match part.name.as_str() {
+            "am3d:spPr" => {
+                let ext = part.els_mut().find(|e| e.name == "a:xfrm").and_then(|x| x.els_mut().find(|e| e.name == "a:ext"));
+                if let Some(ext) = ext {
+                    let old = ext.attr("cy").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 1.0);
+                    // Rounded as it is written, so a save at the same size leaves the view alone.
+                    let new = craft_wordmodel::geom::to_emu(h.max(0.0)) as f64;
+                    grown = old.map_or(1.0, |old| new / old);
+                    set_size_attrs(ext, w, h);
+                }
+            }
+            // After `am3d:spPr` in the schema's order.
+            "am3d:objViewport" => {
+                if let Some(v) = part.attr("viewportSz").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()) {
+                    set_attr(part, "viewportSz", &((v * grown).round().clamp(1.0, 1e12) as i64).to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Point a 3D model's own picture (`am3d:raster`) at relationship `id`. A model without one was
+/// turned since it was read, or is new: the program that opens it draws it again.
+pub(super) fn set_model_3d_picture(model: &mut El, id: &str) {
+    if let Some(raster) = model.els_mut().find(|e| e.name == "am3d:raster") {
+        raster.kids = vec![xml::Node::El(El { name: "am3d:blip".into(), attrs: vec![("r:embed".into(), id.into())], kids: Vec::new() })];
+    }
+}
+
 /// Set an extent's `cx` and `cy` (those it has) to `w` × `h` points.
 fn set_size_attrs(e: &mut El, w: f32, h: f32) {
     for (k, v) in e.attrs.iter_mut() {

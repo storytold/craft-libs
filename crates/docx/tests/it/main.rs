@@ -38,6 +38,7 @@ mod locked_canvas;
 mod malformed;
 mod math_normal_text;
 mod missing_pictures;
+mod models_3d;
 mod nested_block_controls;
 mod note_comments;
 mod paragraph_shading;

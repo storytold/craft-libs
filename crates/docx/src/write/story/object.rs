@@ -261,8 +261,13 @@ impl Writer<'_> {
 
     fn write_image(&mut self, w: &mut W, o: &InlineObject, props: &CharProps, rels: &mut PartRels, _depth: usize) {
         let InlineObject::Image { media, w: iw, h: ih, alt, float, ole, .. } = o else { return };
+        if let Some(src) = ole.as_deref().filter(|e| e.is_model_3d())
+            && self.write_model_3d(w, o, src, props, rels)
+        {
+            return;
+        }
         // An OLE object read from a file: the object itself, at its current size.
-        if let Some(src) = ole.as_deref().filter(|e| !e.is_odf_object())
+        if let Some(src) = ole.as_deref().filter(|e| !e.is_odf_object() && !e.is_model_3d())
             && let Some(obj) = self.embedded_xml(src, rels, Some((*iw, *ih, float, alt.as_str())))
         {
             self.rev_open(w, props);
@@ -292,6 +297,68 @@ impl Writer<'_> {
         w.close("w:drawing");
         w.close("w:r");
         self.rev_close(w, props);
+    }
+
+    /// The 3D model `src` with the picture `o` shows of it, as Office writes one: the model for a
+    /// reader that knows `am3d`, the picture for one that doesn't. False when it can't be written
+    /// (its file is gone): the picture alone is written then.
+    fn write_model_3d(
+        &mut self,
+        w: &mut W,
+        o: &InlineObject,
+        src: &craft_wordmodel::graphic::Embedded,
+        props: &CharProps,
+        rels: &mut PartRels,
+    ) -> bool {
+        let InlineObject::Image { media, w: iw, h: ih, alt, float, .. } = o else { return false };
+        let Some(mut model) = self.embedded_tree(src, rels, None) else { return false };
+        let file = self.media_files.get(media).cloned();
+        crate::write::embed::fit_model_3d(&mut model, *iw, *ih);
+        if let Some(file) = &file {
+            self.used_media.insert(media.clone());
+            crate::write::embed::set_model_3d_picture(&mut model, &rels.add(rt::IMAGE, &format!("media/{file}"), false));
+        }
+        self.rev_open(w, props);
+        w.open("w:r", &[]);
+        self.rpr(w, props);
+        w.open("mc:AlternateContent", &[]);
+        w.open("mc:Choice", &[("Requires", "am3d")]);
+        let docpr = self.next_docpr();
+        let link = Self::drawing_link(props, rels);
+        let name = format!("3D Model {docpr}");
+        let info = || DrawingInfo { float, size: (*iw, *ih), docpr: &docpr, name: &name, alt, link: link.as_deref() };
+        let z = self.z;
+        w.open("w:drawing", &[]);
+        self.drawing_open(w, info());
+        w.empty("wp:cNvGraphicFramePr", &[]);
+        w.open("a:graphic", &[]);
+        w.open("a:graphicData", &[("uri", crate::read::MODEL_3D_URI)]);
+        w.raw(&model.to_xml());
+        w.close("a:graphicData");
+        w.close("a:graphic");
+        super::drawing::close_frame(w, float);
+        w.close("w:drawing");
+        w.close("mc:Choice");
+        if let Some(file) = &file {
+            // Both branches are one object: same id and stacking order.
+            self.z = z;
+            w.open("mc:Fallback", &[]);
+            w.open("w:drawing", &[]);
+            self.drawing_open(w, info());
+            w.empty("wp:cNvGraphicFramePr", &[]);
+            w.open("a:graphic", &[]);
+            w.open("a:graphicData", &[("uri", "http://schemas.openxmlformats.org/drawingml/2006/picture")]);
+            self.pic(w, o, file, MemberInfo { id: None, off: (0.0, 0.0), link: None }, rels);
+            w.close("a:graphicData");
+            w.close("a:graphic");
+            super::drawing::close_frame(w, float);
+            w.close("w:drawing");
+            w.close("mc:Fallback");
+        }
+        w.close("mc:AlternateContent");
+        w.close("w:r");
+        self.rev_close(w, props);
+        true
     }
 
     /// A horizontal rule goes back as the VML rule it was read from: DrawingML has none, and a
