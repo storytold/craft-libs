@@ -13,12 +13,22 @@ use std::time::{Duration, Instant, SystemTime};
 
 use craft_zip::{Archive, Compression, Writer};
 
-/// Default bounds for opening an untrusted `.pcraft` ZIP.
+/// Largest zstd window a frame may ask for. The decoder holds a window beside the decoded bytes,
+/// so this stays put however large an object may be. It is the largest window zstd's own levels
+/// use; [`encode_frame`] needs far less.
+const MAX_WINDOW_BYTES: u64 = 128 << 20;
+
+/// Largest preview a reader takes. A preview is optional, so it does not need the room that a
+/// document's embedded files do.
+const MAX_PREVIEW_BYTES: u64 = 1 << 30;
+
+/// Default bounds for opening an untrusted `.pcraft` ZIP, and for saving one that opens again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Maximum number of ZIP entries.
     pub max_entries: u64,
-    /// Maximum total uncompressed ZIP bytes read.
+    /// Maximum total uncompressed ZIP bytes read. A save also holds the decoded bytes of all
+    /// objects to it, as an application does when it loads them.
     pub max_total_bytes: u64,
     /// Maximum manifest size.
     pub max_manifest_bytes: u64,
@@ -131,9 +141,10 @@ pub fn encode_frame(bytes: &[u8]) -> Vec<u8> {
     ruzstd::encoding::compress_to_vec(bytes, ruzstd::encoding::CompressionLevel::Fastest)
 }
 
-/// Decodes one zstd frame under a byte limit and optional exact output length.
+/// Decodes one zstd frame under a byte limit and optional exact output length. A frame that asks
+/// for a window over 128 MiB is refused, whatever the byte limit.
 pub fn decode_frame(data: &[u8], max_bytes: usize, exact_bytes: Option<usize>, name: &str) -> Result<Vec<u8>> {
-    let window = u64::try_from(exact_bytes.unwrap_or(max_bytes)).unwrap_or(u64::MAX).max(8 << 20);
+    let window = u64::try_from(exact_bytes.unwrap_or(max_bytes)).unwrap_or(u64::MAX).clamp(8 << 20, MAX_WINDOW_BYTES);
     let mut decoder = match ruzstd::decoding::StreamingDecoder::new_with_max_window_size(data, window) {
         Ok(decoder) => decoder,
         Err(ruzstd::decoding::errors::FrameDecoderError::WindowSizeTooBig { requested, .. }) => {
@@ -161,12 +172,7 @@ pub fn decode_object(path: &str, compressed: &[u8], max_decoded_bytes: u64) -> R
         return Err(Error::InvalidPath(path.to_owned()));
     }
     let max = usize::try_from(max_decoded_bytes).unwrap_or(usize::MAX);
-    let decoder = ruzstd::decoding::StreamingDecoder::new(compressed).map_err(|e| Error::Io(e.to_string()))?;
-    let mut bytes = Vec::new();
-    decoder.take(max_decoded_bytes.saturating_add(1)).read_to_end(&mut bytes).map_err(|e| Error::Io(e.to_string()))?;
-    if bytes.len() > max {
-        return Err(Error::LimitExceeded { entry: path.to_owned(), limit: max_decoded_bytes });
-    }
+    let bytes = decode_frame(compressed, max, None, path)?;
     let expected = path.rsplit('/').next().unwrap_or_default().trim_end_matches(craft_pcraft_format::OBJECT_SUFFIX);
     if hash_content(&bytes) != expected {
         return Err(Error::HashMismatch(path.to_owned()));
@@ -208,12 +214,12 @@ impl<'a> ZipBundle<'a> {
         self.archive.read(path, max_bytes).map_err(Into::into)
     }
 
-    /// Reads an optional preview entry.
+    /// Reads an optional preview entry of at most 1 GiB.
     pub fn preview(&mut self, path: &str) -> Result<Option<Vec<u8>>> {
         if !matches!(path, craft_pcraft_format::THUMB | craft_pcraft_format::COMPOSITE | craft_pcraft_format::FULL_COMPOSITE) {
             return Err(Error::InvalidPath(path.to_owned()));
         }
-        self.archive.read(path, self.limits.max_object_bytes).map_err(Into::into)
+        self.archive.read(path, self.limits.max_object_bytes.min(MAX_PREVIEW_BYTES)).map_err(Into::into)
     }
 
     /// Reads and verifies a compressed content-addressed object.
@@ -230,13 +236,49 @@ impl<'a> ZipBundle<'a> {
     }
 }
 
+/// What a save has used of the limits its reader applies.
+struct SaveBudget {
+    limits: Limits,
+    decoded: u64,
+}
+
+impl SaveBudget {
+    /// Refuses an entry stored larger than a reader takes.
+    fn new(entries: &BTreeMap<String, Vec<u8>>, limits: Limits) -> Result<Self> {
+        for (path, bytes) in entries {
+            let max = if path == craft_pcraft_format::MANIFEST { limits.max_manifest_bytes } else { limits.max_object_bytes };
+            within(path, bytes.len() as u64, max)?;
+        }
+        Ok(Self { limits, decoded: 0 })
+    }
+
+    /// Counts one object's decoded bytes.
+    fn object(&mut self, path: &str, decoded: u64) -> Result<()> {
+        within(path, decoded, self.limits.max_decoded_object_bytes)?;
+        self.decoded = self.decoded.saturating_add(decoded);
+        within("bundle", self.decoded, self.limits.max_total_bytes)
+    }
+}
+
+fn within(entry: &str, bytes: u64, limit: u64) -> Result<()> {
+    if bytes > limit { Err(Error::LimitExceeded { entry: entry.to_owned(), limit }) } else { Ok(()) }
+}
+
 /// Builds a deterministic STORE ZIP bundle from format-neutral entries.
 #[derive(Default)]
 pub struct ZipBundleWriter {
     entries: BTreeMap<String, Vec<u8>>,
+    limits: Limits,
 }
 
 impl ZipBundleWriter {
+    /// A writer that saves only what a reader with the same `limits` opens again: each entry and
+    /// object, and all of them together. The default writer uses [`Limits::default`]. A preview
+    /// over 1 GiB is saved too, although a reader does not take it.
+    pub fn with_limits(limits: Limits) -> Self {
+        Self { entries: BTreeMap::new(), limits }
+    }
+
     /// Adds or replaces the manifest bytes.
     pub fn set_manifest(&mut self, manifest: Vec<u8>) -> Result<()> {
         if manifest.is_empty() {
@@ -287,6 +329,14 @@ impl ZipBundleWriter {
         if !self.entries.contains_key(craft_pcraft_format::MANIFEST) {
             return Err(Error::InvalidBundle("manifest not set".into()));
         }
+        let declared = self.entries.len() as u64;
+        if declared > self.limits.max_entries {
+            return Err(craft_zip::Error::TooManyEntries { declared, limit: self.limits.max_entries }.into());
+        }
+        // A ZIP reader also counts the stored bytes it reads; a directory reader does not.
+        let stored = self.entries.values().fold(0u64, |sum, bytes| sum.saturating_add(bytes.len() as u64));
+        within("bundle", stored, self.limits.max_total_bytes)?;
+        let mut budget = SaveBudget::new(&self.entries, self.limits)?;
         let mut writer = Writer::new();
         let mut entries = self.entries;
         let manifest = entries.remove(craft_pcraft_format::MANIFEST).ok_or_else(|| Error::InvalidBundle("manifest not set".into()))?;
@@ -296,7 +346,8 @@ impl ZipBundleWriter {
                 return Err(Error::InvalidPath(path));
             }
             if is_object_path(&path) {
-                let _ = decode_object(&path, &bytes, 1 << 30)?;
+                let decoded = decode_object(&path, &bytes, self.limits.max_decoded_object_bytes)?;
+                budget.object(&path, decoded.len() as u64)?;
             }
             writer.add(&path, &bytes, Compression::Stored)?;
         }
@@ -329,6 +380,7 @@ pub struct DirectoryStats {
 /// Incremental directory-bundle persistence with bounded rolling object verification.
 pub struct DirectoryBundleWriter {
     root: Option<PathBuf>,
+    limits: Limits,
     generation: u64,
     reverify_budget: u64,
     lock_wait: Duration,
@@ -337,7 +389,14 @@ pub struct DirectoryBundleWriter {
 
 impl Default for DirectoryBundleWriter {
     fn default() -> Self {
-        Self { root: None, generation: 0, reverify_budget: 16 << 20, lock_wait: Duration::from_secs(10), verified: HashMap::new() }
+        Self {
+            root: None,
+            limits: Limits::default(),
+            generation: 0,
+            reverify_budget: 16 << 20,
+            lock_wait: Duration::from_secs(10),
+            verified: HashMap::new(),
+        }
     }
 }
 
@@ -345,6 +404,7 @@ impl Default for DirectoryBundleWriter {
 struct CachedFile {
     signature: FileSignature,
     checked_at: u64,
+    decoded: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -372,6 +432,8 @@ impl DirectoryBundleWriter {
     /// window. The manifest is atomically published last, then stale previews and objects are
     /// collected while the bundle lock is held. Collection is best-effort after publication:
     /// inaccessible or unsafe leftovers cannot turn a committed save into a reported failure.
+    /// A refused save leaves the manifest as it was, but can leave objects it had already written;
+    /// the next save that succeeds collects those it does not use.
     pub fn save_directory(&mut self, root: &Path, bundle: ZipBundleWriter) -> Result<DirectoryStats> {
         if !bundle.entries.contains_key(craft_pcraft_format::MANIFEST) {
             return Err(Error::InvalidBundle("manifest not set".into()));
@@ -381,10 +443,14 @@ impl DirectoryBundleWriter {
                 return Err(Error::InvalidPath(path.clone()));
             }
         }
+        let limits = bundle.limits;
+        let mut budget = SaveBudget::new(&bundle.entries, limits)?;
         fs::create_dir_all(root).map_err(io_error)?;
         let root = fs::canonicalize(root).map_err(io_error)?;
-        if self.root.as_ref() != Some(&root) {
+        // Objects verified under other limits may not open under these.
+        if self.root.as_ref() != Some(&root) || self.limits != limits {
             self.root = Some(root.clone());
+            self.limits = limits;
             self.verified.clear();
             self.generation = 0;
         }
@@ -417,27 +483,34 @@ impl DirectoryBundleWriter {
                 ensure_directory(parent)?;
             }
             refuse_symlink(&target)?;
-            if let Some(signature) = file_signature(&target)? {
-                let cached = self.verified.get(path).is_some_and(|entry| entry.signature == signature);
-                if cached && !recheck.contains(path) {
+            // A file too large for the reader is replaced: the same content may be stored smaller.
+            if let Some(signature) = file_signature(&target)?
+                && signature.len <= limits.max_object_bytes
+            {
+                let cached = self.verified.get(path).filter(|entry| entry.signature == signature && !recheck.contains(path));
+                if let Some(cached) = cached {
+                    budget.object(path, cached.decoded)?;
                     stats.reused = stats.reused.saturating_add(1);
                     stats.reused_objects.push(path.clone());
                     continue;
                 }
-                let existing = read_bounded(&target, 1 << 30)?;
-                if decode_object(path, &existing, 1 << 30).is_ok() {
+                let existing = read_bounded(&target, limits.max_object_bytes)?;
+                if let Ok(decoded) = decode_object(path, &existing, limits.max_decoded_object_bytes) {
+                    let decoded = decoded.len() as u64;
+                    budget.object(path, decoded)?;
                     if let Some(signature) = file_signature(&target)? {
-                        self.verified.insert(path.clone(), CachedFile { signature, checked_at: generation });
+                        self.verified.insert(path.clone(), CachedFile { signature, checked_at: generation, decoded });
                     }
                     stats.reused = stats.reused.saturating_add(1);
                     stats.reused_objects.push(path.clone());
                     continue;
                 }
             }
-            let _ = decode_object(path, bytes, 1 << 30)?;
+            let decoded = decode_object(path, bytes, limits.max_decoded_object_bytes)?.len() as u64;
+            budget.object(path, decoded)?;
             craft_atomic::atomic_write(&target, bytes).map_err(io_error)?;
             if let Some(signature) = file_signature(&target)? {
-                self.verified.insert(path.clone(), CachedFile { signature, checked_at: generation });
+                self.verified.insert(path.clone(), CachedFile { signature, checked_at: generation, decoded });
             }
             stats.written = stats.written.saturating_add(1);
             stats.written_objects.push(path.clone());
@@ -636,12 +709,12 @@ impl DirectoryBundle {
         self.read_optional(path, max_bytes)
     }
 
-    /// Reads an optional preview entry.
+    /// Reads an optional preview entry of at most 1 GiB.
     pub fn preview(&self, path: &str) -> Result<Option<Vec<u8>>> {
         if !matches!(path, craft_pcraft_format::THUMB | craft_pcraft_format::COMPOSITE | craft_pcraft_format::FULL_COMPOSITE) {
             return Err(Error::InvalidPath(path.to_owned()));
         }
-        self.read_optional(path, self.limits.max_object_bytes)
+        self.read_optional(path, self.limits.max_object_bytes.min(MAX_PREVIEW_BYTES))
     }
 
     /// Reads and verifies a compressed content-addressed object.

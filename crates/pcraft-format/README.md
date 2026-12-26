@@ -79,7 +79,7 @@ let manifest: Manifest<MyDocument> = craft_pcraft_format::read_manifest(&manifes
 `max_items`) holds the limits PhotoCraft loads with:
 
 - `max_manifest_bytes` (256 MiB): the size of `manifest.json`.
-- `max_blob_bytes` (1 GiB): one decompressed blob.
+- `max_blob_bytes` (the bundle's total on 64-bit targets, 1 GiB on 32-bit ones): one decompressed blob.
 - `max_total_bytes` (16 GiB): every decompressed tile and blob in one bundle.
 - `max_depth` (367, `manifest_depth(MAX_GROUP_DEPTH)`): the nesting of JSON arrays and objects.
   PhotoCraft nests up to `MAX_GROUP_DEPTH` (100, a copy of PhotoCraft's own constant) layer
