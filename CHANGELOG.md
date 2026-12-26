@@ -55,6 +55,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   bridge. The work limit is unchanged.
 - `FaceMerger` merges the faces beside a thin overlap into one outline when other outlines of the art touch.
 
+### craft-font-manager: the date of a font list comes from craft-i18n instead of chrono
+
+- The fonts panel and the font sources work out the day a font list was issued with `craft_i18n::DateTime`, which uses
+  jiff, because chrono is unmaintained (RUSTSEC-2026-0543). They show the same UTC day as before, and the public API is
+  the same.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
