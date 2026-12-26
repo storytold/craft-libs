@@ -205,9 +205,9 @@ impl GnomeCaret {
         }
     }
     /// Publishes the caret blink of a session that sent a change. A time alone waits while the switch is being read, since
-    /// it would blink a caret that may be steady.
+    /// it would blink a caret that may be steady. An earlier session's switch may be out of date, so it does not count.
     fn publish_changed(&self, shared: &Shared) {
-        let waits = self.reading.get() && self.known.get().blink.is_none();
+        let waits = self.reading.get() && self.portal.get().blink.is_none();
         self.waiting.set(waits);
         if !waits {
             self.publish(shared);
@@ -1755,6 +1755,14 @@ mod tests {
         assert_eq!(caret(&shared), Some(CaretBlink::STEADY));
         gnome_caret.changed(&shared, CARET_KEY, &Value::Bool(true));
         assert_eq!(caret(&shared), CaretBlink::from_millis(800, 800), "the last changed time stands");
+
+        // The switch may have changed between two sessions.
+        block_on(gnome_caret.ended(&shared, gsettings));
+        gnome_caret.reading.set(true);
+        gnome_caret.changed(&shared, CARET_TIME_KEY, &Value::I32(1800));
+        assert_eq!(caret(&shared), CaretBlink::from_millis(800, 800), "the earlier session's switch does not count");
+        gnome_caret.first(&shared, Caret { blink: Some(false), cycle: None });
+        assert_eq!(caret(&shared), Some(CaretBlink::STEADY));
     }
     /// A settings portal at the other end of a socket, and what the watcher under test published from it.
     struct Portal {
