@@ -1205,7 +1205,7 @@ impl RowData {
         }
         // The first trailing item is the outermost: the chord ends the row and the path sits before it.
         let row = match &self.chord {
-            Some(chord) => row.trailing(chord.clone()),
+            Some(chord) => row.trailing_chord(chord.clone()),
             None => row,
         };
         match &self.path {

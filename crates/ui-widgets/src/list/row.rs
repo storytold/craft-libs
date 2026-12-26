@@ -1230,6 +1230,14 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// A formatted shortcut in a single keycap at the trailing end. Like a trailing text, it is part of the row,
+    /// not a separate control or accessible label.
+    #[must_use]
+    pub fn trailing_chord(mut self, chord: impl Into<Label>) -> Self {
+        self.trailing.push(Trailing { item: TrailingItem::Chord { text: chord.into(), size: egui::Vec2::ZERO }, optional: false });
+        self
+    }
+
     /// A short mark at the trailing end, shown as [`trailing`](Self::trailing) shows a text, that stands for `name`
     /// (a font class's sign for the class): `name` is its tooltip and part of the row's description.
     #[must_use]
