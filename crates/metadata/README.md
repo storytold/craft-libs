@@ -54,6 +54,84 @@ structs, predefined and numeric entities.
 A foreign namespace that uses a recognised prefix cannot supply recognised properties. Its keys are
 `Q{hex-encoded namespace URI}local`. Merging keeps the original foreign XML.
 
+### Editing a language alternative
+
+The [public XMP data model](https://developer.adobe.com/xmp/docs/xmp-namespaces/xmp-data-types/#language-alternative)
+identifies each alternative with a unique `xml:lang` and gives `x-default` an
+explicit meaning. Updating that default need not overwrite any translation.
+
+`xmp_default_text` and `edit_xmp_default_text` address an existing `rdf:Alt` by an
+`XmpAltStep` path: a namespace URI/local-name `Field`, optionally followed by
+zero-based Bag/Seq `Item` and structure `Field` steps. This also addresses, for
+example, the title of one item in IPTC Extension's Artwork or Object structure.
+Prefix aliases and foreign properties with the same local name stay distinct.
+
+Reading returns only the explicit `x-default`, never a translation as a fallback.
+Writing `Some(text)` changes that default or inserts it first if absent. `None`
+removes only the default; `Some("")` keeps an empty default. Other languages are
+not synchronized. An unchanged value returns the original packet, and an edit
+keeps every byte outside its text/item span, including translations, qualifiers,
+comments, namespace declarations and packet padding. A qualified default with one
+simple `rdf:value` is supported, including attribute-form values and one nested
+`rdf:Description`. Attribute-form edits preserve the original quotes and replace
+only the value span. Other attribute-form structures are refused. Existing default
+ordering is preserved. The editor requires one document element and valid comments;
+packet processing instructions and XML whitespace outside that element survive.
+
+Duplicate properties or languages, missing paths, unsupported compound defaults
+and invalid XML are errors, leaving the caller's packet untouched. Creating a
+missing property/container remains the typed writer/merge caller's responsibility.
+These edits allow packets up to 8 MiB, replacement text up to 1 MiB, paths up to 32
+steps, 64 XML levels, 200,000 elements and 512 namespace declarations in scope.
+Namespace expansion has a separate 8 MiB budget. No existing reader or merge API
+changes its behavior or limits.
+
+These edit APIs receive an already-decoded Unicode `&str`, not arbitrary encoded
+file bytes. Changed packets support absent/UTF-8 declarations, plus ASCII-only
+source packets declaring US-ASCII or ISO-8859-1. New non-ASCII text in those two
+forms uses numeric character references, retaining the declaration and all other
+bytes. Other declared encodings (including UTF-16/UTF-32), or literal non-ASCII
+bytes under a supported non-UTF-8 declaration, require caller normalization to
+UTF-8 before editing. A byte-identical semantic no-op retains the original packet.
+Packet-level BOM handling is separate from literal U+FEFF in a text value.
+
+## Editing existing structure arrays
+
+`edit_xmp_struct_array` applies a typed batch to an existing Bag or Seq selected
+by an `XmpAltStep` path. `XmpStructEdit` sets one field, inserts a row before an
+original index, or removes an original row. Every index belongs to the input
+packet: inserting or removing a row does not retarget later operations. Multiple
+inserts at one position retain their order. Repeated field edits, repeated removals,
+edits of a removed row, out-of-range indices and ambiguous target shapes fail
+without returning a partially edited packet.
+
+Field names are namespace URI/local-name pairs built with `XmpName::new`.
+`XmpFieldData` supports text, a sequence of text, an explicit language default,
+or removal of the whole field. `DefaultText(None)` removes only x-default;
+`Remove` deliberately removes the complete field. Clearing an absent field is a
+no-op. Existing language translations, supported qualifiers, unknown fields and
+untouched rows retain their bytes. Changed sequence members preserve their own
+supported qualifiers; removed members are removed in full. New fields and rows
+use validated typed data with local namespace bindings, never caller-supplied
+XML. Creating a missing top-level property still uses the ordinary typed writer
+and merge APIs.
+
+`XmpRead::new` validates and retains one immutable packet's spans. Its
+`default_text` method resolves several independent language-default paths without
+repeating the XML scan. The view borrows its packet, so it cannot become a view of
+a different edited packet. The existing single-read convenience function remains
+available.
+
+Structure batches allow at most 1,024 operations, 128 fields in an inserted row,
+and a 4 MiB aggregate input budget that also charges field/item overhead. All
+existing packet, namespace and nesting bounds apply; the output cannot exceed
+8 MiB after the complete edit plan is counted. Encoding classification is shared
+once per invocation and remains lazy for byte-identical no-ops. Selected array
+paths use the same role-specific guards as direct array edits; an ordinary nested
+`rdf:Description` may retain its node identifier, and unrelated RDF stays opaque.
+None of these APIs implements a general RDF graph editor or resolves
+external resources and blank-node references.
+
 ## Limits
 
 XMP: 64 levels, 200 000 nodes, 512 namespace declarations in scope, 1 MiB of flattened keys and 8 MiB of opaque names per packet

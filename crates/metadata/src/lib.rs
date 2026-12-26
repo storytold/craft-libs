@@ -36,6 +36,7 @@ pub mod jxl;
 pub mod mpf;
 pub mod tags;
 mod xmp;
+mod xmp_alt;
 mod xmp_merge;
 pub mod xmp_templates;
 
@@ -50,6 +51,10 @@ pub use iptc::parse_iptc;
 pub use tags::{TagRow, file_tag_rows, tag_rows};
 pub use xmp::{
     CRS_NS, XmpData, XmpError, XmpNamespace, XmpValue, XmpWrite, parse_gps_position, parse_xmp, parse_xmp_with, write_xmp, write_xmp_with,
+};
+pub use xmp_alt::{
+    XmpAltStep, XmpArrayKind, XmpFieldData, XmpName, XmpRead, XmpStructEdit, XmpStructField, edit_xmp_default_text, edit_xmp_struct_array,
+    xmp_default_text,
 };
 pub use xmp_merge::{MergeRules, merge_xmp};
 
