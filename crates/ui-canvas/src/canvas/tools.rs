@@ -204,6 +204,8 @@ pub struct ViewTarget {
     pub origin: Point,
     /// The artboard Fit Artboard on Screen shows (the active layer's board, else the last one), in document units.
     pub artboard: Option<Rect>,
+    /// The union of boards and the space above their centre for the title, in screen points.
+    board_fit: Option<(Rect, f32)>,
     /// The document's resolution in pixels per inch, for Print Size.
     pub ppi: Option<f64>,
     /// The screen resolution Print Size shows the document at, in pixels per inch (Preferences, Units & Rulers).
@@ -244,6 +246,7 @@ impl ViewTarget {
             document,
             origin: Point::ZERO,
             artboard: None,
+            board_fit: None,
             ppi: None,
             screen_ppi: SCREEN_PPI,
             fit_ceiling: 1.0,
@@ -312,6 +315,17 @@ impl ViewTarget {
     #[must_use]
     pub fn artboard(mut self, artboard: Rect) -> Self {
         self.artboard = Some(artboard);
+        self
+    }
+
+    /// Fit explicit view commands to the boards without an inset. Fit on Screen shows their union,
+    /// Fit Artboard shows the active board. A title offset moves the fitted content down in screen points.
+    /// Automatic placement and opening still use the document.
+    #[must_use]
+    pub fn fit_artboards(mut self, union: Rect, title_offset: f32) -> Self {
+        if union.is_finite() && union.width() > 0.0 && union.height() > 0.0 && title_offset.is_finite() {
+            self.board_fit = Some((union, title_offset));
+        }
         self
     }
 
@@ -482,6 +496,16 @@ impl ViewCommands {
             ViewCommands::ZoomOut => {
                 zoom::step(view, -1, size, pixels_per_point, scheme);
             }
+            ViewCommands::FitOnScreen | ViewCommands::FitArtboard if target.board_fit.is_some() && !target.is_unbounded() => {
+                let Some((union, offset)) = target.board_fit else { return false };
+                let bounds = if self == Self::FitArtboard { with_area(target.artboard) } else { Some(union) };
+                if let Some(bounds) = bounds {
+                    in_uncovered(view, target.covered, |view| {
+                        zoom::fit_rect(view, bounds, size, pixels_per_point, Vec2::ZERO, scheme);
+                        view.center -= view.unmap_vec(egui::vec2(0.0, offset));
+                    });
+                }
+            }
             ViewCommands::FitOnScreen => {
                 let (ceiling, margin) = match target.fit {
                     ViewFit::Editor => (target.fit_ceiling, target.fit_margin),
@@ -598,7 +622,11 @@ impl ViewRequest {
         scheme: &ZoomScheme,
     ) -> bool {
         let before = *view;
-        let fitted = self.command().apply(view, target, layers, pixels_per_point, scheme);
+        let mut fit_target = *target;
+        if !matches!(self, Self::Command(_)) {
+            fit_target.board_fit = None;
+        }
+        let fitted = self.command().apply(view, &fit_target, layers, pixels_per_point, scheme);
         if self != ViewRequest::Open || target.is_unbounded() {
             return fitted;
         }
