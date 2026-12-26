@@ -58,6 +58,8 @@ const COST_SWAP: u32 = 14;
 const COST_DROP_OR_ADD: u32 = 15;
 pub(crate) const COST_MISTYPE: u32 = 16;
 const COST_SCAN: u32 = 20;
+/// A word from the scan one typo away (a [`weighted_distance`] of 2).
+const COST_SCAN_ONE_TYPO: u32 = COST_SCAN + 2 * 3;
 /// A missing space ranked after every one-word candidate (English: [`Split::Custom`]).
 pub(crate) const COST_SPLIT_LAST: u32 = COST_SCAN + 4 * 3 + 1;
 
@@ -469,9 +471,11 @@ pub(crate) fn suggest_in(d: &AffixDict, word: &str, max: usize, t: &Tuning) -> V
     }
     let mut found: Vec<(String, (u32, usize))> = col.found.into_iter().collect();
     // Among equal costs, the change nearest the word's start is the likelier intent
-    // (the first changed letter breaks ties).
+    // (the first changed letter breaks ties). A word more than one typo away differs in two
+    // places, and where the first one is says little: those keep the scan's order, the stem most
+    // like the word first.
     let diff_at = |text: &str| chars.iter().zip(text.chars()).position(|(a, b)| *a != b).unwrap_or(n);
-    found.sort_by_key(|(text, (cost, seq))| (*cost, diff_at(text), *seq));
+    found.sort_by_key(|(text, (cost, seq))| (*cost, if *cost <= COST_SCAN_ONE_TYPO { diff_at(text) } else { 0 }, *seq));
     let mut out: Vec<String> = Vec::new();
     'found: for (text, _) in found {
         // A KEEPCASE word only exists in its dictionary case: `Km` would be flagged, so offer `km`.
@@ -842,6 +846,18 @@ mod tests {
         }
         assert_eq!(suggest_in(&d, "lhome", 8, &Tuning::DEFAULT).first().map(String::as_str), Some("l'home"));
         assert!(suggest_in(&d, "churchs", 8, &Tuning::DEFAULT).iter().position(|g| g == "church") < Some(2), "drop the s");
+    }
+
+    /// `spelingg` has two slips, so its suggestions all come from the scan, at one cost. The scan
+    /// finds `spelling` first, from the stem that shares the most letter pairs with the word;
+    /// `spieling` and `spewing`, changed nearer the word's start, stay behind it.
+    #[test]
+    fn words_two_typos_away_keep_the_scan_order() {
+        let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwz\nSFX G Y 1\nSFX G 0 ing .\n";
+        let d = AffixDict::from_hunspell(aff, "3\nspell/G\nspew/G\nspiel/G\n", &[]).unwrap();
+        let got = suggest_in(&d, "spelingg", 8, &Tuning::DEFAULT);
+        assert_eq!(got.first().map(String::as_str), Some("spelling"), "{got:?}");
+        assert!(["spieling", "spewing"].iter().all(|w| got.iter().any(|g| g == w)), "{got:?}");
     }
 
     #[test]
