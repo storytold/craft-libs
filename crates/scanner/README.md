@@ -136,6 +136,18 @@ process. A folder left to be removed once its driver stops, which then cannot be
   If Windows cannot confirm a stop, the watcher keeps the device and folder reserved. After ten
   minutes it polls less often. An unreadable status can keep the reservation for the life of the process.
 
+## Windows hardware check
+
+Run once, on a Windows machine with the scanner attached, to produce the hardware receipt for a pull request:
+
+```text
+cargo run -p craft-scanner --example wia_hardware_check -- [part of the scanner's name or id]
+```
+
+It scans one page on the glass, then from the feeder with the scan cancelled after the first page completes. It prints
+each page returned and each kept for recovery, with its SHA-256, then whether the device opens again, and ends with a
+summary block to paste into the pull request. It takes no other input from the crate than the `windows_scan` API.
+
 ## Testing discovery
 
 The default tests use synthetic routing replies and loopback sockets. On Linux or macOS with a
