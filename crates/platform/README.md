@@ -109,6 +109,7 @@ hides, or a steady caret where the user turned blinking off.
   `NSTextInsertionPointBlinkPeriodOn` and `NSTextInsertionPointBlinkPeriodOff`, once a second.
 - GNOME: `org.gnome.desktop.interface` `cursor-blink` and `cursor-blink-time`, through the portal with its change
   signal. For a key the portal has no value for, `gsettings`, at the start and on each `set_active(true)`.
+- Cinnamon: the same two keys of `org.cinnamon.desktop.interface`, read and followed the same way.
 - Other Linux desktops and the BSDs: `gtk-cursor-blink` and `gtk-cursor-blink-time` in the user's
   `gtk-4.0/settings.ini` and `gtk-3.0/settings.ini`, at the start and on each `set_active(true)`. A file that
   can't be read keeps the values it last had; a removed file or key clears them.

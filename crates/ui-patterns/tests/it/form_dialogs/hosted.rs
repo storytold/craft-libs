@@ -2,7 +2,7 @@
 //! closing; OK answers with the dialog's own result type.
 
 use craft_behavior::PixelSize;
-use craft_ui::contract::{Bind, Role};
+use craft_ui::contract::{Bind, Role, SaveKey};
 use craft_ui::dialog::{Alert, DialogHost, DialogId, DialogResult, HeldOk, HostedAlert, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     AboutInfo, AboutLink, CanvasSize, CanvasSizeValues, Credits, DialogFields, ExportOptions, ExportOptionsKind, FormatOptions, GuideGroup,
@@ -553,6 +553,41 @@ fn a_refused_list_leaves_new_guide_refusing_a_text_that_does_not_parse() {
     assert!(!host.borrow_mut().confirm::<HostedNewGuideDialog>(&ctx), "the text is still the one that does not parse");
     assert_eq!(host.borrow_mut().set_json_fields(&ctx, id, &[("position".to_owned(), json!(40.0))]), Ok(()));
     assert!(host.borrow_mut().confirm::<HostedNewGuideDialog>(&ctx), "a taken position is one OK takes");
+}
+
+/// Before the first pass an empty list and a refused one leave New Guide on its opening values: neither brings in the
+/// remembered ones. The next list the dialog takes still starts from them.
+#[trial]
+fn an_empty_or_refused_list_leaves_the_remembered_guide_out() {
+    let remembering = || {
+        HostedNewGuideDialog::new(NewGuideValues::default(), |values| {
+            NewGuideDialog::new(guide_units(), values).remember(SaveKey::new("test.guide.remembered"))
+        })
+    };
+    let (host, ctx) = (RefCell::new(DialogHost::new()), egui::Context::default());
+    let id = host.borrow_mut().open(remembering());
+    let opening = listed(&host, id);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "orientation", json!("vertical")), Ok(()));
+    assert!(host.borrow_mut().confirm::<HostedNewGuideDialog>(&ctx), "OK remembers the vertical guide");
+    assert!(host.borrow_mut().take::<HostedNewGuideDialog>().is_some());
+
+    let id = host.borrow_mut().open(remembering());
+    assert_eq!(host.borrow_mut().set_json_fields(&ctx, id, &[]), Ok(()), "an empty list is taken");
+    assert_eq!(listed(&host, id), opening, "the empty list changed nothing");
+    // Refused at its first field, and after one it took.
+    refuse_list(&host, &ctx, id, &[]);
+    assert_eq!(listed(&host, id), opening, "the list refused at once changed nothing");
+    refuse_list(&host, &ctx, id, &[("position", json!(40.0))]);
+    assert_eq!(listed(&host, id), opening, "the refused list changed nothing");
+    assert_eq!(host.borrow_mut().set_json_fields(&ctx, id, &[("position".to_owned(), json!(40.0))]), Ok(()));
+    let taken = listed(&host, id);
+    assert_eq!((&taken["orientation"], &taken["position"]), (&json!("vertical"), &json!(40.0)), "the position is set over the remembered guide");
+
+    // Once they are in, a refused list does not bring them in again over a set value.
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "orientation", json!("horizontal")), Ok(()));
+    refuse_list(&host, &ctx, id, &[("position", json!(60.0))]);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "position", json!(50.0)), Ok(()));
+    assert_eq!(listed(&host, id)["orientation"], json!("horizontal"), "the set orientation stays");
 }
 
 /// The value of a row that is hidden is back after a refused list that showed the row and changed it.

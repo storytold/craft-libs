@@ -5,6 +5,7 @@
 
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, Workspace};
 use craft_ui::buttons::Button;
+use craft_ui::contract::overlay;
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Show as _, Tracked, Validity};
 use craft_ui::docking::{DockConfig, DockEvent, DockPanels, HidePanels, PanelKey, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
@@ -12,7 +13,7 @@ use craft_ui::runtime::env::Message;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Pos2, Rect, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -239,6 +240,113 @@ fn a_flyout_stays_closed_when_its_column_expands_and_collapses_again() {
     }
     assert!(fixture.by_label("Inside").is_none(), "no flyout opens by itself");
     assert!(matches!(events.borrow().as_slice(), [DockEvent::FlyoutChanged { panel: None, .. }]), "one close: {:?}", events.borrow());
+}
+
+/// A host that binds the open flyout, [`PANEL`]'s at first, with a check that refuses the value `refused` and puts the
+/// second panel of `fixed` in place of the first, shows no dock while `hidden`, and calls `end_popups` after the next
+/// pass when `ends` is set.
+#[derive(Clone, Default)]
+struct Checked {
+    open: Rc<Cell<Option<usize>>>,
+    refused: Rc<Cell<Option<Option<usize>>>>,
+    fixed: Rc<Cell<Option<(usize, usize)>>>,
+    hidden: Rc<Cell<bool>>,
+    ends: Rc<Cell<bool>>,
+    events: Events,
+}
+
+impl Checked {
+    /// The dock with a collapsed column of one group of `panels`, whose flyout shows.
+    fn fixture(&self, panels: &[usize]) -> Fixture {
+        let column = Column::new(vec![Group::new(panels.to_vec(), 0)]).with_width(300.0).with_iconic(true);
+        let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::dock(DockEdge::End, vec![column])), Vec::new())));
+        self.open.set(Some(PANEL));
+        let (host, specs) = (self.clone(), Tracked::new(Named));
+        let mut fixture = Fixture::new(move |ui| {
+            if host.hidden.get() {
+                return;
+            }
+            let mut open = host.open.get();
+            let flyout = Bind::bound(&mut open).check_with((host.refused.get(), host.fixed.get()), |(refused, fixed), open| match fixed {
+                _ if *refused == Some(*open) => Validity::Refuse(Message::new("The flyout stays as it is")),
+                Some((from, to)) if *open == Some(*from) => Validity::Fix(Some(*to)),
+                _ => Validity::Ok,
+            });
+            let out = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Body, DockConfig::default()).flyout(flyout).show(ui);
+            host.events.borrow_mut().extend(out.events);
+            host.open.set(open);
+            if host.ends.take() {
+                overlay::end_popups(ui.ctx());
+            }
+        });
+        fixture.room(Vec2::new(1200.0, 600.0)).settle();
+        assert!(fixture.by_label("Inside").is_some(), "the bound value shows the flyout");
+        fixture
+    }
+
+    fn assert_unchanged(&self) {
+        assert_eq!(self.open.get(), Some(PANEL), "the value still names the panel");
+        let events = self.events.borrow();
+        assert!(!events.iter().any(|event| matches!(event, DockEvent::FlyoutChanged { .. })), "no event says the value changed: {events:?}");
+    }
+}
+
+/// The host closes a flyout with `end_popups` while the check of its binding refuses an empty value: the flyout stays
+/// closed, no event says the value changed, and the column clears the value once the check takes it.
+#[trial]
+fn an_ended_flyout_stays_closed_while_the_hosts_check_refuses_the_clear() {
+    let host = Checked::default();
+    let mut fixture = host.fixture(&[PANEL]);
+    host.refused.set(Some(None));
+    host.ends.set(true);
+    fixture.idle(12);
+    host.assert_unchanged();
+    assert!(fixture.by_label("Inside").is_none(), "the flyout stays closed after the refused clear");
+    host.hidden.set(true);
+    fixture.idle(4).advance(5.0).idle(4);
+    host.hidden.set(false);
+    fixture.idle(4);
+    host.assert_unchanged();
+    assert!(fixture.by_label("Inside").is_none(), "the flyout stays closed after the dock was hidden");
+    host.refused.set(None);
+    fixture.idle(4);
+    assert_eq!(host.open.get(), None, "the column clears the value once the check takes it");
+    assert!(fixture.by_label("Inside").is_none(), "and opens nothing");
+}
+
+/// A click on another tab of a flyout whose binding refuses that panel leaves the value, and no event says it changed.
+#[trial]
+fn a_tab_the_hosts_check_refuses_reports_no_change_of_the_flyout() {
+    let host = Checked::default();
+    let mut fixture = host.fixture(&[PANEL, OTHER]);
+    host.refused.set(Some(Some(OTHER)));
+    let tab = rect_of(&fixture, Role::TAB, &format!("Panel {OTHER}"));
+    fixture.click_at(tab.center()).settle();
+    host.assert_unchanged();
+    host.refused.set(None);
+    let tab = rect_of(&fixture, Role::TAB, &format!("Panel {OTHER}"));
+    fixture.click_at(tab.center()).settle();
+    assert_eq!(host.open.get(), Some(OTHER), "a click the check takes switches the flyout");
+}
+
+/// A click on the icon of a panel for which the check of the host's binding gives another one opens the flyout of that
+/// one, although the check refuses that panel as a proposal of its own.
+#[trial]
+fn a_panel_the_hosts_check_gives_for_an_icon_is_not_checked_again() {
+    let host = Checked::default();
+    let mut fixture = host.fixture(&[PANEL, OTHER]);
+    host.open.set(None);
+    fixture.settle();
+    assert!(fixture.by_label("Inside").is_none(), "the flyout closes with the value");
+    host.fixed.set(Some((OTHER, PANEL)));
+    host.refused.set(Some(Some(PANEL)));
+    host.events.borrow_mut().clear();
+    let icon = fixture.by_label(&format!("Panel {OTHER}")).expect("the iconic column's icon").rect.center();
+    fixture.click_at(icon).settle();
+    assert_eq!(host.open.get(), Some(PANEL), "the binding takes the panel its check gave");
+    assert!(fixture.by_label("Inside").is_some(), "its flyout shows");
+    let events = host.events.borrow();
+    assert!(matches!(events.as_slice(), [DockEvent::FlyoutChanged { panel: Some(PANEL), .. }]), "one change to that panel: {events:?}");
 }
 
 /// A host that refuses the float keeps the panel in its column, and its flyout stays open.

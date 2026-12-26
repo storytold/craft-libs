@@ -458,15 +458,19 @@ pub struct LeftOut {
     /// Objects of the other kinds the reader does not read, such as arcs and pies in a version 1
     /// or 2 file, and ellipses and rectangles in a `.cmx` file.
     pub other: usize,
-    /// Clipping containers that read as a plain [`Object::Shape`] because nothing they clip was
-    /// read: the objects of their clipped group were all left out (by kind, as damage or at a
-    /// limit), or the group is missing, is one of the groups around the container, lies past
-    /// the depth or chunk limits, or its argument for the group is too short to name one. A
-    /// container whose clipped group holds no objects is not counted. The objects of a group left
-    /// out at the chunk limit count only with its container, not by kind. A bitmap or text object
-    /// that names a group to clip, which holds objects or is missing, counts here too: a readable
-    /// one reads as an [`Object::Image`] or [`Object::Text`] without that group, and one that is
-    /// left out counts here as well as by kind in [`LeftOut::bitmaps`] or [`LeftOut::text`].
+    /// Clipping containers that lost what they clip. Most read as a plain [`Object::Shape`], because
+    /// nothing they clip was read: the objects of their clipped group were all left out (by kind,
+    /// as damage or at a limit), or the group is missing, is one of the groups around the
+    /// container, lies past the depth or chunk limits, or its argument for the group is too short
+    /// to name one. A group that lost lists to damage or a limit counts as having held objects,
+    /// since the reader can't tell what they were. A container that lost objects and keeps only
+    /// text without characters or 1-bit bitmaps whose pixels are all clear counts too, and reads as
+    /// an [`Object::Clip`] of those. A container whose clipped group holds no objects is not
+    /// counted. The objects of a group left out at the chunk limit count only with its container,
+    /// not by kind. A bitmap or text object that names a group to clip, which holds objects or is
+    /// missing, counts here too: a readable one reads as an [`Object::Image`] or [`Object::Text`]
+    /// without that group, and one that is left out counts here as well as by kind in
+    /// [`LeftOut::bitmaps`] or [`LeftOut::text`].
     pub emptied_clips: usize,
 }
 

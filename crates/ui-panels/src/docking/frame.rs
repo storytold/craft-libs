@@ -1,6 +1,5 @@
 //! What the tree adds around the groups: Maximize Frame, the hidden-panel prune and the outer edge bands.
 
-use super::PanelKey;
 use super::config::DockConfig;
 use super::event::HidePanels;
 use super::targets::{DockSizes, DockSpot, DockTargets};
@@ -73,11 +72,7 @@ pub fn maximize<'a, P: Clone + Eq + Hash>(
     hide: HidePanels<'_>,
     protected: &dyn Fn(&P) -> bool,
 ) -> FrameView<'a, P> {
-    let hidden = |panel: &P| match hide {
-        HidePanels::None => false,
-        HidePanels::All => !protected(panel),
-        HidePanels::Except(keep) => !protected(panel) && !keep.contains(&PanelKey::of(panel)),
-    };
+    let hidden = |panel: &P| hide.hides(panel, protected);
     // Only a docked panel maximizes its frame.
     let frame = maximized.and_then(|panel| match layout.place(panel)? {
         place @ PanelPlace::Node(_) => {
