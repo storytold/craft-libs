@@ -305,16 +305,41 @@ impl Writer<'_> {
 
     fn assign_media(&mut self) {
         let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for (key, bytes) in &self.doc.media {
+        let svg_pictures = &self.doc.svg_pictures;
+        let vectors: std::collections::HashSet<&String> = svg_pictures.values().collect();
+        // The file of each media's bytes and content type, kept only for a document with vector
+        // pictures: a fallback's key is its own, but pictures sharing one raster share one part.
+        let mut files: std::collections::HashMap<(&[u8], &str), String> = std::collections::HashMap::new();
+        // The same by allocation: keys that share one (a vector's fallback and its raster) are
+        // matched without hashing its bytes again, so a raster is hashed once however many
+        // pictures stand on it.
+        let mut same: std::collections::HashMap<(*const Vec<u8>, &str), String> = std::collections::HashMap::new();
+        let (fallbacks, own): (Vec<_>, Vec<_>) = self.doc.media.iter().partition(|(key, _)| svg_pictures.contains_key(*key));
+        for (key, bytes) in own.into_iter().chain(fallbacks) {
             let clean: String = key.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).take(80).collect();
             let has_known_ext = clean.rsplit_once('.').is_some_and(|(s, _)| !s.is_empty()) && content_type_for(&clean) != "application/octet-stream";
-            let mut base = if has_known_ext && !clean.starts_with('.') {
+            let mut base = if vectors.contains(key) && craft_svg::sniff::is_svg(bytes) && content_type_for(&clean) != "image/svg+xml" {
+                // A picture's vector is an SVG part whatever its key says (`sniff` knows only
+                // one that starts at its root or declaration).
+                let stem = if has_known_ext { clean.rsplit_once('.').map_or("", |(s, _)| s) } else { clean.as_str() }.trim_matches('.');
+                format!("{}.svg", if stem.is_empty() { "image" } else { stem })
+            } else if has_known_ext && !clean.starts_with('.') {
                 clean
             } else {
                 let stem = clean.trim_matches('.');
                 let stem = if stem.is_empty() { "image" } else { stem };
                 format!("{stem}.{}", sniff(bytes))
             };
+            // The part's type follows its name, so a fallback takes only a part of its own type.
+            let shared = (bytes.as_slice(), content_type_for(&base));
+            let allocation = (std::sync::Arc::as_ptr(bytes), shared.1);
+            if svg_pictures.contains_key(key)
+                && let Some(file) = same.get(&allocation).or_else(|| files.get(&shared)).cloned()
+            {
+                same.entry(allocation).or_insert_with(|| file.clone());
+                self.media_files.insert(key.clone(), file);
+                continue;
+            }
             let (stem, ext) = base.rsplit_once('.').map(|(s, e)| (s.to_string(), e.to_string())).unwrap_or((base.clone(), "bin".into()));
             let mut i = 1;
             while used.contains(&base.to_ascii_lowercase()) {
@@ -322,6 +347,11 @@ impl Writer<'_> {
                 base = format!("{stem}_{i}.{ext}");
             }
             used.insert(base.to_ascii_lowercase());
+            if !svg_pictures.is_empty()
+                && let std::collections::hash_map::Entry::Vacant(slot) = same.entry(allocation)
+            {
+                slot.insert(files.entry(shared).or_insert_with(|| base.clone()).clone());
+            }
             self.media_files.insert(key.clone(), base);
         }
     }

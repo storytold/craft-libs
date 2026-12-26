@@ -2717,6 +2717,7 @@ dependencies = [
  "craft-math",
  "craft-offcrypto",
  "craft-opc",
+ "craft-svg",
  "craft-testkit",
  "craft-wordmodel",
  "craft-xml",

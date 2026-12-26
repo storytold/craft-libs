@@ -1122,3 +1122,56 @@ fn adopted_table_revisions_keep_their_authors() {
     assert_eq!(author(row.cells[0].props.del.unwrap()), "Cell author");
     assert_eq!(author(row.props.exceptions.as_ref().unwrap().fmt_change.as_ref().unwrap().rev), "Formatting author");
 }
+
+/// Pictures that share one fallback's pixels, each with a vector of its own, give the adopting
+/// document that raster once: each fallback key is not looked up as another picture's bytes. Each
+/// keeps its vector there.
+#[test]
+fn adopting_pictures_that_share_a_fallback_looks_its_raster_up_once() {
+    let source = |paired: bool| {
+        let mut d = doc(&[""]);
+        let raster = d.add_media(vec![7; 64], "png");
+        for i in 0..16 {
+            let vector = d.add_media(format!("<svg id='v{i}'/>").into_bytes(), "svg");
+            let media = if paired { d.add_svg_picture(&raster, &vector).expect("both are in the document") } else { raster.clone() };
+            // Each picture is named after its vector, so the adopted ones can be told apart.
+            let picture = InlineObject::Image {
+                media,
+                w: 1.0,
+                h: 1.0,
+                alt: format!("v{i}"),
+                float: Default::default(),
+                crop: [0.0; 4],
+                ole: None,
+                fx: Default::default(),
+            };
+            d.insert_object(&Pos::body(0, 0), picture, &CharProps::default()).unwrap();
+        }
+        d
+    };
+    let adopt = |src: Document| {
+        let mut ours = doc(&[""]);
+        let mut fragment = None;
+        let steps = crate::work::count(|| fragment = Some(ours.adopt(src)));
+        ours.insert_fragment(&Pos::body(0, 0), &fragment.expect("adopted")).unwrap();
+        (ours, steps)
+    };
+    let (plain, plain_steps) = adopt(source(false));
+    let (paired, paired_steps) = adopt(source(true));
+    assert!(plain_steps > 0, "no steps counted, so the lookups this test watches no longer count them (crate::work)");
+    assert_eq!(paired_steps, plain_steps, "a fallback's key costs no media lookup of its own");
+    // The fallbacks are keys on the one raster, not copies of it.
+    let allocations = |d: &Document| d.media.values().map(Arc::as_ptr).collect::<std::collections::HashSet<_>>().len();
+    assert_eq!(allocations(&paired), allocations(&plain));
+    // Each adopted picture still shows the shared raster, and stands for its own vector.
+    let pictures = &paired.body[0].as_para().unwrap().objects;
+    assert_eq!(pictures.len(), 16);
+    for picture in pictures {
+        let InlineObject::Image { media, alt, .. } = picture else { panic!("a picture") };
+        assert_eq!(paired.media[media].as_slice(), [7; 64], "{alt}");
+        assert_eq!(paired.media[&paired.svg_pictures[media]], format!("<svg id='{alt}'/>").into_bytes().into(), "{alt}");
+    }
+    // No vector came along without the picture it is for.
+    assert_eq!(paired.svg_pictures.len(), 16);
+    assert!(plain.svg_pictures.is_empty());
+}

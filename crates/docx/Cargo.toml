@@ -15,6 +15,8 @@ craft-drawingml = { workspace = true }
 craft-math = { workspace = true }
 craft-offcrypto = { workspace = true }
 craft-opc = { workspace = true }
+# Recognising a picture's vector part (`sniff`) only: none of the geometry reader.
+craft-svg = { path = "../svg", default-features = false }
 craft-wordmodel = { workspace = true }
 craft-xml = { workspace = true }
 base64 = "0.23"

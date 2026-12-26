@@ -170,8 +170,10 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
 
     // Media referenced by some drawing (orphan parts would make the package suspect).
     let mut media_types: BTreeMap<String, &str> = BTreeMap::new();
+    let mut written: std::collections::BTreeSet<&str> = Default::default();
     for (key, file) in &wr.media_files {
-        if !wr.used_media.contains(key) {
+        // Fallbacks of several vectors may share one raster part (`assign_media`).
+        if !wr.used_media.contains(key) || !written.insert(file) {
             continue;
         }
         if let Some(bytes) = doc.media.get(key) {

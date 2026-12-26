@@ -335,7 +335,21 @@ impl Reader<'_> {
             }
             return None;
         };
-        let media = self.media_for(rels, embed)?;
+        let mut media = self.media_for(rels, embed)?;
+        let svg = blip.find("asvg:svgBlip").and_then(|b| b.attr("r:embed")).and_then(|id| {
+            let rel = rels.by_id(id)?;
+            // A missing optional vector does not make its available raster
+            // fallback a missing picture. Never fetch an external vector, and take
+            // no other part of the package for one: the sniff reads a bounded head of the part,
+            // so a picture costs the same however large its vector is.
+            if rel.external || !self.pkg.get_shared(&rel.target).is_some_and(|bytes| craft_svg::sniff::is_svg(bytes)) {
+                return None;
+            }
+            self.media_for(rels, id)
+        });
+        if let Some(key) = svg.and_then(|svg| self.doc.add_svg_picture(&media, &svg)) {
+            media = key;
+        }
         let rect = pic.find("a:srcRect");
         let crop = ["l", "t", "r", "b"].map(|side| rect.and_then(|r| r.attr(side)).and_then(crop_fraction).unwrap_or(0.0));
         let radius = props
