@@ -562,9 +562,9 @@ impl PathEdit {
         PathEdit::BendSegment { path, segment, t, by, constrain: false }
     }
 
-    /// Bend a curved segment by changing only the lengths of its two facing handles along
-    /// their original rays. Anchors, opposite handles and smooth flags stay unchanged. Straight,
-    /// retracted-handle and near-anchor cases retain [`bend_segment`](Self::bend_segment)'s result.
+    /// Bend a curved segment by changing only the lengths of its two facing handles along their own lines; a drag can
+    /// take a handle through its anchor to the other side. Anchors, opposite handles and smooth flags stay unchanged,
+    /// and `t` makes no difference. A straight segment moves as with [`bend_segment`](Self::bend_segment).
     pub fn bend_segment_constrained(path: u64, segment: KnotRef, t: f64, by: Vec2) -> Self {
         PathEdit::BendSegment { path, segment, t, by, constrain: true }
     }
