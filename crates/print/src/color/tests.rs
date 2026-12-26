@@ -155,14 +155,19 @@ fn a_profile_is_found_ignoring_the_case_of_accented_letters() {
     assert_eq!(found("GRÖẞE Ä.ICC"), Some("Other"), "with a capital ß");
 }
 
-/// Two names that fold alike, as dotless ı and i do, are each found by their own spelling.
+/// Names that fold alike (`Straße` and `STRASSE`), the wrong one listed first, are each found by
+/// their own spelling: by description, by file name and by file stem.
 #[trial]
 fn a_profile_spelled_exactly_wins_over_one_that_folds_alike() {
     let profile = |name: &str, file: &str| InstalledProfile::new(file, name, false);
-    let profiles = [profile("ISI", "BASKI.icc"), profile("ısı", "baskı.icc")];
-    let found = |name: &str| find_installed(&profiles, name).map(|p| p.name.as_str());
-    for (name, want) in [("ısı", "ısı"), ("ISI", "ISI"), ("baskı", "ısı"), ("BASKI.icc", "ISI")] {
-        assert_eq!(found(name), Some(want), "{name}");
+    let found = |profiles: &[InstalledProfile], name: &str| find_installed(profiles, name).map(|p| p.name.as_str()).map(str::to_owned);
+    let by_description = [profile("STRASSE", "a.icc"), profile("Straße", "b.icc")];
+    for name in ["Straße", "STRASSE"] {
+        assert_eq!(found(&by_description, name).as_deref(), Some(name), "{name}");
+    }
+    let by_file = [profile("one", "Straße.icc"), profile("two", "STRASSE.icc")];
+    for (name, want) in [("STRASSE.icc", "two"), ("Straße.icc", "one"), ("STRASSE", "two"), ("Straße", "one")] {
+        assert_eq!(found(&by_file, name).as_deref(), Some(want), "{name}");
     }
 }
 
