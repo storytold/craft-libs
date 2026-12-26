@@ -260,7 +260,7 @@ impl Writer<'_> {
     }
 
     fn write_image(&mut self, w: &mut W, o: &InlineObject, props: &CharProps, rels: &mut PartRels, _depth: usize) {
-        let InlineObject::Image { media, w: iw, h: ih, alt, float, ole, .. } = o else { return };
+        let InlineObject::Image { media, w: iw, h: ih, alt, float, fx, ole, .. } = o else { return };
         // An OLE object read from a file: the object itself, at its current size.
         if let Some(src) = ole.as_deref().filter(|e| !e.is_odf_object())
             && let Some(obj) = self.embedded_xml(src, rels, Some((*iw, *ih, float, alt.as_str())))
@@ -281,6 +281,15 @@ impl Writer<'_> {
         let docpr = self.next_docpr();
         let link = Self::drawing_link(props, rels);
         let name = format!("Picture {docpr}");
+        // The effect extent leaves room for the shadow and glow, as a shape's does, on the sides
+        // the picture's turn carries a shadow that turns with it to.
+        // Room too small for a hundredth of a point is still room: the turn's overhang is saved with it.
+        let mut float = float.clone();
+        let room = fx.shape_effects().picture_extent_turned(float.spin());
+        for (e, room) in float.effect.iter_mut().zip(room) {
+            *e = craft_wordmodel::geom::finite(*e).max(room);
+        }
+        let float = &float;
         self.drawing_open(w, DrawingInfo { float, size: (*iw, *ih), docpr: &docpr, name: &name, alt, link: link.as_deref() });
         w.empty("wp:cNvGraphicFramePr", &[]);
         w.open("a:graphic", &[]);

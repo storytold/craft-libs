@@ -155,6 +155,23 @@ impl ShapeEffects {
     /// How far the effects reach beyond the shape's frame on each side (left, top, right,
     /// bottom), points — what `wp:effectExtent` records.
     pub fn extent(&self) -> [f32; 4] {
+        self.extent_turned(crate::geom::Spin::default())
+    }
+    /// [`ShapeEffects::extent`] on the page's sides for a shape turned by `spin`: a shadow that
+    /// turns with its shape (`rot_with_shape`) falls where the turn carries it, one that does not
+    /// stays where it was.
+    pub fn extent_turned(&self, spin: crate::geom::Spin) -> [f32; 4] {
+        self.reach(spin).map(hundredths)
+    }
+    /// [`ShapeEffects::extent_turned`] for a picture, whose effects are stored in EMU and so can be
+    /// smaller than a hundredth of a point: a side the effects reach past by a whole EMU or more
+    /// keeps at least 0.01 pt, so a faint glow or a short shadow still counts as room there. A side
+    /// they do not reach stays zero.
+    pub fn picture_extent_turned(&self, spin: crate::geom::Spin) -> [f32; 4] {
+        self.reach(spin).map(|v| if (v * 12_700.0).round() >= 1.0 { hundredths(v).max(0.01) } else { hundredths(v) })
+    }
+    /// The unrounded reach behind [`ShapeEffects::extent_turned`].
+    fn reach(&self, spin: crate::geom::Spin) -> [f32; 4] {
         let e = self.sanitized();
         let mut out = [0.0f32; 4];
         if let Some(g) = e.glow {
@@ -162,14 +179,20 @@ impl ShapeEffects {
         }
         if let Some(s) = e.shadow {
             let (dx, dy) = s.offset();
+            let (dx, dy) = if s.rot_with_shape { spin.apply(0.0, 0.0, dx, dy) } else { (dx, dy) };
             let r = s.blur / 2.0;
             let reach = [r - dx, r - dy, r + dx, r + dy];
             for (o, v) in out.iter_mut().zip(reach) {
                 *o = o.max(v.max(0.0));
             }
         }
-        out.map(|v| (v * 100.0).round() / 100.0)
+        out
     }
+}
+
+/// `v` to a hundredth of a point.
+fn hundredths(v: f32) -> f32 {
+    (v * 100.0).round() / 100.0
 }
 
 /// Bands approximating a blurred edge: `(grow, alpha)` pairs. Each is a copy of the silhouette

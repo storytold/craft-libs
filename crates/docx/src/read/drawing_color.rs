@@ -79,24 +79,41 @@ pub(crate) fn color_alpha(e: &El, theme: &[Rgb], ph: Option<(Rgb, f32)>) -> Opti
         }
         _ => return None,
     };
-    let val = |m: &El| m.attr("val").and_then(int).map_or(0.0, |v| (v as f64 / 100_000.0).clamp(-10.0, 10.0));
     // The colour transforms in document order, applied by `craft-drawingml`. Opacity is kept
     // here, in percent, so it is not rounded to 8 bits.
     let mut transforms = Vec::new();
     for m in c.els() {
         let local = m.name.strip_prefix("a:").unwrap_or(&m.name);
-        match local {
-            "alpha" => opacity = val(m) as f32 * 100.0,
-            "alphaMod" => opacity *= val(m) as f32,
-            "alphaOff" => opacity += val(m) as f32 * 100.0,
-            _ => {
-                let v = m.attr("val").and_then(int).map(|v| v.clamp(-1_000_000, 1_000_000) as i32);
-                transforms.extend(craft_drawingml::color::ColorTransform::from_xml(local, v));
-            }
+        if !matches!(local, "alpha" | "alphaMod" | "alphaOff") {
+            let v = m.attr("val").and_then(int).map(|v| v.clamp(-1_000_000, 1_000_000) as i32);
+            transforms.extend(craft_drawingml::color::ColorTransform::from_xml(local, v));
         }
     }
-    let c = craft_drawingml::color::apply(craft_drawingml::color::Rgba::rgb(base.0, base.1, base.2), &transforms);
-    Some((Rgb(c.r, c.g, c.b), (100.0 - opacity).clamp(0.0, 100.0)))
+    let rgba = craft_drawingml::color::apply(craft_drawingml::color::Rgba::rgb(base.0, base.1, base.2), &transforms);
+    Some((Rgb(rgba.r, rgba.g, rgba.b), transparency_from(c, opacity)))
+}
+
+/// The transparency, percent, that a colour element (or the one inside `e`) states, whether or
+/// not its colour resolves: an effect whose colour is unknown still fades as much as it says.
+/// `None` when there is no colour element.
+pub(crate) fn transparency(e: &El) -> Option<f32> {
+    let c = if is_color(e) { e } else { e.els().find(|c| is_color(c))? };
+    Some(transparency_from(c, 100.0))
+}
+
+/// Colour element `c`'s `alpha` / `alphaMod` / `alphaOff`, in document order, applied to
+/// `opacity` (percent), as transparency.
+fn transparency_from(c: &El, mut opacity: f32) -> f32 {
+    let val = |m: &El| m.attr("val").and_then(int).map_or(0.0, |v| (v as f64 / 100_000.0).clamp(-10.0, 10.0)) as f32;
+    for m in c.els() {
+        match m.name.strip_prefix("a:").unwrap_or(&m.name) {
+            "alpha" => opacity = val(m) * 100.0,
+            "alphaMod" => opacity *= val(m),
+            "alphaOff" => opacity += val(m) * 100.0,
+            _ => {}
+        }
+    }
+    (100.0 - opacity).clamp(0.0, 100.0)
 }
 
 /// Fill element `e` (`a:solidFill`, `a:gradFill`; a pattern as its foreground colour) as a

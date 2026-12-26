@@ -5747,3 +5747,144 @@ fn a_tracked_cell_merge_round_trips() {
         assert_eq!(back.revisions[b.rev as usize].author, "Reviewer");
     }
 }
+
+const ACCENTS_THEME: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="T"><a:themeElements><a:clrScheme name="T"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2><a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme><a:fontScheme name="T"><a:majorFont><a:latin typeface="Major Face"/></a:majorFont><a:minorFont><a:latin typeface="Minor Face"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#;
+
+/// A shape's shadow and glow in theme colours take those colours (not black or the default glow)
+/// and keep their transparency.
+#[test]
+fn a_shape_s_shadow_and_glow_take_their_theme_colours() {
+    let body = r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="635000"/><wp:docPr id="1" name="Synthetic shape"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="rect"/><a:effectLst><a:glow rad="63500"><a:schemeClr val="accent1"><a:alpha val="60000"/></a:schemeClr></a:glow><a:outerShdw blurRad="50800" dist="38100" dir="2700000"><a:schemeClr val="accent2"/></a:outerShdw></a:effectLst></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let file = docx(body, &[("rId1", "theme", "theme/theme1.xml")], &[("word/theme/theme1.xml", ACCENTS_THEME)]);
+    let d = craft_docx::read(&file).unwrap();
+    let Some(InlineObject::Shape { effects, .. }) = paras(&d)[0].objects.first() else { panic!("no shape") };
+    assert_eq!(effects.shadow.map(|s| s.color), Some(Rgb(0xED, 0x7D, 0x31)));
+    assert_eq!(effects.glow.map(|g| (g.color, g.transparency)), Some((Rgb(0x44, 0x72, 0xC4), 40.0)));
+}
+
+/// A picture's shadow and glow survive a save with their colours, and a turned picture with a
+/// shadow but no recorded effect extent saves room for both.
+#[test]
+fn a_picture_keeps_its_shadow_and_glow_and_their_room_through_a_save() {
+    let body = r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="1270000"/><wp:docPr id="1" name="Synthetic picture"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill><pic:spPr><a:xfrm rot="1800000"><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:effectLst><a:glow rad="63500"><a:schemeClr val="accent1"><a:alpha val="60000"/></a:schemeClr></a:glow><a:outerShdw blurRad="50800" dist="38100" dir="7680006"><a:srgbClr val="203040"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let file = docx(
+        body,
+        &[("rId1", "image", "media/marker.png"), ("rId2", "theme", "theme/theme1.xml")],
+        &[("word/media/marker.png", "synthetic"), ("word/theme/theme1.xml", ACCENTS_THEME)],
+    );
+    let d = craft_docx::read(&file).unwrap();
+    let Some(InlineObject::Image { fx, float, .. }) = paras(&d)[0].objects.first() else { panic!("no picture") };
+    let effects = fx.shape_effects();
+    assert_eq!(effects.shadow.map(|s| s.color), Some(Rgb(0x20, 0x30, 0x40)));
+    assert_eq!(effects.glow.map(|g| g.color), Some(Rgb(0x44, 0x72, 0xC4)));
+    assert!(!float.is_bare_turn(), "the shadow and glow need room past the frame");
+    let xml = text(&unzip(&craft_docx::write(&d).unwrap()), "word/document.xml");
+    for (attr, value) in [("blurRad", "50800"), ("dist", "38100"), ("dir", "7680006")] {
+        assert_eq!(attr_values(&xml, "a:outerShdw", attr), [value], "{xml}");
+    }
+    assert_eq!(attr_values(&xml, "a:glow", "rad"), ["63500"], "{xml}");
+    assert_eq!(attr_values(&xml, "a:srgbClr", "val"), ["4472C4", "203040"], "{xml}");
+    assert_eq!(attr_values(&xml, "a:alpha", "val"), ["60000", "40000"], "{xml}");
+    // The turn alone already pads the frame: the decoration's room comes on top of it.
+    let room = effects.extent();
+    assert!(room.iter().all(|r| *r > 0.0), "{room:?}");
+    let (px, py) = float.effect_spin_pad(100.0, 100.0);
+    for (side, pad, room) in [("l", px, room[0]), ("t", py, room[1]), ("r", px, room[2]), ("b", py, room[3])] {
+        let saved = attr_values(&xml, "wp:effectExtent", side);
+        assert_eq!(saved.len(), 1, "{xml}");
+        let saved = saved[0].parse::<f32>().unwrap() / 12_700.0;
+        assert!(saved > pad && saved >= pad + room - 0.01, "{side}: {saved} for a turn's {pad} and {room} of decoration");
+    }
+    let again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    let Some(InlineObject::Image { fx: saved, float: kept, .. }) = paras(&again)[0].objects.first() else { panic!("no picture") };
+    assert_eq!(saved, fx);
+    for (kept, room) in kept.effect_extent().into_iter().zip(room) {
+        assert!(kept >= room - 0.01, "{kept} of {room}");
+    }
+}
+
+/// A turned or mirrored picture saves its shadow's room on the side of the page the shadow falls
+/// on: where the turn carries a shadow that turns with its shape (`rotWithShape`, on when absent,
+/// ECMA-376 Part 1 §20.1.8.45), and where it pointed for one that stays with the page.
+#[test]
+fn a_turned_picture_s_shadow_room_is_on_the_side_its_shadow_falls() {
+    // A square, so the turn itself needs no room, with a shadow cast to the shape's right.
+    let saved = |xfrm: &str, shadow: &str| {
+        let body = format!(
+            r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="1270000"/><wp:docPr id="1" name="Synthetic picture"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill><pic:spPr><a:xfrm {xfrm}><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:effectLst><a:outerShdw dist="127000" dir="0" {shadow}><a:srgbClr val="203040"/></a:outerShdw></a:effectLst></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        );
+        let file = docx(&body, &[("rId1", "image", "media/marker.png")], &[("word/media/marker.png", "synthetic")]);
+        let xml = text(&unzip(&craft_docx::write(&craft_docx::read(&file).unwrap()).unwrap()), "word/document.xml");
+        ["l", "t", "r", "b"].map(|side| {
+            let v = attr_values(&xml, "wp:effectExtent", side);
+            assert_eq!(v.len(), 1, "{xml}");
+            v[0].parse::<f32>().unwrap()
+        })
+    };
+    let only = |room: [f32; 4], side: usize, what: &str| {
+        for (i, r) in room.into_iter().enumerate() {
+            assert_eq!(r > 0.0, i == side, "{what}: {room:?}");
+        }
+    };
+    only(saved(r#"rot="5400000""#, ""), 3, "a quarter turn carries the shadow down");
+    only(saved(r#"rot="5400000""#, r#"rotWithShape="1""#), 3, "a quarter turn carries the shadow down");
+    only(saved(r#"rot="5400000""#, r#"rotWithShape="0""#), 2, "a shadow that does not turn stays right");
+    only(saved(r#"flipH="1""#, ""), 0, "a mirrored picture's shadow falls left");
+    only(saved(r#"flipH="1""#, r#"rotWithShape="0""#), 2, "a shadow that does not turn stays right");
+    only(saved("", ""), 2, "an unturned picture's shadow falls right");
+}
+
+/// A glow or shadow smaller than a hundredth of a point is still room: a turned inline picture
+/// with one, and no recorded effect extent, saves its turn's overhang and room on the sides the
+/// effect reaches. Without an effect it stays a bare turn and saves none.
+#[test]
+fn a_turned_picture_s_small_effects_still_keep_room() {
+    // A square with no `wp:effectExtent`: whether it is a bare turn, the turn's overhang (EMU) and
+    // the effect extent it saves (EMU).
+    let saved = |rot: &str, effects: &str| {
+        let body = format!(
+            r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="1270000"/><wp:docPr id="1" name="Synthetic picture"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill><pic:spPr><a:xfrm rot="{rot}"><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm>{effects}</pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        );
+        let file = docx(&body, &[("rId1", "image", "media/marker.png")], &[("word/media/marker.png", "synthetic")]);
+        let d = craft_docx::read(&file).unwrap();
+        let Some(InlineObject::Image { float, .. }) = paras(&d)[0].objects.first() else { panic!("no picture") };
+        let pad = float.effect_spin_pad(100.0, 100.0).0 * 12_700.0;
+        let xml = text(&unzip(&craft_docx::write(&d).unwrap()), "word/document.xml");
+        let room = ["l", "t", "r", "b"].map(|side| {
+            let v = attr_values(&xml, "wp:effectExtent", side);
+            assert_eq!(v.len(), 1, "{xml}");
+            v[0].parse::<f32>().unwrap()
+        });
+        (float.is_bare_turn(), pad, room)
+    };
+    let glow = |rad: u32| format!(r#"<a:effectLst><a:glow rad="{rad}"><a:srgbClr val="203040"/></a:glow></a:effectLst>"#);
+    let shadow = r#"<a:effectLst><a:outerShdw dist="63" dir="0"><a:srgbClr val="203040"/></a:outerShdw></a:effectLst>"#;
+
+    for (what, effects) in [("no effect", String::new()), ("a glow of no size", glow(0))] {
+        let (bare, pad, room) = saved("2700000", &effects);
+        assert!(bare && pad > 0.0, "{what}: the file keeps no room for the turn");
+        assert_eq!(room, [0.0; 4], "{what}");
+    }
+    let (bare, pad, room) = saved("2700000", &glow(63));
+    assert!(!bare, "a faint glow is room past the frame");
+    assert!(room.iter().all(|r| *r > pad), "the turn's {pad} and the glow's room on every side: {room:?}");
+    // A quarter turn of a square overhangs nothing: the shadow cast to the shape's right falls down
+    // the page, and only there.
+    let (bare, pad, room) = saved("5400000", shadow);
+    assert!(!bare && pad.abs() < 1.0, "a short shadow is room past the frame ({pad})");
+    for (i, r) in room.into_iter().enumerate() {
+        assert_eq!(r > 0.0, i == 3, "{room:?}");
+    }
+}
+
+/// An effect whose colour does not resolve (a placeholder colour outside a theme's style, an
+/// unknown preset) falls back to the default colour but keeps the transparency it states.
+#[test]
+fn an_effect_with_an_unresolved_colour_keeps_its_transparency() {
+    let body = r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="635000"/><wp:docPr id="1" name="Synthetic shape"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="rect"/><a:effectLst><a:glow rad="63500"><a:prstClr val="noSuchColour"><a:alpha val="50000"/><a:alphaMod val="50000"/></a:prstClr></a:glow><a:outerShdw blurRad="50800" dist="38100" dir="2700000"><a:schemeClr val="phClr"><a:alpha val="60000"/></a:schemeClr></a:outerShdw></a:effectLst></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let file = docx(body, &[("rId1", "theme", "theme/theme1.xml")], &[("word/theme/theme1.xml", ACCENTS_THEME)]);
+    let d = craft_docx::read(&file).unwrap();
+    let Some(InlineObject::Shape { effects, .. }) = paras(&d)[0].objects.first() else { panic!("no shape") };
+    assert_eq!(effects.shadow.map(|s| (s.color, s.transparency)), Some((Rgb::BLACK, 40.0)));
+    assert_eq!(effects.glow.map(|g| g.transparency), Some(75.0));
+}
