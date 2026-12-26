@@ -1053,6 +1053,7 @@ impl<'p> Pass<'p> {
         let bare = bare || (self.beside_run && plain(&param.label).as_str().is_empty());
         let mut line = self.make_line(param, compact || self.beside_run, nested, bare);
         let held = self.work.get(line.key).cloned();
+        let held_unit = param.option().typed_unit_key().map(|unit| (unit.to_owned(), self.work.get(unit).cloned()));
         // A disabled row shows its `disabled_value` over the values, which keep its own.
         let own = param.shown_disabled().filter(|_| !line.enabled).map(|shown| {
             line.mixed = false;
@@ -1090,7 +1091,7 @@ impl<'p> Pass<'p> {
             let color = self.work.color(&picks.key).map_or(Srgba::rgb(0.0, 0.0, 0.0), Srgba::from_rgb_array);
             self.color = Some(ColorRequest::new(picks.key.clone(), color).title(picks.title.clone()));
         }
-        self.lift(line.key, held);
+        self.lift(line.key, held, held_unit);
         if let Some(link) = param.option().help_link().filter(|_| line.helped.get()) {
             self.help_link = Some(link.to_owned());
         }
@@ -1141,8 +1142,9 @@ impl<'p> Pass<'p> {
     }
 
     /// Lifts the events the row's control noted to edits of the whole values: each carries the values around the
-    /// row's own, which stood at `held` before the row.
-    fn lift(&mut self, key: &str, held: Option<FieldValue>) {
+    /// row's own, which stood at `held` before the row. A row that keeps a typed unit may have changed it with its
+    /// value: `unit` is that key and what it held before the row, which the values before each edit carry.
+    fn lift(&mut self, key: &str, held: Option<FieldValue>, unit: Option<(String, Option<FieldValue>)>) {
         let events = std::mem::take(&mut self.pending);
         if events.is_empty() {
             return;
@@ -1154,10 +1156,16 @@ impl<'p> Pass<'p> {
                 base.remove(key);
             }
         }
-        self.events.extend(events.map(|value| {
+        let lifted = events.map(|value| {
             let mut fields = base.clone();
             fields.set(key, value);
             fields
+        });
+        self.events.extend(lifted.into_iter().map(|mut event| {
+            if let Some((unit_key, was)) = &unit {
+                unit_before(&mut event, unit_key, was.as_ref());
+            }
+            event
         }));
     }
 
@@ -2346,6 +2354,23 @@ fn lifted_edit(step: Lifted, before: &DialogFields, after: &DialogFields, label:
         (Some(id), Some(GesturePhase::Commit)) => EditEvent::commit(id, was, after.clone()),
         (Some(id), Some(GesturePhase::Cancel)) => EditEvent::cancel(id, step.reason.unwrap_or(CancelReason::Dismissed), Some(was)),
         _ => EditEvent::set(was, after.clone(), label.as_str().into(), None),
+    }
+}
+
+/// Puts the unit `key` back to `was` (absent when `None`) in the values before `event`'s edit.
+fn unit_before(event: &mut EditEvent<DialogFields>, key: &str, was: Option<&FieldValue>) {
+    let before = match event {
+        EditEvent::Begin { before, .. } | EditEvent::Commit { before, .. } | EditEvent::Set { before, .. } => Some(before),
+        EditEvent::Cancel { before, .. } => before.as_mut(),
+        _ => None,
+    };
+    if let Some(Mixed::Same(fields)) = before {
+        match was {
+            Some(was) => fields.set(key, was.clone()),
+            None => {
+                fields.remove(key);
+            }
+        }
     }
 }
 

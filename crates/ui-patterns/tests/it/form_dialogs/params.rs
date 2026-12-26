@@ -2205,6 +2205,41 @@ fn a_length_row_keeps_the_typed_unit() {
     assert_eq!(fields.number("width"), Some(bare), "the unit leaves the stored value");
 }
 
+/// A row keeps a typed unit only with a length and no codec: otherwise it has no unit key, automation refuses the
+/// unit, and the edits of a row that keeps one carry the unit it held before.
+#[trial]
+fn a_kept_typed_unit_needs_a_length_and_no_codec() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0);
+    let coded = craft_behavior::NumberCodec::new(craft_behavior::Reader::new().bare(2.0), 2);
+    let plain = Param::number("plain", "Plain", 1.0, 0.0, 2).keep_typed_unit();
+    let with_codec = Param::number("coded", "Coded", 1.0, 0.0, 2).length(lengths).codec(coded).keep_typed_unit();
+    let late = Param::number("late", "Late", 1.0, 0.0, 2).keep_typed_unit().length(lengths);
+    assert_eq!((plain.unit_key(), with_codec.unit_key(), late.unit_key()), (None, None, Some("late.unit")));
+    let params = vec![plain, with_codec, late];
+    let mut fields = DialogFields::new();
+    for field in ["plain.unit", "coded.unit"] {
+        assert!(set_param_field(&params, &mut fields, field, json!("inches")).is_err(), "{field} is no unit field");
+    }
+    set_param_field(&params, &mut fields, "late.unit", json!("inches")).expect("a length row takes its unit");
+
+    let row = Param::number("width", "Width", 50.5, 1.0, 2).length(lengths).keep_typed_unit();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let (mut fixture, log) = logged_rows(vec![row], &values, false);
+    let field = fixture.by_label("Width").expect("the length row");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("2in").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().text("width.unit"), Some("inches"));
+    let ended = log.borrow().iter().find_map(|event| match event {
+        EditEvent::Commit { before: craft_behavior::Mixed::Same(before), after, .. }
+        | EditEvent::Set { before: craft_behavior::Mixed::Same(before), after, .. } => Some((before.clone(), after.clone())),
+        _ => None,
+    });
+    let (before, after) = ended.expect("the entry is an edit");
+    assert_eq!(before.text("width.unit"), None, "the unit before the edit is the one the row held");
+    assert_eq!(after.text("width.unit"), Some("inches"));
+    assert_eq!(before.number("width"), Some(50.5));
+}
+
 // A popup-slider range row reads typed text with the row's codec when it has one (photocraft#19646).
 #[trial]
 fn a_popup_range_row_reads_with_its_codec() {

@@ -856,7 +856,7 @@ impl RowOptions {
     /// row's shown unit, and a bare number is then in it.
     pub(crate) fn length_in(&self, fields: &DialogFields) -> Option<LengthUnits> {
         let mut lengths = self.length?;
-        if let Some(kind) = self.typed_unit_key.as_deref().and_then(|key| fields.text(key)).and_then(length_unit) {
+        if let Some(kind) = self.typed_unit_key().and_then(|key| fields.text(key)).and_then(length_unit) {
             lengths.shown = kind;
             lengths.bare = None;
         }
@@ -868,9 +868,11 @@ impl RowOptions {
         self.length_decimals
     }
 
-    /// The key a length number row keeps its typed unit under.
+    /// The key a length number row keeps its typed unit under. A row without a [`length`](Param::length) has no unit to
+    /// keep, and a row with a [`codec`](Param::codec) reads a bare number with the codec, not in a kept unit: neither
+    /// has the key, so ownership, writes, automation and the shown unit all agree.
     pub(crate) fn typed_unit_key(&self) -> Option<&str> {
-        self.typed_unit_key.as_deref()
+        self.typed_unit_key.as_deref().filter(|_| self.length.is_some() && self.codec.is_none())
     }
 
     /// The codec a number row reads and writes with.
@@ -1521,7 +1523,9 @@ impl Param {
     /// A unit typed into a `Number` row with a [`length`](Param::length) stays in the field once the entry is
     /// committed: the row shows its value in that unit from then on and reads a bare number in it. The value stays in
     /// the stored unit. The unit is kept under [`Param::unit_key`] (`"{key}.unit"`) as the [`UnitKind`]'s serialized
-    /// name (`"inches"`); until one is typed or set there, the row shows its lengths' own unit. Other rows are unchanged.
+    /// name (`"inches"`); until one is typed or set there, the row shows its lengths' own unit. A row without a
+    /// [`length`](Param::length), or with a [`codec`](Param::codec) (which reads a bare number its own way), keeps no
+    /// unit and has no unit key. Other rows are unchanged.
     #[must_use]
     pub fn keep_typed_unit(mut self) -> Self {
         if matches!(self.kind, ParamKind::Number { .. }) {
@@ -1691,7 +1695,7 @@ impl Param {
     }
 
     /// The key a [`Param::number_with_units`] row stores its chosen unit's id under, and a
-    /// [`Param::keep_typed_unit`] row its typed unit: `"{key}.unit"`.
+    /// [`Param::keep_typed_unit`] row with a length and no codec its typed unit: `"{key}.unit"`.
     pub fn unit_key(&self) -> Option<&str> {
         let options = self.options.as_deref()?;
         options.units.as_ref().filter(|units| !units.shared).map(|units| units.key.as_str()).or_else(|| options.typed_unit_key())
