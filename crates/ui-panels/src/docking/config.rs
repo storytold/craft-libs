@@ -145,6 +145,14 @@ pub struct DockConfig {
     /// the full menu either way; floating groups, accordion sections and iconic flyouts keep today's context menu.
     ///
     /// [`tab_rows`]: crate::docking::DockPanels::tab_rows
+    ///
+    /// The title bar of a floating window that collapses to icons gets a menu of the window: the Close row
+    /// `close_menu_items` shows, which closes every panel in it, a separator, Collapse to Icons or Expand Panels,
+    /// Auto-Collapse Iconic Panels and the `tab_rows` rows of its shown panel. A title bar that names its panel
+    /// (`titled_headers`), an expanded window with every group minimized, a window with a panel that does not collapse
+    /// and a locked workspace keep the panel's menu there. The menu opens whatever the host holds
+    /// ([`DockPanels::dock_command_enabled`](super::DockPanels::dock_command_enabled)): its Close greys while `ClosePanel` is
+    /// held for any panel of the window, its other dock rows while theirs is held for the shown panel.
     pub tab_context_menu: bool,
     /// Every group shows its panel menu button, whose menu holds the dock's own rows when the shown panel has none of
     /// its own (`DockPanels::panel_rows`); a group whose menu would have no rows at all shows none. Off: only a group

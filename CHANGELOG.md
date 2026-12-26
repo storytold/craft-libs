@@ -540,6 +540,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   layer with the typed text. `rename_ignores_down` does so for the rename editor of any collection. Without the call
   nothing changes: Down commits the name and moves to the next row.
 
+### craft-ui-patterns: a floating window's title bar has a menu of the window
+
+- With `DockConfig::tab_context_menu`, a right click on the title bar of a floating window that collapses to icons opens
+  Close, which closes the window with all its panels, then Collapse to Icons or Expand Panels, Auto-Collapse Iconic
+  Panels and the host's `DockPanels::tab_rows`. It opened the shown panel's menu, which the panel menu button and the
+  tabs keep. A title bar that names its panel, an expanded window with every group minimized, a window with a panel that
+  does not collapse (a toolbar's) and a locked workspace keep the panel's menu.
+
 ### craft-ui-panels, craft-ui-patterns: the tab menu of a row under the canvas
 
 - With `DockConfig::tab_context_menu`, a right click on the front tab of a group in a row under the canvas opens the
