@@ -742,6 +742,10 @@ impl Component for PaintChip<'_> {
         Some(self.paint.reborrow())
     }
 
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_none() && self.opens()
+    }
+
     /// A click, Enter or Space toggles the popover; the last solid colour is kept for a switch back to Solid.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if let Some(Paint::Solid(color)) = cx.value() {

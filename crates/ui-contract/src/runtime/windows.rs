@@ -90,6 +90,10 @@ const MODAL_FOCUS_WAIT: f64 = 0.2;
 /// and gives it to the opener only once it ran the request, a frame or more later.
 const FOCUS_HANDOFF_WAIT: f64 = 0.5;
 
+/// Seconds between the root passes that decide a focus return again while a minimized window hides the window it goes to
+/// ([`viewport::settle_focus_returns`]).
+const FOCUS_RETURN_POLL_SECONDS: f64 = 0.1;
+
 /// How long, in seconds, a window the app hid can still report the focus it had: X11 sends the focus loss later.
 const HIDDEN_FOCUS_WAIT: f64 = 1.0;
 
@@ -171,6 +175,10 @@ pub(crate) struct Shared {
     /// others stay. [`follow_activity`] takes the list at the end of the root pass. A deferred viewport runs its passes
     /// outside the root's, and a change of its focus starts no root pass that would follow it.
     immediate: Vec<(ViewportId, ViewportId)>,
+    /// `shown` and `immediate` as they counted at the end of the last root pass ([`keep_left_out`]).
+    kept: (Vec<ViewportId>, Vec<(ViewportId, ViewportId)>),
+    /// The windows of `kept` that the last root pass did not show, when egui discarded that pass.
+    left_out: Vec<ViewportId>,
     /// The open tool windows and their owners, in mount order.
     tool_windows: Vec<(ViewportId, ViewportId)>,
     /// Whether a document window showed in the last root frame: it is how a windowless root knows its last one went.
@@ -242,6 +250,19 @@ pub(crate) struct Shared {
     focus_return_pending: Vec<(ViewportId, ViewportId, f64)>,
 }
 
+impl Shared {
+    /// Drops `window` and the windows opened from inside it from `kept`: they closed, also in a pass that egui discards.
+    fn forget_kept(&mut self, window: ViewportId) {
+        let (shown, immediate) = &mut self.kept;
+        let mut closed = vec![window];
+        while let Some(window) = closed.pop() {
+            shown.retain(|id| *id != window);
+            immediate.retain(|(id, _)| *id != window);
+            closed.extend(immediate.extract_if(.., |(_, opener)| *opener == window).map(|(id, _)| id));
+        }
+    }
+}
+
 /// A window raised without the focus.
 #[derive(Clone, Copy)]
 struct Raised {
@@ -300,6 +321,17 @@ impl FocusedAt {
     fn changed(before: Option<Self>, now: Option<Self>) -> bool {
         before.zip(now).is_some_and(|(before, now)| now.moved(before))
     }
+}
+
+/// The window a palette shown again gives the focus back to ([`Record::focus_back`]).
+#[derive(Clone, Copy)]
+struct FocusBack {
+    to: ViewportId,
+    /// The pass time until which it may ([`FOCUS_HANDOFF_WAIT`]).
+    due: f64,
+    /// Whether the palette took the focus already, and the return waits for a minimized window that hides `to`
+    /// ([`viewport::settle_focus_returns`]). Such a return ends once the palette no longer has the focus.
+    waits: bool,
 }
 
 /// One viewport's window record.
@@ -377,11 +409,11 @@ pub(crate) struct Record {
     /// The root frame since which only a popup of the root window over the window hides it: it shows again once the
     /// popup shows above the palettes ([`lift_layer`]).
     yields_to_popup: Option<u64>,
-    /// After the app's state showed the hidden window again: the window that had the OS focus then, and the pass time
-    /// until which the focus goes back to it if the shown window takes it ([`FOCUS_HANDOFF_WAIT`]). Showing a window
-    /// that was open before activates it on Windows and macOS.
-    focus_back: Option<(ViewportId, f64)>,
-    /// The root frame in which the window's own pass last read its facts.
+    /// After the app's state showed the hidden window again: the window that had the OS focus then, which gets the focus
+    /// back if the shown window takes it. Showing a window that was open before activates it on Windows and macOS.
+    focus_back: Option<FocusBack>,
+    /// The root frame in which the window's own pass last read its facts. `None` once [`set_input`] has replaced them with
+    /// the root's listing of the window.
     facts_frame: Option<u64>,
     /// The buttons that are down as the viewport's events left the input hook.
     buttons_down: Vec<egui::PointerButton>,
@@ -716,6 +748,9 @@ pub(crate) fn set_input(ctx: &Context) {
     let mut discard = false;
     for (viewport, facts) in viewports::reported(ctx) {
         refresh(ctx, viewport, facts);
+        // A window whose passes run outside the root's can have run one since the last root pass, in what is already the
+        // coming root frame. The facts stored here are older than that pass, and do not count as its own.
+        PerViewport::<Record>::with(ctx, viewport, |record| record.facts_frame = None);
         discard |= ime::take_discard(ctx, viewport);
     }
     shared(ctx, |shared| {
@@ -1131,12 +1166,13 @@ pub(crate) fn begin(ctx: &Context) {
     if PerViewport::<Record>::with(ctx, viewport, |record| !record.keys_seen_down.is_empty()) {
         repaint::request_after(ctx, viewport, KEY_POLL_SECONDS);
     }
-    let gained_focus = facts.focused && had_focus_before == Some(false);
     let dropped_press = overlay::take_dropped_press(ctx, viewport);
     // The focus as the window's own passes report it: the root's listing of it, which also goes into its facts, can be a
     // frame old. A second press can come before the focus that the first one took is seen to go back.
     let focus = facts.focus_reported;
     let had_focus = PerViewport::<Record>::with(ctx, viewport, |record| record.focus_in_pass.replace(focus));
+    // A listing that stays behind the window's own passes would show a new gain in each of them.
+    let gained_focus = facts.focused && had_focus_before == Some(false) && had_focus != Some(true);
     if dropped_press || (focus && had_focus == Some(false)) {
         note_came_forward(ctx, viewport);
     }
@@ -1657,8 +1693,9 @@ pub(crate) fn end(ctx: &Context) {
     }
     shared(ctx, |shared| shared.close_requests.clear());
     lift::drop_closed_owners(ctx);
+    keep_left_out(ctx);
     follow_documents(ctx);
-    let app_focused = follow_activity(ctx);
+    let app_focused = follow_app(ctx);
     follow_overlays(ctx);
     if follow_modal_places(ctx, ViewportId::ROOT) {
         ctx.request_repaint();
@@ -1677,6 +1714,61 @@ pub(crate) fn end(ctx: &Context) {
         }
     }
     flush_store(ctx);
+}
+
+/// Counts the windows that a root pass left out as still open while egui discards that pass: the pass that runs in its
+/// place can show them again. A window left out of that one too has closed, and so has the window of a layer that closed
+/// ([`viewport::close_popup`]). A window opened in a discarded pass counts at once. Runs at the end of the root pass,
+/// before [`follow_activity`] reads the app's state from its windows.
+fn keep_left_out(ctx: &Context) {
+    let discarded = ctx.will_discard();
+    shared(ctx, |shared| {
+        shared.left_out.clear();
+        if discarded {
+            let (shown, immediate) = &shared.kept;
+            for window in shown.iter().filter(|window| !shared.shown.contains(window)) {
+                shared.left_out.push(*window);
+            }
+            shared.shown.extend(&shared.left_out);
+            for (window, opener) in immediate {
+                if !shared.immediate.iter().any(|(id, _)| id == window) {
+                    shared.immediate.push((*window, *opener));
+                    shared.left_out.push(*window);
+                }
+            }
+        }
+        shared.kept = (shared.shown.clone(), shared.immediate.clone());
+    });
+}
+
+/// [`follow_activity`], in which the focus and the raise that the app's modal is due wait for the next pass while a discarded
+/// one left windows out: egui drops the commands of such a window, and the focus it last reported may be gone.
+fn follow_app(ctx: &Context) -> bool {
+    let Some(modal) = shared(ctx, |shared| shared.app.modal.filter(|_| !shared.left_out.is_empty())) else {
+        return follow_activity(ctx);
+    };
+    let frame = pass::root_frame_nr(ctx);
+    let (focus, raise, anew) = shared(ctx, |shared| {
+        let raise = shared.raise;
+        if matches!(raise, Raise::Due(_)) {
+            // A raise due in this frame is not sent before the next one.
+            shared.raise = Raise::Due(frame);
+        }
+        (shared.modal_focus.take(), raise, shared.lowered_anew)
+    });
+    let app_focused = follow_activity(ctx);
+    shared(ctx, |shared| {
+        if shared.app.modal != Some(modal) {
+            return;
+        }
+        shared.modal_focus = shared.modal_focus.or(focus);
+        if matches!((raise, shared.raise), (Raise::Due(_), Raise::Due(_))) {
+            shared.raise = raise;
+            // A palette lowered in this pass gets its own raise in a later frame.
+            shared.lowered_anew |= anew;
+        }
+    });
+    app_focused
 }
 
 /// Makes the saved Standard position available to the application's final persistence callback.
@@ -1812,12 +1904,17 @@ pub fn hold_close(ctx: &Context) {
 /// The end of the app with its last document window: a windowless root has no window of its own for the user to close,
 /// so when the last document window of a root frame is gone after one was shown, the root is asked to close and the
 /// app's close decision runs as for any quit. The ask waits while an app-modal layer in another window blocks the root's
-/// close, and is made again if such a layer refused it; a document window that shows again first cancels it.
+/// close, and is made again if such a layer refused it; a document window that shows again first cancels it. A pass that
+/// egui discards only notes that a document window opened: the pass that runs in its place can show other windows.
 fn follow_documents(ctx: &Context) {
     if !root::windowless(ctx) {
         return;
     }
     let documents = shared(ctx, |shared| shared.shown.clone()).into_iter().any(|viewport| is_document(ctx, viewport));
+    if ctx.will_discard() {
+        shared(ctx, |shared| shared.had_documents |= documents);
+        return;
+    }
     let blocked = blocking_modal(ctx).is_some();
     let due = shared(ctx, |shared| {
         let ended = std::mem::replace(&mut shared.had_documents, documents) && !documents;
@@ -2064,12 +2161,15 @@ fn follow_activity(ctx: &Context) -> bool {
     // The root's input lists a window that opened in this frame, and leaves out one that closed in it, only from the
     // next frame on. The palettes follow a modal in such a window at once, in the frame the change asks for.
     let live: Vec<ViewportId> = viewports::reported(ctx).into_iter().map(|(viewport, _)| viewport).collect();
-    let immediate = shared(ctx, |shared| std::mem::take(&mut shared.immediate));
-    let followed = windows.iter().copied().chain(immediate.into_iter().map(|(viewport, _)| viewport).filter(|viewport| !mounted(ctx, *viewport)));
+    let immediate: Vec<ViewportId> = shared(ctx, |shared| std::mem::take(&mut shared.immediate)).into_iter().map(|(viewport, _)| viewport).collect();
+    let followed = windows.iter().copied().chain(immediate.iter().copied().filter(|viewport| !mounted(ctx, *viewport)));
     let opened = windows.iter().copied().filter(|viewport| !live.contains(viewport));
     let open: Vec<ViewportId> =
         live.iter().copied().filter(|viewport| windows.contains(viewport) || !mounted(ctx, *viewport)).chain(opened).collect();
-    viewport::settle_owed_focus(ctx, &open);
+    // A viewport the app shows with egui itself may have opened in this frame too, with a modal in it.
+    let open_now: Vec<ViewportId> = open.iter().copied().chain(followed.clone().filter(|viewport| !open.contains(viewport))).collect();
+    viewport::settle_owed_focus(ctx, &open_now);
+    viewport::settle_focus_returns(ctx, &windows, viewport::Settling { open: &open_now, ran: &immediate });
     let top_modal = overlay::app_modal_with_opened_among(ctx, open.clone());
     let modal = top_modal.map(|(viewport, _)| viewport);
     // A windowless root is never minimized: the app is minimized when every document window is.
@@ -2214,7 +2314,7 @@ fn follow_activity(ctx: &Context) -> bool {
         act(ctx, modal, WindowAction::Raise);
     }
     if !native_dialog
-        && shared(ctx, |shared| shared.modal_restore.is_some())
+        && shared(ctx, |shared| shared.modal_restore.is_some() && shared.left_out.is_empty())
         && !app_elsewhere(ctx, &open)
         && let Some((owed, _)) = shared(ctx, |shared| shared.modal_restore.take())
     {

@@ -415,6 +415,14 @@ impl Component for ListRow<'_> {
         if self.highlight { Flags::EMPHASIZED } else { Flags::empty() }
     }
 
+    /// The link between two thumbnails, and a thumbnail that shows and hides what it opens; the row's other flips take
+    /// the pointer only.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<PartRef>) -> bool {
+        part.is_some_and(|part| {
+            part.key == LINK || super::ThumbTarget::of_part(part).and_then(|target| self.thumb_button_of(target)).is_some_and(|opens| opens.is_some())
+        })
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if self.spacer {
             return;
