@@ -2771,3 +2771,26 @@ fn a_start_override_sets_the_ol_start() {
     assert_eq!(html.matches("<ol").count(), 2, "{html}");
     assert!(html.contains("<ol start=\"5\">"), "{html}");
 }
+
+/// wordcraft#7125: HTML that Word puts on the clipboard draws a text box (or a picture) twice: as
+/// VML inside `<!--[if gte vml 1]>`, and as a fallback `img` inside `<![if !vml]>` whose `v:shapes`
+/// names the shape. The fallback picture is a temporary file; when it can't be read, its alt text
+/// (a "Text Box:" label and the box's words) is not pasted as body text. Only one of the two forms
+/// is read, and an ordinary picture that fails to load still leaves its alt text.
+#[test]
+fn word_shape_fallback_pictures_leave_no_alt_text() {
+    let html = concat!(
+        "<p class=MsoNormal><!--[if gte vml 1]><v:shape id=\"Box_1\" type=\"#_x0000_t202\" alt=\"Text Box: Boxed words\">",
+        "<v:textbox><![if !mso]><table cellpadding=0 cellspacing=0 width=\"100%\"><tr><td><![endif]><div><p class=MsoNormal>Boxed words</p></div>",
+        "<![if !mso]></td></tr></table><![endif]></v:textbox></v:shape><![endif]-->",
+        "<![if !vml]><span style='mso-ignore:vglayout;position:absolute'><img width=267 height=53 src=\"file:///C:/Temp/clip/clip_image001.png\" ",
+        "alt=\"Text Box: Boxed words\" v:shapes=\"Box_1\"></span><![endif]>Title</p>",
+        "<p class=MsoNormal><!--[if gte vml 1]><v:shape id=\"Pic_2\" type=\"#_x0000_t75\" alt=\"A described picture\"><v:imagedata src=\"clip_image002.png\"/></v:shape><![endif]-->",
+        "<![if !vml]><img width=10 height=10 src=\"clip_image003.png\" alt=\"A described picture\" v:shapes=\"Pic_2\"><![endif]>After</p>",
+        "<p><img src=\"gone.png\" alt=\"Missing\"></p>",
+    );
+    let text = import(html).plain_text(Default::default());
+    assert!(text.contains("Title") && text.contains("After"), "{text:?}");
+    assert!(!text.contains("Boxed words") && !text.contains("described"), "{text:?}");
+    assert!(text.contains("Missing"), "{text:?}");
+}
