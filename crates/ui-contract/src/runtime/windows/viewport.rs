@@ -290,6 +290,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         log::warn!("window {:?} could not be opened", open.title);
         shared(ctx, |shared| {
             shared.shown.retain(|shown| *shown != viewport);
+            shared.forget_kept(viewport);
             // A windowless root ends with its last document window: a first one that never opened counts as shown. A
             // tool window, dialog or popup that never opened does not.
             if spec.kind == WindowKind::Document {
@@ -396,6 +397,10 @@ pub(super) fn raise_appeared(ctx: &Context, windows: &[ViewportId], open: &[View
     let mut due = windows.to_vec();
     due.retain(|window| PerViewport::<Record>::with(ctx, *window, |record| record.pending_appearance_raise));
     if due.is_empty() || crate::runtime::frame::external_modal_open(ctx) || super::app_elsewhere(ctx, open) {
+        return;
+    }
+    // egui drops the commands of a window that a discarded pass left out: the pass that runs in its place raises them.
+    if shared(ctx, |shared| !shared.left_out.is_empty()) {
         return;
     }
     // An earlier pass of this frame may have raised an opener.
@@ -932,6 +937,7 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
     let viewport = viewports::viewport_id(id);
     let now = crate::runtime::egui::pass::now(ctx);
     let opening = shared(ctx, |shared| {
+        shared.forget_kept(viewport);
         let opening = shared.focus_opening.iter().any(|(popup, due, had)| *popup == viewport && now < *due && !had);
         shared.focus_opening.retain(|(popup, _, _)| *popup != viewport);
         opening

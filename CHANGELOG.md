@@ -116,6 +116,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Windows opened with `show_viewport_deferred`, and the ones opened from inside them, are followed as before. Apps change
   nothing.
 
+### craft-ui-contract: a window left out of a pass that runs again stays open
+
+- When egui discards a pass of the main window and runs it again, a window that only the discarded pass left out still
+  counts as open. If it had the focus, menus closed, palettes dropped and the system's appearance settings were read
+  again, as if the user had gone to another app. If it was the last document window of an app with a windowless root, the
+  app was asked to close.
+- A window that closes in a discarded pass counts as closed at the end of the pass that takes its place. Apps change
+  nothing.
+
 ### craft-ui-contract: a held key toggles something in a list once
 
 - The key of a toggle column (`ToggleColumn::key`, and so `LayersPanel::lock_key` and `visibility_key`) flips its column
