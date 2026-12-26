@@ -1473,6 +1473,42 @@ fn table_assembled_from_marks() {
     assert_eq!(last.text, "tail");
 }
 
+/// storytold/wordcraft#7303: Word 97-2003 keeps a cell's vertical alignment in its TC80
+/// (`tcgrf` bits 7-8) inside `sprmTDefTable`, with no `sprmTVertAlign`; the reader keeps it.
+#[test]
+fn table_cell_vertical_alignment_is_read_from_the_tc80s() {
+    use craft_wordmodel::props::VAlign;
+    // TDefTable with two cells whose second TC80 has vertAlign `va`; exact height 69 pt.
+    let row_end = |va: u16| -> Vec<u8> {
+        let mut def = t_def_table(&[0, 2880, 5760]);
+        let second_tc = 2 + 2 + 1 + 3 * 2 + 20;
+        def[second_tc..second_tc + 2].copy_from_slice(&(va << 7).to_le_bytes());
+        [grpprl(&[(0x2416, &[0x01]), (0x2417, &[0x01]), (0x9407, &(-1380i16).to_le_bytes())]), def].concat()
+    };
+    let text = "a\u{7}b\u{7}c\u{7}d\u{7}tail\r";
+    let in_tbl = grpprl(&[(0x2416, &[0x01])]);
+    let spec = StructSpec {
+        text,
+        header_stories: vec![],
+        sections: vec![(text.chars().count() as u32, Vec::new())],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![(0, 0, in_tbl.clone()), (2, 0, row_end(1)), (4, 0, in_tbl), (6, 0, row_end(2)), (8, 0, Vec::new())],
+        plf_lst: Vec::new(),
+        plf_lfo: Vec::new(),
+        note_stories: vec![],
+        endnote_stories: vec![],
+        extra_pairs: Vec::new(),
+        data_stream: Vec::new(),
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let tbl = doc.body.iter().find_map(|b| b.as_table()).expect("table");
+    let va = |r: usize, c: usize| tbl.rows[r].cells[c].props.valign;
+    assert_eq!(va(0, 1), Some(VAlign::Center));
+    assert_eq!(va(1, 1), Some(VAlign::Bottom));
+    assert_eq!(va(0, 0), None, "a TC80 of 0 sets no alignment");
+    assert_eq!(va(1, 0), None, "a TC80 of 0 sets no alignment");
+}
+
 #[test]
 fn table_merges_borders_shading() {
     // Two rows: the first "a\x07 b\x07 c\x07" with cells 0-1 horizontally merged; the second
