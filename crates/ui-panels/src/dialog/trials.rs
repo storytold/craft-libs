@@ -47,6 +47,9 @@ fn escape_closes_a_cancellable_overlay_with_nothing_to_focus() {
 /// A least size a caller gives a dialog, unlike the default one.
 const GIVEN_LEAST: Vec2 = Vec2::new(300.0, 200.0);
 
+/// The least size a `Dialog::new` has when its caller gives none.
+const DEFAULT_LEAST: Vec2 = Vec2::new(240.0, 120.0);
+
 #[trial]
 fn a_dialog_that_cannot_be_resized_has_no_least_size_but_one_it_is_given() {
     let least = |dialog: Dialog<'static>| {
@@ -71,7 +74,7 @@ fn a_dialog_made_resizable_on_every_edge_has_no_default_least_size_but_one_it_is
         });
         min
     };
-    assert_eq!(least(Dialog::new("Grown")), Some(Vec2::new(240.0, 120.0)));
+    assert_eq!(least(Dialog::new("Grown")), Some(DEFAULT_LEAST));
     assert_eq!(least(Dialog::new("Grown").resizable(true)), Some(Vec2::ZERO));
     assert_eq!(least(Dialog::new("Grown").overlay(|o| o.min_size(GIVEN_LEAST)).resizable(true)), Some(GIVEN_LEAST));
 }
