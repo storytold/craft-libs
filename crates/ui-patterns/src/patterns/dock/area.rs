@@ -837,6 +837,8 @@ struct Scene<'s, P> {
     host_style: &'s HostStyle,
     /// [`AreaMemory::column_runs`] as the pass began.
     column_runs: u64,
+    /// The workspace is locked (`DockArea::locked`).
+    locked: bool,
 }
 
 /// What leaves the group of `anchor`, which shows `shown`, in this pass by a drag that starts, a tab torn off, a Float
@@ -1810,6 +1812,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         rail_footer,
         host_style,
         column_runs: memory.column_runs,
+        locked: model.locked,
     };
     let host: RefCell<&mut dyn DockPanels<P>> = RefCell::new(panels);
     let mut pass = Pass {
@@ -2295,6 +2298,33 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
     }
     if matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) {
         rows.push(command(DockCommands::CollapseToIcons));
+    }
+    let runs = panels.dock_command_enabled(panel, DockCommands::AutoCollapse);
+    rows.push(auto_collapse_row(words, scene.auto_collapse, runs));
+    rows.extend(panels.tab_rows(panel));
+    rows
+}
+
+/// The rows of the tab menu of `panel`, whose tab is behind its group's shown one: those of [`panel_tab_menu_rows`]
+/// without the Minimize row, and in a `flyout`, whose column is collapsed already, without Collapse to Icons. The
+/// group's command scope is the shown panel's, so the dock's rows are item rows, which [`Pass::pick`] runs on `panel`.
+fn behind_tab_menu_rows<P: Clone + Eq + Hash>(
+    scene: &Scene<'_, P>,
+    panels: &mut dyn DockPanels<P>,
+    words: &MenuWords,
+    panel: &P,
+    flyout: bool,
+) -> Vec<PanelRow> {
+    let mut rows = icon_menu_rows(scene, panels, words, panel);
+    if !rows.is_empty() {
+        rows.push(PanelRow::Separator);
+    }
+    if !flyout && matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) {
+        let collapse = DockCommands::CollapseToIcons;
+        let state = menu_states(scene, panels, panel).into_iter().find(|(command, _)| *command == collapse).map(|(_, state)| state);
+        let name = Label::from(words.panel_collapse_to_icons.as_str().to_owned());
+        let enabled = state.is_some_and(|state| state.is_enabled());
+        rows.push(PanelRow::Item(Entry::new(GroupItem::CollapseToIcons, name).enabled(enabled)));
     }
     let runs = panels.dock_command_enabled(panel, DockCommands::AutoCollapse);
     rows.push(auto_collapse_row(words, scene.auto_collapse, runs));
@@ -2809,6 +2839,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if *menu {
                 group = group.menu(move || panel_menu_rows(scene, &mut **panels.borrow_mut(), words, shown).0);
             }
+            // In a locked workspace the click still shows the tab first: a docked group then opens the shown panel's
+            // menu, and a flyout switches to the tab. A flyout's shown tab keeps the panel menu; only its tabs behind
+            // have a tab menu.
+            if (!tab.is_empty() || (look.flyout && scene.config.tab_context_menu)) && !scene.locked {
+                group = group.behind_menu(move |key| {
+                    scene.panel(key).map_or_else(Vec::new, |panel| behind_tab_menu_rows(scene, &mut **panels.borrow_mut(), words, panel, look.flyout))
+                });
+            }
             if let Some(id) = look.id {
                 group = group.id(id);
             }
@@ -3084,7 +3122,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.report.actions.push(Action::close(panel.clone()).into());
         }
         if let Some(item) = output.item {
-            self.pick(shown, item);
+            self.pick(output.item_panel.and_then(|key| scene.panel(key)).unwrap_or(shown), item);
         }
         self.run_shown(shown, output.commands, source, &space);
         // A double click on the grip or the empty tab strip runs Minimize, so the host's hold stops it too.

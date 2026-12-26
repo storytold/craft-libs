@@ -29,9 +29,9 @@ pub enum GroupItem {
     CollapseToIcons,
     /// Auto-Collapse Iconic Panels.
     AutoCollapse,
-    /// Close, in a menu outside the group's command scope (a collapsed column's icon menu).
+    /// Close, in a menu that is not the shown panel's (a collapsed column's icon menu, a tab behind the shown one).
     ClosePanel,
-    /// Close Tab Group, in a menu outside the group's command scope (a collapsed column's icon menu).
+    /// Close Tab Group, in the same menus.
     CloseGroup,
     /// Maximize Frame, or Restore Frame while the group's panel is the maximized one.
     Maximize,
