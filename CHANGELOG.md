@@ -4,15 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-timeline: an arrow key does not end a drag in the graph editor
-
-- `GraphEditor` ignores the arrow keys while a key or a handle is dragged, the drag's first and last pass included. An
-  arrow pressed then reported a step of the selected keys: in a key drag it replaced the drag's own event, the commit
-  too, and in a handle drag it moved the keys under the handle.
-- A key or handle drag is now over once the button is up. The editor kept holding a handle drag until another drag
-  began, so the plot did not follow the curves afterwards; it did the same with a drag whose key or handle the app took
-  away, which can report no commit and no cancel.
-
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
@@ -1734,6 +1725,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Breaking: `craft_flow::Fmt` and `craft_flow::FlowOpts` gain public fields, so a consumer that
   names every field of either no longer compiles. This needs a minor release (0.1.x to 0.2.0); see
   [the versioning policy](docs/versioning.md).
+
+### craft-timeline: an arrow key does not end a drag in the graph editor
+
+- `GraphEditor` ignores the arrow keys while a key or a handle is dragged, the drag's first and last pass included. An
+  arrow pressed then reported a step of the selected keys: in a key drag it replaced the drag's own event, the commit
+  too, and in a handle drag it moved the keys under the handle.
+- A key or handle drag is now over once the button is up. The editor kept holding a handle drag until another drag
+  began, so the plot did not follow the curves afterwards; it did the same with a drag whose key or handle the app took
+  away, which can report no commit and no cancel.
 
 ### craft-develop: a Highlights/Shadows detail radius that follows a wide source's pixel scale
 
