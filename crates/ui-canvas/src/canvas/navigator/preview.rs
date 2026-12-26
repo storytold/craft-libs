@@ -408,7 +408,13 @@ impl Component for Navigator<'_> {
                     let to_doc = |p: Pos2| ((p.x - fitted.min.x) / scale as f32, (p.y - fitted.min.y) / scale as f32);
                     let ((x0, y0), (x1, y1)) = (to_doc(r.min), to_doc(r.max));
                     let mut next = view;
-                    if zoom_to_document_rect(
+                    if pos == start.origin {
+                        next.center = view_center_for(fitted, document, pos);
+                        next.zoom = CanvasView::points_per_unit(scheme.max_device(), ppp);
+                        if next != view {
+                            boxed = Some(next);
+                        }
+                    } else if zoom_to_document_rect(
                         &mut next,
                         craft_behavior::kurbo::Rect::new(f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1)),
                         document,
