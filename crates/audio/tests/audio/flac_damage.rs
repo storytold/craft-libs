@@ -64,6 +64,14 @@ fn renumbered(from: usize, shift: u32) -> Vec<u8> {
     out
 }
 
+/// `bytes` with no length declared: STREAMINFO's 36-bit total sample count, the low nibble of byte
+/// 21 and bytes 22 to 25, is 0.
+fn undeclared(mut bytes: Vec<u8>) -> Vec<u8> {
+    bytes[21] &= 0xF0;
+    bytes[22..26].fill(0);
+    bytes
+}
+
 /// `buf` is the tone with exactly the frames in `lost` silent.
 fn assert_silent_in(buf: &AudioBuffer, lost: std::ops::Range<usize>) {
     let src = tone();
@@ -126,6 +134,61 @@ fn seeking_a_damaged_flac_keeps_its_timing() {
     }
 }
 
+/// A file cut short between two frames or inside one, or whose last frame is corrupt, has no later
+/// frame whose number shows the loss: it used to decode to less audio with no damage reported.
+#[test]
+fn a_flac_that_ends_before_its_declared_length_is_damaged() {
+    let bytes = flac();
+    let starts = frame_starts(&bytes);
+    let mut corrupt = bytes.clone();
+    corrupt[starts[11] + 20] ^= 0xFF;
+    for (what, file, kept) in
+        [("between frames", &bytes[..starts[5]], 5), ("inside a frame", &bytes[..starts[5] + 100], 5), ("a corrupt last frame", &corrupt[..], 11)]
+    {
+        let (info, buf) = decode(file, Some("flac")).unwrap();
+        assert!(info.damaged > 0, "{what}");
+        // what is missing is not filled in
+        assert_eq!(buf.frames(), kept * BLOCK, "{what}");
+        assert_eq!(buf.channels[0], tone().channels[0][..kept * BLOCK], "{what}");
+    }
+}
+
+/// The last frame's checksum is right but its samples stop early, so the decoder runs out of data.
+#[test]
+fn a_last_frame_without_all_its_samples_is_damaged() {
+    let bytes = flac();
+    let start = frame_starts(&bytes)[11];
+    // its header (7 bytes and a checksum), then an uncompressed subframe with 50 of its samples
+    let mut frame = bytes[start..start + 8].to_vec();
+    frame.push(0x02);
+    frame.extend_from_slice(&[0; 100]);
+    frame.extend_from_slice(&(crc(&frame, 16, 0x8005) as u16).to_be_bytes());
+    let file = [&bytes[..start], &frame].concat();
+    for file in [file.clone(), undeclared(file)] {
+        let (info, buf) = decode(&file, Some("flac")).unwrap();
+        assert_eq!(info.damaged, 1);
+        assert_eq!(buf.channels[0], tone().channels[0][..11 * BLOCK]);
+    }
+}
+
+/// Skipping to the end of an intact file is not a loss, and reading past the end of a cut one
+/// counts its loss once.
+#[test]
+fn a_missing_end_is_counted_once_and_only_when_it_is_missing() {
+    let bytes = flac();
+    let mut dec = Decoder::from_bytes(&bytes, Some("flac"), &DecodeOptions::default()).unwrap();
+    for target in [FRAMES, 9 * BLOCK] {
+        dec.seek(target as u64).unwrap();
+        while dec.next_block().unwrap().is_some() {}
+        assert_eq!(dec.info().damaged, 0, "from {target}");
+    }
+    let cut = &bytes[..frame_starts(&bytes)[5]];
+    let mut dec = Decoder::from_bytes(cut, Some("flac"), &DecodeOptions::default()).unwrap();
+    while dec.next_block().unwrap().is_some() {}
+    assert!(dec.next_block().unwrap().is_none());
+    assert_eq!(dec.info().damaged, 1);
+}
+
 /// A timestamp that jumps past the declared length is not padded: the file says how long it is.
 #[test]
 fn a_jump_past_the_declared_length_is_not_silence() {
@@ -137,19 +200,13 @@ fn a_jump_past_the_declared_length_is_not_silence() {
 /// With no declared length, a jump of up to 2^20 frames is lost audio; a longer one is not believed.
 #[test]
 fn an_undeclared_length_bounds_the_silence() {
-    let unknown = |mut bytes: Vec<u8>| {
-        // STREAMINFO's 36-bit total sample count: the low nibble of byte 21 and bytes 22 to 25
-        bytes[21] &= 0xF0;
-        bytes[22..26].fill(0);
-        bytes
-    };
     // 200 frames of 4096 (819 200 samples) are missing before frame 5
-    let (info, buf) = decode(&unknown(renumbered(5, 200)), Some("flac")).unwrap();
+    let (info, buf) = decode(&undeclared(renumbered(5, 200)), Some("flac")).unwrap();
     assert_eq!((info.damaged, buf.frames()), (1, FRAMES + 200 * BLOCK));
     assert!(buf.channels[0][5 * BLOCK..205 * BLOCK].iter().all(|&s| s == 0.0));
     assert_eq!(buf.channels[0][205 * BLOCK..], tone().channels[0][5 * BLOCK..]);
     // 300 frames are 1 228 800 samples, more than 2^20: the audio stays where it was
-    let (info, buf) = decode(&unknown(renumbered(5, 300)), Some("flac")).unwrap();
+    let (info, buf) = decode(&undeclared(renumbered(5, 300)), Some("flac")).unwrap();
     assert_eq!(info.damaged, 0);
     assert_silent_in(&buf, 0..0);
 }

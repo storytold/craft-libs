@@ -130,7 +130,9 @@ let left: &[f32] = &buf.channels[0];
 `decode` returns `TooLarge` above 2³⁰ samples (4 GiB of `f32`). `info.damaged` counts packets
 that were damaged and replaced by silence of their length. A FLAC frame whose checksum fails is
 dropped by the demuxer; the jump in the timestamps shows it, and the lost frames are silence too (one
-count per run of them), so the audio after them stays in place.
+count per run of them), so the audio after them stays in place. A `.flac` file that ends before the
+length its header declares (cut short, or with its last frame corrupt or incomplete) counts once more; the missing
+end is not filled in, so `info.frames` is the length that was decoded.
 
 ### Choose a track
 
