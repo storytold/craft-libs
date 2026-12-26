@@ -116,6 +116,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
   empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
 
+### Dialogs: a refused `ui.dialog.set` list leaves the other hosted dialogs as they were
+
+- When one of these dialogs refuses a field of a list, everything the fields before it changed goes back: Create Shape,
+  Divide Slice, Canvas Size, New Guide, New Guide Layout, New Document, the export format options, the recovery question,
+  Print, Layer Style, the adjustment dialogs, Keyboard Shortcuts, Hyperlink, Paragraph, Find and Replace, Check Spelling
+  and the file chooser. Some kept values of the list. Create Shape and Canvas Size read their old sizes in the list's
+  units.
+- What the list asked of the app is dropped with it: a chosen printer, a preset to apply, a contour to edit, a new
+  spelling search. A shown refusal of OK stays in Hyperlink and Paragraph.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
