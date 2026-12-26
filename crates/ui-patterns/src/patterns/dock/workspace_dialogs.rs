@@ -171,7 +171,7 @@ impl Outcome for DeleteWorkspaceDialogOutput {
 }
 
 /// What Delete Workspace answers in place of a workspace's id when its All Saved Workspaces entry was picked. No
-/// workspace has it as its id: ids come from trimmed names.
+/// workspace the set saves gets it as its id, since those come from trimmed names. Without the entry it means nothing.
 pub const ALL_SAVED_WORKSPACES: &str = " all";
 
 /// Window › Workspace › Delete Workspace…: one of the saved workspaces.
@@ -197,8 +197,8 @@ pub struct DeleteWorkspaceDialog<'a, P> {
     /// Binds the picked workspace's id to `value`.
     #[prop(name = "value")]
     bound: Option<Bind<'a, String>>,
-    /// Offers All Saved Workspaces after the workspaces: enabled when `true`, greyed when `false`. Without it the list
-    /// has no such entry.
+    /// Offers All Saved Workspaces after the workspaces: enabled when `true`. Pass `false` when the host's rule leaves
+    /// none to delete: the entry is greyed, and its reason says that none would be. Without it the list has no such entry.
     #[prop]
     all_saved: Option<bool>,
 }
@@ -282,7 +282,10 @@ fn can_delete<P>(set: &WorkspaceSet<P>, id: &str) -> bool {
 /// Whether Delete Workspace answers `picked`: a workspace [`can_delete`] accepts, or All Saved Workspaces while it is
 /// offered enabled.
 fn can_pick<P>(set: &WorkspaceSet<P>, all_saved: Option<bool>, picked: &str) -> bool {
-    if picked == ALL_SAVED_WORKSPACES { all_saved == Some(true) } else { can_delete(set, picked) }
+    match all_saved {
+        Some(enabled) if picked == ALL_SAVED_WORKSPACES => enabled,
+        _ => can_delete(set, picked),
+    }
 }
 
 /// The `Rejects` message of `field` for `value`.
@@ -454,7 +457,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
-        let all = self.value == ALL_SAVED_WORKSPACES;
+        let all = self.all_saved.is_some() && self.value == ALL_SAVED_WORKSPACES;
         let picked = self.set.saved.iter().find(|w| w.id == self.value);
         let name = if all { "" } else { picked.map_or(self.value.as_str(), |w| w.name.as_str()) };
         let mut fields = serde_json::json!({ "name": name });
