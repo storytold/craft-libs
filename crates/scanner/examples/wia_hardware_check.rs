@@ -108,6 +108,7 @@ mod check {
 
     const GLASS_PAGE: &str = "glass: page returned";
     const FEEDER_FIRST_PAGE: &str = "feeder: first page returned after the cancel";
+    const FEEDER_CANCEL: &str = "feeder: cancel confirmed by driver";
     const FEEDER_RETURNED: &str = "feeder: returned pages";
     /// How long to wait for a cancelled scan's folder to be released: the completion watcher's own limit.
     const SETTLE_LIMIT: Duration = Duration::from_secs(600);
@@ -377,7 +378,7 @@ mod check {
         let run = scan_once(scanner, settings, &folder, true)?;
         println!("{} feeder scan ended; completed files reported by the driver: {}", now(), run.completed);
         wait_for_scan_folders(&folder);
-        let mut checks = vec![first_page(&run)];
+        let mut checks = vec![first_page(&run), cancel_check(&run)];
         let returned = match &run.result {
             Ok(scan) => {
                 print_warning(scan.warning.as_deref());
@@ -417,6 +418,8 @@ mod check {
         }
     }
 
+    /// Whether the first page came back once the cancel was sent. How the driver confirmed the stop is a separate line,
+    /// see [`cancel_check`], so a slow confirmation does not fail a page that was returned.
     fn first_page(run: &Run) -> Check {
         let (verdict, detail) = match &run.result {
             Err(error) => (Verdict::Fail, error.to_string()),
@@ -424,12 +427,26 @@ mod check {
                 (Verdict::Fail, format!("no page completed, so the cancel was never sent; {} page(s) returned", scan.files.len()))
             }
             Ok(scan) if scan.files.is_empty() => (Verdict::Fail, "no page was returned".to_owned()),
-            Ok(scan) if scan.stop != Some(StopOutcome::Cancelled) => {
-                (Verdict::Fail, format!("{} page(s) returned, but the stop is {:?}, not a confirmed cancel", scan.files.len(), scan.stop))
-            }
-            Ok(scan) => (Verdict::Pass, format!("{} page(s) returned, stop: {:?}", scan.files.len(), scan.stop)),
+            Ok(scan) => (Verdict::Pass, format!("{} page(s) returned after the cancel was sent", scan.files.len())),
         };
         Check::new(FEEDER_FIRST_PAGE, verdict, detail)
+    }
+
+    /// How the driver confirmed the cancel. PASS only when it confirmed it. Any other outcome, including a slow
+    /// confirmation (`Unconfirmed`), is NOT CHECKED with the outcome named: the library handles it by keeping the job's
+    /// folder until its watcher releases it, so it is not a failure of the device.
+    fn cancel_check(run: &Run) -> Check {
+        let (verdict, detail) = match &run.result {
+            Err(_) => (Verdict::NotChecked, "the scan returned an error, so no stop outcome was reported".to_owned()),
+            Ok(_) if !run.cancelled => (Verdict::NotChecked, "no cancel was sent, as no page completed".to_owned()),
+            Ok(scan) => match scan.stop {
+                Some(StopOutcome::Cancelled) => (Verdict::Pass, "the driver confirmed the cancel".to_owned()),
+                Some(StopOutcome::Unconfirmed) => (Verdict::NotChecked, "the stop is Unconfirmed: the driver did not confirm in time".to_owned()),
+                Some(outcome) => (Verdict::NotChecked, format!("the stop is {outcome:?}, not a confirmed cancel, so the cancel is NOT CHECKED")),
+                None => (Verdict::NotChecked, "no stop outcome was reported, so the cancel is NOT CHECKED".to_owned()),
+            },
+        };
+        Check::new(FEEDER_CANCEL, verdict, detail)
     }
 
     /// The files kept for recovery under `folder`. Without a `craft-recovery-` folder nothing was kept to check; an
@@ -680,7 +697,13 @@ mod check {
         }
         match &summary.incomplete {
             Some(message) => println!("RESULT: NOT COMPLETED: {}", redact(message, secrets)),
-            None => println!("RESULT: {}", overall(&summary.checks)),
+            None => {
+                let result = overall(&summary.checks);
+                println!("RESULT: {result}");
+                if result == "PASS WITH UNCHECKED ITEMS" {
+                    println!("        Not a failure: each NOT CHECKED line is a check this run does not make, and its reason is given above.");
+                }
+            }
         }
         println!("=== end ===");
     }

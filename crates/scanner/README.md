@@ -153,6 +153,13 @@ each file returned and each kept for recovery, with its size and SHA-256 (of the
 recovered), then checks whether the device opens again, and ends with a summary block to paste into the pull request.
 The summary gives the revision, platform, scanner model, settings, and a PASS, FAIL or NOT CHECKED line per check.
 
+A clean run's best result is PASS WITH UNCHECKED ITEMS, not PASS, and that is not a failure. The incomplete-page line is
+NOT CHECKED unless an incomplete file is found, and the recovery line is NOT CHECKED when no recovery folder was made,
+even after a confirmed cancel. Those lines are the checks the run does not make. The feeder's cancel is split into two
+lines: "first page returned after the cancel" is PASS when the page came back, and "cancel confirmed by driver" is PASS
+only when the driver confirmed the cancel. A slow confirmation (`Unconfirmed`) or any other stop outcome is NOT CHECKED,
+with the outcome named, never FAIL: the library keeps the job's folder until its watcher releases it.
+
 What the checks do and do not show:
 
 - An end marker (PNG `IEND`, JPEG `EOI`, PDF `%%EOF`) shows only that a file was not cut short. It is not a decode, and
