@@ -139,6 +139,10 @@ impl ColorChoice for GuideColor {
         GuideColor::Custom(color.to_rgba())
     }
 
+    fn selected_color(color: Srgba) -> Self {
+        GuideColor::from_rgba(color.to_rgba())
+    }
+
     fn is_custom(self) -> bool {
         matches!(self, GuideColor::Custom(_))
     }
