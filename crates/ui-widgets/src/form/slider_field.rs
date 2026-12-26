@@ -274,6 +274,8 @@ pub struct SliderField<'a> {
     invalid: bool,
     /// The field's emptied entry of this pass, which `finish` reports.
     emptied: Option<RangeAlert>,
+    /// The actual child that won this pass's hover resolution.
+    hovered_child: Option<egui::Id>,
 }
 
 /// What a slider field reports: the edit of its value and its field's range alert.
@@ -297,6 +299,9 @@ pub struct SliderFieldOutput {
     /// With [`invalid_entries`](SliderField::invalid_entries): the committed text held more than a number or was no
     /// number, in that pass. `kept` is the value before the entry; the host drops the edit of the pass.
     pub invalid_entry: Option<RangeAlert>,
+    /// The number field or slider that wins the current hover resolution, rather than this composite's root.
+    /// `None` while neither child hovers, including while a press is captured.
+    pub hovered_child: Option<egui::Id>,
 }
 
 impl Deref for SliderFieldOutput {
@@ -374,6 +379,7 @@ impl<'a> SliderField<'a> {
             invalid: false,
             emptied: None,
             invalid_entry: None,
+            hovered_child: None,
         }
         .label(label)
     }
@@ -937,6 +943,7 @@ impl Component for SliderField<'_> {
         self.invalid = typed.invalid;
         self.emptied = typed.emptied.clone();
         self.invalid_entry = typed.invalid_entry.clone();
+        self.hovered_child = [typed.response.id, dragged.response.id].into_iter().find(|id| crate::runtime::pointer::hovers(&cx.core.ctx, *id));
         let start = *self.range.start();
         cx.adopt(&typed, &start, |value, mine| {
             if let Some(value) = value {
@@ -963,6 +970,7 @@ impl Component for SliderField<'_> {
             invalid: self.invalid,
             emptied: self.emptied,
             invalid_entry: self.invalid_entry,
+            hovered_child: self.hovered_child,
         }
     }
 }

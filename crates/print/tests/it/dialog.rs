@@ -1021,3 +1021,523 @@ fn a_landscape_press_in_the_panes_layout_reaches_the_app() {
     fixture.idle(2);
     assert_eq!(on_print(&host, HostedPrint::take_turned), Some(Some(true)), "the press reaches the app");
 }
+
+// Current-control descriptions: synthetic labels and sentences, independent of any printer driver.
+// An original long host-supplied German label exercises localization growth and wrapping.
+const HOVER_SCALE: &str = "Passe die Druckgröße an, ohne die Bilddaten zu verändern, und verwende dabei die Maßeinheiten, die im Druckdialog für dieses Dokument ausgewählt sind.";
+const HOVER_OFFSET: &str = "Move the image away from the paper edge.";
+const HOVER_MARK: &str = "Add a registration target to the printed page.";
+
+fn description_rig(descriptions: bool) -> Fixture {
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::default();
+    let printers = vec![Printer::new("Office")];
+    let color = PrintSection::new(
+        "Color Management",
+        vec![
+            Param::new("showExtra", "Show extra", ParamKind::bool(true)),
+            Param::new("extra", "Extra setting", ParamKind::text("unchanged"))
+                .tooltip("Explain the currently visible extra setting.")
+                .visible_when("showExtra", true),
+            Param::new("scale", "Scale", ParamKind::number(Some(0.0), Some(200.0), 100.0, 1.0, 0)).tooltip(HOVER_SCALE),
+            Param::new("offset", "Offset", ParamKind::number(Some(0.0), Some(100.0), 0.0, 1.0, 0)).tooltip(HOVER_OFFSET).beside().disabled(),
+        ],
+    )
+    .folded(true);
+    let color = if descriptions { color.description() } else { color };
+    let sections = vec![
+        color,
+        PrintSection::new("Printing Marks", vec![Param::new("mark", "Registration target", ParamKind::bool(false)).tooltip(HOVER_MARK)]).folded(true),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into());
+        let _ = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields))
+            .sections(&sections)
+            .layout(PrintLayout::Panes)
+            .sheet(&sheet)
+            .driver(DriverControls::Properties)
+            .show(ui);
+    });
+    fixture.room(vec2(1600.0, 1400.0));
+    fixture.settle();
+    fixture
+}
+
+fn description_paints(fixture: &Fixture, text: &str) -> bool {
+    fixture.texts().iter().any(|run| run.text == text)
+}
+
+#[trial]
+fn print_hover_description_is_opt_in_and_tracks_later_rows_then_clears() {
+    let ordinary = description_rig(false);
+    assert!(ordinary.by_label("Description").is_none());
+    let mut fixture = description_rig(true);
+    let description = fixture.by_label("Description").expect("description subsection");
+    let scale = fixture.by_label("Scale").expect("scale field");
+    assert!(description.rect.top() > scale.rect.bottom(), "description follows color controls");
+    // Keep this a hover-only trial: the dialog opens with Copies focused, which now supplies
+    // its own keyboard help after the pointer leaves. Focus an unrelated control without help.
+    let unrelated = fixture.by_label("Show extra").expect("unrelated focus target");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &unrelated).settle();
+    assert_eq!(fixture.tree().focused_key(), unrelated.node);
+    for (label, sentence) in
+        [("Copies", "Set how many copies of the document to print."), ("Scale", HOVER_SCALE), ("Registration target", HOVER_MARK)]
+    {
+        let target = fixture.by_label(label).expect("the source control");
+        fixture.frame(vec![pointer::moved(target.center())]);
+        assert!(description_paints(&fixture, sentence), "current help for {label}");
+        if label == "Scale" {
+            let paragraph = fixture.texts().iter().find(|run| run.text == sentence).expect("the whole localized paragraph");
+            assert!(paragraph.rect.height() > target.rect.height(), "long help wraps onto several lines");
+            assert!(paragraph.clip.contains_rect(paragraph.rect), "wrapped help fits the reserved area");
+        }
+        assert!(fixture.tree().description_of(target.node).is_some_and(|text| text.contains(sentence)), "accessible help for {label}");
+        fixture.frame(vec![pointer::moved(pos2(2.0, 2.0))]);
+        assert!(!description_paints(&fixture, sentence), "pointer leave clears {label}");
+    }
+}
+
+#[trial]
+fn print_hover_description_keeps_disabled_help_and_drops_collapsed_targets() {
+    let mut fixture = description_rig(true);
+    let offset = fixture.by_label("Offset").expect("disabled field");
+    fixture.frame(vec![pointer::moved(offset.center())]);
+    assert!(description_paints(&fixture, HOVER_OFFSET), "disabled rows keep an explanation");
+    let target = fixture.by_label("Registration target").expect("later mark");
+    fixture.frame(vec![pointer::moved(target.center())]);
+    assert!(description_paints(&fixture, HOVER_MARK));
+    let tree = fixture.tree();
+    let disclosure = fixture
+        .by_role(craft_ui::contract::Role::BUTTON)
+        .into_iter()
+        .find(|node| tree.name_of(node.node) == Some("Printing Marks"))
+        .expect("the real disclosure");
+    assert_eq!(tree.expanded_of(disclosure.node), Some(true));
+    let heading = fixture
+        .by_role(craft_ui::contract::Role::HEADING)
+        .into_iter()
+        .find(|node| tree.name_of(node.node) == Some("Printing Marks"))
+        .expect("the disclosure's heading");
+    fixture.click(&heading).settle();
+    assert_eq!(fixture.tree().expanded_of(disclosure.node), Some(false), "heading click really collapses the section");
+    // Closing keeps the body visible through its normal animation; settle alone advances only four frames.
+    fixture.advance(1.0).settle();
+    assert!(fixture.by_label("Registration target").is_none());
+    fixture.frame(vec![pointer::moved(target.center())]);
+    assert!(!description_paints(&fixture, HOVER_MARK), "collapsed source leaves no stale help");
+    assert!(!description_paints(&fixture, HOVER_OFFSET), "neither does the old disabled source");
+}
+
+#[trial]
+fn print_hover_description_does_not_retain_a_hidden_source() {
+    let mut fixture = description_rig(true);
+    let extra = fixture.by_label("Extra setting").expect("visible conditional row");
+    fixture.frame(vec![pointer::moved(extra.center())]);
+    assert!(description_paints(&fixture, "Explain the currently visible extra setting."));
+    let show = fixture.by_label("Show extra").expect("visibility control");
+    fixture.click(&show).settle();
+    assert!(fixture.by_label("Extra setting").is_none());
+    fixture.frame(vec![pointer::moved(extra.center())]);
+    assert!(!description_paints(&fixture, "Explain the currently visible extra setting."));
+}
+
+fn description_layout_rig(layout: PrintLayout, sections: Vec<PrintSection>) -> Fixture {
+    let mut settings = Settings { destination: Destination::Printer("Office".into()), ..Settings::default() };
+    let mut fields = DialogFields::default();
+    let printers = vec![Printer::new("Office")];
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into());
+        let _ = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields))
+            .sections(&sections)
+            .layout(layout)
+            .sheet(&sheet)
+            .driver(DriverControls::Properties)
+            .show(ui);
+    });
+    fixture.room(vec2(1600.0, 1400.0)).settle();
+    fixture
+}
+
+#[trial]
+fn print_hover_description_can_stand_only_in_printer_setup() {
+    let section =
+        PrintSection::new("Placement", vec![Param::number("scale", "Scale", 100.0, 1.0, 0).tooltip(HOVER_SCALE)]).in_printer_setup().description();
+    let mut fixture = description_layout_rig(PrintLayout::Panes, vec![section]);
+    assert!(fixture.by_label("Description").is_some(), "an in-setup-only section still has its Description area");
+    let scale = fixture
+        .by_role(craft_ui::contract::Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Scale"))
+        .unwrap();
+    fixture.frame(vec![pointer::moved(scale.center())]);
+    assert!(description_paints(&fixture, HOVER_SCALE));
+    fixture.frame(vec![pointer::moved(egui::Pos2::ZERO)]);
+    assert!(!description_paints(&fixture, HOVER_SCALE));
+}
+
+#[trial]
+fn print_hover_description_reports_the_sections_printer_controls() {
+    let section = PrintSection::new("Placement", vec![Param::number("scale", "Scale", 100.0, 1.0, 0)]).description();
+    let mut fixture = description_layout_rig(PrintLayout::Sections, vec![section]);
+    for (label, help) in [
+        ("Printer", "Choose the printer that receives this job."),
+        ("Refresh", "Look for available printers again."),
+        ("Properties…", "Open the selected printer's own settings."),
+    ] {
+        let role = if label == "Printer" { craft_ui::contract::Role::COMBO_BOX } else { craft_ui::contract::Role::BUTTON };
+        let target = fixture
+            .by_role(role)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some(label))
+            .expect("the Sections printer control");
+        fixture.frame(vec![pointer::moved(target.center())]);
+        assert!(description_paints(&fixture, help), "Sections reports {label}");
+        fixture.frame(vec![pointer::moved(egui::Pos2::ZERO)]);
+        assert!(!description_paints(&fixture, help), "leaving {label} clears its help");
+    }
+}
+
+#[trial]
+fn print_hover_description_prefers_a_nested_number_then_the_next_independent_row() {
+    let parent = "Choose the sizing method for this sheet.";
+    let child = "Set the custom sizing amount.";
+    let later = "Include a separate page marker.";
+    let section = PrintSection::new(
+        "Placement",
+        vec![
+            Param::new("method", "Sizing method", ParamKind::radio(vec![("custom".into(), "Custom sizing".into())], Some("custom".into())))
+                .tooltip(parent),
+            Param::number("amount", "Custom amount", 10.0, 1.0, 0).under_option("custom").tooltip(child),
+            Param::new("marker", "Separate marker", ParamKind::bool(false)).tooltip(later),
+        ],
+    )
+    .description();
+    let mut fixture = description_layout_rig(PrintLayout::Panes, vec![section]);
+    let amount = fixture
+        .by_role(craft_ui::contract::Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Custom amount"))
+        .unwrap();
+    fixture.frame(vec![pointer::moved(amount.center())]);
+    assert!(description_paints(&fixture, child), "the nested number owns its current help");
+    assert!(!description_paints(&fixture, parent), "the enclosing radio row cannot replace the descendant");
+    let marker = fixture.by_label("Separate marker").unwrap();
+    fixture.frame(vec![pointer::moved(marker.center())]);
+    assert!(description_paints(&fixture, later), "a later independent hover still replaces the earlier report");
+    assert!(!description_paints(&fixture, child));
+    fixture.frame(vec![pointer::moved(egui::Pos2::ZERO)]);
+    assert!(!description_paints(&fixture, later));
+}
+
+#[trial]
+fn print_hover_description_reports_plain_and_described_document_radio_options() {
+    let help = "Choose how this sheet fits the document.";
+    let section = PrintSection::new(
+        "Placement",
+        vec![
+            Param::new(
+                "fit",
+                "Fit method",
+                ParamKind::radio(vec![("plain".into(), "Natural size".into()), ("detail".into(), "Fit page".into())], Some("plain".into())),
+            )
+            .option_description("detail", "Keep the image inside the paper edges.")
+            .tooltip(help),
+        ],
+    )
+    .description();
+    let mut fixture = description_layout_rig(PrintLayout::Document, vec![section]);
+    for label in ["Natural size", "Fit page"] {
+        let option = fixture
+            .by_role(craft_ui::contract::Role::RADIO_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some(label))
+            .unwrap();
+        let focus_before = fixture.focused_stop();
+        fixture.frame(vec![pointer::moved(option.center())]);
+        assert_eq!(fixture.focused_stop(), focus_before, "hover changes no focus");
+        assert!(description_paints(&fixture, help), "the inline {label} option reports its row's help");
+        fixture.frame(vec![pointer::moved(egui::Pos2::ZERO)]);
+        assert!(!description_paints(&fixture, help));
+    }
+    // After both original hover-only/leave cases, independently identify each actual option owner.
+    for label in ["Natural size", "Fit page"] {
+        let option = fixture
+            .by_role(craft_ui::contract::Role::RADIO_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some(label))
+            .unwrap();
+        fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &option).settle();
+        let (owner, _) = fixture.focused_stop().expect("the real radio option takes focus");
+        assert_eq!(craft_ui::runtime::egui::access::NodeKey::of(owner), option.node, "the owner belongs to the option, not its caption");
+        fixture.frame(vec![pointer::moved(option.center())]);
+        assert!(craft_ui::runtime::pointer::hovers(fixture.ctx(), owner), "the current pointer really targets the {label} option");
+        fixture.frame(vec![pointer::moved(egui::Pos2::ZERO)]);
+    }
+}
+
+#[trial]
+fn print_hover_description_keeps_range_help_over_the_actual_field_and_track_then_clears() {
+    let range_help = "Adjust the image scale without changing the source pixels.";
+    let plain_help = "Include a separate page marker.";
+    let section = PrintSection::new(
+        "Placement",
+        vec![
+            Param::new("scale", "Image scale", ParamKind::range(0.0, 200.0, 100.0, craft_ui::value_drag::SliderScale::Linear)).tooltip(range_help),
+            Param::new("marker", "Separate marker", ParamKind::bool(false)).tooltip(plain_help),
+        ],
+    )
+    .description();
+    let mut fixture = description_layout_rig(PrintLayout::Panes, vec![section]);
+    for role in [craft_ui::contract::Role::SPIN_BUTTON, craft_ui::contract::Role::SLIDER] {
+        let target = fixture
+            .by_role(role)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Image scale"))
+            .expect("the actual range child");
+        let before = fixture.tree().value_of(target.node).map(str::to_owned);
+        fixture.frame(vec![pointer::moved(target.center())]);
+        fixture.idle(3);
+        assert!(description_paints(&fixture, range_help), "hover help remains over the actual {role:?} child");
+        assert_eq!(fixture.tree().value_of(target.node), before.as_deref(), "hover does not edit the range");
+        fixture.frame(vec![pointer::moved(egui::Pos2::ZERO)]);
+        assert!(!description_paints(&fixture, range_help), "leaving the child clears its help");
+    }
+    let marker = fixture.by_label("Separate marker").unwrap();
+    fixture.frame(vec![pointer::moved(marker.center())]);
+    assert!(description_paints(&fixture, plain_help), "plain rows keep their current help matching");
+    assert!(!description_paints(&fixture, range_help));
+}
+
+#[trial]
+fn print_hover_descriptions_in_printer_setup_fold_independently() {
+    use craft_ui::contract::Role;
+    let sections = vec![
+        PrintSection::new("Unrelated", vec![Param::new("mark", "Unrelated mark", ParamKind::bool(false))]),
+        PrintSection::new("Placement", vec![Param::number("scale", "Scale", 100.0, 1.0, 0).tooltip(HOVER_SCALE)]).in_printer_setup().description(),
+        PrintSection::new("Marks", vec![Param::new("target", "Target", ParamKind::bool(false)).tooltip(HOVER_MARK)]).in_printer_setup().description(),
+    ];
+    let mut fixture = description_layout_rig(PrintLayout::Panes, sections);
+    let disclosures =
+        fixture.by_role(Role::BUTTON).into_iter().filter(|target| fixture.tree().name_of(target.node) == Some("Description")).collect::<Vec<_>>();
+    assert_eq!(disclosures.len(), 2, "separate descriptions expose separate disclosure controls");
+    assert_ne!(disclosures[0].node, disclosures[1].node);
+    let headings =
+        fixture.by_role(Role::HEADING).into_iter().filter(|target| fixture.tree().name_of(target.node) == Some("Description")).collect::<Vec<_>>();
+    assert_eq!(headings.len(), 2);
+    fixture.click(&headings[0]).settle();
+    assert_eq!(fixture.tree().expanded_of(disclosures[0].node), Some(false));
+    assert_eq!(fixture.tree().expanded_of(disclosures[1].node), Some(true), "closing the first leaves the second expanded");
+    fixture.advance(1.0).settle();
+    let second =
+        fixture.by_role(Role::HEADING).into_iter().filter(|target| fixture.tree().name_of(target.node) == Some("Description")).nth(1).unwrap();
+    fixture.click(&second).settle();
+    assert_eq!(fixture.tree().expanded_of(disclosures[0].node), Some(false));
+    assert_eq!(fixture.tree().expanded_of(disclosures[1].node), Some(false));
+    let first = fixture.by_role(Role::HEADING).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Description")).unwrap();
+    fixture.click(&first).settle();
+    assert_eq!(fixture.tree().expanded_of(disclosures[0].node), Some(true));
+    assert_eq!(fixture.tree().expanded_of(disclosures[1].node), Some(false), "reopening the first leaves the second collapsed");
+}
+
+#[trial]
+fn print_hover_description_tracks_unit_and_path_children_then_clears() {
+    use craft_ui::contract::Role;
+    use craft_ui::patterns::form_dialogs::NumberUnit;
+    use craft_ui::runtime::{env::UnitKind, requests::PathKind};
+    let unit_help = "Choose the physical scale and its unit.";
+    let path_help = "Choose the folder used for this output.";
+    let section = PrintSection::new(
+        "Placement",
+        vec![
+            Param::number_with_units(
+                "scale",
+                "Physical scale",
+                72.0,
+                1.0,
+                2,
+                vec![
+                    NumberUnit::new("in", UnitKind::Inches, "Inches", 72.0),
+                    NumberUnit::new("cm", UnitKind::Centimetres, "Centimeters", 72.0 / 2.54),
+                ],
+            )
+            .tooltip(unit_help),
+            Param::new("folder", "Output folder", ParamKind::text("unchanged")).browse(PathKind::Folder).tooltip(path_help),
+            Param::new("mark", "Separate marker", ParamKind::bool(false)).tooltip(HOVER_MARK),
+        ],
+    )
+    .description();
+    let mut fixture = description_layout_rig(PrintLayout::Panes, vec![section]);
+    for (role, label, help) in [
+        (Role::SPIN_BUTTON, "Physical scale", unit_help),
+        (Role::COMBO_BOX, "Unit", unit_help),
+        (Role::TEXT_INPUT, "Output folder", path_help),
+        (Role::BUTTON, "Browse…", path_help),
+    ] {
+        let target =
+            fixture.by_role(role).into_iter().find(|target| fixture.tree().name_of(target.node) == Some(label)).expect("the actual composite child");
+        let before = fixture.tree().value_of(target.node).map(str::to_owned);
+        let expected_help = if role == Role::COMBO_BOX { format!("{help}. Inches") } else { help.to_owned() };
+        assert_eq!(fixture.tree().description_of(target.node), Some(expected_help.as_str()), "{label}: the actual accessible child exposes its help");
+        fixture.frame(vec![pointer::moved(target.center())]).idle(3);
+        assert!(description_paints(&fixture, help), "{label}: current help survives over the winning child");
+        assert_eq!(fixture.tree().value_of(target.node), before.as_deref(), "hover edits no value");
+        fixture.frame(vec![pointer::moved(Pos2::ZERO)]);
+        assert!(!description_paints(&fixture, help), "{label}: leaving clears help");
+    }
+    let marker = fixture.by_label("Separate marker").unwrap();
+    fixture.frame(vec![pointer::moved(marker.center())]);
+    assert!(description_paints(&fixture, HOVER_MARK), "unrelated leaf rows retain their current help");
+    assert!(!description_paints(&fixture, unit_help) && !description_paints(&fixture, path_help));
+}
+
+#[trial]
+fn print_hover_description_prefers_a_disabled_radio_reason_to_parent_help() {
+    use craft_ui::contract::Role;
+    let parent = "Choose the sheet placement method.";
+    let reason = "The selected printer cannot use this placement.";
+    for parent_help in [false, true] {
+        let option = Param::new(
+            "method",
+            "Placement method",
+            ParamKind::radio(
+                vec![("normal".into(), "Normal placement".into()), ("locked".into(), "Unavailable placement".into())],
+                Some("normal".into()),
+            ),
+        )
+        .disabled_option("locked", reason);
+        let option = if parent_help { option.tooltip(parent) } else { option };
+        let section = PrintSection::new("Placement", vec![option]).description();
+        let mut fixture = description_layout_rig(PrintLayout::Panes, vec![section]);
+        let locked = fixture
+            .by_role(Role::RADIO_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Unavailable placement"))
+            .unwrap();
+        assert!(fixture.tree().is_disabled_key(locked.node));
+        fixture.frame(vec![pointer::moved(locked.center())]).idle(3);
+        assert!(description_paints(&fixture, reason), "the disabled child's own explanation wins, with or without parent help");
+        assert!(!description_paints(&fixture, parent));
+        let normal =
+            fixture.by_role(Role::RADIO_BUTTON).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Normal placement")).unwrap();
+        fixture.frame(vec![pointer::moved(normal.center())]).idle(3);
+        assert!(!description_paints(&fixture, reason), "enabled siblings never retain the disabled reason");
+        assert_eq!(description_paints(&fixture, parent), parent_help, "enabled options keep their parent fallback");
+        fixture.frame(vec![pointer::moved(Pos2::ZERO)]);
+        assert!(!description_paints(&fixture, reason) && !description_paints(&fixture, parent));
+    }
+}
+
+#[trial]
+fn print_hover_help_child_descriptions_respect_opt_in_and_disabled_reasons() {
+    use craft_ui::contract::{Role, TooltipSpec};
+    use craft_ui::patterns::form_dialogs::NumberUnit;
+    use craft_ui::runtime::{env::UnitKind, requests::PathKind};
+    let normal = "Set this row's physical amount.";
+    let disabled = "This row cannot be changed for the selected printer.";
+    for reporting in [false, true] {
+        for enabled in [false, true] {
+            let unit =
+                Param::number_with_units("scale", "Physical amount", 72.0, 1.0, 2, vec![NumberUnit::new("in", UnitKind::Inches, "Inches", 72.0)])
+                    .tooltip(TooltipSpec::new(normal).disabled_text(disabled));
+            let path = Param::new("folder", "Output folder", ParamKind::text("unchanged"))
+                .browse(PathKind::Folder)
+                .browse_enabled(false)
+                .tooltip(TooltipSpec::new(normal).disabled_text(disabled));
+            let params = if enabled { vec![unit, path] } else { vec![unit.disabled(), path.disabled()] };
+            let section = PrintSection::new("Placement", params);
+            let section = if reporting { section.description() } else { section };
+            let mut fixture = description_layout_rig(PrintLayout::Panes, vec![section]);
+            assert_eq!(fixture.by_label("Description").is_some(), reporting, "only opting-in Print hosts show the Description area");
+            if !reporting {
+                fixture.frame(vec![pointer::moved(Pos2::ZERO)]).settle();
+                assert!(!description_paints(&fixture, normal) && !description_paints(&fixture, disabled), "no Print Description text is painted");
+            }
+            // The shared Field contract now gives a control with no tooltip of its own
+            // the field's normal tooltip as its intrinsic accessible hint. Only the
+            // reporting host replaces it with the disabled row reason.
+            let expected = if reporting && !enabled { disabled } else { normal };
+            for (role, label) in [(Role::SPIN_BUTTON, "Physical amount"), (Role::COMBO_BOX, "Unit"), (Role::TEXT_INPUT, "Output folder")] {
+                let target = fixture
+                    .by_role(role)
+                    .into_iter()
+                    .find(|target| fixture.tree().name_of(target.node) == Some(label))
+                    .expect("the actual accessible leaf");
+                assert_eq!(fixture.tree().is_disabled_key(target.node), !enabled, "the child retains its enabled state");
+                let description = fixture.tree().description_of(target.node);
+                let expected = if role == Role::COMBO_BOX {
+                    // Without reporting the Select describes its chosen value, not its enclosing Field.
+                    if reporting { format!("{expected}. Inches") } else { "Inches".to_owned() }
+                } else {
+                    expected.to_owned()
+                };
+                assert_eq!(
+                    description,
+                    Some(expected.as_str()),
+                    "{label}: the intrinsic Field hint is preserved without reporting, and the reporting host exposes its enabled/disabled row help"
+                );
+            }
+            let browse = fixture.by_role(Role::BUTTON).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Browse…")).unwrap();
+            assert!(fixture.tree().is_disabled_key(browse.node));
+            assert_eq!(
+                fixture.tree().description_of(browse.node),
+                reporting.then_some("No file picker is available here."),
+                "the reporting host exposes the child's own reason while default hosts retain their baseline"
+            );
+        }
+    }
+}
+#[trial]
+fn print_description_falls_back_to_keyboard_focused_printer_controls() {
+    let mut fixture = description_rig(true);
+    fixture.frame(vec![pointer::moved(pos2(2.0, 2.0))]);
+    let mut seen = [false; 3];
+    for _ in 0..30 {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let tree = fixture.tree();
+        let help = match tree.name_of(tree.focused_key()) {
+            Some("Copies") => Some((0, "Set how many copies of the document to print.")),
+            Some("Collate") => Some((1, "Keep the pages of each copy together.")),
+            Some("Two-sided") => Some((2, "Choose whether and how the sheet is printed on both sides.")),
+            _ => None,
+        };
+        if let Some((at, text)) = help {
+            assert!(description_paints(&fixture, text), "the focused printer control supplies help without a hovered control");
+            seen[at] = true;
+        }
+        if seen.into_iter().all(|seen| seen) {
+            break;
+        }
+    }
+    assert_eq!(seen, [true; 3], "Tab reaches Copies, Collate and Two-sided");
+    let collate = fixture.by_label("Collate").expect("Collate control");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &collate).settle();
+    assert_eq!(fixture.tree().focused_key(), collate.node);
+    let copies = fixture.by_label("Copies").expect("Copies input");
+    fixture.frame(vec![pointer::moved(copies.center())]);
+    assert!(description_paints(&fixture, "Set how many copies of the document to print."), "hover takes precedence over keyboard focus");
+    fixture.frame(vec![pointer::moved(pos2(2.0, 2.0))]).settle();
+    assert!(description_paints(&fixture, "Keep the pages of each copy together."), "leaving hover resumes help for the actual focused control");
+}
+
+#[trial]
+fn print_description_reports_a_sections_header_row() {
+    let hint = "Explain the custom Print header control.";
+    let header = [Param::number("headerRange", "Header control", 5.0, 1.0, 0).tooltip(hint)];
+    let sections = [PrintSection::new("Layout", vec![Param::new("example", "Example", ParamKind::bool(false))]).description()];
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::default();
+    let printers = [Printer::new("Office")];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields))
+            .layout(PrintLayout::Sections)
+            .header(&header)
+            .sections(&sections)
+            .show(ui);
+    });
+    fixture.room(vec2(1600.0, 1400.0)).settle();
+    let control = fixture.by_label("Header control").expect("the real header row");
+    fixture.frame(vec![pointer::moved(control.center())]);
+    assert!(description_paints(&fixture, hint), "header hover contributes to the description");
+    fixture.frame(vec![pointer::moved(pos2(2.0, 2.0))]);
+    assert!(!description_paints(&fixture, hint), "moving away clears the header's help");
+}

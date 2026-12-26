@@ -12,7 +12,8 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::text::NumberField;
-use egui::{Response, Ui};
+use egui::{Id, Response, Ui};
+use std::cell::RefCell;
 
 /// The most copies one job may ask for.
 pub(super) const MOST_COPIES: u32 = 999;
@@ -45,6 +46,38 @@ craft_ui::words! {
         finding: "printPanel.finding" = "Finding printers…";
         search_printers: "printPanel.searchPrinters" = "Search printers";
         no_printers_match: "printPanel.noPrintersMatch" = "No printers match.";
+        printer_help: "printPanel.printerHelp" = "Choose the printer that receives this job.";
+        refresh_help: "printPanel.refreshHelp" = "Look for available printers again.";
+        copies_help: "printPanel.copiesHelp" = "Set how many copies of the document to print.";
+        collate_help: "printPanel.collateHelp" = "Keep the pages of each copy together.";
+        grayscale_help: "printPanel.grayscaleHelp" = "Print the document without color.";
+        duplex_help: "printPanel.duplexHelp" = "Choose whether and how the sheet is printed on both sides.";
+        driver_help: "printPanel.driverHelp" = "Open the selected printer's own settings.";
+        portrait_help: "printPanel.portraitHelp" = "Place the shorter paper edge across the top.";
+        landscape_help: "printPanel.landscapeHelp" = "Place the longer paper edge across the top.";
+    }
+}
+
+fn explained<T: craft_ui::contract::Props>(control: T, descriptions: bool, help: &Label) -> T {
+    if descriptions { control.tooltip(help.clone()) } else { control }
+}
+
+#[derive(Default)]
+struct ControlHelp {
+    hovered: Option<(Id, Label)>,
+    focused: Option<(Id, Label)>,
+}
+
+fn note_help<T: Outcome>(shown: &T, descriptions: bool, text: &Label, help: &RefCell<ControlHelp>) {
+    let response = shown.response();
+    if !descriptions || craft_ui::runtime::measure::active(&response.ctx) {
+        return;
+    }
+    if response.contains_pointer() {
+        help.borrow_mut().hovered = Some((response.id, text.clone()));
+    }
+    if craft_ui::runtime::focus::is_focused(&response.ctx, response.id) {
+        help.borrow_mut().focused = Some((response.id, text.clone()));
     }
 }
 
@@ -87,6 +120,9 @@ pub struct PrintPanelOutput {
     pub settings_clicked: bool,
     /// Portrait (`false`) or Landscape (`true`) was pressed this pass: the caller turns the driver settings.
     pub turned: Option<bool>,
+    /// The hovered control and its help, only when descriptions are enabled.
+    pub hovered_help: Option<(Id, Label)>,
+    pub(super) focused_help: Option<(Id, Label)>,
 }
 
 impl Outcome for PrintPanelOutput {
@@ -127,6 +163,9 @@ pub enum PrintPanelLayout {
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct PrintPanel<'a> {
     settings: Bind<'a, Settings>,
+    /// Exposes control help for a containing dialog's Description area; off by default.
+    #[prop]
+    descriptions: bool,
     printers: &'a [Printer],
     /// Printers are being found: Refresh is disabled.
     #[prop]
@@ -176,20 +215,25 @@ pub struct PrintPanel<'a> {
 fn page_rows(
     ui: &mut Ui,
     words: &PrintWords,
-    page: Option<egui::Vec2>,
-    page_error: Option<&str>,
+    page: (Option<egui::Vec2>, Option<&str>),
     settings_clicked: &mut bool,
     turned: &mut Option<bool>,
+    descriptions: bool,
+    help: &RefCell<ControlHelp>,
 ) {
+    let (page, page_error) = page;
     Field::new(words.print_settings.clone()).id_salt("driver").show(ui, |ui, _| {
-        let button = Button::new(words.print_settings.clone()).id_salt("print-settings").show(ui);
+        let button = explained(Button::new(words.print_settings.clone()).id_salt("print-settings"), descriptions, &words.driver_help).show(ui);
+        note_help(&button, descriptions, &words.driver_help, help);
         *settings_clicked |= clicked(&button);
     });
     Field::new(words.orientation.clone()).id_salt("orientation").show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             let wide = page.is_some_and(|paper| paper.x > paper.y);
             for (landscape, word) in [(false, &words.portrait), (true, &words.landscape)] {
-                let button = Button::new(word.clone()).enabled(wide != landscape).id_salt(word.as_str()).show(ui);
+                let text = if landscape { &words.landscape_help } else { &words.portrait_help };
+                let button = explained(Button::new(word.clone()).enabled(wide != landscape).id_salt(word.as_str()), descriptions, text).show(ui);
+                note_help(&button, descriptions, text, help);
                 if clicked(&button) {
                     *turned = Some(landscape);
                 }
@@ -214,6 +258,7 @@ impl<'a> PrintPanel<'a> {
     pub fn new(settings: Bind<'a, Settings>, printers: &'a [Printer]) -> Self {
         PrintPanel {
             settings,
+            descriptions: false,
             printers,
             discovering: false,
             busy: false,
@@ -234,6 +279,7 @@ impl<'a> PrintPanel<'a> {
     pub fn show(self, ui: &mut Ui) -> PrintPanelOutput {
         let PrintPanel {
             settings,
+            descriptions,
             printers,
             discovering,
             busy,
@@ -270,6 +316,7 @@ impl<'a> PrintPanel<'a> {
             Entry::new(Some(Duplex::ShortEdge), words.short_edge.clone()),
         ];
         let mut held = Held::new(settings);
+        let help = RefCell::new(ControlHelp::default());
         let mut refresh = false;
         let mut printer_chosen = None;
         let mut settings_clicked = false;
@@ -290,7 +337,9 @@ impl<'a> PrintPanel<'a> {
             } else {
                 select
             };
-            if let Some(destination) = select.show(ui).value() {
+            let shown = explained(select, descriptions, &words.printer_help).show(ui);
+            note_help(&shown, descriptions, &words.printer_help, &help);
+            if let Some(destination) = shown.value() {
                 if *destination != now.destination {
                     *chosen = Some(destination.clone());
                 }
@@ -312,22 +361,32 @@ impl<'a> PrintPanel<'a> {
                                     rows(ui);
                                 }
                                 Field::new(words.copies.clone()).id_salt("copies").show(ui, |ui, _| {
-                                    if let Some(copies) = copies_field(&words.copies, now.copies).enabled(free).show(ui).value().copied().flatten() {
+                                    let copies =
+                                        explained(copies_field(&words.copies, now.copies).enabled(free), descriptions, &words.copies_help).show(ui);
+                                    note_help(&copies, descriptions, &words.copies_help, &help);
+                                    if let Some(copies) = copies.value().copied().flatten() {
                                         now.copies = (copies.round() as u32).clamp(1, MOST_COPIES);
                                     }
                                 });
                             });
                             Stack::new().show(ui, |ui, _| {
-                                let collate =
-                                    Checkbox::new(Bind::given(now.collate)).label(words.collate.clone()).enabled(free).id_salt("collate").show(ui);
+                                let collate = explained(
+                                    Checkbox::new(Bind::given(now.collate)).label(words.collate.clone()).enabled(free).id_salt("collate"),
+                                    descriptions,
+                                    &words.collate_help,
+                                )
+                                .show(ui);
+                                note_help(&collate, descriptions, &words.collate_help, &help);
                                 if let Some(on) = collate.value().copied() {
                                     now.collate = on;
                                 }
-                                let grayscale = Checkbox::new(Bind::given(now.grayscale))
-                                    .label(words.grayscale.clone())
-                                    .enabled(free)
-                                    .id_salt("grayscale")
-                                    .show(ui);
+                                let grayscale = explained(
+                                    Checkbox::new(Bind::given(now.grayscale)).label(words.grayscale.clone()).enabled(free).id_salt("grayscale"),
+                                    descriptions,
+                                    &words.grayscale_help,
+                                )
+                                .show(ui);
+                                note_help(&grayscale, descriptions, &words.grayscale_help, &help);
                                 if let Some(on) = grayscale.value().copied() {
                                     now.grayscale = on;
                                 }
@@ -335,8 +394,13 @@ impl<'a> PrintPanel<'a> {
                         });
                         if !duplex_by_layout {
                             Field::new(words.duplex.clone()).id_salt("duplex").show(ui, |ui, _| {
-                                let picked =
-                                    Select::new(words.duplex.clone(), Bind::given(now.duplex), &duplexes).enabled(free).id_salt("duplex").show(ui);
+                                let picked = explained(
+                                    Select::new(words.duplex.clone(), Bind::given(now.duplex), &duplexes).enabled(free).id_salt("duplex"),
+                                    descriptions,
+                                    &words.duplex_help,
+                                )
+                                .show(ui);
+                                note_help(&picked, descriptions, &words.duplex_help, &help);
                                 if let Some(duplex) = picked.value().copied() {
                                     now.duplex = duplex;
                                 }
@@ -348,20 +412,30 @@ impl<'a> PrintPanel<'a> {
                     });
                     Stack::new().least_width(LeastWidth::DialogSideButton).show(ui, |ui, _| {
                         if !inline {
-                            let button =
-                                Button::new(words.refresh.clone()).enabled(!discovering).sizing(Sizing::FillWidth).id_salt("refresh").show(ui);
+                            let button = explained(
+                                Button::new(words.refresh.clone()).enabled(!discovering).sizing(Sizing::FillWidth).id_salt("refresh"),
+                                descriptions,
+                                &words.refresh_help,
+                            )
+                            .show(ui);
+                            note_help(&button, descriptions, &words.refresh_help, &help);
                             refresh |= clicked(&button);
                         }
                         if driver == DriverControls::Properties {
                             let queue = matches!(&now.destination, Destination::Printer(name) if !name.is_empty());
-                            let button =
-                                Button::new(words.properties.clone()).enabled(queue).sizing(Sizing::FillWidth).id_salt("properties").show(ui);
+                            let button = explained(
+                                Button::new(words.properties.clone()).enabled(queue).sizing(Sizing::FillWidth).id_salt("properties"),
+                                descriptions,
+                                &words.driver_help,
+                            )
+                            .show(ui);
+                            note_help(&button, descriptions, &words.driver_help, &help);
                             settings_clicked |= clicked(&button);
                         }
                     });
                 });
                 if driver == DriverControls::Page {
-                    page_rows(ui, &words, page, page_error.as_deref(), &mut settings_clicked, &mut turned);
+                    page_rows(ui, &words, (page, page_error.as_deref()), &mut settings_clicked, &mut turned, descriptions, &help);
                 }
                 return (now != before).then_some((before, now));
             }
@@ -369,16 +443,23 @@ impl<'a> PrintPanel<'a> {
                 Row::new().show(ui, |ui, _| {
                     pick_printer(ui, &mut now, &mut printer_chosen);
                     if !inline {
-                        let button = Button::new(words.refresh.clone()).enabled(!discovering).id_salt("refresh").show(ui);
+                        let button =
+                            explained(Button::new(words.refresh.clone()).enabled(!discovering).id_salt("refresh"), descriptions, &words.refresh_help)
+                                .show(ui);
+                        note_help(&button, descriptions, &words.refresh_help, &help);
                         refresh |= clicked(&button);
                     }
                     if driver == DriverControls::Properties {
                         let queue = matches!(&now.destination, Destination::Printer(name) if !name.is_empty());
-                        let button = Button::new(words.properties.clone()).enabled(queue).id_salt("properties").show(ui);
+                        let button =
+                            explained(Button::new(words.properties.clone()).enabled(queue).id_salt("properties"), descriptions, &words.driver_help)
+                                .show(ui);
+                        note_help(&button, descriptions, &words.driver_help, &help);
                         settings_clicked |= clicked(&button);
                     }
                     if layout == PrintPanelLayout::PrinterOnly && driver == DriverControls::Page {
-                        let button = Button::new(words.setup.clone()).id_salt("setup").show(ui);
+                        let button = explained(Button::new(words.setup.clone()).id_salt("setup"), descriptions, &words.driver_help).show(ui);
+                        note_help(&button, descriptions, &words.driver_help, &help);
                         settings_clicked |= clicked(&button);
                     }
                 });
@@ -391,13 +472,21 @@ impl<'a> PrintPanel<'a> {
             let free = own_dialog.is_none();
             Field::new(words.copies.clone()).id_salt("copies").show(ui, |ui, _| {
                 Row::new().show(ui, |ui, cx| {
-                    if let Some(copies) = copies_field(&words.copies, now.copies).enabled(free).show(ui).value().copied().flatten() {
+                    let copies = explained(copies_field(&words.copies, now.copies).enabled(free), descriptions, &words.copies_help).show(ui);
+                    note_help(&copies, descriptions, &words.copies_help, &help);
+                    if let Some(copies) = copies.value().copied().flatten() {
                         now.copies = (copies.round() as u32).clamp(1, MOST_COPIES);
                     }
                     // The Field's label names the copies field, so each check box shows its own text through the label step.
                     let after = SideLabel::new().layout(FieldLayout::After);
-                    let collate =
-                        cx.labelled(ui, "collate", words.collate.clone(), after.clone(), Checkbox::new(Bind::given(now.collate)).enabled(free));
+                    let collate = cx.labelled(
+                        ui,
+                        "collate",
+                        words.collate.clone(),
+                        after.clone(),
+                        explained(Checkbox::new(Bind::given(now.collate)).enabled(free), descriptions, &words.collate_help),
+                    );
+                    note_help(&collate, descriptions, &words.collate_help, &help);
                     if let Some(on) = collate.value().copied() {
                         now.collate = on;
                     }
@@ -406,8 +495,9 @@ impl<'a> PrintPanel<'a> {
                         "grayscale",
                         if inline { words.print_in_grayscale.clone() } else { words.grayscale.clone() },
                         after,
-                        Checkbox::new(Bind::given(now.grayscale)).enabled(free),
+                        explained(Checkbox::new(Bind::given(now.grayscale)).enabled(free), descriptions, &words.grayscale_help),
                     );
+                    note_help(&grayscale, descriptions, &words.grayscale_help, &help);
                     if let Some(on) = grayscale.value().copied() {
                         now.grayscale = on;
                     }
@@ -415,7 +505,13 @@ impl<'a> PrintPanel<'a> {
             });
             if !duplex_by_layout {
                 Field::new(words.duplex.clone()).id_salt("duplex").show(ui, |ui, _| {
-                    let picked = Select::new(words.duplex.clone(), Bind::given(now.duplex), &duplexes).enabled(free).id_salt("duplex").show(ui);
+                    let picked = explained(
+                        Select::new(words.duplex.clone(), Bind::given(now.duplex), &duplexes).enabled(free).id_salt("duplex"),
+                        descriptions,
+                        &words.duplex_help,
+                    )
+                    .show(ui);
+                    note_help(&picked, descriptions, &words.duplex_help, &help);
                     if let Some(duplex) = picked.value().copied() {
                         now.duplex = duplex;
                     }
@@ -425,7 +521,7 @@ impl<'a> PrintPanel<'a> {
                 Text::new(note).shade(Shade::Muted).show(ui);
             }
             if driver == DriverControls::Page {
-                page_rows(ui, &words, page, page_error.as_deref(), &mut settings_clicked, &mut turned);
+                page_rows(ui, &words, (page, page_error.as_deref()), &mut settings_clicked, &mut turned, descriptions, &help);
             }
             (now != before).then_some((before, now))
         });
@@ -435,7 +531,8 @@ impl<'a> PrintPanel<'a> {
                 held.write(cx, &before, now, words.title.as_str());
             }
         });
-        PrintPanelOutput { response: shown.output, refresh, printer_chosen, settings_clicked, turned }
+        let ControlHelp { hovered, focused } = help.into_inner();
+        PrintPanelOutput { response: shown.output, refresh, printer_chosen, settings_clicked, turned, hovered_help: hovered, focused_help: focused }
     }
 }
 
