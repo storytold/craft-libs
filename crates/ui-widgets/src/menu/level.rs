@@ -317,6 +317,11 @@ impl MenuLevel {
         })
     }
 
+    /// The rows the user last saw, in menu order.
+    pub(super) fn row_ids(&self) -> Vec<Id> {
+        self.with(|state| state.shown.iter().map(|row| row.id).collect())
+    }
+
     /// The enabled row a typed `letter` lands on, and whether other enabled rows hold it too: the only one that holds
     /// it, or of several the next one after the active row, from the last on to the first.
     pub(super) fn row_of_letter(&self, letter: char) -> Option<(Id, bool)> {

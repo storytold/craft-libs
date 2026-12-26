@@ -638,7 +638,8 @@ impl Component for Menu<'_> {
         // app. A greyed row's letter is claimed too and does nothing: the menu stays open and no shortcut runs behind
         // it.
         // A letter several enabled rows share runs none of them: it moves to the next one, which Enter runs. Every press
-        // of the frame counts, in the order they were typed: each press of a shared letter moves on by one row.
+        // of the frame counts, in the order they were typed: each press of a shared letter moves on by one row, and an Enter
+        // typed after it runs that row.
         self.lettered = level.lettered_rows();
         let mut typed: Vec<(Chord, char)> = Vec::new();
         for &(letter, ..) in &self.lettered {
@@ -651,10 +652,15 @@ impl Component for Menu<'_> {
             typed.push((chord, letter));
         }
         let chords: Vec<Chord> = typed.iter().map(|(chord, _)| *chord).collect();
-        while let Some(chord) = cx.take_first_claimed(&chords) {
+        while let Some((chord, place)) = crate::runtime::keys::take_first_claimed_placed(&cx.core.ctx, cx.core.id, &chords) {
             let Some(&(_, letter)) = typed.iter().find(|(typed, _)| *typed == chord) else { continue };
             let Some((row, shared)) = level.row_of_letter(letter) else { continue };
             frame::request_repaint(&cx.core.ctx);
+            // Enter or Space typed after the letter in the same frame was routed to the row that held the focus when
+            // the frame began: it goes to the row the letter chose.
+            if let Some(place) = place {
+                crate::runtime::keys::hand_over_activation(&cx.core.ctx, &level.row_ids(), row, place);
+            }
             if self.focus_mnemonics || shared {
                 level.activate_row(row);
                 cx.roving_lead(row);

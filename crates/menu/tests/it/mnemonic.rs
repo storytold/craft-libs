@@ -212,3 +212,36 @@ fn presses_of_one_frame_move_a_shared_letter_in_the_order_typed() {
     assert!(focused(&fixture, "Lens"), "the presses of a frame take effect in the order they were typed");
     assert_eq!(craft_ui::runtime::frame::take_output(fixture.ctx()).fired.len(), 0, "a shared letter runs nothing");
 }
+
+/// Enter typed in the frame of a shared letter belongs to the press order: after the letter it runs the row the letter
+/// moved to, before the letter it runs the row that held the focus.
+#[trial]
+fn enter_in_the_frame_of_a_shared_letter_runs_the_row_by_press_order() {
+    const FIXED: &[(&str, Option<char>)] = &[("new.light", Some('L')), ("new.levels", Some('L'))];
+    let rows = vec![Item::new("new.light", "Light").into(), Item::new("new.levels", "Levels").into()];
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new("File", rows)]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).fixed_mnemonics(FIXED).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let press = |key: Key, text: &str| {
+        let mut events = vec![egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+        if !text.is_empty() {
+            events.push(egui::Event::Text(text.to_owned()));
+        }
+        events
+    };
+    let fired = |fixture: &Fixture| -> Vec<String> {
+        craft_ui::runtime::frame::take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id.to_string()).collect()
+    };
+    // The keyboard drives the menu and the focus is on Light; L then Enter in one frame runs Levels.
+    for (events, ran) in [([press(Key::L, "l"), press(Key::Enter, "")], "new.levels"), ([press(Key::Enter, ""), press(Key::L, "l")], "new.light")] {
+        let title = fixture.by_label("File").expect("File title");
+        fixture.click(&title).settle();
+        fixture.type_key(Key::L, "l").settle();
+        assert!(fired(&fixture).is_empty(), "the first L only moves to Light");
+        fixture.frame(events.concat()).settle();
+        assert_eq!(fired(&fixture), [ran], "the press order decides which row Enter runs");
+        fixture.settle();
+    }
+}

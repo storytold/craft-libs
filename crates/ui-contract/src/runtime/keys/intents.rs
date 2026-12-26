@@ -545,6 +545,36 @@ fn holds(ctx: &Context, id: Option<Id>, intent: &Intent) -> bool {
     current(ctx, |stage| stage.routed.get(&id).is_some_and(|routed| routed.items.iter().any(|item| item.intent.same_kind(intent))))
 }
 
+/// Hands the key activations routed to one of the components `from` over to `to` when they came after the press at
+/// place `after` among the frame's events, so a key pressed after a letter that moved the selection (a menu's mnemonic)
+/// reaches the component the letter moved to, not the one that held the focus when the frame began. An activation
+/// before the press, or of no one event, stays where it is. Returns whether any moved. For a component that runs before
+/// `to` reads its intents; a measuring run moves nothing.
+#[doc(hidden)]
+pub fn hand_over_activation(ctx: &Context, from: &[Id], to: Id, after: usize) -> bool {
+    if crate::runtime::measure::active(ctx) {
+        return false;
+    }
+    current(ctx, |stage| {
+        let mut moved = Vec::new();
+        for id in from.iter().copied().filter(|id| *id != to) {
+            let Some(routed) = stage.routed.get_mut(&Some(id)) else { continue };
+            routed.items.retain(|item| {
+                let later = item.intent == Intent::Activate && item.source.is_some_and(|source| source.place > after);
+                if later {
+                    moved.push(item.clone());
+                }
+                !later
+            });
+        }
+        let handed = !moved.is_empty();
+        if handed {
+            stage.routed.entry(Some(to)).or_default().items.extend(moved);
+        }
+        handed
+    })
+}
+
 /// Removes one intent of the kind of `intent` routed to `id`; whether there was one.
 fn take_from(stage: &mut Stage, id: Option<Id>, intent: &Intent) -> bool {
     let Some(routed) = stage.routed.get_mut(&id) else { return false };
