@@ -15,9 +15,9 @@ pub struct FrameBuffer<'a> {
     pub rgb: Option<&'a mut Vec<u8>>,
     /// Planar Y luminance buffer (`width * height`).
     pub y: &'a mut [u8],
-    /// Optional planar U chrominance buffer (`(width/2) * (height/2)`).
+    /// Optional planar U chrominance buffer (`width.div_ceil(2) * height.div_ceil(2)` samples).
     pub u: Option<&'a mut [u8]>,
-    /// Optional planar V chrominance buffer (`(width/2) * (height/2)`).
+    /// Optional planar V chrominance buffer (`width.div_ceil(2) * height.div_ceil(2)` samples).
     pub v: Option<&'a mut [u8]>,
     /// Optional palette for indexed strips in a mixed RGB picture.
     pub palette: Option<&'a [u8; 768]>,
