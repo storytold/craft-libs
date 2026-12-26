@@ -24,6 +24,9 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod glyphs;
+
+pub use glyphs::{GlyphNames, glyph_cid, glyph_cids, glyph_name, glyph_names, is_cid_keyed};
 pub mod authored_names;
 mod windows_lcid;
 
