@@ -28,11 +28,7 @@ use rayon::prelude::*;
 /// then divide the multipliers back out. `clip` is the sensor clip in normalised units (≈ 1.0).
 pub fn clip_neutral(img: &mut Rgb32f, wb: [f32; 3], clip: f32) {
     let limit = wb.iter().cloned().fold(f32::MAX, f32::min) * clip;
-    for p in &mut img.data {
-        for c in 0..3 {
-            p[c] = (p[c] * wb[c]).min(limit) / wb[c];
-        }
-    }
+    img.map_in_place(|p| std::array::from_fn(|c| (p[c] * wb[c]).min(limit) / wb[c]));
 }
 
 /// Unclipped pixels lend their chromaticity in proportion to how close they come to clipping (their largest
@@ -121,7 +117,7 @@ fn sample<const N: usize>(l: &Level<N>, scale: f32, x: usize, y: usize) -> [f32;
 
 /// The half-resolution source level of `img`: every `2 × 2` block's source-weighted chromaticity sums, with
 /// blocks near clipped pixels or on strong edges left out. Also returns, per cell, whether a clipped pixel lies
-/// in its row within [`MARGIN`] cells (the vertical half of that test is left to the readers).
+/// within [`MARGIN`] cells horizontally and vertically.
 fn sources(img: &Rgb32f, wb: [f32; 3], clip: f32, clipped: &impl Clipped) -> (Level<3>, Vec<bool>) {
     let (w, h) = (img.width, img.height);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
@@ -174,16 +170,24 @@ fn sources(img: &Rgb32f, wb: [f32; 3], clip: f32, clipped: &impl Clipped) -> (Le
         process_row(y, crow, lrow, nrow);
     }
     // leave out cells near clipped pixels and on strong edges (luminance ratios to the neighbours)
-    let (lum, near_ref) = (&lum, &near);
+    // Complete the vertical half of the clipped-cell dilation once. Source
+    // rejection, pyramid samples and the final repair use this same margin.
+    let mut margin = vec![false; near.len()];
+    par_rows(&mut margin, cw, |y, row| {
+        for yy in y.saturating_sub(MARGIN)..=(y + MARGIN).min(ch - 1) {
+            for (dst, &hit) in row.iter_mut().zip(&near[yy * cw..][..cw]) {
+                *dst |= hit;
+            }
+        }
+    });
     let (edge_lo, edge_hi) = (EDGE_LO.exp2(), EDGE_HI.exp2());
     par_rows(&mut cells, cw, |y, row| {
-        let (ya, yb) = (y.saturating_sub(MARGIN), (y + MARGIN).min(ch - 1));
         let (ea, eb) = (y.saturating_sub(1), (y + 1).min(ch - 1));
         for (x, cell) in row.iter_mut().enumerate() {
             if cell[2] <= 0.0 {
                 continue;
             }
-            if (ya..=yb).any(|yy| near_ref.get(yy * cw + x).copied().unwrap_or(false)) {
+            if margin[y * cw + x] {
                 *cell = [0.0; 3];
                 continue;
             }
@@ -200,7 +204,7 @@ fn sources(img: &Rgb32f, wb: [f32; 3], clip: f32, clipped: &impl Clipped) -> (Le
             *cell = cell.map(|v| v * keep);
         }
     });
-    (Level { w: cw, h: ch, cells }, near)
+    (Level { w: cw, h: ch, cells }, margin)
 }
 
 /// The quarter-resolution rim level of `img`: every `4 × 4` block's white-balanced RGB of its unclipped pixels
@@ -424,6 +428,9 @@ impl Clipping {
 
 #[inline]
 fn masked(m: u8, p: &[f32; 3], clip: f32) -> Clipping {
+    if m == 0 {
+        return Clipping::from_values(p, clip);
+    }
     let bit = |b: u8| m & b != 0;
     let saturated = std::array::from_fn(|c| p[c] >= clip || bit(CLIPPED_BITS[c]));
     let mut unknown: [bool; 3] = std::array::from_fn(|c| bit(FROM_CLIPPED_BITS[c]) && !saturated[c]);
@@ -464,8 +471,8 @@ fn rebuild_clipped(img: &mut Rgb32f, wb: [f32; 3], clip: f32, white: [f32; 3], c
         levels.push(next);
     }
     // a clipped pixel samples the cells within one of its own, which are within one of a clipped cell
-    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-    let needed = |x: usize, y: usize| (y.saturating_sub(1)..=(y + 1).min(ch - 1)).any(|yy| near.get(yy * cw + x).copied().unwrap_or(false));
+    let cw = w.div_ceil(2);
+    let needed = |x: usize, y: usize| near.get(y * cw + x).copied().unwrap_or(false);
     push(&mut levels, [neutral[0], neutral[2], 0.0], Some(&needed));
     // How much reliable content lies around each needed cell: its density at any scale up to [`REACH`] (level
     // i's cells span 2^i cells of level 0). Near reliable content some fine level is dense with it; far from it
@@ -500,8 +507,12 @@ fn rebuild_clipped(img: &mut Rgb32f, wb: [f32; 3], clip: f32, white: [f32; 3], c
             let next = pull(l);
             levels.push(next);
         }
-        push(&mut levels, [0.0; 4], None);
-        Some(levels).filter(|levels| levels.last().is_some_and(|top| top.cells.iter().any(|c| c[3] > 0.0)))
+        if levels.last().is_some_and(|top| top.cells.iter().any(|c| c[3] > 0.0)) {
+            push(&mut levels, [0.0; 4], None);
+            Some(levels)
+        } else {
+            None
+        }
     };
     let rim_field = rims.as_ref().and_then(|l| l.first());
     let max_level = wb.iter().cloned().fold(0.0f32, f32::max) * clip;
@@ -589,41 +600,49 @@ fn rebuild_clipped(img: &mut Rgb32f, wb: [f32; 3], clip: f32, white: [f32; 3], c
         out
     };
     par_rows(&mut img.data, w, |y, row| {
-        for (x, px) in row.iter_mut().enumerate() {
-            let p = *px;
-            let clipping = classify(y * w + x, &p);
-            if !clipping.clipped.iter().any(|&b| b) {
+        for (block, pixels) in row.chunks_mut(32).enumerate() {
+            let start = block * 32;
+            let at = y / 2 * cw + start / 2;
+            if near.get(at..at + pixels.len().div_ceil(2)).is_some_and(|cells| !cells.iter().any(|&hit| hit)) {
                 continue;
             }
-            let mut out = solve(x, y, p, clipping);
-            if (0..3).any(|c| clipping.unknown(c)) {
-                // Rebuilding a highlight from its weakest channel can make its rim too dark.
-                // Use the value-based estimate when the mask causes a large brightness drop.
-                // Also limit brightening, with more room in pale areas where the mask removes colour fringes.
-                let by_value = Clipping::from_values(&p, clip);
-                let alt = if by_value.clipped.iter().any(|&b| b) { solve(x, y, p, by_value) } else { [p[0] * wb[0], p[1] * wb[1], p[2] * wb[2]] };
-                let luma = |c: [f32; 3]| LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
-                let ratio = luma(out) / luma(alt).max(1e-9);
-                let coloured = || {
-                    // how strongly coloured the reliable content around is, and the rim nearest the clip
-                    let e = sample(field, 2.0, x, y);
-                    let around = [[e[0], 1.0 - e[0] - e[1], e[1]]].into_iter().chain(rim_field.map(|rim| {
-                        let e = sample(rim, 4.0, x, y);
-                        [e[0], e[1], e[2]]
-                    }));
-                    around
-                        .map(|c| {
-                            let u = [c[0] / white[0], c[1] / white[1], c[2] / white[2]];
-                            let (lo, hi) = (u[0].min(u[1]).min(u[2]), u[0].max(u[1]).max(u[2]));
-                            if hi > 1e-9 && hi.is_finite() { smoothstep(PALE.0, PALE.1, 1.0 - lo.max(0.0) / hi) } else { 0.0 }
-                        })
-                        .fold(0.0f32, f32::max)
-                };
-                if !ratio.is_finite() || ratio < CONTINUITY || (ratio > 1.0 / CONTINUITY && ratio.log2() * coloured() > -CONTINUITY.log2()) {
-                    out = alt;
+            for (lane, px) in pixels.iter_mut().enumerate() {
+                let x = start + lane;
+                let p = *px;
+                let clipping = classify(y * w + x, &p);
+                if !clipping.clipped.iter().any(|&b| b) {
+                    continue;
                 }
+                let mut out = solve(x, y, p, clipping);
+                if (0..3).any(|c| clipping.unknown(c)) {
+                    // Rebuilding a highlight from its weakest channel can make its rim too dark.
+                    // Use the value-based estimate when the mask causes a large brightness drop.
+                    // Also limit brightening, with more room in pale areas where the mask removes colour fringes.
+                    let by_value = Clipping::from_values(&p, clip);
+                    let alt = if by_value.clipped.iter().any(|&b| b) { solve(x, y, p, by_value) } else { [p[0] * wb[0], p[1] * wb[1], p[2] * wb[2]] };
+                    let luma = |c: [f32; 3]| LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
+                    let ratio = luma(out) / luma(alt).max(1e-9);
+                    let coloured = || {
+                        // how strongly coloured the reliable content around is, and the rim nearest the clip
+                        let e = sample(field, 2.0, x, y);
+                        let around = [[e[0], 1.0 - e[0] - e[1], e[1]]].into_iter().chain(rim_field.map(|rim| {
+                            let e = sample(rim, 4.0, x, y);
+                            [e[0], e[1], e[2]]
+                        }));
+                        around
+                            .map(|c| {
+                                let u = [c[0] / white[0], c[1] / white[1], c[2] / white[2]];
+                                let (lo, hi) = (u[0].min(u[1]).min(u[2]), u[0].max(u[1]).max(u[2]));
+                                if hi > 1e-9 && hi.is_finite() { smoothstep(PALE.0, PALE.1, 1.0 - lo.max(0.0) / hi) } else { 0.0 }
+                            })
+                            .fold(0.0f32, f32::max)
+                    };
+                    if !ratio.is_finite() || ratio < CONTINUITY || (ratio > 1.0 / CONTINUITY && ratio.log2() * coloured() > -CONTINUITY.log2()) {
+                        out = alt;
+                    }
+                }
+                *px = [out[0] / wb[0], out[1] / wb[1], out[2] / wb[2]];
             }
-            *px = [out[0] / wb[0], out[1] / wb[1], out[2] / wb[2]];
         }
     });
     count
