@@ -20,6 +20,10 @@ use craft_ui::style::{ComponentStyle, FocusLook, MarkerLook, StyleColor, StyleCx
 use egui::{Color32, Mesh, Pos2, Rect, Response, Vec2, vec2};
 use std::f32::consts::{SQRT_2, TAU};
 
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "color_panel_wheel_triangle_tests.rs"]
+pub(crate) mod color_panel_wheel_triangle_tests;
+
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
@@ -172,7 +176,7 @@ impl WheelGeometry {
         let corners = self.corners(reach);
         // Every step round the ring, and the corners themselves so their tips are kept.
         let mut angles: Vec<f32> = (0..RING_STEPS).map(|k| k as f32 / RING_STEPS as f32 * 360.0).collect();
-        angles.extend(CORNER_TURNS.map(|turn| (TOP + turn).rem_euclid(360.0)));
+        angles.extend(CORNER_ANGLES);
         angles.sort_by(f32::total_cmp);
         angles.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
         angles
@@ -186,10 +190,8 @@ impl WheelGeometry {
     }
 }
 
-/// The angle of the triangle's pure-hue corner: the top.
-const TOP: f32 = 90.0;
-/// The corners' turns from the top, counter-clockwise: pure hue, white, black.
-const CORNER_TURNS: [f32; 3] = [0.0, 120.0, 240.0];
+/// The corners' angles in degrees, counter-clockwise from the right: pure hue, white, black.
+const CORNER_ANGLES: [f32; 3] = [0.0, 120.0, 240.0];
 
 /// How far from `center` along `dir` the ray leaves the triangle `corners`; `None` when it doesn't
 /// cross an edge (a degenerate triangle, a centre outside it, a point that isn't finite).
@@ -236,10 +238,10 @@ pub fn hue_at(center: Pos2, p: Pos2) -> Option<f32> {
 }
 
 /// The triangle's corners inside radius `r`: fixed whatever the hue, so the direction that adds
-/// saturation or brightness never changes. The pure hue is the top corner, white 120 degrees on
-/// (lower left) and black 240 degrees on (lower right).
+/// saturation or brightness never changes. The pure hue is the right corner, white 120 degrees on
+/// (top left) and black 240 degrees on (bottom left).
 pub fn triangle_corners(center: Pos2, r: f32) -> [Pos2; 3] {
-    CORNER_TURNS.map(|turn| center + hue_direction(TOP + turn) * r)
+    CORNER_ANGLES.map(|angle| center + hue_direction(angle) * r)
 }
 
 /// The point of saturation `s` and brightness `b` (0 to 1) in the triangle: black + b (white -
@@ -306,7 +308,7 @@ pub struct ColorWheelStyle {
 /// - Keys on the focused ring: Left and Down lower the hue by 1 degree, Right and Up raise it, wrapping at 360;
 ///   Shift steps ten; Page Up and Page Down 36 degrees; Home 0, End 359. On the triangle: Left and Right saturation,
 ///   Up and Down brightness; Shift ten; Page keys a tenth of brightness; Home and End saturation 0 and 100.
-/// - The triangle stays put while the hue turns: pure hue at the top, white lower left, black lower right. A press
+/// - The triangle stays put while the hue turns: pure hue at the right, white top left, black bottom left. A press
 ///   inside it, or just past a corner where the corners reach into the ring's grab, sets saturation and brightness.
 /// - Two Tab stops, the ring and then the triangle; then the markers, one roving stop, when there are any.
 /// - [`WheelInner::Square`]: the largest square inside the ring is a `ColorArea` with its own stop, keys and node; a

@@ -889,7 +889,7 @@ impl TriangleRig {
 }
 
 /// The triangle stays put while the hue turns (storytold/photocraft#10122): it is painted in the same place at every
-/// hue with the pure hue at the top, so the same press picks the same saturation and brightness, and a press just
+/// hue with the pure hue at the right, so the same press picks the same saturation and brightness, and a press just
 /// inside the pure-hue corner (in the ring's grab band) is the triangle's and keeps the hue.
 #[trial]
 fn the_wheel_triangle_stays_put_while_the_hue_turns() {
@@ -897,17 +897,17 @@ fn the_wheel_triangle_stays_put_while_the_hue_turns() {
     let mut painted = Vec::new();
     for hue in [20.0, 200.0] {
         let mut rig = TriangleRig::new([hue, 50.0, 50.0]);
-        let tri @ [top, white, black] = rig.triangle();
+        let tri @ [pure, white, black] = rig.triangle();
         painted.push(tri);
-        assert!(top.y < white.y && top.y < black.y && (top.x - (white.x + black.x) / 2.0).abs() < 0.5, "pure hue at the top: {tri:?}");
+        assert!(pure.x > white.x && pure.x > black.x && (pure.y - (white.y + black.y) / 2.0).abs() < 0.5, "pure hue at the right: {tri:?}");
         // Saturation 50, brightness 50 of the painted triangle.
         rig.fixture.click_at(triangle_point(tri, 0.5, 0.5));
         let [h, s, b] = rig.hsb();
         assert!(within(h, hue) && (s - 50.0).abs() <= 1.0 && (b - 50.0).abs() <= 1.0, "hue {hue}: picked {:?}", rig.hsb());
         picks.push((s, b));
         // Half a point inside the pure-hue corner.
-        let center = Pos2::new((top.x + white.x + black.x) / 3.0, (top.y + white.y + black.y) / 3.0);
-        rig.fixture.click_at(top + (center - top).normalized() * 0.5);
+        let center = Pos2::new((pure.x + white.x + black.x) / 3.0, (pure.y + white.y + black.y) / 3.0);
+        rig.fixture.click_at(pure + (center - pure).normalized() * 0.5);
         let [h, s, b] = rig.hsb();
         assert!(within(h, hue) && s >= 95.0 && b >= 95.0, "hue {hue}: the corner picked {:?}", rig.hsb());
     }
@@ -915,18 +915,18 @@ fn the_wheel_triangle_stays_put_while_the_hue_turns() {
     assert!(same, "the triangle moved with the hue: {:?} vs {:?}", painted[0], painted[1]);
     assert_eq!(picks[0], picks[1]);
 
-    // The pure geometry agrees: just inside the top corner is the triangle, the same radius beside it the ring, and a
-    // point that isn't finite is nothing. A point 2 pt beyond the top corner, inside the corners' 4 pt reach, is the
+    // The pure geometry agrees: just inside the right corner is the triangle, the same radius beside it the ring, and a
+    // point that isn't finite is nothing. A point 2 pt beyond the right corner, inside the corners' 4 pt reach, is the
     // triangle's, as the press shape takes it.
     let geometry = WheelGeometry::new(Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0)), 4.0, (8.0, 24.0), 0.09, 1.0);
-    let [top, ..] = geometry.corners(0.0);
-    let near = top + (geometry.center - top).normalized() * 0.5;
+    let [pure, ..] = geometry.corners(0.0);
+    let near = pure + (geometry.center - pure).normalized() * 0.5;
     assert_eq!(geometry.part_at(near, 8.0, 8.0, 4.0), Some(WheelPart::Triangle));
-    let beside = geometry.center + craft_color_ui::ui::hue_direction(120.0) * near.distance(geometry.center);
+    let beside = geometry.center + craft_color_ui::ui::hue_direction(60.0) * near.distance(geometry.center);
     assert_eq!(geometry.part_at(beside, 8.0, 8.0, 4.0), Some(WheelPart::Ring));
     assert_eq!(geometry.part_at(Pos2::new(f32::NAN, 0.0), 8.0, 8.0, 4.0), None);
-    let beyond = top + (top - geometry.center).normalized() * 2.0;
-    assert_eq!(geometry.part_at(beyond, 8.0, 8.0, 4.0), Some(WheelPart::Triangle), "2 pt beyond the top corner is in its reach");
+    let beyond = pure + (pure - geometry.center).normalized() * 2.0;
+    assert_eq!(geometry.part_at(beyond, 8.0, 8.0, 4.0), Some(WheelPart::Triangle), "2 pt beyond the right corner is in its reach");
     assert_eq!(geometry.part_at(beyond, 8.0, 8.0, 0.0), Some(WheelPart::Ring), "without a reach it is the ring's");
 }
 
