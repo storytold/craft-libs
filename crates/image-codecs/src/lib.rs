@@ -38,6 +38,8 @@ mod lab;
 mod options;
 pub mod orientation;
 pub mod png_probe;
+#[cfg(not(all(target_arch = "wasm32", feature = "web-lean")))]
+pub mod raster_c64;
 pub mod raw_metadata;
 pub mod resolution;
 pub mod resolution_probe;
