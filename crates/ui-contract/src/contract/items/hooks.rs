@@ -1,7 +1,7 @@
 //! The item step's `ShapeHooks`: the pipeline's calls into a collection's rows.
 
 use super::drag::Drags;
-use super::geometry::bar_track;
+use super::geometry::{OVERFLOW_TOLERANCE, bar_track};
 use super::header::HeaderMemory;
 use super::members::Member;
 use super::{Held, ITEM_NODE, ItemsHooks, LastLayout, Lead, LeftEnd, Placement, Renaming, Rows, SCROLL, SCROLL_X, Scrolled, Source, section_part};
@@ -292,8 +292,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // Reserve the thumb's lane before calculating vertical overflow and hit rectangles.
         self.horizontal_bar = self.scrollbar_lane(content.width(), mcx.tokens, mcx.env).min((content.height() - self.header.height).max(0.0));
         let view = self.below_header(content);
+        let bar = bar_look(mcx.tokens, mcx.env, comp.items().docked_bar).thickness;
+        self.settle_layout(comp, (mcx.ui.ctx(), mcx.id), view, bar);
         self.place_from_end(view.height());
-        let clear = self.clear_of_bar(view, bar_look(mcx.tokens, mcx.env, comp.items().docked_bar).thickness, rtl);
+        let clear = self.clear_of_bar(view, bar, rtl);
         let offset = ScrollPos { x: self.offset_x, y: self.in_range(self.offset, view.height()) };
         let mut layout = self.layout.take()?;
         Arc::make_mut(&mut layout).set_view(view.size(), offset);
@@ -648,7 +650,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let aligns = self.header.aligns();
         // Where the body below the rows starts in an empty collection: under the empty state, as step 5 sized it.
         let empty_height = if self.source.is_empty() { (self.content.y - Self::tail_height(comp, &ctx, id)).max(0.0) } else { 0.0 };
-        let tail_area = self.clear_of_bar(rows_rect, scroll_bar_look(&env.tokens, env.get::<crate::style::ScrollBarRest>()).thickness, rtl);
+        let tail_area = self.clear_of_bar(rows_rect, bar_look(&env.tokens, env.view(), comp.items().docked_bar).thickness, rtl);
         // A sizing pass keeps nothing, so it leaves the body's reveals queued.
         let peek = cx.core.memory.is_peek();
         let mut tail_asked: Option<(f32, f32)> = None;
@@ -1053,7 +1055,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             *cx.core.memory.session::<LeftEnd>(sub(id, "left_end")) = LeftEnd { left, end: Some(end) };
         }
         *cx.core.memory.session::<Lead<C::Key>>(sub(id, "lead")) = self.lead.clone();
-        cx.core.memory.session::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0 = self.layout.clone();
+        cx.core.memory.session::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0 = self.across.as_ref().or(self.layout.as_ref()).cloned();
         let requests = std::mem::take(&mut cx.core.column_requests);
         if !requests.is_empty() {
             self.header.apply_requests(&cx.core.ctx, requests, cx.core.flow.is_rtl());
@@ -1660,7 +1662,24 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let has_focus = focus::is_focused(ctx, editor.response.id);
             // The field lost the focus with nothing typed (a click elsewhere): the text field reports no event for an
             // unedited name, so the rename ends here, as it does by Tab and as a typed name does by committing.
-            let blurred = real && self.renaming.held && !has_focus;
+            // While the field's own edit menu is open the focus is with the menu, which gives it back as it closes. The
+            // field shows the menu before this: this pass's state has the menu that opens now, last frame's the one that
+            // closes now. Last frame's layer list still has a menu in this pass that has stopped showing it, and it loses
+            // the menu only in a later pass (the end of its exit fade included), which nothing else asks for: the pass
+            // that defers the end on it asks for that one.
+            let in_edit_menu = || {
+                let id = editor.response.id;
+                let menu = crate::contract::overlay::PopupHandle::new(id, crate::contract::EDIT_MENU).id();
+                if crate::contract::overlay::popups_shown(ctx, id).iter().any(|popup| popup.id == menu && popup.open) {
+                    return true;
+                }
+                let closing = crate::runtime::overlay::is_open(ctx, menu);
+                if closing {
+                    crate::runtime::egui::repaint::request(ctx);
+                }
+                closing
+            };
+            let blurred = real && self.renaming.held && !has_focus && !in_edit_menu();
             self.renaming.held |= real && has_focus;
             match end {
                 None if !editor.events.is_empty() => {}
@@ -1943,14 +1962,9 @@ pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: 
     built + rows.saturating_sub(laid) as f32 * row
 }
 
-/// How far (in points) the columns may run past the view before the sideways bar's lane is reserved: `Fill` columns
-/// are split and summed again in `f32`, so columns that exactly fit can total a hair wider than the view, and a lane
-/// that comes and goes with that error jumps the content below as a panel is resized.
-const SIDEWAYS_OVERFLOW_TOLERANCE: f64 = 0.5;
-
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     fn scrollbar_lane(&self, width: f32, tokens: &UiTokens, env: crate::runtime::env::EnvView<'_>) -> f32 {
-        let overflows = self.max_offset_x(width) > SIDEWAYS_OVERFLOW_TOLERANCE;
+        let overflows = self.max_offset_x(width) > OVERFLOW_TOLERANCE;
         if self.scrolls && self.header.has_columns() && overflows { bar_look(tokens, env, true).thickness } else { 0.0 }
     }
 
@@ -2014,7 +2028,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 widest.max(columns).max(comp.ideal_width(item, Self::line(ui.ctx(), id), scx)).max(floor).min(room.x)
             }
         };
-        let previous = self.layout.take().or_else(|| self.previous.take()).map(|held| Arc::try_unwrap(held).unwrap_or_else(|held| (*held).clone()));
+        let previous = self
+            .across
+            .take()
+            .or(self.layout.take())
+            .or_else(|| self.previous.take())
+            .map(|held| Arc::try_unwrap(held).unwrap_or_else(|held| (*held).clone()));
         let mut layout = comp.item_layout_in_room(previous, &*self.source, Vec2::new(width, room.y), item, scx);
         // An auto-width layout sets its items side by side: where its width comes from its rows, it takes their run at
         // their ideal widths, not the widest one (a tab strip in a bar's unbounded row).
@@ -2072,17 +2091,32 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         let props = comp.items();
         let row = props.row_height.of(scx);
-        let floor = rows_height(&layout, self.source.len(), props.min_rows, row);
-        self.least_height = floor + self.header.height + 2.0 * Self::props_pad(comp, scx.tokens);
-        let cap = props.max_rows.map(|rows| rows_height(&layout, self.source.len(), rows, row).max(floor));
+        let len = self.source.len();
+        let floor_and_cap = |layout: &C::ItemLayout| {
+            let floor = rows_height(layout, len, props.min_rows, row);
+            (floor, props.max_rows.map(|rows| rows_height(layout, len, rows, row).max(floor)))
+        };
+        let (mut floor, mut cap) = floor_and_cap(&layout);
         self.columns = layout.column_count() as u32;
-        self.layout = Some(Arc::new(layout));
+        let mut layout = Arc::new(layout);
         // The cap is of rows: the body below them scrolls inside it.
         let taken = (content + self.lead_room).max(empty).max(floor) + tail;
         // Space occupied by the header and scrollbar is outside the requested row count.
         let lane = self.scrollbar_lane(width, scx.tokens, env.view());
         self.measured_bar = lane;
         let fixed = self.header.height + lane;
+        // Rows known to scroll end the collection on a whole row (`max_rows`, `whole_rows`) as they lie beside the bar.
+        let most = cap.unwrap_or(f32::INFINITY).min(room.y - fixed);
+        let runs_past = f64::from(self.content.y + self.lead_room - most) > OVERFLOW_TOLERANCE;
+        if runs_past && self.scrolls && !self.in_view && len > 0 {
+            let bar = bar_look(scx.tokens, env.view(), props.docked_bar).thickness;
+            if let Some(beside) = comp.layout_beside_bar(&layout, bar) {
+                (floor, cap) = floor_and_cap(&beside);
+                self.across = Some(std::mem::replace(&mut layout, Arc::new(beside)));
+            }
+        }
+        self.least_height = floor + self.header.height + 2.0 * Self::props_pad(comp, scx.tokens);
+        self.layout = Some(layout);
         let height = cap.map_or(taken, |cap| taken.min(cap)) + fixed;
         // In a room with no bound a collection that scrolls its rows, with no `max_rows` of its own, takes at most an
         // eighth of `MAX_EXTENT`, taller than a window, or its `min_rows`: past `MAX_EXTENT` it, or a body that stacks
@@ -2133,8 +2167,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let Some(layout) = self.layout.as_deref().filter(|_| height > room && len > 0) else { return height.min(room) };
         let rows = room - fixed;
         // Rows that all fit over a body that does not: the room, so the body shows as far as it can.
+        let content_rows = self.across.as_deref().unwrap_or(layout).content_size().y as f32;
         let bottom_of_rows = layout.content_size().y as f32;
-        if self.content.y > bottom_of_rows + 0.5 && bottom_of_rows <= rows {
+        if self.content.y > content_rows + 0.5 && bottom_of_rows <= rows {
             return room;
         }
         let mut fit = 0.0;

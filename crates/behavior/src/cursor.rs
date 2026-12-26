@@ -126,6 +126,8 @@ pub enum RingTone {
     Dark,
     /// A white core with a faint dark halo: for a dark backdrop.
     Light,
+    /// A black core with an opaque white halo: for any backdrop, in every theme.
+    BlackOnWhite,
 }
 
 /// How thick a brush tip's ring is drawn, in hairlines (the theme's thin stroke) across: 1, 2, 2.5 and 3. The ring

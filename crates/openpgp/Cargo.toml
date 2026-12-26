@@ -11,9 +11,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-# rPGP: the OpenPGP packets and the cryptography (MIT OR Apache-2.0). Pinned: every size cap in
-# this crate was checked against this version's parser.
-pgp = { version = "=0.23.1", default-features = false }
+# rPGP: the OpenPGP packets and the cryptography (MIT OR Apache-2.0).
+pgp = { workspace = true }
 thiserror = { workspace = true }
 # rPGP's generation of RustCrypto digests (MIT OR Apache-2.0).
 sha2 = { version = "0.11", default-features = false }
@@ -21,7 +20,7 @@ sha3 = { version = "0.12", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Random numbers in the browser, which rPGP's dependencies ask for even when it only checks.
-pgp = { version = "=0.23.1", default-features = false, features = ["wasm"] }
+pgp = { workspace = true, features = ["wasm"] }
 
 [dev-dependencies]
 craft-testkit = { workspace = true }
