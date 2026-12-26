@@ -195,6 +195,8 @@ fn a_right_click_on_a_tab_behind_keeps_the_shown_panel() {
         let before = group();
         let tab = fixture.by_label("Panel 1").expect("the group's second tab");
         right_click(&mut fixture, tab.center());
+        let shown: Vec<_> = fixture.tree().keys().into_iter().filter_map(|key| fixture.tree().name_of(key)).collect();
+        assert!(fixture.by_label(HOST_ROW).is_some(), "the clicked tab's menu opens, minimized: {minimized}; on the screen: {shown:?}");
         let names = ["Close", "Close Tab Group", "Collapse to Icons", "Auto-Collapse Iconic Panels", HOST_ROW];
         assert_top_to_bottom(&menu_order(&fixture, &names), &names);
         assert!(fixture.by_label("Minimize").is_none(), "only the shown panel's tab offers Minimize");
