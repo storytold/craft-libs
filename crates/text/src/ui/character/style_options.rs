@@ -2,6 +2,7 @@
 //! check with a field per row. The exception is the scale and Language rows: they have no check and take input while
 //! the style does not define them.
 
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed};
@@ -16,21 +17,23 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
 use craft_ui::primitives::MixedMark;
-use craft_ui::runtime::env::{Env, Label, with_env};
+use craft_ui::runtime::env::{Env, Label, UnitKind, with_env};
 use craft_ui::style::TypeRole;
-use craft_ui::text::{NumberEnter, NumberPick, TextField};
+use craft_ui::text::{NumberEnter, NumberPick, RangeAlert, TextField};
 use egui::{Response, Ui};
 
 use super::paragraph::{INDENT_RANGE, SPACE_RANGE};
 use super::rows::{
-    LengthRow, Lengths, OrBlank, PlainRow, RowLook, RowMode, Toggle, dressed_select_row, family_field, hidden_side, leading_menu, leading_row, mark,
-    mixed, number_change, number_presets, plain, select_row, size_menu, string_entries, style_leading_row, toggle_row,
+    LeadingField, LengthRow, Lengths, OrBlank, PlainRow, RowLook, RowMode, Toggle, at_decimals, dressed_select_row, family_field, hidden_side,
+    leading_menu, leading_row, mark, mixed, named_leading_row, named_style_leading_row, number_change, number_presets, plain, select_row, size_menu,
+    string_entries, style_leading_row, toggle_row,
 };
 use super::{
-    BaselinePosition, Caps, CharacterChange, CharacterValues, CharacterWords, Kerning, METRICS_ROW, OPTICAL_ROW, ParagraphChange, ParagraphValues,
-    ParagraphWords, SCALE_RANGE, SHIFT_RANGE, SIZE_RANGE, TRACKING_PRESETS, TRACKING_RANGE, TWO_COLUMNS, TextAlign, kerning_of, kerning_shown,
+    AUTO_LEADING, BaselinePosition, Caps, CharacterChange, CharacterValues, CharacterWords, FINE_LEADING_RANGE, FINE_SIZE_RANGE, Kerning,
+    LEADING_RANGE, Leading, METRICS_ROW, OPTICAL_ROW, ParagraphChange, ParagraphValues, ParagraphWords, SCALE_RANGE, SHIFT_RANGE, SIZE_RANGE,
+    TRACKING_PRESETS, TRACKING_RANGE, TWO_COLUMNS, TextAlign, kerning_of, kerning_shown,
 };
-use crate::ui::length::DocUnit;
+use crate::ui::length::{DocUnit, fraction_decimals, report_decimals};
 
 #[cfg(feature = "font-picker")]
 use super::FontPickerSource;
@@ -219,6 +222,13 @@ pub struct TextStyleOptionsOutput {
     pub requests: HostRequests,
     /// The editor asks to close.
     pub closed: bool,
+    /// With [`checked_entries`](TextStyleOptions::checked_entries), a number typed into the size, leading, kerning,
+    /// tracking or baseline shift field outside its range was clamped to the nearest limit, in the pass it committed.
+    /// The edit in [`Self::edits`] carries the kept value; the host words the report as its out-of-range alert.
+    pub out_of_range: Option<RangeAlert>,
+    /// With [`checked_entries`](TextStyleOptions::checked_entries), the size field let go of text that is no number, in
+    /// that pass. The size stays as it was; the host words the report as its invalid-entry alert over the range.
+    pub invalid_size: Option<RangeAlert>,
 }
 
 impl Outcome for TextStyleOptionsOutput {
@@ -286,6 +296,13 @@ pub struct TextStyleOptions<'a> {
     /// Under the app's [`NumberEnter::Commits`] the number fields keep every Enter.
     #[prop(into)]
     page: Option<Label>,
+    /// The number fields take values as a character style's options do in the reference application (photocraft#28054):
+    /// a size and a leading shown in points go down to 0.01 pt, automatic leading reads "(Auto)" and can be typed, a
+    /// typed tracking is rounded to a whole number, and Shift+Up and Shift+Down add ten to a size in points as it is. A
+    /// typed number outside its range is reported in [`TextStyleOptionsOutput::out_of_range`], and text that is no
+    /// number in the size field in [`TextStyleOptionsOutput::invalid_size`]. The paragraph rows are unchanged.
+    #[prop(flag)]
+    checked_entries: bool,
     /// The Language row's `(tag, name)` pairs, in the order of its list. Without them the editor shows no such row.
     #[prop]
     languages: Option<&'a [(String, String)]>,
@@ -323,6 +340,7 @@ impl<'a> TextStyleOptions<'a> {
             unit: DocUnit::points(),
             renamable: true,
             page: None,
+            checked_entries: false,
             languages: None,
             blank_unset: false,
             #[cfg(feature = "font-picker")]
@@ -334,6 +352,7 @@ impl<'a> TextStyleOptions<'a> {
     pub fn show(self, ui: &mut Ui) -> TextStyleOptionsOutput {
         let (label, values, rows) = (self.label, self.values, self.rows);
         let (families, styles, unit, renamable, page) = (self.families, self.styles, self.unit, self.renamable, self.page);
+        let checked = self.checked_entries;
         let languages = self.languages;
         let blank = self.blank_unset;
         let shown_character = if blank { without_unset(values) } else { values.character.clone() };
@@ -350,6 +369,14 @@ impl<'a> TextStyleOptions<'a> {
         let pw = env.words::<ParagraphWords>();
         let units = env.units();
         let lengths = Lengths { units: &units, unit, target: None };
+
+        // Checked, a field in points goes down to 0.01 pt and paints the decimals its range ends in.
+        let fine = checked && unit.kind == UnitKind::Points;
+        let (size_range, leading_range) = if fine { (FINE_SIZE_RANGE, FINE_LEADING_RANGE) } else { (SIZE_RANGE, LEADING_RANGE) };
+        let painted = |range: &RangeInclusive<f64>, held: Option<f32>| {
+            if fine { fraction_decimals(&units, unit, range.clone(), held.map(f64::from)) } else { None }
+        };
+        let (mut out_of_range, mut invalid_size) = (None, None);
 
         let size_presets = size_menu(&units, unit);
         let leading_presets = leading_menu(&cw, c.leading, &size_presets);
@@ -431,10 +458,6 @@ impl<'a> TextStyleOptions<'a> {
                 };
                 // A field without a check beside it has its name in front of it.
                 let named = |label: &Label| if blank { text_side(label) } else { hidden_side() };
-                let length = |ui: &mut Ui, row| {
-                    let look = RowLook { blank, ..RowLook::default() };
-                    lengths.row_output(ui, row, None, None, RowMode::Panel, look).map(|out| out.edit.events).unwrap_or_default()
-                };
                 let number = |events, change: fn(f32) -> CharacterChange| {
                     if blank { emptied_unsets(events, attribute, change) } else { character(number_change(events, change)) }
                 };
@@ -492,15 +515,43 @@ impl<'a> TextStyleOptions<'a> {
                             label: cw.size.clone(),
                             side: text_side(&cw.size),
                             value: c.size,
-                            range: SIZE_RANGE,
+                            range: size_range.clone(),
                             presets: &size_presets,
                             disabled: None,
                         };
-                        number(length(ui, row), CharacterChange::Size)
+                        let look = RowLook { reports_text: checked, shift_adds_ten: fine, blank, ..RowLook::default() };
+                        let Some(out) = lengths.row_output(ui, row, None, painted(&size_range, c.size), RowMode::Panel, look) else {
+                            return Vec::new();
+                        };
+                        if checked {
+                            let ends = report_decimals(&units, unit, size_range.clone());
+                            out_of_range = out_of_range.take().or(at_decimals(out.out_of_range, ends));
+                            invalid_size = invalid_size.take().or(at_decimals(out.invalid_entry, ends));
+                        }
+                        number(out.edit.events, CharacterChange::Size)
                     }),
                     StyleAttribute::Leading => include_row(ui, &words, columns, attribute, on, |ui| {
-                        let row = if blank { style_leading_row } else { leading_row };
-                        character(row(&lengths, ui, &cw, text_side(&cw.leading), c.leading, c.size, &leading_presets))
+                        let side = text_side(&cw.leading);
+                        if !checked {
+                            let row = if blank { style_leading_row } else { leading_row };
+                            return character(row(&lengths, ui, &cw, side, c.leading, c.size, &leading_presets));
+                        }
+                        let held = match c.leading {
+                            Some(Leading::Fixed(points)) => Some(points),
+                            Some(Leading::Auto) => c.size.map(|size| size * AUTO_LEADING),
+                            None => None,
+                        };
+                        let setup = LeadingField {
+                            range: leading_range.clone(),
+                            decimals: painted(&leading_range, held),
+                            report_decimals: report_decimals(&units, unit, leading_range.clone()),
+                            presets: &leading_presets,
+                            key: None,
+                        };
+                        let row = if blank { named_style_leading_row } else { named_leading_row };
+                        let (found, alert) = row(&lengths, ui, &cw, side, c.leading, c.size, setup);
+                        out_of_range = out_of_range.take().or(alert);
+                        character(found)
                     }),
                     StyleAttribute::Tracking => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = PlainRow {
@@ -516,7 +567,8 @@ impl<'a> TextStyleOptions<'a> {
                             presets: &tracking_presets,
                             disabled: None,
                         };
-                        let (event, _) = lengths.plain(ui, row);
+                        let (event, _, alert) = lengths.plain_keyed(ui, row, None, checked);
+                        out_of_range = out_of_range.take().or(alert.filter(|_| checked));
                         number(event, CharacterChange::Tracking)
                     }),
                     StyleAttribute::BaselineShift => include_row(ui, &words, columns, attribute, on, |ui| {
@@ -528,7 +580,10 @@ impl<'a> TextStyleOptions<'a> {
                             presets: &[],
                             disabled: None,
                         };
-                        number(length(ui, row), CharacterChange::BaselineShift)
+                        let look = RowLook { blank, ..RowLook::default() };
+                        let Some(out) = lengths.row_output(ui, row, None, None, RowMode::Panel, look) else { return Vec::new() };
+                        out_of_range = out_of_range.take().or(out.out_of_range.filter(|_| checked));
+                        number(out.edit.events, CharacterChange::BaselineShift)
                     }),
                     StyleAttribute::Color => include_row(ui, &words, columns, attribute, on, |ui| {
                         let color = mixed(c.color.map(Srgba::from));
@@ -636,10 +691,12 @@ impl<'a> TextStyleOptions<'a> {
                         };
                         let field = (cw.kerning.clone(), side);
                         if blank {
-                            let event = lengths.kerning(ui, field, Mixed::Same(OrBlank(shown)), &kerning_presets, None, true);
+                            let (event, alert) = lengths.kerning(ui, field, Mixed::Same(OrBlank(shown)), &kerning_presets, None, true);
+                            out_of_range = out_of_range.take().or(alert.filter(|_| checked));
                             return character(event.map(|OrBlank(value)| CharacterChange::Kerning(value.map_or(Kerning::Metrics, kerning_of))));
                         }
-                        let event = lengths.kerning(ui, field, mixed(shown), &kerning_presets, None, true);
+                        let (event, alert) = lengths.kerning(ui, field, mixed(shown), &kerning_presets, None, true);
+                        out_of_range = out_of_range.take().or(alert.filter(|_| checked));
                         character(event.map(|value| CharacterChange::Kerning(kerning_of(value))))
                     }),
                     StyleAttribute::Case => include_row(ui, &words, columns, attribute, on, |ui| {
@@ -725,7 +782,7 @@ impl<'a> TextStyleOptions<'a> {
                 body(ui);
             }
         });
-        TextStyleOptionsOutput { response: shown.output, edits, requests, closed }
+        TextStyleOptionsOutput { response: shown.output, edits, requests, closed, out_of_range, invalid_size }
     }
 }
 

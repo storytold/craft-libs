@@ -3,9 +3,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use craft_host::{AppInfo, Host};
+use craft_theme::{Contrast, Mode};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{Bind, MemoView, Role};
 use craft_ui::patterns::whats_new::{
@@ -15,8 +16,9 @@ use craft_ui::runtime::commands::{CommandState, resolve};
 use craft_ui::runtime::env::{Direction, Scale, Words, WordsOverride, with_env};
 use craft_ui::runtime::memory::{SaveKey, saved_value};
 use craft_ui::runtime::open::OpenRequest;
-use craft_ui::testing::{Fixture, Target, trial};
-use egui::{Context, Key, Modifiers, Ui, vec2};
+use craft_ui::style::StyleCx;
+use craft_ui::testing::{Fixture, Target, pointer, trial};
+use egui::{Color32, ColorImage, Context, ImageData, Key, Modifiers, Ui, vec2};
 
 const NOTES: &str = "https://example.org/notes";
 const PICTURE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3 2"><rect width="3" height="2" fill="#3b6fd8"/></svg>"##;
@@ -288,6 +290,128 @@ fn turn_on_says_the_setting_is_off_and_sets_it() {
     assert!(rig.setting.get(), "the app was told to turn it on");
     assert!(rig.fixture.by_label("On").is_some() && rig.fixture.by_label("Off").is_none());
     assert!(rig.open.get() && rig.shown.borrow().is_empty(), "the list stays open and shows nothing else");
+}
+
+/// The badge stands beside the name, so Show Me and Turn On keep their places when the setting changes.
+#[trial]
+fn turning_a_setting_on_moves_no_control() {
+    let mut rig = rig(list(&["a", "b"]));
+    let places = |rig: &Rig| ["Show Me: Feature a", "Show Me: Feature b", "Turn On"].map(|label| rig.labelled(label).rect);
+    let before = places(&rig);
+    let switch = rig.labelled("Turn On");
+    rig.fixture.click(&switch);
+    rig.settle();
+    assert!(rig.setting.get());
+    assert_eq!(places(&rig), before);
+    let (state, controls) = (rig.labelled("On").rect, before[2]);
+    assert!(state.max.y <= controls.min.y, "the state at {state:?} is above the controls at {controls:?}, on the name's line");
+}
+
+/// A texture has no mipmaps: a picture drawn from its full size would skip most of its pixels, and lines one pixel wide
+/// would come and go. The picture is averaged down to the pixels it covers, at each scale.
+#[trial]
+fn a_picture_is_reduced_to_the_size_it_is_drawn_at() {
+    let striped = |size: [usize; 2]| {
+        let pixels = (0..size[0] * size[1]).map(|at| if at % 2 == 0 { Color32::WHITE } else { Color32::BLACK }).collect();
+        WhatsNewPicture::image(Arc::new(ColorImage::new(size, pixels)))
+    };
+    let widths = [1.0, 1.5, 2.0].map(|scale| uploaded(striped([720, 480]), scale, [3, 2])[0]);
+    assert!(widths[0] < widths[1] && widths[1] < widths[2], "more pixels on a denser screen: {widths:?}");
+    // The slot is as high as a 3:2 picture, so an upright one is no higher than that.
+    let (wide, upright) = (uploaded(striped([720, 480]), 1.0, [3, 2]), uploaded(striped([480, 960]), 1.0, [1, 2]));
+    assert_eq!(wide[1], upright[1]);
+}
+
+/// The size `picture`, whose sides are as `shape`, is uploaded at for a screen of `scale`; each of its pixels must hold
+/// both a black and a white stripe.
+fn uploaded(picture: WhatsNewPicture, scale: f32, shape: [usize; 2]) -> [usize; 2] {
+    let whats_new = WhatsNew::new([WhatsNewEntry::new("a", "Feature a", "What a does.", picture)]).expect("one id");
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        WhatsNewDialog::new(&whats_new).opened(Bind::bound(&mut open)).show(ui);
+    });
+    fixture.window(vec2(900.0, 800.0)).pixels_per_point(scale).record_paint().idle(6);
+    let textures = std::mem::take(&mut fixture.take_paint().expect("the frames were recorded").textures_delta.set);
+    let images = textures.values().flatten().map(|delta| match &delta.image {
+        ImageData::Color(image) => image,
+    });
+    // The font atlas has another shape.
+    let image = images.filter(|image| image.size[0] * shape[1] == image.size[1] * shape[0]).last();
+    let image = image.unwrap_or_else(|| panic!("the picture is uploaded at {scale}x"));
+    // As large as its shape fits in the 3:2 slot, in device pixels.
+    let height = StyleCx::with_root(fixture.ctx(), |cx| cx.tokens.size.thumb.sample.lg) * scale;
+    let fit = (height * 1.5 / shape[0] as f32).min(height / shape[1] as f32);
+    let drawn = shape.map(|side| side as f32 * fit);
+    let near = |axis: usize| (image.size[axis] as f32 - drawn[axis]).abs() <= 1.0;
+    assert!(near(0) && near(1), "uploaded at {:?} and drawn at {drawn:?} at {scale}x", image.size);
+    for pixel in &image.pixels {
+        assert!((100..=155).contains(&pixel.r()), "a pixel holds both stripes, not one of them: {pixel:?} at {scale}x");
+    }
+    image.size
+}
+
+/// A long list decodes the pictures the user can see or is about to, and each of them once.
+#[trial]
+fn a_picture_is_decoded_when_its_entry_scrolls_into_view() {
+    const COUNT: usize = 16;
+    let decoded: Arc<Vec<AtomicUsize>> = Arc::new((0..COUNT).map(|_| AtomicUsize::new(0)).collect());
+    let entry = |at: usize| {
+        let log = decoded.clone();
+        let picture = WhatsNewPicture::decoded(move || {
+            log[at].fetch_add(1, Ordering::SeqCst);
+            Arc::new(ColorImage::filled([3, 2], Color32::RED))
+        });
+        WhatsNewEntry::new(format!("e{at}"), format!("Feature {at}"), "What it does.", picture)
+    };
+    let mut rig = rig(WhatsNew::new((0..COUNT).map(entry)).expect("distinct ids"));
+    let counts = || decoded.iter().map(|count| count.load(Ordering::SeqCst)).collect::<Vec<_>>();
+    let opened = counts();
+    assert_eq!(opened[0], 1, "the first picture shows: {opened:?}");
+    assert_eq!(opened[COUNT - 1], 0, "the last one is far below: {opened:?}");
+    let over = rig.labelled("Show Me: Feature 0").center();
+    // Every entry comes into view on the way down.
+    for _ in 0..8 {
+        rig.fixture.frame(vec![pointer::moved(over), pointer::wheel(-300.0)]).idle(1);
+        rig.settle();
+    }
+    let scrolled = counts();
+    assert_eq!(scrolled[COUNT - 1], 1, "the last picture was scrolled into view: {scrolled:?}");
+    assert!(scrolled.iter().all(|count| *count == 1), "each picture is decoded once: {scrolled:?}");
+}
+
+/// The theme in use decides which of an entry's two pictures is decoded.
+#[trial]
+fn only_the_picture_of_the_theme_in_use_is_decoded() {
+    for (mode, expected) in [(Mode::Light, [1, 0]), (Mode::Dark, [0, 1])] {
+        let asked = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let picture = |which: usize| {
+            let log = asked.clone();
+            WhatsNewPicture::decoded(move || {
+                log[which].fetch_add(1, Ordering::SeqCst);
+                Arc::new(ColorImage::filled([3, 2], Color32::RED))
+            })
+        };
+        let entry = WhatsNewEntry::new("a", "Feature a", "What a does.", picture(0).dark(picture(1)));
+        let mut rig = rig(WhatsNew::default());
+        rig.fixture.theme(mode, Contrast::Standard);
+        *rig.list.borrow_mut() = WhatsNew::new([entry]).expect("one id");
+        rig.settle();
+        let asked = [asked[0].load(Ordering::SeqCst), asked[1].load(Ordering::SeqCst)];
+        assert_eq!(asked, expected, "the light and the dark picture in {mode:?}");
+    }
+}
+
+#[trial]
+fn a_heading_stands_over_the_entries_of_its_section() {
+    let entries = [entry("a"), entry("b").section("Drawing"), entry("c").section("Drawing"), entry("d").section("Files")];
+    let rig = rig(WhatsNew::new(entries).expect("distinct ids"));
+    let tops = |text: &str| -> Vec<f32> { rig.fixture.texts().iter().filter(|run| run.text == text).map(|run| run.rect.min.y).collect() };
+    let order = ["Feature a", "Drawing", "Feature b", "Feature c", "Files", "Feature d"].map(|text| {
+        let found = tops(text);
+        assert_eq!(found.len(), 1, "{text} shows once");
+        found[0]
+    });
+    assert!(order.is_sorted_by(|above, below| above < below), "from top to bottom: {order:?}");
 }
 
 #[trial]

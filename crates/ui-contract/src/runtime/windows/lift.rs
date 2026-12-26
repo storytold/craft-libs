@@ -871,7 +871,8 @@ pub(super) fn focus_on_its_way(ctx: &Context, now: f64) -> Option<f64> {
 /// The first step of the input hook, ahead of the input filter. The pointer events of a lifted window go to the window its layer is in, at the
 /// same place, and so do its keys while it has the focus. They join that window's next input, ahead of its own events,
 /// which came later. While a lifted window has the focus, its owner reads as focused: the two are one window to the
-/// user. Files hovering over a lifted window repeat in the owner's inputs until they leave; drops move once.
+/// user, and the owner is blurred when the focus leaves the lifted window for another application. Files hovering over
+/// a lifted window repeat in the owner's inputs until they leave; drops move once.
 pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) -> LiftedButtons {
     let viewport = input.viewport_id;
     let frame = pass::root_frame_nr(ctx);
@@ -946,7 +947,7 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) -> Li
     let palettes = palettes_beside(ctx, viewport);
     let place = PerViewport::<Record>::with(ctx, viewport, |record| record.facts)
         .and_then(|facts| facts.inner.map(|inner| (inner.min.to_vec2(), desktop_scale_of(ctx, &facts))));
-    let (windows, queued, buttons, needs_input) = shared(ctx, |shared| {
+    let (windows, mut queued, buttons, needs_input) = shared(ctx, |shared| {
         let lifts = &mut shared.lifts;
         let mut queued = if dropping {
             lifts.discard_input(viewport, &input.events);
@@ -1009,10 +1010,14 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) -> Li
         // The next input ends a press or clears the pointer when its lifted window closed.
         raw_input::request_repaint_of(ctx, viewport);
     }
+    let has_focus = focused(viewport, input) || windows.iter().any(|window| focused(*window, input));
+    if has_focus {
+        // A lifted window that lost the focus to the owner or to another lifted window of it left it with the group.
+        queued.retain(|event| !matches!(event, Event::WindowFocused(false)));
+    }
     if !dropping {
         input.events.splice(0..0, queued);
     }
-    let has_focus = focused(viewport, input) || windows.iter().any(|window| focused(*window, input));
     if has_focus && !windows.is_empty() {
         // The focus that went to a lifted window, or came back from one since the last input, never left the owner.
         input.focused = true;
@@ -1199,6 +1204,20 @@ pub(crate) mod trials {
         assert!(lifts.shown[0].down.is_empty(), "a release during discarded input clears the native hold");
         assert_eq!(lifts.cancelled, [(owner, primary)], "only the delivered press needs cancellation");
         assert!(lifts.take_events(owner).is_empty(), "discarded input never replays");
+    }
+
+    /// The owner learns that the lifted window lost the focus even though that window had no keys to send, so a key held
+    /// down as the focus left both windows is let go (`RightAlt`).
+    #[trial]
+    fn a_lifted_window_losing_the_focus_reaches_its_owner() {
+        let owner = ViewportId::ROOT;
+        let lift = lift(owner, "menu");
+        let window = lift.window;
+        let mut lifts = Lifts { shown: vec![lift], ..Default::default() };
+        lifts.send(window, owner, Event::WindowFocused(true), false, None);
+        lifts.send(window, owner, Event::WindowFocused(false), false, None);
+        lifts.send(window, owner, crate::testing::input::text("a"), false, None);
+        assert_eq!(deliver(&mut lifts, owner), [Event::WindowFocused(false)], "only the loss of the focus goes without keys");
     }
 
     /// A release or new press in a neighboring lift updates only the same owner's hold of that button.

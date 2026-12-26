@@ -20,8 +20,8 @@ use egui::{Color32, Id, IdSalt, Painter, Rect, Shape, Stroke, Ui, vec2};
 #[cfg(feature = "font-picker")]
 use super::FontPickerSource;
 use super::{
-    AUTO_LEADING, AUTO_ROW, CharacterChange, CharacterValues, CharacterWords, FontHeightReference, LEADING_RANGE, Leading, PRESET_DECIMALS,
-    SIZE_PRESETS, TRACKING_RANGE,
+    AUTO_LEADING, AUTO_ROW, AutoLeading, CharacterChange, CharacterValues, CharacterWords, FontHeightReference, LEADING_RANGE, Leading,
+    PRESET_DECIMALS, SIZE_PRESETS, TRACKING_RANGE,
 };
 #[cfg(feature = "font-picker")]
 use craft_font_manager::picker::FontPicker;
@@ -85,6 +85,8 @@ pub(crate) fn disabled_for<P: Props>(component: P, name: &Label, reason: Option<
 /// What a length row reports to its host to word as an alert.
 #[derive(Default)]
 pub(crate) struct RowAlerts {
+    /// Enter committed emptied text over a number; the row's events carry that commit without a number.
+    pub(crate) emptied: bool,
     /// A typed value committed outside the range and was clamped (the field's `out_of_range`).
     pub(crate) out_of_range: Option<RangeAlert>,
     /// Text with the other decimal mark committed the number in front of it, or Enter refused text that is no number
@@ -125,6 +127,10 @@ pub(crate) enum RowMode {
 pub(super) struct RowLook {
     /// The presets preview on hover.
     pub(super) preview: bool,
+    /// Text that is no number is reported when it is let go ([`NumberField::invalid_entries`]), in any locale.
+    pub(super) reports_text: bool,
+    /// Shift+Up and Shift+Down add ten to the value as it is ([`NumberField::shift_adds_ten`]).
+    pub(super) shift_adds_ten: bool,
     /// The field holds no number and reads this word in parentheses, "(Auto)" (an automatic leading over several font
     /// sizes), as [`Lengths::row_shown`] shows it.
     pub(super) auto: Option<Label>,
@@ -215,6 +221,7 @@ impl Lengths<'_> {
             return Default::default();
         };
         let alerts = RowAlerts {
+            emptied: out.edit.submitted && out.emptied.is_some(),
             out_of_range: at_decimals(out.out_of_range, decimals.report),
             invalid_entry: at_decimals(out.invalid_entry, decimals.report),
         };
@@ -237,7 +244,7 @@ impl Lengths<'_> {
         mode: RowMode,
         look: RowLook,
     ) -> Option<NumberOutput> {
-        let RowLook { preview, auto, blank } = look;
+        let RowLook { preview, reports_text, shift_adds_ten, auto, blank } = look;
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = if auto.is_some() || (blank && value.is_none()) { Mixed::Same(None) } else { plain(value) };
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -249,6 +256,8 @@ impl Lengths<'_> {
                 None => field,
             };
             let field = self.targeted(field);
+            let field = if reports_text { field.invalid_entries() } else { field };
+            let field = if shift_adds_ten { field.shift_adds_ten() } else { field };
             let field = match mode {
                 RowMode::Panel => field,
                 RowMode::StrictPanel => field.strict_decimal().cancel_rejected_submit().commit_typed(true),
@@ -274,7 +283,8 @@ impl Lengths<'_> {
     }
 
     /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell. For
-    /// a style (`of_style`) a typed number commits as the whole number the field shows.
+    /// a style (`of_style`) a typed number commits as the whole number the field shows. The report is the one of a typed
+    /// number that was clamped to the range.
     pub(super) fn kerning<V: NumberValue + 'static>(
         &self,
         ui: &mut Ui,
@@ -283,7 +293,7 @@ impl Lengths<'_> {
         presets: &[Entry<NumberPick>],
         key: Option<DocKey>,
         of_style: bool,
-    ) -> EditEvents<V> {
+    ) -> (EditEvents<V>, Option<RangeAlert>) {
         let units = self.units;
         let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
             let field = NumberField::named(label.clone(), Bind::given(value.clone()))
@@ -293,13 +303,12 @@ impl Lengths<'_> {
                 .sizing(Sizing::FillWidth);
             let field = self.targeted(field.codec(NumberCodec::new(units.reader(None), 0)));
             let field = if of_style { field.commit_decimals(0) } else { field };
-            match key {
+            let field = match key {
                 Some(key) => field.doc_key(key),
                 None => field,
-            }
-            .show(ui)
-            .edit
-            .events
+            };
+            let out = field.show(ui);
+            (out.edit.events, out.out_of_range)
         });
         shown.inner.unwrap_or_default()
     }
@@ -328,18 +337,20 @@ impl Lengths<'_> {
 
     /// A field over a number that is not a length: its event and the preset row picked. The field fills its grid cell.
     pub(crate) fn plain(&self, ui: &mut Ui, spec: PlainRow<'_>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
-        let (events, picked, _) = self.plain_keyed(ui, spec, None);
+        let (events, picked, _) = self.plain_keyed(ui, spec, None, false);
         (events, picked)
     }
 
     /// As [`plain`](Self::plain), the field carrying the document `key` a host focuses it by, with the report of a
     /// typed value that committed outside the range and was clamped (the field's `out_of_range`, never for an arrow,
-    /// wheel or scrub step), in the field's own unit and decimals.
+    /// wheel or scrub step), in the field's own unit and decimals. With `whole` a typed number commits rounded to a
+    /// whole one.
     pub(crate) fn plain_keyed(
         &self,
         ui: &mut Ui,
         spec: PlainRow<'_>,
         key: Option<DocKey>,
+        whole: bool,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
         let PlainRow { label, side, value, range, percent, presets, disabled } = spec;
         let units = self.units;
@@ -351,6 +362,7 @@ impl Lengths<'_> {
             } else {
                 field.codec(NumberCodec::new(units.reader(None), 0))
             };
+            let field = if whole { field.commit_decimals(0) } else { field };
             let field = self.targeted(field);
             let field = match key {
                 Some(key) => field.doc_key(key),
@@ -647,12 +659,123 @@ pub(crate) fn style_leading_row(
     let look = RowLook { auto, blank: true, ..RowLook::default() };
     let Some(out) = lengths.row_output(ui, row, None, None, RowMode::Panel, look) else { return Vec::new() };
     let passed = leading.is_none() && out.edit.left_by_tab.is_some();
-    let mut edits = leading_events(ui, out.edit.events, leading, |value| Some(value.map_or(Leading::Auto, |points| Leading::Fixed(points as f32))));
+    let edits = leading_events(ui, out.edit.events, leading, |value| Some(value.map_or(Leading::Auto, |points| Leading::Fixed(points as f32))));
+    auto_when_left_out(edits, out.preset == Some(NumberPick::Choice(AUTO_ROW)), passed, words)
+}
+
+/// `edits` of a style's leading field, and Auto after them once its row was `picked`, or once the blank field was
+/// `passed` with no value decided.
+fn auto_when_left_out(
+    mut edits: Vec<EditEvent<CharacterChange>>,
+    picked: bool,
+    passed: bool,
+    words: &CharacterWords,
+) -> Vec<EditEvent<CharacterChange>> {
     let decided = edits.iter().any(|edit| matches!(edit, EditEvent::Commit { .. } | EditEvent::Set { .. }));
-    if out.preset == Some(NumberPick::Choice(AUTO_ROW)) || (passed && !decided) {
+    if picked || (passed && !decided) {
         edits.push(picked_event(CharacterChange::Leading(Leading::Auto), words.leading.as_str()));
     }
     edits
+}
+
+/// How a leading field is set up: its range, points, the decimals it paints and names in its report
+/// ([`fraction_decimals`], [`report_decimals`]), its menu, and the document key a host focuses it by.
+///
+/// [`fraction_decimals`]: crate::ui::length::fraction_decimals
+/// [`report_decimals`]: crate::ui::length::report_decimals
+pub(crate) struct LeadingField<'a> {
+    pub(crate) range: RangeInclusive<f64>,
+    pub(crate) decimals: Option<usize>,
+    pub(crate) report_decimals: Option<usize>,
+    pub(crate) presets: &'a [Entry<NumberPick>],
+    pub(crate) key: Option<DocKey>,
+}
+
+/// The leading field that knows Auto by name: a number in points, or Auto, typed or picked. Automatic leading reads
+/// "(Auto)" at rest, over one size or several; focus still starts an edit from the worked-out number (size × the
+/// auto-leading), or from the name over several sizes, where there is no one number though the leading is not mixed.
+/// With the edits comes the report of a typed number that was clamped to the range of `setup`.
+pub(crate) fn named_leading_row(
+    lengths: &Lengths<'_>,
+    ui: &mut Ui,
+    words: &CharacterWords,
+    side: SideLabel,
+    leading: Option<Leading>,
+    size: Option<f32>,
+    setup: LeadingField<'_>,
+) -> (Vec<EditEvent<CharacterChange>>, Option<RangeAlert>) {
+    let auto = leading == Some(Leading::Auto);
+    let (events, alert, _) = named_leading_field(lengths, ui, words, side, mixed(named_leading(leading, size)), auto, setup);
+    let edits = leading_events(ui, events, leading, |value| Some(leading_of(Some(value))));
+    (edits, alert)
+}
+
+/// As [`named_leading_row`], for a style that may leave the leading out: empty, emptied and passed with Tab as in
+/// [`style_leading_row`].
+pub(crate) fn named_style_leading_row(
+    lengths: &Lengths<'_>,
+    ui: &mut Ui,
+    words: &CharacterWords,
+    side: SideLabel,
+    leading: Option<Leading>,
+    size: Option<f32>,
+    setup: LeadingField<'_>,
+) -> (Vec<EditEvent<CharacterChange>>, Option<RangeAlert>) {
+    let auto = leading == Some(Leading::Auto);
+    let shown = Mixed::Same(OrBlank(named_leading(leading, size)));
+    let (events, alert, by_tab) = named_leading_field(lengths, ui, words, side, shown, auto, setup);
+    let edits = leading_events(ui, events, leading, |OrBlank(value)| Some(leading_of(value)));
+    (auto_when_left_out(edits, false, leading.is_none() && by_tab, words), alert)
+}
+
+/// What a leading field that knows Auto by name holds: Auto is the number it works out to, or the name while there is
+/// no one size.
+fn named_leading(leading: Option<Leading>, size: Option<f32>) -> Option<NamedOr<AutoLeading>> {
+    match leading? {
+        Leading::Fixed(points) => Some(NamedOr::Number(f64::from(points))),
+        Leading::Auto => Some(size.map_or(NamedOr::Named(AutoLeading), |size| NamedOr::Number(f64::from(size * AUTO_LEADING)))),
+    }
+}
+
+/// The leading a value of that field stands for: Auto without a number.
+fn leading_of(value: Option<NamedOr<AutoLeading>>) -> Leading {
+    value.and_then(|value| value.number()).map_or(Leading::Auto, |points| Leading::Fixed(points as f32))
+}
+
+/// The field of [`named_leading_row`] over `value`, which reads "(Auto)" at rest while the leading is `auto`: its
+/// events, the report of a clamped number, and whether Tab left it.
+fn named_leading_field<V: NumberValue + 'static>(
+    lengths: &Lengths<'_>,
+    ui: &mut Ui,
+    words: &CharacterWords,
+    side: SideLabel,
+    value: Mixed<V>,
+    auto: bool,
+    setup: LeadingField<'_>,
+) -> (EditEvents<V>, Option<RangeAlert>, bool) {
+    let label = words.leading.clone();
+    let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
+        let field = NumberField::named(label.clone(), Bind::given(value.clone()))
+            .lengths(lengths.unit.lengths())
+            .range(setup.range.clone())
+            .presets(setup.presets)
+            .scrub_by_label()
+            .mixed_word(true)
+            .sizing(Sizing::FillWidth);
+        let field = match setup.key {
+            Some(key) => field.doc_key(key),
+            None => field,
+        };
+        let field = match setup.decimals {
+            Some(decimals) => field.max_decimals(decimals),
+            None => field,
+        };
+        let field = if auto { field.derived(true).derived_word(words.auto.clone()) } else { field };
+        let out = lengths.targeted(field).show(ui);
+        (out.edit.events, out.out_of_range, out.edit.left_by_tab.is_some())
+    });
+    let (events, alert, by_tab) = field.inner.unwrap_or_default();
+    (events, at_decimals(alert, setup.report_decimals), by_tab)
 }
 
 /// Select entries over `(value, text)` pairs.

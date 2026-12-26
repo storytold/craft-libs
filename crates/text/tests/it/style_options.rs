@@ -1,7 +1,7 @@
 //! The style options editor: a row left out of the style takes no input, and its check includes it; as the page of a
 //! dialog it leaves the title and the close button to the dialog, and keeps the Enter that ends an edit.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::EditEvent;
@@ -12,7 +12,7 @@ use craft_text::ui::character::{
 use craft_ui::contract::Bind;
 use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::NumberEnter;
+use craft_ui::text::{NumberEnter, RangeAlert};
 use egui::{Key, Modifiers, Rect};
 
 use super::character_invalid_entry::region_host;
@@ -236,6 +236,145 @@ fn case_position_and_roman_alignment_report_their_choice() {
     }
 }
 
+/// The number fields under test.
+const NUMBERS: [StyleAttribute; 5] =
+    [StyleAttribute::Size, StyleAttribute::Leading, StyleAttribute::Kerning, StyleAttribute::Tracking, StyleAttribute::BaselineShift];
+
+/// What [`numbers`] keeps: the values as edited, and every report the editor gave.
+#[derive(Default)]
+struct Numbers {
+    values: CharacterValues,
+    out_of_range: Vec<RangeAlert>,
+    invalid: Vec<RangeAlert>,
+}
+
+/// The [`NUMBERS`] of a style of size 21 with automatic leading, kept in step with the edits.
+fn numbers(checked: bool) -> (Fixture, Rc<RefCell<Numbers>>) {
+    let mut start = Numbers::default();
+    let c = &mut start.values;
+    (c.size, c.leading, c.kerning) = (Some(21.0), Some(Leading::Auto), Some(Kerning::Manual(0.0)));
+    (c.tracking, c.baseline_shift) = (Some(0.0), Some(0.0));
+    let state = Rc::new(RefCell::new(start));
+    let held = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = held.borrow_mut();
+        let mut values = StyleOptionValues::new("Emphasis", state.values.clone());
+        values.included = NUMBERS.to_vec();
+        let editor = TextStyleOptions::new("Style Options", &values, &NUMBERS, &[], &[]);
+        let out = if checked { editor.checked_entries() } else { editor }.show(ui);
+        for event in out.edits {
+            let (EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) = event else { continue };
+            match after {
+                StyleOptionsChange::Character(CharacterChange::Size(v)) => state.values.size = Some(v),
+                StyleOptionsChange::Character(CharacterChange::Leading(v)) => state.values.leading = Some(v),
+                StyleOptionsChange::Character(CharacterChange::Kerning(v)) => state.values.kerning = Some(v),
+                StyleOptionsChange::Character(CharacterChange::Tracking(v)) => state.values.tracking = Some(v),
+                StyleOptionsChange::Character(CharacterChange::BaselineShift(v)) => state.values.baseline_shift = Some(v),
+                _ => {}
+            }
+        }
+        state.out_of_range.extend(out.out_of_range);
+        state.invalid.extend(out.invalid_size);
+    });
+    fixture.host(region_host("en-US"));
+    fixture.idle(10);
+    (fixture, state)
+}
+
+fn enter(fixture: &mut Fixture, field: &str, typed: &str) {
+    let target = fixture.by_label(field).expect(field);
+    fixture.click(&target).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).idle(4);
+}
+
+/// The number the style holds for `field`.
+fn held(values: &CharacterValues, field: &str) -> Option<f32> {
+    match field {
+        "Font size" => values.size,
+        "Leading" => values.leading.and_then(|leading| if let Leading::Fixed(points) = leading { Some(points) } else { None }),
+        "Kerning" => values.kerning.and_then(|kerning| if let Kerning::Manual(number) = kerning { Some(number) } else { None }),
+        "Tracking" => values.tracking,
+        _ => values.baseline_shift,
+    }
+}
+
+#[trial]
+fn checked_entries_report_a_clamped_number_once_with_the_range_of_its_field() {
+    // Unchecked, size and leading end at 0.1 pt; every other end is the same.
+    for (field, typed, (low, high), kept, unchecked) in [
+        ("Font size", "2000", (0.01, 1296.0), 1296.0, 1296.0),
+        ("Font size", "0", (0.01, 1296.0), 0.01, 0.1),
+        ("Leading", "6000", (0.01, 5000.0), 5000.0, 5000.0),
+        ("Leading", "0", (0.01, 5000.0), 0.01, 0.1),
+        ("Kerning", "20000", (-1000.0, 10000.0), 10000.0, 10000.0),
+        ("Tracking", "-2000", (-1000.0, 10000.0), -1000.0, -1000.0),
+        ("Baseline shift", "9000", (-1296.0, 1296.0), 1296.0, 1296.0),
+    ] {
+        for checked in [true, false] {
+            let (mut fixture, state) = numbers(checked);
+            enter(&mut fixture, field, typed);
+            let state = state.borrow();
+            let ranges: Vec<(f64, f64)> = state.out_of_range.iter().map(|alert| (*alert.range.start(), *alert.range.end())).collect();
+            assert_eq!(ranges.len(), usize::from(checked), "{field} {typed}, checked {checked}: {ranges:?}");
+            assert!(ranges.iter().all(|(l, h)| (l - low).abs() < 1e-6 && (h - high).abs() < 1e-6), "{field} {typed}: {ranges:?}");
+            assert_eq!(held(&state.values, field), Some(if checked { kept } else { unchecked }), "{field} {typed}, checked {checked}");
+            assert!(state.invalid.is_empty(), "{field} {typed}");
+        }
+    }
+}
+
+#[trial]
+fn checked_entries_take_fine_points_typed_auto_and_whole_tracking() {
+    let (mut fixture, state) = numbers(true);
+    let read = |fixture: &Fixture| fixture.texts().iter().any(|text| text.text.contains("(Auto)"));
+    assert!(read(&fixture), "automatic leading reads as its name");
+    enter(&mut fixture, "Leading", "30");
+    assert_eq!(state.borrow().values.leading, Some(Leading::Fixed(30.0)));
+    assert!(!read(&fixture));
+    enter(&mut fixture, "Leading", "Auto");
+    assert_eq!(state.borrow().values.leading, Some(Leading::Auto));
+    enter(&mut fixture, "Tracking", "12.5");
+    assert_eq!(state.borrow().values.tracking, Some(13.0));
+    enter(&mut fixture, "Font size", "0.01");
+    assert_eq!(state.borrow().values.size, Some(0.01));
+    let state = state.borrow();
+    assert!(state.out_of_range.is_empty() && state.invalid.is_empty(), "values in range report nothing");
+}
+
+#[trial]
+fn checked_entries_report_text_that_is_no_size_and_keep_the_size() {
+    // "12abc" has a numeric prefix: the prefix is not committed either.
+    for typed in ["abc", "12abc"] {
+        for (checked, reports) in [(true, 1), (false, 0)] {
+            for leave in [Key::Enter, Key::Tab] {
+                let (mut fixture, state) = numbers(checked);
+                let target = fixture.by_label("Font size").expect("the size field");
+                fixture.click(&target).idle(2);
+                fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(leave, Modifiers::NONE).idle(4);
+                let state = state.borrow();
+                assert_eq!((state.values.size, state.invalid.len()), (Some(21.0), reports), "{typed:?}, checked {checked}, {leave:?}");
+            }
+        }
+    }
+}
+
+#[trial]
+fn checked_entries_step_the_size_by_ten_with_shift() {
+    let stepped = |checked: bool, keys: &[Key]| {
+        let (mut fixture, state) = numbers(checked);
+        let target = fixture.by_label("Font size").expect("the size field");
+        fixture.click(&target).idle(2);
+        for key in keys {
+            fixture.key(*key, Modifiers::SHIFT).idle(4);
+        }
+        state.borrow().values.size
+    };
+    assert_eq!(stepped(true, &[Key::ArrowUp]), Some(31.0));
+    assert_eq!(stepped(true, &[Key::ArrowDown]), Some(11.0));
+    assert_eq!(stepped(true, &[Key::ArrowDown; 3]), Some(0.01), "held at the low end");
+    assert_eq!(stepped(false, &[Key::ArrowUp]), Some(30.0), "unchecked, the next multiple of ten");
+}
+
 /// The rows without an include check, with Baseline shift on the line of the scales.
 const ADVANCED: [StyleAttribute; 4] =
     [StyleAttribute::VerticalScale, StyleAttribute::HorizontalScale, StyleAttribute::BaselineShift, StyleAttribute::Language];
@@ -342,6 +481,12 @@ const BASIC: [StyleAttribute; 8] = [
 /// The [`BASIC`] rows with unset attributes blank, over a style that defines `included` while its text inherits all the
 /// others, and the changes made. A change is not taken over.
 fn blank(included: &[StyleAttribute]) -> (Fixture, Rc<RefCell<Vec<StyleOptionsChange>>>) {
+    let (fixture, found, _) = blank_entries(included, false);
+    (fixture, found)
+}
+
+/// As [`blank`], with `checked` entries; the count is the reports of a number outside its range or of text that is none.
+fn blank_entries(included: &[StyleAttribute], checked: bool) -> (Fixture, Rc<RefCell<Vec<StyleOptionsChange>>>, Rc<Cell<usize>>) {
     let mut character = CharacterValues { size: Some(12.0), tracking: Some(25.0), underline: Some(true), ..Default::default() };
     character.family = Some("Hack".to_owned());
     character.style = included.contains(&StyleAttribute::Font).then(|| "Bold".to_owned());
@@ -351,9 +496,14 @@ fn blank(included: &[StyleAttribute]) -> (Fixture, Rc<RefCell<Vec<StyleOptionsCh
     values.included = included.to_vec();
     let found = Rc::new(RefCell::new(Vec::new()));
     let sink = found.clone();
+    let reports = Rc::new(Cell::new(0));
+    let count = reports.clone();
     let mut fixture = Fixture::new(move |ui| {
         let (families, styles) = (["Hack".to_owned()], ["Bold".to_owned()]);
-        for event in TextStyleOptions::new("Style Options", &values, &BASIC, &families, &styles).blank_unset().show(ui).edits {
+        let editor = TextStyleOptions::new("Style Options", &values, &BASIC, &families, &styles).blank_unset();
+        let out = if checked { editor.checked_entries() } else { editor }.show(ui);
+        count.set(count.get() + usize::from(out.out_of_range.is_some()) + usize::from(out.invalid_size.is_some()));
+        for event in out.edits {
             if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
                 sink.borrow_mut().push(after);
             }
@@ -361,7 +511,7 @@ fn blank(included: &[StyleAttribute]) -> (Fixture, Rc<RefCell<Vec<StyleOptionsCh
     });
     fixture.host(region_host("en-US"));
     fixture.idle(10);
-    (fixture, found)
+    (fixture, found, reports)
 }
 
 #[trial]
@@ -399,15 +549,34 @@ fn typing_sets_a_blank_field_and_emptying_one_leaves_it_out() {
         (vec![], "Leading", "", Some(auto.clone())),
         (vec![LeadingRow], "Leading", "", Some(auto)),
     ] {
-        let (mut fixture, found) = blank(&included);
-        let field = fixture.by_label(label).expect(label);
-        fixture.click(&field).idle(2);
-        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Delete, Modifiers::NONE);
-        if !typed.is_empty() {
-            fixture.type_text(typed);
+        for checked in [false, true] {
+            let (mut fixture, found, reports) = blank_entries(&included, checked);
+            let field = fixture.by_label(label).expect(label);
+            fixture.click(&field).idle(2);
+            fixture.key(Key::A, Modifiers::COMMAND).key(Key::Delete, Modifiers::NONE);
+            if !typed.is_empty() {
+                fixture.type_text(typed);
+            }
+            fixture.key(Key::Tab, Modifiers::NONE).idle(4);
+            assert_eq!(*found.borrow(), Vec::from_iter(change.clone()), "{label} {typed:?} over {included:?}, checked {checked}");
+            assert_eq!(reports.get(), 0, "{label} {typed:?} over {included:?}, checked {checked}");
         }
-        fixture.key(Key::Tab, Modifiers::NONE).idle(4);
-        assert_eq!(*found.borrow(), Vec::from_iter(change), "{label} {typed:?} over {included:?}");
+    }
+}
+
+#[trial]
+fn a_blank_field_reports_a_clamped_number_and_leading_takes_auto_by_name() {
+    for (label, typed, change, reported) in [
+        ("Font size", "2000", CharacterChange::Size(1296.0), 1),
+        ("Leading", "6000", CharacterChange::Leading(Leading::Fixed(5000.0)), 1),
+        ("Leading", "Auto", CharacterChange::Leading(Leading::Auto), 0),
+        ("Kerning", "20000", CharacterChange::Kerning(Kerning::Manual(10000.0)), 1),
+        ("Tracking", "20000", CharacterChange::Tracking(10000.0), 1),
+    ] {
+        let (mut fixture, found, reports) = blank_entries(&[], true);
+        enter(&mut fixture, label, typed);
+        assert_eq!(*found.borrow(), [StyleOptionsChange::Character(change)], "{label} {typed}");
+        assert_eq!(reports.get(), reported, "{label} {typed}");
     }
 }
 
