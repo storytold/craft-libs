@@ -141,16 +141,35 @@ process. A folder left to be removed once its driver stops, which then cannot be
 Run once, on a Windows machine with the scanner attached, to produce the hardware receipt for a pull request:
 
 ```text
-cargo run -p craft-scanner --example wia_hardware_check -- [part of the scanner's name or id]
+cargo run -p craft-scanner --example wia_hardware_check -- [part of the scanner's name] [git revision]
 ```
 
+The revision may also come from `CRAFT_SCANNER_REV`; without either, the receipt says "not recorded". The scanner is
+chosen by part of its name, or by number. The receipt shows the scanner's model and a shortened SHA-256 of its device
+id, not the id, and no full folder path.
+
 It scans one page on the glass, then from the feeder with the scan cancelled after the first page completes. It prints
-each page returned and each kept for recovery, with its SHA-256, then whether the device opens again, and ends with a
-summary block to paste into the pull request. After the feeder scan it waits up to ten minutes for the scan folder to be
-released before it reads recovery files. A source that cannot be scanned is a FAIL line, and the run still reaches the
-summary. It uses the `windows_scan` API and the crate's public types (`Capabilities`, `ScanError`, `ScanEvent`,
-`Settings`, `Source`, `StopOutcome`), and `chrono` for timestamps, which the crate already depends on; it adds no
-dependency.
+each file returned and each kept for recovery, with its size and SHA-256 (of the bytes the library returned or
+recovered), then checks whether the device opens again, and ends with a summary block to paste into the pull request.
+The summary gives the revision, platform, scanner model, settings, and a PASS, FAIL or NOT CHECKED line per check.
+
+What the checks do and do not show:
+
+- An end marker (PNG `IEND`, JPEG `EOI`, PDF `%%EOF`) shows only that a file was not cut short. It is not a decode, and
+  the hashes are not compared with anything the driver wrote on its own.
+- A page count is checked only for PNG and JPEG, one image per file. A returned or kept file in any other format (such as
+  TIFF or a multi-page PDF) is NOT CHECKED for its page count, and the format is named.
+- Whether the cancel left an incomplete page that was neither returned nor kept is NOT CHECKED. An incomplete file that
+  is returned or kept is a FAIL.
+- An empty or absent recovery folder is NOT CHECKED, not a PASS. A scan folder that cannot be listed is NOT CHECKED for
+  its release; a recovery folder that cannot be read is a FAIL.
+- The format is not pinned: the public `Settings` has no format option, so the driver chooses it.
+
+Before any scan, the run checks its SHA-256 against published values; a mismatch is a FAIL and no scan is made. After the
+feeder scan it waits up to ten minutes for the scan folder to be released before it reads recovery files. A source that
+cannot be scanned is a FAIL line, and the run still reaches the summary. It uses the `windows_scan` API and the crate's
+public types (`Capabilities`, `ScanError`, `ScanEvent`, `Settings`, `Source`, `StopOutcome`), and `chrono` for
+timestamps, which the crate already depends on; it adds no dependency.
 
 ## Testing discovery
 
