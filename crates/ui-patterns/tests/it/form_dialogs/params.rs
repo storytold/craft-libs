@@ -2265,6 +2265,36 @@ fn a_kept_typed_unit_needs_a_length_and_no_codec() {
     assert_eq!(marked, Some(true));
 }
 
+/// Automation takes only a kept unit the row can convert to: inches on a pixel row without a usable resolution is
+/// refused, the row's own unit and a convertible one are taken.
+#[trial]
+fn a_kept_typed_unit_must_convert_to_the_stored_unit() {
+    use craft_ui::runtime::env::LengthUnits;
+    let row = |pixels_per_inch: f64, stored: UnitKind| {
+        Param::number("width", "Width", 1.0, 0.0, 2).length(LengthUnits::new(stored, stored, pixels_per_inch)).keep_typed_unit()
+    };
+    let mut fields = DialogFields::new();
+    for ppi in [0.0, -72.0, f64::NAN, f64::INFINITY] {
+        let params = vec![row(ppi, UnitKind::Pixels)];
+        assert!(set_param_field(&params, &mut fields, "width.unit", json!("inches")).is_err(), "inches need pixels per inch, not {ppi}");
+        set_param_field(&params, &mut fields, "width.unit", json!("pixels")).expect("the stored unit always converts");
+        assert!(set_param_field(&params, &mut fields, "width.unit", json!("degrees")).is_err(), "an angle is no length");
+    }
+    let params = vec![row(0.0, UnitKind::Inches)];
+    set_param_field(&params, &mut fields, "width.unit", json!("centimetres")).expect("lengths convert without pixels");
+    assert!(set_param_field(&params, &mut fields, "width.unit", json!("pixels")).is_err(), "pixels need a resolution");
+    let params = vec![row(96.0, UnitKind::Pixels)];
+    set_param_field(&params, &mut fields, "width.unit", json!("inches")).expect("a usable resolution converts");
+    // The unit goes with the row's key: a key changed after the opt-in leaves neither name writable.
+    let mut renamed = row(96.0, UnitKind::Pixels);
+    renamed.key = "height".into();
+    assert_eq!(renamed.unit_key(), None);
+    let params = vec![renamed];
+    for field in ["width.unit", "height.unit"] {
+        assert!(set_param_field(&params, &mut fields, field, json!("inches")).is_err(), "{field} is no unit field of the renamed row");
+    }
+}
+
 /// The row's step and unit label go with its own unit: a kept typed unit steps by its own step, by one on a whole-only
 /// row, after its symbol.
 #[trial]

@@ -854,13 +854,31 @@ impl RowOptions {
 
     /// The lengths a number row keeps and shows with `fields` as they are: a kept typed unit takes the place of the
     /// row's shown unit, and a bare number is then in it.
-    pub(crate) fn length_in(&self, fields: &DialogFields) -> Option<LengthUnits> {
+    pub(crate) fn length_in(&self, row_key: &str, fields: &DialogFields) -> Option<LengthUnits> {
         let mut lengths = self.length?;
-        if let Some(kind) = self.typed_unit_key().and_then(|key| fields.text(key)).and_then(length_unit) {
+        if let Some(kind) = self.typed_unit_key(row_key).and_then(|key| fields.text(key)).and_then(length_unit) {
             lengths.shown = kind;
             lengths.bare = None;
         }
         Some(lengths)
+    }
+
+    /// Whether the row's lengths convert to `kind`: the stored unit itself, or a pixel or length unit with a positive,
+    /// finite size per inch on both sides (as `Units::length_scale` needs). A kept typed unit the row cannot convert
+    /// would be recorded but never shown or read.
+    fn converts_to(&self, kind: UnitKind) -> bool {
+        let Some(lengths) = self.length else { return false };
+        if kind == lengths.stored {
+            return true;
+        }
+        let per_inch = |kind: UnitKind, points: f64| match kind {
+            UnitKind::Pixels => Some(lengths.pixels_per_inch),
+            kind => kind.per_inch(points),
+        };
+        let usable = |per: Option<f64>| per.is_some_and(|per| per.is_finite() && per > 0.0);
+        let shown = per_inch(kind, UnitKind::POINTS_PER_INCH);
+        let stored = per_inch(lengths.stored, lengths.stored_points_per_inch.unwrap_or(UnitKind::POINTS_PER_INCH));
+        usable(shown) && usable(stored) && shown.zip(stored).is_some_and(|(shown, stored)| (shown / stored).is_finite() && shown / stored > 0.0)
     }
 
     /// The most decimals a length number row shows.
@@ -871,9 +889,14 @@ impl RowOptions {
     /// The key a length number row keeps its typed unit under. A row without a [`length`](Param::length) has no unit to
     /// keep, a row with a [`codec`](Param::codec) reads a bare number with the codec, not in a kept unit, and a row with
     /// units of its own ([`Param::number_with_units`], [`Param::number_in_units`]) shows those: none of them has the
-    /// key, so ownership, writes, automation and the shown unit all agree.
-    pub(crate) fn typed_unit_key(&self) -> Option<&str> {
-        self.typed_unit_key.as_deref().filter(|_| self.length.is_some() && self.codec.is_none() && self.units.is_none())
+    /// key, so ownership, writes, automation and the shown unit all agree. The key was made from the row's key when
+    /// the row opted in: a row whose `row_key` has changed since has no typed unit key, so the number and its unit
+    /// never go by different names.
+    pub(crate) fn typed_unit_key(&self, row_key: &str) -> Option<&str> {
+        self.typed_unit_key
+            .as_deref()
+            .filter(|key| key.strip_suffix(".unit") == Some(row_key))
+            .filter(|_| self.length.is_some() && self.codec.is_none() && self.units.is_none())
     }
 
     /// The codec a number row reads and writes with.
@@ -1529,7 +1552,8 @@ impl Param {
     /// [`unit_label`](Param::unit_label) go with that own unit: while the field shows another, the arrows step by that
     /// unit's [`UnitKind::step`] (by one on a [`whole_only`](Param::whole_only) row) after its symbol. A row without a
     /// [`length`](Param::length), or with a [`codec`](Param::codec) (which reads a bare number its own way), keeps no
-    /// unit and has no unit key. Units of the row's own come first: a [`Param::number_with_units`] or
+    /// unit and has no unit key, and neither has a row whose key is changed after this call (call it last). Automation
+    /// sets only a unit the row's lengths convert to. Units of the row's own come first: a [`Param::number_with_units`] or
     /// [`Param::number_in_units`] row keeps no typed unit, and its unit key is as without this call. Other rows are
     /// unchanged.
     #[must_use]
@@ -1704,7 +1728,7 @@ impl Param {
     /// [`Param::keep_typed_unit`] row with a length, no codec and no units of its own its typed unit: `"{key}.unit"`.
     pub fn unit_key(&self) -> Option<&str> {
         let options = self.options.as_deref()?;
-        options.units.as_ref().filter(|units| !units.shared).map(|units| units.key.as_str()).or_else(|| options.typed_unit_key())
+        options.units.as_ref().filter(|units| !units.shared).map(|units| units.key.as_str()).or_else(|| options.typed_unit_key(&self.key))
     }
 
     /// The row is shown only while `fields[key]` equals `value`, as [`enabled_when`](Param::enabled_when) enables it;
@@ -2340,7 +2364,7 @@ impl Param {
         }
         match (self.options.as_deref().and_then(|o| o.units.as_ref()), value) {
             (Some(units), FieldValue::Text(id)) => !units.shared && units.key == key && units.units.iter().any(|u| &u.id == id),
-            (None, FieldValue::Text(id)) => self.unit_key() == Some(key) && length_unit(id).is_some(),
+            (None, FieldValue::Text(id)) => self.unit_key() == Some(key) && length_unit(id).is_some_and(|kind| self.option().converts_to(kind)),
             _ => false,
         }
     }

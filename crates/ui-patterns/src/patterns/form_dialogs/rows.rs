@@ -1053,7 +1053,7 @@ impl<'p> Pass<'p> {
         let bare = bare || (self.beside_run && plain(&param.label).as_str().is_empty());
         let mut line = self.make_line(param, compact || self.beside_run, nested, bare);
         let held = self.work.get(line.key).cloned();
-        let held_unit = param.option().typed_unit_key().map(|unit| HeldUnit {
+        let held_unit = param.option().typed_unit_key(&param.key).map(|unit| HeldUnit {
             key: unit.to_owned(),
             value: self.work.get(unit).cloned(),
             mixed: self.work.is_mixed(unit),
@@ -1430,7 +1430,7 @@ impl<'p> Pass<'p> {
         let value = self.work.number(line.key).unwrap_or(0.0);
         let option = line.param.option();
         let default = line.param.default_value().and_then(number_of).map(Some);
-        let lengths = option.length_in(&self.work);
+        let lengths = option.length_in(line.key, &self.work);
         // The row's step and unit label are for its lengths' own unit, not for a kept typed unit shown in its place.
         // A field without a conversion shows the stored unit.
         let units = self.units;
@@ -1497,7 +1497,7 @@ impl<'p> Pass<'p> {
             if let Some(v) = value.copied().flatten() {
                 self.work.set(line.key, FieldValue::Number(v));
             }
-            if let (Some(key), Some(unit)) = (option.typed_unit_key(), shown.typed_unit.and_then(unit_value)) {
+            if let (Some(key), Some(unit)) = (option.typed_unit_key(line.key), shown.typed_unit.and_then(unit_value)) {
                 self.work.set(key, unit);
             }
         });
