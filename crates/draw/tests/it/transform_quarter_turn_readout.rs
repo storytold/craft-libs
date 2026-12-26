@@ -234,3 +234,78 @@ fn grouped_quarter_turns_read_the_pair_and_undo_together_to_the_start() {
     h.fixture.settle();
     assert_eq!(readout(&h), [-100.0, -100.0, 0.0], "redo brings back the pair's readout");
 }
+fn assert_reads(h: &Host, want: [f64; 3], why: &str) {
+    let got = readout(h);
+    assert!(got.iter().zip(want).all(|(got, want)| (got - want).abs() < 0.01), "{why}: {got:?} instead of {want:?}");
+}
+/// The session keeps the open box of each undo step whose W is 0: an undo past a later flat box reads and opens the
+/// earlier one with its own angle.
+#[trial]
+fn a_flat_width_of_an_earlier_undo_step_opens_with_its_own_angle() {
+    let mut h = host(false);
+    type_into(&mut h, "Width", "0");
+    let flat = *h.session.borrow().state();
+    for (label, text) in [("Width", "50"), ("X position", "400"), ("Angle", "30"), ("Width", "0")] {
+        type_into(&mut h, label, text);
+    }
+    assert_reads(&h, [0.0, 0.0, 30.0], "the later flat box");
+    while *h.session.borrow().state() != flat {
+        assert!(h.session.borrow_mut().undo(), "the undo steps lead back to the first flat box");
+    }
+    h.fixture.settle();
+    assert_reads(&h, [0.0, 0.0, 0.0], "the earlier flat box");
+    type_into(&mut h, "Width", "25");
+    assert_reads(&h, [25.0, 25.0, 0.0], "opened");
+}
+/// A box that replaced a flat one and is then collapsed elsewhere does not open as the replaced one.
+#[trial]
+fn a_box_collapsed_after_replacing_a_flat_box_stays_collapsed() {
+    let mut h = host(false);
+    type_into(&mut h, "Angle", "30");
+    type_into(&mut h, "Width", "0");
+    assert_reads(&h, [0.0, 0.0, 30.0], "the original flat box");
+
+    let replacement = BoxState::from_rect(Rect::new(440.0, 140.0, 520.0, 260.0));
+    h.session.borrow_mut().apply(TransformEdit::Box(EditEvent::set(Mixed::Mixed, replacement, "Replace box".into(), None)), 0.0);
+    h.fixture.settle();
+
+    let point = BoxState::from_rect(Rect::new(550.0, 350.0, 550.0, 350.0));
+    h.session.borrow_mut().apply(TransformEdit::Box(EditEvent::set(Mixed::Mixed, point, "Collapse box".into(), None)), 0.0);
+    h.fixture.settle();
+    assert_reads(&h, [0.0, 0.0, 0.0], "the collapsed replacement");
+    type_into(&mut h, "Width", "50");
+    assert_eq!(*h.session.borrow().state(), point);
+}
+/// A flat box keeps the paired readout it was flattened with when it is moved, so its angle stays and a W typed negative
+/// opens the box the way it faced.
+#[trial]
+fn a_flat_box_moved_after_a_pair_of_turns_keeps_its_readout() {
+    let mut h = host(true);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    let turned = *h.session.borrow().state();
+    type_into(&mut h, "Width", "0");
+    let by = craft_behavior::kurbo::Vec2::new(10.0, 0.0);
+    let moved = h.session.borrow().state().moved(by);
+    h.session.borrow_mut().apply(TransformEdit::Box(EditEvent::set(Mixed::Mixed, moved, "Move".into(), None)), 0.0);
+    h.fixture.settle();
+    assert_reads(&h, [0.0, 0.0, 0.0], "moved");
+    type_into(&mut h, "Width", "-100");
+    let (got, want) = (*h.session.borrow().state(), turned.moved(by));
+    assert!((0..4).all(|i| got.quad[i].distance(want.quad[i]) < 1e-6), "{got:?} instead of {want:?}");
+}
+/// The bar's fields do not show in the Warp phase; a W left at 0 still opens after the warp is left.
+#[trial]
+fn a_flat_width_opens_after_the_warp_phase() {
+    let mut h = host(false);
+    type_into(&mut h, "Angle", "30");
+    type_into(&mut h, "Width", "0");
+    h.session.borrow_mut().apply(TransformEdit::Warp(()), 0.0);
+    h.fixture.settle();
+    assert!(h.fixture.by_label("Width").is_none(), "the Warp phase hides the fields");
+    h.session.borrow_mut().apply(TransformEdit::LeaveWarp, 0.0);
+    h.fixture.settle();
+    assert_reads(&h, [0.0, 0.0, 30.0], "after the warp");
+    type_into(&mut h, "Width", "50");
+    assert_reads(&h, [50.0, 50.0, 30.0], "opened");
+}

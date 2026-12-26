@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: a transform box left at a width of 0 opens again after an undo and in other fields
+
+- A `TransformRow` that a W or H of 0 left in `TransformFields` carries the open box, and so does each undo step of a
+  `TransformSession`. A new value typed into the field of the flat side opens it from the size, angle and skew the box
+  had. This now works after an undo or redo to that row, after the fields were hidden or showed another edit target, and
+  in the bar when the panel form left the side at 0. The box stayed flat in those cases, or opened with the angle of a
+  later flat box.
+- A new value of 0, or one too small to scale back up from, does not open the side. A value in the other field does not
+  open it either, unless one edit flattened both sides and the two still scale together. Where the box had no length
+  along a side before the transform, that side's field opens nothing unless it shows percent.
+- An app has to keep the whole `TransformRow` for this. For one that keeps only `state` and `skew_v`, the fields open the
+  last flat box as before.
+- `TransformEdit::Fields` holds a `Box<EditEvent<TransformRow>>`. An app that builds one wraps the event in `Box::new`,
+  and one that passes the bar's edits to `TransformSession::apply` changes nothing.
+
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
