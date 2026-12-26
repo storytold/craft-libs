@@ -222,7 +222,13 @@ impl Accounts {
         let service = base(service);
         let here = |account: &&Account| base(&account.service) == service;
         let chosen = self.active_by_service.get(service).and_then(|id| self.get(id)).filter(here);
-        chosen.or_else(|| self.current().filter(here)).or_else(|| self.accounts.iter().rev().filter(here).max_by_key(|a| a.last_used))
+        chosen.or_else(|| self.current().filter(here)).or_else(|| self.last_used_at(service))
+    }
+
+    /// The most recently used account at a service, the first on the list among equals. `service` is as
+    /// [`base`] gives it.
+    fn last_used_at(&self, service: &str) -> Option<&Account> {
+        self.accounts.iter().rev().filter(|a| base(&a.service) == service).max_by_key(|a| a.last_used)
     }
 
     /// Records the account each service uses now, so that a change to one service's rows leaves
@@ -389,6 +395,40 @@ impl Accounts {
             None => self.tombstones.push(Tombstone { id: id.to_owned(), generation: bumped }),
         }
         Ok(())
+    }
+
+    /// The list for a write that has no room for the `last_used` of `id`, with that time at 0.
+    ///
+    /// The accounts of its service that were used before it have no time either then, and the order of
+    /// their rows says which one was used last. The service's accounts so keep their order, which decides
+    /// the account it uses, and the next one after [`Accounts::remove_with_tombstone`]. That holds too when
+    /// `active` or [`Accounts::active_by_service`] names the account in use, because an earlier build can
+    /// change the one and drop the other; see [`Accounts::place_first`]. No row takes more room than it did.
+    fn without_last_use(&self, id: &str) -> Accounts {
+        let mut list = self.clone();
+        let Some(row) = list.accounts.iter_mut().find(|a| a.id == id) else { return list };
+        row.last_used = 0;
+        let service = normalise(&row.service);
+        let before = self.latest_first(&service);
+        if list.latest_first(&service).iter().map(|(at, _)| at).eq(before.iter().map(|(at, _)| at)) {
+            return list;
+        }
+        // A time before 0 would come after the ones that are 0 now.
+        let earlier: Vec<(usize, &Account)> = before.into_iter().skip_while(|(_, a)| a.id != id && a.last_used > 0).collect();
+        let places: BTreeSet<usize> = earlier.iter().map(|(at, _)| *at).collect();
+        let rows = list.accounts.iter_mut().enumerate().filter(|(at, _)| places.contains(at));
+        for ((_, row), (_, account)) in rows.zip(earlier) {
+            *row = Account { last_used: 0, ..account.clone() };
+        }
+        list
+    }
+
+    /// The accounts at a service with their places on the list, the most recently used one first, in the
+    /// order of the list among equals. `service` is as [`base`] gives it.
+    fn latest_first(&self, service: &str) -> Vec<(usize, &Account)> {
+        let mut accounts: Vec<(usize, &Account)> = self.accounts.iter().enumerate().filter(|(_, a)| base(&a.service) == service).collect();
+        accounts.sort_by_key(|(_, a)| std::cmp::Reverse(a.last_used));
+        accounts
     }
 }
 
@@ -559,15 +599,30 @@ pub(crate) fn encode(path: &Path, accounts: &Accounts) -> Result<Vec<u8>, Error>
 
 /// [`encode`] for a list that [`Accounts::bury`] was called on for `id`, which holds more than the one
 /// that was read. When it is too large, the line breaks go. When it is too large without them too, the
-/// row goes in without [`DETAILS`].
+/// row goes in without [`DETAILS`]. Its service goes on using the same account; see
+/// [`Accounts::without_last_use`].
 ///
 /// Without them a list that this crate wrote always fits. `None` takes a file whose rows did not have
 /// all their fields and that is full to the last bytes.
 pub(crate) fn encode_leaving(path: &Path, accounts: &Accounts, id: &str) -> Option<Vec<u8>> {
-    encode(path, accounts)
-        .or_else(|_| capped(path, serde_json::to_vec(accounts)))
-        .or_else(|_| capped(path, without_details(accounts, id).and_then(|list| serde_json::to_vec(&list))))
-        .ok()
+    encode_whole(path, accounts).or_else(|| encode_without(path, &accounts.without_last_use(id), id, &DETAILS))
+}
+
+/// The list without the fields of the row of `id` that only a user interface shows, and without line
+/// breaks. For a list whose token of `id` is cleared, when [`encode_whole`] has no room for it. The row
+/// keeps its `last_used`, which can decide the account its service uses.
+pub(crate) fn encode_forgotten(path: &Path, accounts: &Accounts, id: &str) -> Option<Vec<u8>> {
+    encode_without(path, accounts, id, &["display", "email", "added", "linked"])
+}
+
+/// [`encode`], or the list without line breaks when only that fits.
+pub(crate) fn encode_whole(path: &Path, accounts: &Accounts) -> Option<Vec<u8>> {
+    encode(path, accounts).or_else(|_| capped(path, serde_json::to_vec(accounts))).ok()
+}
+
+/// The list without line breaks and without these `fields` in the row of `id`, when that fits.
+fn encode_without(path: &Path, accounts: &Accounts, id: &str, fields: &[&str]) -> Option<Vec<u8>> {
+    capped(path, without_fields(accounts, id, fields).and_then(|list| serde_json::to_vec(&list))).ok()
 }
 
 /// The fields of a row that finding its token, checking its address and refusing a refresh do not need.
@@ -575,14 +630,14 @@ pub(crate) fn encode_leaving(path: &Path, accounts: &Accounts, id: &str) -> Opti
 /// adds at most 59: a tombstone of 58 with its comma, and a digit of the row's generation.
 const DETAILS: [&str; 5] = ["display", "email", "added", "last_used", "linked"];
 
-/// The list as JSON, with the row of `id` without its [`DETAILS`].
-fn without_details(accounts: &Accounts, id: &str) -> serde_json::Result<serde_json::Value> {
+/// The list as JSON, with the row of `id` without these `fields`.
+fn without_fields(accounts: &Accounts, id: &str, fields: &[&str]) -> serde_json::Result<serde_json::Value> {
     use serde_json::Value;
     let mut list = serde_json::to_value(accounts)?;
     let rows = list.get_mut("accounts").and_then(Value::as_array_mut).into_iter().flatten();
     for row in rows.filter_map(Value::as_object_mut).filter(|row| row.get("id").and_then(Value::as_str) == Some(id)) {
-        for field in DETAILS {
-            row.remove(field);
+        for field in fields {
+            row.remove(*field);
         }
     }
     Ok(list)

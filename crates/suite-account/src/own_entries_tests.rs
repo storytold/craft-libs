@@ -619,6 +619,21 @@ fn a_session_file_stays_when_a_sign_out_is_cut_short_after_the_keychain_was_read
     assert!(!file.exists());
 }
 
+/// Another application clears the token after the keychain has said that it is there. The file then holds
+/// the only session.
+#[test]
+fn a_session_file_stays_when_the_token_is_forgotten_after_the_keychain_was_read() {
+    let computer = Computer::new();
+    let id = computer.installed().sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+    let file = session_file(&computer);
+    let meanwhile = || computer.installed().forget(&id).unwrap();
+    let tokens = DuringRead { tokens: computer.keychain.clone(), entry: id.clone(), reads: Cell::new(0), meanwhile: Box::new(meanwhile) };
+    let store = Store::at(Some(computer.installed_dir()), tokens);
+    let adopted = crate::migrate::adopt(&store, &file, NOW + 10);
+    assert!(matches!(adopted, Err(Error::StaleGeneration { .. })), "{adopted:?}");
+    assert!(file.exists(), "the next start looks at it again");
+}
+
 /// The application ended before it removed the token. The one in the file can be older.
 #[test]
 fn a_session_file_does_not_replace_a_token_a_sign_out_did_not_get_to() {
@@ -711,9 +726,286 @@ fn a_sign_out_the_keychain_refuses_leaves_the_account_and_its_refresh_as_they_we
         let refusing = Store::at(Some(dir), Refusing { tokens: computer.keychain.clone(), puts: true });
         assert!(matches!(refusing.discard(&account.id), Err(Error::Keychain(_))));
         assert_eq!(store.accounts().unwrap(), before);
+        assert!(matches!(refusing.forget(&account.id), Err(Error::Keychain(_))));
+        assert_eq!(store.accounts().unwrap(), before, "after a refused forget");
         store.update_token(&account.id, account.generation, &secret("refreshed"), NOW + 10).unwrap();
         assert_eq!(token(&store), some("refreshed"));
     }
+}
+
+/// The refresh has passed its check before the lock when the token is cleared.
+#[test]
+fn a_refresh_does_not_store_its_token_after_the_account_is_forgotten() {
+    for (place, earlier) in [("installed", false), ("usb", false), ("usb", true)] {
+        let computer = Computer::new();
+        let dir = if place == "installed" { computer.installed_dir() } else { computer.portable_dir(place) };
+        let store = computer.open(dir.clone());
+        let account =
+            if earlier { computer.earlier_build_signs_in(&dir, "a-session") } else { store.sign_in(&sam(), &secret("a-session"), NOW).unwrap() };
+
+        let refreshing = computer.open(dir);
+        let gate = refreshing.arm_race_hook();
+        let under_way = account.clone();
+        let refresh = std::thread::spawn(move || refreshing.update_token(&under_way.id, under_way.generation, &secret("refreshed"), NOW + 10));
+        gate.arrived.recv().unwrap();
+        store.forget(&account.id).unwrap();
+        gate.go.send(()).unwrap();
+        let refreshed = refresh.join().unwrap();
+        let current = account.generation + 1;
+        assert_eq!(refreshed, Err(Error::StaleGeneration { id: account.id.clone(), expected: account.generation, current }), "{place}, {earlier}");
+        assert_eq!(token(&store), None, "{place}, earlier: {earlier}");
+
+        // The rest of the row stays, and no removal of it is on the list. The folder can be in use on
+        // another computer, where the account still has its token and its refreshes.
+        let list = store.accounts().unwrap();
+        assert_eq!(list.accounts, [Account { generation: current, ..account.clone() }], "{place}, earlier: {earlier}");
+        assert!(list.tombstones.is_empty(), "{place}, earlier: {earlier}");
+        store.update_token(&account.id, current, &secret("elsewhere"), NOW + 20).unwrap();
+    }
+}
+
+/// The list as it is after the token is cleared is also what an application that ends there leaves.
+#[test]
+fn a_refresh_is_stale_when_forgetting_the_account_is_cut_short() {
+    let computer = Computer::new();
+    let dir = computer.installed_dir();
+    let store = computer.installed();
+    let account = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap();
+    let path = paths::file(&dir);
+    let losing = Store::at(Some(dir), ListLost { tokens: computer.keychain.clone(), path: path.clone(), list: RefCell::default() });
+    losing.forget(&account.id).unwrap();
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::write(&path, &*losing.tokens.list.borrow()).unwrap();
+
+    let refreshed = store.update_token(&account.id, account.generation, &secret("refreshed"), NOW + 10);
+    assert!(matches!(refreshed, Err(Error::StaleGeneration { .. })), "{refreshed:?}");
+    assert_eq!(computer.keychain.count(), 0);
+
+    // The next call finishes it. Neither number the list had before is good for a refresh.
+    let left = accounts::read(&path).unwrap().accounts[0].generation;
+    store.forget(&account.id).unwrap();
+    let list = store.accounts().unwrap();
+    assert!(list.tombstones.is_empty());
+    assert_eq!(list.accounts[0].generation, left + 1);
+    for generation in [account.generation, left] {
+        let refreshed = store.update_token(&account.id, generation, &secret("refreshed"), NOW + 10);
+        assert!(matches!(refreshed, Err(Error::StaleGeneration { .. })), "{refreshed:?}");
+    }
+    store.update_token(&account.id, left + 1, &secret("elsewhere"), NOW + 20).unwrap();
+}
+
+/// The lock file is there already, so the lock is taken. The list can be read and no file can be added
+/// to the folder.
+#[cfg(unix)]
+#[test]
+fn forgetting_says_so_when_a_refresh_can_still_store_its_token() {
+    use std::os::unix::fs::PermissionsExt;
+    let computer = Computer::new();
+    let store = computer.installed();
+    let id = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+    let set_mode = |mode| std::fs::set_permissions(computer.installed_dir(), std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o555);
+    if std::fs::write(computer.installed_dir().join("probe"), b"").is_ok() {
+        set_mode(0o755);
+        return; // Modes don't hold root back.
+    }
+    let forgotten = store.forget(&id);
+    set_mode(0o755);
+    assert!(matches!(forgotten, Err(Error::Io(_))), "{forgotten:?}");
+    assert_eq!(computer.keychain.count(), 0, "the entry is cleared all the same");
+}
+
+/// The generation after 9 takes one more byte, which the list has no room for. The row then goes without
+/// the details a sign-in fills in again. It keeps its last use, which can decide the account in use.
+#[test]
+fn an_account_of_a_full_list_can_be_forgotten() {
+    for generation in [0, 9] {
+        let computer = Computer::new();
+        let store = computer.installed();
+        let id = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+        let full = fill_the_list(&store, generation);
+        store.forget(&id).unwrap();
+        assert_eq!(computer.keychain.count(), 0, "generation {generation}");
+
+        let left = store.accounts().unwrap();
+        let row = full.accounts[0].clone();
+        let expected = if generation == 0 {
+            Account { generation: 1, ..row }
+        } else {
+            Account { generation: 10, id: row.id, service: row.service, user: row.user, last_used: NOW, ..Account::default() }
+        };
+        assert_eq!(left.accounts, [expected], "generation {generation}");
+        assert!(left.tombstones.is_empty(), "generation {generation}");
+        let refreshed = store.update_token(&id, generation, &secret("refreshed"), NOW + 10);
+        assert!(matches!(refreshed, Err(Error::StaleGeneration { .. })), "generation {generation}: {refreshed:?}");
+
+        let again = store.sign_in(&sam(), &secret("another-session"), NOW + 20).unwrap();
+        assert_eq!(again.added, if generation == 0 { NOW } else { NOW + 20 }, "generation {generation}");
+    }
+}
+
+/// An earlier build wrote the list, without the account in use at each service. There is room for the
+/// tombstone and not for those. A long name would make room for them, and stays.
+#[test]
+fn an_account_of_a_full_list_from_an_earlier_build_can_be_forgotten() {
+    for display in ["", "Sam ".repeat(100).as_str()] {
+        let computer = Computer::new();
+        let store = computer.installed();
+        let id = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+        let mut list = store.accounts().unwrap();
+        list.active_by_service.clear();
+        list.accounts[0].display = display.to_owned();
+        list.accounts[0].email = None;
+        let other = "https://pictures.example.com";
+        list.accounts.push(Account { id: accounts::handle(other, "pat"), service: other.to_owned(), user: "pat".to_owned(), ..Account::default() });
+        let room = usize::try_from(accounts::MAX_BYTES).unwrap() - serde_json::to_vec(&list).unwrap().len();
+        list.accounts[1].display = "x".repeat(room);
+        std::fs::write(store.path().unwrap(), serde_json::to_vec(&list).unwrap()).unwrap();
+
+        store.forget(&id).unwrap();
+        assert_eq!(computer.keychain.count(), 0);
+        list.accounts[0].generation += 1;
+        assert!(store.accounts().unwrap() == list, "the next generation, the name of {} bytes and no tombstone", display.len());
+    }
+}
+
+/// The row of an account at generation 9, without a name and an address.
+fn plain_row(account: Account) -> Account {
+    let Account { id, service, user, .. } = account;
+    Account { id, service, user, added: NOW, last_used: NOW, generation: 9, ..Account::default() }
+}
+
+/// Writes these rows and one more as another program can, without all the fields of that one. The list has
+/// room for the next generation of the account `id` only without the time that account was last used.
+fn leave_room_for_the_generation_alone(store: &Store<Memory>, mut rows: Vec<Account>, id: &str) {
+    let last = rows.len();
+    rows.push(Account { id: "other".to_owned(), ..Account::default() });
+    let mut list = Accounts { accounts: rows, active: Some("other".to_owned()), ..Accounts::default() };
+    let mut json = serde_json::to_value(&list).unwrap();
+    for field in ["service", "user", "email", "added", "last_used"] {
+        json["accounts"][last].as_object_mut().unwrap().remove(field);
+    }
+    let room = usize::try_from(accounts::MAX_BYTES).unwrap() - serde_json::to_vec(&json).unwrap().len();
+    list.accounts[last].display = "x".repeat(room);
+    json["accounts"][last]["display"] = list.accounts[last].display.clone().into();
+    let path = store.path().unwrap();
+    std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    list.accounts.iter_mut().find(|account| account.id == id).unwrap().generation = 10;
+    assert!(accounts::encode_forgotten(&path, &list, id).is_none() && accounts::encode_leaving(&path, &list, id).is_some());
+}
+
+#[test]
+fn an_account_can_be_forgotten_when_the_list_has_room_for_the_generation_alone() {
+    let computer = Computer::new();
+    let store = computer.installed();
+    let row = plain_row(store.sign_in(&sam(), &secret("a-session"), NOW).unwrap());
+    leave_room_for_the_generation_alone(&store, vec![row.clone()], &row.id);
+
+    store.forget(&row.id).unwrap();
+    assert_eq!(computer.keychain.count(), 0);
+    let left = store.accounts().unwrap();
+    assert_eq!(left.accounts[0], Account { generation: 10, added: 0, last_used: 0, ..row });
+    assert!(left.tombstones.is_empty());
+}
+
+/// Only the time of its last use says that the service uses Sam's account. Another person's session must
+/// not be the answer there once Sam's token is cleared.
+#[test]
+fn a_service_goes_on_using_a_forgotten_account_whose_last_use_has_no_room() {
+    let computer = Computer::new();
+    let store = computer.installed();
+    let [pat, lee] = ["pat", "lee"].map(|user| {
+        let person = NewAccount { service: SERVICE.to_owned(), user: user.to_owned(), ..NewAccount::default() };
+        plain_row(store.sign_in(&person, &secret("another-session"), NOW).unwrap())
+    });
+    let sam = plain_row(store.sign_in(&sam(), &secret("a-session"), NOW).unwrap());
+    let rows = vec![Account { last_used: NOW - 20, ..pat.clone() }, Account { last_used: NOW - 10, ..lee.clone() }, sam.clone()];
+    leave_room_for_the_generation_alone(&store, rows, &sam.id);
+    let in_use = |list: &Accounts| list.current_for_service(SERVICE).unwrap().id.clone();
+    let before = store.accounts().unwrap();
+    assert_eq!(in_use(&before), sam.id);
+
+    store.forget(&sam.id).unwrap();
+    let left = store.accounts().unwrap();
+    assert_eq!(in_use(&left), sam.id);
+    assert!(!matches!(store.shared_for_service(SERVICE).unwrap(), Shared::Session { .. }), "nobody else is signed in instead");
+    let order: Vec<(&str, i64)> = left.accounts.iter().take(3).map(|account| (account.id.as_str(), account.last_used)).collect();
+    assert_eq!(order, [(sam.id.as_str(), 0), (lee.id.as_str(), 0), (pat.id.as_str(), 0)], "the last one used is the first");
+
+    // The list with the tombstone is what a call that is cut short leaves.
+    // An earlier build drops the account in use at each service when it writes the list next.
+    let path = store.path().unwrap();
+    for recorded in [false, true] {
+        let mut leaving = before.clone();
+        if recorded {
+            leaving.active_by_service.insert(SERVICE.to_owned(), sam.id.clone());
+        }
+        let too_much = serde_json::to_vec(&leaving).unwrap().len() - usize::try_from(accounts::MAX_BYTES).unwrap();
+        let filled = &mut leaving.accounts.last_mut().unwrap().display;
+        filled.truncate(filled.len() - too_much);
+        leaving.bury(&sam.id, 9).unwrap();
+        assert!(accounts::encode_whole(&path, &leaving).is_none(), "recorded: {recorded}");
+        let mut left: Accounts = serde_json::from_slice(&accounts::encode_leaving(&path, &leaving, &sam.id).unwrap()).unwrap();
+        left.active_by_service.clear();
+        assert_eq!(in_use(&left), sam.id, "recorded: {recorded}");
+        assert_eq!(left.get(&sam.id).unwrap().last_used, 0, "recorded: {recorded}");
+    }
+}
+
+/// The service uses Sam's account and used Lee's before it. Lee's row has no time once it is forgotten,
+/// and is still the next one when Sam's is gone, not Pat's, whose token is there. Lee's and Pat's last
+/// uses can also be the same, and the order of the rows then decides. A list another program wrote can
+/// have times before 0.
+#[test]
+fn a_forgotten_account_whose_last_use_has_no_room_keeps_its_place_behind_the_one_in_use() {
+    for (sam_used, lee_used, pat_used) in [(NOW, NOW - 10, NOW - 20), (NOW, NOW - 10, NOW - 10), (-10, -20, -30)] {
+        let case = format!("last uses {sam_used}, {lee_used} and {pat_used}");
+        let computer = Computer::new();
+        let store = computer.installed();
+        let [pat, lee] = ["pat", "lee"].map(|user| {
+            let person = NewAccount { service: SERVICE.to_owned(), user: user.to_owned(), ..NewAccount::default() };
+            plain_row(store.sign_in(&person, &secret("another-session"), NOW).unwrap())
+        });
+        let sam = plain_row(store.sign_in(&sam(), &secret("a-session"), NOW).unwrap());
+        let mut rows = vec![
+            Account { last_used: pat_used, ..pat.clone() },
+            Account { last_used: lee_used, ..lee.clone() },
+            Account { last_used: sam_used, ..sam.clone() },
+        ];
+        if lee_used == pat_used {
+            rows.swap(0, 1);
+        }
+        leave_room_for_the_generation_alone(&store, rows, &lee.id);
+
+        store.forget(&lee.id).unwrap();
+        let mut left = store.accounts().unwrap();
+        let times = [&sam, &lee, &pat].map(|account| left.get(&account.id).unwrap().last_used);
+        assert_eq!(times, [sam_used.max(0), 0, 0], "{case}");
+        assert_eq!(left.current_for_service(SERVICE).unwrap().id, sam.id, "{case}: the account in use");
+        left.remove_with_tombstone(&sam.id, 9).unwrap();
+        assert_eq!(left.current_for_service(SERVICE).unwrap().id, lee.id, "{case}: the next account");
+    }
+}
+
+/// Another program wrote the rows without all their fields, so not even the smallest form of the list
+/// fits. A refresh could go through once another change makes room.
+#[test]
+fn forgetting_says_so_when_the_list_has_no_room_for_a_change() {
+    let computer = Computer::new();
+    let store = computer.installed();
+    let id = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+    let list = |display: &str| {
+        format!(r#"{{"format":1,"accounts":[{{"id":"{id}","service":"{SERVICE}","user":"{USER}"}},{{"id":"other","display":"{display}"}}]}}"#)
+    };
+    let room = usize::try_from(accounts::MAX_BYTES).unwrap() - list("").len();
+    let full = list(&"x".repeat(room));
+    let path = store.path().unwrap();
+    std::fs::write(&path, &full).unwrap();
+
+    let forgotten = store.forget(&id);
+    assert!(matches!(forgotten, Err(Error::Io(_))), "{forgotten:?}");
+    assert_eq!(computer.keychain.count(), 0, "the entry is cleared all the same");
+    assert!(std::fs::read(&path).unwrap() == full.as_bytes(), "the list is as it was");
 }
 
 /// A list that only fits once the account is gone is no reason to keep the account. The next
@@ -1050,7 +1342,7 @@ fn a_session_file_does_not_replace_a_sign_in_that_lands_meanwhile() {
 }
 
 /// Another application of the folder clears its token after the earlier entry was read and before it
-/// is copied.
+/// is copied. The file's token does not take its place in the same call.
 #[test]
 fn a_session_file_goes_only_for_a_token_that_is_still_there() {
     let computer = Computer::new();
@@ -1060,8 +1352,14 @@ fn a_session_file_goes_only_for_a_token_that_is_still_there() {
     let meanwhile = || computer.portable().forget(&account.id).unwrap();
     let tokens = DuringRead { tokens: computer.keychain.clone(), entry: account.id.clone(), reads: Cell::new(0), meanwhile: Box::new(meanwhile) };
     let store = Store::at(Some(dir), tokens);
-    assert!(matches!(crate::migrate::adopt(&store, &file, NOW), Ok(Adopted::Taken(_))));
+    let adopted = crate::migrate::adopt(&store, &file, NOW);
+    assert!(matches!(adopted, Err(Error::StaleGeneration { .. })), "{adopted:?}");
     assert_eq!(store.tokens.reads.get(), 1, "a keychain can ask the person at each read");
+    assert!(file.exists());
+    assert_eq!(token(&computer.portable()), None);
+
+    assert!(matches!(crate::migrate::adopt(&store, &file, NOW), Ok(Adopted::Taken(_))));
+    assert_eq!(store.tokens.reads.get(), 1, "the folder's own entry answers");
     assert!(!file.exists());
     assert_eq!(token(&computer.portable()), some("from-file"));
 }
