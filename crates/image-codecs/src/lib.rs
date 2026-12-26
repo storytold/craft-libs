@@ -20,6 +20,8 @@ pub mod bmp_probe;
 pub mod cache;
 pub mod cicp;
 mod codecs;
+#[cfg(not(all(target_arch = "wasm32", feature = "web-lean")))]
+pub mod commodore_vdc;
 #[cfg(feature = "cms")]
 mod display;
 mod error;
