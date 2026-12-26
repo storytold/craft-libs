@@ -11,6 +11,8 @@ use egui::{Color32, Pos2};
 const SHIELD_OPACITY: f32 = 75.0;
 /// Share of the opacity kept during a gesture with Auto Adjust Opacity.
 const SHIELD_EDITING: f32 = 0.5;
+/// Share of the opacity round the selection's untouched frame, before the crop starts.
+const SHIELD_OFFERED: f32 = 0.5;
 
 /// The shield's colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, craft_ui_macros::PlainData)]
@@ -63,6 +65,11 @@ impl Default for CropShield {
     }
 }
 
+/// The Match Canvas colour of `space`: its pasteboard's colour when it has one, else `theme_canvas`.
+fn canvas_color(space: &CanvasSpace, theme_canvas: Color32) -> Color32 {
+    space.pasteboard().fill().map_or(theme_canvas, |fill| fill.0)
+}
+
 /// Paints `fill` over the canvas quad outside the convex `hole`, in screen points: the convex pieces of
 /// [`outside_pieces`] as one unfeathered mesh, so the translucent shield shows no seam where two pieces meet
 /// (photocraft#16410). The one shield painter for both crops.
@@ -103,26 +110,37 @@ impl CropShield {
     /// [`fill`](Self::fill) over the canvas colour of `space`: its pasteboard's colour when it has one, else
     /// `theme_canvas`. The one rule both crops use to pick the Match Canvas colour.
     pub fn fill_on(&self, space: &CanvasSpace, theme_canvas: Color32, editing: bool) -> Option<Color32> {
-        let canvas = space.pasteboard().fill().map_or(theme_canvas, |fill| fill.0);
-        self.fill(canvas, editing)
+        self.fill(canvas_color(space, theme_canvas), editing)
+    }
+
+    /// As [`fill_on`](Self::fill_on), round the selection's untouched frame: lighter, whatever Auto Adjust Opacity says,
+    /// and never opaque, as Show Cropped Area counts from the start of the crop.
+    pub(super) fn offered_on(&self, space: &CanvasSpace, theme_canvas: Color32) -> Option<Color32> {
+        self.fill_share(canvas_color(space, theme_canvas), SHIELD_OFFERED)
     }
 
     /// What to paint over the area outside the frame, `canvas` being the canvas colour and `editing` a crop drag in
     /// progress: the opaque canvas colour when Show Cropped Area is off, nothing when the shield is disabled or fully
     /// transparent, otherwise its colour at its opacity.
     pub fn fill(&self, canvas: Color32, editing: bool) -> Option<Color32> {
-        let [r, g, b, _] = canvas.to_srgba_unmultiplied();
         if !self.shows_cropped_area() {
+            let [r, g, b, _] = canvas.to_srgba_unmultiplied();
             return Some(Color32::from_rgb(r, g, b));
         }
+        self.fill_share(canvas, if self.auto_adjust && editing { SHIELD_EDITING } else { 1.0 })
+    }
+
+    /// The shield's colour at `share` of its opacity, `None` when it is disabled or fully transparent.
+    fn fill_share(&self, canvas: Color32, share: f32) -> Option<Color32> {
         if !self.enabled {
             return None;
         }
+        let [r, g, b, _] = canvas.to_srgba_unmultiplied();
         let [r, g, b] = match self.color {
             ShieldColor::MatchCanvas => [r, g, b],
             ShieldColor::Custom => self.custom_color,
         };
-        let a = self.opacity() * if self.auto_adjust && editing { SHIELD_EDITING } else { 1.0 };
+        let a = self.opacity() * share;
         let a = (a * 255.0).round().clamp(0.0, 255.0) as u8;
         (a > 0).then(|| Color32::from_rgba_unmultiplied(r, g, b, a))
     }

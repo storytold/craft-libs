@@ -137,7 +137,8 @@ struct Live {
 ///   is cancelled. An [upright](CropOverlay::upright) frame never turns: no Straighten line, and with `Turn` a drag
 ///   outside moves the frame (in image mode the image) as a drag inside does. The canvas's snapping ([`canvas_snap`]) applies to draws, moves, resizes and the Straighten line.
 /// - Look: until a drag changes the untouched default frame in image mode, the outline is dashed and no shield or
-///   guide shows. While an image-mode turn runs, a turn grid replaces the chosen guide.
+///   guide shows; a frame [from the selection](CropOverlay::from_selection) has a solid outline and a shield of half its
+///   opacity then, and no guide. While an image-mode turn runs, a turn grid replaces the chosen guide.
 /// - Keys, on a focused part, on the focused canvas or with nothing focused (the overlay holds the canvas's session,
 ///   `KeyUse::session`, before the canvas's tool): Enter applies; Escape cancels a drag, else discards; the arrows
 ///   nudge the picked part, the whole frame when no part has focus (Shift by ten). On a focused part X swaps portrait
@@ -156,6 +157,10 @@ pub struct CropOverlay<'a> {
     /// a double click inside does not apply.
     #[prop(flag)]
     default_frame: bool,
+    /// The untouched default frame is the selection's bounds: in image mode it shows with a solid outline and a light
+    /// shield, and Escape discards it.
+    #[prop(flag)]
+    from_selection: bool,
     /// The step of a Shift turn, in degrees.
     #[prop(quantity = "degrees")]
     turn_step: f64,
@@ -261,6 +266,7 @@ impl<'a> CropOverlay<'a> {
             crop,
             ratio: None,
             default_frame: false,
+            from_selection: false,
             turn_step: TURN_STEP,
             guide: None,
             guide_show: GuideShow::Auto,
@@ -333,6 +339,12 @@ impl<'a> CropOverlay<'a> {
     /// guide show and the outline is dashed (#10930).
     fn started(&self, drag: Option<&Drag>) -> bool {
         !self.default_frame || !self.image_mode || drag.is_some_and(|drag| drag.changed || matches!(drag.kind, Kind::Turn { .. } | Kind::Line { .. }))
+    }
+
+    /// The selection's untouched frame in image mode, on screen: it shows what Enter would crop to before the crop has
+    /// [started](Self::started).
+    fn offers_selection(&self) -> bool {
+        self.from_selection && self.default_frame && self.image_mode && !self.hidden
     }
 
     /// A press inside the frame draws a new one: on the default frame, and anywhere while the overlay is hidden.
@@ -542,11 +554,11 @@ impl CropOverlay<'_> {
         if cx.intents().take(Intent::Submit) {
             self.report.apply = Some(CropApply::Enter);
         }
-        // Escape drops an armed Straighten first; else it discards a started crop. The untouched default frame has
-        // nothing to discard and leaves Escape to the window.
+        // Escape drops an armed Straighten first; else it discards a started crop or the selection's frame. Another
+        // untouched default frame has nothing to discard and leaves Escape to the window.
         if self.straighten && self.turns() && cx.intents().take(Intent::Cancel) {
             self.report.straighten_ended = true;
-        } else if self.started(None) && cx.intents().take(Intent::Cancel) {
+        } else if (self.started(None) || self.offers_selection()) && cx.intents().take(Intent::Cancel) {
             self.report.discard = true;
         }
         // A hidden frame is not shown to move.
