@@ -770,6 +770,19 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         self.item_layout(source, room.x, cx)
     }
 
+    /// `layout` made `bar` narrower and no higher, for rows that lie beside the scroll bar while it shows: a grid whose
+    /// tiles fill the width answers it, so the bar covers no tile. `None`, the default, leaves the bar over the end of
+    /// the rows. The items step asks for it when the rows run past the view or the bar zooms them, at most twice a pass.
+    fn layout_beside_bar(&self, _layout: &Self::ItemLayout, _bar: f32) -> Option<Self::ItemLayout> {
+        None
+    }
+
+    /// Told which layout the rows use once `layout_beside_bar` gave one: that layout, also where its rows then fit and no
+    /// scroll bar shows, or the one across the full width where the rows fit at that width. Without this call the rows
+    /// use the layout `item_layout_in_room` gave. A collection that keeps its layout for `parts` keeps this one in its
+    /// place.
+    fn layout_settled(&self, _layout: &Self::ItemLayout) {}
+
     /// Whether the layout sizes its items from their own measure: the items step measures every item at its ideal
     /// size and hands the largest to `item_layout_in_room` and `ideal_width`. The measure is kept while the items' inputs
     /// hold (the rows stamp or the source's revision, the item count, the room, the env and `dress_inputs`).
