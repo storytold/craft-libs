@@ -111,6 +111,9 @@ pub fn font_table_key<V>(parts: &BTreeMap<String, V>) -> Option<&str> {
 /// Custom XML roots kept by the package (P) or main document (D): `owner\ttype\tpart`.
 /// Their opaque bytes and related parts use the same bounded manifest as embedded objects.
 pub const CUSTOM_XML_ROOTS: &str = "wordcraft:customXml.roots";
+/// Internal passthrough key for an unresolved move-stamp index. Holds the original ZIP when
+/// available, or empty bytes if a lossless save is unavailable. Never emitted as a part.
+pub(crate) const UNRESOLVED_MOVE_STAMPS: &str = "wordcraft:moveStamps.unresolved";
 /// The original `word/settings.xml` when it holds settings the model doesn't (merged into on
 /// save by `write::settings_merge`). Not a package part: WordCraft's own bookkeeping.
 pub const SETTINGS_ORIG: &str = "wordcraft:settings.orig";
@@ -335,6 +338,9 @@ impl Package {
 
     /// Index stamped range starts even in unselected branches and unreferenced stories.
     pub(crate) fn move_stamp_counts(&self) -> Result<HashMap<String, usize>, DocxError> {
+        if !self.skipped().is_empty() {
+            return Err(DocxError::Xml("move pair index: unreadable package parts".into()));
+        }
         let mut counts = HashMap::new();
         let namespaces = craft_xml::Canonical::new(&[
             ("w", "http://schemas.openxmlformats.org/wordprocessingml/2006/main"),
@@ -353,7 +359,8 @@ impl Package {
             loop {
                 let event = match events.next() {
                     Ok(Some(event)) => event,
-                    Ok(None) | Err(craft_xml::Error::Syntax { .. }) => break,
+                    Ok(None) => break,
+                    Err(error @ craft_xml::Error::Syntax { .. }) => return Err(DocxError::Xml(format!("move pair index: {error}"))),
                     Err(error) => return Err(DocxError::Limit(format!("move pair index: {error}"))),
                 };
                 if let craft_xml::Event::Start { name, attrs } = event

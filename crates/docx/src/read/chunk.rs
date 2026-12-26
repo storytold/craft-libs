@@ -85,6 +85,11 @@ impl Reader<'_> {
         // A chunk in another format brings none: those importers record nothing yet (#6007).
         let skipped = std::mem::take(&mut doc.skipped_parts);
         self.doc.skipped_parts.extend(skipped.into_iter().map(|name| format!("{part} > {name}")));
+        // The outer original ZIP also carries the nested document's unresolved evidence.
+        let unresolved = crate::package::UNRESOLVED_MOVE_STAMPS;
+        if doc.passthrough.contains_key(unresolved) {
+            self.doc.passthrough.entry(unresolved.into()).or_default();
+        }
         let nested = std::mem::take(&mut doc.missing_pictures);
         let list_len = nested.list.len() as u64;
         for mut item in nested.list {

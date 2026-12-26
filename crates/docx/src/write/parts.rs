@@ -12,6 +12,9 @@ use crate::package::FONT_TABLE_PART;
 /// The parts of the package [`write_as`] zips, in order, `[Content_Types].xml` first: (part name
 /// without the leading `/`, bytes).
 pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions) -> Result<Vec<(String, Vec<u8>)>, DocxError> {
+    if doc.passthrough.contains_key(crate::package::UNRESOLVED_MOVE_STAMPS) {
+        return Err(DocxError::UnresolvedMoveStamps("the original package cannot be reused in the requested file format"));
+    }
     // A checkbox SDT has no radio-group semantics. Never silently turn mutually exclusive
     // choices into independently editable boxes.
     if doc.has_radio_controls() && !options.flatten_radio_controls {

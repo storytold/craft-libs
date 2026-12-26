@@ -107,8 +107,7 @@ impl Stamps {
         if !self.saw_stamp {
             return Ok(BTreeMap::new());
         }
-        // Without a complete index we can't distinguish valid pairs from ambiguous ones.
-        // Returning an empty map would let a subsequent save discard even unrelated valid stamps.
+        // Keep incomplete verification distinct from a complete index with no valid pairs.
         if self.overflow {
             return Err(DocxError::Limit("move pair index: too many story move ranges".into()));
         }

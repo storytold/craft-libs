@@ -26,7 +26,7 @@ use craft_wordmodel::props::VAlign;
 use craft_wordmodel::styles::{Style, StyleKind, TablePart};
 use craft_wordmodel::{Blocks, Document, PartKind};
 
-use crate::package::{MAX_VBA_RELATED, VBA_PROJECT_PART, VBA_RELATED, rt, zip_entries};
+use crate::package::{ContentTypes, MAX_VBA_RELATED, Package, UNRESOLVED_MOVE_STAMPS, VBA_PROJECT_PART, VBA_RELATED, rt, zip_entries};
 use crate::xml::{self, W};
 use crate::{DocxError, Flavor};
 
@@ -195,7 +195,45 @@ pub fn write_as(doc: &Document, flavor: Flavor) -> Result<Vec<u8>, DocxError> {
 
 /// Write a Word Open XML package using explicit save options.
 pub fn write_as_with_options(doc: &Document, flavor: Flavor, options: WriteOptions) -> Result<Vec<u8>, DocxError> {
+    if let Some(source) = doc.passthrough.get(UNRESOLVED_MOVE_STAMPS) {
+        return write_unresolved_move_package(doc, source, flavor, options);
+    }
     zip_entries(&write_parts(doc, flavor, options)?)
+}
+
+/// Replaying the whole original ZIP keeps the ambiguity (including unreferenced parts) intact.
+/// Rebuilding stories could remove a competing carrier or attach a stamp to new content.
+fn write_unresolved_move_package(
+    doc: &Document,
+    source: &std::sync::Arc<Vec<u8>>,
+    flavor: Flavor,
+    options: WriteOptions,
+) -> Result<Vec<u8>, DocxError> {
+    use DocxError::UnresolvedMoveStamps;
+
+    if source.is_empty() || source.len() > craft_wordmodel::kept::MAX_KEPT_BYTES {
+        return Err(UnresolvedMoveStamps("the original package is unavailable for a lossless save"));
+    }
+    if doc.settings.remove_personal_info || doc.settings.remove_date_time || options.discard_unusable_mail_merge || options.flatten_radio_controls {
+        return Err(UnresolvedMoveStamps("the original package cannot be reused with the requested save transformations"));
+    }
+    let package = Package::open(source).map_err(|_| UnresolvedMoveStamps("the original package cannot be reopened"))?;
+    let rels = package.rels("");
+    let main = rels.by_type(rt::OFFICE_DOC).filter(|r| !r.external).map_or("word/document.xml", |r| r.target.as_str());
+    let types = ContentTypes::read(&package);
+    let content_type = types.of(main).unwrap_or(Flavor::Document.main_content_type());
+    if content_type != flavor.main_content_type() || (!flavor.macros() && doc.passthrough.contains_key(VBA_PROJECT_PART)) {
+        return Err(UnresolvedMoveStamps("the original package cannot be reused in the requested file format"));
+    }
+    let mut original = crate::read::read_opened(&package, None).map_err(|_| UnresolvedMoveStamps("the original document cannot be reread"))?;
+    let Some(retained) = original.passthrough.get_mut(UNRESOLVED_MOVE_STAMPS) else {
+        return Err(UnresolvedMoveStamps("the original package no longer has an incomplete move pair index"));
+    };
+    *retained = source.clone();
+    if *doc != original {
+        return Err(UnresolvedMoveStamps("the document differs from the original package"));
+    }
+    Ok(source.as_ref().clone())
 }
 
 impl Writer<'_> {

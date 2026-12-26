@@ -2829,7 +2829,7 @@ fn stamped_destination(content: &str) -> String {
 }
 
 #[test]
-fn move_pair_stamps_fail_open_when_package_index_is_incomplete() {
+fn move_pair_stamps_preserve_evidence_when_package_index_hits_distinct_id_limit() {
     use std::fmt::Write as _;
 
     let body = stamped_move_pair(&stamped_destination(MOVE_SECOND_RUN));
@@ -2839,11 +2839,115 @@ fn move_pair_stamps_fail_open_when_package_index_is_incomplete() {
         write!(unrelated, r#"<w:moveToRangeStart w:id="{id}" w:name="other" alias:pairId="other-{id}"/>"#).unwrap();
     }
     unrelated.push_str("</w:hdr>");
-    let result = craft_docx::read(&docx(&body, &[], &[("word/unreferenced.xml", &unrelated)]));
-    let Err(craft_docx::DocxError::Limit(message)) = result else {
-        panic!("incomplete verification must reject open; opened with {:?} stamps", result.ok().map(|doc| doc.move_stamps.len()));
+    let bytes = docx(&body, &[], &[("word/unreferenced.xml", &unrelated)]);
+    check_unresolved_move_save(&bytes, &["move"]);
+}
+
+#[test]
+fn move_pair_stamps_preserve_evidence_when_story_index_hits_start_limit() {
+    let pair = stamped_move_pair(&stamped_destination(MOVE_SECOND_RUN));
+    let ordinary = r#"<w:moveToRangeStart w:id="5" w:name="ordinary"/><w:moveToRangeEnd w:id="5"/>"#.repeat(100_000);
+    let body = format!("{pair}{ordinary}");
+    check_unresolved_move_save(&docx(&body, &[], &[]), &["move"]);
+}
+
+// In-memory test inputs made from the generated move fixture above and original custom XML.
+fn deep_custom_xml(child: &str) -> String {
+    format!(r#"<data xmlns="urn:example"><{child}>abc</{child}>{}{}</data>"#, "<a>".repeat(260), "</a>".repeat(260))
+}
+
+fn check_unresolved_move_save(bytes: &[u8], linked: &[&str]) -> Vec<u8> {
+    let check = |doc: &Document| {
+        assert!(doc.move_stamps.is_empty());
+        for name in linked {
+            assert_eq!(doc.revisions.iter().filter(|r| r.move_name.as_deref() == Some(name)).count(), 2, "ordinary linkage for {name}");
+        }
     };
-    assert!(message.contains("move pair"), "{message}");
+    let doc = craft_docx::read(bytes).unwrap();
+    check(&doc);
+    let saved = craft_docx::write(&doc).unwrap();
+    assert!(unzip(&saved) == unzip(bytes), "the saved package lost or changed a source part");
+    check(&craft_docx::read(&saved).unwrap());
+    saved
+}
+
+#[test]
+fn move_pair_stamps_open_with_deep_unrelated_custom_xml() {
+    let body = stamped_move_pair(&stamped_destination(MOVE_SECOND_RUN));
+    let mut parts = unzip(&craft_docx::write(&read_body(&body)).unwrap());
+    parts.insert(
+        "word/_rels/document.xml.rels".into(),
+        text(&parts, "word/_rels/document.xml.rels")
+            .replace(
+                "</Relationships>",
+                r#"<Relationship Id="rIdCustom" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/></Relationships>"#,
+            )
+            .into_bytes(),
+    );
+    parts.insert("customXml/item1.xml".into(), deep_custom_xml("other").into_bytes());
+    let pack = |parts: &std::collections::BTreeMap<String, Vec<u8>>| zip(&parts.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect::<Vec<_>>());
+    let control = craft_docx::read(&pack(&parts)).unwrap();
+    assert_eq!(control.move_stamps.len(), 2);
+    assert_eq!(craft_docx::read(&craft_docx::write(&control).unwrap()).unwrap().move_stamps.len(), 2);
+
+    parts.insert("customXml/item1.xml".into(), deep_custom_xml("pairId").into_bytes());
+    check_unresolved_move_save(&pack(&parts), &["move"]);
+
+    let story = text(&parts, "word/document.xml");
+    let stamp = r#" cmpMove:pairId="test-pair""#;
+    assert_eq!(story.matches(stamp).count(), 2);
+    parts.insert("word/document.xml".into(), story.replacen(stamp, "", 1).into_bytes());
+    check_unresolved_move_save(&pack(&parts), &["move"]);
+
+    let plain = "<w:p><w:r><w:t>Plain text</w:t></w:r></w:p>";
+    let deep = deep_custom_xml("pairId").replacen("</a>", &format!("<story {W_NS}>{body}</story></a>"), 1);
+    let plain_doc = craft_docx::read(&docx(plain, &[("rId1", "customXml", "../customXml/item1.xml")], &[("customXml/item1.xml", &deep)])).unwrap();
+    assert!(plain_doc.move_stamps.is_empty() && plain_doc.revisions.is_empty());
+    assert_eq!(paras(&plain_doc)[0].text, "Plain text");
+}
+
+#[test]
+fn move_pair_stamps_keep_disjoint_pair_and_competing_carrier_with_incomplete_index() {
+    let pair = stamped_move_pair(&stamped_destination(MOVE_SECOND_RUN));
+    let disjoint = pair.replace(r#"w:name="move""#, r#"w:name="disjoint""#).replace("test-pair", "other-pair");
+    // Give the disjoint ranges separate IDs in the same story.
+    let disjoint = disjoint.replace(r#"w:id="1""#, r#"w:id="11""#).replace(r#"w:id="3""#, r#"w:id="13""#);
+    let body = format!("{pair}{disjoint}");
+    let competing = format!(
+        r#"<w:hdr {W_NS} xmlns:a2="urn:craft:docx:move-pair:v1"><w:moveToRangeStart w:id="5" w:name="move" a2:pairId="test-pair"/></w:hdr>"#,
+    );
+    let deep = deep_custom_xml("pairId");
+    let bytes = docx(&body, &[], &[("word/unreferenced.xml", &competing), ("customXml/item1.xml", &deep)]);
+    let saved = check_unresolved_move_save(&bytes, &["move", "disjoint"]);
+
+    // Remove only the source of the index failure. The disjoint pair can now verify, but the
+    // first pair still has a competing claim. A normal save after that rejection can't revive it.
+    let mut parts = unzip(&saved);
+    parts.remove("customXml/item1.xml");
+    let repaired = zip(&parts.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect::<Vec<_>>());
+    let doc = craft_docx::read(&repaired).unwrap();
+    let reopened = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+    for doc in [doc, reopened] {
+        assert_eq!(doc.move_stamps.len(), 2);
+        assert!(doc.move_stamps.values().all(|stamp| stamp == "other-pair"));
+    }
+}
+
+#[test]
+fn move_pair_stamps_report_when_an_edited_save_cannot_preserve_evidence() {
+    let body = stamped_move_pair(&stamped_destination(MOVE_SECOND_RUN));
+    let deep = deep_custom_xml("pairId");
+    let mut doc = craft_docx::read(&docx(&body, &[], &[("customXml/item1.xml", &deep)])).unwrap();
+    doc.core.title = "An edit".into();
+    let error = craft_docx::write(&doc).unwrap_err();
+    assert!(error.to_string().contains("cannot preserve unverified DOCX move pair evidence"), "{error}");
+}
+
+#[test]
+fn move_pair_stamps_do_not_make_the_required_story_lenient() {
+    let body = stamped_move_pair(&stamped_destination(MOVE_SECOND_RUN));
+    let invalid = format!("{body}{}{}", "<w:customXml>".repeat(260), "</w:customXml>".repeat(260));
+    assert!(matches!(craft_docx::read(&docx(&invalid, &[], &[])), Err(craft_docx::DocxError::Limit(_))));
 }
 
 #[test]

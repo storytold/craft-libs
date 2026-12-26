@@ -149,7 +149,13 @@ pub fn read(bytes: &[u8]) -> Result<Document, DocxError> {
 /// [`read`] for bytes known not to be an encrypted package; `chunks` imports alternative format
 /// chunks in formats other than WordprocessingML.
 pub(crate) fn read_package(bytes: &[u8], chunks: Option<ChunkImporter>) -> Result<Document, DocxError> {
-    read_opened(&Package::open(bytes)?, chunks)
+    let mut doc = read_opened(&Package::open(bytes)?, chunks)?;
+    if bytes.len() <= craft_wordmodel::kept::MAX_KEPT_BYTES
+        && let Some(source) = doc.passthrough.get_mut(crate::package::UNRESOLVED_MOVE_STAMPS)
+    {
+        *source = Arc::new(bytes.to_vec());
+    }
+    Ok(doc)
 }
 
 /// Read a package whose parts are already unpacked (from a zip, a Flat OPC file or a converted
@@ -373,7 +379,7 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
         let manifest = r.embedded.to_bytes();
         r.doc.passthrough.insert(EMBEDDED_PARTS.into(), Arc::new(manifest));
     }
-    r.finish_moves()?;
+    r.finish_moves();
     let links = std::mem::take(&mut r.txbx_links);
     link_text_boxes(&mut r.doc, links);
     if r.shape_ids {
@@ -463,7 +469,7 @@ impl Reader<'_> {
 
     /// Moves missing an end (a source or destination range, or its text) are plain deletions
     /// and insertions.
-    fn finish_moves(&mut self) -> Result<(), DocxError> {
+    fn finish_moves(&mut self) {
         let mut ends: HashMap<&str, u8> = HashMap::new();
         for r in &self.doc.revisions {
             if let Some(n) = r.move_name.as_deref() {
@@ -477,8 +483,15 @@ impl Reader<'_> {
                 r.move_name = None;
             }
         }
-        self.doc.move_stamps = self.moves.stamps.verified(&ok, self.pkg)?;
-        Ok(())
+        if !self.doc.passthrough.contains_key(crate::package::UNRESOLVED_MOVE_STAMPS) {
+            match self.moves.stamps.verified(&ok, self.pkg) {
+                Ok(stamps) => self.doc.move_stamps = stamps,
+                Err(error) => {
+                    log::warn!("docx: move pair stamps withheld: {error}");
+                    self.doc.passthrough.insert(crate::package::UNRESOLVED_MOVE_STAMPS.into(), Arc::default());
+                }
+            }
+        }
     }
 }
 
