@@ -502,7 +502,8 @@ pub struct TimelineRuler<'a> {
     /// The split-edit brackets.
     #[prop]
     split_marks: SplitMarks,
-    /// Scrubbing snaps to these targets (Premiere with Snap on).
+    /// Scrubbing snaps to these targets (Premiere with Snap on). Without a quantising grid, a snapped scrub proposes
+    /// the target's nearest whole frame while the snap line stays at the target time.
     #[prop]
     snap: Option<&'a SnapTargets>,
     /// What the playhead alone snaps to, and whether it does so without Shift ([`scrub_snap`](Self::scrub_snap)).
@@ -599,7 +600,8 @@ impl<'a> TimelineRuler<'a> {
 
     /// Snaps the playhead to `targets`, in place of [`snap`](Self::snap)'s: `always`, or else only while Shift is held,
     /// so it scrubs freely and stops at a cut on demand. They are what the playhead snaps to, so the playhead itself is
-    /// not among them: every one of them counts, also one at the time the playhead is on.
+    /// not among them: every one of them counts, also one at the time the playhead is on. Without a quantising grid,
+    /// a snapped scrub proposes the target's nearest whole frame while the snap line stays at the target time.
     #[must_use]
     pub fn scrub_snap(mut self, targets: &'a SnapTargets, always: bool) -> Self {
         self.scrub_snap = Some((targets, always));
@@ -793,6 +795,13 @@ impl<'a> TimelineRuler<'a> {
                 let t = time_at(axis, x, left);
                 let targets = self.targets(press.mods.shift, playhead, Moving::Playhead, axis);
                 let (to, hit) = self.settled(targets.as_deref(), t, tolerance, axis, SweepSnap::CellStart);
+                // Keep snapped scrubs on whole frames when no quantising grid is active, so a host that stores its
+                // playhead on frames does not trigger `CancelReason::HostChanged`. The snap line keeps the target time.
+                let to = if hit.is_some() && !self.snap.is_some_and(SnapTargets::quantises) {
+                    axis.format.rate.snap_nearest(to).max(Tick::ZERO)
+                } else {
+                    to
+                };
                 self.snapped = hit;
                 cx.propose(to);
             }
