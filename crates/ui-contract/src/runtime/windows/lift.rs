@@ -335,15 +335,24 @@ pub(super) fn drop_closed_owners(ctx: &Context) {
 
 /// Whether a lifted layer shown in this root frame has a topmost window.
 pub(super) fn has_topmost_window(ctx: &Context) -> bool {
+    any_shown(ctx, |record| !record.is_hidden() && record.stood_at == Some(egui::WindowLevel::AlwaysOnTop))
+}
+
+/// Whether the window of a lifted layer shown in this root frame still has to come in front, or has a focus that its
+/// owner has not been asked to take back.
+pub(super) fn waits(ctx: &Context) -> bool {
+    let owes_focus = |record: &Record| !record.lift_focused && record.facts.is_some_and(|facts| facts.focus_reported);
+    any_shown(ctx, |record| record.lift_restack_owed || owes_focus(record))
+}
+
+/// Whether `test` holds for the window of a lifted layer shown in this root frame.
+fn any_shown(ctx: &Context, test: impl Fn(&Record) -> bool) -> bool {
     let frame = pass::root_frame_nr(ctx);
     let shown: Vec<_> = shared(ctx, |shared| {
         let lifts = &shared.lifts;
         lifts.shown.iter().filter(|lift| lifts.stands(lift, frame)).map(|lift| lift.window).collect()
     });
-    shown.into_iter().any(|window| {
-        PerViewport::<Record>::with_existing(ctx, window, |record| !record.is_hidden() && record.stood_at == Some(egui::WindowLevel::AlwaysOnTop))
-            .unwrap_or(false)
-    })
+    shown.into_iter().any(|window| PerViewport::<Record>::with_existing(ctx, window, |record| test(record)).unwrap_or(false))
 }
 
 /// Whether any lifted-layer state belongs to `owner`.
@@ -727,12 +736,23 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     if open.opacity < 1.0 && on_screen {
         areas::clip_layer_out(ctx, open.layer, open.rect);
     }
+    // The system's report is of this frame, and `away` of the last root pass.
+    let waits = crate::runtime::frame::external_modal_open(ctx) || shared(ctx, |shared| shared.system_active == Some(false));
     // Coming in front of its own app's windows would put it in front of the active app's as well.
-    if covered && !away && !PerViewport::<Record>::with(ctx, window, |record| record.lowered) {
-        let level = PerViewport::<Record>::with(ctx, window, |record| {
-            record.in_front_since = Some(frame);
-            record.stood_at.unwrap_or(egui::WindowLevel::AlwaysOnTop)
-        });
+    let restack = PerViewport::<Record>::with(ctx, window, |record| {
+        if opens {
+            record.lift_restack_owed = false;
+        }
+        // `covered` lasts one frame, so a restack that has to wait is owed.
+        record.lift_restack_owed |= covered && waits;
+        if away || waits || record.lowered || !(covered || record.lift_restack_owed) {
+            return None;
+        }
+        record.lift_restack_owed = false;
+        record.in_front_since = Some(frame);
+        Some(record.stood_at.unwrap_or(egui::WindowLevel::AlwaysOnTop))
+    });
+    if let Some(level) = restack {
         viewports::restack(ctx, window, level);
         // A lift above this one whose body ran earlier in the pass comes in front of it in the next frame.
         raw_input::request_repaint_of(ctx, owner);
@@ -743,12 +763,16 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         shared(ctx, |shared| shared.lifts.focus_until = until);
     }
     // The keys belong to the owner. A press may give the window the focus, and macOS gives it to a window that appears:
-    // an owner that had the focus takes it back, in the same frame where the window appears in it.
+    // an owner that had the focus takes it back, in the same frame where the window appears in it. The focus would bring
+    // the owner over a native dialog or another app. A focus the window gets meanwhile goes back once the dialog is
+    // closed and the system no longer reports the app inactive.
     let (focused, before) = PerViewport::<Record>::with(ctx, window, |record| {
         let focused = record.facts.is_some_and(|facts| facts.focus_reported);
-        (focused, std::mem::replace(&mut record.lift_focused, focused))
+        let before = record.lift_focused;
+        record.lift_focused = focused && (before || !waits);
+        (focused, before)
     });
-    if !facts.minimized && ((focused && !before) || (opens && os_of(ctx) == Os::Mac && facts.focus_reported)) {
+    if !facts.minimized && !waits && ((focused && !before) || (opens && os_of(ctx) == Os::Mac && facts.focus_reported)) {
         act(ctx, owner, WindowAction::Focus);
     }
 }

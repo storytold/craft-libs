@@ -50,6 +50,15 @@ The scan reads each file's table directory and its `name`, `OS/2` and `fvar` tab
 
 Each face (`FaceInfo`) has its family and style, legacy family and style, family names in other languages, full name, PostScript name, weight, width, italic, a named instance's axis settings, `fsType`, the OS/2 code page bits, its file and index, and its source. Each named instance of a variable font is a face of its own.
 
+### Between launches
+
+`Catalog::set_saved_list_dir(Some(dir))`, called before the first scan, keeps a list of the scanned fonts in `dir`, so the first scan of the next launch reads only new and changed font files. Without it, every launch reads every font file.
+
+- Each launch still lists the font folders. A file's faces come from the list while the file has the same size, modification time, change time where the file system keeps one (on Windows with the `system` feature), and file number (creation time on Windows). Removed files leave the list. A file that gave no faces, or that changed during the scan or within 3 seconds before it, is read again at the next launch.
+- A list that is damaged, larger than 64 MiB or from another build of the app is not used, and the scan reads every file. So the first launch after an update reads every font file once. Confined folders are checked as they are for a file the scan reads.
+- The list holds font paths, which can include the user's name. Name a folder of the app's own data on this computer; a portable copy names its own data folder. On Unix only the user can read the file, and a list that others can read is made private again at the next launch. A drive that keeps no permissions can't protect it. On Windows it has the folder's permissions.
+- The list is replaced in one step after a scan that found a change, once lookups no longer wait for that scan. Several copies of one app can share a folder. Apps with different font folders each need their own.
+
 ## Lookup
 
 - `families()` and `styles(family)`.
@@ -65,6 +74,7 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 - The first scan runs on first use, or on a background thread after `scan_in_background`. Lookups wait for it.
 - Lookups read an immutable snapshot, so a rescan never blocks them.
 - `load_family` reads a family's files once. Other threads asking for the same family wait and share the result; other families load at the same time. Faces of one file share its bytes (`Arc<[u8]>`).
+- `load_faces_within(faces, max)` loads several faces, each file within a byte limit. It opens the resource fork of a Mac suitcase font once for all its faces, where `load`, `load_within` and `load_single` open it for each face. All of them read the fork's list of fonts and only the fonts asked for. `load_family` loads its faces this way.
 - If `load` cannot read a regular font file, it can reuse bytes still held for the requested face's indexed file version. The cache stores a new read only when the file metadata matches before and after the read.
 - `set_confined_dirs` names folders whose fonts are read only from inside them. The scan and the loads check each font file of such a folder again once it is open, so a file or folder replaced by a link after it was listed gives no font from outside. The `manifest.json` of a font store in such a folder is read the same way. A caller that reads a face's file itself calls `FaceInfo::open_file` in place of opening `FaceInfo::path`.
 - `add_bytes` and `add_file` add fonts from documents, downloads or the app's bundle, within `Limits`. Added faces win over installed faces of the same family and style. `remove_added` removes a source's faces, for example when a document closes.

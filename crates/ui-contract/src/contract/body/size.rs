@@ -208,6 +208,15 @@ impl<'b> BodyHooks<'b> {
         }
     }
 
+    /// Whether the container, shown in flow where `env` is its parent's, fills its width in a parent that has a width
+    /// to give. One that fills in a parent sized from its content takes its content's width (`given_axes`), so a row
+    /// that shrinks its children narrows it as it narrows a content-sized body. A container that fits its content in a
+    /// bar (`ContainerProps::content_in_bar`) still counts as given one in a bar that has its width. In a bar that
+    /// scrolls, whose room is unbounded, the bar narrows it all the same (`run::room_step`).
+    pub(super) fn takes_given_width_in(&self, props: &ContainerProps, env: &Env) -> bool {
+        self.sizing(props).fills_width() && (!matches!(props.mount, Mount::Inline) || env.gives_width())
+    }
+
     /// The height of the line an inline container that fills its height stands on, where `env` is its parent's: the
     /// line of an unwrapped row that takes its height from its content, once this pass's measuring run of the row
     /// settled it. The container's room is that height (`mount_room`), and it is given the room (`given_room`): its
@@ -498,18 +507,26 @@ impl<'b> BodyHooks<'b> {
 
     /// The least width of the regions: `ContainerProps::least_width`, and on a layer whose body is a collection the
     /// width its overlay asks for (`anchor_floor`) less the padding, within the layer's room, so a list layer is as wide
-    /// whether a run measures it or places it, whatever its rows took (an empty result too). A layer of other content
-    /// (a popover) takes its content's width once placed, its padding all round.
-    pub(super) fn least_width_of(&self, props: &ContainerProps, env: &Env, tokens: &UiTokens) -> f32 {
-        let floor = if props.collection_body { self.layer_floor(props, tokens).min(self.room.x) } else { 0.0 };
+    /// whether a run measures it or places it, whatever its rows took (an empty result too). A layer that fills its
+    /// bounds (`Overlay::fill_panel`) does so with any content. Another layer of other content (a popover) takes its
+    /// content's width once placed, its padding all round.
+    pub(super) fn least_width_of(&self, at: (&Context, Id), props: &ContainerProps, env: &Env, tokens: &UiTokens) -> f32 {
+        let fills = props.collection_body || overlay_of(props).is_some_and(|overlay| overlay.fill_width.is_some());
+        // The room holds the padding too.
+        let inside = (self.room.x - 2.0 * self.pads(props, tokens).x).max(0.0);
+        let floor = if fills { self.layer_floor(at, props, tokens).min(inside) } else { 0.0 };
         least_of(&env.tokens, props.least_width).max(props.least_points).max(floor)
     }
 
     /// The anchor floor of a layer's outer width (`anchor_floor`), as the room it leaves its regions inside the padding;
-    /// 0 outside a layer.
-    pub(super) fn layer_floor(&self, props: &ContainerProps, tokens: &UiTokens) -> f32 {
-        let floor = overlay_of(props).map_or(0.0, crate::contract::overlay::anchor_floor);
-        (floor - 2.0 * self.pads(props, tokens).x).max(0.0)
+    /// 0 outside a layer. `id` is the container.
+    pub(super) fn layer_floor(&self, (ctx, id): (&Context, Id), props: &ContainerProps, tokens: &UiTokens) -> f32 {
+        (self.outer_floor((ctx, id), props) - 2.0 * self.pads(props, tokens).x).max(0.0)
+    }
+
+    /// The least outer width the overlay of the layer `id` asks for (`anchor_floor`); 0 outside a layer.
+    pub(super) fn outer_floor(&self, (ctx, id): (&Context, Id), props: &ContainerProps) -> f32 {
+        overlay_of(props).map_or(0.0, |overlay| crate::contract::overlay::anchor_floor(ctx, id, overlay, self.shown_closed))
     }
 
     /// The width the regions ask for in a content-sized container: what they took together in this pass's measuring run.
@@ -580,7 +597,7 @@ impl<'b> BodyHooks<'b> {
                 match crate::contract::overlay::measuring_room(
                     ctx,
                     env,
-                    id,
+                    (id, self.shown_closed),
                     overlay,
                     own,
                     areas::layer_to_screen(ctx, ui.layer_id()),
@@ -588,7 +605,9 @@ impl<'b> BodyHooks<'b> {
                     rtl,
                 ) {
                     Some(side) => side.min(room),
-                    None => room,
+                    // A float that names its most width measures its body in it, or in its least width where that is
+                    // larger, as the host shows it (`overlay::placement::cap`).
+                    None => Vec2::new(overlay.most_points.map_or(room.x, |most| room.x.min(most.max(overlay.least_width(0.0)))), room.y),
                 }
             }
             // A pane as large as its content runs in the rect its caller laid out.
@@ -598,8 +617,8 @@ impl<'b> BodyHooks<'b> {
                 (_, ShowAt::Flow) => {
                     let room = crate::layout::flow_room(ui, env);
                     // A row that shrinks its children to fit gives a body among them a width: it measures and shows
-                    // in that room. A body that fills a bounded row takes the rest of it instead.
-                    let fills = self.sizing(props).fills_width() && room.x.is_finite();
+                    // in that room. A body that fills a bounded row it is given takes the rest of it instead.
+                    let fills = self.takes_given_width_in(props, env) && room.x.is_finite();
                     let cap = match env.shrink {
                         Some(crate::layout::Shrink::Apply(row)) if !fills => crate::layout::shrink_cap(ui.ctx(), row, id).map(|cap| cap.width),
                         _ => None,

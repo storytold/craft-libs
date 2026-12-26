@@ -12,6 +12,10 @@ use crate::addons::cleanup::{merge_duplicate_anchors, remove_collinear_anchors};
 use crate::boolean::{Arrangement, DEFAULT_PRECISION, Tidy, all_contours_to_path, contours_to_path, fill_bezpath, normalize_bez};
 use crate::scanline::crossings;
 
+mod stroked;
+
+use stroked::Stroked;
+
 /// Flattening/fit tolerance handed to kurbo's stroker.
 const STROKE_TOL: f64 = 1e-3;
 
@@ -171,7 +175,8 @@ fn offset_with_check<W: Fn(kurbo::Point, f64) -> bool>(
     offset_region(path, delta, join, miter_limit, within_of(path))
 }
 
-/// [`offset_with_check`] of a finite `path` with the `within` test of its own segments.
+/// [`offset_with_check`] of a finite `path` with the `within` test of its own segments. `within`
+/// alone tells whether a round join and cap would cover a point; [`Stroked`] settles the others.
 fn offset_region(
     path: &PathData,
     delta: f64,
@@ -184,32 +189,33 @@ fn offset_region(
     }
     let (closed, open): (Vec<SubPath>, Vec<SubPath>) =
         path.subpaths.iter().map(close_if_ends_meet).filter(|s| s.anchors.len() > 1).partition(|s| s.closed);
-    let closed = PathData::new(closed);
+    let (closed, open) = (PathData::new(closed), PathData::new(open));
     let d = delta.abs();
     let fill = fill_bezpath(&closed);
     let ring = if d > 0.0 { stroke_bez(&closed.to_bezpath(), 2.0 * d, Cap::Butt, join, miter_limit) } else { BezPath::new() };
-    let open_bp = if d > 0.0 && !open.is_empty() {
-        stroke_bez(&PathData::new(open).to_bezpath(), 2.0 * d, Cap::Butt, join, miter_limit)
-    } else {
-        BezPath::new()
-    };
+    let open_bp = if d > 0.0 && !open.is_empty() { stroke_bez(&open.to_bezpath(), 2.0 * d, Cap::Butt, join, miter_limit) } else { BezPath::new() };
     let parts = vec![fill, ring, open_bp];
+    let all_round = matches!(join, Join::Round) && open.is_empty();
+    let stroked = std::cell::LazyCell::new(|| Stroked::new(closed.subpaths.iter().chain(&open.subpaths), join, miter_limit));
+    let covered = |p: kurbo::Point, r: f64| within(p, r) && (all_round || stroked.covers(p, r));
     match crate::sweep_axis::turned_outlines(&parts) {
-        Some(turned) => offset_faces(turned, delta, |p, r| within(crate::sweep_axis::unturn_point(p), r)).map(crate::sweep_axis::unturn),
-        None => offset_faces(parts, delta, within),
+        Some(turned) => offset_faces(turned, delta, |p, r| covered(crate::sweep_axis::unturn_point(p), r)).map(crate::sweep_axis::unturn),
+        None => offset_faces(parts, delta, covered),
     }
 }
 
 /// The faces of the offset by `delta` from `parts` (the closed fill, the ring stroked around it and
-/// the stroke of the open subpaths, in that order), less the spurious ones that `within` finds.
-fn offset_faces(parts: Vec<BezPath>, delta: f64, within: impl Fn(kurbo::Point, f64) -> bool) -> Result<PathData, PathOpsError> {
+/// the stroke of the open subpaths, in that order), less the spurious ones. `covered(p, r)` tells
+/// whether the stroke that reaches `r` to each side of the path covers `p`.
+fn offset_faces(parts: Vec<BezPath>, delta: f64, covered: impl Fn(kurbo::Point, f64) -> bool) -> Result<PathData, PathOpsError> {
     let d = delta.abs();
     let arr = Arrangement::new_budgeted(parts.into_iter().map(|p| (p, FillRule::NonZero)).collect(), MAX_OFFSET_SEGMENT_PAIRS)?;
     let c = if delta >= 0.0 { arr.contours_covering(|c| !c.is_empty()) } else { arr.contours_covering(|c| c.contains(&0) && !c.contains(&1)) };
     // When `d` exceeds a curvature radius the stroker's inner offset inverts and its loops cancel
-    // winding, leaving faces uncovered that are really within `d` of the path. Every face of the
-    // true offset is bounded by arrangement edges, so a contour is spurious iff a point deep inside
-    // it lies closer than `d`: holes when growing, islands when insetting.
+    // winding, leaving faces uncovered that the stroke of each segment and join does cover. Every
+    // face of the true offset is bounded by arrangement edges, so a contour is spurious iff a point
+    // deep inside it is covered: holes when growing, islands when insetting. Being closer than `d`
+    // to the path is not enough, since a bevel leaves such points at a corner (vectorcraft#14834).
     // The point is taken inside the face the contour bounds, its children cut out: a point inside
     // the outer boundary alone may fall in a counter, next to the path, and drop a true island
     // (vectorcraft#12686).
@@ -229,7 +235,7 @@ fn offset_faces(parts: Vec<BezPath>, delta: f64, within: impl Fn(kurbo::Point, f
         f
     };
     let spurious: Vec<bool> = (0..contours.len())
-        .map(|i| contours[i].outer == drop_outer && deep_point(&face(i)).is_some_and(|p| within(p, d * (1.0 - 1e-4) - 1e-6)))
+        .map(|i| contours[i].outer == drop_outer && deep_point(&face(i)).is_some_and(|p| covered(p, d * (1.0 - 1e-4) - 1e-6)))
         .collect();
     if !spurious.contains(&true) {
         return Ok(all_contours_to_path(&c, &Tidy::free(DEFAULT_PRECISION)));
@@ -320,9 +326,9 @@ fn box_may_reach(b: &kurbo::Rect, p: kurbo::Point, r: f64) -> bool {
 const TREE_LEAF: usize = 8;
 
 /// A path's segments in a tree of bounding boxes, built once and searched for the segments near a point.
-struct SegmentTree {
+struct SegmentTree<S = kurbo::PathSeg> {
     /// The segments, ordered so that each leaf holds a run of them.
-    segs: Vec<(kurbo::Rect, kurbo::PathSeg)>,
+    segs: Vec<(kurbo::Rect, S)>,
     /// The nodes, each one followed by the nodes below it.
     nodes: Vec<TreeNode>,
 }
@@ -337,8 +343,8 @@ struct TreeNode {
     next: usize,
 }
 
-impl SegmentTree {
-    fn new(mut segs: Vec<(kurbo::Rect, kurbo::PathSeg)>) -> Self {
+impl<S> SegmentTree<S> {
+    fn new(mut segs: Vec<(kurbo::Rect, S)>) -> Self {
         let mut nodes = Vec::new();
         Self::split(&mut segs, 0, &mut nodes);
         Self { segs, nodes }
@@ -346,7 +352,7 @@ impl SegmentTree {
 
     /// Adds the nodes for `segs`, which start at index `start` of the whole list: past
     /// [`TREE_LEAF`] segments, halves them along the wider side of their bounds.
-    fn split(segs: &mut [(kurbo::Rect, kurbo::PathSeg)], start: usize, nodes: &mut Vec<TreeNode>) {
+    fn split(segs: &mut [(kurbo::Rect, S)], start: usize, nodes: &mut Vec<TreeNode>) {
         let empty = kurbo::Rect::new(f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
         let bounds = segs.iter().fold(empty, |u, (b, _)| u.union(*b));
         let at = nodes.len();
@@ -369,7 +375,7 @@ impl SegmentTree {
 
     /// Whether `test` holds for a segment in a leaf whose bounds [`box_may_reach`] allows. Stops at
     /// the first segment it holds for.
-    fn any_near(&self, p: kurbo::Point, r: f64, mut test: impl FnMut(&(kurbo::Rect, kurbo::PathSeg)) -> bool) -> bool {
+    fn any_near(&self, p: kurbo::Point, r: f64, mut test: impl FnMut(&(kurbo::Rect, S)) -> bool) -> bool {
         let mut i = 0;
         while let Some(n) = self.nodes.get(i) {
             if !box_may_reach(&n.bounds, p, r) {

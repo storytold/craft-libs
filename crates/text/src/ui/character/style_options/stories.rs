@@ -1,7 +1,7 @@
 //! Stories of `TextStyleOptions`: a character style with some rows included, a paragraph style and the Basic Paragraph.
 
 use super::{StyleAttribute, StyleOptionValues, TextStyleOptions};
-use crate::ui::character::{CharacterValues, Kerning, Leading, ParagraphValues, TextAlign};
+use crate::ui::character::{BaselinePosition, Caps, CharacterValues, Kerning, Leading, ParagraphValues, TextAlign};
 use craft_theme::Rgba;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
@@ -71,4 +71,36 @@ fn basic_paragraph_not_renamable(ui: &mut Ui, _: &mut StoryData) -> StoryOutput 
     let rows: Vec<StyleAttribute> = StyleAttribute::PARAGRAPH.to_vec();
     let (families, styles) = (families(), styles());
     TextStyleOptions::new("Paragraph Style Options", &values, &rows, &families, &styles).renamable(false).show(ui).into()
+}
+
+#[story(TextStyleOptions<'static>, covers = [], drive = Drive::Never)]
+fn page_of_a_character_style_dialog(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let mut values = StyleOptionValues::new("Emphasis", character_values());
+    values.included = vec![StyleAttribute::BaselineShift];
+    let (families, styles) = (families(), styles());
+    TextStyleOptions::new("Character Style Options", &values, &[StyleAttribute::BaselineShift], &families, &styles)
+        .page("Advanced Character Formats")
+        .show(ui)
+        .into()
+}
+
+#[story(TextStyleOptions<'static>, covers = [], drive = Drive::Never)]
+fn page_with_kerning_case_position_and_roman_alignment(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let rows = [
+        StyleAttribute::Size,
+        StyleAttribute::Kerning,
+        StyleAttribute::Tracking,
+        StyleAttribute::Case,
+        StyleAttribute::Position,
+        StyleAttribute::Color,
+        StyleAttribute::UprightRoman,
+    ];
+    let mut character = character_values();
+    character.caps = Some(Caps::SmallCaps);
+    character.position = Some(BaselinePosition::Normal);
+    character.upright_roman = Some(true);
+    let mut values = StyleOptionValues::new("Emphasis", character);
+    values.included = vec![StyleAttribute::Kerning, StyleAttribute::Case, StyleAttribute::UprightRoman];
+    let (families, styles) = (families(), styles());
+    TextStyleOptions::new("Character Style Options", &values, &rows, &families, &styles).page("Basic Character Formats").show(ui).into()
 }
