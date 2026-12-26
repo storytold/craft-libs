@@ -839,7 +839,8 @@ fn a_whole_only_field_commits_a_whole_number_at_a_fractional_range_end() {
         let zero = committed(-0.4..=5.0, "-3", exact);
         assert!(zero == 0.0 && zero.is_sign_positive(), "a low end above -1 commits 0, exact={exact}: {zero:?}");
         assert_eq!(committed(0.2..=0.8, "3", exact), 0.8, "no whole number to hold, exact={exact}");
-        // A low end just above zero leaves zero out.
+        // A low end just above a whole number leaves that number out.
+        assert_eq!(committed(1.0f64.next_up()..=1.8, "3", exact), 1.8, "no whole number above one, exact={exact}");
         assert_eq!(committed(f64::EPSILON..=0.8, "3", exact), 0.8, "no whole number above zero, exact={exact}");
         assert_eq!(committed(f64::EPSILON..=5.6, "-3", exact), 1.0, "past a low end just above zero, exact={exact}");
     }
@@ -6450,7 +6451,10 @@ fn a_popup_slider_removed_during_its_drag_commits_it_and_comes_back_closed() {
     use craft_behavior::EditEvent;
     use craft_ui::contract::Role;
 
-    for (restores, by_arrow) in [(false, false), (true, false), (false, true), (true, true)] {
+    // A press on the arrow of an open popup closes it and still drags the value.
+    for (restores, by_arrow, opened) in
+        [(false, false, true), (true, false, true), (false, true, false), (true, true, false), (false, true, true), (true, true, true)]
+    {
         let model = std::rc::Rc::new(Cell::new(Some(50.0)));
         let (removed, slid) = (std::rc::Rc::new(Cell::new(false)), std::rc::Rc::new(Cell::new(false)));
         let ends = std::rc::Rc::new(RefCell::new(Vec::new()));
@@ -6468,14 +6472,16 @@ fn a_popup_slider_removed_during_its_drag_commits_it_and_comes_back_closed() {
         });
         fixture.settle();
         let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        if opened {
+            fixture.click(&chevron).settle();
+        }
         let (from, by) = if by_arrow {
             (chevron.center(), Vec2::new(30.0, 0.0))
         } else {
-            fixture.click(&chevron).settle();
             let track = fixture.by_role(Role::SLIDER).first().expect("the popup slider").rect;
             (track.center(), Vec2::new(track.width() * 0.25, 0.0))
         };
-        let case = format!("restores={restores}, by arrow={by_arrow}");
+        let case = format!("restores={restores}, by arrow={by_arrow}, opened={opened}");
         fixture.drag_hold_at(from, by).settle();
         assert_eq!(slid.get(), !by_arrow, "a drag of the arrow is the field's own scrub, {case}");
         let held = model.get();

@@ -431,7 +431,7 @@ impl<V: NumberValue> Ruled<V> {
     fn held(&self, number: f64) -> f64 {
         // A whole-only field stops at the last whole number inside a fractional end. A range with no whole number in it
         // keeps its own ends.
-        let whole = self.whole_only.then(|| whole_bounds(self.rule.low, self.rule.high)).filter(|(low, high)| low <= high);
+        let whole = self.whole_only.then(|| whole_bounds(self.rule.low, self.rule.high, self.scale)).filter(|(low, high)| low <= high);
         // With exact ends, an unsnapped typed value at or past a range end keeps that exact end instead of rounding first.
         if let Some(range) = self.stored_range.as_ref().filter(|_| self.exact_ends && !self.snap && whole.is_none()) {
             if number <= self.rule.low || number >= self.rule.high {

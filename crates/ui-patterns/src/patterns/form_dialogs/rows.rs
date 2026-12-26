@@ -1261,14 +1261,20 @@ impl<'p> Pass<'p> {
                 }
             }
             let shown = slider.show(ui);
-            let value = shown.edit.events.landed().copied();
             self.unparsed |= shown.edit.unparsed;
-            let slid = shown.slid;
-            let stored = |v: f64| if slid { line.param.slid_value_at(v, places) } else { line.param.range_value_at(v, places) };
-            self.note(&shown.edit.events, |v| Some(stored(v)));
+            // A press on the slider can commit a typed number in the same pass: each part's events round by its own rule.
+            let typed_events = shown.edit.events.len() - shown.slid_events;
+            let mut events = shown.edit.events.into_iter();
+            let typed: EditEvents<f64> = events.by_ref().take(typed_events).collect();
+            let slid: EditEvents<f64> = events.collect();
+            let typed_value = |v: f64| line.param.range_value_at(v, places);
+            let slid_value = |v: f64| line.param.slid_value_at(v, places);
+            self.note(&typed, |v| Some(typed_value(v)));
+            self.note(&slid, |v| Some(slid_value(v)));
             self.alert(shown.out_of_range);
-            if let Some(v) = value {
-                self.work.set(line.key, stored(v));
+            let landed = slid.landed().map(|v| slid_value(*v)).or_else(|| typed.landed().map(|v| typed_value(*v)));
+            if let Some(value) = landed {
+                self.work.set(line.key, value);
             }
         };
         match layout {

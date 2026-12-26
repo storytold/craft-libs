@@ -197,7 +197,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             let start = self.to_shown(*range.start());
             let end = self.to_shown(*range.end());
             (rule.low, rule.high) = (start.min(end).max(rule.low), start.max(end).min(rule.high));
-            let (first, last) = whole_bounds(rule.low, rule.high);
+            let (first, last) = whole_bounds(rule.low, rule.high, scale);
             if first > last {
                 if !open || opening {
                     // An outside close can dispose of the popup before this pass sees the lost bounds.

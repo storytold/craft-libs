@@ -59,6 +59,40 @@ impl Rig {
     }
 }
 
+/// A typed number that commits in the pass of a press on the slider stays the number field's event, and the slider's own
+/// events count as the slider's.
+#[trial]
+fn a_slider_field_tells_the_sliders_events_from_a_typed_commit_in_the_same_pass() {
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::pointer::{moved, press};
+    use craft_ui::value_drag::TrackPress;
+
+    let value = Rc::new(Cell::new(1.0));
+    let parts = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (held, seen) = (Rc::clone(&value), Rc::clone(&parts));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let shown = SliderField::new("Strength", Bind::bound(&mut now), 0.0..=10.0).track_press(TrackPress::OnPress).show(ui);
+        let typed = shown.edit.events.len() - shown.slid_events;
+        let events = shown.edit.events.iter().enumerate();
+        seen.borrow_mut().push(events.filter_map(|(at, event)| event.value().map(|v| (*v, at >= typed))).collect::<Vec<_>>());
+        held.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Strength").expect("the number field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3");
+    parts.borrow_mut().clear();
+    let track = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider").rect;
+    let at = track.left_center() + Vec2::new(track.width() * 0.8, 0.0);
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE), moved(at), press(at)]).settle();
+    fixture.release_at(at).settle();
+    let parts = parts.borrow();
+    let both = parts.iter().find(|pass| pass.len() > 1).unwrap_or_else(|| panic!("one pass holds both edits: {parts:?}"));
+    assert_eq!(both.first(), Some(&(3.0, false)), "the typed 3 is the number field's: {both:?}");
+    assert!(both[1..].iter().all(|(v, slid)| *slid && *v > 5.0), "the press on the track is the slider's: {both:?}");
+}
+
 /// A value typed past the track but inside the typed range is kept, with no alert, and the slider shows the track's
 /// nearer end; one past the typed range is held to it and alerted; a drag on the slider stays on the track; with an
 /// unbounded typed range the typed value still snaps to the step.
