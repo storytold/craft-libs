@@ -23,15 +23,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
-### craft-menu: the Keyboard Shortcuts keyboard can answer the real keys and clicks
-
-- `Options::keyboard_live` (off by default) makes the drawn keyboard follow the real one. Modifiers held on the keyboard
-  count together with the pane's toggles. A key clicked, or pressed while a drawn key has the focus, also selects the
-  command it runs and brings it into view. While a shortcut is being recorded, a click on a drawn key presses it with the
-  modifiers shown.
-- `Options::keyboard_assign` (on by default) set to false leaves Assign to Selected out of the pane.
-- With the defaults, apps see no change.
-
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
@@ -1326,6 +1317,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - The Attribute filter's Locked lists a layer whose `LayerInfo::inherited_lock` is set, as its row's dimmed lock shows,
   and Not Locked leaves it out. Both went by the layer's own locks alone.
+
+### craft-menu: the Keyboard Shortcuts keyboard can answer the real keys and clicks
+
+- `Options::keyboard_live` (off by default) makes the drawn keyboard follow the real one. Modifiers held on the keyboard
+  count together with the pane's toggles. A key clicked, or pressed while a drawn key has the focus, also selects the
+  command it runs and brings it into view. While a shortcut is being recorded, a click on a drawn key presses it with the
+  modifiers shown.
+- `Options::keyboard_assign` (on by default) set to false leaves Assign to Selected out of the pane.
+- With the defaults, apps see no change.
 
 ### craft-ui-patterns: a range alert that names its bounds without the unit
 
