@@ -247,7 +247,7 @@ impl Profile {
     fn route(&self) -> Route<'_> {
         match &self.escl {
             None => Route::Native(self.native_route),
-            Some(e) => e.service.as_deref().map_or_else(|| Route::Reply(Arc::as_ptr(e)), |service| Route::Service(service, e.peer)),
+            Some(e) => e.service.as_deref().map_or(Route::Reply(Arc::as_ptr(e)), |service| Route::Service(service, e.peer)),
         }
     }
 }
