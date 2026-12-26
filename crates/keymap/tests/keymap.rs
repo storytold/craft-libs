@@ -365,6 +365,28 @@ fn twin_chords_run_the_binding_nearest_the_focus() {
     assert_eq!(ran(&Active::NONE), Some(cmd("app.zoomIn")), "elsewhere the app's chord runs");
 }
 
+/// A `+` typed with Shift alone (Shift+`=` on the US keyboard) runs the app's Shift+`=` before a focused panel's plain
+/// `=`: the plain `=` drops the Shift the person held, so it is a last resort. With no Shift+`=` or `+` bound anywhere,
+/// the plain `=` still runs, so an app that binds only `=` zooms in with Shift+`=` too.
+#[test]
+fn a_shift_typed_plus_runs_shift_equals_before_a_nearer_plain_equals() {
+    let shift_plus = KeyInput::new(Mods::SHIFT).with_typed(Key::Plus).with_physical(Key::Equals);
+    let plain_equals = KeyInput::new(Mods::NONE).with_typed(Key::Equals).with_physical(Key::Equals);
+    let ran = |defs: Vec<CommandDef>, input: &KeyInput, active: &Active| {
+        let km = Keymap::new(defs, Scopes::new().with_panel("TimeArea"), Platform::Linux);
+        let press = Press { input, repeat: false, now: 0.0, active, outer: &[] };
+        Matcher::new().press(&Layout::new(), &km, &press).map(|hit| hit.command)
+    };
+    let both = || vec![in_scope("view.zoomIn", "TimeArea", &["="]), app("tracks.expandAll", &["Shift+="])];
+    let in_area = Active::panel("TimeArea");
+    assert_eq!(ran(both(), &shift_plus, &in_area), Some(cmd("tracks.expandAll")), "the app's Shift+= wins over the panel's =");
+    assert_eq!(ran(both(), &plain_equals, &in_area), Some(cmd("view.zoomIn")), "a plain = still runs the panel's =");
+    let only_equals = || vec![app("view.zoomIn", &["="])];
+    assert_eq!(ran(only_equals(), &shift_plus, &Active::NONE), Some(cmd("view.zoomIn")), "only = bound: Shift+= runs it");
+    let scoped_equals = vec![in_scope("view.zoomIn", "TimeArea", &["="])];
+    assert_eq!(ran(scoped_equals, &shift_plus, &in_area), Some(cmd("view.zoomIn")), "only the panel's = bound: Shift+= runs it");
+}
+
 /// Of the panels around the focused one, the nearer one's binding runs, whatever the catalog order: a 3D view's F
 /// inside a window whose F cycles the screen mode frames the view.
 #[test]

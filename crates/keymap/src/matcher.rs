@@ -127,8 +127,9 @@ struct Match<'a> {
 
 /// The chords one press can run, most specific first: the chord with the Shift the layout dropped kept (rule 3's
 /// exception), the layout's candidates, then, where the keymap takes them as one key ([`DeleteKeys::OneKey`]), Delete
-/// and Backspace standing for each other.
-struct Chords(Vec<Chord>, Chord);
+/// and Backspace standing for each other. Chords from the index in the third field on are last resorts, tried only
+/// when no chord before them is bound in any scope.
+struct Chords(Vec<Chord>, Chord, usize);
 
 impl Chords {
     /// `None` when the press names no key.
@@ -143,6 +144,14 @@ impl Chords {
             chords.retain(|chord| *chord != kept);
             chords.insert(0, kept);
         }
+        // A `+` typed with Shift alone is Shift+`=` on the US keyboard. The layout's plain `=` for it drops the Shift the
+        // person held, so it is a last resort: a narrower scope's `=` (a time area's Zoom In) does not run before the
+        // app's Shift+`=`, and an app that binds only `=` still zooms in with Shift+`=`.
+        let lax = Chord::new(Mods::NONE, Key::Equals);
+        let last_resort = input.mods == Mods::SHIFT && meant == Chord::new(Mods::NONE, Key::Plus) && chords.contains(&lax);
+        if last_resort {
+            chords.retain(|chord| *chord != lax);
+        }
         if keymap.delete_keys() == DeleteKeys::OneKey {
             let twins: Vec<Chord> = chords
                 .iter()
@@ -154,7 +163,11 @@ impl Chords {
                 .collect();
             chords.extend(twins);
         }
-        Some(Chords(chords, meant))
+        let primary = chords.len();
+        if last_resort {
+            chords.push(lax);
+        }
+        Some(Chords(chords, meant, primary))
     }
 
     /// The chord the press means ([`Layout::resolve`]).
@@ -164,11 +177,18 @@ impl Chords {
 
     /// The chord whose binding is nearest the focus ([`Scopes::rank_nested`](crate::Scopes::rank_nested)), pressed twice
     /// when `double`; of chords bound at the same rank, the first. A twin of the press (`+` beside `=`) bound in an
-    /// outer scope does not beat the focused panel's own binding of the press.
+    /// outer scope does not beat the focused panel's own binding of the press. A last resort runs only when no other
+    /// chord is bound.
     fn find(&self, m: &Match<'_>, double: bool) -> Option<Hit> {
+        let (primary, last_resorts) = self.0.split_at(self.2);
+        self.find_in(primary, m, double).or_else(|| self.find_in(last_resorts, m, double))
+    }
+
+    /// [`find`](Self::find) among `chords`.
+    fn find_in(&self, chords: &[Chord], m: &Match<'_>, double: bool) -> Option<Hit> {
         let first = self.first();
         let mut best: Option<(u8, Chord, Lookup)> = None;
-        for &chord in &self.0 {
+        for &chord in chords {
             let Some((rank, lookup)) = m.keymap.ranked_lookup(&chord, double, m.active, m.outer, m.accept) else { continue };
             if best.as_ref().is_none_or(|(nearest, _, _)| rank < *nearest) {
                 best = Some((rank, chord, lookup));

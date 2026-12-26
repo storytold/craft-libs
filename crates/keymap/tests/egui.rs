@@ -36,3 +36,14 @@ fn modifiers_convert_to_egui_and_back_on_every_platform() {
         assert!(matches(&c, key, &mods, platform), "{text} on {platform:?}");
     }
 }
+
+/// As `matches` documents: a binding on `=` matches `+` with or without Shift, and a binding on `+` matches Shift+`=`.
+#[test]
+fn zoom_keys_match_with_and_without_shift() {
+    let shift = Modifiers { shift: true, ..Modifiers::NONE };
+    for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
+        assert!(matches(&chord("="), ::egui::Key::Plus, &shift, platform), "= binding, Shift and + on {platform:?}");
+        assert!(matches(&chord("="), ::egui::Key::Plus, &Modifiers::NONE, platform), "= binding, + on {platform:?}");
+        assert!(matches(&chord("+"), ::egui::Key::Equals, &shift, platform), "+ binding, Shift and = on {platform:?}");
+    }
+}
