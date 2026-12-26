@@ -7,7 +7,7 @@ use crate::contract::overlay::Trigger;
 use crate::contract::{Access, MemoProps, MemoView, Name, Outbox, PaintUi, Props as _, Role, Show as _, ShowContainer as _};
 use crate::docking::group::{GroupGrip, SHOW_HIDDEN, ShowHidden};
 use crate::docking::{ColumnArrow, DockWords, DragUnit, GroupDrag, PanelKey, PanelSpec};
-use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow};
+use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow, entry_rows};
 use crate::runtime::env::Label;
 use crate::runtime::memory::{sub, with_shown};
 use craft_behavior::PartKey;
@@ -28,16 +28,20 @@ pub(in crate::docking) type ColumnRowsFn<'a> = &'a dyn Fn() -> Vec<PanelRow>;
 pub(in crate::docking) struct BarRecord {
     /// The user asked to collapse (`true`) or expand (`false`) the column.
     pub(in crate::docking) iconic: Option<bool>,
-    /// The dock row picked in the column menu.
+    /// The bar's own dock row picked in the column menu.
     pub(in crate::docking) picked: Option<GroupItem>,
+    /// The dock row of the host's picked in the column menu.
+    pub(in crate::docking) after_picked: Option<GroupItem>,
 }
 
 /// What the user did on a column bar, as its view sends it.
 enum BarEvent {
     /// A double click on the band: collapse (`true`) or expand (`false`) the column.
     Iconic(bool),
-    /// A dock row of the column menu.
+    /// A dock row of the column menu that is the bar's own.
     Picked(GroupItem),
+    /// A dock row of the column menu that is one of the host's.
+    AfterPicked(GroupItem),
     /// A drag of the column started on the band.
     DragStarted,
 }
@@ -130,6 +134,7 @@ pub(in crate::docking) fn show_bar<P: Clone + Hash + Send + Sync + 'static>(
         match event {
             BarEvent::Iconic(iconic) => record.iconic = Some(iconic),
             BarEvent::Picked(item) => record.picked = Some(item),
+            BarEvent::AfterPicked(item) => record.after_picked = Some(item),
             // The column's extent goes on the drag here, outside the view, whose measuring runs see no extent: a
             // collapsed column's drag floats it collapsed with its icons under the pointer.
             BarEvent::DragStarted => {
@@ -185,29 +190,33 @@ fn column_bar<P: Clone + Hash + Send + Sync + 'static>(props: &mut BarProps<'_, 
     if held.double_pressed {
         props.sent.send(BarEvent::Iconic(props.expanded));
     }
-    let collapse = (props.arrow == ColumnArrow::Collapse).then(|| PanelRow::Item(crate::contract::Entry::new(GroupItem::CollapseToIcons, toggle)));
-    let auto = PanelRow::Item(
-        crate::contract::Entry::new(GroupItem::AutoCollapse, Label::from(menu_words.panel_auto_collapse.as_str().to_owned()))
-            .checked(props.auto_collapse),
-    );
-    let rows: Vec<_> = collapse.into_iter().chain([auto]).collect();
+    let collapse = (props.arrow == ColumnArrow::Collapse).then(|| crate::contract::Entry::new(GroupItem::CollapseToIcons, toggle));
+    let auto = crate::contract::Entry::new(GroupItem::AutoCollapse, Label::from(menu_words.panel_auto_collapse.as_str().to_owned()))
+        .checked(props.auto_collapse);
+    let own: Vec<_> = collapse.into_iter().chain([auto]).collect();
     let (ctx, owner) = (ui.ctx().clone(), held.response.id);
     let hidden_id = sub(owner, SHOW_HIDDEN);
     let show_hidden = with_shown(&ctx, owner, hidden_id, |shown: &mut ShowHidden| shown.0);
     let menu = Menu::new(Label::from(words.panels.as_str().to_owned())).opened_by(&held.response, Trigger::Context).show(ui, |ui, _| {
-        let mut rows = rows.clone();
-        rows.extend(after.into_iter().flat_map(|after| after()));
-        PanelMenu::new(Vec::new(), rows).show_hidden(show_hidden).show(ui)
+        // The bar's own rows and the host's report apart: only the bar's own are no panel's.
+        let own_picked = entry_rows(ui, &own).and_then(|at| own.get(at)).and_then(crate::contract::Entry::value).copied();
+        let rows = after.into_iter().flat_map(|after| after()).collect();
+        (own_picked, PanelMenu::new(rows, Vec::new()).show_hidden(show_hidden).show(ui))
     });
     // Show All Menu Items keeps the menu open, with every row from the next pass on; a closed menu hides them again.
     let open = menu.output.closed.is_none();
-    let show_all = menu.inner.is_some_and(|shown| open && (show_hidden || shown.show_all));
+    let show_all = menu.inner.is_some_and(|(_, shown)| open && (show_hidden || shown.show_all));
     if show_all != show_hidden {
         with_shown(&ctx, owner, hidden_id, |shown: &mut ShowHidden| shown.0 = show_all);
         ctx.request_repaint();
     }
-    if let Some(item) = menu.inner.and_then(|shown| shown.picked) {
-        props.sent.send(BarEvent::Picked(item));
+    if let Some((own_picked, shown)) = menu.inner {
+        if let Some(item) = own_picked {
+            props.sent.send(BarEvent::Picked(item));
+        }
+        if let Some(item) = shown.picked {
+            props.sent.send(BarEvent::AfterPicked(item));
+        }
     }
     // The grip takes no room in flow; the run covers the band, so the pointer over it runs it again.
     ui.expand_to_include_rect(band);

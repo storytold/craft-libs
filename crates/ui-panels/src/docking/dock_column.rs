@@ -142,8 +142,10 @@ pub struct DockColumnOutput<P> {
     pub placed: Rect,
     /// The user asked to collapse the column to icons (`true`); the host sets `Column::iconic`.
     pub iconic: Option<bool>,
-    /// The dock row the user picked in the column menu.
+    /// The dock row the user picked in the column menu from the bar's own rows.
     pub picked: Option<GroupItem>,
+    /// The dock row the user picked in the column menu from the host's rows ([`DockColumn::column_menu_after`]).
+    pub after_picked: Option<GroupItem>,
     /// The groups whose height the user changed this pass, each named by its first panel, with the new height. Where the
     /// column scrolls ([`DockColumn::saved_height_floors`]) the last open group is not named: it fills the column.
     pub resized: Vec<(P, f32)>,
@@ -212,7 +214,8 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     auto_collapse: bool,
     /// The rows the host puts at the end of the menu of the column's own bar, whose first row then has the name it has
     /// in the tab menu (Collapse to Icons, Expand Panels). A column that does not collapse shows none. Command rows run by
-    /// themselves; the rows are built only while the menu is open.
+    /// themselves; a dock row comes back in [`DockColumnOutput::after_picked`]. The rows are built only while the menu
+    /// is open.
     #[prop]
     column_menu_after: Option<ColumnRowsFn<'a>>,
     /// The window edge the column's dock sits on; the column's inner edge faces away from it.
@@ -338,6 +341,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
         .output;
         output.iconic = bar.iconic.or(output.iconic);
         output.picked = bar.picked;
+        output.after_picked = bar.after_picked;
         output
     }
 
@@ -752,6 +756,7 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             placed: cx.rect,
             iconic: self.collapse.then_some(true),
             picked: None,
+            after_picked: None,
             resized: self.resized,
             width: self.width,
             dividing: self.dividing,

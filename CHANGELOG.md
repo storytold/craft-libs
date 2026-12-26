@@ -11,7 +11,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Panels, as in the tab and icon menus. The double arrow keeps its name. A column that does not collapse, as a
   toolbar's, keeps its menu, and so does every column with the option off.
 - `DockColumn::column_menu_after` and `IconicColumn::column_menu_after` give the rows to a column shown without a
-  `DockArea`.
+  `DockArea`. A dock row picked among them comes back in the new `after_picked` of `DockColumnOutput` and
+  `IconicColumnOutput`, apart from the bar's own rows in `picked`; `DockArea` holds it to the host's hold on the first
+  panel.
 
 ### craft-pathops: a merged face has one anchor where a curve is cut at its top
 

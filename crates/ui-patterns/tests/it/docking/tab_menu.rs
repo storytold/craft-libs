@@ -436,11 +436,16 @@ impl DockPanels<usize> for ClosesAndHides {
 
     fn tab_rows(&mut self, _: &usize) -> Vec<PanelRow> {
         let hidden = PanelRow::Submenu(Label::from(HOST_ROW), Vec::new());
-        vec![PanelRow::Item(Entry::new(GroupItem::ClosePanel, Label::from("Host Close"))), PanelRow::Hidden(Box::new(hidden))]
+        vec![
+            PanelRow::Item(Entry::new(GroupItem::ClosePanel, Label::from("Host Close"))),
+            PanelRow::Item(Entry::new(GroupItem::AutoCollapse, Label::from("Host Auto"))),
+            PanelRow::Hidden(Box::new(hidden)),
+        ]
     }
 
     fn dock_command_enabled(&self, _: &usize, command: craft_ui::docking::DockCommands) -> bool {
-        !(self.held && command == craft_ui::docking::DockCommands::ClosePanel)
+        use craft_ui::docking::DockCommands;
+        !(self.held && matches!(command, DockCommands::ClosePanel | DockCommands::AutoCollapse))
     }
 }
 
@@ -454,10 +459,12 @@ fn a_column_bar_s_host_rows_can_be_revealed_and_obey_the_host_s_hold() {
         let dock = Node::dock(DockEdge::Start, vec![column]);
         let root = Node::split(Axis::X, SplitSize::FixedFirst(EXPANDED_COLUMN), dock, Node::tabs(vec![2], 0));
         let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
-        let (shared, specs) = (Rc::clone(&workspace), Tracked::new(Specs::default()));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (shared, specs, taken) = (Rc::clone(&workspace), Tracked::new(Specs::default()), Rc::clone(&events));
         let mut fixture = Fixture::new(move |ui| {
             let mut shown = shared.borrow().clone();
-            DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut ClosesAndHides { held }, option_on()).show(ui);
+            let out = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut ClosesAndHides { held }, option_on()).show(ui);
+            taken.borrow_mut().extend(out.events);
             *shared.borrow_mut() = shown;
         });
         fixture.room(Vec2::new(1200.0, 600.0)).settle();
@@ -478,5 +485,17 @@ fn a_column_bar_s_host_rows_can_be_revealed_and_obey_the_host_s_hold() {
         fixture.click(&close).idle(3);
         let open = workspace.borrow().layout().panels().contains(&&0);
         assert_eq!(open, held, "the host's Close closes the first panel unless the host holds it");
+
+        // The host's own Auto-Collapse row obeys the hold too, while the bar's own row of that name does not.
+        events.borrow_mut().clear();
+        right_click(&mut fixture, bar);
+        let host_auto = fixture.by_label("Host Auto").expect("the host's Auto-Collapse row");
+        fixture.click(&host_auto).idle(3);
+        assert_eq!(events.borrow().contains(&DockEvent::ToggleAutoCollapse), !held, "the host's row obeys the hold");
+        events.borrow_mut().clear();
+        right_click(&mut fixture, bar);
+        let own_auto = fixture.by_label("Auto-Collapse Iconic Panels").expect("the bar's own row");
+        fixture.click(&own_auto).idle(3);
+        assert!(events.borrow().contains(&DockEvent::ToggleAutoCollapse), "the bar's own row runs whatever the host holds");
     }
 }

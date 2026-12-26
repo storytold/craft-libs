@@ -218,8 +218,11 @@ pub struct IconicColumnOutput<P> {
     /// In [`IconicMode::Rail`], the panel whose icon the user chose to bring to the front of its group; the host
     /// makes it its group's active panel.
     pub front: Option<P>,
-    /// The dock row the user picked in the column menu.
+    /// The dock row the user picked in the column menu from the bar's own rows.
     pub picked: Option<GroupItem>,
+    /// The dock row the user picked in the column menu from the host's rows
+    /// ([`column_menu_after`](IconicColumn::column_menu_after)).
+    pub after_picked: Option<GroupItem>,
     /// The row the user picked in an icon's menu, with that icon's panel: one of the host's rows
     /// ([`icon_menu`](IconicColumn::icon_menu)), Expand Panels (Collapse to Icons beside a rail's expanded column) or
     /// Auto-Collapse Iconic Panels.
@@ -403,8 +406,8 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     #[prop]
     icon_menu_after: Option<IconRowsFn<'a, P>>,
     /// The rows the host puts at the end of the menu of the column's own bar, whose first row then has the name it has
-    /// in the tab menu (Collapse to Icons, Expand Panels). Command rows run by themselves; the rows are built only while
-    /// the menu is open.
+    /// in the tab menu (Collapse to Icons, Expand Panels). Command rows run by themselves; a dock row comes back in
+    /// [`IconicColumnOutput::after_picked`]. The rows are built only while the menu is open.
     #[prop]
     column_menu_after: Option<ColumnRowsFn<'a>>,
     /// Whether the host lets a dock command run on the icon's panel: `false` greys the column's own row for it in the
@@ -1138,6 +1141,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             iconic,
             front: self.front,
             picked: self.record.picked,
+            after_picked: self.record.after_picked,
             icon_picked: self.icon_picked,
             width: self.width,
             flyout: self.flyout,

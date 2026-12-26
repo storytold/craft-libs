@@ -1265,6 +1265,8 @@ impl<P: Clone> Shift for Divided<P> {
 struct ColumnWork<P> {
     iconic: Option<bool>,
     picked: Option<GroupItem>,
+    /// The row of the host's picked in the column menu.
+    after_picked: Option<GroupItem>,
     /// The row picked in an icon's menu of an iconic column, with that icon's panel.
     icon_picked: Option<(P, GroupItem)>,
     resized: Vec<(P, f32)>,
@@ -3919,6 +3921,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             ColumnWork {
                 iconic: output.iconic,
                 picked: output.picked,
+                after_picked: output.after_picked,
                 icon_picked: output.icon_picked,
                 resized: Vec::new(),
                 width,
@@ -3942,6 +3945,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 let work = ColumnWork {
                     iconic: output.iconic,
                     picked: output.picked,
+                    after_picked: output.after_picked,
                     icon_picked: output.icon_picked,
                     resized: Vec::new(),
                     width: None,
@@ -4131,7 +4135,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.report.sources.extend(dividers);
             }
             let width = output.width.map(|width| width - inset);
-            ColumnWork { iconic: output.iconic, picked: output.picked, icon_picked: None, resized: output.resized, width, flyout: None }
+            ColumnWork {
+                iconic: output.iconic,
+                picked: output.picked,
+                after_picked: output.after_picked,
+                icon_picked: None,
+                resized: output.resized,
+                width,
+                flyout: None,
+            }
         };
         self.column_work(column, work);
     }
@@ -4149,12 +4161,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.report.actions.extend(action.into_iter().map(Proposed::from));
         }
         if let Some(item) = work.picked {
-            match item {
-                // The bar's own rows are no panel's: a hold on the first panel does not stop them.
-                GroupItem::CollapseToIcons | GroupItem::AutoCollapse => self.run_item(first, item),
-                // Any other row is one of the host's for the first panel.
-                _ => self.pick(first, item),
-            }
+            // The bar's own rows are no panel's: a hold on the first panel does not stop them.
+            self.run_item(first, item);
+        }
+        if let Some(item) = work.after_picked {
+            // A row of the host's is the first panel's, as in its tab menu, even where it repeats one of the bar's own.
+            self.pick(first, item);
         }
         if let Some((panel, item)) = work.icon_picked {
             self.pick(&panel, item);
@@ -4514,7 +4526,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.report.fitted.extend(shown_size_edit(window, &anchor, &opening, (fitted, chrome)));
             // The sides of a collapsed window set its column's width, as a docked collapsed column's inner edge does.
             if let Some(width) = output.collapsed_width {
-                let work = ColumnWork { iconic: None, picked: None, icon_picked: None, resized: Vec::new(), width: Some(width), flyout: None };
+                let work = ColumnWork {
+                    iconic: None,
+                    picked: None,
+                    after_picked: None,
+                    icon_picked: None,
+                    resized: Vec::new(),
+                    width: Some(width),
+                    flyout: None,
+                };
                 self.column_work(&window.column, work);
             }
             // The OS close of a native window arrives here as well, also where the title row offers no Close.
