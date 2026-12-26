@@ -43,6 +43,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
   opened, or the system passed the focus through another window as it closed, every menu closed with it. Apps change
   nothing.
+- A submenu or another popup window that closes while a native dialog (`FrameInput::external_modal`) is open leaves the
+  focus where it is. It also gives no focus to a minimized window or, on Windows, to one that a minimized owner hides.
+- On Windows, a window that an app opens with egui itself and gives an owner (`ViewportBuilder::with_owner`) counts as
+  hidden while that owner is minimized: a closing popup does not give it the focus, and the palettes it owns hide.
 
 ### craft-ui-contract: a held key toggles something in a list once
 
