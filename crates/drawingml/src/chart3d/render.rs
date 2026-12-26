@@ -362,10 +362,8 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                     let x = (a + std::f64::consts::FRAC_PI_2).rem_euclid(std::f64::consts::TAU);
                     if x > std::f64::consts::PI { x - std::f64::consts::TAU } else { x }
                 };
-                let (start, mut end) = if rel(lo_a) < rel(hi_a) { (lo_a, hi_a) } else { (hi_a, lo_a) };
-                while end < start {
-                    end += std::f64::consts::TAU;
-                }
+                let (start, end) = if rel(lo_a) < rel(hi_a) { (lo_a, hi_a) } else { (hi_a, lo_a) };
+                let end = if end < start { end + std::f64::consts::TAU } else { end };
                 let band_a = if spec.horizontal { lo_a } else { hi_a };
                 // The far/back sliver of the curved wall, from the silhouette to the back center.
                 // It shares the rim's depth with the cap, so it is pushed first.
