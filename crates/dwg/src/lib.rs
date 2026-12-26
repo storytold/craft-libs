@@ -738,6 +738,7 @@ mod native {
                     mb(out.buf.len() as u64),
                     mb(limits.max_dxf_bytes as u64)
                 ));
+                notes.extend(code_page_note(bytes));
                 return Ok((add_header_vars_binary(out.buf, &doc.header), notes));
             }
         }
@@ -753,6 +754,10 @@ mod native {
             });
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
+        // Every code page reads ASCII text alike, so only other text can have been misread.
+        if !out.buf.is_ascii() {
+            notes.extend(code_page_note(bytes));
+        }
         Ok((add_purge_preventers(add_header_vars(out.buf, &doc.header), &doc, limits.max_dxf_bytes), notes))
     }
 
@@ -1425,6 +1430,21 @@ mod native {
             assert!(limited.exceeded);
         }
         Ok(())
+    }
+
+    /// The note on a DWG before 2007 (from then on text is Unicode) that stores a code page index
+    /// with no known meaning, whose text acadrust reads as Windows-1252. acadrust's own warning
+    /// is not in the read's statistics, and it gives none for R12, so the index is read here.
+    fn code_page_note(dwg: &[u8]) -> Option<String> {
+        let at = match dwg.get(..6)? {
+            b"AC1006" | b"AC1009" | b"AD1009" => 0x3f9,
+            version if version < b"AC1021".as_slice() => 0x13,
+            _ => return None,
+        };
+        let index = u16::from_le_bytes(dwg.get(at..)?.first_chunk().copied()?);
+        (!acadrust::io::dxf::code_page::dwg_code_page_is_known(index)).then(|| {
+            format!("DWG: the file's code page (number {index}) is not known; its text was read as Windows-1252, so accented and non-Latin letters may be wrong")
+        })
     }
 
     /// Most record types named in the skipped-records note.
@@ -6147,6 +6167,49 @@ mod tests {
         dxf.extend_from_slice(extra);
         dxf.extend_from_slice(b"\r\n  0\r\nENDSEC\r\n  0\r\nEOF\r\n");
         dxf
+    }
+
+    /// A DWG before 2007 whose code page index has no known meaning still opens, and a note says
+    /// its text is a guess. No note for a known code page, for text every code page reads alike,
+    /// or from 2007 on, where the text is Unicode.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn an_unknown_code_page_is_noted_and_the_file_still_opens() {
+        const UNKNOWN: u16 = 77;
+        let read_signed = |version, text: &str, index: Option<u16>, signature: Option<&[u8; 6]>| {
+            let mut doc = acadrust::CadDocument::new();
+            doc.version = version;
+            doc.header.code_page = "ANSI_1252".into();
+            doc.add_entity(acadrust::EntityType::Text(acadrust::Text::with_value(text, acadrust::Vector3::ZERO))).unwrap();
+            let mut dwg = acadrust::DwgWriter::write_to_vec(&doc).unwrap();
+            if let Some(signature) = signature {
+                dwg[..6].copy_from_slice(signature);
+            }
+            if let Some(index) = index {
+                let r12 = version == acadrust::DxfVersion::AC1009;
+                let at = if r12 { 0x3f9 } else { 0x13 };
+                dwg[at..at + 2].copy_from_slice(&index.to_le_bytes());
+                if r12 {
+                    // The R12 header is checked against its CRC, which ends it.
+                    let end = if dwg[0x11] == 204 { 0x6bb } else { 0x6bd };
+                    let crc = acadrust::io::dwg::crc::crc16(acadrust::io::dwg::crc::CRC16_SEED, &dwg[..end]);
+                    dwg[end..end + 2].copy_from_slice(&crc.to_le_bytes());
+                }
+            }
+            let (dxf, notes) = dwg_to_dxf_noted(&dwg, Limits::DEFAULT).unwrap();
+            assert!(dxf.windows(4).any(|w| w == b"Plan"), "{version:?}: the text was not read");
+            notes.into_iter().filter(|n| n.contains("code page")).collect::<Vec<_>>()
+        };
+        let read = |version, text: &str, index| read_signed(version, text, index, None);
+        use acadrust::DxfVersion::{AC1009, AC1015, AC1018, AC1024};
+        for version in [AC1009, AC1015, AC1018] {
+            let notes = read(version, "Plan \u{e3}", Some(UNKNOWN));
+            assert!(matches!(notes.as_slice(), [n] if n.contains(&UNKNOWN.to_string())), "{version:?}: {notes:?}");
+            assert!(read(version, "Plan \u{e3}", None).is_empty(), "{version:?}: a known code page");
+            assert!(read(version, "Plan", Some(UNKNOWN)).is_empty(), "{version:?}: ASCII text");
+        }
+        assert!(read(AC1024, "Plan \u{e3}", Some(UNKNOWN)).is_empty(), "Unicode text");
+        assert_eq!(read_signed(AC1009, "Plan \u{e3}", Some(UNKNOWN), Some(b"AD1009")).len(), 1, "the other signature of R12");
     }
 
     /// The kept version replaces only the `$ACADVER` value; everything else stays byte for byte.
