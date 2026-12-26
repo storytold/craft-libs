@@ -51,6 +51,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `Layout::block_record` and `DimAssoc::dimension` are no longer the record's owner. A record without a subclass marker
   gave its first group 330, and a LAYOUT with a marker but no 330 after it gave its dictionary; that one now gives `None`.
 
+### craft-mesh: a PLY point cloud keeps the name of its texture
+
+- `ply::write_binary` writes the `TextureFile` comment for a scene without faces too. The name was left out and the call
+  returned no error.
+- A `texture_file` for a point cloud without a UV for every point is an error, as it is for faces. An app that writes
+  such a cloud passes `None`.
+
 ### craft-dxf: a table style keeps its true colors
 
 - `TableStyle::read` takes the true colors of a TABLESTYLE for the text (group 420), the fill (421) and the borders
