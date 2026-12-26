@@ -5,7 +5,7 @@ use craft_behavior::{CancelReason, CanvasView, EditEvent};
 use craft_draw::ui::{ArtboardEvent, ArtboardTool};
 use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::primitives::Draw;
-use craft_ui::testing::{ToolFixture, trial};
+use craft_ui::testing::{ToolFixture, pointer, trial};
 use egui::Vec2;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -54,6 +54,14 @@ impl CanvasTool for Driven {
 
     fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
 
+    fn takes_every_move(&self) -> bool {
+        self.tool.takes_every_move()
+    }
+
+    fn autoscrolls(&self) -> bool {
+        self.tool.autoscrolls()
+    }
+
     fn command_form(&self) -> ToolPath {
         ToolPath::Command("the Artboard tool")
     }
@@ -76,7 +84,8 @@ fn shown(placing: Option<Size>) -> Shown {
 }
 
 /// While placing, a click on the pasteboard reports a board of the placing size at the click in whole pixels, and a drag
-/// still draws; with no placing size a click reports nothing under Photoshop's rules.
+/// still draws; with no placing size a click hands over to the app's move tool (photocraft#33116). A drag that comes
+/// back to its start is no click: it places nothing and hands nothing over.
 #[trial]
 fn placing_puts_a_board_at_a_click_and_a_drag_still_draws() {
     let size = Size::new(180.0, 240.0);
@@ -103,7 +112,81 @@ fn placing_puts_a_board_at_a_click_and_a_drag_still_draws() {
 
     placing.set(None);
     fixture.press_at(at).release_at(at);
-    assert!(log.borrow().is_empty(), "a click with no placing size reports nothing: {:?}", log.borrow());
+    let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
+    assert!(matches!(events.as_slice(), [ArtboardEvent::HandOffClick { .. }]), "a click with no placing size hands over: {events:?}");
+
+    // Along one axis, so the drag draws no board on its way.
+    fixture.press_at(at).move_to(at + Vec2::new(60.0, 0.0));
+    fixture.move_to(at).release_at(at);
+    let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
+    assert!(!events.iter().any(|event| matches!(event, ArtboardEvent::HandOffClick { .. })), "a drag back to its start is no click: {events:?}");
+
+    // The same out-and-back inside one frame: the host would give a tool that takes only the last move the press point.
+    fixture.press_at(at);
+    fixture.fixture().frame(vec![pointer::moved(at + Vec2::new(60.0, 0.0)), pointer::moved(at)]);
+    fixture.release_at(at);
+    let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
+    assert!(
+        !events.iter().any(|event| matches!(event, ArtboardEvent::HandOffClick { .. })),
+        "a drag back to its start within a frame is no click: {events:?}"
+    );
+
+    // Diagonally, so the drag draws a board on its way: the run it began is closed, not left open.
+    fixture.press_at(at);
+    fixture.fixture().frame(vec![pointer::moved(at + Vec2::new(60.0, 40.0)), pointer::moved(at)]);
+    fixture.release_at(at);
+    let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
+    assert!(matches!(events.first(), Some(ArtboardEvent::Draw(EditEvent::Begin { .. }))), "the excursion began a board: {events:?}");
+    assert!(matches!(events.last(), Some(ArtboardEvent::Draw(EditEvent::Cancel { .. }))), "the board is cancelled at the release: {events:?}");
+    assert!(!events.iter().any(|event| matches!(event, ArtboardEvent::HandOffClick { .. })), "no click: {events:?}");
+
+    // While placing, a drag back to its start places nothing either.
+    placing.set(Some(size));
+    fixture.press_at(at);
+    fixture.fixture().frame(vec![pointer::moved(at + Vec2::new(60.0, 40.0)), pointer::moved(at)]);
+    fixture.release_at(at);
+    let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
+    assert!(matches!(events.last(), Some(ArtboardEvent::Draw(EditEvent::Cancel { .. }))), "the board is cancelled: {events:?}");
+    assert!(!events.iter().any(|event| matches!(event, ArtboardEvent::Place { .. })), "a drag back to its start places no board: {events:?}");
+}
+
+/// The host takes every move of a pasteboard press, so a press in the band at the canvas edge that only jitters inside
+/// the click slop does not ask the app to scroll; a drag past the slop does.
+#[trial]
+fn a_click_near_the_canvas_edge_does_not_scroll_the_view() {
+    use craft_ui::canvas::{Canvas, ToolHost, tool_pass};
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::runtime::access::Role;
+    use craft_ui::testing::Fixture;
+
+    let driven = Driven { tool: ArtboardTool::new(), placing: Rc::new(Cell::new(None)), log: Rc::new(RefCell::new(Vec::new())) };
+    let tool = Rc::new(RefCell::new(driven));
+    let scrolls = Rc::new(Cell::new(0_usize));
+    let (hosted, seen) = (Rc::clone(&tool), Rc::clone(&scrolls));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+        let mut reply = None;
+        let _ = Canvas::new("Document").view(view).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *hosted.borrow_mut()));
+            }
+        });
+        seen.set(seen.get() + usize::from(reply.unwrap_or_default().past_edge.is_some()));
+    });
+    fixture.settle();
+    let canvas = fixture.by_role(Role::CANVAS)[0].rect;
+    // Inside the edge band, off the corner.
+    let at = egui::Pos2::new(canvas.right() - 8.0, canvas.center().y);
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+    fixture.frame(vec![pointer::moved(at + Vec2::new(1.0, 0.0))]).frame(vec![pointer::moved(at)]);
+    assert_eq!(scrolls.get(), 0, "a press that stays inside the click slop never scrolls");
+    fixture.frame(vec![pointer::release(at)]).frame(Vec::new());
+
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+    fixture.frame(vec![pointer::moved(at + Vec2::new(20.0, 0.0))]);
+    assert!(scrolls.get() > 0, "a drag past the slop into the band scrolls");
+    fixture.frame(vec![pointer::release(at + Vec2::new(20.0, 0.0))]).frame(Vec::new());
 }
 
 /// Over the pasteboard the cursor is the crosshair with the tool's board icon, the hotspot on the crosshair's centre;

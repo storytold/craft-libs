@@ -21,6 +21,7 @@ use egui::Pos2;
 ///   nothing. Esc cancels the drag; Cmd held is the app's momentary Move tool (`ToolHost::momentary`).
 /// - Under [`ArtboardRules::move_by_label`] a press inside a board off its [`content`](ArtboardItem::content) reports
 ///   `HandOff` and keeps the press open with nothing more to do, so the app's move tool, made current, takes its drag.
+///   A click on the pasteboard, outside placing, reports `HandOffClick`: that tool's click.
 /// - Illustrator's rules add: Shift-drag on the pasteboard is a marquee that selects the boards it touches, a click on
 ///   an object outside the boards reports `FitObject`, Esc with no drag reports `Leave`.
 /// - With the canvas focused and no board part focused, the arrows, Delete and Enter act on the selection by the same
@@ -52,6 +53,10 @@ struct Drag {
     press: Pos2,
     start: Point,
     at: Point,
+    /// The pressed point unsnapped and the modifiers held there: what a click hands over.
+    click: (Point, Mods),
+    /// The pointer went past the click slop during the press: no click, wherever it ends.
+    left: bool,
 }
 
 impl ArtboardTool {
@@ -186,13 +191,21 @@ impl CanvasTool for ArtboardTool {
             let label = label(&cx.words::<ArtboardToolWords>().new_board);
             Some(Run::new(self.fresh(), label, Rect::from_origin_size(at, (0.0, 0.0))))
         };
-        self.drag = Some(Drag { run, press: pointer.pos, start: at, at });
+        let unsnapped = cx.space().map_or(at, |space| space.view.to_doc(pointer.pos));
+        self.drag = Some(Drag { run, press: pointer.pos, start: at, at, click: (unsnapped, pointer.mods), left: false });
         ToolAction::Claimed
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(at) = Self::point(pointer, cx) else { return };
         let Some(mut drag) = self.drag.take() else { return };
+        // The host hands this tool every move of a press (`takes_every_move`), those inside the click slop too: the
+        // pointer that never left the press leaves the drag as it was.
+        if !drag.left && pointer.pos.distance(drag.press) <= cx.slop {
+            self.drag = Some(drag);
+            return;
+        }
+        drag.left = true;
         drag.at = at;
         if let Some(rect) = Self::drawn(&drag, cx.slop, pointer.pos)
             && let Some(run) = drag.run.as_mut()
@@ -225,14 +238,36 @@ impl CanvasTool for ArtboardTool {
                 }
             }
             _ => {
-                // A click with no drag: place a board while placing, else the product's fit rule.
-                if let (Some(size), true) = (self.placing, on_board_press) {
+                if drag.left {
+                    // A pointer that left the press and came back inside the slop is no click and no board: close the
+                    // run it may have begun on the way (a run that never began closes with nothing).
+                    if let Some(run) = drag.run {
+                        self.events.extend(run.cancel(CancelReason::Dismissed).map(ArtboardEvent::Draw));
+                    }
+                } else if let (Some(size), true) = (self.placing, on_board_press) {
+                    // A click with no drag: place a board while placing, else the product's rule.
                     self.events.push(ArtboardEvent::Place { rect: Rect::from_origin_size(drag.start.round(), size) });
                 } else if self.rules.fit_object {
                     self.events.push(ArtboardEvent::FitObject { at: drag.start });
+                } else if self.rules.move_by_label && self.placing.is_none() {
+                    let (at, mods) = drag.click;
+                    self.events.push(ArtboardEvent::HandOffClick { at, mods });
                 }
             }
         }
+    }
+
+    /// A press on the pasteboard takes every move, so a pointer that goes past the click slop and comes back within one
+    /// frame is still no click; the host's click distance alone would miss it.
+    fn takes_every_move(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// The view scrolls for a pointer in the edge band only once the pointer has left its press: the host delivers the
+    /// moves inside the click slop as drags (`takes_every_move`), and a click near the canvas edge must not shift the
+    /// document. The host asks after `drag`, so `left` is up to date.
+    fn autoscrolls(&self) -> bool {
+        self.drag.as_ref().is_none_or(|drag| drag.left)
     }
 
     fn cancel(&mut self, reason: CancelReason, _cx: &mut ToolContext<'_>) {
