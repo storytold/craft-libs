@@ -257,6 +257,13 @@ pub(super) fn in_f32_range(value: f64, range: Option<&RangeInclusive<f64>>) -> O
     (rounded.is_finite() && (low..=high).contains(&rounded)).then_some(rounded)
 }
 
+/// Whether `step` is a whole number of at least one, up to the rounding error of a unit conversion (25.4 cm is
+/// 9.999999999999998 in).
+fn is_whole_grid(step: f64) -> bool {
+    let whole = step.round();
+    whole.is_finite() && whole >= 1.0 && (step - whole).abs() <= 1e-12 * step.abs()
+}
+
 /// `value` rounded to `decimals` decimal places.
 pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
     let Ok(decimals) = i32::try_from(decimals) else { return value };
@@ -428,8 +435,11 @@ impl<V: NumberValue> Ruled<V> {
     }
 
     fn held(&self, number: f64) -> f64 {
+        // A whole-only field does not snap to a fractional step: the snap would round a typed fraction a first time, so
+        // 12.49 by 0.25 would commit 13.
+        let snaps = self.snap && (!self.whole_only || is_whole_grid(self.rule.step));
         // With exact ends, an unsnapped typed value at or past a range end keeps that exact end instead of rounding first.
-        if let Some(range) = self.stored_range.as_ref().filter(|_| self.exact_ends && !self.snap) {
+        if let Some(range) = self.stored_range.as_ref().filter(|_| self.exact_ends && !snaps) {
             if number <= self.rule.low || number >= self.rule.high {
                 return self.rule.settle(number);
             }
@@ -442,7 +452,7 @@ impl<V: NumberValue> Ruled<V> {
             Some(decimals) if self.truncate => truncate_to(number, decimals),
             _ => number,
         };
-        let snapped = if self.snap { self.rule.snap(number) } else { number };
+        let snapped = if snaps { self.rule.snap(number) } else { number };
         self.rule.settle(self.decimals.map_or(snapped, |decimals| round_to(snapped, decimals)))
     }
 

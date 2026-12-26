@@ -476,7 +476,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// on the field opens the slider.
     #[prop(flag)]
     popup_slider_focus_stop: bool,
-    /// A typed value goes to the nearest multiple of the step when it commits.
+    /// A typed value goes to the nearest multiple of the step when it commits. A [`whole_only`](Self::whole_only)
+    /// field does so only when the step is a whole number.
     #[prop]
     snap_typed: bool,
     /// Keep typed numbers in the draft until the field commits. Scrubbing, sliders and steps still edit as they move.
@@ -552,7 +553,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     offset_precision: OffsetPrecision,
     /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
     /// reported like one past the range ([`NumberOutput::out_of_range`]): it commits rounded to the nearest whole
-    /// number, half away from zero, then held to the range. The Enter that commits a reported value stays with the
+    /// number, half away from zero, then held to the range. Typed values do not snap to a fractional step
+    /// (`snap_typed`), which would round them a first time. The Enter that commits a reported value stays with the
     /// field, so an enclosing dialog's default button waits until the host has shown its alert.
     #[prop]
     whole_only: bool,

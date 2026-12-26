@@ -2570,9 +2570,8 @@ impl StackDialog for HostedParamDialog {
         let centre = if measuring { self.centre } else { self.centre.take() };
         let mut dialog = (self.build)(&mut self.fields);
         self.rows.apply(&mut dialog);
-        if self.presets.is_some() {
-            self.preset_rows = every_param(dialog.params.clone(), &dialog.tabs).into_owned();
-        }
+        // Kept without presets too: the host may set them and read the current one before the next pass.
+        self.preset_rows = every_param(dialog.params.clone(), &dialog.tabs).into_owned();
         dialog.extra_buttons.retain(|(id, _)| self.rows.actions.iter().find(|(key, _)| key == id).is_none_or(|(_, shown)| *shown));
         for param in dialog.params.to_mut().iter_mut().chain(dialog.tabs.iter_mut().flat_map(|tab| &mut tab.params)) {
             param.own_drafts(self.id);

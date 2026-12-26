@@ -1275,6 +1275,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Param::refuse_typed_decimal` applies to a range row without a popup slider too (`SliderField::refuse_typed_decimal`).
   Such a row used to ignore the option.
 
+### craft-ui-widgets: a whole-only field does not snap a typed value to a fractional step
+
+- A `whole_only` number field with `snap_typed` and a step that is not a whole number commits a typed fraction to the
+  nearest whole number. It used to snap to the step first, so 12.49 by 0.25 committed 13. The same holds for
+  `SliderField::whole_only` and `Param::whole_only_inline_range`. Keys, the wheel and drags keep the step.
+
 ### craft-ui-patterns: a remembered, preset or automation-set range number is stored as an edit stores it
 
 - A range row with `Param::decimals` stores a remembered value, a preset's value and a value from `set_param_field` at

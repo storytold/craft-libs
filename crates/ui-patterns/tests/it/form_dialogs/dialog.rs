@@ -2411,6 +2411,14 @@ fn an_inline_range_row_rounds_a_typed_fraction_with_the_alert_and_signs_a_positi
     fixture.settle();
     typed_enter(&mut fixture, "12.5");
     assert_eq!(alerts.get(), 0, "a row that is not whole-only raises no alert for a fraction");
+
+    // A fractional step does not round the typed fraction a first time (12.4 to 12.5, then to 13).
+    let quarters = Param::new("hue", "Hue", ParamKind::range(-180.0, 180.0, 0.0, Default::default())).step(0.25);
+    let (mut fixture, answered, _) = opacity_row(quarters.whole_only_inline_range(), "en");
+    fixture.settle();
+    typed_enter(&mut fixture, "12.4");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(hue_of(&answered), Some(12.0), "the typed fraction goes to its nearest whole number");
 }
 
 // A whole-only popup slider row with no step of its own (a short range would default to a hundredth) still moves by
