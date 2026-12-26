@@ -1653,6 +1653,31 @@ fn whole_line_messages_in_one_frame_turn_each_fitted_spread() {
     assert_eq!(state.borrow().current, 0, "backward steps stop at the cover");
 }
 
+/// macOS says that a wheel sent an event and reports a slow notch as a fraction of a line, which turns a fitted page as
+/// a whole one does. A fraction from a device the system does not name still gathers.
+#[trial]
+fn a_slow_wheel_notch_turns_a_fitted_page() {
+    for (source, turns) in [(egui::MouseWheelSource::Wheel, true), (egui::MouseWheelSource::Unknown, false)] {
+        let start = state_with(|s| {
+            s.continuous = false;
+            s.fit = Fit::Page;
+        });
+        let Rig { mut fixture, state, .. } = rig_config(DemoPages::new(8), start, NavigationOptions::default(), true, false, true, |_, _| ());
+        let notch = |lines| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, lines),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source,
+        };
+        fixture.frame(vec![egui::Event::PointerMoved(pos2(450.0, 300.0))]);
+        fixture.frame(vec![notch(-0.1)]);
+        assert_eq!(state.borrow().current > 0, turns, "{source:?}: a slow notch down");
+        fixture.frame(vec![notch(0.1)]);
+        assert_eq!(state.borrow().current, 0, "{source:?}: a slow notch back");
+    }
+}
+
 #[trial]
 fn every_notch_turns_one_page_and_a_swipe_with_its_momentum_turns_once() {
     use egui::MouseWheelSource::{Momentum, Trackpad, Unknown};
