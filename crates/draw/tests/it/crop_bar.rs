@@ -18,7 +18,7 @@ struct Host {
     alerts: Vec<RangeAlert>,
 }
 
-fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
+pub(super) fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field"));
     fixture.click(&field).settle();
     fixture.key(Key::A, Modifiers::COMMAND);
