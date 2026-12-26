@@ -291,7 +291,8 @@ enum Reader {
     /// A surface with no component of its own (`resolve_global`): the key focus of the running pass.
     Global,
     /// A surface that opens no layer and keeps no focus of its own (the palette's docked face), from the window as
-    /// the key focus leaves it, without the edits the focused stop takes (`resolve_windowed`).
+    /// the key focus leaves it, without the edits the focused stop takes and with no instance around the focus
+    /// answering for an edit command (`resolve_windowed`).
     Windowed,
     /// A surface that closes before its command runs, from the window under the layer (`resolve_beneath`).
     Beneath(Id),
@@ -600,6 +601,9 @@ struct Vantage {
     edits: Option<EditSet>,
     /// Those of `edits` that do nothing now, read with them.
     inactive: Option<EditSet>,
+    /// An edit command is the app's: no instance around the focus answers for it, and it is delivered untargeted. Set
+    /// by a surface that gives up the key focus before its command runs (`windowed`).
+    app_edits: bool,
 }
 
 fn with<R>(ctx: &Context, f: impl FnOnce(&mut Board) -> R) -> R {
@@ -855,6 +859,10 @@ impl Board {
             chain.iter().rev().find(published).map(|id| Declaration::Instance(*id))
         };
         let Some(edit) = self.registry.edit_of(&command.id) else { return around() };
+        // A surface that gave up the focus has no focused part and no instance around it that answers for an edit.
+        if from.app_edits {
+            return None;
+        }
         let keys = match from.edits {
             Some(edits) => Some((edits, from.inactive.unwrap_or(EditSet::NONE))),
             None => {
@@ -1768,10 +1776,12 @@ fn beneath(ctx: &Context, layer: Id) -> Vantage {
     vantage_under(ctx, layer, focus::return_stop(ctx, layer))
 }
 
-/// The board's own vantage with the edits of the focused stop taken away: the window as a surface that gives up the
-/// focus before its command runs sees it.
+/// The board's own vantage with the edits of the focused stop taken away, and no instance around the focus answering
+/// for an edit command: the window as a surface that gives up the focus before its command runs sees it. An edit
+/// command is the app's there, with the app's state and no target; the other commands keep the instances around the
+/// focus.
 fn windowed(ctx: &Context) -> Vantage {
-    with(ctx, |board| Vantage { edits: Some(EditSet::NONE), inactive: Some(EditSet::NONE), ..board.here.clone() })
+    with(ctx, |board| Vantage { edits: Some(EditSet::NONE), inactive: Some(EditSet::NONE), app_edits: true, ..board.here.clone() })
 }
 
 /// The vantage of a component inside the menu `menu`, as it is once the menus close: from the stop focus then goes
@@ -1809,6 +1819,7 @@ fn vantage_under(ctx: &Context, layer: Id, stop: Option<(focus::StopRec, Vec<Id>
             focused: vec![(viewport, chain)],
             edits: Some(edits),
             inactive: Some(inactive),
+            app_edits: false,
         }
     })
 }
@@ -1878,7 +1889,8 @@ pub(crate) fn resolve_beneath(ctx: &Context, layer: Id, command: &CommandRef) ->
 
 /// `command` for a surface with no component of its own that opens no layer and gives up the key focus before its command
 /// runs (the palette's docked face): from the window without the edit commands the focused stop takes, so a search
-/// field's selection does not decide whether Cut or Copy is enabled.
+/// field's selection does not decide whether Cut or Copy is enabled, and without the instances around the focus that
+/// declare an edit command, so an edit command is the app's, with its state and no target.
 pub(crate) fn resolve_windowed(ctx: &Context, command: &CommandRef) -> Arc<ResolvedCommand> {
     read(ctx, Reader::Windowed, command)
 }
