@@ -135,6 +135,8 @@ pub(crate) struct Shared {
     system_command: Option<bool>,
     /// Whether the app is active as the system told it in `set_input`; `None` where it does not.
     system_active: Option<bool>,
+    /// How often `set_input` has asked the system whether the app is active.
+    activity_reports: u64,
     /// The interface zoom in `set_input`, which the root's input measured its window at: a zoom change the pass applies
     /// comes after that measurement.
     input_zoom: Option<f32>,
@@ -239,9 +241,11 @@ pub(crate) struct Shared {
     /// ([`FOCUS_HANDOFF_WAIT`]), with that window when its report of the focus ends the wait. It does not when the popup
     /// window had not reported the focus itself: the opener's report can be older than the loss to the popup window.
     focus_handoff: Option<(Option<ViewportId>, f64)>,
-    /// The windows whose popup windows closed in this frame before the focus on its way to them arrived
-    /// ([`viewport::settle_owed_focus`]).
-    focus_owed: Vec<ViewportId>,
+    /// The windows whose popup windows closed before the end of the root pass could settle where the focus goes
+    /// ([`viewport::settle_owed_focus`]), each with its popup window if that one reported the focus: it closed while the
+    /// system reported the app inactive, after that many reports ([`Shared::activity_reports`]). The focus was still on its
+    /// way to one that did not.
+    focus_owed: Vec<(ViewportId, Option<(ViewportId, u64)>)>,
     /// The popup windows that opened to take the OS focus, each with the pass time until which the focus may still be
     /// moving between it and its opener ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window closes or is no longer
     /// shown, or its wait is over. A focus the window reports does not end the wait: the window can lose it again. The
@@ -448,8 +452,12 @@ struct FocusBack {
     to: ViewportId,
     /// The pass time until which it may ([`FOCUS_HANDOFF_WAIT`]).
     due: f64,
-    /// Whether the palette took the focus already, and the return waits for a minimized window that hides `to`
-    /// ([`viewport::settle_focus_returns`]). Such a return ends once the palette no longer has the focus.
+    /// How many reports of the app's activity ([`Shared::activity_reports`]) had come when the system last told that the app
+    /// is active, as the palette was shown or in a root pass since. Only a later report of an inactive app ends the return.
+    active_at: Option<u64>,
+    /// Whether the palette took the focus already, and the return waits for a minimized window that hides `to` or for a new
+    /// report of the app's activity ([`viewport::settle_focus_returns`]). Such a return ends once the palette no longer
+    /// has the focus.
     waits: bool,
 }
 
@@ -975,6 +983,7 @@ pub(crate) fn set_input(ctx: &Context) {
         shared.system_buttons = buttons;
         shared.system_command = command;
         shared.system_active = active;
+        shared.activity_reports += 1;
         shared.input_zoom = Some(zoom);
     });
     if discard && let Some(system) = &system {
