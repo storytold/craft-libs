@@ -23,6 +23,7 @@ pub struct ArrowheadsPopover<'a> {
     value: Bind<'a, Arrowheads>,
     open: Bind<'a, bool>,
     pixels_per_inch: f64,
+    live_controls: Option<Bind<'a, bool>>,
 }
 
 /// What [`ArrowheadsPopover::show`] reports.
@@ -42,12 +43,19 @@ impl<'a> ArrowheadsPopover<'a> {
     /// The popover of `value`, open while `open` is set, in a document of `pixels_per_inch`, which sizes a length typed
     /// in inches or points.
     pub fn new(value: Bind<'a, Arrowheads>, open: Bind<'a, bool>, pixels_per_inch: f64) -> Self {
-        ArrowheadsPopover { value, open, pixels_per_inch }
+        ArrowheadsPopover { value, open, pixels_per_inch, live_controls: None }
+    }
+
+    /// Adds a host-owned live-line controls check box above Arrowheads. Without this opt-in the popover keeps
+    /// only its arrowhead rows. Changes apply through `value`; Escape closes the popover without undoing them.
+    pub fn live_controls(mut self, value: Bind<'a, bool>) -> Self {
+        self.live_controls = Some(value);
+        self
     }
 
     /// Shows the button and, while open, the popover.
     pub fn show(self, ui: &mut Ui) -> ArrowheadsOutput {
-        let ArrowheadsPopover { mut value, mut open, pixels_per_inch } = self;
+        let ArrowheadsPopover { mut value, mut open, pixels_per_inch, mut live_controls } = self;
         let env = Env::of(ui);
         let (words, units) = (env.words::<ShapeWords>(), env.units());
         let current = match value.reborrow().get() {
@@ -63,6 +71,10 @@ impl<'a> ArrowheadsPopover<'a> {
         }
         let (mut edits, mut out_of_range) = (Vec::new(), None);
         let _ = Popover::new(words.arrowheads.clone(), open.reborrowed()).opened_by(&gear).show(ui, |ui, _| {
+            if let Some(value) = live_controls.as_mut() {
+                let label = env.words::<LineControlsWords>().live_controls.clone();
+                let _ = Checkbox::new(value.reborrowed()).label(label).show(ui);
+            }
             FieldGroup::new(words.arrowheads.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
                 (edits, out_of_range) = arrow_rows(ui, &words, &units, pixels_per_inch, current, |_| {});
             });
@@ -104,4 +116,11 @@ pub(super) fn arrow_rows(
     edits.extend(concavity.map(|concavity| Arrowheads { concavity, ..value }));
     alerts.push(alert);
     (edits, alerts.into_iter().flatten().last())
+}
+
+craft_ui::words! {
+    // Separate from the existing public ShapeWords so exhaustive caller literals stay compatible.
+    struct LineControlsWords {
+        live_controls: "shape.liveControls" = "Show Line Midpoint";
+    }
 }

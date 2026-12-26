@@ -393,6 +393,8 @@ pub struct LineLook {
     pub outline: Option<[Point; 4]>,
     /// What the two ends are: box handles, or free points the host commits.
     pub ends: LineEnds,
+    /// Whether the decorative round midpoint widget is drawn. It never takes input. True by default.
+    pub midpoint: bool,
 }
 
 impl LineEnd {
@@ -408,7 +410,7 @@ impl LineEnd {
 impl LineLook {
     /// The controls of the line from `from` to `to`, with no outline, each end a box handle.
     pub fn new(from: Point, to: Point) -> Self {
-        LineLook { from, to, outline: None, ends: LineEnds::Box }
+        LineLook { from, to, outline: None, ends: LineEnds::Box, midpoint: true }
     }
 
     /// These controls with the segment-aligned box `outline`.
@@ -422,6 +424,13 @@ impl LineLook {
     #[must_use]
     pub fn ends(mut self, ends: LineEnds) -> Self {
         self.ends = ends;
+        self
+    }
+
+    /// Shows or hides only the decorative midpoint widget, keeping both end controls and any arrowhead outline.
+    #[must_use]
+    pub fn midpoint(mut self, shown: bool) -> Self {
+        self.midpoint = shown;
         self
     }
 
@@ -1835,7 +1844,9 @@ impl TransformBox<'_> {
                 Some(LINE_END.at(end.index())),
             );
         }
-        paint_widget(draw, view.to_screen(line.from.midpoint(line.to)), &style.widget, None);
+        if line.midpoint {
+            paint_widget(draw, view.to_screen(line.from.midpoint(line.to)), &style.widget, None);
+        }
     }
 
     /// A handle's `square` (a circle with round handles), filled as the state of `part` shows, or at rest without one.

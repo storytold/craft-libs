@@ -354,6 +354,50 @@ fn the_triangle_radius_is_saved_with_the_tool_settings() {
     assert_eq!((old.corner_radius, old.triangle_corner_radius), (4.0, 0.0));
 }
 
+/// The optional host setting is a normal bound check box, before the arrowhead fields; Escape keeps its edit.
+#[trial]
+fn live_line_controls_opt_in_edits_the_host_and_escape_keeps_it() {
+    let host = Rc::new(RefCell::new((false, true)));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let (open, live) = &mut *held;
+        let _ = ArrowheadsPopover::new(Bind::given(start_value()), Bind::bound(open), 72.0).live_controls(Bind::bound(live)).show(ui);
+    });
+    fixture.settle();
+    let gear = fixture.by_label("Arrowheads").expect("the gear");
+    fixture.click(&gear).settle();
+    let check = fixture.by_label("Show Line Midpoint").expect("the opted-in check box");
+    let start = fixture.by_label("Start").expect("the arrowhead Start check box");
+    assert!(check.rect.bottom() <= start.rect.top(), "the setting precedes the Arrowheads group");
+    assert_eq!(fixture.tree().toggled_of(check.node), Some(craft_behavior::Mixed::Same(true)));
+    fixture.click(&check).settle();
+    assert!(!host.borrow().1, "a pointer edit updates the host");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert!(host.borrow().1, "the focused check box also accepts the keyboard");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!host.borrow().0, "Escape closes the gear");
+    assert!(!host.borrow().1, "Escape keeps the edited tool setting");
+    let gear = fixture.by_label("Arrowheads").expect("the gear after Escape");
+    fixture.click(&gear).settle();
+    let check = fixture.by_label("Show Line Midpoint").expect("the reopened check box");
+    assert_eq!(fixture.tree().toggled_of(check.node), Some(craft_behavior::Mixed::Same(false)));
+}
+
+#[trial]
+fn ordinary_arrowhead_hosts_do_not_show_live_line_controls() {
+    let mut open = false;
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ArrowheadsPopover::new(Bind::given(start_value()), Bind::bound(&mut open), 72.0).show(ui);
+    });
+    fixture.settle();
+    let gear = fixture.by_label("Arrowheads").expect("the gear");
+    fixture.click(&gear).settle();
+    assert!(fixture.by_label("Show Line Midpoint").is_none(), "existing hosts opt into nothing");
+    assert!(fixture.by_label("Start").is_some() && fixture.by_label("Concavity").is_some(), "their arrowhead rows stay");
+}
+
 /// A Shape bar whose stroke width and Radius each keep the unit the host stores, at 300 px/in.
 struct UnitHost {
     settings: ShapeToolSettings,

@@ -2782,3 +2782,78 @@ fn a_middle_drag_over_the_box_pans_the_canvas_and_leaves_the_box() {
         assert_eq!(reported.get(), 0, "{place}: the box reports nothing");
     }
 }
+
+/// Hiding the decorative midpoint leaves the existing end handles, outline and pointer ownership intact.
+#[trial]
+fn a_live_line_can_hide_only_its_midpoint_widget() {
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    for outline in [None, Some(BoxState::from_rect(RECT).quad)] {
+        for shown in [true, false] {
+            let mut h = harness(BoxState::from_rect(RECT), |config| {
+                config.reference_point = false;
+                config.line = Some(LineLook::new(from, to).with_outline(outline).midpoint(shown));
+            });
+            let mid = h.screen(from.midpoint(to));
+            let corners = BoxState::from_rect(RECT).quad.map(|corner| h.screen(corner));
+            let shapes = h.fixture.frame_shapes();
+            let has_widget = shapes.iter().any(|shape| matches!(shape, Shape::Circle(circle) if circle.center.distance(mid) < 0.5));
+            assert_eq!(has_widget, shown, "outline {outline:?}: only the enabled midpoint is painted");
+            let has_outline = shapes.iter().any(|shape| {
+                matches!(shape, Shape::Path(path) if path.closed
+                    && path.points.len() == corners.len()
+                    && path.stroke.width > 0.0
+                    && solid(&path.stroke.color).is_some_and(|color| color.a() > 0)
+                    && path.points.iter().zip(corners).all(|(point, corner)| point.distance(corner) < 0.5))
+            });
+            assert_eq!(has_outline, outline.is_some(), "midpoint shown {shown}: only the requested outline is painted");
+            for end in [from, to] {
+                let at = h.screen(end);
+                assert!(
+                    h.fixture.frame_shapes().iter().any(|shape| { matches!(shape, Shape::Rect(square) if square.rect.center().distance(at) < 0.5) }),
+                    "both ends still paint"
+                );
+                hover(&mut h, end);
+                assert!(h.host.borrow().hovered.is_some(), "both ends still take input");
+            }
+            hover(&mut h, from.midpoint(to));
+            assert_eq!(h.host.borrow().hovered, None, "the midpoint is decorative whether shown or hidden");
+        }
+    }
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.reference_point = false;
+        config.line = Some(LineLook::new(from, to));
+    });
+    let mid = h.screen(from.midpoint(to));
+    assert!(
+        h.fixture.frame_shapes().iter().any(|shape| { matches!(shape, Shape::Circle(circle) if circle.center.distance(mid) < 0.5) }),
+        "the constructor keeps the existing default"
+    );
+}
+
+#[trial]
+fn hiding_a_live_line_midpoint_preserves_box_and_free_end_drags() {
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    for ends in [LineEnds::Box, LineEnds::Free] {
+        let run = |shown| {
+            let mut h = harness(BoxState::from_rect(RECT), |config| {
+                config.rules = free_rules();
+                config.reference_point = false;
+                config.line = Some(LineLook::new(from, to).ends(ends).midpoint(shown));
+            });
+            drag(&mut h, to, to + kurbo_vec(20.0, -10.0));
+            let host = h.host.borrow();
+            (host.state, host.events.clone(), host.line_ends.clone())
+        };
+        let (shown, hidden) = (run(true), run(false));
+        assert_eq!(shown, hidden, "{ends:?}: the midpoint visibility never changes an end gesture");
+        if ends == LineEnds::Box {
+            assert_ne!(hidden.0, BoxState::from_rect(RECT));
+            assert_eq!(hidden.1.first(), Some(&Seen::Begin));
+            assert_eq!(hidden.1.last(), Some(&Seen::Commit));
+        } else {
+            assert_eq!(hidden.0, BoxState::from_rect(RECT));
+            assert_eq!(hidden.2.first().map(|drag| drag.phase), Some(GesturePhase::Begin));
+            assert_eq!(hidden.2.last().map(|drag| drag.phase), Some(GesturePhase::Commit));
+        }
+    }
+}
