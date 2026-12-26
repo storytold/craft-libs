@@ -60,7 +60,9 @@ does), so the decoder doesn't need to know.
 - 4:2:2 chroma blocks per macroblock are top/bottom. 4:4:4 chroma blocks run TL, BL, TR, BR,
   while luma runs TL, TR, BL, BR.
 - Alpha (8- or 16-bit coding): lossless difference/run coding in raster order over each slice's
-  16 lines. The starting value is all-ones. Output is scaled to the output depth: 8-bit coding is
+  16 lines. In the last macroblock row a slice codes only its lines inside the picture (RDD 36
+  §5.3: 8 lines for a 1080-line picture); a stream that codes all 16 there decodes too. The
+  starting value is all-ones. Output is scaled to the output depth: 8-bit coding is
   bit-replicated, 16-bit coding is truncated.
 - Default output depth: 10 bits for 4:2:2 and 12 bits for 4:4:4. Any depth from 8 to 16 is
   available on request.
