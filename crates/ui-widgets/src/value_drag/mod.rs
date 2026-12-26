@@ -1,6 +1,7 @@
 //! `Slider`, `RangeSlider`, `AngleDial`, `PointPicker` and `ThumbRow`, built on `ValueDrag`.
 
 pub(crate) mod angle_dial;
+pub(crate) mod light_wheel;
 pub(crate) mod point_picker;
 pub(crate) mod range_slider;
 pub(crate) mod slider;
@@ -14,6 +15,7 @@ pub use angle_dial::{
     DialTravel,
 };
 pub use craft_behavior::{DragModifier, DragModifiers};
+pub use light_wheel::{LightWheel, LightWheelStyle};
 pub use point_picker::{Backdrop, PointDrag, PointMark, PointPicker, PointPickerLeast, PointPickerStyle, PointPickerWords, SamePoint};
 pub use range_slider::{RangeSlider, RangeSliderForm, RangeSliderStyle};
 pub use slider::{Slider, SliderCapLook, SliderFill, SliderStyle, SliderThumb, TrackPress};
