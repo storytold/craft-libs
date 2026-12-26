@@ -295,6 +295,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
 
+### craft-text: style options without include checks
+
+- `TextStyleOptions::unchecked` shows the rows without include checks: every field shows its value and takes input, and
+  an edit alone includes its attribute (photocraft#29166).
+
 ### craft-font-catalog, craft-font-manager: a family's names keep their languages, and Traditional Chinese its own
 
 - The font picker shows a family's name in the script of the interface. A Traditional Chinese interface showed the
@@ -3469,6 +3474,26 @@ Breaking (migrate as shown):
 - `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
 - Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
   could close the dialog with the value from before the edit.
+
+### craft-text: the checked style options cover the rows of a paragraph style
+
+- `TextStyleOptions::checked_entries()` reports a clamped number in the three indents and the two spaces too, and
+  `TextStyleOptionsOutput::invalid_indent` text that is no number in an indent. Over a paragraph style, Up and Down add
+  0.05 pt to a start indent in points as it is (0.5 pt with Shift), and the size keeps its usual steps and is silent
+  about text that is no number.
+- `NumberField::arrow_step(step)`: Up and Down add `step` to the value as it is, ten times that with Shift; every other
+  way to step keeps the field's own step.
+
+### craft-text: the style options can check typed values as a character style's options do
+
+- `TextStyleOptions::checked_entries()`: size and leading shown in points go down to 0.01 pt, automatic leading reads
+  "(Auto)" and takes a typed `Auto`, a typed tracking is rounded to a whole number, and Shift+Up and Shift+Down add ten to
+  a size as it is. `TextStyleOptionsOutput::out_of_range` and `invalid_size` report a clamped number and refused text for
+  the host's alerts. Without the call the editor is unchanged.
+- `NumberField::shift_adds_ten()`: Shift+Up and Shift+Down add ten steps without going to a multiple of ten first; every
+  other key steps as before.
+- An options bar's number field (`NumberField::bar_steps`) reads Ctrl from the arrow's own press, not from the modifiers
+  held when the pass ends. `Intents::take_pressed_move` (hidden from the docs) gives a move with its press's modifiers.
 
 ### craft-text: the style options editor can set kerning, case, position and Roman alignment
 

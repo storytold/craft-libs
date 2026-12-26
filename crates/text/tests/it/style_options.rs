@@ -6,12 +6,13 @@ use std::rc::Rc;
 
 use craft_behavior::EditEvent;
 use craft_text::ui::character::{
-    BaselinePosition, Caps, CharacterChange, CharacterValues, Kerning, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions,
+    BaselinePosition, Caps, CharacterChange, CharacterValues, Kerning, Leading, ParagraphChange, ParagraphValues, StyleAttribute, StyleOptionValues,
+    StyleOptionsChange, TextStyleOptions,
 };
 use craft_ui::contract::Bind;
 use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::NumberEnter;
+use craft_ui::text::{NumberEnter, RangeAlert};
 use egui::{Key, Modifiers, Rect};
 
 use super::character_invalid_entry::region_host;
@@ -233,4 +234,281 @@ fn case_position_and_roman_alignment_report_their_choice() {
         fixture.click(&check).idle(4);
         assert_eq!(state.borrow().1, Some(CharacterChange::UprightRoman(upright)));
     }
+}
+
+/// The number fields under test.
+const NUMBERS: [StyleAttribute; 5] =
+    [StyleAttribute::Size, StyleAttribute::Leading, StyleAttribute::Kerning, StyleAttribute::Tracking, StyleAttribute::BaselineShift];
+
+/// What [`numbers`] keeps: the values as edited, and every report the editor gave.
+#[derive(Default)]
+struct Numbers {
+    values: CharacterValues,
+    out_of_range: Vec<RangeAlert>,
+    invalid: Vec<RangeAlert>,
+}
+
+/// The [`NUMBERS`] of a style of size 21 with automatic leading, kept in step with the edits.
+fn numbers(checked: bool) -> (Fixture, Rc<RefCell<Numbers>>) {
+    let mut start = Numbers::default();
+    let c = &mut start.values;
+    (c.size, c.leading, c.kerning) = (Some(21.0), Some(Leading::Auto), Some(Kerning::Manual(0.0)));
+    (c.tracking, c.baseline_shift) = (Some(0.0), Some(0.0));
+    let state = Rc::new(RefCell::new(start));
+    let held = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = held.borrow_mut();
+        let mut values = StyleOptionValues::new("Emphasis", state.values.clone());
+        values.included = NUMBERS.to_vec();
+        let editor = TextStyleOptions::new("Style Options", &values, &NUMBERS, &[], &[]);
+        let out = if checked { editor.checked_entries() } else { editor }.show(ui);
+        for event in out.edits {
+            let (EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) = event else { continue };
+            match after {
+                StyleOptionsChange::Character(CharacterChange::Size(v)) => state.values.size = Some(v),
+                StyleOptionsChange::Character(CharacterChange::Leading(v)) => state.values.leading = Some(v),
+                StyleOptionsChange::Character(CharacterChange::Kerning(v)) => state.values.kerning = Some(v),
+                StyleOptionsChange::Character(CharacterChange::Tracking(v)) => state.values.tracking = Some(v),
+                StyleOptionsChange::Character(CharacterChange::BaselineShift(v)) => state.values.baseline_shift = Some(v),
+                _ => {}
+            }
+        }
+        state.out_of_range.extend(out.out_of_range);
+        state.invalid.extend(out.invalid_size);
+    });
+    fixture.host(region_host("en-US"));
+    fixture.idle(10);
+    (fixture, state)
+}
+
+fn enter(fixture: &mut Fixture, field: &str, typed: &str) {
+    let target = fixture.by_label(field).expect(field);
+    fixture.click(&target).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).idle(4);
+}
+
+/// The number the style holds for `field`.
+fn held(values: &CharacterValues, field: &str) -> Option<f32> {
+    match field {
+        "Font size" => values.size,
+        "Leading" => values.leading.and_then(|leading| if let Leading::Fixed(points) = leading { Some(points) } else { None }),
+        "Kerning" => values.kerning.and_then(|kerning| if let Kerning::Manual(number) = kerning { Some(number) } else { None }),
+        "Tracking" => values.tracking,
+        _ => values.baseline_shift,
+    }
+}
+
+#[trial]
+fn checked_entries_report_a_clamped_number_once_with_the_range_of_its_field() {
+    // Unchecked, size and leading end at 0.1 pt; every other end is the same.
+    for (field, typed, (low, high), kept, unchecked) in [
+        ("Font size", "2000", (0.01, 1296.0), 1296.0, 1296.0),
+        ("Font size", "0", (0.01, 1296.0), 0.01, 0.1),
+        ("Leading", "6000", (0.01, 5000.0), 5000.0, 5000.0),
+        ("Leading", "0", (0.01, 5000.0), 0.01, 0.1),
+        ("Kerning", "20000", (-1000.0, 10000.0), 10000.0, 10000.0),
+        ("Tracking", "-2000", (-1000.0, 10000.0), -1000.0, -1000.0),
+        ("Baseline shift", "9000", (-1296.0, 1296.0), 1296.0, 1296.0),
+    ] {
+        for checked in [true, false] {
+            let (mut fixture, state) = numbers(checked);
+            enter(&mut fixture, field, typed);
+            let state = state.borrow();
+            let ranges: Vec<(f64, f64)> = state.out_of_range.iter().map(|alert| (*alert.range.start(), *alert.range.end())).collect();
+            assert_eq!(ranges.len(), usize::from(checked), "{field} {typed}, checked {checked}: {ranges:?}");
+            assert!(ranges.iter().all(|(l, h)| (l - low).abs() < 1e-6 && (h - high).abs() < 1e-6), "{field} {typed}: {ranges:?}");
+            assert_eq!(held(&state.values, field), Some(if checked { kept } else { unchecked }), "{field} {typed}, checked {checked}");
+            assert!(state.invalid.is_empty(), "{field} {typed}");
+        }
+    }
+}
+
+#[trial]
+fn checked_entries_take_fine_points_typed_auto_and_whole_tracking() {
+    let (mut fixture, state) = numbers(true);
+    let read = |fixture: &Fixture| fixture.texts().iter().any(|text| text.text.contains("(Auto)"));
+    assert!(read(&fixture), "automatic leading reads as its name");
+    enter(&mut fixture, "Leading", "30");
+    assert_eq!(state.borrow().values.leading, Some(Leading::Fixed(30.0)));
+    assert!(!read(&fixture));
+    enter(&mut fixture, "Leading", "Auto");
+    assert_eq!(state.borrow().values.leading, Some(Leading::Auto));
+    enter(&mut fixture, "Tracking", "12.5");
+    assert_eq!(state.borrow().values.tracking, Some(13.0));
+    enter(&mut fixture, "Font size", "0.01");
+    assert_eq!(state.borrow().values.size, Some(0.01));
+    let state = state.borrow();
+    assert!(state.out_of_range.is_empty() && state.invalid.is_empty(), "values in range report nothing");
+}
+
+#[trial]
+fn checked_entries_report_text_that_is_no_size_and_keep_the_size() {
+    // "12abc" has a numeric prefix: the prefix is not committed either.
+    for typed in ["abc", "12abc"] {
+        for (checked, reports) in [(true, 1), (false, 0)] {
+            for leave in [Key::Enter, Key::Tab] {
+                let (mut fixture, state) = numbers(checked);
+                let target = fixture.by_label("Font size").expect("the size field");
+                fixture.click(&target).idle(2);
+                fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(leave, Modifiers::NONE).idle(4);
+                let state = state.borrow();
+                assert_eq!((state.values.size, state.invalid.len()), (Some(21.0), reports), "{typed:?}, checked {checked}, {leave:?}");
+            }
+        }
+    }
+}
+
+#[trial]
+fn checked_entries_step_the_size_by_ten_with_shift() {
+    let stepped = |checked: bool, keys: &[Key]| {
+        let (mut fixture, state) = numbers(checked);
+        let target = fixture.by_label("Font size").expect("the size field");
+        fixture.click(&target).idle(2);
+        for key in keys {
+            fixture.key(*key, Modifiers::SHIFT).idle(4);
+        }
+        state.borrow().values.size
+    };
+    assert_eq!(stepped(true, &[Key::ArrowUp]), Some(31.0));
+    assert_eq!(stepped(true, &[Key::ArrowDown]), Some(11.0));
+    assert_eq!(stepped(true, &[Key::ArrowDown; 3]), Some(0.01), "held at the low end");
+    assert_eq!(stepped(false, &[Key::ArrowUp]), Some(30.0), "unchecked, the next multiple of ten");
+}
+
+/// The options of a paragraph style over `kept`, its size and paragraph values, with every edit, clamp report and
+/// refused text (of the size, of an indent).
+#[derive(Default)]
+struct Paragraph {
+    size: Option<f32>,
+    kept: ParagraphValues,
+    edits: usize,
+    out_of_range: Vec<RangeAlert>,
+    invalid: Vec<&'static str>,
+}
+
+const PARAGRAPH_ROWS: [StyleAttribute; 6] = [
+    StyleAttribute::Size,
+    StyleAttribute::StartIndent,
+    StyleAttribute::EndIndent,
+    StyleAttribute::FirstLineIndent,
+    StyleAttribute::SpaceBefore,
+    StyleAttribute::SpaceAfter,
+];
+
+/// A style of size 21 with 40 pt in every indent and space, kept in step with the edits.
+fn paragraph() -> (Fixture, Rc<RefCell<Paragraph>>) {
+    let at = Some(40.0);
+    let kept =
+        ParagraphValues { start_indent: at, end_indent: at, first_line_indent: at, space_before: at, space_after: at, ..ParagraphValues::default() };
+    let state = Rc::new(RefCell::new(Paragraph { size: Some(21.0), kept, ..Paragraph::default() }));
+    let held = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = held.borrow_mut();
+        let mut values = StyleOptionValues::new("Body", CharacterValues { size: state.size, ..CharacterValues::default() });
+        values.paragraph = Some(state.kept.clone());
+        values.included = PARAGRAPH_ROWS.to_vec();
+        let out = TextStyleOptions::new("Style Options", &values, &PARAGRAPH_ROWS, &[], &[]).checked_entries().show(ui);
+        for event in out.edits {
+            let (EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) = event else { continue };
+            state.edits += 1;
+            match after {
+                StyleOptionsChange::Character(CharacterChange::Size(v)) => state.size = Some(v),
+                StyleOptionsChange::Paragraph(ParagraphChange::StartIndent(v)) => state.kept.start_indent = Some(v),
+                StyleOptionsChange::Paragraph(ParagraphChange::EndIndent(v)) => state.kept.end_indent = Some(v),
+                StyleOptionsChange::Paragraph(ParagraphChange::FirstLineIndent(v)) => state.kept.first_line_indent = Some(v),
+                StyleOptionsChange::Paragraph(ParagraphChange::SpaceBefore(v)) => state.kept.space_before = Some(v),
+                StyleOptionsChange::Paragraph(ParagraphChange::SpaceAfter(v)) => state.kept.space_after = Some(v),
+                _ => {}
+            }
+        }
+        state.out_of_range.extend(out.out_of_range);
+        state.invalid.extend(out.invalid_size.map(|_| "size"));
+        state.invalid.extend(out.invalid_indent.map(|_| "indent"));
+    });
+    fixture.host(region_host("en-US"));
+    fixture.idle(10);
+    (fixture, state)
+}
+
+const INDENTS: [&str; 3] = ["Indent left margin", "Indent right margin", "Indent first line"];
+const SPACES: [&str; 2] = ["Add space before paragraph", "Add space after paragraph"];
+
+/// The points the style holds for `field`.
+fn held_paragraph(state: &Paragraph, field: &str) -> Option<f32> {
+    let kept = &state.kept;
+    match field {
+        "Indent left margin" => kept.start_indent,
+        "Indent right margin" => kept.end_indent,
+        "Indent first line" => kept.first_line_indent,
+        "Add space before paragraph" => kept.space_before,
+        _ => kept.space_after,
+    }
+}
+
+/// storytold/photocraft#29178.
+#[trial]
+fn a_paragraph_style_reports_refused_entries_of_its_rows() {
+    for field in INDENTS.into_iter().chain(SPACES) {
+        let (mut fixture, state) = paragraph();
+        enter(&mut fixture, field, "2000");
+        assert_eq!((state.borrow().out_of_range.len(), held_paragraph(&state.borrow(), field)), (1, Some(1296.0)), "{field}");
+        enter(&mut fixture, field, "12");
+        let edits = state.borrow().edits;
+        enter(&mut fixture, field, "abc");
+        let state = state.borrow();
+        let reported: &[&str] = if INDENTS.contains(&field) { &["indent"] } else { &[] };
+        assert_eq!((state.edits, held_paragraph(&state, field)), (edits, Some(12.0)), "{field}: refused text changes nothing");
+        assert_eq!((state.out_of_range.len(), &state.invalid[..]), (1, reported), "{field}");
+    }
+}
+
+/// storytold/photocraft#29178: only the left indent has steps of its own, and the size keeps a panel's.
+#[trial]
+fn a_paragraph_style_steps_its_left_indent_finely() {
+    let stepped = |start: f32, field: &str, presses: &[(Key, Modifiers)]| {
+        let (mut fixture, state) = paragraph();
+        state.borrow_mut().kept.start_indent = Some(start);
+        fixture.idle(2);
+        let target = fixture.by_label(field).expect(field);
+        fixture.click(&target).idle(2);
+        for (key, modifiers) in presses {
+            fixture.key(*key, *modifiers).idle(4);
+        }
+        let shown = fixture.texts().iter().any(|text| text.text.contains("40.55"));
+        let state = state.borrow();
+        assert!(state.out_of_range.is_empty(), "a step at the limit is no typed value");
+        (if field == "Font size" { state.size } else { held_paragraph(&state, field) }, shown)
+    };
+    let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+    let left = "Indent left margin";
+    assert_eq!(stepped(40.0, left, &[(Key::ArrowUp, none)]).0, Some(40.05));
+    assert_eq!(stepped(40.0, left, &[(Key::ArrowUp, none), (Key::ArrowUp, shift)]), (Some(40.55), true), "both decimals show");
+    assert_eq!(stepped(40.55, left, &[(Key::ArrowDown, shift), (Key::ArrowDown, none)]).0, Some(40.0));
+    assert_eq!(stepped(1295.8, left, &[(Key::ArrowUp, shift)]).0, Some(1296.0), "held at the limit");
+    assert_eq!(stepped(40.0, "Indent right margin", &[(Key::ArrowUp, none)]).0, Some(41.0));
+    assert_eq!(stepped(40.0, "Font size", &[(Key::ArrowUp, shift)]).0, Some(30.0), "the next multiple of ten");
+}
+
+/// photocraft#29166: a paragraph style's options have no include checks.
+#[trial]
+fn unchecked_rows_take_input_without_an_include_check() {
+    let mut character = CharacterValues::default();
+    (character.size, character.underline) = (Some(12.0), Some(false));
+    let values = StyleOptionValues::new("Heading", character);
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let rows = [StyleAttribute::Size, StyleAttribute::Underline];
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TextStyleOptions::new("Style Options", &values, &rows, &[], &[]).unchecked().show(ui);
+        sink.borrow_mut().extend(out.edits.into_iter().filter(|edit| matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })));
+    });
+    fixture.idle(10);
+    assert!(fixture.by_label("Include Font size").is_none(), "no include check");
+    let size = fixture.by_label("Font size").expect("the Size field");
+    fixture.click(&size).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("20").key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(changes(&edits).last(), Some(&StyleOptionsChange::Character(CharacterChange::Size(20.0))));
+    let underline = fixture.by_label("Underline").expect("the Underline checkbox");
+    fixture.click(&underline).idle(4);
+    assert_eq!(changes(&edits).last(), Some(&StyleOptionsChange::Character(CharacterChange::Underline(true))));
 }

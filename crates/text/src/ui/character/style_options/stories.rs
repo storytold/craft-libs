@@ -104,3 +104,12 @@ fn page_with_kerning_case_position_and_roman_alignment(ui: &mut Ui, _: &mut Stor
     let (families, styles) = (families(), styles());
     TextStyleOptions::new("Character Style Options", &values, &rows, &families, &styles).page("Basic Character Formats").show(ui).into()
 }
+
+#[story(TextStyleOptions<'static>, covers = [], drive = Drive::Never)]
+fn page_of_a_paragraph_style_dialog_without_checks(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let rows = [StyleAttribute::Font, StyleAttribute::Size, StyleAttribute::Color, StyleAttribute::Underline, StyleAttribute::Align];
+    let mut values = StyleOptionValues::new("Heading", character_values());
+    values.paragraph = Some(paragraph_values());
+    let (families, styles) = (families(), styles());
+    TextStyleOptions::new("Paragraph Style Options", &values, &rows, &families, &styles).page("Basic Character Formats").unchecked().show(ui).into()
+}
