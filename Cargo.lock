@@ -1918,6 +1918,7 @@ dependencies = [
  "craft-macho",
  "craft-markdown",
  "craft-material-graph",
+ "craft-material-graph-wgpu",
  "craft-material-source",
  "craft-materialx",
  "craft-math",
@@ -3738,6 +3739,18 @@ dependencies = [
  "craft-testkit",
  "libm",
  "rayon",
+]
+
+[[package]]
+name = "craft-material-graph-wgpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "craft-material-graph",
+ "craft-testkit",
+ "log",
+ "pollster 0.4.0",
+ "wgpu",
 ]
 
 [[package]]

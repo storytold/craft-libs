@@ -206,6 +206,7 @@ craft-media-catalog = { path = "crates/media-catalog" }
 craft-media-source = { path = "crates/media-source" }
 craft-materialx = { path = "crates/materialx" }
 craft-material-graph = { path = "crates/material-graph" }
+craft-material-graph-wgpu = { path = "crates/material-graph-wgpu" }
 craft-material-source = { path = "crates/material-source" }
 craft-media-testkit = { path = "crates/media-testkit" }
 craft-midi = { path = "crates/midi" }

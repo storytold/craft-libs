@@ -261,6 +261,7 @@ craft-fill-blend = { workspace = true, optional = true }
 craft-crop-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
+craft-material-graph-wgpu = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
@@ -767,6 +768,8 @@ macho-serde = ["macho", "craft-macho/serde"]
 markdown = ["dep:craft-markdown"]
 
 material-graph = ["dep:craft-material-graph"]
+
+material-graph-wgpu = ["dep:craft-material-graph-wgpu"]
 
 material-source = ["dep:craft-material-source"]
 material-source-net = ["material-source", "craft-material-source/net"]
