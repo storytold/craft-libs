@@ -330,8 +330,8 @@ struct Marked {
     selection: Selection<usize>,
     glyph: Option<FaceCell>,
     host: Option<GlyphCell>,
-    /// Whether `host` has yet to take the highlight ([`hear`](Marked::hear)), as no list since had it. A pick of
-    /// another cell in the grid ends the wait.
+    /// Whether `host` has yet to take the highlight ([`hear`](Marked::hear)), as no list since had it. A pick in
+    /// the grid ends the wait.
     waiting: bool,
 }
 
@@ -358,7 +358,6 @@ impl Marked {
             && self.glyph.as_ref().is_none_or(|held| held.cell != cell || !held.same_glyph_in(face, revision))
         {
             self.glyph = Some(FaceCell::new(cell, face, revision));
-            self.waiting = false;
         }
     }
 
@@ -529,7 +528,7 @@ pub struct GlyphsPanel<'a> {
     #[prop]
     can_insert: bool,
     /// The host's cell (the selected character); a change selects it without overriding grid navigation. A change
-    /// the list lacks waits for a list that has it, until another cell is picked in the grid. A selected glyph id that
+    /// the list lacks waits for a list that has it, until a cell is picked in the grid. A selected glyph id that
     /// is still marked is selected again in another font, style or source revision.
     #[prop]
     marked: Option<GlyphCell>,
@@ -786,6 +785,8 @@ impl<'a> GlyphsPanel<'a> {
                     for event in shown_grid.response.events {
                         match event {
                             CollectionEvent::Activate(key) => activated = cells.get(key).copied().or(activated),
+                            // `Picked` is a pick of the cell that is highlighted already.
+                            CollectionEvent::Selection { .. } | CollectionEvent::Picked { .. } => marked.waiting = false,
                             CollectionEvent::Item(key, TilePartEvent::Action(0)) => {
                                 if let Some(&cell) = cells.get(key) {
                                     *cx.memory::<Popup>() = Popup { open: true, cell: Some(cell), cells: source.alternates(face.0, face.1, cell) };

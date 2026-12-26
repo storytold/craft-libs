@@ -241,11 +241,11 @@ fn the_highlight_stays_on_its_glyph_while_the_panel_is_closed_and_in_other_lists
     host.borrow_mut().settings.category = "Punctuation".to_owned();
     host.borrow_mut().mark = 'Ā';
     fx.frame(Vec::new()).settle();
-    let cell = fx.by_label(&name('ă')).expect("the glyph");
+    let cell = fx.by_label(&name('Ć')).expect("the glyph");
     fx.click(&cell).settle();
     host.borrow_mut().settings.category = "Entire Font".to_owned();
     fx.frame(Vec::new()).settle();
-    assert_eq!(highlighted(&fx), [name('ă')], "a later pick wins over a mark that waited");
+    assert_eq!(highlighted(&fx), [name('Ć')], "a later pick, also of the highlighted glyph, wins over a mark that waited");
 
     // A glyph id is another glyph in another font.
     let cell = fx.by_label("7, glyph 7").expect("the glyph without a character");
