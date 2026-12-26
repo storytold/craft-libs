@@ -3,6 +3,7 @@
 //! picture's place in the BLIP store, crop, alt text) and the `OfficeArtFBSE` with the BLIP
 //! embedded in it. The character 0x01 in the text points here through `sprmCPicLocation`.
 
+use crate::media::{MAX_SHOWN, MIN_SHOWN};
 use md4::Digest;
 
 /// `PICF.cbHeader`.
@@ -137,10 +138,17 @@ fn fixed(f: f32) -> u32 {
 /// of a percent, which counts the crop ([MS-DOC] §2.9.193 PICMID, `dxaGoal` and `mx`). The goal is
 /// worked out from the rounded ratio, so the two multiply back to `shown`; it is at most 22 inches.
 fn goal_and_ratio(shown: f32, cropped: f32) -> (f32, u16) {
-    let shown = if shown.is_nan() { 1.0 } else { shown.clamp(1.0, 1584.0) };
-    let kept = ((1.0 - cropped) * 1000.0).round().max(10.0);
-    let goal = (shown * 1000.0 / kept).min(1584.0);
-    (goal, (shown * 1000.0 / goal).round() as u16)
+    let shown = if shown.is_nan() { MIN_SHOWN } else { shown.clamp(MIN_SHOWN, MAX_SHOWN) };
+    // The file holds whole twips: with the ratio taken from those, a rounded goal does not put the
+    // final size under the least. A goal over 22 inches takes the next ratio that brings it under.
+    let twips = |pt: f32| (pt * 20.0).round() as u32;
+    let shown = twips(shown);
+    let kept = ((1.0 - cropped) * 1000.0).round().max(10.0) as u32;
+    let kept = kept.max((shown * 1000).div_ceil(twips(MAX_SHOWN)));
+    let goal = (shown * 1000 + kept / 2) / kept;
+    let least = (twips(MIN_SHOWN) * 1000).div_ceil(goal);
+    let ratio = ((shown * 1000 + goal / 2) / goal).max(least);
+    (goal as f32 / 20.0, ratio as u16)
 }
 
 impl Pictures {
@@ -248,23 +256,28 @@ mod tests {
         assert_eq!(picmid(72.0, 144.0, [0.25, 0.0, 0.25, 0.2]), [2880, 3600, 500, 800]);
     }
 
-    /// An infinite size is stored as the 22 inches a goal size goes up to, and one that is not a
-    /// number as one point.
+    /// A final size is 15 to 31680 twips. An infinite size is stored as the greatest, and one that
+    /// is not a number as the least.
     #[test]
-    fn a_picture_size_that_is_not_finite_is_stored_within_the_limits() {
-        assert_eq!(picmid(f32::INFINITY, f32::NAN, [0.0; 4]), [31_680, 20, 1000, 1000]);
-        assert_eq!(picmid(f32::NEG_INFINITY, f32::INFINITY, [0.0; 4]), [20, 31_680, 1000, 1000]);
+    fn a_picture_size_is_stored_within_the_limits() {
+        assert_eq!(picmid(f32::INFINITY, f32::NAN, [0.0; 4]), [31_680, 15, 1000, 1000]);
+        assert_eq!(picmid(f32::NEG_INFINITY, f32::INFINITY, [0.0; 4]), [15, 31_680, 1000, 1000]);
+        assert_eq!(picmid(0.8, 0.1, [0.0; 4]), [16, 15, 1000, 1000]);
+        for crop in [0.01, 0.333, 0.348, 0.5, 0.9] {
+            let [goal, _, mx, _] = picmid(0.75, 20.0, [crop, 0.0, 0.0, 0.0]);
+            assert!((15_000..15_100).contains(&(goal * mx)), "{crop} cropped: {goal} twips at {mx}");
+        }
     }
 
     /// The final size a file stores is the size shown, also where the ratio has to be rounded and
     /// where the uncropped picture is larger than the 22 inches a goal size goes up to.
     #[test]
     fn the_ratio_and_goal_of_a_cropped_picture_multiply_to_the_size_shown() {
-        for (w, crop) in [(500.0, 0.333), (1000.0, 0.125), (500.0, 0.8), (1584.0, 0.5), (3.0, 0.99)] {
+        for (w, crop) in [(500.0, 0.333), (1000.0, 0.125), (500.0, 0.8), (1584.0, 0.5), (3.0, 0.99), (16.6, 0.98951)] {
             let [goal, _, mx, _] = picmid(w, 20.0, [crop, 0.0, 0.0, 0.0]);
             assert!((1..=31_680).contains(&goal), "goal {goal}");
             let shown = goal as f32 * mx as f32 / 1000.0 / 20.0;
-            assert!((shown - w).abs() < 0.8, "{w} pt with {crop} cropped shows {shown} pt wide");
+            assert!((shown - w).abs() < 0.05, "{w} pt with {crop} cropped shows {shown} pt wide");
         }
     }
 

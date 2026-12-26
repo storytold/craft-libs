@@ -13,6 +13,11 @@ const CB_HEADER: usize = 0x44;
 /// Offsets inside PICF: `PICMID.dxaGoal/dyaGoal/mx/my` start at 28.
 const OFF_PICMID: usize = 28;
 
+/// The least and the greatest final display size of an inline picture in points: 15 twips and
+/// 22 inches ([MS-DOC] §2.9.193 PICMID).
+pub(crate) const MIN_SHOWN: f32 = 0.75;
+pub(crate) const MAX_SHOWN: f32 = 1584.0;
+
 /// Most distinct pictures one document materialises from the Data stream.
 const MAX_PICTURES: usize = 5_000;
 /// Most picture bytes one document copies out of the Data stream, all pictures together.
@@ -220,7 +225,7 @@ fn locate(data: &[u8], fc_pic: u32, pics: &mut Pictures) -> Option<Found> {
     // what the crop leaves, unscaled.
     let shown = |goal: f32, r: f32, cropped: f32| {
         let ratio = if r > 0.0 { r / 1000.0 } else { (1.0 - cropped).max(0.01) };
-        (goal / 20.0 * ratio).clamp(1.0, 1584.0)
+        (goal / 20.0 * ratio).clamp(MIN_SHOWN, MAX_SHOWN)
     };
     let end = lcb.min(pic.len());
     if mm == MM_SHAPE || mm == MM_SHAPEFILE {
