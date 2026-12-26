@@ -57,6 +57,8 @@ pub enum DragError {
     NotMainThread,
     /// An earlier drag has not ended.
     Busy,
+    /// The primary mouse button is not down once the drag is ready to start.
+    NoPress,
     /// The handle names no AppKit view in a window.
     NoWindow,
     /// There are no usable items in the drag.
@@ -72,6 +74,7 @@ impl std::fmt::Display for DragError {
         f.write_str(match self {
             Self::NotMainThread => "a drag must start on the main thread",
             Self::Busy => "an earlier drag has not ended",
+            Self::NoPress => "the primary mouse button is not down",
             Self::NoWindow => "the handle names no AppKit view in a window",
             Self::NoType => "the pasteboard takes none of the drag's types",
             Self::BadPicture => "AppKit can't read the drag's picture",
@@ -224,8 +227,17 @@ fn image(picture: &DragPicture) -> Result<Retained<NSImage>, DragError> {
     NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&picture.encoded)).ok_or(DragError::BadPicture)
 }
 
+/// Whether a drag can start now: none is in progress and the button is down, which is asked last.
+fn can_start(is_down: impl FnOnce() -> bool) -> Result<(), DragError> {
+    if ACTIVE.with(|active| active.borrow().is_some()) {
+        return Err(DragError::Busy);
+    }
+    if is_down() { Ok(()) } else { Err(DragError::NoPress) }
+}
+
 /// Starts a system drag of `items` from the view of `window`, at the pointer. Call it on the main thread while the
-/// primary button is down ([`primary_button_is_down`]). Several items go as several objects, in order.
+/// primary button is down ([`primary_button_is_down`]). If the button is up once the drag is ready to start, no
+/// drag starts ([`DragError::NoPress`]). Several items go as several objects, in order.
 ///
 /// The drag goes on after this returns. `ended` is called once when it ends, on the main thread, with whether another
 /// app accepted the items, which it may read later. The window gets no release of the button that began the drag. Nothing catches a panic in `ended`,
@@ -279,10 +291,9 @@ pub fn begin(
     )
     .ok_or(DragError::NoEvent)?;
 
-    // None of the caller's code runs between this check and the drag's own entry.
-    if ACTIVE.with(|active| active.borrow().is_some()) {
-        return Err(DragError::Busy);
-    }
+    // None of the caller's code runs between this check and the drag's own entry, and reading the picture and making the
+    // items, which can be slow, come before it.
+    can_start(primary_button_is_down)?;
     let source = Source::new(mtm, Box::new(ended));
     ACTIVE.with(|active| active.replace(Some(source.clone())));
     let session =
@@ -319,6 +330,12 @@ mod tests {
         // `cargo test` runs tests on worker threads, never on the main thread.
         let refused = std::thread::spawn(|| begin(&NoHandle, Vec::new(), None, |_| {})).join().unwrap();
         assert_eq!(refused, Err(DragError::NotMainThread));
+    }
+
+    #[test]
+    fn a_released_button_starts_no_drag() {
+        assert_eq!(can_start(|| false), Err(DragError::NoPress));
+        assert_eq!(can_start(|| true), Ok(()));
     }
 
     #[test]

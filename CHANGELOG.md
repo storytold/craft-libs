@@ -1319,6 +1319,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A panic in a window of its own (`show_viewport_immediate`) reaches the caller after egui has ended that window's pass,
   so the main window's pass goes on. It used to leave the window on egui's stack of running viewports.
 
+### craft-platform, craft-appkit: a drag to another app does not start after the button is released
+
+- On macOS, `SystemDragSource::start` answers `DragError::NoPress` when the primary button is up once AppKit has read the
+  drag's picture and made its items. The drag used to start then, with no button held. In craft-appkit, `drag_out::begin`
+  checks the button right before the drag starts and has `DragError::NoPress` for it.
+- A receiver that takes both the PNG and the TIFF of a dragged picture has the app's decoder read the PNG once, and a PNG
+  the decoder can't read is not tried again. The pixels kept for that are let go when the drag ends.
+
 ### craft-platform: a panic that repeats is in the crash log once a minute
 
 - The panic hook of `logs::crash` reports a panic with the message, place and thread of the last reported one once a
