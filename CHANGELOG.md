@@ -2830,6 +2830,12 @@ even when the embedding binary disables defaults.
 - `compositor_frame` reads a picture's matrix and primaries codes with them. A picture tagged matrix 10 decodes with
   the BT.2020 matrix, and one tagged primaries 11 is P3 D65; both took the defaults for the picture's size.
 
+### craft-cms: Hald charts
+
+- `hald::identity_chart` returns the pixels of an identity Hald chart (levels 2 to 11; `u8`, `u16` or
+  `f32` RGB), and `hald::read_chart` turns the chart back into a `LutFile` after it was graded in another
+  app. `lutfile::write_cube` then saves the grade as a `.cube`. The samples are not color converted.
+
 ### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
 
 - A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole
