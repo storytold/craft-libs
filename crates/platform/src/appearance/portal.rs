@@ -666,7 +666,7 @@ async fn read_text_scale(connection: &zbus::Connection, schemas: Schemas) -> (Op
     }
 }
 /// The caret keys of `schema` (`caret_schema`) as the portal passes them on; `None` asks for nothing.
-async fn read_caret(connection: &zbus::Connection, schema: Option<&'static str>, gnome_caret: &GnomeCaret) -> Caret {
+async fn read_caret(connection: &zbus::Connection, shared: &Shared, schema: Option<&'static str>, gnome_caret: &GnomeCaret) -> Caret {
     let Some(schema) = schema else {
         return Caret::default();
     };
@@ -675,6 +675,10 @@ async fn read_caret(connection: &zbus::Connection, schema: Option<&'static str>,
         let answer = read_with(connection, schema, key, |value, legacy| Caret::reply(key, value, legacy)).await;
         if let Some(answer) = answer {
             gnome_caret.learn(answer, started);
+            // Correct a caret published by a change. Otherwise, wait for both reads before publishing.
+            if gnome_caret.portal.get().answered() {
+                gnome_caret.publish(shared);
+            }
         }
         answer
     };
@@ -765,7 +769,7 @@ async fn watch_connection(
     // The caret is asked for at the same time, so a portal slow to start answers both or neither, but
     // the theme never waits for it.
     let ((((standard, gnome), (portal_contrast, (motion, gnome_motion, kde_motion))), (text_scale, gnome_text_scale)), caret) =
-        first_of_two(reads, read_caret(&connection, caret_schema(shared), gnome_caret)).await;
+        first_of_two(reads, read_caret(&connection, shared, caret_schema(shared), gnome_caret)).await;
     let changed = Changed::default();
     let mut answers = Answers {
         standard,
@@ -1321,6 +1325,26 @@ mod tests {
             Ok(caret(&portal.shared))
         })?;
         assert_eq!(blink, Some(CaretBlink::STEADY));
+        Ok(())
+    }
+    // Without the correction, the caret keeps blinking and the test ends at its hang guard.
+    #[test]
+    fn the_first_switch_reply_corrects_a_blink_while_the_timing_read_waits() -> Result<(), Box<dyn std::error::Error>> {
+        let has = vec![(STANDARD, super::KEY, Value::U32(1)), (GNOME, CARET_KEY, Value::Bool(false)), (GNOME, CARET_TIME_KEY, Value::I32(1846))];
+        let (still_held, _) = with_portal(true, has, true, async |portal| {
+            portal.until(|_| portal.held.borrow().len() == 2).await;
+            portal.changes(GNOME, CARET_TIME_KEY, Value::I32(1800)).await?;
+            portal.until(|shared| caret(shared) == CaretBlink::from_millis(900, 900)).await;
+            let switch = {
+                let mut held = portal.held.borrow_mut();
+                let index = held.iter().position(|call| call.body().deserialize::<(String, String)>().unwrap().1 == CARET_KEY).unwrap();
+                held.remove(index)
+            };
+            portal.answer(&switch).await?;
+            portal.until(|shared| caret(shared) == Some(CaretBlink::STEADY)).await;
+            Ok(portal.held.borrow().len())
+        })?;
+        assert_eq!(still_held, 1);
         Ok(())
     }
     // A portal that had no answer is followed once it says that the color scheme changed. A session that ended instead gives
