@@ -921,11 +921,13 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     #[prop(flag)]
     tear_off: bool,
     /// The wheel over the strip shows the next or previous tab, one per wheel notch, stopping at the ends; not with
-    /// Ctrl or Cmd held.
+    /// Ctrl or Cmd held. Does nothing while `wheel_browse` is set: the strip browses instead and the wheel does not
+    /// step the shown tab.
     #[prop(flag)]
     wheel_selects: bool,
     /// A stable viewport identifier for browsing overflowing document tabs without selecting them.
     #[prop]
+    /// With `wheel_selects` also set, this prop wins: the wheel browses and `wheel_selects` has no effect.
     wheel_browse: Option<egui::Id>,
     /// Which tabs may be dragged.
     #[prop(func = "Fn(&K) -> bool")]
