@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels, craft-ui-patterns: a dock divider stays where it is put
+
+- A divider of a dock column, an iconic column, `StackSections`, `SplitViews`, `ColumnBar` or `MarginHandles` goes to
+  where the button went up when the last move of a drag comes in the pass of the release. It stayed at the move before.
+- In a dock column that does not scroll, a drag or a key on the divider above the last group no longer changes the height
+  of a group that was never resized. That group took a new share of the room, which moved the divider away. The shown
+  height is saved at the end of the move when it would change (`DockColumnOutput::dividing`).
+- `docking::divider::pointer_coord` and `drag_coord` give the coordinate a divider is dragged to in a pass, that of a last
+  move in the pass of the release too. A container that reads `Drag::coord` alone misses that move.
+- `PressState::final_move` and `PressMachine::final_move` say that a drag ended at a place none of its phases reported.
+- The `DragStart` of a drag that starts and ends in one pass has the position where the button went up, not where the
+  pointer went after that.
+
 ### craft-dxf: a table style keeps its true colors
 
 - `TableStyle::read` takes the true colors of a TABLESTYLE for the text (group 420), the fill (421) and the borders

@@ -1708,6 +1708,7 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
 - `craft_behavior::press::PressCancel`: `pub enum PressCancel { Escape, FocusLost, Disabled, Removed, Host, Gesture }`. Why a captured press ended without a release.
 - `craft_behavior::press::PressMachine`: `pub struct PressMachine<T>`. The press lifecycle of one root: the press winner it picked, kept until release or cancel.
   - `pub const fn new() -> Self`. A machine with no press.
+  - `pub const fn final_move(&self) -> bool`. Whether the last [`step`] reported the `Release` of a drag at a place none of its phases reported: the drag's last move came in the pass of the release.
   - `pub fn let_go(&mut self, at: Pos2)`. Ends the open press for its target with its button still down, as a release at `at` that is no click: the press goes on as another target's ([`take_over`]), and the target it leaves ends what it began as on the button's release.
   - `pub fn remove(&mut self)`. Ends the open press because its owner was not shown for a pass: it holds the pointer no more, and the next [`step`], when the owner is shown again, reports its `Cancel` with [`PressCancel::Removed`] once, so the owner ends what the press began.
   - `pub fn removal_pending(&self) -> bool`. Whether a press [`remove`] ended still waits to report its `Cancel`.
@@ -1736,6 +1737,8 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
   - `pub const fn new(phase: PressPhase) -> Self`. A state in `phase` with no modifiers, sample, capture or aside context request.
   - `pub const fn with_dragged(mut self, dragged: bool) -> Self`. Whether the press has passed slop as a drag.
   - `pub const fn passed_slop(&self) -> bool`. Whether the press passed slop and began a drag: true from the drag's start until the press ends, a `Cancel` of a press that dragged included, so a cancel reader tells it from a press that never moved.
+  - `pub const fn with_final_move(mut self, final_move: bool) -> Self`. Whether the drag's last move shares the pass of its release ([`PressMachine::final_move`]).
+  - `pub const fn final_move(&self) -> bool`. Whether the phase is the `Release` of a drag at a place no earlier phase of it reported: a drag that follows the pointer takes the release's position too.
   - `pub const fn context(mut self, at: Option<Pos2>) -> Self`. The aside secondary press that came up on the part at `at` in this pass.
   - `pub const fn mods(mut self, mods: Mods) -> Self`. The modifiers held.
   - `pub const fn sample(mut self, sample: Option<PointerSample>) -> Self`. The pen sample of the contact.
