@@ -6,7 +6,7 @@ pub(crate) mod stories;
 
 use super::words::WorkspaceDialogWords;
 use crate::choice::Checkbox;
-use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, SideLabel};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use crate::display::{Shade, Text};
 use crate::form::{Field, Help};
@@ -19,14 +19,18 @@ use crate::patterns::form_dialogs::{
 use crate::pickers::Select;
 use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label};
-use crate::runtime::overlay::CloseReason;
+use crate::runtime::focus::{self, FocusTarget, Initial};
+use crate::runtime::keys;
+use crate::runtime::overlay::{CloseReason, drawing_top_modal};
+use crate::runtime::windows::os_of;
 use crate::runtime::words::CommonWords;
 use crate::sections::GroupBox;
 use crate::style::TypeRole;
 use crate::text::TextField;
 use craft_behavior::dock::{WorkspaceDeletes, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
+use craft_keymap::{Chord, Key, Mods};
 use craft_theme::variant::Tone;
-use egui::{Response, Ui};
+use egui::{Id, Response, Ui};
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -158,7 +162,7 @@ pub struct DeleteWorkspaceDialogOutput {
     pub response: Response,
     /// How the dialog closed in this pass; `None` while it stays open.
     pub closed: Option<CloseReason>,
-    /// The id of the saved workspace to delete, the pass the dialog closed as OK.
+    /// The id of the saved workspace to delete, the pass Delete closed the dialog.
     pub accepted: Option<String>,
 }
 
@@ -176,7 +180,12 @@ impl Outcome for DeleteWorkspaceDialogOutput {
 ///   shows disabled with its reason, since `WorkspaceSet::delete` refuses it, and the pick starts on the first saved
 ///   workspace that is not current; under [`WorkspaceDeletes::Current`] it can be picked too, and the pick starts on
 ///   the first saved workspace.
-/// - OK is refused while nothing deletable is picked. Enter is OK and Escape cancels.
+/// - The accepting button reads Delete and is refused while nothing deletable is picked. Enter presses it and Escape
+///   cancels.
+/// - It opens with the list focused: the arrow keys, Home and End change the pick without opening the list, Space opens
+///   it, and Enter on the closed list presses Delete.
+/// - On Windows and Linux Alt+W focuses the list and Alt+D presses Delete. While Alt is held their labels underline the
+///   letters, where the shown words have them, and Cancel stays Cancel.
 /// - The host deletes the answer with `WorkspaceSet::delete_live`, passing its live workspace, which switches to the
 ///   first built-in when the answer is the current workspace (`WorkspaceSet::delete` where the current one is never
 ///   offered).
@@ -217,9 +226,12 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
             Some(bound) => FormDialog::new(words.delete_title.clone(), bound),
             None => FormDialog::<String>::own(words.delete_title.clone()),
         };
+        // The body has no text field, so the default first focus would go to Delete.
+        form = form.initial_focus(Initial::Control);
         if let Some(open) = open {
             form = form.opened(open);
         }
+        form = form.ok_label(Env::of(ui).words::<ListManagerWords>().delete.clone()).ok_access_key('D').alt_resets(false);
         let label: Label = words.workspace.clone();
         let shown = form.show(ui, |ui, cx, value| {
             if owns
@@ -228,14 +240,35 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
             {
                 value.clone_from(first);
             }
-            Field::new(label.clone()).show(ui, |ui, _| {
-                if let Some(picked) = Select::new(label.clone(), Bind::given(value.clone()), &entries).show(ui).value() {
-                    value.clone_from(picked);
-                }
+            let ctx = ui.ctx().clone();
+            let ((), stops) = focus::stops_in(&ctx, || {
+                Field::new(label.clone()).side(SideLabel::new().access_key('W', None)).show(ui, |ui, _| {
+                    let list = Select::new(label.clone(), Bind::given(value.clone()), &entries).enter_submits(true);
+                    if let Some(picked) = list.show(ui).value() {
+                        value.clone_from(picked);
+                    }
+                });
             });
+            if let Some(list) = stops.first {
+                focus_by_key(ui, cx.id.with("list-key"), Key::W, list);
+            }
             can_delete(set, value)
         });
         DeleteWorkspaceDialogOutput { response: shown.response, closed: shown.closed, accepted: shown.accepted }
+    }
+}
+
+/// On Windows and Linux, Alt with `key` moves the focus to `target` while the dialog being drawn is the top modal,
+/// whatever has the focus. The capture for `owner` holds the chord, so a focused control and the menu bar do not get it.
+fn focus_by_key(ui: &Ui, owner: Id, key: Key, target: FocusTarget) {
+    let ctx = ui.ctx();
+    if ui.is_sizing_pass() || os_of(ctx).is_mac() || !drawing_top_modal(ctx) {
+        return;
+    }
+    let chord = Chord::new(Mods::ALT, key);
+    keys::capture(ctx, owner, chord);
+    if keys::take_claimed(ctx, owner, chord) {
+        focus::request(ctx, target);
     }
 }
 
@@ -373,7 +406,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedNewWorkspace<P
 }
 
 /// A [`DeleteWorkspaceDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns, over a copy of the workspace set. It
-/// answers with the id of the picked workspace at OK.
+/// answers with the id of the picked workspace at Delete.
 pub struct HostedDeleteWorkspace<P> {
     id: DialogId,
     set: WorkspaceSet<P>,
@@ -408,7 +441,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
         Some(DELETE_KEY)
     }
 
-    /// The answer OK gives: the picked id while it is a saved workspace the set lets go.
+    /// The answer Delete gives: the picked id while it is a saved workspace the set lets go.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
         can_delete(&self.set, &self.value).then(|| self.value.clone())
     }
