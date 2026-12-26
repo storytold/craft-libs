@@ -31,6 +31,9 @@ pub(crate) mod sliders;
 mod style;
 pub(crate) mod tone;
 
+#[cfg(test)]
+pub(crate) mod levels_output_triangle_fill_tests;
+
 pub use basic::{
     BrightnessContrast, BrightnessContrastEditor, ColorBalance, ColorBalanceEditor, ColorBalanceOutput, ColorBalanceTone, PhotoFilter,
     PhotoFilterEditor, PhotoFilterOutput, PhotoFilterPreset, ThresholdEditor,
