@@ -237,7 +237,22 @@ impl<'a> Stream<'a> {
         &self,
         image_params: &ImageDecodeParams,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
-        self.decode_within(image_params, usize::MAX)
+        self.decode_within(image_params, usize::MAX, false)
+    }
+
+    /// PdfCraft patch (53): as [`Stream::decoded_image`], for a caller that takes an image past
+    /// the document's pixel limit
+    /// ([`DecodeLimits::max_image_pixels`](crate::DecodeLimits::max_image_pixels)) at a reduced
+    /// size, which `ImageData` then reports, as for a JPX image decoded at a lower resolution.
+    /// Only JBIG2 decodes so (up to [`crate::MAX_REDUCED_JBIG2_PIXELS`]), for a caller that draws
+    /// the image rather than keeping its samples; every other filter decodes as
+    /// [`Stream::decoded_image`] does. A method rather than a field of [`ImageDecodeParams`], so
+    /// callers that build that struct field by field keep compiling.
+    pub fn decoded_image_reduced(
+        &self,
+        image_params: &ImageDecodeParams,
+    ) -> Result<FilterResult<'a>, DecodeFailure> {
+        self.decode_within(image_params, usize::MAX, true)
     }
 
     /// PdfCraft patch: the decoded data of the stream, for callers that budget what a page
@@ -246,7 +261,7 @@ impl<'a> Stream<'a> {
     /// is refused. A stream without filters is returned as it is; ASCIIHex and ASCII85 barely
     /// expand, and the other image codecs stop at their own pixel limits.
     pub fn decoded_within(&self, max: usize) -> Result<Cow<'a, [u8]>, DecodeFailure> {
-        self.decode_within(&ImageDecodeParams::default(), max)
+        self.decode_within(&ImageDecodeParams::default(), max, false)
             .map(|r| r.data)
     }
 
@@ -254,9 +269,10 @@ impl<'a> Stream<'a> {
         &self,
         image_params: &ImageDecodeParams,
         max: usize,
+        reduce_past_full_size: bool,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
         crate::cancel::check(self.dict.ctx().control()).ok_or(DecodeFailure::StreamDecode)?;
-        self.decode_raw_within(self.raw_data(), image_params, max)
+        self.decode_raw_within(self.raw_data(), image_params, max, reduce_past_full_size)
     }
 
     /// PdfCraft patch: decode caller-supplied raw/decrypted bytes with the same filters and limits.
@@ -265,7 +281,7 @@ impl<'a> Stream<'a> {
         data: Cow<'a, [u8]>,
         max: usize,
     ) -> Result<Cow<'a, [u8]>, DecodeFailure> {
-        self.decode_raw_within(data, &ImageDecodeParams::default(), max)
+        self.decode_raw_within(data, &ImageDecodeParams::default(), max, false)
             .map(|r| r.data)
     }
 
@@ -274,6 +290,7 @@ impl<'a> Stream<'a> {
         data: Cow<'a, [u8]>,
         image_params: &ImageDecodeParams,
         max: usize,
+        reduce_past_full_size: bool,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
         let control = self.dict.ctx().control();
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
@@ -305,6 +322,7 @@ impl<'a> Stream<'a> {
                 current.as_ref().map(|c| c.data.as_ref()).unwrap_or(&data),
                 params,
                 image_params,
+                reduce_past_full_size,
                 limit,
                 limits.max_image_pixels(),
                 self.dict.ctx().control(),

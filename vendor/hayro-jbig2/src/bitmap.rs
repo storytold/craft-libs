@@ -26,11 +26,14 @@ pub(crate) const MAX_PIXELS: u64 = 1 << 28;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     max_pixels: u64,
+    /// PdfCraft patch (19): the most pixels the page bitmap may have (see
+    /// [`Limits::with_max_page_pixels`]), at least `max_pixels`.
+    max_page_pixels: u64,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { max_pixels: MAX_PIXELS }
+        Self::with_max_pixels(MAX_PIXELS)
     }
 }
 
@@ -38,12 +41,31 @@ impl Limits {
     /// The limits for a caller that allows `max_pixels` pixels in one bitmap. Each side of a
     /// bitmap is still at most 65535.
     pub fn with_max_pixels(max_pixels: u64) -> Self {
-        Self { max_pixels }
+        Self { max_pixels, max_page_pixels: max_pixels }
     }
 
-    /// The most pixels one bitmap (the page, a region, a symbol) may have.
+    /// PdfCraft patch (19): these limits, with the page bitmap allowed up to `max_page_pixels`
+    /// pixels (never fewer than [`Limits::max_pixels`]), for a caller that reads the page at a
+    /// reduced size, packing or averaging what its [`crate::Decoder`] is given rather than holding
+    /// a byte a pixel. Only the page bitmap is held to this: every other bitmap, a region decoded
+    /// apart from the page included, keeps [`Limits::max_pixels`], and so do the decoding work and
+    /// the words the page's segments may hold. So such a page draws when its regions decode
+    /// straight into it, as a single region covering a blank page does (a scanned newspaper page
+    /// at 1,200 dpi, 19,467 × 25,517), and the work still bounds it: at twice `max_pixels`,
+    /// reading the page out once and decoding its pixels once take about the work it has.
+    pub fn with_max_page_pixels(self, max_page_pixels: u64) -> Self {
+        Self { max_page_pixels: max_page_pixels.max(self.max_pixels), ..self }
+    }
+
+    /// The most pixels one bitmap (a region, a symbol, and the page unless
+    /// [`Limits::with_max_page_pixels`] says otherwise) may have.
     pub fn max_pixels(&self) -> u64 {
         self.max_pixels
+    }
+
+    /// PdfCraft patch (19): the most pixels the page bitmap may have.
+    pub fn max_page_pixels(&self) -> u64 {
+        self.max_page_pixels
     }
 
     /// The decoding work one image may ask for (see [`MAX_WORK`]). It is at least the most work
@@ -191,6 +213,20 @@ impl Bitmap {
         Self::new_with(width, height, 0, 0, false, max_pixels)
     }
 
+    /// PdfCraft patch: a height class collective bitmap (6.5.9), `width` being its symbols' widths
+    /// added up (TOTWIDTH, 32 bits in T.88). It holds the pixels of the symbols cut from it, which
+    /// were paid for out of the decoding work before it is made, and it is held only while they
+    /// are cut, so the bound on pixels applies and the bound on its width doesn't: that bound
+    /// refused a class of a few thousand symbols, and a real dictionary of 262,144 symbols 9 × 2
+    /// (PDFBOX-6263) was refused for its collective bitmap of 2,359,296 × 2, and its page drew white.
+    /// Craft patch: at most `max_pixels` pixels (see [`Limits::max_pixels`]).
+    pub(crate) fn new_collective(width: u32, height: u32, max_pixels: u64) -> Result<Self> {
+        if height > MAX_DIMENSION || u64::from(width) * u64::from(height) > max_pixels {
+            bail!(OverflowError::BitmapLimit);
+        }
+        Self::filled(width, height, 0, 0, false)
+    }
+
     /// Create a new bitmap with full configuration.
     pub(crate) fn new_with(width: u32, height: u32, x_location: u32, y_location: u32, default_pixel: bool, max_pixels: u64) -> Result<Self> {
         if width > MAX_DIMENSION || height > MAX_DIMENSION {
@@ -200,7 +236,11 @@ impl Bitmap {
         if u64::from(width) * u64::from(height) > max_pixels {
             bail!(OverflowError::BitmapLimit);
         }
+        Self::filled(width, height, x_location, y_location, default_pixel)
+    }
 
+    /// A bitmap its caller has held to its bounds (`new_with`, `new_collective`).
+    fn filled(width: u32, height: u32, x_location: u32, y_location: u32, default_pixel: bool) -> Result<Self> {
         let stride = width.div_ceil(WORD_BITS);
         let default_word: Word = if default_pixel { !0 } else { 0 };
         let data = try_filled(default_word, stride as usize * height as usize)?;
@@ -447,6 +487,18 @@ mod pdfcraft_limit_tests {
         assert_eq!(Limits::with_max_pixels(u64::MAX).work(), u64::MAX);
     }
 
+    /// PdfCraft patch (19): a page read at a reduced size may have more pixels than the other
+    /// bitmaps; nothing else follows that bound, and it is never below theirs.
+    #[test]
+    fn a_page_bound_raises_the_page_alone() {
+        let default = Limits::default();
+        assert_eq!(default.max_page_pixels(), MAX_PIXELS);
+        let reduced = default.with_max_page_pixels(1 << 29);
+        assert_eq!((reduced.max_pixels(), reduced.max_page_pixels()), (MAX_PIXELS, 1 << 29));
+        assert_eq!((reduced.work(), reduced.grid_cells()), (default.work(), default.grid_cells()));
+        assert_eq!(default.with_max_page_pixels(1).max_page_pixels(), MAX_PIXELS, "never below the bitmaps' bound");
+    }
+
     /// Craft patch: a limit below eight pixels still allows a halftone grid of one cell, and the
     /// grid bound rounds up between multiples of eight.
     #[test]
@@ -480,5 +532,21 @@ mod pdfcraft_limit_tests {
             let work = Limits::with_max_pixels(max_pixels).work();
             assert!(work >= decode_work(0, MAX_DIMENSION), "0 by 65535 within {max_pixels}: {work}");
         }
+    }
+
+    /// PdfCraft patch: a height class collective bitmap is bounded by its pixels and its height,
+    /// not by the bound on its width: PDFBOX-6263's is 2,359,296 × 2. Craft patch: the pixels are
+    /// the caller's limit.
+    #[test]
+    fn a_collective_bitmap_is_bounded_by_its_pixels_not_its_width() {
+        let limit = Err(DecodeError::Overflow(OverflowError::BitmapLimit));
+        let collective = Bitmap::new_collective(2_359_296, 2, MAX_PIXELS).unwrap();
+        assert_eq!((collective.width, collective.stride), (2_359_296, 73_728));
+        assert_eq!(collective.data.len(), 147_456);
+        assert_eq!(Bitmap::new(2_359_296, 2, MAX_PIXELS).map(|_| ()), limit, "a region is still held to its side");
+        assert!(Bitmap::new_collective(1 << 28, 1, MAX_PIXELS).is_ok(), "2^28 pixels in a row");
+        assert_eq!(Bitmap::new_collective((1 << 28) + 1, 1, MAX_PIXELS).map(|_| ()), limit, "the pixels");
+        assert_eq!(Bitmap::new_collective(1, MAX_DIMENSION + 1, MAX_PIXELS).map(|_| ()), limit, "the height");
+        assert_eq!(Bitmap::new_collective(100, 2, 199).map(|_| ()), limit, "a lower limit");
     }
 }
