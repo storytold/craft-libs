@@ -1342,14 +1342,15 @@ impl Player {
     }
 
     /// The dashes of a line type the file defines: `parts` share `repeat`, which was read in the
-    /// width mode `spec` (VDC units when that mode is abstract, else a multiple of the line's
-    /// `width` points). Solid when they don't add up to a length, or to one so short that it
+    /// width mode `spec` (read as [`Player::size`] reads a width, with the line's `width` points
+    /// as the nominal one: VDC units, a multiple of `width`, a fraction of the picture's longer
+    /// side, or millimetres). Solid when they don't add up to a length, or to one so short that it
     /// would cut a line into more dashes than any picture shows. A length that overflows `f32`
     /// is left in for [`Player::push`] to count.
     fn defined_dash(&self, repeat: f64, spec: Spec, parts: &[f64], width: f64) -> Vec<f32> {
         let Some(map) = self.map else { return Vec::new() };
         let total: f64 = parts.iter().map(|v| v.abs()).sum();
-        let length = if spec == Spec::Abstract { repeat * map.k } else { repeat * width };
+        let length = if repeat > 0.0 { self.size(Some(repeat), spec, width) } else { 0.0 };
         if !(total > 0.0 && length.is_finite() && length > 0.0) || parts.len() < 2 {
             return Vec::new();
         }
