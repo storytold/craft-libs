@@ -362,9 +362,15 @@ impl Stream {
     /// Like [`Stream::decoded`], for a stream whose decoded size has a tighter bound than
     /// [`MAX_DECODED`]: decoding past `max` bytes is an error.
     pub fn decoded_within(&self, max: usize) -> Result<Vec<u8>, CosError> {
+        self.decoded_within_typed(max).map_err(|e| CosError::Filter(e.to_string()))
+    }
+
+    /// [`Stream::decoded_within`] with the filter error kept typed, so a caller can tell a limit
+    /// from data it can't read.
+    pub(crate) fn decoded_within_typed(&self, max: usize) -> Result<Vec<u8>, crate::filters::FilterError> {
         let decode =
             |chain: &[(Filter, Params)], data: &[u8], max| crate::filters::decode_tolerant(chain, data, max).map(|(v, _)| (v, 0)).map_err(|e| (e, 0));
-        self.decode_chain(max, decode).map(|(v, _)| v).map_err(|(e, _)| CosError::Filter(e.to_string()))
+        self.decode_chain(max, decode).map(|(v, _)| v).map_err(|(e, _)| e)
     }
 
     /// [`Stream::decoded_within`] for a caller charging an allowance: the filter error is kept

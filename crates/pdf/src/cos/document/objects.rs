@@ -9,6 +9,7 @@ use super::xref::{Revision, XrefEntry, XrefIndex};
 use super::{
     Arc, CosError, Cow, Dict, Document, Lexer, MAX_DECODED, MAX_JBIG2_GLOBALS, ObjRef, Object, Stream, is_whitespace, parse_indirect_shared,
 };
+use crate::filters::FilterError;
 
 /// The most decoded `/JBIG2Globals` a document keeps for its images to share (see
 /// `Document::jbig2_globals`): two streams at [`MAX_JBIG2_GLOBALS`].
@@ -116,10 +117,12 @@ impl Document {
     /// Objects of the file that could not be read, lowest number first, as lines such as
     /// "object 11 0 could not be read: syntax error at byte 512: ...". [`Self::get`] reads each
     /// as null (ISO 32000-2 §7.3.10), so a document with one opens, but what it held is lost:
-    /// unlike [`Self::repair_log`], nothing was repaired. Lists the objects read so far, by this
-    /// document, its clones or a scan of it, that have not since been edited; past 100, a last
-    /// line says there were more. Opening again, authenticating or rebuilding the index starts
-    /// the list afresh, as it does the object cache.
+    /// unlike [`Self::repair_log`], nothing was repaired. The exception is a member its object
+    /// stream can't supply that a plain body elsewhere in the file supplies instead: its line
+    /// says that body was read. Lists the objects read so far, by this document, its clones or a
+    /// scan of it, that have not since been edited, leaving out what failed only through a
+    /// clone's edits; past 100, a last line says there were more. Opening again, authenticating
+    /// or rebuilding the index starts the list afresh, as it does the object cache.
     pub fn unreadable_objects(&self) -> Vec<String> {
         let Ok(notes) = self.object_notes.lock() else { return Vec::new() };
         notes.unreadable.lines(|num| self.overlay.contains_key(&num), "could not be read")
@@ -647,8 +650,11 @@ impl Document {
         if loaded.is_ok() && overlay_reads() == edits_read {
             self.note_syntax_repairs(num, repairs);
         }
+        // The notes are shared by clones too: a failure that came of this document's edits (a
+        // freed object stream) is its own, and noting it would keep out what the source reads.
         if let Err(e) = &loaded
             && !matches!(e, CosError::Poisoned)
+            && overlay_reads() == edits_read
         {
             self.note_unreadable(num, || e.to_string());
         }
@@ -802,16 +808,58 @@ impl Document {
                     })
             }
             Some(XrefEntry::InStream { stream, index }) => {
-                let stm = self.objstm(stream)?;
-                // The member at the entry's position, else wherever the stream lists `num`.
-                let at = usize::try_from(index).ok().and_then(|i| stm.index.get(i)).copied().flatten().filter(|(n, _)| *n == num);
-                let (_, off) = at.or_else(|| stm.index.iter().flatten().find(|(n, _)| *n == num).copied()).ok_or(CosError::MissingObject(num))?;
-                Lexer::new(&stm.data, off).object()
+                let mut over_limit = false;
+                match self.member(num, stream, index, &mut over_limit) {
+                    // A stream past the decode limit isn't damaged: a plain body may be one it replaced.
+                    Err(e) if !over_limit && !matches!(e, CosError::Poisoned) => self.member_body(num, stream, &e).ok_or(e),
+                    read => read,
+                }
             }
         }
     }
 
+    /// Member `num` of object stream `stream`: the one at the entry's position `index`, else
+    /// wherever the stream lists `num`. `over_limit` is set as by [`Self::objstm_noting_limit`].
+    fn member(&self, num: u32, stream: u32, index: u32, over_limit: &mut bool) -> Result<Object, CosError> {
+        let stm = self.objstm_noting_limit(stream, over_limit)?;
+        let at = usize::try_from(index).ok().and_then(|i| stm.index.get(i)).copied().flatten().filter(|(n, _)| *n == num);
+        let (_, off) = at.or_else(|| stm.index.iter().flatten().find(|(n, _)| *n == num).copied()).ok_or(CosError::MissingObject(num))?;
+        Lexer::new(&stm.data, off).object()
+    }
+
+    /// A member its object stream can't supply (`why`: the stream is damaged, doesn't list it, or
+    /// its text there doesn't parse), read from a plain `num 0 obj` body elsewhere in the file, as
+    /// a reader that rebuilds the cross-reference data by scanning the file's objects would (ISO
+    /// 32000-2 Annex C.4; a member's generation is 0, §7.5.7). Found by the file's own header scans
+    /// (`located`, [`Self::scan_for_generation`]), generation 0 only, and listed in
+    /// [`Self::unreadable_objects`] with what was read instead.
+    /// A stream this document has edited or freed, or that a saved revision frees, keeps its
+    /// members out, as [`Self::objstm`] keeps out the stream's own header.
+    fn member_body(&self, num: u32, stream: u32, why: &CosError) -> Option<Object> {
+        if self.overlay.contains_key(&stream) || matches!(self.xref_entry(stream), Some(XrefEntry::Free { .. })) {
+            return None;
+        }
+        let resolve = |r: ObjRef| self.stream_length(r);
+        let located = self.located.get(&num).and_then(|(o, _)| usize::try_from(*o).ok()).and_then(|off| {
+            match parse_indirect_shared(&self.data, off, &resolve, &self.endstreams) {
+                Ok((id, o)) if id.num == num && id.generation == 0 => Some((id, o)),
+                _ => None,
+            }
+        });
+        let (id, o) = located.or_else(|| self.scan_for_generation(num, Some(0)))?;
+        self.note_unreadable(num, || {
+            format!("object stream {stream} can't supply it, so its own `{num} 0 obj` body in the file was read instead ({why})")
+        });
+        Some(self.decrypted(id, o))
+    }
+
     pub(super) fn objstm(&self, num: u32) -> Result<Arc<ObjStm>, CosError> {
+        self.objstm_noting_limit(num, &mut false)
+    }
+
+    /// [`Self::objstm`], setting `over_limit` when the error is that the stream decodes past a
+    /// limit.
+    fn objstm_noting_limit(&self, num: u32, over_limit: &mut bool) -> Result<Arc<ObjStm>, CosError> {
         // An edited or freed stream is this document's alone: clones share the parsed streams.
         let edited = self.overlay.contains_key(&num);
         if !edited
@@ -844,7 +892,10 @@ impl Document {
         let readable = crate::cos::security::following(Cow::Borrowed(s), || self.with_direct_parms(s));
         #[cfg(test)]
         super::tests::OBJSTM_DECODES.with(|decodes| decodes.set(decodes.get() + 1));
-        let data = readable.decoded_within(self.stream_limit)?;
+        let data = readable.decoded_within_typed(self.stream_limit).map_err(|e| {
+            *over_limit = matches!(e, FilterError::LimitExceeded(_));
+            CosError::Filter(e.to_string())
+        })?;
         let mut lx = Lexer::new(&data, 0);
         let mut index = Vec::with_capacity(n);
         for _ in 0..n {
@@ -894,20 +945,32 @@ impl Document {
     /// Last-resort lookup: scan the file for `num G obj`. What isn't there is remembered: each miss
     /// reads the whole file, and a file can refer to such an object from everywhere.
     fn scan_for(&self, num: u32) -> Option<(ObjRef, Object)> {
+        self.scan_for_generation(num, None)
+    }
+
+    /// [`Self::scan_for`], keeping only a definition of `generation` when one is given: the last
+    /// of that generation, not the last of any.
+    fn scan_for_generation(&self, num: u32, generation: Option<u16>) -> Option<(ObjRef, Object)> {
         if self.unfound.lock().is_ok_and(|unfound| unfound.contains(&num)) {
             return None;
         }
         #[cfg(test)]
         super::tests::FILE_SCANS.with(|scans| scans.set(scans.get() + 1));
-        let needle = format!("{num} ");
+        let needle = num.to_string();
         let data = &self.data;
         let budget = ScanLengths::enter();
         let resolve = |r: ObjRef| if budget.take() { self.stream_length(r) } else { None };
         let mut found = None;
+        let mut any = false;
         let mut i = 0;
         while let Some(p) = find(data, needle.as_bytes(), i, data.len()) {
             i = p + 1;
-            if p > 0 && !is_whitespace(data[p - 1]) {
+            // The number as a whole token: white space before it (or the start of the data) and
+            // after it, any of ISO 32000-2 Table 1's, so a tab after the number makes a header as
+            // a space does.
+            let before = p.checked_sub(1).and_then(|b| data.get(b));
+            let after = p.checked_add(needle.len()).and_then(|a| data.get(a));
+            if before.is_some_and(|b| !is_whitespace(*b)) || !after.is_some_and(|a| is_whitespace(*a)) {
                 continue;
             }
             // An indirect `/Length` is resolved, as at the object's offset, or a stream that ends
@@ -917,12 +980,13 @@ impl Document {
             if let Ok((id, o)) = parse_indirect_shared(data, p, &resolve, &self.endstreams)
                 && id.num == num
             {
-                found = Some((id, o)); // keep the last (newest) definition
+                any = true;
+                if generation.is_none_or(|g| g == id.generation) {
+                    found = Some((id, o)); // keep the last (newest) definition
+                }
             }
         }
-        if found.is_none()
-            && let Ok(mut unfound) = self.unfound.lock()
-        {
+        if !any && let Ok(mut unfound) = self.unfound.lock() {
             unfound.insert(num);
         }
         found
