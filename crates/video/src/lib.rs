@@ -23,6 +23,7 @@
 //! | `cinepak` | `cinepak` | Cinepak (Compact Video / CVID): decoder (`cinepak-decode`) |
 //! | `bink` | `bink` | Bink video (Bink 1, revisions `f` and `i`): decoder (`bink-decode`) |
 //! | `dv` | `dv` | DV (IEC 61834-2, SMPTE ST 314): 25 Mb/s (4:1:1, 4:2:0) and DVCPRO50 (4:2:2) decoder (`dv-decode`) |
+//! | `vc2` | `vc2` | SMPTE VC-2 / Dirac Pro (SMPTE ST 2042-1): decoder (`vc2-decode`) and encoder (`vc2-encode`) |
 //!
 //! No codec is on by default. Feature `threads` spreads the work of the codecs that support it
 //! over rayon worker threads.
@@ -133,6 +134,9 @@ pub mod screen_video;
 /// Theora video (Xiph.Org specification): decoder and encoder.
 #[cfg(any(feature = "theora-decode", feature = "theora-encode"))]
 pub mod theora;
+
+#[cfg(any(feature = "vc2-decode", feature = "vc2-encode"))]
+pub mod vc2;
 
 #[cfg(feature = "vmd-decode")]
 pub mod vmd;
