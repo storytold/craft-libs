@@ -511,29 +511,23 @@ fn keyed<T: crate::contract::Props>(component: T, key: Option<&str>) -> T {
 }
 
 /// Shows a row's control, drawn by `body`: on one line after the row's label on a card (`cards`), else in the row's field.
-fn control(ui: &mut Ui, row: &ShownRow, cards: bool, body: impl FnOnce(&mut Ui)) {
+/// The field or line runs `body` in each of its runs, a measuring run and the real one alike, so the real run always
+/// draws the control.
+fn control(ui: &mut Ui, row: &ShownRow, cards: bool, mut body: impl FnMut(&mut Ui)) {
     if cards {
         inline(ui, row, body);
         return;
     }
-    let mut body = Some(body);
-    field_of(row).show(ui, |ui, _| {
-        if let Some(body) = body.take() {
-            body(ui);
-        }
-    });
+    field_of(row).show(ui, |ui, _| body(ui));
 }
 
 /// One row on a line, as a card draws it: the label, then the control, then the help under both; the row's hover text
-/// shows on its control.
-fn inline(ui: &mut Ui, row: &ShownRow, control: impl FnOnce(&mut Ui)) {
-    let mut control = Some(control);
+/// shows on its control. The line runs `control` in each of its runs.
+fn inline(ui: &mut Ui, row: &ShownRow, mut control: impl FnMut(&mut Ui)) {
     Stack::new().id_salt(row.key.as_str()).enabled(row.enabled).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             Text::new(row.label.clone()).role(TypeRole::Body).show(ui);
-            if let Some(control) = control.take() {
-                control(ui);
-            }
+            control(ui);
         });
         help_line(ui, &row.help);
     });
