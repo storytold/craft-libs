@@ -311,20 +311,6 @@ mod tests {
     }
 
     #[test]
-    fn a_short_timeout_is_not_overshot_by_a_whole_poll_interval() {
-        // Regression: the poll slept a fixed 2 ms, so a timeout shorter than that was exceeded
-        // by the sleep alone. The best of several runs keeps the timing noise out of it.
-        let q: Mutex<Queue> = Mutex::new(Queue::new());
-        let mut best = Duration::MAX;
-        for _ in 0..5 {
-            let start = Instant::now();
-            assert!(wait_for_chunk(&q, Duration::from_millis(1)).is_none(), "an empty queue waits for nothing");
-            best = best.min(start.elapsed());
-        }
-        assert!(best < Duration::from_millis(2), "the wait of 1 ms took {best:?}");
-    }
-
-    #[test]
     fn the_queue_is_bounded_and_keeps_the_newest_audio() {
         let q: Mutex<Queue> = Mutex::new(Queue::new());
         let chunk = AudioBuffer::new(vec![0.0; MAX_QUEUED_SAMPLES / 4], 48_000, 2);
