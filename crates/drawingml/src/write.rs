@@ -470,13 +470,22 @@ pub fn hyperlink(w: &mut Writer, out: &mut dyn Sink, tag: &str, h: &Hyperlink) {
         .t("highlightClick", h.highlight_click)
         .t("endSnd", h.stop_sound);
     let sound = h.sound.and_then(|id| out.media_rel(id, "audio").map(|rid| (rid, id)));
-    let Some((sound_rid, sound_id)) = sound else {
+    if sound.is_none() && !h.keep_text_color {
         w.tag(tag).list(attrs).empty();
         return;
-    };
+    }
     w.tag(tag).list(attrs).open();
-    let name = out.media_name(sound_id).map(|n| sound_label(&n)).unwrap_or_else(|| "sound.wav".into());
-    w.tag("a:snd").attr("r:embed", sound_rid).attr("name", name).empty();
+    if let Some((sound_rid, sound_id)) = sound {
+        let name = out.media_name(sound_id).map(|n| sound_label(&n)).unwrap_or_else(|| "sound.wav".into());
+        w.tag("a:snd").attr("r:embed", sound_rid).attr("name", name).empty();
+    }
+    if h.keep_text_color {
+        w.open("a:extLst", &[]);
+        w.tag("a:ext").attr("uri", crate::text::EXT_HYPERLINK_COLOR).open();
+        w.tag("ahyp:hlinkClr").attr("xmlns:ahyp", "http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor").attr("val", "tx").empty();
+        w.close();
+        w.close();
+    }
     w.close();
 }
 

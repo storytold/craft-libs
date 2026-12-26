@@ -2503,6 +2503,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   `wl_data_device` a deferred read has the 30 seconds of the other deferred types, and reads as nothing when the
   source stops sending.
 
+### craft-drawingml, craft-pptx: a link set to keep the text's own colour stays so after a save
+
+- `text::Hyperlink::keep_text_color` holds the setting (`ahyp:hlinkClr val="tx"`) of links on text and on shapes, for
+  click and mouse over. Before, a save dropped it and the link took the theme's hyperlink colour.
+- `Hyperlink::new(action)` builds a plain link. Breaking: a struct literal that names every field of `Hyperlink` needs
+  the new one (DeckCraft, one place, at its next pin).
+
 ### craft-platform: app-owned clipboard types and a copy with the app's snapshot
 
 - `clipboard::ClipFormat` names a format an app or the suite owns, with its MIME type, a macOS pasteboard type and a
