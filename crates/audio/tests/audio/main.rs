@@ -5,6 +5,7 @@ mod encode_format;
 mod flac_damage;
 mod float_headroom;
 mod malformed;
+mod mp3_length;
 mod mp4_length;
 mod raw_pcm;
 mod roundtrip;
