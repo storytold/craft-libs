@@ -120,8 +120,12 @@ impl Format {
 }
 
 /// Recognise a transport stream (five consecutive sync bytes at one of the packet sizes, within
-/// the first packets) or a program stream (a pack header).
+/// the first packets) or a program stream (a pack header). A head that starts with the signature
+/// of a picture file or a RIFF file is neither, whatever bytes follow.
 pub fn sniff(head: &[u8]) -> Option<Format> {
+    if other_format(head) {
+        return None;
+    }
     for (size, off) in [(188usize, 0usize), (192, 4), (204, 0)] {
         for start in 0..size.min(head.len()) {
             let ok = (0..5).all(|k| head.get(start + off + k * size) == Some(&0x47));
@@ -137,6 +141,43 @@ pub fn sniff(head: &[u8]) -> Option<Format> {
         return Some(Format::Ps { mpeg1: head[p + 4] >> 6 != 1 });
     }
     None
+}
+
+/// Whether `head` starts with the signature of a picture file or a RIFF file (WebP, AVI, WAV).
+/// Their data can repeat 0x47 one packet apart: an uncompressed picture of grey 71 is 0x47 in
+/// every byte, and zlib can turn the repeated rows of a PNG into data with a 192-byte period.
+/// The signatures are long enough that the arrival timestamp at the start of a BDAV stream
+/// matches one only by rare chance; BMP's two-byte "BM" is checked with the size of the bitmap
+/// header that follows the file header (12 to 124 bytes in every version).
+///
+/// Sources: PNG (W3C PNG Specification, Third Edition, 5.2), JPEG (ITU-T T.81, Table B.1: SOI,
+/// then the next marker), GIF (GIF89a, 17), BMP (BITMAPFILEHEADER and the BITMAP*HEADER structures
+/// in the Windows GDI documentation), TIFF (TIFF 6.0, section 2) and BigTIFF (the BigTIFF design
+/// document: version 43), RIFF (Multimedia Programming Interface and Data Specifications 1.0),
+/// PSD and PSB (Adobe Photoshop File Formats Specification, file header), OpenEXR (file layout:
+/// magic number 20000630, little-endian), DPX (SMPTE ST 268: "SDPX", or "XPDS" when
+/// little-endian).
+fn other_format(head: &[u8]) -> bool {
+    const SIGNATURES: [&[u8]; 13] = [
+        b"\x89PNG\r\n\x1a\n",
+        b"\xFF\xD8\xFF",
+        b"GIF87a",
+        b"GIF89a",
+        b"II*\0",
+        b"MM\0*",
+        b"II+\0",
+        b"MM\0+",
+        b"RIFF",
+        b"8BPS",
+        b"\x76\x2F\x31\x01",
+        b"SDPX",
+        b"XPDS",
+    ];
+    if SIGNATURES.iter().any(|s| head.starts_with(s)) {
+        return true;
+    }
+    let bitmap_header = head.get(14..18).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+    head.starts_with(b"BM") && bitmap_header.is_some_and(|n| (12..=124).contains(&n))
 }
 
 /// What kind of media a stream carries.
