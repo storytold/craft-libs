@@ -140,9 +140,9 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
   - `fn column_shift(&self, _from: usize, _to: usize) -> isize`. `RaggedGrid`: how many columns a vertical move from row `from` to row `to` shifts the column by, for rows that are offset against each other (a honeycomb's). 0 for rows that line up.
   - `fn columns(&self) -> usize`. `Cell`: the cells of every position (a row of a sheet).
   - `fn first_column(&self) -> Option<usize>`. `WrappedGrid`: the column of position 0 when the grid has blank cells before it (the leading days of a calendar month), `None` for a grid that fills from its first column.
-  - `fn rect(&self, _at: usize) -> Option<Rect>`. `Spatial`: where the position sits, in any one coordinate space.
+  - `fn rect(&self, _at: usize) -> Option<Rect>`. `Spatial` and `PlacedRows`: where the position sits, in any one coordinate space.
   - `fn is_empty(&self) -> bool`. Whether there are no positions.
-- `craft_behavior::NavShape`: `pub enum NavShape { Flat, Tree, WrappedGrid { columns: usize }, BoundedGrid { columns: usize }, ColumnFlow { rows: usize }, RaggedGrid, RaggedTree, Cell, Spatial }`. The geometry a collection's keyboard navigation follows.
+- `craft_behavior::NavShape`: `pub enum NavShape { Flat, Tree, WrappedGrid { columns: usize }, BoundedGrid { columns: usize }, ColumnFlow { rows: usize }, RaggedGrid, RaggedTree, Cell, Spatial, PlacedRows }`. The geometry a collection's keyboard navigation follows.
   - `pub const fn wrapped_grid(columns: usize) -> Self`. Equal-width cells that wrap at `columns`.
   - `pub const fn bounded_grid(columns: usize) -> Self`. Equal-width cells in `columns` columns whose Left and Right stop at the row ends.
   - `pub const fn column_flow(rows: usize) -> Self`. Rows that flow down columns of `rows` rows.
@@ -1550,9 +1550,9 @@ The navigation core (spec 9.5): shapes, the key-free outline, stepping, roving g
   - `fn column_shift(&self, _from: usize, _to: usize) -> isize`. `RaggedGrid`: how many columns a vertical move from row `from` to row `to` shifts the column by, for rows that are offset against each other (a honeycomb's). 0 for rows that line up.
   - `fn columns(&self) -> usize`. `Cell`: the cells of every position (a row of a sheet).
   - `fn first_column(&self) -> Option<usize>`. `WrappedGrid`: the column of position 0 when the grid has blank cells before it (the leading days of a calendar month), `None` for a grid that fills from its first column.
-  - `fn rect(&self, _at: usize) -> Option<Rect>`. `Spatial`: where the position sits, in any one coordinate space.
+  - `fn rect(&self, _at: usize) -> Option<Rect>`. `Spatial` and `PlacedRows`: where the position sits, in any one coordinate space.
   - `fn is_empty(&self) -> bool`. Whether there are no positions.
-- `craft_behavior::nav::NavShape`: `pub enum NavShape { Flat, Tree, WrappedGrid { columns: usize }, BoundedGrid { columns: usize }, ColumnFlow { rows: usize }, RaggedGrid, RaggedTree, Cell, Spatial }`. The geometry a collection's keyboard navigation follows.
+- `craft_behavior::nav::NavShape`: `pub enum NavShape { Flat, Tree, WrappedGrid { columns: usize }, BoundedGrid { columns: usize }, ColumnFlow { rows: usize }, RaggedGrid, RaggedTree, Cell, Spatial, PlacedRows }`. The geometry a collection's keyboard navigation follows.
   - `pub const fn wrapped_grid(columns: usize) -> Self`. Equal-width cells that wrap at `columns`.
   - `pub const fn bounded_grid(columns: usize) -> Self`. Equal-width cells in `columns` columns whose Left and Right stop at the row ends.
   - `pub const fn column_flow(rows: usize) -> Self`. Rows that flow down columns of `rows` rows.
@@ -1595,7 +1595,7 @@ The navigation core (spec 9.5): shapes, the key-free outline, stepping, roving g
 - `craft_behavior::nav::WheelRule`: `pub enum WheelRule { Scaled, Bar }`. How a single-value control reads the wheel's part notches and modifiers ([`wheel_step_by`]).
 - `craft_behavior::nav::lead_step`: `pub const fn lead_step(mv: NavMove, mods: MoveMods) -> Option<NavMove>`. The step Left or Right with the lead modifier makes, physical as the arrows are: Ctrl+Left and Ctrl+Right (Back and Forward with the lead), and Cmd+Left and Cmd+Right on macOS, which the key table makes a move to the start or end of the line.
 - `craft_behavior::nav::snap_to_step`: `pub fn snap_to_step(value: f64, step: f64, origin: f64, range: RangeInclusive<f64>) -> f64`. `value` clamped to `range`, then on the nearest of the stops `origin + k * step` and the ends of `range`; a tie goes to the larger stop.
-- `craft_behavior::nav::step`: `pub fn step(shape: NavShape, outline: &dyn NavOutline, state: &mut NavState, mv: NavMove, mods: MoveMods) -> NavStep`. Steps the lead of a navigation of `shape` over `outline` by `mv`. `mods.extend` keeps the anchor at the old lead; any other move clears it. `RaggedGrid` reads `row_len`, `Cell` reads `columns` and `Spatial` reads `rect` from the outline.
+- `craft_behavior::nav::step`: `pub fn step(shape: NavShape, outline: &dyn NavOutline, state: &mut NavState, mv: NavMove, mods: MoveMods) -> NavStep`. Steps the lead of a navigation of `shape` over `outline` by `mv`. `mods.extend` keeps the anchor at the old lead; any other move clears it. `RaggedGrid` reads `row_len`, `Cell` reads `columns`, and `Spatial` and `PlacedRows` read `rect` from the outline.
 - `craft_behavior::nav::step_until_changed`: `pub fn step_until_changed<T: PartialEq + Copy>(from: T, step: impl Fn(T) -> T, same: impl Fn(T) -> bool) -> T`. The value `step` reaches from `from`, stepped again while a step still moves it and `same` says the value is the same one as `from` to the control: a control that reports quantised values (a web-safe colour) steps on to the next value that differs, or as far as it can go.
 - `craft_behavior::nav::step_value`: `pub fn step_value(steps: &ValueSteps, axes: ValueAxes, mv: NavMove, mods: MoveMods) -> StepResult`. Maps a move to the new value of a slider, dial, rating, resize handle or colour pad. `Forward`, `Up` and `PageUp` increase; `Start` and `End` go to the ends.
 - `craft_behavior::nav::wheel_notches`: `pub fn wheel_notches(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bool, rule: WheelRule) -> Option<WheelNotches>`. The notches of a wheel share, read as [`wheel_step_by`] reads them: the direction, the count of notches and the scale of each.

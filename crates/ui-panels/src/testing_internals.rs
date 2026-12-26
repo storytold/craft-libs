@@ -1,12 +1,12 @@
 //! Crate-private logic the trials check without a frame: the geometry of a row, the order of footer buttons, the
-//! reorder arithmetic and the submenu pointer triangle.
+//! reorder arithmetic and the submenu pointer triangle; and how many iconic columns have a flyout record.
 
 pub use crate::contract::reorder::Gap;
 use crate::list::ListRow;
 pub use crate::list::row::RowPlacement;
 use crate::sections::DialogRole;
 use craft_behavior::Axis;
-use egui::{Pos2, Rect};
+use egui::{Context, Pos2, Rect};
 
 /// Where the parts of `row` lie in a rect of `width`, under fixed sizes.
 pub fn place_row(row: &ListRow<'_>, width: f32, rtl: bool) -> RowPlacement {
@@ -41,4 +41,9 @@ pub fn reorder_gap_at(rects: &[Rect], axis: Axis, at: Pos2) -> Option<Gap> {
 /// Whether the pointer at `now`, having come from `from`, heads for `submenu`.
 pub fn pointer_heads_toward(from: Pos2, now: Pos2, submenu: Rect) -> bool {
     crate::menu::level::heads_toward(from, now, submenu)
+}
+
+/// How many iconic columns have a record of an open flyout, or of one that the host closed.
+pub fn flyout_records(ctx: &Context) -> usize {
+    crate::docking::iconic::flyout_records(ctx)
 }

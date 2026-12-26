@@ -48,6 +48,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
   opened, or the system passed the focus through another window as it closed, every menu closed with it. Apps change
   nothing.
+- A submenu or another popup window that closes while a native dialog (`FrameInput::external_modal`) is open leaves the
+  focus where it is. It also gives no focus to a minimized window or, on Windows, to one that a minimized owner hides.
+- On Windows, a window that an app opens with egui itself and gives an owner (`ViewportBuilder::with_owner`) counts as
+  hidden while that owner is minimized: a closing popup does not give it the focus, and the palettes it owns hide.
 
 ### craft-ui-contract: a held key toggles something in a list once
 
@@ -78,6 +82,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   jiff, because chrono is unmaintained (RUSTSEC-2026-0543). They show the same UTC day as before, and the public API is
   the same.
 
+### craft-pcap: packet times are written with jiff instead of chrono
+
+- `iso8601` writes a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It returns the same text as
+  before for every value, and the public API is the same.
 ### craft-cms: black point compensation fits the shadows of version 2 perceptual and saturation tables
 
 - With compensation on, a perceptual or saturation conversion into a version 2 gray, RGB or CMYK profile that has a
@@ -103,6 +111,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   control point is away from them is kept, since it has extent. Only segments whose every point rounds equal are
   skipped.
 
+### craft-font-catalog: the faces of a Mac suitcase font load from one read of its resource fork
+
+- `Catalog::load_faces_within` loads several faces with the byte limit of `load_within` for each file. It opens and reads
+  a suitcase font's resource fork once for all its faces, and checks a fork in a confined folder at that opening. A fork
+  that can't be read, is over the limit or is outside the folder gives each of those faces the error.
+- `Catalog::load_family` reads such a fork once too. It read the whole fork, up to 256 MiB, again for each face.
+- `load` and `load_within` still read the fork at each call. An app that loads several faces at once calls
+  `load_faces_within`.
+
 ### craft-ui-contract: the rows of a disabled list look disabled
 
 - `enabled(false)` on a collection (`List`, `Table`, `TileGrid` and the others) now reaches everything it lays out, as it
@@ -122,6 +139,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `WhatsNewButton` opens the list from a title bar or a start screen, with a dot or a count while entries are unread.
   The user can turn the dot off in the list.
 - `HelpMenu::whats_new(true)` adds What's New… to the Help menu. It runs `help.whatsNew`, as the button does.
+
+### craft-ui-widgets: the caption of a mixed `Swatch` takes the place of its mark
+
+- A filled `Swatch` whose values differ shows its caption in place of the dash or question mark, as a ring does. The two
+  were drawn over each other. A blank caption leaves the mark. A swatch too narrow for any character of
+  its caption, such as a `SwatchShape::Bar`, leaves the caption out and keeps the mark. It drew an ellipsis. Its
+  accessible name still starts with the caption.
+- With `MixedMark::QuestionOnWhite`, the caption and the global, spot and inverted marks of the white well are dark in every
+  theme. In a dark theme they were white on white.
 
 ### craft-ui-widgets: large document tabs are only taller
 
@@ -171,6 +197,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
   empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
 
+### craft-imaging: a refused `ui.dialog.set` list leaves the full-window workspaces as they were
+
+- When Adaptive Wide Angle, Content-Aware Fill, Filter Gallery, Liquify, Select and Mask or Vanishing Point refuses one
+  field of a list, everything the fields before it changed goes back. Strokes and edits of the list stayed in the session
+  or left undo steps, and what could be redone was lost.
+- The events of the list are dropped. Content-Aware Fill and Select and Mask do not show the limit that refused it.
+  In Content-Aware Fill, Liquify, and Select and Mask, a stroke or drag goes on unless the list picked another tool.
+  If it did, the gesture ends as after any tool switch. In Vanishing Point, a drag under way always goes on.
 ### Dialogs: a refused `ui.dialog.set` list leaves the other hosted dialogs as they were
 
 - When one of these dialogs refuses a field of a list, everything the fields before it changed goes back: Create Shape,
@@ -212,6 +246,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and `tree` refuse a file that declares one with `TooDeep`.
 - `guard::entities_expand_past` and `guard::entity_holds_markup` also count the entities a file declares as parameter
   entities.
+
+### craft-svg: the entity limit counts the names a reader compares, and embedded SVGs share it
+
+- `guard::entities_expand_past` is also true when an XML reader would take more than 2^28 steps to find the entities a
+  file refers to, however little their values hold. Each reference takes a step for every declared entity, and a step
+  for every 8 bytes of the names as long as its own. `preflight` and `tree` refuse such a file with `Entities`, whose
+  message now names both limits. A file that declares 250 entities with short names may refer to them about a million
+  times.
+- The SVG documents embedded in a drawing's `<image>` data URLs share one allowance for their entity references, of
+  `Limits::entity_bytes` and those steps, with `ImageResolver`, `image_resolver` and `ValidatedImageResolver`. Each
+  document had an allowance of its own. `ValidatedImageResolver` reads an embedded document a second time when it
+  repairs an image URL in it, and that read takes from the allowance too. So does a document left out after its
+  entities were expanded, such as for `Limits::tree_depth`.
+- `ImageUsage` counts an embedded SVG that needs more than the ones before it left in `svg_limit_images` and
+  `svg_resource_limit_images`. One that is over the limit on its own still counts in `invalid_svg_images`.
+- There is no API change.
 
 ### craft-svg: the attribute limits count an entity's elements at each reference
 
@@ -619,6 +669,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - craft-ui-contract: a `Row` in a `Row` measured in a width without a bound no longer takes a NaN width, and a footer
   that stands in the body is as wide as its content right to left too.
 
+### craft-behavior, craft-ui-panels: Up and Down reach every control of a tool rail's scrolling footer
+
+- In a `ToolRail` with `footer_scrolls` and more than one column, Up and Down go to the nearest control of the row above
+  or below. They skipped controls in a footer that lays out one control to a line. Left and Right still step through
+  the tools and the footer in order. Apps change nothing.
+- The tools of a rail keep their accessibility nodes while they are all scrolled out of view above its footer.
+- `NavShape::PlacedRows` is that movement for a roving group of an app's own: controls in rows of any length and width.
+
 ### craft-ui-panels: `FooterButton::focus_without_enter` is public
 
 - An app's own dialog can give a footer button the first focus while Enter answers nothing.
@@ -645,6 +703,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
   contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
   a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
+
+### craft-ui-panels, craft-ui-patterns: a dock column no longer scrolls for its last group's saved height
+
+- A dock column's last open group fills the column, so the height saved for it (from an earlier divider drag or a
+  taller window) no longer makes the column scroll over blank room. `stacked_height` counts that group's minimum. The
+  column still scrolls when the groups' least heights do not fit. A divider moved in a column that no longer
+  scrolls for that saved height stays where it is put: at the end of the move `DockArea` saves the shown height of each
+  group above that would change.
+- `DockColumnOutput::dividing` says that the pointer drags a divider between two groups, or that a key moved it.
+  `DockArea` makes a scrolling column no shorter until such a drag ends, so the divider stays under the pointer.
+  `DockColumnOutput::resized` no longer names the last open group of a scrolling column.
+- `stacked_saved_height` also counts the height saved for the last open group when another open group is above it. A
+  floating window that is sized to its groups uses it, so a divider moved up there can go back down.
+- In a scrolling column, the divider above the last open group goes down past that group's minimum and makes the column
+  longer.
+- `column_scrolls` says whether a column's groups scroll. A rounding error in their heights no longer starts a scroll.
 
 ### craft-ui-contract, craft-ui-panels, craft-ui-patterns: Shift+Tab in full screen shows every docked panel
 
@@ -958,6 +1032,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Stack`, `Row` and `Grid` have `toggle_sweep` (`ContainerProps::toggle_sweep`): one drag sets the check boxes under
   the container it crosses, in nested stacks and columns too. A nested container with its own `toggle_sweep`, a titled
   section, a list's rows and a popup inside keep their own check boxes apart.
+- While such a drag is held, a `MemoView` with check boxes of the group runs in the passes where the pointer crosses one
+  of them, or when the drag began on one. The other views of the group replay. Before, all of them ran in every pass.
 
 ### craft-text: a canvas text editor's host can take Alt+Backspace and Alt+Delete
 
@@ -1139,8 +1215,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The flyout of an `IconicColumn` that `overlay::end_popups` closes stays closed, and the column clears the bound value.
   The flyout used to open again two frames later from the value that still named it, and content that panics did so
   again. An app that clears the value itself after `end_popups` no longer has to. A read-only or disabled
-  column cannot clear the value: while it shows, the flyout stays closed until the value names another panel or none, or
-  the user clicks its icon, and the column clears the value once it takes edits.
+  column cannot clear the value: the flyout stays closed until the value names another panel or none, or the user clicks
+  its icon in the read-only column, and the column clears the value once it takes edits. The flyout also stays closed
+  after another panic in the column, and when the column is hidden and shows again while it still takes no edits.
+- The flyout of a `DockArea` that `overlay::end_popups` closes stays closed while the check of the binding the host gives
+  with `flyout` refuses the clear. A change of the open flyout that the check refuses, a click on another tab of the
+  flyout too, reports no `DockEvent::FlyoutChanged`; the area used to report it although the value stayed.
+- When the panel of the closed flyout leaves the column and the value names the panel that takes its place, that panel's
+  flyout opens. The closed flyout stays closed when its own panel moves to another place in the column.
 - A rename of a page's name on a `Pasteboard` reports a cancel when `overlay::end_popups` or `overlay::close_popups`
   closes its field. It used to stay open without a field: the name was not shown and could not be renamed again.
 - `PopupHandle::ended` tells a component that keeps the open state of its popups in a value of its own that
