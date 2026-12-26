@@ -272,6 +272,13 @@ impl FocusedAt {
     /// its display, and so does the frame of one snapped to the display's edge, which reports itself as an ordinary window.
     const BORDER: f32 = 8.0;
 
+    /// How far, in desktop units, a window can come to lie from where it was sent: a pixel's rounding each way.
+    const SLACK: f32 = 1.5;
+
+    /// This tolerance allows for floating-point error on each axis of the corner and size, in desktop units.
+    /// Even when both shifts add up at the far corner, they stay below the threshold in [`FocusedAt::moved`].
+    const SAME: f32 = 0.1;
+
     /// Where `viewport`'s window last reported itself.
     fn of(ctx: &Context, viewport: ViewportId) -> Option<Self> {
         let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts).flatten()?;
@@ -301,23 +308,20 @@ impl FocusedAt {
     /// Whether the change from `before` is where `sent` put the window: each of its corner and its size stayed or is one
     /// that was sent. That one and those sent before it are dropped: the window has reached them.
     fn follows(self, before: Self, sent: &mut SentPlaces) -> bool {
-        /// How far, in desktop units, a window can come to lie from where it was sent: a pixel's rounding each way.
-        const SLACK: f32 = 1.5;
-        let near = |by: Vec2| by.abs().max_elem() <= SLACK;
+        let near = |by: Vec2| by.abs().max_elem() <= Self::SLACK;
         let corner_by = match self.corner.zip(before.corner) {
             Some((now, then)) => now * self.scale - then * before.scale,
             None => self.inner.min * self.scale - before.inner.min * before.scale,
         };
         // AppKit keeps the bottom-left corner of a window it gives a size, so the frame's top edge moves.
         let foot_stayed = near(self.inner.left_bottom() * self.scale - before.inner.left_bottom() * before.scale);
-        let size = self.inner.size() * self.scale;
         // A window that comes to a display of another scale keeps its size in points.
-        let size_stayed = (self.scale - before.scale).abs() > f32::EPSILON || near(size - before.inner.size() * before.scale);
-        let to_corner = self.corner.and_then(|now| sent.corners.iter().rposition(|corner| near(now * self.scale - *corner)));
+        let size_stayed = (self.scale - before.scale).abs() > f32::EPSILON || self.has_size(before.inner.size() * before.scale, Self::SLACK);
+        let to_corner = sent.corners.iter().rposition(|corner| self.lies_at(*corner, Self::SLACK));
         // A sent size with two outcomes is reached for certain only by both. A window at one of them can still be on its way
         // to the other, so the oldest such size counts.
-        let certain = sent.sizes.iter().rposition(|sent| sent.iter().all(|sent| near(size - *sent)));
-        let to_size = certain.or_else(|| sent.sizes.iter().position(|sent| sent.iter().any(|sent| near(size - *sent))));
+        let certain = sent.sizes.iter().rposition(|sent| sent.iter().all(|size| self.has_size(*size, Self::SLACK)));
+        let to_size = certain.or_else(|| sent.sizes.iter().position(|sent| sent.iter().any(|size| self.has_size(*size, Self::SLACK))));
         let corner_follows = near(corner_by) || to_corner.is_some() || (to_size.is_some() && foot_stayed);
         let follows = corner_follows && (size_stayed || to_size.is_some()) && (to_corner.is_some() || to_size.is_some());
         if follows {
@@ -329,14 +333,14 @@ impl FocusedAt {
         follows
     }
 
-    /// Whether the corner of the window's frame lies at `corner`, in desktop units.
-    fn lies_at(self, corner: Pos2) -> bool {
-        self.corner.is_some_and(|at| (at * self.scale - corner).abs().max_elem() < 0.5)
+    /// Whether the corner of the window's frame lies within `tolerance` of `corner`, in desktop units.
+    fn lies_at(self, corner: Pos2, tolerance: f32) -> bool {
+        self.corner.is_some_and(|at| (at * self.scale - corner).abs().max_elem() <= tolerance)
     }
 
-    /// Whether the window's content has the size `size`, in desktop units.
-    fn has_size(self, size: Vec2) -> bool {
-        (self.inner.size() * self.scale - size).abs().max_elem() < 0.5
+    /// Whether the size of the window's content is within `tolerance` of `size`, in desktop units.
+    fn has_size(self, size: Vec2, tolerance: f32) -> bool {
+        (self.inner.size() * self.scale - size).abs().max_elem() <= tolerance
     }
 }
 
@@ -378,8 +382,8 @@ impl SentPlaces {
             return None;
         }
         let at_last = place.is_some_and(|place| {
-            let at_size = self.sizes.last().is_none_or(|sizes| sizes.iter().any(|size| place.has_size(*size)));
-            at_size && self.corners.last().is_none_or(|corner| place.lies_at(*corner))
+            let at_size = self.sizes.last().is_none_or(|sizes| sizes.iter().any(|size| place.has_size(*size, FocusedAt::SLACK)));
+            at_size && self.corners.last().is_none_or(|corner| place.lies_at(*corner, FocusedAt::SLACK))
         });
         if !at_last {
             self.at_last_since = None;
@@ -710,9 +714,9 @@ impl Record {
         let Some(place) = self.own_place else { return };
         let sizes = (Some(sizes) != sizes_before).then(|| sizes.map(|size| size * place.scale));
         self.sent_places.add(corners.into_iter().last().map(|corner| corner * place.scale), sizes);
-        // A window sent where it lies reports no change that would drop the places.
-        let mut corners = self.sent_places.corners.iter();
-        if corners.all(|corner| place.lies_at(*corner)) && self.sent_places.sizes.iter().flatten().all(|size| place.has_size(*size)) {
+        // Drop the sent places immediately if the window already lies at all of them within floating-point tolerance.
+        let same_corner = self.sent_places.corners.iter().all(|corner| place.lies_at(*corner, FocusedAt::SAME));
+        if same_corner && self.sent_places.sizes.iter().flatten().all(|size| place.has_size(*size, FocusedAt::SAME)) {
             self.sent_places = SentPlaces::default();
         }
     }
