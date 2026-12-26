@@ -41,8 +41,8 @@ pub use rule::{NumberFormat, NumberStepper};
 #[derive(Clone, Default)]
 struct RestoreSliderFocus(bool);
 
-pub(crate) use rule::{MOST_WHEEL_NOTCHES, ladder_steps, walk_notches};
-use rule::{Rule, Ruled, in_f32_range, key_scale, round_stored, round_to, split_fraction, truncate_toward};
+pub(crate) use rule::{MOST_WHEEL_NOTCHES, grid_tolerance, ladder_steps, round_to, walk_notches};
+use rule::{Rule, Ruled, in_f32_range, key_scale, round_stored, split_fraction, truncate_toward};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
 /// The text a focused step put in the draft of a field that applies on commit, with the stored number it stands for.
@@ -741,7 +741,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// Apply wheel offsets and scrubs at the given stored decimal precision, or keep the full stored
     /// precision when `decimals` is `None`. Clamped offsets keep exact range endpoints, and so does a typed value at or
-    /// past a range end when the field does not snap typed values to its step.
+    /// past a range end when the field does not snap typed values to its step. Alt with the wheel moves by the whole step
+    /// when a tenth of it is less than the last of those decimals. A key or the wheel on the popup slider goes past a
+    /// stop that those decimals round back to the value: set only the decimals the host keeps of every value.
     #[must_use]
     pub fn stored_offsets(mut self, decimals: Option<usize>) -> Self {
         self.offset_precision = OffsetPrecision::Stored(decimals);
@@ -1441,6 +1443,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             },
             truncate: self.truncate_typed,
             decimals: self.typed_places().filter(|_| !self.round_trip_f32 || self.whole_only),
+            own_display: self.custom_codec().is_none() && (self.display_max_decimals.is_some() || self.fixed_decimals.is_some()),
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
             refuse_typed_letters: self.refuse_typed_letters,
@@ -1552,6 +1555,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.leading.iter().zip(&placed.leading).find(|(adornment, _)| adornment.is_steps() == steps).map(|(adornment, at)| (adornment, *at))
     }
 
+    /// Whether a wheel offset of `shown` is at least one place of the last decimal the field stores: a smaller one can
+    /// round back to the value it started from. A field that is not told its stored decimals stores any offset.
+    fn stores_offset(&self, shown: f64) -> bool {
+        let OffsetPrecision::Stored(Some(places)) = self.offset_precision else { return true };
+        let place = 10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX));
+        self.round_trip_f32 || self.to_stored(shown).abs() >= place * (1.0 - ON_GRID)
+    }
+
     /// A wheel offset in stored units. Ordinary fields round to the fine step in shown units.
     fn wheel_landing(&self, rule: &Rule, shown: f64, whole_popup: bool) -> f64 {
         if self.round_trip_f32 {
@@ -1571,7 +1582,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         } else if self.step_keeps_decimals {
             rule.offset(from, notches, scale)
         } else {
-            rule.stepped(from, notches, scale)
+            rule.stepped(from, notches, scale, self.typed_places())
         }
     }
 
@@ -1652,7 +1663,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             let whole_popup = self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals && self.stepper.is_none();
             let (low, high) = if whole_popup { whole_bounds(rule.low, rule.high) } else { (rule.low, rule.high) };
             let step = if whole_popup { whole_step(rule.step) } else { rule.step };
-            let fine_step = if whole_popup { (step / LARGE_STEPS).round().max(1.0) } else { step / LARGE_STEPS };
+            let fine_step = if whole_popup {
+                (step / LARGE_STEPS).round().max(1.0)
+            } else if self.stepper.is_none() && !proportional && !self.stores_offset(step / LARGE_STEPS) {
+                step
+            } else {
+                step / LARGE_STEPS
+            };
             let steps = ValueSteps::new(from - origin, low - origin, high - origin, step, step * LARGE_STEPS).fine(fine_step);
             // A notch that changes the value proposes it; the runtime's zero-scroll end share changes none and ends
             // the run.

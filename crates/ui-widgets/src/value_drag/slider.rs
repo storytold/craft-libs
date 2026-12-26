@@ -207,6 +207,13 @@ pub struct Slider<'a> {
     /// with a number field that keeps finer typed values reads the number the field shows.
     #[prop(vis = "pub(crate)")]
     text_decimals: Option<usize>,
+    /// The decimals a value typed into the number field beside the slider keeps, which tell a typed value next to a
+    /// stop from the f32 rounding of that stop.
+    #[prop(vis = "pub(crate)")]
+    typed_decimals: Option<usize>,
+    /// The decimals the host keeps of a value: a key or a wheel notch goes past a stop that they round to the value.
+    #[prop(vis = "pub(crate)")]
+    stored_decimals: Option<usize>,
     /// The look of the groove ([`Slider::track_face`]).
     track_face: Option<TrackFace<'a>>,
     /// The kept part of the range, its ends drawn across the track ([`Slider::trim`]).
@@ -315,6 +322,8 @@ impl<'a> Slider<'a> {
             value_text: None,
             thumb_tooltip: None,
             text_decimals: None,
+            typed_decimals: None,
+            stored_decimals: None,
             track_face: None,
             trim: None,
             short: false,
@@ -397,7 +406,7 @@ impl<'a> Slider<'a> {
     }
 
     fn track_scale(&self) -> Scale {
-        Scale::new(&self.range, self.step, self.scale)
+        Scale::new(&self.range, self.step, self.scale).places(self.typed_decimals, self.stored_decimals)
     }
 
     fn key_value(&self, from: Option<f64>, scale: &Scale, movement: NavMove, mods: MoveMods, mac: bool) -> Option<f64> {

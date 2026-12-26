@@ -5,6 +5,7 @@ use crate::contract::{PaintUi, Show};
 use crate::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::env::Label;
 use crate::style::{StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceStyle, TextLook, TrackLook, TypeRole, UiTokens};
+use crate::text::number::{grid_tolerance, round_to};
 use craft_behavior::intent::{MoveMods, NavMove};
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, snap_to_step, step_value};
 use craft_behavior::{Axis, Flow, PartKey, PartRef, PressPhase, PressState, ValueDrag, Wheel, wheel_step};
@@ -685,6 +686,10 @@ pub(crate) struct Scale {
     pub max: f64,
     step: Option<f64>,
     kind: SliderScale,
+    /// The decimals typed values keep, where the control knows them ([`Scale::places`]).
+    typed: Option<usize>,
+    /// The decimals the host keeps of a value, where the control knows them.
+    stored: Option<usize>,
 }
 
 /// Whether a table is usable: at least two finite pairs, ascending in both value and position.
@@ -738,7 +743,13 @@ impl Scale {
             SliderScale::Table(table) => table_fits(table),
         };
         debug_assert!(fits, "a slider's {kind:?} scale does not fit {min}..={max}");
-        Scale { min, max, step: step.filter(|step| step.is_finite() && *step > 0.0), kind: if fits { kind } else { SliderScale::Linear } }
+        let step = step.filter(|step| step.is_finite() && *step > 0.0);
+        Scale { min, max, step, kind: if fits { kind } else { SliderScale::Linear }, typed: None, stored: None }
+    }
+
+    /// The scale of values that keep `typed` decimals when typed and `stored` decimals in the host.
+    pub fn places(self, typed: Option<usize>, stored: Option<usize>) -> Self {
+        Scale { typed, stored, ..self }
     }
 
     pub fn span(&self) -> f64 {
@@ -822,37 +833,81 @@ impl Scale {
         0.1 / (self.max / self.min).log10()
     }
 
-    /// The steps from `value` between `low` and `high`: over values, or over positions along the track where keys
-    /// move by position. `notch` is one wheel notch in values; a positional scale takes its own small step.
+    /// The steps from `value`: over values with no end, which [`Scale::settled`] holds to the bounds, or between
+    /// `low` and `high` over positions along the track where keys move by position. `notch` is one wheel notch in
+    /// values; a positional scale takes its own small step.
     fn steps(&self, value: f64, (low, high): (f64, f64), notch: Option<f64>) -> ValueSteps {
         if self.by_position() {
             return ValueSteps::new(self.position(value), self.position(low), self.position(high), self.small_position(), LARGE_POSITION);
         }
         let small = self.small();
-        let steps = ValueSteps::new(value, low, high, small, small * LARGE_STEPS);
+        let steps = ValueSteps::new(value, f64::NEG_INFINITY, f64::INFINITY, small, small * LARGE_STEPS);
         match notch {
             Some(notch) => steps.notch(notch),
             None => steps,
         }
     }
 
-    /// The value a result of [`Scale::steps`] stands for, on its stops and between `low` and `high`.
-    fn settled(&self, next: f64, (low, high): (f64, f64)) -> f64 {
+    /// The value a result of [`Scale::steps`] from `from` stands for, on its stops and between `low` and `high`. A
+    /// move from between two stops goes to the next stop in its direction first, however short it is, and then on by
+    /// the rest of its steps, as a number field's does ([`crate::text::NumberField`]).
+    fn settled(&self, from: f64, next: f64, (low, high): (f64, f64)) -> f64 {
+        let stop = self.step.and_then(|step| self.stop_past(from, next, step)).filter(|_| (low..=high).contains(&from));
+        self.nearest(stop.unwrap_or(next), (low, high))
+    }
+
+    /// The value nearest a result of [`Scale::steps`], on the stops and between `low` and `high`.
+    fn nearest(&self, next: f64, (low, high): (f64, f64)) -> f64 {
         let value = if self.by_position() { self.at_position(next) } else { next };
-        self.snap(value).clamp(low, high)
+        self.snap(value.clamp(low, high)).clamp(low, high)
+    }
+
+    /// The stop a move from `from` to `next` reaches when `from` lies between two stops or the host would round the next
+    /// stop back to `from`; `None` when the move already ends on its stop, when it has no end (Home and End) and when it
+    /// goes nowhere. An f32 rounding does not take a value off its stop. A stop the host rounds back to `from` does not
+    /// count: stops at 0.05 and 0.25 in a host that keeps one decimal take 0.3 down to 0.05.
+    fn stop_past(&self, from: f64, next: f64, step: f64) -> Option<f64> {
+        let at = (from - self.min) / step;
+        let tolerance = grid_tolerance(from, from.abs().max(self.min.abs()) / step, self.typed);
+        // A step widened from an f32 (0.1 as 0.10000000149) has its stops at the decimals it stands for.
+        let written = craft_behavior::decimals_for_step(step).max(craft_behavior::decimals_for_step(self.min));
+        let on_stop = (at - at.round()).abs() < tolerance || round_to(self.min + step * at.round(), written) == from;
+        if !next.is_finite() || next == from {
+            return None;
+        }
+        let up = next > from;
+        let toward = |at: f64, by: f64| if up { (at + by).ceil() } else { (at - by).floor() };
+        let stays = |stop: f64| self.stored.is_some_and(|places| round_to(self.min + step * stop, places) == from);
+        let steps = ((next - from).abs() / step).round();
+        let mut first = if on_stop { toward(at.round(), 1.0) } else { toward(at, 0.0) };
+        if on_stop && (steps < 1.0 || !stays(first)) {
+            return None;
+        }
+        if stays(first) {
+            // The values the host rounds to `from` reach half a last decimal from it.
+            let half = self.stored.map_or(0.0, |places| 0.5 * 10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX)));
+            first = toward(at, half / step);
+            if stays(first) {
+                first = toward(first, 1.0);
+            }
+        }
+        let more = steps.max(1.0) - 1.0;
+        Some(self.min + step * toward(first, more))
     }
 
     /// The value a move gives from `value`, kept between `low` and `high`.
     pub fn stepped(&self, value: f64, bounds: (f64, f64), mv: NavMove, mods: MoveMods) -> Option<f64> {
         let StepResult::Set(next) = step_value(&self.steps(value, bounds, None), ValueAxes::Both, mv, mods) else { return None };
-        Some(self.settled(next, bounds))
+        Some(self.settled(value, next, bounds))
     }
 
     /// The value a wheel event gives from `value`, kept between `low` and `high`: one notch is `notch` values, the
     /// step by default.
     pub fn wheeled(&self, value: f64, bounds: (f64, f64), wheel: &Wheel, rtl: bool, notch: Option<f64>) -> Option<f64> {
         let StepResult::Set(next) = wheel_step(&self.steps(value, bounds, notch), ValueAxes::Both, wheel, rtl) else { return None };
-        Some(self.settled(next, bounds))
+        // A notch of its own size is a distance to travel, not a count of stops: it goes to the stop nearest its end.
+        let by_stops = notch.is_none_or(|notch| notch == self.small());
+        Some(if by_stops { self.settled(value, next, bounds) } else { self.nearest(next, bounds) })
     }
 }
 

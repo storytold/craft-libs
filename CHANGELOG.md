@@ -248,6 +248,22 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   The user can turn the dot off in the list.
 - `HelpMenu::whats_new(true)` adds What's New… to the Help menu. It runs `help.whatsNew`, as the button does.
 
+### craft-ui-widgets, craft-ui-patterns: sliders and number fields step from a value between two steps
+
+- A key or a wheel notch on a `Slider`, `SliderField` or `RangeSlider` with a step takes a value between two stops to the
+  next stop in its direction, as the number field does. With a step of 0.1, Up from 35.264 gave 35.4 and Alt+Up from
+  35.21 went down to 35.2. Both give 35.3. The same applies from an end of the range that is not on a stop.
+- With `stored_offsets(Some(places))`, a key or a wheel notch on the slider of a `SliderField` or the popup slider of a
+  `NumberField` goes past the stops that those decimals round back to the value.
+- A value typed next to a step, such as 35.299999 with a step of 0.1, goes to 35.3 on Up when the field commits that many
+  decimals. It went to 35.4.
+- `Param::arrow_step` rounds a step that needs more decimals than the row stores: 0.15 on a row with one decimal moves by
+  0.2. Down from 0.5 moved nowhere. A `Param::length` row keeps its step.
+- With `stored_offsets`, Alt with the wheel over the number field moves by the whole step when a tenth of it is less than
+  the last stored decimal. The value rounded back to where it was.
+- A `NumberField` sized to its content has room for the decimals of `display_max_decimals` or `fixed_decimals` when they
+  are more than it commits, as on a `Param::short_slider` row. It cut the last digits off. Such a field can get wider.
+
 ### craft-ui-widgets: the caption of a mixed `Swatch` takes the place of its mark
 
 - A filled `Swatch` whose values differ shows its caption in place of the dash or question mark, as a ring does. The two
