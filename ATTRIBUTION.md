@@ -285,6 +285,13 @@ Sanitization, animation fitting and numeric output policy remain caller-owned.
 
 `crates/xfa/src/xml.rs` is extracted from PDFCraft at `271e479c53723b1b294c866d5cb2f27604601b29`, originally by Dylan M. Taylor (`eead4541`, `7d44e654`), MIT OR Apache-2.0. The initial extraction changes visibility and module boundaries; subsequent namespace-retention budget hardening intentionally tightens resource admission. PDF/layout/form policy remains in the app.
 
+## Commodore 64 PetDraw tests
+
+The Craft contributors wrote the generators in
+`crates/image-codecs/src/petdraw64/tests.rs` (MIT OR Apache-2.0).
+The tests build original patterns and malformed files from numbers.
+No external artwork, character data or software is included.
+
 ## Java class inspection
 
 `crates/java-class` extracts Craft Anything `java_class.rs` and `java_ops.rs` at `5979f9b13f16dcf1df3c7ae7f8e7735f452866f2` (MIT OR Apache-2.0), preserving separate primary-author source-history ports by Brandon Thomas, BFlat, Afloat and RRFZ. The checked byte-reader, modified UTF-8 unit decoder, descriptor display helper and synthetic class fixtures come from the same source snapshot. Seven regression files retain their source authors. Neutral error wiring and shared crate integration are subsequent changes. No JAR archive, application I/O or bytecode execution is imported.
