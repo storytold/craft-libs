@@ -1416,13 +1416,12 @@ fn a_reference_point_picked_on_a_flat_perspective_box_leaves_its_line() {
     assert!(h.row().state.pivot.distance(Point::new(100.0, 0.0)) < 1e-6, "{:?}", h.row().state.pivot);
     line(&h, Point::new(100.0, 100.0), "the pick leaves the flat box");
     h.type_into("Height", "50");
-    line(&h, Point::new(100.0, 62.5), "H scales the flat box");
-    // The sides of the perspective box now read 62.5 % of the start box's.
+    line(&h, Point::new(100.0, 50.0), "H scales the flat box evenly");
     h.type_into("Height", "0");
-    h.type_into("Height", "62.5");
-    line(&h, Point::new(100.0, 62.5), "H opens on the same line while W stays 0");
+    h.type_into("Height", "50");
+    line(&h, Point::new(100.0, 50.0), "H opens on the same line while W stays 0");
     h.type_into("Angle", "90");
-    line(&h, Point::new(37.5, 0.0), "the angle turns the flat box");
+    line(&h, Point::new(50.0, 0.0), "the angle turns the flat box");
     h.type_into("Width", "100");
     let quad = h.row().state.quad;
     assert!(quad[0].distance(Point::new(100.0, 0.0)) < 1e-6 && quad[1].distance(Point::new(100.0, 200.0)) < 1e-6, "{quad:?}");
@@ -1443,8 +1442,11 @@ fn a_step_of_the_angle_turns_a_flat_perspective_line_by_the_step() {
     h.type_into("Height", "50");
     let line = |h: &Harness| {
         let quad = h.row().state.quad;
-        assert!(quad[0].distance(quad[1]) < 1e-6 && quad[0].distance(quad[3]) > 1.0, "{quad:?}");
-        (quad[3] - quad[0]).atan2().to_degrees()
+        let along = quad[3] - quad[0];
+        // The slanted top and bottom lie along the line, not across it.
+        let on_line = |at: &Point| along.cross(*at - quad[0]).abs() < 1e-6 * along.hypot();
+        assert!(along.hypot() > 1.0 && quad.iter().all(on_line), "{quad:?}");
+        along.atan2().to_degrees()
     };
     let (before, angle) = (line(&h), h.number("Angle"));
     h.type_into("Angle", &format!("{}", angle.round() + 10.0));
