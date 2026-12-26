@@ -22,4 +22,5 @@ mod testing_pdf;
 mod unicode_writing;
 mod upstream_compatibility;
 mod upstream_raster;
+mod vendor_manifest;
 mod writing;
