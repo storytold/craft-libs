@@ -450,6 +450,18 @@ fn row_rule(model: &dyn ColorModel, ch: &Channel, web: bool) -> ChannelRule {
     rule
 }
 
+/// The values the slider tracks are drawn from. Dynamic Color Sliders off: the RGB rows ramp their own channel with
+/// the others at 0; other models keep the colours they had when the drag began (`start`).
+fn track_basis(dynamic: bool, rgb: bool, current: ModelValues, start: ModelValues) -> ModelValues {
+    if dynamic {
+        current
+    } else if rgb {
+        ModelValues::new(current.model, &[])
+    } else {
+        start
+    }
+}
+
 /// `anchor` with channel `channel` at `x` and the others moved with it: scaled by the ratio the channel moved, or, for a
 /// channel that was at zero or when the dragged one was, shifted by the same amount. Each stays in its range and, for
 /// Web Color, on the web levels. Back at its start, the dragged channel gives back `anchor` itself, so a channel that
@@ -589,7 +601,8 @@ impl<'a> ColorPanel<'a> {
     }
 
     /// Dynamic Color Sliders (PhotoCraft's interface preference, on by default): the slider tracks show the channel's
-    /// colours with the other channels as they are. Off, the tracks keep the colours they had when a drag began.
+    /// colours with the other channels as they are. Off, the R, G and B tracks ramp their own channel with the other
+    /// channels at 0, and the other models' tracks keep the colours they had when a drag began.
     pub fn dynamic_tracks(mut self, on: bool) -> Self {
         self.dynamic = on;
         self
@@ -1411,11 +1424,10 @@ impl Body<'_> {
     /// Where `tandem` is set, a drag with Shift or Command held moves the other channels with the dragged one.
     fn rows(&mut self, ui: &mut Ui, model: &dyn ColorModel, web: bool, tandem: bool) {
         let current = self.values(model);
-        // Dynamic Color Sliders off: the tracks keep the colours they had when a drag began.
+        // Dynamic Color Sliders off: the tracks other than RGB's keep the colours they had when a drag began.
         let slot = (model.id(), self.target.index());
         let held = self.kept.tracks.iter().find(|(id, target, _)| (*id, *target) == slot).map(|(_, _, values)| *values);
         let start = if self.kept.dragging { held.unwrap_or(current) } else { current };
-        let basis = if self.dynamic { current } else { start };
         if !self.kept.dragging {
             self.kept.tracks.retain(|(id, target, _)| (*id, *target) != slot);
             self.kept.tracks.push((slot.0, slot.1, current));
@@ -1432,6 +1444,7 @@ impl Body<'_> {
         // The R, G and B rows are not Web Color's. The units are read once, so a double click on one units cell
         // switches all three rows together, from the next pass.
         let rgb = !web && model.id() == self.rgb.id();
+        let basis = track_basis(self.dynamic, rgb, current, start);
         let rgb_percent = self.now.rgb_percent;
         for (i, ch) in model.channels().iter().enumerate() {
             let mut rule = ChannelRule { typed_decimals: ChannelRule::in_scope(ui, model, ch).typed_decimals, ..row_rule(model, ch, web) };
@@ -1627,6 +1640,27 @@ pub(crate) mod tests {
         assert_eq!(checked(ColorPanelLayout::FillStroke, &tint), [ColorPanelCommand::ShowRecentColors]);
         let without = ColorPanelMenu::states(ColorPanelLayout::FillStroke, &state, &shown, false);
         assert!(without.contains(&(ColorPanelCommand::Invert, CommandState::new().enabled(false))), "no colour, nothing to invert");
+    }
+
+    /// With Dynamic Color Sliders off, an RGB channel track starts at 0 in the other channels, whatever the colour;
+    /// on, it keeps the other channels as they are; other models keep the colours from the start of the drag.
+    #[trial]
+    fn rgb_tracks_start_from_zero_with_dynamic_sliders_off() {
+        let current = ModelValues::new(RgbModel.id(), &[200.0, 50.0, 100.0]);
+        let start = ModelValues::new(RgbModel.id(), &[10.0, 20.0, 30.0]);
+        assert_eq!(track_basis(true, true, current, start), current);
+        assert_eq!(track_basis(false, false, current, start), start);
+        let zeros = track_basis(false, true, current, start);
+        assert_eq!(zeros.values, [0.0; craft_theme::MAX_CHANNELS]);
+        for channel in 0..3 {
+            let off = RgbModel.track(channel, &zeros);
+            let on = RgbModel.track(channel, &current);
+            let white = Srgba::rgb(1.0, 1.0, 1.0);
+            let (first, last) = (off.first().copied().unwrap_or(white), off.last().copied().unwrap_or(white));
+            let others = |c: Srgba| [c.r, c.g, c.b].into_iter().enumerate().filter(|(i, _)| *i != channel).map(|(_, v)| v).collect::<Vec<_>>();
+            assert!(others(first).iter().chain(others(last).iter()).all(|v| *v == 0.0), "channel {channel} off track keeps others at 0");
+            assert_ne!(on.first(), off.first(), "channel {channel}: on and off tracks differ");
+        }
     }
 
     fn float_rgb_panel(percent: bool, opening: Srgba) -> (Fixture, Rc<Cell<Srgba>>) {
