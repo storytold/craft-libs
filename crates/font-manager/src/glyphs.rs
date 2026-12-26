@@ -320,6 +320,10 @@ struct CellsCache {
     cells: Arc<Vec<GlyphCell>>,
 }
 
+/// The first of the recents as last shown.
+#[derive(Clone, Default, PartialEq)]
+struct RecentFront(Option<GlyphCell>);
+
 /// The tile selection of the main grid and the host's last mark in the shown cells.
 #[derive(Clone, Default)]
 struct Marked {
@@ -573,6 +577,9 @@ impl<'a> GlyphsPanel<'a> {
             // is empty, so the first glyph used does not move the grid; more glyphs than fit scroll in it.
             let recent = recent_cells(&state.recent);
             let plain = CellInfo::default();
+            // A glyph that comes to the front is in view, wherever the row was scrolled.
+            let front = RecentFront(recent.first().copied());
+            let moved = std::mem::replace(cx.memory::<RecentFront>(), front.clone()) != front;
             let recent_face = (held_family.as_str(), held_style.as_str());
             let mut activated: Option<GlyphCell> = None;
             let strip = || {
@@ -582,10 +589,11 @@ impl<'a> GlyphsPanel<'a> {
                     .caption(CaptionPlace::None)
                     .select(SelectMode::Single)
                     .activate(ActivateOn::Click)
-                    .notch(Notch::ViewShare(1.0))
             };
-            // The cells are square: a row is as high as a column is wide.
+            // The cells are square: a row is as high as a column is wide. A wheel notch moves by a cell, without the inset
+            // the grid has over and under its cells, so it always ends on a whole line.
             let row = strip().column_width(ui);
+            let notch = Notch::ViewShare(1.0 - 2.0 * env.tokens.space.gap.inline / row);
             let mut events = Vec::new();
             let well = Row::new()
                 .id(ui.scope_id().with("recent-glyphs"))
@@ -595,7 +603,9 @@ impl<'a> GlyphsPanel<'a> {
                 .least_height(LeastHeight::Points(row))
                 .room_height(row + 2.0 * env.tokens.space.pad.control);
             well.show(ui, |ui, _| {
-                let shown = strip().show_items(ui, &Cells(&recent), &mut |key, _| cell_tile(&ctx, source, &words, recent_face, recent[*key], &plain));
+                let strip = strip().notch(notch);
+                let strip = if moved { strip.reveal(0) } else { strip };
+                let shown = strip.show_items(ui, &Cells(&recent), &mut |key, _| cell_tile(&ctx, source, &words, recent_face, recent[*key], &plain));
                 events.extend(shown.response.events);
             });
             for event in events {
@@ -638,6 +648,10 @@ impl<'a> GlyphsPanel<'a> {
                 write_bind(&mut style, cx, face_style.clone(), "Glyphs style");
             }
             font_changed = face_family != held_family || face_style != held_style;
+            if font_changed {
+                // The recents over the lists are drawn already, in the face before the pick.
+                ctx.request_repaint();
+            }
             let face = (face_family.as_str(), face_style.as_str());
 
             // A category the face no longer offers shows the whole font.

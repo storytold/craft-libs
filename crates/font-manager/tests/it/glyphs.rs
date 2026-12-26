@@ -362,8 +362,9 @@ fn the_footer_stays_inside_the_panel_under_a_grid_that_fills_it() {
 /// when the first glyph was used.
 #[trial]
 fn the_recent_row_stands_over_the_pickers_and_keeps_its_place_and_cell_size() {
-    // Not in the grid, so its label names the recent cell only.
+    // Neither is in the grid, so a label names the recent cell only.
     const RECENT: char = '€';
+    const NEXT: char = '→';
     let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));
     let held = Rc::clone(&settings);
     let families = ["Plain".to_owned()];
@@ -393,11 +394,31 @@ fn the_recent_row_stands_over_the_pickers_and_keeps_its_place_and_cell_size() {
     assert_eq!(rect(&fx, "Recently Used"), row, "the row takes the same space however many glyphs it holds");
     assert_eq!(rect(&fx, &name(FIRST)), first, "a full row does not move the grid");
 
+    let in_row = |fx: &Fixture, c: char| fx.by_label(&name(c)).is_some_and(|shown| shown.rect.size() == cell.size() && row.contains_rect(shown.rect));
+    let wheel = |fx: &mut Fixture| {
+        fx.frame(vec![Event::PointerMoved(row.center())]).frame(vec![pointer::wheel_lines(-1.0)]);
+        for _ in 0..4 {
+            fx.advance(0.5);
+            fx.frame(Vec::new());
+        }
+        fx.settle();
+    };
+    wheel(&mut fx);
+    assert!(in_row(&fx, '⑩') && !in_row(&fx, '①'), "a wheel notch shows the next line whole");
+    wheel(&mut fx);
+    wheel(&mut fx);
+    assert!(in_row(&fx, '⑳') && !in_row(&fx, '⑩'), "the last line is reached");
+    settings.borrow_mut().recent.insert(0, NEXT.to_string());
+    fx.frame(Vec::new());
+    fx.settle();
+    assert!(in_row(&fx, NEXT), "a newly used glyph is in view");
+
+    let next = rect(&fx, &name(NEXT));
     settings.borrow_mut().zoom = 2.0;
     fx.frame(Vec::new());
     fx.settle();
     assert!(rect(&fx, &name(FIRST)).width() > first.width(), "the grid is zoomed");
-    assert_eq!(rect(&fx, &name(RECENT)), cell, "zooming the grid leaves the row alone");
+    assert_eq!(rect(&fx, &name(NEXT)), next, "zooming the grid leaves the row alone");
 }
 
 #[trial]
