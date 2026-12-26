@@ -65,6 +65,7 @@ craft-ui-shell = { path = ".", features = ["suite", "app"] }
 eframe = { version = "0.37", default-features = false }
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
+craft-keymap = { workspace = true }
 craft-theme = { workspace = true }
 craft-ui-test-kit = { workspace = true, features = ["suite"] }
 craft-window = { workspace = true }

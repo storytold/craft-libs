@@ -4,7 +4,7 @@
 use super::{ActiveLook, ButtonFrame, ControlPlace, DefaultRing, GroupLevel, RibbonLook};
 use crate::contract::{Component, Cx, MeasureCx, PaintUi, Styled as _};
 use crate::list::ThumbAspect;
-use crate::primitives::{HAlign, IconSpec, TextLayout, TextRun, Wrap};
+use crate::primitives::{HAlign, IconSpec, PaintShape, TextLayout, TextRun, Wrap};
 use crate::style::{
     ComponentStyle as _, DataColor, FocusLook, GlyphRole, IconLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, TextLook, TypeRole,
     UiTokens, VariantParts,
@@ -14,7 +14,7 @@ use craft_theme::{
     Contrast, Flags, Rgba, Stateful, States, Variant, contrast_ratio, identifiable_outline, non_text_contrast_min, over,
     variant::{Emphasis, Tone},
 };
-use egui::{Rect, Vec2, pos2};
+use egui::{CornerRadius, Rect, Vec2, pos2};
 
 /// The parts of a button's look that the face paints besides its text and icon looks.
 #[derive(Clone, Debug, PartialEq)]
@@ -360,7 +360,7 @@ pub(super) fn stacked_metrics(cx: &StyleCx<'_>, parts: &VariantParts) -> Metrics
 
 /// The corners of a face that is a tile rather than a capsule (an icon face, a stacked face): an explicitly
 /// full-radius variant keeps its resolved maximal corners; the other variants use the control corners.
-fn tile_corners(cx: &StyleCx<'_>, parts: &VariantParts) -> egui::CornerRadius {
+fn tile_corners(cx: &StyleCx<'_>, parts: &VariantParts) -> CornerRadius {
     if cx.variant.resolve(cx.tokens).radius == craft_theme::RadiusStep::Full {
         parts.radius
     } else {
@@ -371,11 +371,28 @@ fn tile_corners(cx: &StyleCx<'_>, parts: &VariantParts) -> egui::CornerRadius {
 /// The variant's parts for a face of `arrangement`. A stacked face takes the tile corners: a capsule's round ends would
 /// cut into the icon and the label lines stacked between them.
 pub(super) fn arranged_look(cx: &StyleCx<'_>, arrangement: Arrangement) -> VariantParts {
-    let mut parts = off_parts(cx);
+    arranged(cx, off_parts(cx), arrangement)
+}
+
+/// `parts` with the corners of a face of `arrangement`.
+fn arranged(cx: &StyleCx<'_>, mut parts: VariantParts, arrangement: Arrangement) -> VariantParts {
     if arrangement == Arrangement::Stacked {
         parts.radius = tile_corners(cx, &parts);
     }
     parts
+}
+
+/// The parts of a face of `arrangement` that `tint` covers, and whether the tint stays inside their edge. At high contrast
+/// it does where the tinted fill does not show on a panel; those parts then have an edge that shows, or a bevel.
+pub(super) fn tinted_look(cx: &StyleCx<'_>, arrangement: Arrangement, tint: Rgba) -> (VariantParts, bool) {
+    let mut parts = cx.variant_look();
+    let fills = [Rgba::from(parts.fill.off.rest.egui()), tint];
+    let inside = shows_bounds(cx) && fills.iter().any(|fill| fill.a() > 0) && !stands_out(cx, &fills);
+    let own = parts.edge.as_ref().is_some_and(|edge| stands_out(cx, &[Rgba::from(edge.off.rest.egui())]));
+    if inside && !own && !bevelled(cx) {
+        parts = with_edge(cx, parts);
+    }
+    (arranged(cx, parts, arrangement), inside)
 }
 
 /// The variant's parts for a button that is off, with the edge `edged` gives them.
@@ -383,13 +400,22 @@ pub(super) fn off_parts(cx: &StyleCx<'_>) -> VariantParts {
     edged(cx, cx.variant_look())
 }
 
-/// Whether a face of `parts` has no edge at rest and an opaque fill that does not show on a panel at high contrast. A
-/// translucent fill lies over what the button stands on, and a plate in the ink of its host's fill reads on that fill.
+/// Whether a face of `parts` has no edge at rest and a fill that does not show on a panel at high contrast. A face
+/// without a fill is flat and has no bounds to show, and a plate in the ink of its host's fill reads on that fill.
 pub(super) fn needs_edge(cx: &StyleCx<'_>, parts: &VariantParts) -> bool {
     let fill = Rgba::from(parts.fill.off.rest.egui());
     let bare = parts.edge.as_ref().is_none_or(|edge| edge.off.rest.egui().a() == 0);
+    shows_bounds(cx) && bare && fill.a() > 0 && !stands_out(cx, &[fill])
+}
+
+/// Whether `fills`, painted one over the other on each surface a button stands on, make a color that shows on that
+/// surface at high contrast.
+fn stands_out(cx: &StyleCx<'_>, fills: &[Rgba]) -> bool {
     let least = non_text_contrast_min(Contrast::High);
-    shows_bounds(cx) && bare && fill.a() == u8::MAX && grounds(cx).iter().any(|&ground| contrast_ratio(fill, ground) < least)
+    grounds(cx).into_iter().all(|ground| {
+        let seen = fills.iter().fold(ground, |under, &fill| over(fill, under));
+        contrast_ratio(seen, ground) >= least
+    })
 }
 
 /// Whether high contrast sees to it that a button shows its bounds: on a panel. A row of a side menu shows bands in its
@@ -420,14 +446,15 @@ fn grounds(cx: &StyleCx<'_>) -> [Rgba; 2] {
     [surface.panel, surface.raised]
 }
 
-/// `parts` with an edge where they need one (`needs_edge`): the neutral outline button's, moved in lightness where the
-/// theme's own color for it is too faint on a panel. A disabled button keeps its own edge, or none, and a bevel already
-/// shows the bounds.
-fn edged(cx: &StyleCx<'_>, mut parts: VariantParts) -> VariantParts {
-    if needs_edge(cx, &parts)
-        && !bevelled(cx)
-        && let Some(mut edge) = cx.with_variant(Variant::SECONDARY).variant_look().edge
-    {
+/// `parts` with an edge where they need one (`needs_edge`). A bevel already shows the bounds.
+fn edged(cx: &StyleCx<'_>, parts: VariantParts) -> VariantParts {
+    if needs_edge(cx, &parts) && !bevelled(cx) { with_edge(cx, parts) } else { parts }
+}
+
+/// `parts` with the neutral outline button's edge, moved in lightness where the theme's own color for it is too faint on
+/// a panel. A disabled button keeps its own edge, or none.
+fn with_edge(cx: &StyleCx<'_>, mut parts: VariantParts) -> VariantParts {
+    if let Some(mut edge) = cx.with_variant(Variant::SECONDARY).variant_look().edge {
         let grounds = grounds(cx);
         let shown = |line: StyleColor| {
             // A translucent line shows as the color it makes on the panel, and that color is what has to stand out.
@@ -467,6 +494,19 @@ pub(super) fn surface(cx: &StyleCx<'_>, parts: &VariantParts) -> SurfaceLook {
         Some(edge) => look.border(edge, cx.tokens.stroke.thin).border_replaces_edge(),
         None => look.border_replaces_edge(),
     }
+}
+
+/// The part of `rect` inside the edge `surface` draws around the control, with `corners` that follow the edge's inner
+/// curve: what is painted there does not cover the edge.
+pub(super) fn inside_edge<C: Component>(
+    ui: &PaintUi<'_>,
+    cx: &Cx<'_, C>,
+    surface: &SurfaceLook,
+    (rect, corners): (Rect, CornerRadius),
+) -> PaintShape {
+    let inside = surface.content_rect(&ui.env.tokens, &cx.root_state(), cx.rect, cx.response.ctx.pixels_per_point());
+    // Rounded down: a corner tighter than the edge's inner curve would lie over the edge.
+    PaintShape::Rect(rect.intersect(inside), corners - ((cx.rect.width() - inside.width()) / 2.0 + 0.01).floor() as u8)
 }
 
 /// The surface of a push button with the default ring (`line.default_edge`) as `ring` asks: a ring at its edge with

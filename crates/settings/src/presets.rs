@@ -415,7 +415,7 @@ fn checked_entry_name(name: &str) -> Result<String, PresetFolderError> {
     names::checked_name(name).map_err(|_| PresetFolderError::BadName)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use serde::Deserialize;
 

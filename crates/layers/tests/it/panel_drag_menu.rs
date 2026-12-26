@@ -888,6 +888,52 @@ fn a_rename_draft_for_a_row_that_is_no_longer_listed_ends_without_committing() {
     assert!(!events.iter().any(|event| matches!(event, LayersEvent::Rename { .. })), "the draft commits nothing: {events:?}");
 }
 
+/// With `rename_max_utf16_units`, the name field keeps the first units of a longer text, typed or pasted, and never half a
+/// character. A longer name the layer has already opens whole and leaving the field unchanged renames nothing.
+#[trial]
+fn a_rename_limit_cuts_entered_text_at_whole_characters_and_keeps_a_longer_name() {
+    let old = "o".repeat(300);
+    let renamed = |entered: Option<egui::Event>| -> Vec<String> {
+        let mut tree = FakeLayers::default();
+        let layer = tree.add(None, LayerInfo::new(old.clone(), LayerKind::Pixel), false);
+        let tree = Tracked::new(tree);
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let mut request = Some(LayerRowKey::Layer(layer));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut panel = LayersPanel::new(&tree).rename_max_utf16_units(255);
+            if let Some(row) = request.clone() {
+                panel = panel.start_rename(row);
+            }
+            let out = panel.show(ui);
+            if out.requests_taken {
+                request = None;
+            }
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(PANEL);
+        fixture.settle();
+        if let Some(event) = entered {
+            fixture.frame(vec![event]).settle();
+        }
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        let seen = seen.borrow();
+        seen.iter()
+            .filter_map(|event| match event {
+                LayersEvent::Rename { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let long = "0123456789".repeat(30);
+    assert_eq!(renamed(Some(egui::Event::Text(long.clone()))), [&long[..255]], "typed text keeps its first 255 units");
+    assert_eq!(renamed(Some(egui::Event::Paste(long.clone()))), [&long[..255]], "pasted text keeps its first 255 units");
+    // The emoji takes two units, and one is left.
+    let edge = format!("{}\u{1F600}b", &long[..254]);
+    assert_eq!(renamed(Some(egui::Event::Paste(edge))), [&long[..254]], "a character that does not fit is left out whole");
+    assert!(renamed(None).is_empty(), "leaving a longer name unchanged does not cut it");
+}
+
 /// With `rename_ignores_down` the Down arrow leaves the name field open on its layer with the typed text, and the list has
 /// its arrows back once the rename ends. Without it Down commits the name and selects the next layer.
 #[trial]

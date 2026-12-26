@@ -1,5 +1,9 @@
 //! `TextStyleOptions`: the body of the Character Style and Paragraph Style options dialogs, a name and one include
-//! check with a field per row.
+//! check with a field per row. The exception is the scale and Language rows: they have no check and take input while
+//! the style does not define them.
+
+use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed};
 use craft_theme::Srgba;
@@ -12,21 +16,22 @@ use craft_ui::display::{Divider, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
-use craft_ui::runtime::env::{Env, Label, WordTemplate, with_env};
+use craft_ui::runtime::env::{Env, Label, UnitKind, with_env};
 use craft_ui::style::TypeRole;
-use craft_ui::text::{NumberEnter, TextField};
+use craft_ui::text::{NumberEnter, NumberPick, RangeAlert, TextField};
 use egui::{Response, Ui};
 
 use super::paragraph::{INDENT_RANGE, SPACE_RANGE};
 use super::rows::{
-    LengthRow, Lengths, PlainRow, Toggle, family_field, hidden_side, leading_menu, leading_row, mark, mixed, number_change, number_presets, plain,
-    select_row, size_menu, string_entries, toggle_row,
+    LeadingField, LengthRow, Lengths, PlainRow, RowLook, RowMode, Toggle, at_decimals, dressed_select_row, family_field, hidden_side, leading_menu,
+    leading_row, mark, mixed, named_leading_row, number_change, number_presets, plain, select_row, size_menu, string_entries, toggle_row,
 };
 use super::{
-    CharacterChange, CharacterValues, CharacterWords, ParagraphChange, ParagraphValues, ParagraphWords, SHIFT_RANGE, SIZE_RANGE, TRACKING_PRESETS,
-    TRACKING_RANGE, TWO_COLUMNS, TextAlign,
+    AUTO_LEADING, BaselinePosition, Caps, CharacterChange, CharacterValues, CharacterWords, FINE_LEADING_RANGE, FINE_SIZE_RANGE, Kerning,
+    LEADING_RANGE, Leading, METRICS_ROW, OPTICAL_ROW, ParagraphChange, ParagraphValues, ParagraphWords, SCALE_RANGE, SHIFT_RANGE, SIZE_RANGE,
+    TRACKING_PRESETS, TRACKING_RANGE, TWO_COLUMNS, TextAlign, kerning_of, kerning_shown,
 };
-use crate::ui::length::DocUnit;
+use crate::ui::length::{DocUnit, fraction_decimals, report_decimals};
 
 #[cfg(feature = "font-picker")]
 use super::FontPickerSource;
@@ -35,9 +40,11 @@ use super::FontPickerSource;
 pub(crate) mod stories;
 
 craft_ui::words! {
-    /// The words of the style options editor, English by default: the three short alignment names its rows show. The
-    /// name field, the include checks and the close button are words the contract row does not list but the editor
-    /// needs. The other labels come from the Character and Paragraph words.
+    /// The words of the style options editor, English by default: the three short alignment names its rows show, and the
+    /// names of the case, position and Roman alignment rows, and what the Language list reads while the style sets no
+    /// language. The name field, the include checks and the close button are
+    /// words the contract row does not list but the editor needs. The other labels come from the Character and Paragraph
+    /// words.
     #[non_exhaustive]
     pub struct TextStyleOptionsWords {
         left: "styleOptions.left" = "Left";
@@ -46,6 +53,11 @@ craft_ui::words! {
         name: "styleOptions.name" = "Style name";
         include: template "styleOptions.include" = "Include {attribute}";
         close: "styleOptions.close" = "Close";
+        case: "styleOptions.case" = "Case";
+        position: "styleOptions.position" = "Position";
+        normal: "styleOptions.normal" = "Normal";
+        upright_roman: "styleOptions.uprightRoman" = "Standard vertical Roman alignment";
+        no_language: "styleOptions.noLanguage" = "Multiple";
     }
 }
 
@@ -90,10 +102,30 @@ pub enum StyleAttribute {
     SpaceAfter,
     /// Hyphenate.
     Hyphenate,
+    /// Kerning. In a row list, a Kerning row right before Tracking shares its line.
+    Kerning,
+    /// Normal, All Caps or Small Caps; a line sets it apart from the rows above.
+    Case,
+    /// Normal, Superscript or Subscript.
+    Position,
+    /// The standard vertical alignment of Roman letters, which stands them upright in vertical type.
+    UprightRoman,
+    /// Vertical scale, a whole percentage. A scale has no include check: its field is blank while the style does not
+    /// define it, takes input all the same; a committed value reports the attribute as included first, and emptying
+    /// it reports the attribute as no longer included. In a row list, Vertical scale, Horizontal scale and Baseline
+    /// shift share one line when they follow each other.
+    VerticalScale,
+    /// Horizontal scale, as [`VerticalScale`](Self::VerticalScale).
+    HorizontalScale,
+    /// Language, below a line. It has no include check and takes input while the style does not define it: the list
+    /// then reads "Multiple"; a language picked reports the attribute as included first. The row shows once
+    /// [`TextStyleOptions::languages`] is given.
+    Language,
 }
 
 impl StyleAttribute {
-    /// The rows of a character style.
+    /// The rows every character style editor offers. The others are extra: an app that stores them lists them
+    /// itself.
     pub const CHARACTER: [StyleAttribute; 10] = [
         StyleAttribute::Font,
         StyleAttribute::Size,
@@ -151,7 +183,9 @@ impl StyleOptionValues {
 pub enum StyleOptionsChange {
     /// The style's new name.
     Rename(String),
-    /// An include check switched.
+    /// An include check switched; or a scale field was emptied (`on` false), or a scale value or a language was
+    /// committed while the style did not define it (`on` true, reported before the value's change), the rows that have
+    /// no check.
     #[non_exhaustive]
     Include {
         /// The attribute.
@@ -166,7 +200,8 @@ pub enum StyleOptionsChange {
 }
 
 impl StyleOptionsChange {
-    /// The include check of `attribute` switched to `on`.
+    /// The include check of `attribute` switched to `on`; for a row without a check, the attribute included (`on`) by
+    /// a value typed or picked, or left out (`!on`) by an emptied field.
     pub fn include(attribute: StyleAttribute, on: bool) -> Self {
         StyleOptionsChange::Include { attribute, on }
     }
@@ -184,6 +219,13 @@ pub struct TextStyleOptionsOutput {
     pub requests: HostRequests,
     /// The editor asks to close.
     pub closed: bool,
+    /// With [`checked_entries`](TextStyleOptions::checked_entries), a number typed into the size, leading, kerning,
+    /// tracking or baseline shift field outside its range was clamped to the nearest limit, in the pass it committed.
+    /// The edit in [`Self::edits`] carries the kept value; the host words the report as its out-of-range alert.
+    pub out_of_range: Option<RangeAlert>,
+    /// With [`checked_entries`](TextStyleOptions::checked_entries), the size field let go of text that is no number, in
+    /// that pass. The size stays as it was; the host words the report as its invalid-entry alert over the range.
+    pub invalid_size: Option<RangeAlert>,
 }
 
 impl Outcome for TextStyleOptionsOutput {
@@ -210,11 +252,27 @@ const ALIGNS: [(TextAlign, &str); 7] = [
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
 struct OnPage(bool);
 
-/// The columns of a row on the page of a dialog.
-const PAGE_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Toggle, ColumnWidth::fill(1.0)];
+/// The columns of a row on the page of a dialog, or of one that shares its line: the include check only as wide as it is.
+const NARROW_CHECK: [ColumnWidth; 2] = [ColumnWidth::Toggle, ColumnWidth::fill(1.0)];
+
+/// The columns of a line of three rows.
+const THREE_COLUMNS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+
+/// Whether `next`, right after `row` in the row list, shares its line.
+fn shares_line(row: StyleAttribute, next: StyleAttribute) -> bool {
+    matches!(
+        (row, next),
+        (StyleAttribute::Kerning, StyleAttribute::Tracking)
+            | (StyleAttribute::VerticalScale, StyleAttribute::HorizontalScale)
+            | (StyleAttribute::HorizontalScale, StyleAttribute::BaselineShift)
+    )
+}
 
 /// The options of a character or paragraph style: a name field, then one include check and field per row of `rows`.
-/// A row that is not included shows the inherited value and takes no input; every length row is in the type unit.
+/// A row that is not included shows the inherited value and takes no input; every length row is in the type unit. The
+/// scale and Language rows are the exception: they have no include check, show a blank field (or "Multiple") instead of
+/// the inherited value while not included, and take input; a value typed or picked there is reported after the change
+/// that includes the attribute.
 #[must_use = "show the editor with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct TextStyleOptions<'a> {
@@ -235,6 +293,16 @@ pub struct TextStyleOptions<'a> {
     /// Under the app's [`NumberEnter::Commits`] the number fields keep every Enter.
     #[prop(into)]
     page: Option<Label>,
+    /// The number fields take values as a character style's options do in the reference application (photocraft#28054):
+    /// a size and a leading shown in points go down to 0.01 pt, automatic leading reads "(Auto)" and can be typed, a
+    /// typed tracking is rounded to a whole number, and Shift+Up and Shift+Down add ten to a size in points as it is. A
+    /// typed number outside its range is reported in [`TextStyleOptionsOutput::out_of_range`], and text that is no
+    /// number in the size field in [`TextStyleOptionsOutput::invalid_size`]. The paragraph rows are unchanged.
+    #[prop(flag)]
+    checked_entries: bool,
+    /// The Language row's `(tag, name)` pairs, in the order of its list. Without them the editor shows no such row.
+    #[prop]
+    languages: Option<&'a [(String, String)]>,
     /// The family field is craft-font-manager's font picker over `source`.
     #[cfg(feature = "font-picker")]
     #[prop(name = "font_picker")]
@@ -260,6 +328,8 @@ impl<'a> TextStyleOptions<'a> {
             unit: DocUnit::points(),
             renamable: true,
             page: None,
+            checked_entries: false,
+            languages: None,
             #[cfg(feature = "font-picker")]
             picker: None,
         }
@@ -269,6 +339,8 @@ impl<'a> TextStyleOptions<'a> {
     pub fn show(self, ui: &mut Ui) -> TextStyleOptionsOutput {
         let (label, values, rows) = (self.label, self.values, self.rows);
         let (families, styles, unit, renamable, page) = (self.families, self.styles, self.unit, self.renamable, self.page);
+        let checked = self.checked_entries;
+        let languages = self.languages;
         #[cfg(feature = "font-picker")]
         let mut picker = self.picker;
         let env = Env::of(ui);
@@ -278,9 +350,40 @@ impl<'a> TextStyleOptions<'a> {
         let units = env.units();
         let lengths = Lengths { units: &units, unit, target: None };
 
+        // Checked, a field in points goes down to 0.01 pt and paints the decimals its range ends in.
+        let fine = checked && unit.kind == UnitKind::Points;
+        let (size_range, leading_range) = if fine { (FINE_SIZE_RANGE, FINE_LEADING_RANGE) } else { (SIZE_RANGE, LEADING_RANGE) };
+        let painted = |range: &RangeInclusive<f64>, held: Option<f32>| {
+            if fine { fraction_decimals(&units, unit, range.clone(), held.map(f64::from)) } else { None }
+        };
+        let (mut out_of_range, mut invalid_size) = (None, None);
+
         let size_presets = size_menu(&units, unit);
         let leading_presets = leading_menu(&cw, values.character.leading, &size_presets);
         let tracking_presets = number_presets(&units, TRACKING_PRESETS.iter().copied());
+
+        // Metrics is what text has that sets no kerning, so it is checked for a missing value too.
+        let by_metrics = !matches!(values.character.kerning, Some(Kerning::Optical | Kerning::Manual(_)));
+        let kerning_presets = [
+            Entry::new(NumberPick::Choice(METRICS_ROW), cw.metrics.clone()).checked(by_metrics),
+            Entry::new(NumberPick::Choice(OPTICAL_ROW), cw.optical.clone()).checked(values.character.kerning == Some(Kerning::Optical)),
+        ];
+        let case_entries = [
+            Entry::new(Caps::Normal, words.normal.clone()),
+            Entry::new(Caps::AllCaps, cw.all_caps.clone()),
+            Entry::new(Caps::SmallCaps, cw.small_caps.clone()),
+        ];
+        let position_entries = [
+            Entry::new(BaselinePosition::Normal, words.normal.clone()),
+            Entry::new(BaselinePosition::Superscript, cw.superscript.clone()),
+            Entry::new(BaselinePosition::Subscript, cw.subscript.clone()),
+        ];
+
+        // The word of an unset language heads its list, greyed, as the reference application has it.
+        let language_entries: Vec<Entry<String>> = [Entry::new(String::new(), words.no_language.clone()).enabled(false), Entry::separator()]
+            .into_iter()
+            .chain(string_entries(languages.unwrap_or_default().iter().cloned()))
+            .collect();
 
         let style_entries = string_entries(styles.iter().map(|name| (name.clone(), name.clone())));
         let align_entries: Vec<Entry<String>> = ALIGNS
@@ -324,13 +427,12 @@ impl<'a> TextStyleOptions<'a> {
                 Divider::horizontal().show(ui);
             }
 
-            for &attribute in rows {
-                if !has_paragraph && StyleAttribute::PARAGRAPH.contains(&attribute) {
-                    continue;
-                }
+            // A row that shares its line has room for a mark in its field only, as in the Character controls.
+            let mut show_row = |ui: &mut Ui, attribute: StyleAttribute, shares: bool| {
                 let on = values.includes(attribute);
-                let found = match attribute {
-                    StyleAttribute::Font => include_row(ui, &words.include, attribute, on, |ui| {
+                let columns: &'static [ColumnWidth] = if shares || Env::of(ui).get::<OnPage>().0 { &NARROW_CHECK } else { &TWO_COLUMNS };
+                match attribute {
+                    StyleAttribute::Font => include_row(ui, &words, columns, attribute, on, |ui| {
                         #[cfg(feature = "font-picker")]
                         let family = family_field(ui, &cw, c, families, None, Some(Sizing::FillWidth), picker.as_mut());
                         #[cfg(not(feature = "font-picker"))]
@@ -347,47 +449,79 @@ impl<'a> TextStyleOptions<'a> {
                         )));
                         found
                     }),
-                    StyleAttribute::Size => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Size => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = LengthRow {
                             label: cw.size.clone(),
                             side: text_side(&cw.size),
                             value: c.size,
-                            range: SIZE_RANGE,
+                            range: size_range.clone(),
                             presets: &size_presets,
                             disabled: None,
                         };
-                        let (event, _) = lengths.row(ui, row);
-                        character(number_change(event, CharacterChange::Size))
+                        let look = RowLook { reports_text: checked, shift_adds_ten: fine, ..RowLook::default() };
+                        let Some(out) = lengths.row_output(ui, row, None, painted(&size_range, c.size), RowMode::Panel, look) else {
+                            return Vec::new();
+                        };
+                        if checked {
+                            let ends = report_decimals(&units, unit, size_range.clone());
+                            out_of_range = out_of_range.take().or(at_decimals(out.out_of_range, ends));
+                            invalid_size = invalid_size.take().or(at_decimals(out.invalid_entry, ends));
+                        }
+                        character(number_change(out.edit.events, CharacterChange::Size))
                     }),
-                    StyleAttribute::Leading => include_row(ui, &words.include, attribute, on, |ui| {
-                        character(leading_row(&lengths, ui, &cw, text_side(&cw.leading), c.leading, c.size, &leading_presets))
+                    StyleAttribute::Leading => include_row(ui, &words, columns, attribute, on, |ui| {
+                        let side = text_side(&cw.leading);
+                        if !checked {
+                            return character(leading_row(&lengths, ui, &cw, side, c.leading, c.size, &leading_presets));
+                        }
+                        let held = match c.leading {
+                            Some(Leading::Fixed(points)) => Some(points),
+                            Some(Leading::Auto) => c.size.map(|size| size * AUTO_LEADING),
+                            None => None,
+                        };
+                        let setup = LeadingField {
+                            range: leading_range.clone(),
+                            decimals: painted(&leading_range, held),
+                            report_decimals: report_decimals(&units, unit, leading_range.clone()),
+                            presets: &leading_presets,
+                            key: None,
+                        };
+                        let (found, alert) = named_leading_row(&lengths, ui, &cw, side, c.leading, c.size, setup);
+                        out_of_range = out_of_range.take().or(alert);
+                        character(found)
                     }),
-                    StyleAttribute::Tracking => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Tracking => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = PlainRow {
                             label: cw.tracking.clone(),
-                            side: text_side(&cw.tracking),
+                            side: if shares {
+                                mark(GlyphLabel::text("VA"), Some(cw.tracking_hint.clone()), FieldLayout::Inside)
+                            } else {
+                                text_side(&cw.tracking)
+                            },
                             value: plain(c.tracking),
                             range: TRACKING_RANGE,
                             percent: false,
                             presets: &tracking_presets,
                             disabled: None,
                         };
-                        let (event, _) = lengths.plain(ui, row);
+                        let (event, _, alert) = lengths.plain_keyed(ui, row, None, checked);
+                        out_of_range = out_of_range.take().or(alert.filter(|_| checked));
                         character(number_change(event, CharacterChange::Tracking))
                     }),
-                    StyleAttribute::BaselineShift => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::BaselineShift => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = LengthRow {
                             label: cw.baseline_shift.clone(),
-                            side: text_side(&cw.baseline_shift),
+                            side: if shares { mark(GlyphLabel::text("Aª"), None, FieldLayout::Inside) } else { text_side(&cw.baseline_shift) },
                             value: c.baseline_shift,
                             range: SHIFT_RANGE,
                             presets: &[],
                             disabled: None,
                         };
-                        let (event, _) = lengths.row(ui, row);
+                        let (event, _, alerts) = lengths.panel_row(ui, row, None, None, None, false);
+                        out_of_range = out_of_range.take().or(alerts.out_of_range.filter(|_| checked));
                         character(number_change(event, CharacterChange::BaselineShift))
                     }),
-                    StyleAttribute::Color => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Color => include_row(ui, &words, columns, attribute, on, |ui| {
                         let color = mixed(c.color.map(Srgba::from));
                         let well = Field::new(cw.text_color.clone()).side(hidden_side()).show(ui, |ui, _| {
                             Swatch::new(cw.text_color.clone(), color).picker(STYLE_COLOR_KEY).sizing(Sizing::FillWidth).show(ui).pick_color
@@ -397,19 +531,19 @@ impl<'a> TextStyleOptions<'a> {
                         }
                         Vec::new()
                     }),
-                    StyleAttribute::FauxBold => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::FauxBold => include_row(ui, &words, columns, attribute, on, |ui| {
                         toggle_field(ui, &cw.faux_bold, "text_bold", c.faux_bold, CharacterChange::FauxBold)
                     }),
-                    StyleAttribute::FauxItalic => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::FauxItalic => include_row(ui, &words, columns, attribute, on, |ui| {
                         toggle_field(ui, &cw.faux_italic, "text_italic", c.faux_italic, CharacterChange::FauxItalic)
                     }),
-                    StyleAttribute::Underline => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Underline => include_row(ui, &words, columns, attribute, on, |ui| {
                         toggle_field(ui, &cw.underline, "text_underline", c.underline, CharacterChange::Underline)
                     }),
-                    StyleAttribute::Strikethrough => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Strikethrough => include_row(ui, &words, columns, attribute, on, |ui| {
                         toggle_field(ui, &cw.strikethrough, "text_strikethrough", c.strikethrough, CharacterChange::Strikethrough)
                     }),
-                    StyleAttribute::Align => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Align => include_row(ui, &words, columns, attribute, on, |ui| {
                         let key = paragraph.align.and_then(|align| ALIGNS.iter().find(|(a, _)| *a == align)).map(|(_, key)| (*key).to_owned());
                         // The entries come from ALIGNS, so every key is found.
                         let align_of = |key: String| {
@@ -417,7 +551,7 @@ impl<'a> TextStyleOptions<'a> {
                         };
                         paragraph_changes(select_row(ui, &pw.alignment, hidden_side(), mixed(key), &align_entries, Some(Sizing::FillWidth), align_of))
                     }),
-                    StyleAttribute::FirstLineIndent => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::FirstLineIndent => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = LengthRow {
                             label: pw.first_line_indent.clone(),
                             side: text_side(&pw.first_line_indent),
@@ -429,7 +563,7 @@ impl<'a> TextStyleOptions<'a> {
                         let (event, _) = lengths.row(ui, row);
                         paragraph_changes(number_change(event, ParagraphChange::FirstLineIndent))
                     }),
-                    StyleAttribute::StartIndent => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::StartIndent => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = LengthRow {
                             label: pw.start_indent.clone(),
                             side: text_side(&pw.start_indent),
@@ -441,7 +575,7 @@ impl<'a> TextStyleOptions<'a> {
                         let (event, _) = lengths.row(ui, row);
                         paragraph_changes(number_change(event, ParagraphChange::StartIndent))
                     }),
-                    StyleAttribute::EndIndent => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::EndIndent => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = LengthRow {
                             label: pw.end_indent.clone(),
                             side: text_side(&pw.end_indent),
@@ -453,7 +587,7 @@ impl<'a> TextStyleOptions<'a> {
                         let (event, _) = lengths.row(ui, row);
                         paragraph_changes(number_change(event, ParagraphChange::EndIndent))
                     }),
-                    StyleAttribute::SpaceBefore => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::SpaceBefore => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = LengthRow {
                             label: pw.space_before.clone(),
                             side: text_side(&pw.space_before),
@@ -465,7 +599,7 @@ impl<'a> TextStyleOptions<'a> {
                         let (event, _) = lengths.row(ui, row);
                         paragraph_changes(number_change(event, ParagraphChange::SpaceBefore))
                     }),
-                    StyleAttribute::SpaceAfter => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::SpaceAfter => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = LengthRow {
                             label: pw.space_after.clone(),
                             side: text_side(&pw.space_after),
@@ -477,12 +611,77 @@ impl<'a> TextStyleOptions<'a> {
                         let (event, _) = lengths.row(ui, row);
                         paragraph_changes(number_change(event, ParagraphChange::SpaceAfter))
                     }),
-                    StyleAttribute::Hyphenate => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Hyphenate => include_row(ui, &words, columns, attribute, on, |ui| {
                         let out = Checkbox::new(Bind::given(mixed(paragraph.hyphenate))).label(pw.hyphenate.clone()).show(ui);
                         paragraph_changes(out.events.map(ParagraphChange::Hyphenate))
                     }),
-                };
-                edits.extend(found);
+                    StyleAttribute::Kerning => include_row(ui, &words, columns, attribute, on, |ui| {
+                        let shown = c.kerning.map(kerning_shown);
+                        let side = if shares {
+                            mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(cw.kerning_hint.clone()), FieldLayout::Inside)
+                        } else {
+                            text_side(&cw.kerning)
+                        };
+                        let (event, alert) = lengths.kerning(ui, (cw.kerning.clone(), side), shown, &kerning_presets, None, true);
+                        out_of_range = out_of_range.take().or(alert.filter(|_| checked));
+                        character(event.map(|value| CharacterChange::Kerning(kerning_of(value))))
+                    }),
+                    StyleAttribute::Case => include_row(ui, &words, columns, attribute, on, |ui| {
+                        let side = text_side(&words.case);
+                        character(select_row(ui, &words.case, side, mixed(c.caps), &case_entries, Some(Sizing::FillWidth), CharacterChange::Caps))
+                    }),
+                    StyleAttribute::Position => include_row(ui, &words, columns, attribute, on, |ui| {
+                        let (side, value) = (text_side(&words.position), mixed(c.position));
+                        character(select_row(ui, &words.position, side, value, &position_entries, Some(Sizing::FillWidth), CharacterChange::Position))
+                    }),
+                    StyleAttribute::UprightRoman => include_row(ui, &words, columns, attribute, on, |ui| {
+                        let out = Checkbox::new(Bind::given(mixed(c.upright_roman))).label(words.upright_roman.clone()).show(ui);
+                        character(out.events.map(CharacterChange::UprightRoman))
+                    }),
+                    StyleAttribute::VerticalScale => unchecked_row(ui, columns, |ui| {
+                        let field = (cw.vertical_scale.clone(), mark(GlyphLabel::text("↕T"), None, FieldLayout::Inside));
+                        let event = lengths.blank_percent(ui, field, c.vertical_scale.filter(|_| on), SCALE_RANGE);
+                        unset_when_emptied(event, attribute, on, &cw.vertical_scale, CharacterChange::VerticalScale)
+                    }),
+                    StyleAttribute::HorizontalScale => unchecked_row(ui, columns, |ui| {
+                        let field = (cw.horizontal_scale.clone(), mark(GlyphLabel::text("↔T"), None, FieldLayout::Inside));
+                        let event = lengths.blank_percent(ui, field, c.horizontal_scale.filter(|_| on), SCALE_RANGE);
+                        unset_when_emptied(event, attribute, on, &cw.horizontal_scale, CharacterChange::HorizontalScale)
+                    }),
+                    StyleAttribute::Language => unchecked_row(ui, columns, |ui| {
+                        let tag = c.language.clone().filter(|tag| on && !tag.is_empty());
+                        let side = text_side(&cw.language);
+                        let picked = dressed_select_row(ui, &cw.language, side, mixed(tag), &language_entries, CharacterChange::Language, |select| {
+                            select.sizing(Sizing::FillWidth).mixed_label(words.no_language.clone())
+                        });
+                        including(character(picked), attribute, on, &cw.language)
+                    }),
+                }
+            };
+            let rows: Vec<StyleAttribute> = rows
+                .iter()
+                .copied()
+                .filter(|row| has_paragraph || !StyleAttribute::PARAGRAPH.contains(row))
+                .filter(|row| languages.is_some() || *row != StyleAttribute::Language)
+                .collect();
+            for (index, line) in rows.chunk_by(|row, next| shares_line(*row, *next)).enumerate() {
+                // The heading of a page has its line already: a line is drawn between rows only.
+                if let [StyleAttribute::Case | StyleAttribute::Language] = line
+                    && (index > 0 || page.is_none())
+                {
+                    Divider::horizontal().show(ui);
+                }
+                match line {
+                    [attribute] => edits.extend(show_row(ui, *attribute, false)),
+                    _ => {
+                        let columns: &'static [ColumnWidth] = if line.len() == 2 { &TWO_COLUMNS } else { &THREE_COLUMNS };
+                        Grid::new(columns).fill_width().show(ui, |ui, _| {
+                            for attribute in line {
+                                edits.extend(show_row(ui, *attribute, true));
+                            }
+                        });
+                    }
+                }
             }
         };
         let shown = Stack::new().label(label.clone()).show(ui, |ui, _| {
@@ -504,7 +703,7 @@ impl<'a> TextStyleOptions<'a> {
                 body(ui);
             }
         });
-        TextStyleOptionsOutput { response: shown.output, edits, requests, closed }
+        TextStyleOptionsOutput { response: shown.output, edits, requests, closed, out_of_range, invalid_size }
     }
 }
 
@@ -514,7 +713,7 @@ fn text_side(label: &Label) -> SideLabel {
 }
 
 /// The name of the row of `attribute`, which the include check's accessible name carries.
-fn attribute_name(attribute: StyleAttribute, cw: &CharacterWords, pw: &ParagraphWords) -> Label {
+fn attribute_name(attribute: StyleAttribute, words: &TextStyleOptionsWords, cw: &CharacterWords, pw: &ParagraphWords) -> Label {
     match attribute {
         StyleAttribute::Font => cw.family.clone(),
         StyleAttribute::Size => cw.size.clone(),
@@ -533,23 +732,30 @@ fn attribute_name(attribute: StyleAttribute, cw: &CharacterWords, pw: &Paragraph
         StyleAttribute::SpaceBefore => pw.space_before.clone(),
         StyleAttribute::SpaceAfter => pw.space_after.clone(),
         StyleAttribute::Hyphenate => pw.hyphenate.clone(),
+        StyleAttribute::Kerning => cw.kerning.clone(),
+        StyleAttribute::Case => words.case.clone(),
+        StyleAttribute::Position => words.position.clone(),
+        StyleAttribute::UprightRoman => words.upright_roman.clone(),
+        StyleAttribute::VerticalScale => cw.vertical_scale.clone(),
+        StyleAttribute::HorizontalScale => cw.horizontal_scale.clone(),
+        StyleAttribute::Language => cw.language.clone(),
     }
 }
 
-/// One row: the include check, named by the `include` template filled with the row's name, then the row's `field`. A
-/// row that is not included shows the inherited value and takes no input; its check still does.
+/// One row: the include check, named by the `include` template filled with the row's name, then the row's `field`, in
+/// `columns`. A row that is not included shows the inherited value and takes no input; its check still does.
 fn include_row(
     ui: &mut Ui,
-    include: &WordTemplate,
+    words: &TextStyleOptionsWords,
+    columns: &'static [ColumnWidth],
     attribute: StyleAttribute,
     on: bool,
     mut field: impl FnMut(&mut Ui) -> Vec<EditEvent<StyleOptionsChange>>,
 ) -> Vec<EditEvent<StyleOptionsChange>> {
     let env = Env::of(ui);
-    let name = attribute_name(attribute, &env.words::<CharacterWords>(), &env.words::<ParagraphWords>());
-    let include = Label::from(include.fill(&[("attribute", name.as_str())]));
+    let name = attribute_name(attribute, words, &env.words::<CharacterWords>(), &env.words::<ParagraphWords>());
+    let include = Label::from(words.include.fill(&[("attribute", name.as_str())]));
     let mut found = Vec::new();
-    let columns = if env.get::<OnPage>().0 { &PAGE_COLUMNS } else { &TWO_COLUMNS };
     Grid::new(columns).fill_width().show(ui, |ui, _| {
         let check = Field::new(include.clone()).side(hidden_side()).show(ui, |ui, _| Checkbox::new(Bind::given(Mixed::Same(on))).show(ui).events);
         found.extend(check.inner.unwrap_or_default().map(move |on| StyleOptionsChange::Include { attribute, on }));
@@ -567,6 +773,58 @@ fn toggle_field(
     change: fn(bool) -> CharacterChange,
 ) -> Vec<EditEvent<StyleOptionsChange>> {
     character(toggle_row(ui, None, &[Toggle::new(name, icon, on, Box::new(change))]))
+}
+
+/// The edits of a field without an include check, named `label`: a number is the `change` it makes, after the
+/// inclusion of `attribute` while the style does not define it (`on` false); an emptied field leaves `attribute` out of
+/// the style.
+fn unset_when_emptied(
+    events: impl IntoIterator<Item = EditEvent<Option<f64>>>,
+    attribute: StyleAttribute,
+    on: bool,
+    label: &Label,
+    change: fn(f32) -> CharacterChange,
+) -> Vec<EditEvent<StyleOptionsChange>> {
+    let change = |value: Option<f64>| match value {
+        Some(value) => StyleOptionsChange::Character(change(value as f32)),
+        None => StyleOptionsChange::include(attribute, false),
+    };
+    including(events.into_iter().map(|event| event.map(change)).collect(), attribute, on, label)
+}
+
+/// The `events` of a field without an include check, named `label`. While the style does not define `attribute` (`on`
+/// false), each committed character value is preceded by the change that includes it, so a host that keeps the
+/// included attributes from the `Include` changes defines it with the value. A running gesture reports no inclusion.
+fn including(events: Vec<EditEvent<StyleOptionsChange>>, attribute: StyleAttribute, on: bool, label: &Label) -> Vec<EditEvent<StyleOptionsChange>> {
+    if on {
+        return events;
+    }
+    let mut found = Vec::with_capacity(events.len());
+    for event in events {
+        if let EditEvent::Set { after: StyleOptionsChange::Character(_), .. } | EditEvent::Commit { after: StyleOptionsChange::Character(_), .. } =
+            &event
+        {
+            let off = StyleOptionsChange::include(attribute, false);
+            found.push(EditEvent::set(Mixed::Same(off), StyleOptionsChange::include(attribute, true), Arc::from(label.as_str()), None));
+        }
+        found.push(event);
+    }
+    found
+}
+
+/// A row without an include check, in `columns`. Its field stands where the field of a row with a check does, alone on
+/// its line or sharing one: after an empty cell as wide as the check.
+fn unchecked_row(
+    ui: &mut Ui,
+    columns: &'static [ColumnWidth],
+    mut field: impl FnMut(&mut Ui) -> Vec<EditEvent<StyleOptionsChange>>,
+) -> Vec<EditEvent<StyleOptionsChange>> {
+    let mut found = Vec::new();
+    Grid::new(columns).fill_width().show(ui, |ui, _| {
+        Stack::new().show(ui, |_, _| {});
+        found = field(ui);
+    });
+    found
 }
 
 /// Character edits as the editor's changes.
