@@ -17,6 +17,7 @@ pub use panes::{
 pub use switcher::{SwitcherActions, SwitcherKind, WorkspaceSwitcher, WorkspaceSwitcherOutput};
 pub use words::WorkspaceDialogWords;
 pub use workspace_dialogs::{
-    ALL_SAVED_WORKSPACES, DeleteWorkspaceDialog, DeleteWorkspaceDialogOutput, EditWorkspaces, EditWorkspacesAction, EditWorkspacesDialog, EditWorkspacesOutput,
-    HostedDeleteWorkspace, HostedEditWorkspaces, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, NewWorkspaceDialogOutput, WorkspaceRemoval,
+    ALL_SAVED_WORKSPACES, DeleteWorkspaceDialog, DeleteWorkspaceDialogOutput, EditWorkspaces, EditWorkspacesAction, EditWorkspacesDialog,
+    EditWorkspacesOutput, HostedDeleteWorkspace, HostedEditWorkspaces, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog,
+    NewWorkspaceDialogOutput, WorkspaceRemoval,
 };
