@@ -606,7 +606,8 @@ impl PenTool {
         self.finish(end);
     }
 
-    /// The index of the anchor of the draft that shows filled, which Backspace and Delete remove. `None` with no draft.
+    /// The index of the anchor of the draft that shows filled. Backspace and Delete remove it only for a
+    /// [`PenDraft::Own`] draft with no press down; for a [`PenDraft::Foreign`] one they leave it. `None` with no draft.
     /// A click on an anchor in Curvature mode changes it and nothing else, so a host that caches the canvas keys on it.
     pub fn selected(&self) -> Option<usize> {
         (!self.shown.knots.is_empty()).then(|| self.selected_anchor())
