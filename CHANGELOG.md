@@ -1040,6 +1040,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - An error of a page that has no page number itself, such as a page that could not be read, starts with the page that
   was being printed: "Page 2: Render error: ...", after the copy when it is named.
 
+### craft-ui-contract, craft-ui-widgets: a grid with striped rows
+
+- `Grid::striped` puts every second row on the band striped lists use (`state.stripe`), so a read-only table of facts can
+  hold a `Link` or any other component in its cells. The band spans the grid inside its padding, also where the columns
+  overflow it, and holds all the cells of a row where they stack. A striped grid is `space.pad.control` wider at both
+  ends and one row gap taller, so its text keeps clear of the band's edges. `BodyLayout::striped` is the same for a
+  container of an app's own. Grids that don't ask for it are unchanged.
+
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It

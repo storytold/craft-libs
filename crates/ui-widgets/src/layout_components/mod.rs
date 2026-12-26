@@ -468,4 +468,13 @@ impl Grid {
         self.props.layout = std::mem::replace(&mut self.props.layout, BodyLayout::Stack).cells(cells);
         self
     }
+
+    /// Whether every second row lies on the band of a striped list (`state.stripe`), from the second row on: a
+    /// read-only table of facts whose cells can be any component, a `Link` too. The band spans the grid inside its padding, and a striped
+    /// grid keeps `space.pad.control` at both ends of its rows and half a row gap above the first and below the last.
+    /// Where the cells of a row stack, one band holds them all.
+    pub fn striped(mut self, striped: bool) -> Self {
+        self.props.layout = std::mem::replace(&mut self.props.layout, BodyLayout::Stack).striped(striped);
+        self
+    }
 }
