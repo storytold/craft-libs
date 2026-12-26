@@ -181,9 +181,15 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     } else {
         (true, true)
     };
+    // Every polygon return must pass the lap check: a stroke that retraces a side and comes back
+    // lies on the fitted sides and covers every corner, but makes no net progress around the ring.
+    // Its sides are walked once; a clean outline makes one lap and a small pen reversal stays
+    // inside the allowance.
+    let lap_tol = (0..corners.len()).map(|i| dist(corners[i], corners[(i + 1) % corners.len()])).fold(f32::INFINITY, f32::min);
+    let lap_clean = corners.len() >= 3 && perimeter_covered(&p, &corners, (0.25 * lap_tol).max(1.5));
     let polygonal = fits && is_proper_ring(&corners) && straight_sides(&p, &corners);
     if polygonal {
-        if !fitted_clean {
+        if !fitted_clean || !lap_clean {
             return None;
         }
         if corners.len() == 4 && upright(&corners) && box_clean {
@@ -201,7 +207,7 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
         let (x, y, w, h) = snap_square(x0, y0, w, h);
         return Some(InkShape::Ellipse { x, y, w, h });
     }
-    if fits && is_proper_ring(&corners) && corners.len() <= MAX_CORNERS && fitted_clean {
+    if fits && is_proper_ring(&corners) && corners.len() <= MAX_CORNERS && fitted_clean && lap_clean {
         return Some(InkShape::Polygon(corners));
     }
     // A wobbly round stroke is still an ellipse.
@@ -1033,17 +1039,21 @@ fn segment_within_box(q0: [f32; 2], q1: [f32; 2], [x0, y0, w, h]: [f32; 4], tol:
 
 /// A sample's distance along the perimeter of `ring` from `ring[0]`, and its distance from the
 /// ring.
-fn perimeter_position(q: [f32; 2], ring: &[[f32; 2]; 4]) -> (f32, f32) {
+fn perimeter_position(q: [f32; 2], ring: &[[f32; 2]]) -> (f32, f32) {
+    let n = ring.len();
     let mut base = 0.0f32;
     let mut best = (0.0, f32::INFINITY);
-    for i in 0..4 {
-        let (a, b) = (ring[i], ring[(i + 1) % 4]);
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[(i + 1) % n]);
         let len = dist(a, b);
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let len2 = dx * dx + dy * dy;
         let t = if len2 > 0.0 { (((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
         let d = dist([a[0] + t * dx, a[1] + t * dy], q);
-        if d < best.1 {
+        // On a dead tie the later side wins: a sample sitting on a corner then counts as the end
+        // of the side it arrived on, which is what makes a closing lap land on the perimeter
+        // instead of wrapping back to the first corner.
+        if d <= best.1 {
             best = (base + t * len, d);
         }
         base += len;
@@ -1055,11 +1065,12 @@ fn perimeter_position(q: [f32; 2], ring: &[[f32; 2]; 4]) -> (f32, f32) {
 /// the samples in stroke order must advance along the perimeter by a whole lap, allowing small
 /// pen reversals and corner rounding. A stroke that visits every side but retraces them in a
 /// scattered order makes no net progress.
-fn perimeter_covered(p: &[[f32; 2]], ring: &[[f32; 2]; 4], tol: f32) -> bool {
-    let sides: Vec<f32> = (0..4).map(|i| dist(ring[i], ring[(i + 1) % 4])).collect();
+fn perimeter_covered(p: &[[f32; 2]], ring: &[[f32; 2]], tol: f32) -> bool {
+    let n = ring.len();
+    let sides: Vec<f32> = (0..n).map(|i| dist(ring[i], ring[(i + 1) % n])).collect();
     let perimeter: f32 = sides.iter().sum();
     let min_side = sides.iter().copied().fold(f32::INFINITY, f32::min);
-    if perimeter <= 0.0 || p.len() < 2 {
+    if n < 3 || perimeter <= 0.0 || p.len() < 2 {
         return false;
     }
     let mut previous = perimeter_position(p[0], ring).0;
@@ -1532,6 +1543,17 @@ mod tests {
     fn a_retraced_ring_is_not_a_polygon() {
         // It only retraces an L: the reported corners repeat a point and enclose nothing.
         assert_eq!(recognise(&[[0.0, 0.0], [100.0, 0.0], [0.0, 0.0], [0.0, 100.0], [0.0, 0.0]]), None);
+    }
+
+    #[test]
+    fn a_triangle_that_retraces_a_side_is_not_a_polygon() {
+        // Every sample lies on the fitted triangle and every corner is visited, but the first side
+        // is drawn, reversed and drawn again: the stroke makes no lap around the ring.
+        assert!(!matches!(recognise(&[[0.0, 0.0], [80.0, 0.0], [20.0, 0.0], [100.0, 0.0], [50.0, 100.0], [0.0, 0.0]]), Some(InkShape::Polygon(_))));
+        // The same triangle drawn cleanly is still a polygon, and so is a clean pentagon.
+        assert!(matches!(recognise(&[[0.0, 0.0], [100.0, 0.0], [50.0, 100.0], [0.0, 0.0]]), Some(InkShape::Polygon(_))));
+        let pentagon = [[50.0, 0.0], [100.0, 40.0], [80.0, 100.0], [20.0, 100.0], [0.0, 40.0], [50.0, 0.0]];
+        assert!(matches!(recognise(&pentagon), Some(InkShape::Polygon(_))), "{:?}", recognise(&pentagon));
     }
 
     #[test]
