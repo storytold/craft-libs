@@ -66,8 +66,12 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
     let lists = env.options.layout == Layout::CommandLists;
     Stack::new().fill().least_width(LeastWidth::Dialog).show(ui, |ui, cx| column(ui, cx, now, env, state));
     if !lists {
-        // The request outlives every run of the table's body in this frame; the frame's last line spends it.
-        state.reveal = false;
+        // The request outlives every run of the table's body in this frame; the frame's last line spends it, and a
+        // key of the live keyboard pane, picked after the table was drawn, asks for one more.
+        state.reveal = std::mem::take(&mut state.keyboard.reveal);
+        if state.reveal {
+            cx.wake_at(now);
+        }
     }
 }
 
