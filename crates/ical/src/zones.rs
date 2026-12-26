@@ -12,11 +12,11 @@
 
 use std::cell::Cell;
 
-use chrono::{Datelike, NaiveDate, NaiveDateTime, Weekday};
+use jiff::civil::{Date, DateTime, Weekday};
 
 use crate::lines::{ContentLine, Lines, fold, prefix};
 use crate::rrule::{weekday_code, weekday_of_code};
-use crate::values::{When, at_midnight, civil_seconds, format_local, from_civil_seconds, from_timestamp, to_timestamp};
+use crate::values::{DAY, EPOCH, When, at_midnight, civil_seconds, format_local, from_civil_seconds, from_timestamp, to_timestamp};
 
 /// Most zones one text defines, most parts (`STANDARD`, `DAYLIGHT`) of one zone, and most dates
 /// (`RDATE`) of one part.
@@ -35,31 +35,36 @@ pub const MAX_TZID: usize = 128;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Yearly {
     /// The `nth` (1–5, or negative from the end) `weekday` of `month`.
-    Nth { month: u32, nth: i8, weekday: Weekday },
+    Nth { month: i8, nth: i8, weekday: Weekday },
     /// Day `day` of `month`.
-    Day { month: u32, day: u32 },
+    Day { month: i8, day: i8 },
 }
 
 /// The `nth` (1–5, or negative from the end) `weekday` of a month, when the month has one.
-fn nth_weekday(year: i32, month: u32, weekday: Weekday, nth: i8) -> Option<NaiveDate> {
-    let first = NaiveDate::from_ymd_opt(year, month, 1)?;
-    if nth > 0 {
-        let offset = (i64::from(weekday.num_days_from_monday()) - i64::from(first.weekday().num_days_from_monday())).rem_euclid(7);
-        NaiveDate::from_ymd_opt(year, month, u32::try_from(1 + offset + 7 * (i64::from(nth) - 1)).ok()?)
-    } else {
-        let last = first.checked_add_months(chrono::Months::new(1))?.pred_opt()?;
-        let back = (i64::from(last.weekday().num_days_from_monday()) - i64::from(weekday.num_days_from_monday())).rem_euclid(7);
-        let day = last.checked_sub_days(chrono::Days::new(u64::try_from(back + 7 * (i64::from(nth.saturating_neg()) - 1)).ok()?))?;
-        (day.month() == month).then_some(day)
-    }
+fn nth_weekday(year: i16, month: i8, weekday: Weekday, nth: i8) -> Option<Date> {
+    Date::new(year, month, 1).ok()?.nth_weekday_of_month(nth, weekday).ok()
 }
 
+/// The last year a rule is looked at in. A rule goes on past the years iCalendar can write: its
+/// beginning in the year 10000 may already hold at an instant of 9999.
+const LAST_YEAR: i32 = 262_142;
+
+/// Seconds in 400 years, after which the calendar repeats, weekdays and all.
+const CYCLE: i64 = 146_097 * DAY;
+
 impl Yearly {
-    fn date(self, year: i32) -> Option<NaiveDate> {
-        match self {
-            Yearly::Day { month, day } => NaiveDate::from_ymd_opt(year, month, day),
-            Yearly::Nth { month, nth, weekday } => nth_weekday(year, month, weekday, nth),
+    /// Midnight of the rule's day in `year`, as civil seconds, when that year has the day.
+    fn midnight(self, year: i32) -> Option<i64> {
+        if !(1..=LAST_YEAR).contains(&year) {
+            return None;
         }
+        // A `jiff` date ends with the year 9999: the day is found in the first 400 years.
+        let (cycles, year) = ((year - 1) / 400, i16::try_from((year - 1) % 400 + 1).ok()?);
+        let day = match self {
+            Yearly::Day { month, day } => Date::new(year, month, day).ok()?,
+            Yearly::Nth { month, nth, weekday } => nth_weekday(year, month, weekday, nth)?,
+        };
+        Some(civil_seconds(at_midnight(day)) + i64::from(cycles) * CYCLE)
     }
 }
 
@@ -67,7 +72,7 @@ impl Yearly {
 /// offset `from`), and then again every year or on the listed dates, the offset is `to`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Part {
-    start: NaiveDateTime,
+    start: DateTime,
     /// Seconds east of UTC before and after.
     from: i32,
     to: i32,
@@ -75,46 +80,48 @@ struct Part {
     /// The rule holds up to this instant, and for this many beginnings.
     until: Option<i64>,
     count: Option<u32>,
-    dates: Vec<NaiveDateTime>,
+    dates: Vec<DateTime>,
 }
 
+/// Beginnings are civil seconds here: a rule goes on past the last year of a [`DateTime`].
 impl Part {
     /// The wall-clock second from which `to` holds for a beginning written as `start`: a time
     /// the clocks skip is still by the offset before, and so is the first of an hour that comes
     /// twice (RFC 5545 §3.3.5).
-    fn wall_from(&self, start: NaiveDateTime) -> i64 {
-        civil_seconds(start).saturating_add(i64::from(self.to.saturating_sub(self.from).max(0)))
+    fn wall_from(&self, start: i64) -> i64 {
+        start.saturating_add(i64::from(self.to.saturating_sub(self.from).max(0)))
     }
 
-    fn instant_of(&self, start: NaiveDateTime) -> i64 {
-        civil_seconds(start).saturating_sub(i64::from(self.from))
+    fn instant_of(&self, start: i64) -> i64 {
+        start.saturating_sub(i64::from(self.from))
     }
 
     /// The beginning of the rule's year `year`, when the rule has one then.
-    fn in_year(&self, year: i32) -> Option<NaiveDateTime> {
+    fn in_year(&self, year: i32) -> Option<i64> {
         let rule = self.yearly?;
-        let first = self.start.year();
+        let first = i32::from(self.start.year());
         if year < first || self.count.is_some_and(|count| i64::from(year) - i64::from(first) >= i64::from(count)) {
             return None;
         }
-        let begins = rule.date(year)?.and_time(self.start.time());
-        (begins >= self.start && self.until.is_none_or(|until| self.instant_of(begins) <= until)).then_some(begins)
+        let start = civil_seconds(self.start);
+        let begins = rule.midnight(year)?.saturating_add(start.rem_euclid(DAY));
+        (begins >= start && self.until.is_none_or(|until| self.instant_of(begins) <= until)).then_some(begins)
     }
 
     /// The last beginning at or before `limit`, as `key` measures beginnings.
-    fn latest(&self, limit: i64, year: i32, key: &dyn Fn(&Part, NaiveDateTime) -> i64) -> Option<i64> {
+    fn latest(&self, limit: i64, year: i32, key: &dyn Fn(&Part, i64) -> i64) -> Option<i64> {
         let mut best: Option<i64> = None;
-        let mut take = |begins: NaiveDateTime| {
+        let mut take = |begins: i64| {
             let at = key(self, begins);
             if at <= limit && best.is_none_or(|have| at > have) {
                 best = Some(at);
             }
         };
-        take(self.start);
-        self.dates.iter().copied().for_each(&mut take);
+        take(civil_seconds(self.start));
+        self.dates.iter().copied().map(civil_seconds).for_each(&mut take);
         // The year of the time asked about and the years beside it; and where the rule ends.
-        let last = self.until.map(|until| from_timestamp(until, 0).year());
-        let counted = self.count.map(|count| self.start.year().saturating_add(i32::try_from(count).unwrap_or(i32::MAX)).saturating_sub(1));
+        let last = self.until.map(|until| i32::from(from_timestamp(until, 0).year()));
+        let counted = self.count.map(|count| i32::from(self.start.year()).saturating_add(i32::try_from(count).unwrap_or(i32::MAX)).saturating_sub(1));
         for year in [Some(year.saturating_add(1)), Some(year), Some(year.saturating_sub(1)), last, last.map(|y| y.saturating_sub(1)), counted]
             .into_iter()
             .flatten()
@@ -152,10 +159,10 @@ impl VTimezone {
         self.parts.iter().fold(0u64, |sum, part| sum.saturating_add(8).saturating_add(part.dates.len() as u64))
     }
 
-    fn offset_by(&self, limit: i64, year: i32, key: &dyn Fn(&Part, NaiveDateTime) -> i64) -> i32 {
+    fn offset_by(&self, limit: i64, year: i16, key: &dyn Fn(&Part, i64) -> i64) -> i32 {
         let mut best: Option<(i64, i32)> = None;
         for part in &self.parts {
-            if let Some(at) = part.latest(limit, year, key)
+            if let Some(at) = part.latest(limit, i32::from(year), key)
                 && best.is_none_or(|(have, _)| at >= have)
             {
                 best = Some((at, part.to));
@@ -170,7 +177,7 @@ impl VTimezone {
 
     /// Seconds east of UTC for a wall-clock time written in the zone. A time the clocks skip is
     /// read by the offset before the change; a time that comes twice is the first of the two.
-    pub fn offset_for_wall(&self, wall: NaiveDateTime) -> i32 {
+    pub fn offset_for_wall(&self, wall: DateTime) -> i32 {
         self.offset_by(civil_seconds(wall), wall.year(), &|part, begins| part.wall_from(begins))
     }
 
@@ -180,7 +187,7 @@ impl VTimezone {
     }
 
     /// The instant of a wall-clock time written in the zone.
-    pub fn instant(&self, wall: NaiveDateTime) -> i64 {
+    pub fn instant(&self, wall: DateTime) -> i64 {
         civil_seconds(wall).saturating_sub(i64::from(self.offset_for_wall(wall)))
     }
 }
@@ -217,7 +224,7 @@ pub fn format_utc_offset(seconds: i32) -> String {
 
 /// The rule of a part: `FREQ=YEARLY;BYMONTH=3;BYDAY=2SU`, with the day of the month or the
 /// part's own day when no weekday is named. `None` for a rule that isn't yearly.
-fn yearly(rule: &str, start: NaiveDateTime) -> Option<(Yearly, Option<i64>, Option<u32>)> {
+fn yearly(rule: &str, start: DateTime) -> Option<(Yearly, Option<i64>, Option<u32>)> {
     let (mut yearly, mut month, mut by_day, mut month_day) = (false, None, None, None);
     let (mut until, mut count) = (None, None);
     for part in prefix(rule, 512).split(';').take(16) {
@@ -226,8 +233,8 @@ fn yearly(rule: &str, start: NaiveDateTime) -> Option<(Yearly, Option<i64>, Opti
         match key.trim().to_ascii_uppercase().as_str() {
             "FREQ" => yearly = value.eq_ignore_ascii_case("YEARLY"),
             "INTERVAL" if value != "1" => return None,
-            "BYMONTH" => month = value.parse::<u32>().ok().filter(|m| (1..=12).contains(m)),
-            "BYMONTHDAY" => month_day = value.parse::<u32>().ok().filter(|d| (1..=31).contains(d)),
+            "BYMONTH" => month = value.parse::<i8>().ok().filter(|m| (1..=12).contains(m)),
+            "BYMONTHDAY" => month_day = value.parse::<i8>().ok().filter(|d| (1..=31).contains(d)),
             "BYDAY" => {
                 let split = value.len().checked_sub(2)?;
                 let weekday = weekday_of_code(value.get(split..)?)?;
@@ -256,11 +263,11 @@ fn yearly(rule: &str, start: NaiveDateTime) -> Option<(Yearly, Option<i64>, Opti
 /// A `STANDARD` or `DAYLIGHT` part being read.
 #[derive(Default)]
 struct PartBuilder {
-    start: Option<NaiveDateTime>,
+    start: Option<DateTime>,
     from: Option<i32>,
     to: Option<i32>,
     rule: Option<String>,
-    dates: Vec<NaiveDateTime>,
+    dates: Vec<DateTime>,
 }
 
 impl PartBuilder {
@@ -408,7 +415,7 @@ pub trait ZoneRules {
 /// The rule a change of clocks follows when it falls on the same weekday of the same month each
 /// year at the same time of day: the `nth` weekday (the last, when it is in the month's last week
 /// in each of the years).
-fn yearly_rule(changes: &[(NaiveDateTime, i32, i32)]) -> Option<Yearly> {
+fn yearly_rule(changes: &[(DateTime, i32, i32)]) -> Option<Yearly> {
     let (first, first_from, first_to) = changes.first().copied()?;
     let alike = changes.iter().all(|(at, from, to)| {
         at.month() == first.month() && at.weekday() == first.weekday() && at.time() == first.time() && (*from, *to) == (first_from, first_to)
@@ -416,11 +423,11 @@ fn yearly_rule(changes: &[(NaiveDateTime, i32, i32)]) -> Option<Yearly> {
     if !alike {
         return None;
     }
-    let nth = |at: &NaiveDateTime| (at.day() - 1) / 7 + 1;
-    let last = |at: &NaiveDateTime| at.date().checked_add_days(chrono::Days::new(7)).is_none_or(|week_on| week_on.month() != at.month());
+    let nth = |at: &DateTime| (at.day() - 1) / 7 + 1;
+    let last = |at: &DateTime| at.day() + 7 > at.days_in_month();
     let (month, weekday) = (first.month(), first.weekday());
     if changes.iter().all(|(at, _, _)| nth(at) == nth(&first)) && nth(&first) < 5 && !changes.iter().all(|(at, _, _)| last(at)) {
-        Some(Yearly::Nth { month, nth: i8::try_from(nth(&first)).unwrap_or(1), weekday })
+        Some(Yearly::Nth { month, nth: nth(&first), weekday })
     } else if changes.iter().all(|(at, _, _)| last(at)) {
         Some(Yearly::Nth { month, nth: -1, weekday })
     } else {
@@ -428,7 +435,7 @@ fn yearly_rule(changes: &[(NaiveDateTime, i32, i32)]) -> Option<Yearly> {
     }
 }
 
-fn write_part(out: &mut String, kind: &str, start: NaiveDateTime, from: i32, to: i32, rule: Option<Yearly>) {
+fn write_part(out: &mut String, kind: &str, start: DateTime, from: i32, to: i32, rule: Option<Yearly>) {
     fold(out, &format!("BEGIN:{kind}"));
     fold(out, &format!("DTSTART:{}", format_local(start)));
     fold(out, &format!("TZOFFSETFROM:{}", format_utc_offset(from)));
@@ -451,15 +458,15 @@ pub fn write_vtimezone(out: &mut String, tzid: &str, zone: &dyn ZoneRules, from:
     let (from, to) = (from.clamp(2, 9_990), to.clamp(2, 9_990).max(from.clamp(2, 9_990)));
     // A few hundred changes at most are looked at.
     let to = to.min(from.saturating_add(120));
-    let instant = |year: i32| NaiveDate::from_ymd_opt(year, 1, 1).map_or(0, |day| to_timestamp(at_midnight(day), 0));
+    let midnight = |year: i32| i16::try_from(year).ok().and_then(|year| Date::new(year, 1, 1).ok()).map_or(EPOCH, at_midnight);
+    let instant = |year: i32| to_timestamp(midnight(year), 0);
     let before = zone.offset_at(instant(from - 1));
     // Each change as it is written: the wall-clock time by the offset before it.
-    let changes: Vec<(NaiveDateTime, i32, i32)> = zone
+    let changes: Vec<(DateTime, i32, i32)> = zone
         .transitions(instant(from - 1), instant(to + 1))
         .into_iter()
         .map(|change| (from_civil_seconds(change.at.saturating_add(i64::from(change.before))), change.before, change.after))
         .collect();
-    let midnight = |year: i32| NaiveDate::from_ymd_opt(year, 1, 1).map(at_midnight).unwrap_or_default();
     fold(out, "BEGIN:VTIMEZONE");
     // A name can't start another line.
     let tzid: String = prefix(tzid, MAX_TZID).chars().filter(|c| !c.is_control()).collect();
@@ -483,8 +490,8 @@ pub fn write_vtimezone(out: &mut String, tzid: &str, zone: &dyn ZoneRules, from:
         }
         _ => {
             // What holds before the first change, then each change.
-            let first = changes.first().map_or(NaiveDateTime::default(), |(at, _, _)| *at);
-            write_part(out, "STANDARD", midnight(first.year().saturating_sub(1).max(1)), before, before, None);
+            let first = changes.first().map_or(EPOCH, |(at, _, _)| *at);
+            write_part(out, "STANDARD", midnight(i32::from(first.year()).saturating_sub(1).max(1)), before, before, None);
             for (start, from, to) in changes {
                 write_part(out, if to > from { "DAYLIGHT" } else { "STANDARD" }, start, from, to, None);
             }

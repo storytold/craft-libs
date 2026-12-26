@@ -184,6 +184,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - The check that leaves out a CRW capture time before 1970 or after 2200 uses jiff, because chrono is unmaintained
   (RUSTSEC-2026-0543). `Camera::capture_unix` has the same values as before, and the public API is the same.
 
+### craft-ical: calendar times are jiff values instead of chrono ones (breaking)
+
+- Breaking: the public types are `jiff::civil::Date`, `DateTime` and `Weekday` in place of chrono's `NaiveDate`,
+  `NaiveDateTime` and `Weekday`, because chrono is unmaintained (RUSTSEC-2026-0543). They are in `When`, `Recurrence`,
+  `VTimezone`, `rrule` and `values`. The workspace is on jiff 1.1.
+- Code that formats a time calls `strftime` in place of `format`. A year is an `i16`, and a month, a day, an hour, a
+  minute and a second are `i8`. The weekdays are `Weekday::Monday` to `Weekday::Sunday`.
+- Every text is read as before and written the same. A jiff date ends at 9999-12-31, the last day iCalendar can write.
+
 ### craft-cms: black point compensation fits the shadows of version 2 perceptual and saturation tables
 
 - With compensation on, a perceptual or saturation conversion into a version 2 gray, RGB or CMYK profile that has a
