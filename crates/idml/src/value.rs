@@ -1,12 +1,13 @@
 //! Codecs of IDML attribute values.
 
 /// A number as IDML writes it: at most nine decimals, no trailing zeros, `0` for anything that
-/// is not finite.
+/// is not finite. A number too large to scale has no decimals and is written as it is.
 pub fn num(v: f64) -> String {
     if !v.is_finite() {
         return "0".into();
     }
-    let r = (v * 1e9).round() / 1e9;
+    let scaled = (v * 1e9).round() / 1e9;
+    let r = if scaled.is_finite() { scaled } else { v };
     if r == r.trunc() && r.abs() < 1e15 {
         let i = r as i64;
         return i.to_string();

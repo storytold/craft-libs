@@ -373,6 +373,10 @@ fn set_bool(element: &mut El, key: &str, value: Option<bool>) {
 }
 
 /// A typed view of an IDML `TransparencySetting` and its effect elements.
+///
+/// It leaves out part of the effects' attributes, such as `Noise` and the gradient feather's
+/// midpoints. To keep those too, read [`EffectAttributes`] from the same element and write it onto
+/// the element this type returns.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TransparencySetting {
     pub blend_mode: Option<String>,
@@ -538,6 +542,199 @@ impl BlendingGroup {
         if let Some(blending) = transparency.child_mut(Local("BlendingSetting")) {
             set_bool(blending, "IsolateBlending", self.isolate_blending);
             set_bool(blending, "KnockoutGroup", self.knockout_group);
+        }
+    }
+}
+
+/// The effect attributes of a `TransparencySetting` that [`TransparencySetting`] leaves out, by
+/// effect.
+///
+/// Read it with [`EffectAttributes::from_el`] from the element `TransparencySetting` was read from,
+/// and write it with [`EffectAttributes::write`] onto the element `TransparencySetting` returns.
+/// Names (blend modes, techniques, directions) and out-of-range numbers are kept as read; numbers
+/// are written with at most nine decimals. A number that is not finite, or a flag other than `true`
+/// or `false`, counts as absent.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EffectAttributes {
+    pub drop_shadow: Option<DropShadowAttributes>,
+    pub feather: Option<FeatherAttributes>,
+    pub inner_shadow: Option<InnerShadowAttributes>,
+    pub outer_glow: Option<OuterGlowAttributes>,
+    pub inner_glow: Option<InnerGlowAttributes>,
+    pub bevel_and_emboss: Option<BevelAndEmbossAttributes>,
+    pub directional_feather: Option<DirectionalFeatherAttributes>,
+    pub gradient_feather: Option<GradientFeatherAttributes>,
+}
+
+/// The attributes of a `DropShadowSetting` that [`DropShadowValues`] leaves out.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DropShadowAttributes {
+    pub noise: Option<f64>,
+    pub knocked_out: Option<bool>,
+    pub honor_other_effects: Option<bool>,
+    pub use_global_light: Option<bool>,
+}
+
+/// The attributes of a `FeatherSetting` that [`FeatherValues`] leaves out.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FeatherAttributes {
+    pub noise: Option<f64>,
+}
+
+/// The attributes of an `InnerShadowSetting` that [`InnerShadowValues`] leaves out.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InnerShadowAttributes {
+    pub noise: Option<f64>,
+}
+
+/// The attributes of an `OuterGlowSetting` that [`OuterGlowValues`] leaves out.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OuterGlowAttributes {
+    pub noise: Option<f64>,
+}
+
+/// The attributes of an `InnerGlowSetting` that [`InnerGlowValues`] leaves out.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InnerGlowAttributes {
+    pub noise: Option<f64>,
+}
+
+/// The attributes of a `BevelAndEmbossSetting` that [`BevelAndEmbossValues`] leaves out.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BevelAndEmbossAttributes {
+    /// Such as `SmoothContour`, `ChiselHard` or `ChiselSoft`.
+    pub technique: Option<String>,
+    /// `Up` or `Down`.
+    pub direction: Option<String>,
+    pub soften: Option<f64>,
+    pub altitude: Option<f64>,
+    pub highlight_blend_mode: Option<String>,
+    pub shadow_blend_mode: Option<String>,
+}
+
+/// The attributes of a `DirectionalFeatherSetting` that [`DirectionalFeatherValues`] leaves out.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DirectionalFeatherAttributes {
+    pub noise: Option<f64>,
+    pub choke_amount: Option<f64>,
+    pub angle: Option<f64>,
+    /// Such as `LeadingEdge` or `AllEdges`.
+    pub follow_shape_mode: Option<String>,
+}
+
+/// The attributes of a `GradientFeatherSetting` that [`GradientFeatherValues`] leaves out.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GradientFeatherAttributes {
+    pub hilite_angle: Option<f64>,
+    pub hilite_length: Option<f64>,
+    /// The `Midpoint` of each opacity stop, in the order of the stops: where the midpoint between
+    /// the stop before and this one lies, in percent of the way. The first stop has no midpoint, so
+    /// its entry reads as `None` and is not written. A stop whose entry is `None` or missing keeps
+    /// the midpoint it was written with; entries beyond the last stop are ignored.
+    pub midpoints: Vec<Option<f64>>,
+}
+
+impl EffectAttributes {
+    /// The attributes in a `TransparencySetting` element, or in the fill, stroke or content one. An
+    /// effect that has none of them is `None`.
+    pub fn from_el(transparency: &El) -> Self {
+        fn part<T: Default + PartialEq>(transparency: &El, name: &str, read: impl FnOnce(&El, &Values) -> T) -> Option<T> {
+            let element = transparency.child(Local(name))?;
+            Some(read(element, &Values::of(element))).filter(|part| *part != T::default())
+        }
+        Self {
+            drop_shadow: part(transparency, "DropShadowSetting", |_, values| DropShadowAttributes {
+                noise: values.num("Noise"),
+                knocked_out: values.boolean("KnockedOut"),
+                honor_other_effects: values.boolean("HonorOtherEffects"),
+                use_global_light: values.boolean("UseGlobalLight"),
+            }),
+            feather: part(transparency, "FeatherSetting", |_, values| FeatherAttributes { noise: values.num("Noise") }),
+            inner_shadow: part(transparency, "InnerShadowSetting", |_, values| InnerShadowAttributes { noise: values.num("Noise") }),
+            outer_glow: part(transparency, "OuterGlowSetting", |_, values| OuterGlowAttributes { noise: values.num("Noise") }),
+            inner_glow: part(transparency, "InnerGlowSetting", |_, values| InnerGlowAttributes { noise: values.num("Noise") }),
+            bevel_and_emboss: part(transparency, "BevelAndEmbossSetting", |_, values| BevelAndEmbossAttributes {
+                technique: values.prop("Technique"),
+                direction: values.prop("Direction"),
+                soften: values.num("Soften"),
+                altitude: values.num("Altitude"),
+                highlight_blend_mode: values.prop("HighlightBlendMode"),
+                shadow_blend_mode: values.prop("ShadowBlendMode"),
+            }),
+            directional_feather: part(transparency, "DirectionalFeatherSetting", |_, values| DirectionalFeatherAttributes {
+                noise: values.num("Noise"),
+                choke_amount: values.num("ChokeAmount"),
+                angle: values.num("Angle"),
+                follow_shape_mode: values.prop("FollowShapeMode"),
+            }),
+            gradient_feather: part(transparency, "GradientFeatherSetting", |element, values| {
+                let stops = element.elements().filter(|stop| stop.local() == "OpacityGradientStop");
+                let midpoints: Vec<_> =
+                    stops.enumerate().map(|(index, stop)| if index == 0 { None } else { Values::of(stop).num("Midpoint") }).collect();
+                GradientFeatherAttributes {
+                    hilite_angle: values.num("HiliteAngle"),
+                    hilite_length: values.num("HiliteLength"),
+                    midpoints: if midpoints.iter().any(Option::is_some) { midpoints } else { Vec::new() },
+                }
+            }),
+        }
+    }
+
+    /// Writes the attributes that are set onto the effect elements of `transparency`, replacing the
+    /// ones there. Adds no element: an effect `transparency` lacks is skipped, so set it in
+    /// [`TransparencySetting`] as well. An element read from a file may also hold a value in its
+    /// `<Properties>`; that one is left as it is, and it wins when
+    /// [`ObjectStyleStack::merged_child`] merges the element over a style's.
+    pub fn write(&self, transparency: &mut El) {
+        if let (Some(part), Some(element)) = (&self.drop_shadow, transparency.child_mut(Local("DropShadowSetting"))) {
+            set_nums(element, [("Noise", part.noise)]);
+            set_bool(element, "KnockedOut", part.knocked_out);
+            set_bool(element, "HonorOtherEffects", part.honor_other_effects);
+            set_bool(element, "UseGlobalLight", part.use_global_light);
+        }
+        if let (Some(part), Some(element)) = (&self.feather, transparency.child_mut(Local("FeatherSetting"))) {
+            set_nums(element, [("Noise", part.noise)]);
+        }
+        if let (Some(part), Some(element)) = (&self.inner_shadow, transparency.child_mut(Local("InnerShadowSetting"))) {
+            set_nums(element, [("Noise", part.noise)]);
+        }
+        if let (Some(part), Some(element)) = (&self.outer_glow, transparency.child_mut(Local("OuterGlowSetting"))) {
+            set_nums(element, [("Noise", part.noise)]);
+        }
+        if let (Some(part), Some(element)) = (&self.inner_glow, transparency.child_mut(Local("InnerGlowSetting"))) {
+            set_nums(element, [("Noise", part.noise)]);
+        }
+        if let (Some(part), Some(element)) = (&self.bevel_and_emboss, transparency.child_mut(Local("BevelAndEmbossSetting"))) {
+            set_strs(
+                element,
+                [
+                    ("Technique", &part.technique),
+                    ("Direction", &part.direction),
+                    ("HighlightBlendMode", &part.highlight_blend_mode),
+                    ("ShadowBlendMode", &part.shadow_blend_mode),
+                ],
+            );
+            set_nums(element, [("Soften", part.soften), ("Altitude", part.altitude)]);
+        }
+        if let (Some(part), Some(element)) = (&self.directional_feather, transparency.child_mut(Local("DirectionalFeatherSetting"))) {
+            set_nums(element, [("Noise", part.noise), ("ChokeAmount", part.choke_amount), ("Angle", part.angle)]);
+            set_strs(element, [("FollowShapeMode", &part.follow_shape_mode)]);
+        }
+        if let (Some(part), Some(element)) = (&self.gradient_feather, transparency.child_mut(Local("GradientFeatherSetting"))) {
+            set_nums(element, [("HiliteAngle", part.hilite_angle), ("HiliteLength", part.hilite_length)]);
+            let stops = element.elements_mut().filter(|stop| stop.local() == "OpacityGradientStop");
+            for (stop, midpoint) in stops.zip(&part.midpoints).skip(1) {
+                set_nums(stop, [("Midpoint", *midpoint)]);
+            }
         }
     }
 }

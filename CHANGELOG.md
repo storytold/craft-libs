@@ -3505,6 +3505,13 @@ Breaking (migrate as shown):
   (`InnerShadowValues`, `OuterGlowValues`, `InnerGlowValues`, `BevelAndEmbossValues`, `SatinValues`), so they are no
   longer lost. A `TransparencySetting` written as a struct literal adds `inner_shadow`, `outer_glow`, `inner_glow`,
   `bevel_and_emboss` and `satin`, or ends with `..Default::default()`.
+- `EffectAttributes` reads and writes the effect attributes `TransparencySetting` leaves out: noise, a drop shadow's
+  knockout, honoring of other effects and global light, a bevel's technique, direction, soften, altitude and blend modes,
+  a directional feather's choke, angle and shape mode, and the gradient feather's highlight angle, highlight length and
+  midpoints. It is written onto the element `TransparencySetting` returns, whose own output does not change except as
+  the next entry says.
+- `value::num`, which writes the model's decimal numbers, writes a finite number beyond about 1.8e299 in size as its
+  digits. Before, it wrote `inf`, which no reader takes.
 
 ### craft-cdr
 
