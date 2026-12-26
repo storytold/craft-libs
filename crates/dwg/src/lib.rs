@@ -1348,7 +1348,7 @@ mod native {
         let contents: std::collections::HashMap<_, _> = doc
             .entities()
             .filter_map(|e| match e {
-                acadrust::EntityType::MText(t) if t.value.contains(['^', '\t', '\n']) => Some((t.common.handle.value(), t.value.as_str())),
+                acadrust::EntityType::MText(t) if t.value.contains(['^', '\t', '\n', '\r']) => Some((t.common.handle.value(), t.value.as_str())),
                 _ => None,
             })
             .collect();
@@ -1424,6 +1424,21 @@ mod native {
             assert!(mtext_contents(&doc, &mut limited).is_err());
             assert!(limited.exceeded);
         }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn mtext_contents_rewrites_a_bare_carriage_return() -> acadrust::Result<()> {
+        let mut doc = acadrust::CadDocument::new();
+        let mut t = acadrust::MText::with_value("A\rB", acadrust::Vector3::ZERO);
+        t.common.handle = acadrust::Handle::new(0x10);
+        doc.add_entity(acadrust::EntityType::MText(Box::new(t)))?;
+        let raw = b"  0\r\nMTEXT\r\n  5\r\n10\r\n  1\r\nA\\PB\r\n".to_vec();
+        let mut out = CappedWriter { buf: raw.clone(), limit: 4096, exceeded: false };
+        mtext_contents(&doc, &mut out)?;
+        assert_ne!(out.buf, raw, "the contents are written from the native value, not as a paragraph break");
+        assert!(out.buf.windows(4).any(|w| w == b"A^MB"), "{:?}", String::from_utf8_lossy(&out.buf));
         Ok(())
     }
 

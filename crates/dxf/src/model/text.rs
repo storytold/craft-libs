@@ -1,6 +1,6 @@
 //! Text in DXF: the caret encoding of control characters in strings, and MTEXT with its columns.
 //!
-//! Control characters are written as a caret and a letter (`^I` a tab, `^J` a line feed, `^ ` a
+//! Control characters are written as a caret and a letter (`^I` a tab, `^J` a line feed, `^M` a carriage return, `^ ` a
 //! caret). TEXT, ATTDEF, ATTRIB and DIMENSION strings use the same encoding as MTEXT contents,
 //! without line feeds: AutoCAD reads a bare `^2` in `10^2` as a control character.
 //!
@@ -11,13 +11,13 @@
 use super::{Groups, Point, outside_app, own_tags};
 use crate::Tag;
 
-/// Decode MTEXT contents: `^I` (tab), `^J` (line feed) and `^ ` (caret). Other carets stay as
+/// Decode MTEXT contents: `^I` (tab), `^J` (line feed), `^M` (carriage return) and `^ ` (caret). Other carets stay as
 /// they are (older files write stacked tolerances `\S+0.1^-0.1;` with a bare caret).
 pub fn decode_contents(s: &str) -> String {
     decode(s, true)
 }
 
-/// A single-line string as read: [`decode_contents`] without line feeds (`^J` stays as it is).
+/// A single-line string as read: [`decode_contents`] without line breaks (`^J` and `^M` stay as they are).
 pub fn decode_line(s: &str) -> String {
     decode(s, false)
 }
@@ -37,6 +37,7 @@ fn decode(s: &str, line_feeds: bool) -> String {
             Some(' ') => out.push('^'),
             Some('I') => out.push('\t'),
             Some('J') if line_feeds => out.push('\n'),
+            Some('M') if line_feeds => out.push('\r'),
             _ => {
                 out.push('^');
                 continue;
@@ -53,7 +54,7 @@ pub fn encode_line(s: &str) -> String {
     s.replace('^', "^ ").replace('\t', "^I")
 }
 
-/// Encode MTEXT contents: a tab as `^I`, a line feed as `^J`, a caret as `^ `; other control
+/// Encode MTEXT contents: a tab as `^I`, a line feed as `^J`, a carriage return as `^M`, a caret as `^ `; other control
 /// characters (which draw nothing) are dropped.
 pub fn encode_contents(s: &str) -> String {
     if !s.chars().any(|c| c == '^' || c.is_control()) {
@@ -65,6 +66,7 @@ pub fn encode_contents(s: &str) -> String {
             '^' => out.push_str("^ "),
             '\t' => out.push_str("^I"),
             '\n' => out.push_str("^J"),
+            '\r' => out.push_str("^M"),
             c if c.is_control() => {}
             c => out.push(c),
         }
