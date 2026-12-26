@@ -5459,6 +5459,32 @@ fn drop_cap_frame_keeps_other_fonts() {
     assert_eq!(p[0].props_of_char(1).font.as_deref(), Some("Liberation Sans"), "the other letter keeps its own");
 }
 
+/// #9988: the text a drop cap starts keeps its own paragraph mark, formatting and tracked changes
+/// alike, when read and in the saved file, where the letter's frame has a mark like the letter.
+#[test]
+fn a_drop_cap_leaves_the_texts_paragraph_mark_alone() {
+    let cap = r#"<w:rPr><w:position w:val="-8"/><w:sz w:val="110"/></w:rPr>"#;
+    let body = format!(
+        r#"<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/>{cap}</w:pPr><w:r>{cap}<w:t>O</w:t></w:r></w:p>
+        <w:p><w:pPr><w:rPr><w:del w:id="7" w:author="Bob"/><w:sz w:val="24"/></w:rPr></w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>nce upon a time there was</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Next</w:t></w:r></w:p>"#
+    );
+    let first = read_body(&body);
+    let bytes = craft_docx::write(&first).expect("write");
+    for (d, when) in [(&first, "read"), (&craft_docx::read(&bytes).expect("read"), "saved and read")] {
+        let p = paras(d)[0];
+        assert_eq!(p.plain_text(), "Once upon a time there was");
+        assert_eq!((p.mark.size, p.mark.position), (Some(12.0), None), "{when}: the text's mark, not the letter's");
+        assert!(p.mark.del.is_some(), "{when}: the mark is still deleted");
+    }
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+    let saved: Vec<&str> = xml.split("</w:p>").collect();
+    assert!(saved[0].contains("w:dropCap") && !saved[0].contains("<w:del "), "the letter's frame isn't deleted: {xml}");
+    assert!(saved[1].contains("<w:del ") && !saved[1].contains("w:position"), "the text's mark is its own: {xml}");
+}
+
 /// A VML horizontal rule (`o:hr`, a web page's `<hr>` pasted into Word) is read as one: the whole
 /// line when it has no width and no `o:hrpct`, a share of it (`o:hrpct`, tenths of a percent), or
 /// its own width (`o:hrpct="0"`), placed by `o:hralign`. It saves back as the same VML rule.
