@@ -17,7 +17,7 @@ use craft_ui::contract::{
     ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, NoValue, Outcome, Pad, Pattern, Props, Remember as _, SelectMode, Show as _,
     ShowCollection as _, ShowContainer as _, Sizing,
 };
-use craft_ui::display::{Shade, Spinner, Text};
+use craft_ui::display::{Elide, Shade, Spinner, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ThumbAspect;
 use craft_ui::list::ThumbSize;
@@ -571,8 +571,9 @@ impl<'a> GlyphsPanel<'a> {
                 return;
             };
             let mut zoom_value = f64::from(state.zoom);
+            // One line whatever it says, so that a selection or another font leaves the grid its height.
+            Text::new(info.clone()).elide(Elide::End).show(ui);
             Row::new().fill_width().wrap(true).show(ui, |ui, _| {
-                Text::new(info.clone()).show(ui);
                 ThumbnailSlider::new(words.zoom.clone(), Bind::bound(&mut zoom_value), ZOOM).show(ui);
                 let scale = f64::from(state.glyph_scale);
                 let steps = [
