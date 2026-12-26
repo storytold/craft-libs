@@ -26,6 +26,8 @@ mod mac_custom_papers;
 pub mod manual_duplex;
 /// Print as image: the pixel grid a printed region is drawn on.
 pub mod raster;
+/// Text printed on an imposed sheet itself (poster tile labels), in a standard 14 font.
+pub mod sheet_text;
 pub mod spool;
 pub mod submission;
 
