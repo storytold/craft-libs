@@ -1038,18 +1038,20 @@ fn segment_within_box(q0: [f32; 2], q1: [f32; 2], [x0, y0, w, h]: [f32; 4], tol:
 }
 
 /// A sample's distance along the perimeter of `ring` from `ring[0]`, and its distance from the
-/// ring.
-fn perimeter_position(q: [f32; 2], ring: &[[f32; 2]]) -> (f32, f32) {
+/// ring. Measured in f64: a short side beside a very long one is below an f32 ulp.
+fn perimeter_position(q: [f32; 2], ring: &[[f32; 2]]) -> (f64, f64) {
     let n = ring.len();
-    let mut base = 0.0f32;
-    let mut best = (0.0, f32::INFINITY);
+    let (qx, qy) = (f64::from(q[0]), f64::from(q[1]));
+    let mut base = 0.0f64;
+    let mut best = (0.0, f64::INFINITY);
     for i in 0..n {
         let (a, b) = (ring[i], ring[(i + 1) % n]);
-        let len = dist(a, b);
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let (ax, ay) = (f64::from(a[0]), f64::from(a[1]));
+        let (dx, dy) = (f64::from(b[0]) - ax, f64::from(b[1]) - ay);
+        let len = dx.hypot(dy);
         let len2 = dx * dx + dy * dy;
-        let t = if len2 > 0.0 { (((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-        let d = dist([a[0] + t * dx, a[1] + t * dy], q);
+        let t = if len2 > 0.0 { (((qx - ax) * dx + (qy - ay) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        let d = (ax + t * dx - qx).hypot(ay + t * dy - qy);
         // On a dead tie the later side wins: a sample sitting on a corner then counts as the end
         // of the side it arrived on, which is what makes a closing lap land on the perimeter
         // instead of wrapping back to the first corner.
@@ -1067,15 +1069,21 @@ fn perimeter_position(q: [f32; 2], ring: &[[f32; 2]]) -> (f32, f32) {
 /// scattered order makes no net progress.
 fn perimeter_covered(p: &[[f32; 2]], ring: &[[f32; 2]], tol: f32) -> bool {
     let n = ring.len();
-    let sides: Vec<f32> = (0..n).map(|i| dist(ring[i], ring[(i + 1) % n])).collect();
-    let perimeter: f32 = sides.iter().sum();
-    let min_side = sides.iter().copied().fold(f32::INFINITY, f32::min);
+    let sides: Vec<f64> = (0..n)
+        .map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            (f64::from(b[0]) - f64::from(a[0])).hypot(f64::from(b[1]) - f64::from(a[1]))
+        })
+        .collect();
+    let perimeter: f64 = sides.iter().sum();
+    let min_side = sides.iter().copied().fold(f64::INFINITY, f64::min);
     if n < 3 || perimeter <= 0.0 || p.len() < 2 {
         return false;
     }
+    let tol = f64::from(tol);
     let mut previous = perimeter_position(p[0], ring).0;
-    let (mut position, mut max_position, mut min_position) = (0.0f32, 0.0f32, 0.0f32);
-    let (mut max_backward, mut max_forward) = (0.0f32, 0.0f32);
+    let (mut position, mut max_position, mut min_position) = (0.0f64, 0.0f64, 0.0f64);
+    let (mut max_backward, mut max_forward) = (0.0f64, 0.0f64);
     for q in &p[1..] {
         let s = perimeter_position(*q, ring).0;
         let mut delta = s - previous;
@@ -1346,6 +1354,10 @@ mod tests {
         let area = polygon_area(&tiny);
         assert!((area - 56_250.0).abs() < 1e-3, "{area}");
         assert!(matches!(recognise(&tiny), Some(InkShape::Polygon(c)) if c.len() == 3), "{:?}", recognise(&tiny));
+        // A quarter-point short side is swallowed by f32 at the 2.5e6-point perimeter's magnitude,
+        // so the lap walk must not measure the perimeter in f32.
+        let quarter = [[-900_000.0, -900_000.0], [900_000.0, 900_000.0], [900_000.0, 900_000.0 + 0.25], [-900_000.0, -900_000.0]];
+        assert!(matches!(recognise(&quarter), Some(InkShape::Polygon(c)) if c.len() == 3), "{:?}", recognise(&quarter));
         assert_eq!(polygon_area(&[[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]]), 0.0);
     }
 
