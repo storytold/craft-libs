@@ -1376,6 +1376,51 @@ fn track_select_picks_across_tracks_and_skips_locked_ones() {
     assert_eq!(panel.committed_move(), Some(vec![ClipId(6)]), "after a cancel the next press picks its own set");
 }
 
+/// Track Select picks the pressed clip wherever in it the press is: in the outer half of its last frame (Forward) or
+/// of its first frame (Backward), and by an edge that stands between frames, as an audio clip's can. The picks are
+/// every clip that ends after the press (Forward) or starts before it (Backward).
+#[trial]
+fn track_select_keeps_the_pressed_clip_by_its_edges() {
+    let frame = RATE.frame_duration().seconds();
+    // Clips 1 and 3 stand on frames; clip 7's edges are between frames.
+    let clips = [
+        (ClipId(1), V1, TimeRange::from_bounds(RATE.tick_of(6), RATE.tick_of(24))),
+        (ClipId(3), V1, TimeRange::from_bounds(RATE.tick_of(30), RATE.tick_of(48))),
+        (ClipId(7), A1, span(12.3 * frame, 39.7 * frame)),
+    ];
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips = clips.to_vec();
+        sequence.view = TimeView::new(Tick::ZERO, FRAME_POINTS_PER_SECOND);
+    });
+    panel.fixture.idle(ZOOM_EASE_FRAMES);
+    let by = Vec2::new(MOVE_TRAVEL, 0.0);
+    // The pressed clip, its track, the press in frames from zero, and the tool.
+    let presses = [
+        (ClipId(3), V1, 47.7, TimelineTool::TrackSelectForward),
+        (ClipId(3), V1, 47.3, TimelineTool::TrackSelectForward),
+        (ClipId(1), V1, 6.3, TimelineTool::TrackSelectBackward),
+        (ClipId(7), A1, 12.4, TimelineTool::TrackSelectBackward),
+        (ClipId(7), A1, 39.6, TimelineTool::TrackSelectForward),
+    ];
+    for (pressed, track, frames, tool) in presses {
+        panel.clear();
+        panel.set(|sequence| sequence.tool = tool);
+        let at = frames * frame;
+        let backward = tool == TimelineTool::TrackSelectBackward;
+        let mut picks: Vec<ClipId> = clips
+            .iter()
+            .filter(|(_, _, range)| if backward { range.start.seconds() < at } else { range.end().seconds() > at })
+            .map(|(id, _, _)| *id)
+            .collect();
+        picks.sort();
+        assert!(picks.contains(&pressed), "premise: the press at frame {frames} is inside {pressed:?}");
+        let on = panel.at(track, at);
+        panel.fixture.drag_at(on, by);
+        assert_eq!(panel.committed_move(), Some(picks), "{tool:?} pressed at frame {frames}, on {pressed:?}");
+    }
+}
+
 /// A middle drag pans whatever the tool: the time by its horizontal part and the pane it began in by its vertical
 /// part, the content following the pointer; the other pane stays and no clip edit is made.
 #[trial]

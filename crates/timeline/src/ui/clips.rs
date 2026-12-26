@@ -2069,7 +2069,9 @@ impl<'a> ClipLane<'a> {
             }
             let grab = match track_select {
                 Some(backward) => {
-                    events.track_select = Some((geometry.rate_snap(from), backward));
+                    // The press's own time: one snapped to a frame can land on the pressed clip's edge and leave it
+                    // out of the picks.
+                    events.track_select = Some((from, backward));
                     Grab::Track
                 }
                 None => geometry.grab(start.origin.x, mods),
