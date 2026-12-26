@@ -128,6 +128,7 @@ pub fn parse_iptc(b: &[u8]) -> Metadata {
 /// datasets are returned as errors so a caller proving absence can refuse the file.
 pub fn iptc_has_location(b: &[u8]) -> Result<bool, String> {
     let mut utf8 = false;
+    let mut located = false;
     let mut i = 0usize;
     while i < b.len() {
         if b.get(i) == Some(&0) && b.get(i..).is_some_and(|tail| tail.iter().all(|&byte| byte == 0)) {
@@ -151,12 +152,12 @@ pub fn iptc_has_location(b: &[u8]) -> Result<bool, String> {
         let data = &b[at..end];
         match (rec, ds) {
             (1, 90) => utf8 = data == b"\x1b%G",
-            (2, 90 | 92 | 95 | 100 | 101) if !decode(data, utf8).is_empty() => return Ok(true),
+            (2, 90 | 92 | 95 | 100 | 101) if !decode(data, utf8).is_empty() => located = true,
             _ => {}
         }
         i = end;
     }
-    Ok(false)
+    Ok(located)
 }
 
 #[cfg(test)]

@@ -508,6 +508,8 @@ fn sample_entry(bytes: &[u8], e: &BoxRef, budget: &mut usize) -> Cr3TrackKind {
 /// Every sample byte range of a `trak` box, strictly, for complete metadata inventories.
 /// Returns the track kind and all samples in order; malformed or partially mapped sample tables
 /// are refused instead of exposing only the first sample.
+const MAX_TRACK_SAMPLES: usize = 1 << 18;
+
 pub(crate) struct Cr3TrackSamples {
     pub kind: Cr3TrackKind,
     pub samples: Vec<(usize, usize)>,
@@ -574,6 +576,9 @@ pub(crate) fn trak_samples(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Resu
                 }
                 let fixed = be32(body, 4).ok_or("truncated stsz")? as usize;
                 let count = be32(body, 8).ok_or("truncated stsz")? as usize;
+                if count > MAX_TRACK_SAMPLES {
+                    return Err("track sample count limit exceeded");
+                }
                 if count == 0 {
                     sizes = Some(Vec::new());
                     sample_count = Some(0);
@@ -623,9 +628,12 @@ pub(crate) fn trak_samples(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Resu
     }
     let kind = kind.ok_or("track has no sample description")?;
     let count = sample_count.ok_or("track has no sample sizes")?;
-    let sizes = sizes.unwrap_or_else(|| vec![constant_size.unwrap_or(0); count]);
-    if sizes.len() != count {
-        return Err("malformed sample sizes");
+    if let Some(table) = &sizes {
+        if table.len() != count {
+            return Err("malformed sample sizes");
+        }
+    } else if constant_size.is_none() {
+        return Err("track has no sample sizes");
     }
     let offsets = chunk_offsets.ok_or("track has no chunk offsets")?;
     let stsc = stsc.ok_or("track has no sample-to-chunk table")?;
@@ -640,7 +648,10 @@ pub(crate) fn trak_samples(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Resu
         for chunk in first_chunk..=last_chunk {
             let mut offset = offsets.get(chunk - 1).copied().ok_or("chunk offset missing")?;
             for _ in 0..per_chunk {
-                let size = *sizes.get(sample_index).ok_or("more samples mapped than sized")?;
+                let size = match &sizes {
+                    Some(table) => *table.get(sample_index).ok_or("more samples mapped than sized")?,
+                    None => constant_size.ok_or("track has no sample sizes")?,
+                };
                 let start = usize::try_from(offset).map_err(|_| "sample offset does not fit")?;
                 let end = start.checked_add(size).ok_or("sample range overflow")?;
                 if end > bytes.len() {
