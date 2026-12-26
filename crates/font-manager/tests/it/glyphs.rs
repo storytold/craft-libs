@@ -488,12 +488,10 @@ fn the_font_list_shows_and_says_each_familys_type() {
     assert_eq!(says(&fx, "Sliding"), "Variable font");
     assert_eq!(says(&fx, "Served"), "Online font");
     assert!(!says(&fx, "Unknown").contains("font"), "a family without a type says none");
-    // What a row draws beside its text.
     let shapes = fx.frame_shapes();
-    let marks = |label: &str| {
+    let icon = |label: &str| {
         let row = fx.by_label(label).expect("the row").rect;
-        shapes.iter().filter(|shape| !matches!(shape, Shape::Text(_)) && row.contains(shape.visual_bounding_rect().center())).count()
+        shapes.iter().any(|shape| matches!(shape, Shape::Mesh(_)) && row.contains_rect(shape.visual_bounding_rect()))
     };
-    assert!(marks("Still") > marks("Unknown"), "only a family with a type shows an icon");
-    assert!(marks("Served") > marks("Unknown"), "only a family with a type shows an icon");
+    assert_eq!(["Still", "Unknown", "Sliding", "Served"].map(icon), [true, false, true, true], "only a family with a type shows an icon");
 }
