@@ -1584,10 +1584,11 @@ impl Catalog {
     }
 
     /// Like [`Catalog::load`], with a byte limit on the actual file, resource fork or shared bytes.
-    /// Reads at most one byte past `max` even if the file has grown or been replaced since the scan.
+    /// Reads at most one byte past `max` of a file even if it has grown or been replaced since the scan.
     /// `u64::MAX` is [`Catalog::load`]: a resource fork past its 256 MiB read cap gives the fonts of that prefix.
-    /// Of a Mac suitcase font's resource fork, only the list of its fonts and the face's own font are read, and a fork
-    /// that changes meanwhile is an error.
+    /// With any other `max`, a Mac suitcase font's resource fork of more than `max` bytes, or of more than 256 MiB, is
+    /// refused before it is read. Only the list of the fork's fonts and the face's own font are read, and a fork that
+    /// changes meanwhile is an error.
     ///
     /// # Errors
     ///
