@@ -1688,6 +1688,72 @@ fn rect_index_counts_each_entry_it_reads() {
     assert!(work >= 50, "{work} reads");
 }
 
+/// Finding the input anchor each result anchor lands on reads a few anchors a lookup, however many
+/// share one x or one place, and also where rounding has moved them off it.
+#[test]
+fn input_anchors_on_one_upright_line_or_at_one_point_are_not_all_read() {
+    let n = 20_000usize;
+    for (name, step, jitter) in [("one x", 0.01, 0.0), ("almost one x", 0.01, 1e-12), ("one point", 0.0, 0.0), ("almost one point", 0.0, 1e-12)] {
+        let place = |k: usize| Point::new(100.0 + jitter * ((k * 7919) % n) as f64, step * k as f64);
+        let anchors = InputAnchors::new((0..n).map(place), 1e-6);
+        let started = work_done();
+        for k in 0..n {
+            let found = anchors.near(place(k) + kurbo::Vec2::new(3e-7, -3e-7)).expect("an anchor within the tolerance");
+            assert_eq!(found.y, place(k).y, "{name}: anchor {k}");
+        }
+        let work = work_done() - started;
+        assert!(work <= 8 * n as u64, "{name}: {work} reads for {n} lookups");
+    }
+    // Anchors in a cell the lookup reads, but all too far to its right or to its left.
+    let anchors = InputAnchors::new((0..n).map(|k| Point::new(100.0 + 1e-7 + 1e-12 * k as f64, 0.0)), 1e-6);
+    for x in [100.0 - 0.95e-6, 100.0 + 1.6e-6] {
+        let started = work_done();
+        assert_eq!(anchors.near(Point::new(x, 0.0)), None);
+        let work = work_done() - started;
+        assert!((1..=8).contains(&work), "at {x}: {work} reads");
+    }
+    // An anchor in reach, with many above, below and to the right of it that are not.
+    let around = (0..n).flat_map(|k| [0.3, 2.6].map(|y| Point::new(0.25, y + 1e-6 * k as f64)));
+    let anchors = InputAnchors::new(around.chain([Point::new(0.0, 1.5)]), 1.0);
+    let started = work_done();
+    assert_eq!(anchors.near(Point::new(0.0, 1.5)), Some(Point::new(0.0, 1.5)));
+    let work = work_done() - started;
+    assert!((1..=8).contains(&work), "{work} reads past the anchor");
+    // The same with many at one x above and below, all to the left of the anchor in reach.
+    let around = (0..n).flat_map(|k| [-1.2, 1.1].map(|y| Point::new(0.0, y + 5e-6 * k as f64)));
+    let anchors = InputAnchors::new(around.chain([Point::new(0.5, 0.0)]), 1.0);
+    let started = work_done();
+    assert_eq!(anchors.near(Point::new(0.0, 0.0)), Some(Point::new(0.5, 0.0)));
+    let work = work_done() - started;
+    assert!((1..=8).contains(&work), "{work} reads up to the anchor");
+}
+
+/// The anchor found is the first by x and then by y of those within the tolerance, as a search
+/// through all of them finds it, also for anchors on the tolerance's edge and at negative places.
+#[test]
+fn the_nearby_input_anchor_is_the_first_of_all_within_the_tolerance() {
+    let mut seed = 11u64;
+    let mut place = || {
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 40) % 81) as f64 * 0.25 - 10.0
+        };
+        Point::new(next(), next())
+    };
+    let mut inputs: Vec<Point> = (0..150).map(|_| place()).collect();
+    inputs.extend([Point::new(f64::NAN, 0.0), Point::new(f64::INFINITY, 0.0)]);
+    let anchors = InputAnchors::new(inputs.iter().copied(), 1.0);
+    inputs.sort_by(|p, q| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
+    let mut missed = 0;
+    for _ in 0..4000 {
+        let p = place();
+        let first = inputs.iter().copied().find(|q| (q.x - p.x).abs() <= 1.0 && (q.y - p.y).abs() <= 1.0);
+        assert_eq!(anchors.near(p), first, "at {p:?}");
+        missed += usize::from(first.is_none());
+    }
+    assert!((1..4000).contains(&missed), "lookups with and without an anchor nearby: {missed} without");
+}
+
 /// The grid's memory stays linear in the item count: pieces of one segment falling in the same
 /// cell file it once, and coincident segments (each along every cell of a one-column grid) go
 /// to the scanned list once the grid holds its budget of references, and are still all found.

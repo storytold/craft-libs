@@ -14,6 +14,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
   The circle left after its half under a rectangle was erased had two anchors 0.007 pt apart there.
 
+### craft-pathops: art with many anchors on one upright line takes less time
+
+- The Pathfinder, Live Paint, Shape Builder and `adjacency` results land on the anchors of the paths they come from. Each
+  result anchor was compared with the input anchors at its x one after another, over a billion comparisons for 65,000 of
+  them on one upright line. It is now compared with the few near it. The results do not change.
+
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
 - The columns of a `TileGrid` with `ColumnRule::Exactly` or `ColumnRule::FillRow` share the width the scroll bar leaves

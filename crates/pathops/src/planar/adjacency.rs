@@ -73,7 +73,7 @@ fn read(m: &Map) -> Adjacency {
         let segs: Vec<Seg> = cycle.iter().flat_map(|&h| half_segs(&m.edges, h)).collect();
         segs_to_subpath(&tidy_segments(segs, closed, &m.tidy), closed)
     };
-    let unsheared = |subpaths: Vec<SubPath>| unshear(PathData::new(subpaths), &m.anchors, m.snap);
+    let unsheared = |subpaths: Vec<SubPath>| unshear(PathData::new(subpaths), &m.anchors);
 
     // Connected pieces, by the vertices the edges join, numbered in the order they are first met.
     let vertices = m.edges.iter().flat_map(|e| e.ends).max().map_or(0, |v| v + 1);
