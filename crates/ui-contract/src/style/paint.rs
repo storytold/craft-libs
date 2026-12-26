@@ -217,8 +217,13 @@ pub struct ScrollBarLook {
 impl ScrollBarLook {
     /// This look with a round grip at each end of a thumb whose ends zoom, under [`ZoomEnds::Grips`](super::ZoomEnds).
     pub fn zoom_ends(mut self, tokens: &UiTokens, ends: super::ZoomEnds) -> Self {
-        self.grips = (ends == super::ZoomEnds::Grips)
-            .then(|| (style_color(tokens.color.surface.chrome), style_color(tokens.color.text.normal), tokens.stroke.thick));
+        // A thumb narrower than the bar in every state (`ScrollBarSize::ThinThumb`) keeps its grips inside it: their ring
+        // is at most half as wide as the thumb, however thick the app's strokes.
+        let thumb = &self.thumb_width.off;
+        let widest = thumb.rest.max(thumb.hover).max(thumb.pressed);
+        let ring = if widest < self.thickness { tokens.stroke.thick.min(widest / 2.0) } else { tokens.stroke.thick };
+        self.grips =
+            (ends == super::ZoomEnds::Grips).then(|| (style_color(tokens.color.surface.chrome), style_color(tokens.color.text.normal), ring));
         // Each grip stands in a bar-thick end of the thumb, so a thumb with grips is at least two grips long and half a
         // grip more: both ends show, with a part of the thumb between them that lights under the pointer.
         if self.grips.is_some() {
@@ -256,6 +261,8 @@ pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: s
     if (kind, size) == (ScrollBarKind::Docked, super::ScrollBarSize::Slim) {
         let thickness = (tokens.size.icon.sm + tokens.size.icon.md) / 2.0;
         look = ScrollBarLook { thickness, thumb_width: Stateful::new(thickness), ..look };
+    } else if (kind, size) == (ScrollBarKind::Docked, super::ScrollBarSize::ThinThumb) {
+        look.thumb_width = Stateful::new(tokens.size.handle.md);
     }
     match (kind, rest) {
         (ScrollBarKind::Docked, super::ScrollBarRest::Solid) => ScrollBarLook { track: solid_track(tokens), thumb: solid_thumb(tokens), ..look },

@@ -619,6 +619,9 @@ pub enum ScrollBarSize {
     Standard,
     /// Between a small and a standard icon: FilmCraft's.
     Slim,
+    /// A standard bar whose thumb is drawn a standard handle wide along its outer edge, at rest and under the pointer
+    /// alike. A press still takes the thumb across the bar's whole thickness.
+    ThinThumb,
 }
 
 /// A value track: a groove with the part a value fills over it, and the marks and ticks along it. A slider, a
