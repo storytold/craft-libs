@@ -59,8 +59,8 @@ impl Writer<'_> {
             }
             w.close("a:blip");
         }
-        if crop.iter().any(|c| *c > 0.0) {
-            let c = |v: f32| n((craft_wordmodel::geom::finite(v).clamp(0.0, 1.0) * 100_000.0).round() as i64);
+        if crop.iter().any(|c| craft_wordmodel::geom::finite(*c) != 0.0) {
+            let c = |v: f32| n((f64::from(craft_wordmodel::geom::finite(v).clamp(-100.0, 1.0)) * 100_000.0).round() as i64);
             w.empty("a:srcRect", &[("l", &c(crop[0])), ("t", &c(crop[1])), ("r", &c(crop[2])), ("b", &c(crop[3]))]);
         }
         w.open("a:stretch", &[]);

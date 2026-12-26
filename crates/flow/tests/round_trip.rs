@@ -58,6 +58,22 @@ fn paras(blocks: &[FBlock]) -> Vec<&Para> {
 }
 
 #[test]
+fn a_documents_negative_picture_crop_imports_as_no_crop() {
+    use craft_flow::{FlowOpts, from_doc_with};
+    use craft_wordmodel::{Block, para::InlineObject};
+
+    let img = make_img(PNG.to_vec(), Some(12.0), Some(8.0), "tiny").map(Inline::Image).into_iter().collect();
+    let mut doc = to_doc(&Flow { blocks: vec![FBlock::Para(para(Kind::Normal, img))], ..Default::default() });
+    let Block::Para(p) = std::sync::Arc::make_mut(&mut doc.body[0]) else { panic!("drawing paragraph") };
+    let Some(InlineObject::Image { crop, .. }) = p.objects.first_mut() else { panic!("picture") };
+    *crop = [-0.25, 0.1, -0.5, 0.2];
+    let back = from_doc_with(&doc, FlowOpts { paras: true, ..Default::default() });
+    let got = paras(&back.blocks);
+    let Some(Inline::Image(picture)) = got[0].inlines.first() else { panic!("the picture survives") };
+    assert_eq!(picture.crop, [0.0, 0.1, 0.0, 0.2]);
+}
+
+#[test]
 fn a_flow_survives_a_document() {
     let flow = sample();
     let doc = to_doc(&flow);
