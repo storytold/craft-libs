@@ -244,7 +244,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
             super::text_layout::layout(ui.ctx(), job)
         };
         let row = probe.size().y;
-        let first_baseline = probe.rows.first().and_then(|placed| placed.row.glyphs.first().map(|glyph| placed.pos.y + glyph.pos.y));
+        let first_baseline = super::text_layout::first_baseline(&probe);
         // The row sits on the control's baseline, which every text of the line shares. A size of the caller's own sets
         // a row taller than the role's that this baseline would carry out of the part's top, so that row is centred on
         // the part's centre line instead, where the role's own row sits.
@@ -358,7 +358,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     }
     if inline_underline && !output.galley.rows.is_empty() {
         let bounds = output.galley.rect.translate(output.galley_pos.to_vec2());
-        let baseline = output.galley.rows.first().and_then(|row| row.row.glyphs.first().map(|glyph| output.galley_pos.y + row.pos.y + glyph.pos.y));
+        let baseline = super::text_layout::first_baseline(&output.galley).map(|first| output.galley_pos.y + first);
         let y = baseline.zip(crate::fonts::descent(ui.ctx(), &font_id)).map_or(bounds.bottom(), |(baseline, descent)| baseline + descent);
         ui.painter().line_segment([egui::pos2(bounds.left(), y), egui::pos2(bounds.right(), y)], egui::Stroke::new(tokens.stroke.thin, ink));
     }

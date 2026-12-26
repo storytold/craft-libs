@@ -1010,10 +1010,7 @@ impl TextLayout {
 
     /// The layout of `galley`; `full` is the full text when it differs from the galley's.
     pub(super) fn from_job(galley: Arc<Galley>, elided: bool, full: Option<Arc<str>>) -> TextLayout {
-        let first_baseline = galley.rows.first().map_or(0.0, |placed| match placed.row.glyphs.first() {
-            Some(glyph) => placed.pos.y + glyph.pos.y,
-            None => placed.pos.y + placed.row.size.y,
-        });
+        let first_baseline = text_layout::first_baseline(&galley).unwrap_or_default();
         TextLayout { galley, elided, full, first_baseline, runs: Arc::default(), rotation: 0.0, flags: Default::default() }
     }
 
@@ -1171,6 +1168,30 @@ pub(crate) mod memo_tests {
 
     fn entries(ctx: &Context) -> usize {
         with_memo(ctx, |memo| memo.len())
+    }
+
+    /// A control aligns the whole label by its first baseline. A fallback at the start
+    /// must leave the following Latin glyph where it would sit in a Latin-only label.
+    #[trial]
+    fn a_centred_fallback_at_the_start_keeps_the_primary_baseline() {
+        use egui::{FontData, FontDefinitions, FontFamily};
+
+        let ctx = Context::default();
+        let mut fonts = FontDefinitions::empty();
+        let latin = FontData::from_static(include_bytes!("../../tests/fonts/NotoSans-test.ttf"));
+        let kana = FontData::from_static(include_bytes!("../../tests/fonts/NotoSansCJKsc-test.otf"));
+        fonts.font_data.insert("latin".into(), Arc::new(latin));
+        fonts.font_data.insert("kana".into(), Arc::new(kana));
+        fonts.families.insert(FontFamily::Proportional, vec!["latin".into(), "kana".into()]);
+        ctx.set_fonts(fonts);
+        let tokens = tokens();
+        let env = env(&tokens);
+        pass(&ctx, |ctx| {
+            let baseline = |text| TextRun::new(text).layout(ctx, &env, f32::INFINITY).first_baseline;
+            // egui rounds each glyph position to a physical pixel.
+            let pixel = ctx.pixels_per_point().recip();
+            assert!((baseline("フA") - baseline("Aフ")).abs() < pixel);
+        });
     }
 
     #[trial]
