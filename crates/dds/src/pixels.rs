@@ -126,17 +126,17 @@ pub fn decode_bc2_block(block: &[u8; 16]) -> [[u8; 4]; 16] {
 
 /// Decode one BC3 (DXT5) 16-byte block into 16 RGBA8 texels (row by row).
 pub fn decode_bc3_block(block: &[u8; 16]) -> [[u8; 4]; 16] {
-    with_alpha(bc::decode_colour(block.get(8..).unwrap_or_default(), false), bc::decode_values(block.get(..8).unwrap_or_default()))
+    with_alpha(bc::decode_colour(block.get(8..).unwrap_or_default(), false), bc::decode_values(block.get(..8).unwrap_or_default(), false))
 }
 
 /// Decode one BC4 8-byte block into 16 greyscale RGBA8 texels (`[r, r, r, 255]`, row by row).
 pub fn decode_bc4_block(block: &[u8; 8]) -> [[u8; 4]; 16] {
-    bc::decode_values(block).map(|r| [r, r, r, 255])
+    bc::decode_values(block, false).map(|r| [r, r, r, 255])
 }
 
 /// Decode one BC5 16-byte normal-map block into 16 RGBA8 texels with reconstructed Z (row by row).
 pub fn decode_bc5_block(block: &[u8; 16]) -> [[u8; 4]; 16] {
-    let (r, g) = (bc::decode_values(block.get(..8).unwrap_or_default()), bc::decode_values(block.get(8..).unwrap_or_default()));
+    let (r, g) = (bc::decode_values(block.get(..8).unwrap_or_default(), false), bc::decode_values(block.get(8..).unwrap_or_default(), false));
     std::array::from_fn(|k| {
         let (x, y) = (f32::from(r[k]) / 127.5 - 1.0, f32::from(g[k]) / 127.5 - 1.0);
         let z = (1.0 - x * x - y * y).max(0.0).sqrt();

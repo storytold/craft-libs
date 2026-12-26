@@ -458,7 +458,7 @@ fn bc4_and_bc5_mip_chains_follow_the_box_filter() {
 
 #[test]
 fn compression_names_round_trip() {
-    assert_eq!(DdsCompression::ALL.len(), 6);
+    assert_eq!(DdsCompression::ALL.len(), 8);
     for c in DdsCompression::ALL {
         assert_eq!(DdsCompression::from_name(c.name()), Some(c));
     }

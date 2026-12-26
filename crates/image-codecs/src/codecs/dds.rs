@@ -36,11 +36,17 @@ pub(crate) fn has_additional_images(bytes: &[u8]) -> Result<bool, CodecError> {
     craft_dds::has_additional_images(bytes).map_err(error)
 }
 
-/// Channels wider than 8 bits (the 16-bit formats, 10- and 16-bit masks) open at 16 bits.
+/// Channels wider than 8 bits (the 16-bit formats, 10- and 16-bit masks) open at 16 bits;
+/// float formats open at 32-bit float.
 pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let texture = Texture::parse(b).map_err(error)?;
     let layout = channel_layout(texture.layout());
     let (width, height) = (texture.width(), texture.height());
+    if texture.is_float() {
+        limits.check(width, height, layout, SampleType::F32)?;
+        let pixels = texture.decode_f32_with_limit(limits.max_alloc).map_err(error)?;
+        return Image::from_f32(width, height, layout, &pixels);
+    }
     if texture.bits_per_channel() > 8 {
         limits.check(width, height, layout, SampleType::U16)?;
         let pixels = texture.decode16_with_limit(limits.max_alloc).map_err(error)?;

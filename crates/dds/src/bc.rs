@@ -74,6 +74,19 @@ pub(crate) fn decode_colour(block: &[u8], one_bit_alpha: bool) -> Block {
 /// [`alpha_palette`] at 16 bits: the same eight values before they are rounded to 8 bits, as a
 /// decoder that interpolates at a higher precision shows them (endpoints scaled by 257, so 255
 /// is 65535).
+/// The signed variant used by BC4_SNORM and BC5_SNORM: biasing the `i8` endpoints by 128
+/// first lets the unsigned palette do the interpolation — the same decode other readers
+/// (FFmpeg, DirectXTex) produce for signed BC4/BC5, within a level where DirectXTex
+/// clamps an endpoint of -128 to -127.
+pub(crate) fn alpha_palette_signed(a0: i8, a1: i8) -> [u8; 8] {
+    alpha_palette((i32::from(a0) + 128) as u8, (i32::from(a1) + 128) as u8)
+}
+
+/// [`alpha_palette_signed`] at 16 bits.
+pub(crate) fn alpha_palette16_signed(a0: i8, a1: i8) -> [u16; 8] {
+    alpha_palette16((i32::from(a0) + 128) as u8, (i32::from(a1) + 128) as u8)
+}
+
 pub(crate) fn alpha_palette16(a0: u8, a1: u8) -> [u16; 8] {
     let (a0, a1) = (u32::from(a0) * 257, u32::from(a1) * 257);
     let mut palette = [a0, a1, 0, 0, 0, 0, 0, 65535];
@@ -98,18 +111,19 @@ pub(crate) fn decode_bc2_alpha(block: &[u8]) -> [u8; 16] {
 }
 
 /// A value block (BC3's alpha, BC4, either half of BC5): two endpoints and a 3-bit index per
-/// texel into eight values, or into six plus 0 and 255 when `a0 <= a1`. Missing bytes read as 0.
-pub(crate) fn decode_values(block: &[u8]) -> [u8; 16] {
+/// texel into eight values, or into six plus 0 and 255 when `a0 <= a1`. `signed` reads the
+/// endpoints as SNORM `i8` (BC4S/BC5S). Missing bytes read as 0.
+pub(crate) fn decode_values(block: &[u8], signed: bool) -> [u8; 16] {
     let byte = |i: usize| block.get(i).copied().unwrap_or(0);
-    let palette = alpha_palette(byte(0), byte(1));
+    let palette = if signed { alpha_palette_signed(byte(0) as i8, byte(1) as i8) } else { alpha_palette(byte(0), byte(1)) };
     let bits = u64::from_le_bytes([byte(2), byte(3), byte(4), byte(5), byte(6), byte(7), 0, 0]);
     std::array::from_fn(|t| palette[((bits >> (3 * t)) & 7) as usize])
 }
 
 /// [`decode_values`] at 16 bits, from [`alpha_palette16`].
-pub(crate) fn decode_values16(block: &[u8]) -> [u16; 16] {
+pub(crate) fn decode_values16(block: &[u8], signed: bool) -> [u16; 16] {
     let byte = |i: usize| block.get(i).copied().unwrap_or(0);
-    let palette = alpha_palette16(byte(0), byte(1));
+    let palette = if signed { alpha_palette16_signed(byte(0) as i8, byte(1) as i8) } else { alpha_palette16(byte(0), byte(1)) };
     let bits = u64::from_le_bytes([byte(2), byte(3), byte(4), byte(5), byte(6), byte(7), 0, 0]);
     std::array::from_fn(|t| palette[((bits >> (3 * t)) & 7) as usize])
 }
@@ -533,26 +547,26 @@ mod tests {
     #[test]
     fn value_blocks_decode_the_frozen_vectors() {
         // Eight-value mode (a0 = 200 > a1 = 50), every index 0.
-        assert_eq!(decode_values(&[0xc8, 0x32, 0, 0, 0, 0, 0, 0]), [200; 16]);
+        assert_eq!(decode_values(&[0xc8, 0x32, 0, 0, 0, 0, 0, 0], false), [200; 16]);
         // Six-value mode (a0 = 10 <= a1 = 250), every index 1.
-        assert_eq!(decode_values(&[0x0a, 0xfa, 0x49, 0x92, 0x24, 0x49, 0x92, 0x24]), [250; 16]);
+        assert_eq!(decode_values(&[0x0a, 0xfa, 0x49, 0x92, 0x24, 0x49, 0x92, 0x24], false), [250; 16]);
         // Six-value mode's indices 6 and 7 are 0 and 255 whatever the endpoints.
         let bits: u64 = (0..16).fold(0, |b, t| b | (6 + (t % 2)) << (3 * t));
         let b = bits.to_le_bytes();
-        let got = decode_values(&[10, 250, b[0], b[1], b[2], b[3], b[4], b[5]]);
+        let got = decode_values(&[10, 250, b[0], b[1], b[2], b[3], b[4], b[5]], false);
         assert_eq!(got, std::array::from_fn(|t| if t % 2 == 0 { 0 } else { 255 }));
     }
 
     #[test]
     fn value_blocks_round_trip_ramps_and_solids() {
         for values in [[200u8; 16], [0; 16], [255; 16], std::array::from_fn(|t| (t * 17) as u8), std::array::from_fn(|t| 100 + t as u8)] {
-            let back = decode_values(&value_block(&values, u16::MAX));
+            let back = decode_values(&value_block(&values, u16::MAX), false);
             let worst = values.iter().zip(back).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0);
             // Within half a step of either mode: 255 / 7 apart in the eight-value mode, about
             // 221 / 5 in the six-value one.
             assert!(worst <= 23, "{values:?} -> {back:?}");
         }
-        assert_eq!(decode_values(&value_block(&[200; 16], u16::MAX)), [200; 16]);
+        assert_eq!(decode_values(&value_block(&[200; 16], u16::MAX), false), [200; 16]);
     }
 
     #[test]
@@ -579,12 +593,12 @@ mod tests {
         let bits: u64 = (0..16).fold(0, |b, t| b | 2 << (3 * t));
         let b = bits.to_le_bytes();
         let block = [200, 50, b[0], b[1], b[2], b[3], b[4], b[5]];
-        assert_eq!(decode_values16(&block), [(((6 * 200 + 50) * 257 + 3) / 7_u32) as u16; 16]);
-        assert_eq!(decode_values(&block), [179; 16]);
+        assert_eq!(decode_values16(&block, false), [(((6 * 200 + 50) * 257 + 3) / 7_u32) as u16; 16]);
+        assert_eq!(decode_values(&block, false), [179; 16]);
         // Six-value mode's indices 6 and 7 are 0 and 65535.
         let bits: u64 = (0..16).fold(0, |b, t| b | (6 + (t % 2)) << (3 * t));
         let b = bits.to_le_bytes();
-        let got = decode_values16(&[10, 250, b[0], b[1], b[2], b[3], b[4], b[5]]);
+        let got = decode_values16(&[10, 250, b[0], b[1], b[2], b[3], b[4], b[5]], false);
         assert_eq!(got, std::array::from_fn(|t| if t % 2 == 0 { 0 } else { 65535 }));
     }
 
@@ -594,12 +608,12 @@ mod tests {
         // bits the endpoints straddle it and the steps between them follow the ramp.
         let values: [u16; 16] = std::array::from_fn(|t| 25_700 + (t as u16) * 13);
         let error = |got: [u16; 16]| values.iter().zip(got).map(|(a, b)| u64::from(a.abs_diff(b)).pow(2)).sum::<u64>();
-        let ours = error(decode_values16(&value_block16(&values, u16::MAX)));
-        let from_8_bits = error(decode_values16(&value_block(&values.map(|v| ((u32::from(v) + 128) / 257) as u8), u16::MAX)));
+        let ours = error(decode_values16(&value_block16(&values, u16::MAX), false));
+        let from_8_bits = error(decode_values16(&value_block(&values.map(|v| ((u32::from(v) + 128) / 257) as u8), u16::MAX), false));
         assert!(ours * 4 < from_8_bits, "{ours} vs {from_8_bits} from 8 bits");
         // Values outside the image don't count.
         let solid = value_block16(&std::array::from_fn(|t| if t == 0 { 1000 } else { 60_000 }), 1);
-        assert!(decode_values16(&solid)[0].abs_diff(1000) < 129);
+        assert!(decode_values16(&solid, false)[0].abs_diff(1000) < 129);
     }
 
     #[test]

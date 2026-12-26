@@ -320,7 +320,12 @@ fn strips_and_tiny_textures_encode_with_every_option() {
     for (w, h) in [(1, 1), (1, 9), (9, 1), (2, 3), (3, 2)] {
         for compression in DdsCompression::ALL {
             for mipmaps in [false, true] {
-                let img = ramp(w, h, ChannelLayout::Rgba);
+                let layout = match compression {
+                    DdsCompression::Bc4 => ChannelLayout::Gray,
+                    DdsCompression::Bc5 => ChannelLayout::Rgb,
+                    _ => ChannelLayout::Rgba,
+                };
+                let img = ramp(w, h, layout);
                 let b = encode(&img, opts(compression, mipmaps)).unwrap_or_else(|e| panic!("{w}x{h} {compression:?} {mipmaps}: {e}"));
                 assert_eq!(decode(&b).unwrap().dimensions(), (w, h));
             }
