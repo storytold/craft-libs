@@ -24,6 +24,8 @@ abc = []
 [dependencies]
 # glTF reading and writing, and the `extensions` and `extras` values in the model.
 serde_json = { workspace = true }
+# The sRGB transfer pair, shared with the other crates instead of copied.
+craft-color = { workspace = true }
 # zlib-compressed arrays in binary FBX. Used directly, not through flate2, so that it does not
 # switch an app's flate2 backend (see crates/zip/Cargo.toml). `std`: runtime SIMD detection.
 zlib-rs = { version = "0.6.8", default-features = false, features = ["std"], optional = true }

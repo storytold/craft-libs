@@ -68,7 +68,7 @@ impl PsdFile {
                         [a] => a,
                         [a, _] => a,
                         // 32-bit samples are linear light: encoded for display (sRGB) first.
-                        [a, b, c, d] => (srgb_encode(f32::from_be_bytes([a, b, c, d]).clamp(0.0, 1.0)) * 255.0).round() as u8,
+                        [a, b, c, d] => (crate::float::srgb_encode(f32::from_be_bytes([a, b, c, d]).clamp(0.0, 1.0)) * 255.0).round() as u8,
                         _ => 0,
                     };
                     let px = (y as usize * w as usize + x) * 4;
@@ -82,11 +82,6 @@ impl PsdFile {
         }
         Ok(Some(Preview { width: w, height: ht, rgba }))
     }
-}
-
-/// The sRGB transfer of a linear value in `0..=1`.
-fn srgb_encode(v: f32) -> f32 {
-    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
 }
 
 #[cfg(test)]
