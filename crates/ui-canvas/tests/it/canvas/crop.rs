@@ -125,6 +125,8 @@ struct Seen {
     scrolls_at: Vec<Option<Pos2>>,
     /// The passes that reported `straighten_ended`.
     straighten_ended: usize,
+    /// `dragging` as the pass that committed a drag reported it.
+    committed_dragging: Option<bool>,
 }
 
 struct Rig {
@@ -297,6 +299,9 @@ impl Rig {
                 seen.turning = out.turning;
                 seen.scrolls_at.push(out.scrolls_at);
                 seen.straighten_ended += usize::from(out.straighten_ended);
+                if out.edit.events.iter().any(|event| matches!(event, EditEvent::Commit { .. })) {
+                    seen.committed_dragging = Some(out.dragging);
+                }
             });
             if again.get() && ui.ctx().current_pass_index() == 0 {
                 ui.ctx().request_discard("the trial runs the frame twice");
@@ -1018,6 +1023,69 @@ fn a_move_batched_into_the_release_pass_commits_the_final_frame() {
     rig.frame(Vec::new());
     assert!(rig.rect().width() > 60.0 && rig.rect().height() > 45.0, "the final frame, not the stale one: {:?}", rig.rect());
     assert!(rig.events().contains(&"commit"), "and it commits: {:?}", rig.events());
+}
+
+// A held draw stepped within slop was remembered but never proposed; moves batched into the release pass that
+// take the press past slop and back to the exact stepped endpoint open the gate with no final step, so the
+// release must publish that candidate before committing, not commit the frame at the press.
+#[trial]
+fn a_held_draw_taken_past_slop_and_back_in_the_release_pass_commits_its_frame() {
+    let mut setup = Setup::new();
+    setup.hidden = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    let at = rig.at(200.0, 150.0);
+    rig.press(at);
+    rig.frames.advance(1.0);
+    rig.frame(Vec::new());
+    let end = at + Vec2::new(2.0, 2.0);
+    rig.move_to(end);
+    rig.frame(vec![pointer::moved(at + Vec2::new(20.0, 20.0)), pointer::moved(end), pointer::release(end)]);
+    rig.frame(Vec::new());
+    assert_ne!(rig.rect(), RECT, "the excursion past slop draws the small frame, not the frame at the press");
+    assert!(rig.rect().width() < RECT.width() / 4.0, "and it is the frame the pointer ended on: {:?}", rig.rect());
+    assert!(rig.events().contains(&"commit"), "and it commits: {:?}", rig.events());
+}
+
+// A quick press released far with no move event starts its drag at the release point: a resize, a move and a
+// turn end where the button came up, as they did before the slop gate. A drawn frame still does not (the
+// release-jump trials above), and neither does a held press released far (the held trial above).
+#[trial]
+fn a_quick_release_far_with_no_move_resizes_moves_and_turns_to_the_release_point() {
+    let mut rig = Rig::upright();
+    let corner = rig.at(300.0, 220.0);
+    rig.press(corner);
+    rig.release(corner + Vec2::new(60.0, 40.0));
+    assert!(rig.rect().width() > RECT.width() && rig.rect().height() > RECT.height(), "the corner ends at the release: {:?}", rig.rect());
+
+    let mut rig = Rig::upright();
+    let inside = rig.at(200.0, 150.0);
+    rig.press(inside);
+    rig.release(inside + Vec2::new(40.0, 30.0));
+    assert!(rig.rect().x0 > RECT.x0 && rig.rect().y0 > RECT.y0, "the frame moves to the release: {:?}", rig.rect());
+
+    let mut rig = Rig::upright();
+    let outside = rig.at(40.0, 150.0);
+    rig.press(outside);
+    rig.release(outside + Vec2::new(0.0, -60.0));
+    assert!(rig.crop().angle.abs() > 1.0, "the frame turns to the release: {:?}", rig.crop());
+}
+
+// A step batched into the release pass ends the drag in that pass: the pass that commits reports no drag
+// running, so the tool that stores the flag does not withhold its pending-crop keys after the release.
+#[trial]
+fn a_drag_finished_in_the_release_pass_reports_no_drag_running() {
+    let mut setup = Setup::new();
+    setup.hidden = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    let at = rig.at(150.0, 100.0);
+    rig.press(at);
+    rig.frames.advance(1.0);
+    rig.frame(Vec::new());
+    let end = at + Vec2::new(80.0, 60.0);
+    rig.frame(vec![pointer::moved(end), pointer::release(end)]);
+    rig.frame(Vec::new());
+    assert!(rig.events().contains(&"commit"), "the release-pass move commits: {:?}", rig.events());
+    assert_eq!(rig.seen.borrow().committed_dragging, Some(false), "and that pass reports no drag running");
 }
 
 #[trial]

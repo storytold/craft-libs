@@ -280,6 +280,9 @@ pub(crate) struct Outcome {
     pub moved: f32,
     /// Where the press's last move event took the pointer ([`PressState::last_move`]), in screen space.
     pub last_move: Option<Pos2>,
+    /// Whether the reported `DragStart` is a drag the release itself started
+    /// ([`PressState::started_at_release`]).
+    pub started_at_release: bool,
     /// The press winner released as a click this pass.
     pub activated: Option<Hit>,
     /// The target of a secondary press made beside the open press that came up this pass, and where
@@ -1374,6 +1377,7 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         let dragging = step.dragging;
         let moved = step.moved;
         let last_move = step.last_move;
+        let started_at_release = step.started_at_release;
         state.machine = machine;
         // While a press is open only its target hovers, and only while the pointer is over it or dragging.
         let hover = match open {
@@ -1392,6 +1396,7 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
             dragging,
             moved,
             last_move,
+            started_at_release,
             activated: step.activated,
             aside,
             xf,
@@ -1688,7 +1693,8 @@ fn part_press_in(
         .context(context)
         .with_dragged(dragged)
         .with_moved(moved)
-        .with_last_move(last_move_in(outcome, won));
+        .with_last_move(last_move_in(outcome, won))
+        .with_started_at_release(won.is_some() && outcome.started_at_release);
     PartPress { press, hovered, hover_pos }
 }
 
@@ -1721,6 +1727,7 @@ fn shape_press_in(outcome: &Outcome, mods: Mods, sample: Option<PointerSample>, 
         .with_dragged(dragged)
         .with_moved(moved)
         .with_last_move(last_move_in(outcome, won))
+        .with_started_at_release(won.is_some() && outcome.started_at_release)
 }
 
 /// The cursor a hovered part of `decls` declares, if any: the sensing core's request for the cursor service.

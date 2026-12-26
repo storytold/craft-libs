@@ -346,6 +346,7 @@ pub struct PressState {
     dragged: bool,
     moved: f32,
     last_move: Option<Pos2>,
+    started_at_release: bool,
 }
 
 impl PressState {
@@ -354,7 +355,17 @@ impl PressState {
 
     /// A state in `phase` with no modifiers, sample, capture or aside context request.
     pub const fn new(phase: PressPhase) -> Self {
-        PressState { phase, mods: Mods::NONE, sample: None, captured: false, context: None, dragged: false, moved: 0.0, last_move: None }
+        PressState {
+            phase,
+            mods: Mods::NONE,
+            sample: None,
+            captured: false,
+            context: None,
+            dragged: false,
+            moved: 0.0,
+            last_move: None,
+            started_at_release: false,
+        }
     }
 
     /// Whether the press has passed slop as a drag.
@@ -369,9 +380,10 @@ impl PressState {
         self.dragged
     }
 
-    /// The farthest the pointer moved from where the press went down, in points, by move events only: a release
-    /// far from the press with no move before it (the pointer jumped) does not count, and coming back within slop
-    /// does not undo it. Moves batched into one pass count, though the phase reports only the pass's last position.
+    /// The farthest the pointer moved from where the press went down, in the phase's space, by move events only: a
+    /// release far from the press with no move before it (the pointer jumped) does not count, and coming back within
+    /// slop does not undo it. Moves batched into one pass count, though the phase reports only the pass's last
+    /// position.
     pub const fn moved(&self) -> f32 {
         self.moved
     }
@@ -392,6 +404,20 @@ impl PressState {
     /// The press's [`last_move`](Self::last_move).
     pub const fn with_last_move(mut self, last_move: Option<Pos2>) -> Self {
         self.last_move = last_move;
+        self
+    }
+
+    /// Whether this `DragStart` is a drag the release itself started, by reaching past slop where the button came
+    /// up: its position is the release point and the button is already up, so a drag that follows the pointer
+    /// steps there. A drag a move started, and one the hold started before a far release, report `DragStart` at a
+    /// far position too, but neither began at the release. False in every other phase.
+    pub const fn started_at_release(&self) -> bool {
+        self.started_at_release
+    }
+
+    /// The press's [`started_at_release`](Self::started_at_release).
+    pub const fn with_started_at_release(mut self, started_at_release: bool) -> Self {
+        self.started_at_release = started_at_release;
         self
     }
 
@@ -596,11 +622,24 @@ pub struct PressStep<T> {
     pub moved: f32,
     /// Where the press's last move event took the pointer: see [`PressState::last_move`].
     pub last_move: Option<Pos2>,
+    /// Whether the reported `DragStart` is a drag the release itself started: see
+    /// [`PressState::started_at_release`].
+    pub started_at_release: bool,
 }
 
 impl<T> Default for PressStep<T> {
     fn default() -> Self {
-        PressStep { target: None, phase: None, dragging: false, activated: None, passes: None, aside: None, moved: 0.0, last_move: None }
+        PressStep {
+            target: None,
+            phase: None,
+            dragging: false,
+            activated: None,
+            passes: None,
+            aside: None,
+            moved: 0.0,
+            last_move: None,
+            started_at_release: false,
+        }
     }
 }
 
@@ -678,6 +717,9 @@ struct Open<T> {
     moved: f32,
     /// Where the last move event took the pointer; a release position never replaces it.
     last_move: Option<Pos2>,
+    /// The drag (or the pass to a shape below) began where the button came up, past slop, with no move or hold
+    /// starting it first: its `DragStart` reports the release point.
+    started_at_release: bool,
 }
 
 impl<T> Open<T> {
@@ -690,14 +732,16 @@ impl<T> Open<T> {
     /// that senses a drag starts one, one that clicks and passes its drag waits for its hand-over, and any other loses
     /// its click. A release with no move before it (the pointer jumped) is judged where it went up, so only a release
     /// within slop clicks.
-    fn reach(&mut self, at: Pos2, slop: f32) {
+    fn reach(&mut self, at: Pos2, slop: f32, at_release: bool) {
         let slop = if self.sense.contains(Sense::DRAG | Sense::DESKTOP_DRAG) { slop.max(DRAG_SLOP) } else { slop };
         if self.released_at.is_none() && !self.dragging && !self.abandoned && self.passing.is_none() && at.distance(self.start.origin) > slop {
             if self.sense.contains(Sense::DRAG) {
                 self.dragging = true;
                 self.silent = false;
+                self.started_at_release = at_release;
             } else if self.sense.contains(Sense::CLICK | Sense::PASSES_DRAG) {
                 self.passing = Some(at);
+                self.started_at_release = at_release;
             } else {
                 self.abandoned = true;
             }
@@ -847,6 +891,7 @@ impl<T: Copy> PressMachine<T> {
             silent: false,
             moved: 0.0,
             last_move: None,
+            started_at_release: false,
         });
     }
 
@@ -898,7 +943,7 @@ impl<T: Copy> PressMachine<T> {
                     pos = at;
                     if let Some(open) = &mut self.open {
                         open.note_move(at);
-                        open.reach(at, input.slop);
+                        open.reach(at, input.slop, false);
                     }
                 }
                 PointerEvent::Gone => {
@@ -970,6 +1015,7 @@ impl<T: Copy> PressMachine<T> {
                                 released_at: None,
                                 moved: 0.0,
                                 last_move: None,
+                                started_at_release: false,
                             }
                         });
                 }
@@ -985,7 +1031,7 @@ impl<T: Copy> PressMachine<T> {
                         continue;
                     }
                     if let Some(open) = &mut self.open {
-                        open.reach(at, input.slop);
+                        open.reach(at, input.slop, true);
                     }
                     if let Some(open) = &mut self.open
                         && open.owes_phase()
@@ -1059,6 +1105,7 @@ impl<T: Copy> PressMachine<T> {
         let passes = open.passing.map(|_| open.start);
         PressStep {
             target: Some(open.target),
+            started_at_release: open.started_at_release && matches!(phase, PressPhase::DragStart { .. }),
             phase: Some(phase),
             dragging: open.drag_reported,
             passes,
@@ -1088,6 +1135,7 @@ impl<T: Copy> PressMachine<T> {
         };
         Some(PressStep {
             target: Some(target),
+            started_at_release: open.started_at_release && matches!(phase, PressPhase::DragStart { .. }),
             phase: Some(phase),
             dragging: open.drag_reported,
             moved: open.moved,
@@ -1504,6 +1552,40 @@ mod tests {
         let taken = machine.step(PassInput::new(&[], SLOP, far, true), |_, _| Some(PressPick::new(1u8, Sense::DRAG)));
         assert!(matches!(taken.phase, Some(PressPhase::DragStart { .. })), "{taken:?}");
         assert!(taken.moved > SLOP, "a taken-over press travelled to its drag start unseen: {taken:?}");
+    }
+
+    /// Only a drag the release itself started, by reaching past slop where the button came up, is marked as
+    /// started at the release: a drag a move started, and one the hold started before a far release, are not,
+    /// though all three report `DragStart` at a far position. A passed press the release started keeps the mark
+    /// through its hand-over.
+    #[test]
+    fn only_a_drag_the_release_started_is_marked_started_at_the_release() {
+        let sense = Sense::CLICK | Sense::DRAG;
+        let far = SLOP * 4.0;
+        let mut machine = PressMachine::new();
+        pass(&mut machine, &[press(0.0, 1.0)], sense);
+        let start = pass(&mut machine, &[up(far)], sense);
+        assert!(matches!(start.phase, Some(PressPhase::DragStart { .. })) && start.started_at_release, "a jump release starts it: {start:?}");
+
+        let mut machine = PressMachine::new();
+        pass(&mut machine, &[press(0.0, 1.0)], sense);
+        let start = pass(&mut machine, &[moved(far), up(far)], sense);
+        assert!(matches!(start.phase, Some(PressPhase::DragStart { .. })) && !start.started_at_release, "a move started it: {start:?}");
+
+        let mut machine = PressMachine::new();
+        pass(&mut machine, &[press(0.0, 1.0)], sense);
+        let start = machine
+            .step(PassInput::new(&[up(far)], SLOP, pos2(far, 0.0), false).time(1.0 + MAX_CLICK_TIME * 2.0), |_, _| Some(PressPick::new(1u8, sense)));
+        assert!(matches!(start.phase, Some(PressPhase::DragStart { .. })) && !start.started_at_release, "the hold started it first: {start:?}");
+
+        let mut machine = PressMachine::new();
+        passing_pass(&mut machine, &[press(0.0, 1.0)]);
+        assert!(passing_pass(&mut machine, &[up(far)]).passes.is_some());
+        let handed = machine.hand_over(2, Sense::DRAG).expect("the shape below takes the drag");
+        assert!(
+            matches!(handed.phase, Some(PressPhase::DragStart { .. })) && handed.started_at_release,
+            "the release started the passed drag: {handed:?}"
+        );
     }
 
     /// A passed press handed over after a jump release drags from the release point with no movement counted; one

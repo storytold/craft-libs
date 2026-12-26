@@ -518,6 +518,9 @@ impl CropOverlay<'_> {
 
     /// The button released after a drag.
     fn finish(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, drag: Drag) {
+        // The drag ends in this pass, however its last step arrived: a step batched into the release pass set the
+        // flag, and the tool stores it for its claims and keys, so it must not outlive the release.
+        self.report.dragging = false;
         if let Kind::Line { from, to } = drag.kind {
             if drag.left_slop && f64::from((to - from).length()) >= STRAIGHTEN_MIN {
                 self.report.straightened = CropBox::level_angle(space.view.to_doc(from), space.view.to_doc(to));
@@ -531,6 +534,13 @@ impl CropOverlay<'_> {
         {
             if let Some(view) = gesture::centred(&drag, self.auto_center, &space.view, &drag.last) {
                 self.report.view = Some(view);
+            }
+            // A drawn frame within slop was remembered but never proposed; if moves batched into the release pass
+            // took the press past slop and back to the stepped endpoint, no final step proposed it either, and a
+            // commit with no proposal commits the frame at the press. Publish the validated candidate first; a
+            // proposal equal to the last one reports nothing again.
+            if matches!(drag.kind, Kind::Draw { .. }) {
+                cx.propose(drag.last);
             }
             cx.commit();
         } else {
@@ -840,8 +850,16 @@ impl Component for CropOverlay<'_> {
                         }
                         // Geometry comes from move events, never the position a jump release or a held press
                         // reports: an ordinary press with no move steps at its origin, and only a taken-over
-                        // press, which saw no move here, steps at the position it was handed over at.
-                        let at = press.last_move().unwrap_or(if start.handed { pos } else { start.origin });
+                        // press, which saw no move here, steps at the position it was handed over at. The one
+                        // release position that steps a drag is a quick press whose release itself started it:
+                        // a resize, move or turn ends where the button came up, as it did before the slop gate.
+                        // A drawn frame or a Straighten line never does: `moved` counts move events only, so the
+                        // gate still cancels a release jump that never moved.
+                        let at = if press.started_at_release() && !matches!(drag.kind, Kind::Draw { .. } | Kind::Line { .. }) {
+                            pos
+                        } else {
+                            press.last_move().unwrap_or(if start.handed { pos } else { start.origin })
+                        };
                         self.step(cx, &space, &mut drag, at, press.moved(), mods);
                         live.drag = Some(drag);
                     }
