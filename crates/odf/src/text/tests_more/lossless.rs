@@ -919,3 +919,34 @@ fn a_group_edited_anywhere_is_written_from_the_model_whole() {
         assert!(c.contains(&format!(r#"draw:name="{next}""#)), "{start}: {c}");
     }
 }
+
+#[test]
+fn a_picture_in_a_header_is_in_the_package_once_when_the_master_pages_are_written_as_read() {
+    // A one-pixel PNG, built by hand.
+    let png: Vec<u8> = vec![
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68,
+        65, 84, 120, 156, 99, 248, 207, 192, 240, 31, 0, 5, 0, 1, 255, 137, 153, 61, 29, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let styles = format!(
+        r#"<office:document-styles {NS}><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"><style:header><text:p>Top <draw:frame draw:name="emblem" text:anchor-type="as-char" svg:width="1cm" svg:height="1cm"><draw:image xlink:href="Pictures/emblem.png" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame></text:p></style:header></style:master-page></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS}><office:body><office:text><text:p>Body.</text:p></office:text></office:body></office:document-content>"#
+    );
+    let bytes = crate::text::tests::zip_of(&[
+        ("content.xml", content.as_bytes()),
+        ("styles.xml", styles.as_bytes()),
+        ("Pictures/emblem.png", png.as_slice()),
+    ]);
+    let saved = export(&import(&bytes).unwrap()).unwrap();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(saved.as_slice())).unwrap();
+    let pictures: Vec<String> =
+        (0..z.len()).map(|i| z.by_index(i).unwrap().name().unwrap().to_string()).filter(|n| n.starts_with("Pictures/")).collect();
+    assert_eq!(pictures, ["Pictures/emblem.png"], "a copy of the header's picture is in the package");
+    // The picture is the same bytes, and the saved header still names it.
+    let mut kept = Vec::new();
+    std::io::Read::read_to_end(&mut z.by_name("Pictures/emblem.png").unwrap(), &mut kept).unwrap();
+    assert_eq!(kept, png, "the picture's bytes changed");
+    let header = crate::text::tests::entry(&saved, "styles.xml");
+    assert!(header.contains(r#"xlink:href="Pictures/emblem.png""#), "the saved header names no picture: {header}");
+}
