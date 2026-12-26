@@ -16,7 +16,7 @@ use craft_ui::runtime::env::{Label, Scale};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Order, Rect, Vec2};
+use egui::{Key, Modifiers, Order, Rect, Shape, Vec2};
 
 use super::picker::{catalog_of, classified_face, named_face, open};
 
@@ -425,25 +425,53 @@ fn hiding_the_class_column_gives_its_room_to_the_list() {
     }
 }
 
-/// Each preview size draws its family samples taller than the size before it, Extra Large and Huge too, in rows at least
-/// as tall that hold them.
+/// Each preview size draws its family samples taller than the size before it, Extra Large and Huge too, whole inside
+/// their rows. Up to Medium a row is as high as one without a sample; from Large on it grows by the measured steps and is
+/// only a little higher than its sample (storytold/photocraft#32325).
 #[trial]
 fn each_preview_size_draws_a_taller_sample_than_the_size_before_it() {
     let faces: [&[u8]; 2] = [epaint_default_fonts::HACK_REGULAR, epaint_default_fonts::UBUNTU_LIGHT];
-    let sizes = [FontPreviewSize::Small, FontPreviewSize::Medium, FontPreviewSize::Large, FontPreviewSize::ExtraLarge, FontPreviewSize::Huge];
-    let shown: Vec<(FontPreviewSize, Rect, Rect)> = sizes
-        .into_iter()
-        .map(|preview| {
-            let of = Menu { family: "Hack", preview, scripts: &[], window: Vec2::new(1600.0, 1400.0), ..Menu::new(catalog_of(&faces)) };
-            let (fx, _) = of.open();
-            let row = fx.by_label("Hack").expect("the family's row").rect;
-            let sample = fx.by_label("Hack: Sample").expect("the family's sample").rect;
-            assert!(row.contains_rect(sample), "{preview:?}: the sample {sample:?} in its row {row:?}");
-            (preview, row, sample)
-        })
-        .collect();
-    for ((smaller, smaller_row, smaller_sample), (larger, row, sample)) in shown.iter().zip(&shown[1..]) {
-        assert!(sample.height() > smaller_sample.height(), "{larger:?}'s sample {sample:?} is taller than {smaller:?}'s {smaller_sample:?}");
-        assert!(row.height() >= smaller_row.height(), "{larger:?}'s row {row:?} is as tall as {smaller:?}'s {smaller_row:?}");
+    let open = |preview| {
+        // The ink of "Hp" reaches from the top of a capital to the foot of a descender.
+        let window = Vec2::new(1600.0, 1400.0);
+        Menu { family: "Hack", preview, text: "Hp", scripts: &[], window, ..Menu::new(catalog_of(&faces)) }.open().0
+    };
+    let plain = open(FontPreviewSize::None).by_label("Hack").expect("the family's row").rect.height();
+    let sizes = [
+        (FontPreviewSize::Small, 1.0),
+        (FontPreviewSize::Medium, 1.0),
+        (FontPreviewSize::Large, 1.3),
+        (FontPreviewSize::ExtraLarge, 1.7),
+        (FontPreviewSize::Huge, 2.6),
+    ];
+    let (mut last_band, mut last_capital) = (0.0, 0.0);
+    for (preview, rows) in sizes {
+        let mut fx = open(preview);
+        let row = fx.by_label("Hack").expect("the family's row").rect;
+        let band = fx.by_label("Hack: Hp").expect("the family's sample").rect;
+        let within = if rows > 1.0 { 0.1 } else { 0.01 };
+        assert!((row.height() / plain - rows).abs() < within, "{preview:?}: {row:?} is {rows} times as high as a plain row, {plain}");
+        assert!(row.contains_rect(band), "{preview:?}: the sample {band:?} in its row {row:?}");
+        assert!(band.height() > last_band, "{preview:?}: the sample {band:?} is taller than the last, {last_band}");
+        let (ink, baseline) = fx.frame_shapes().iter().find_map(|shape| sample_ink(shape, "Hp", row)).expect("the painted sample");
+        assert!(ink.top() >= row.top() && ink.bottom() <= row.bottom(), "{preview:?}: the ink {ink:?} in its row {row:?}");
+        let capital = baseline - ink.top();
+        assert!(capital > last_capital, "{preview:?}: a capital of {capital} is higher than the last, {last_capital}");
+        if rows > 1.0 {
+            let share = capital / row.height();
+            assert!((0.58..0.72).contains(&share), "{preview:?}: a capital takes {share} of the row");
+        }
+        (last_band, last_capital) = (band.height(), capital);
     }
+}
+
+/// The ink and the baseline of the text `text` that `shape` paints inside `row`.
+fn sample_ink(shape: &Shape, text: &str, row: Rect) -> Option<(Rect, f32)> {
+    let Shape::Text(painted) = shape else { return None };
+    let ink = painted.galley.mesh_bounds.translate(painted.pos.to_vec2());
+    if painted.galley.job.text != text || !row.contains(ink.center()) {
+        return None;
+    }
+    let line = painted.galley.rows.first()?;
+    Some((ink, painted.pos.y + line.pos.y + line.row.glyphs.first()?.pos.y))
 }

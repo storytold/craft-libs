@@ -89,6 +89,11 @@ scheme, contrast, reduced motion) are read beside each other, so `wait_first` re
 and a change runs the same wake callback. `None` means no answer yet or no such key; where the
 portal has none, the desktop's settings files are read (`appearance/files.rs`); the `gsettings`
 fallback doesn't read them.
+On Cinnamon and GNOME the desktop's own schemas answer contrast where the portal says no preference or
+nothing, and reduced motion beside the portal. `gsettings` reads them, and the text size the portal has no
+value for, off the UI thread: at the start, on each `set_active(true)`, and after the portal changed one
+of them. A read that fails keeps the last answer, unless the portal's contrast changed since: then
+the portal's answer counts, and the contrast is `None` when the portal has none.
 On macOS and Windows a worker polls the system's contrast and reduced-motion settings once a second
 (`NSWorkspace`; `AccessibilitySettings` and `UISettings`) and runs the wake callback when it changes. On the web, `browser_contrast()` and `browser_reduced_motion()` evaluate the
 `prefers-contrast: more` and `prefers-reduced-motion: reduce` media queries on each call, with

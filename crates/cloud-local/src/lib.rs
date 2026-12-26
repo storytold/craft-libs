@@ -49,9 +49,10 @@
 //!    symlink or a Windows junction anywhere under `root`, dangling or not,
 //!    cannot walk resolution above `root`: there is no separate "is this
 //!    still inside the root" check with a window for the directory tree to
-//!    change underneath it, because the one resolution *is* the open. The
-//!    rename that gives a new file its name on Windows takes paths; it gets
-//!    the path of the folder `cap_std` opened, read back from that handle.
+//!    change underneath it, because the one resolution *is* the open. On
+//!    Windows a listing and each call that creates, renames, links or removes
+//!    a name take paths. They get the path of the folder `cap_std` opened,
+//!    read back from that handle, on a network share too.
 //!
 //! A hard link is not a symlink and `cap_std` does not refuse one; the inode
 //! it names is an ordinary file from inside the sandbox. [`write`] protects
@@ -71,6 +72,8 @@ use cap_std::fs::{Dir, OpenOptions};
 use craft_atomic::{RenameRetry, retry_rename};
 use craft_cloud::{Capability, Entry, EntryKind};
 use craft_ui::cloud::{Account, CloudBackend, Event, Fault, Job, Post};
+
+mod names;
 
 /// Where "the cloud" lives for this backend: one directory on disk.
 pub struct LocalBackend {
@@ -274,8 +277,7 @@ fn io_fault(error: &std::io::Error) -> Fault {
 fn list(root: &Path, path: &str) -> Result<Vec<Entry>, Fault> {
     let rel = relative(path)?;
     let dir = open_root(root)?;
-    let read = if rel.as_os_str().is_empty() { dir.entries() } else { dir.read_dir(&rel) };
-    let read = read.map_err(|error| io_fault(&error))?;
+    let read = names::entries(&dir, &rel).map_err(|error| io_fault(&error))?;
     let mut entries = Vec::new();
     for item in read {
         let item = item.map_err(|error| io_fault(&error))?;
@@ -355,7 +357,7 @@ fn write(root: &Path, entry: &Entry, bytes: &[u8]) -> Result<Entry, Fault> {
     let dir = open_root(root)?;
     check_unchanged(&dir, &rel, entry)?;
     if let Some(parent) = rel.parent() {
-        dir.create_dir_all(parent).map_err(|error| io_fault(&error))?;
+        names::create_dir_all(&dir, parent).map_err(|error| io_fault(&error))?;
     }
     let meta = write_replacing(&dir, &rel, bytes, || check_unchanged(&dir, &rel, entry))?;
     Ok(Entry { size: Some(meta.len()), etag: Some(etag_of(&meta)), ..entry.clone() })
@@ -485,7 +487,7 @@ fn write_replacing(dir: &Dir, rel: &Path, bytes: &[u8], check: impl FnOnce() -> 
         check().and_then(|()| {
             #[cfg(test)]
             tests::after_check();
-            dir.rename(&temp_rel, dir, rel).map_err(|error| io_fault(&error))?;
+            names::rename(dir, &temp_rel, rel).map_err(|error| io_fault(&error))?;
             dir.metadata(rel).map_err(|error| io_fault(&error))
         })
     };
@@ -508,7 +510,7 @@ fn create(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<Entry, 
     fs::create_dir_all(root).map_err(|error| io_fault(&error))?;
     let dir = open_root(root)?;
     let rel_folder = relative(folder)?;
-    dir.create_dir_all(&rel_folder).map_err(|error| io_fault(&error))?;
+    names::create_dir_all(&dir, &rel_folder).map_err(|error| io_fault(&error))?;
     let rel = rel_folder.join(name);
     // A taken name is refused before any bytes are written. `place_new` below
     // is still the check that settles a race.
@@ -612,11 +614,7 @@ fn rename_new(dir: &Dir, temp_rel: &Path, rel: &Path) -> io::Result<()> {
     if marked_hidden(&dir.open(temp_rel)?.into_std().metadata()?) {
         return Err(io::Error::from(io::ErrorKind::Unsupported));
     }
-    let folder = match rel.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => dir.open_dir(parent)?,
-        _ => dir.open_dir(".")?,
-    };
-    rename_new_in(folder, from, to)
+    rename_new_in(names::parent(dir, rel)?, from, to)
 }
 
 /// Whether a file has the hidden attribute.
@@ -670,14 +668,14 @@ fn rename_error(errno: rustix::io::Errno) -> io::Error {
 }
 
 /// [`rename_new`] with `MoveFileExW` and no replace flag. That call takes
-/// paths, so the folder's path is read back from its open handle, the way
-/// `cap_std` renames on Windows. `cap_std` opens a folder without
+/// paths, so the folder's path is read back from its open handle, as in
+/// [`names`]. `cap_std` opens a folder without
 /// `FILE_SHARE_DELETE`, so it cannot be moved or replaced until `folder`
 /// is closed after the rename.
 ///
 /// The path read back starts with `\\?\`, which makes Windows keep a dot or a
-/// space at the end of a name that every other path here drops. Such a name is
-/// `Unsupported` here and [`create_in_place`] makes the file. That prefix also
+/// space at the end of a name. Such a name is `Unsupported` here and
+/// [`create_in_place`] makes the file. That prefix also
 /// makes a device name an ordinary file name, which is why [`confine_name`]
 /// refuses all of them first.
 #[cfg(windows)]
@@ -713,13 +711,18 @@ fn rename_new_in(_: Dir, _: &OsStr, _: &OsStr) -> io::Result<()> {
 }
 
 /// Gives the file `temp_rel` the second name `rel`, which fails when `rel`
-/// exists.
+/// exists. On Windows a temporary file that a network share marked hidden gets
+/// none, as in [`rename_new`].
 fn link_new(dir: &Dir, temp_rel: &Path, rel: &Path) -> io::Result<()> {
     #[cfg(test)]
     if tests::NO_HARD_LINKS.with(std::cell::Cell::get) {
         return Err(io::Error::other("no hard links"));
     }
-    dir.hard_link(temp_rel, dir, rel)
+    #[cfg(windows)]
+    if dir.open(temp_rel).and_then(|file| file.into_std().metadata()).is_ok_and(|meta| marked_hidden(&meta)) {
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    }
+    names::hard_link(dir, temp_rel, rel)
 }
 
 /// Removes a temporary file of this call. On Windows a removal that is refused
@@ -729,7 +732,7 @@ fn remove_temp(dir: &Dir, temp_rel: &Path) {
     let _ = retry_rename(RenameRetry::platform(), || {
         #[cfg(all(test, windows))]
         tests::held_removal()?;
-        dir.remove_file(temp_rel)
+        names::remove_file(dir, temp_rel)
     });
 }
 
@@ -756,7 +759,7 @@ fn create_in_place(dir: &Dir, rel: &Path, name: &str, bytes: &[u8]) -> Result<()
     #[cfg(test)]
     tests::in_place_finished();
     if written.is_err() {
-        let _ = dir.remove_file(rel);
+        let _ = names::remove_file(dir, rel);
     }
     written
 }
@@ -1077,20 +1080,23 @@ mod tests {
     fn a_new_file_does_not_keep_the_hidden_mark_of_its_temporary_file() {
         use std::os::windows::fs::OpenOptionsExt as _;
         let _serial = TEMP_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().to_path_buf();
-        BEFORE_PLACE.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(move || {
-                // The share marks the temporary file, the only one there.
-                let temp = path.join(&names_in(&path)[0]);
-                std::fs::remove_file(&temp).unwrap();
-                std::fs::OpenOptions::new().write(true).create_new(true).attributes(0x2).open(&temp).unwrap();
-            }));
-        });
-        on_a_filesystem(true, false, || create(root.path(), "", "Minutes.txt", b"minutes")).unwrap();
-        assert!(!marked_hidden(&std::fs::metadata(root.path().join("Minutes.txt")).unwrap()), "the document is not hidden");
-        assert_eq!(std::fs::read(root.path().join("Minutes.txt")).unwrap(), b"minutes");
-        assert_eq!(names_in(root.path()), ["Minutes.txt"], "no temporary file is left");
+        for hard_links in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().to_path_buf();
+            BEFORE_PLACE.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    // The share marks the temporary file, the only one there.
+                    let temp = path.join(&names_in(&path)[0]);
+                    std::fs::remove_file(&temp).unwrap();
+                    std::fs::OpenOptions::new().write(true).create_new(true).attributes(0x2).open(&temp).unwrap();
+                }));
+            });
+            on_a_filesystem(true, hard_links, || create(root.path(), "", "Minutes.txt", b"minutes")).unwrap();
+            let made = std::fs::metadata(root.path().join("Minutes.txt")).unwrap();
+            assert!(!marked_hidden(&made), "hard links: {hard_links}: the document is not hidden");
+            assert_eq!(std::fs::read(root.path().join("Minutes.txt")).unwrap(), b"minutes");
+            assert_eq!(names_in(root.path()), ["Minutes.txt"], "no temporary file is left");
+        }
     }
 
     #[cfg(windows)]

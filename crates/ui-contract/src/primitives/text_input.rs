@@ -245,6 +245,9 @@ pub enum LineBreaks {
     /// nothing selected, and a paste holding a line break are reported as an `EditResponse::line_break` and not
     /// applied, so the host splits, joins or inserts lines. The field keeps focus and its typing run.
     Host,
+    /// As `Field`, but typed, pasted, composed or dictated text of several lines enters only its first line. Text that
+    /// starts with a line break has no first line to keep: its breaks become spaces.
+    FirstLine,
 }
 
 /// A key or paste that would break or join a line, which a single-line text part under `LineBreaks::Host` reports
