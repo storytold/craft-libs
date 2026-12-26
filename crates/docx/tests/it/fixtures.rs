@@ -5037,6 +5037,612 @@ fn vml_line_caps_import_and_round_trip() {
     }
 }
 
+mod field_markers {
+    //! Bookmarks, comments, editable ranges and content controls inside a field's cached result
+    //! (ECMA-376 Part 1 §17.13 and §17.16).
+    use craft_wordmodel::{InlineObject, Paragraph, Path, StoryRef};
+
+    fn read_body(body: &str) -> craft_wordmodel::Document {
+        let xml = format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}<w:p><w:r><w:t>Outside.</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="comments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#;
+        let comments = r#"<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="1" w:author="Reviewer"><w:p><w:r><w:t>Check.</w:t></w:r></w:p></w:comment></w:comments>"#;
+        craft_docx::read(&super::zip(&[
+            ("word/document.xml", xml.as_bytes()),
+            ("word/_rels/document.xml.rels", rels.as_bytes()),
+            ("word/comments.xml", comments.as_bytes()),
+        ]))
+        .unwrap()
+    }
+
+    fn markers(p: &Paragraph) -> Vec<(&'static str, String)> {
+        let mut objects = p.objects.iter();
+        let mut seen = String::new();
+        let mut out = Vec::new();
+        for c in p.text.chars() {
+            if c != craft_wordmodel::para::OBJ {
+                seen.push(c);
+                continue;
+            }
+            let o = objects.next().unwrap();
+            let tag = match o {
+                InlineObject::BookmarkStart { .. } => Some("bookmark+"),
+                InlineObject::BookmarkEnd { .. } => Some("bookmark-"),
+                InlineObject::CommentStart { .. } => Some("comment+"),
+                InlineObject::CommentEnd { .. } => Some("comment-"),
+                InlineObject::PermStart { .. } => Some("permission+"),
+                InlineObject::PermEnd { .. } => Some("permission-"),
+                _ => None,
+            };
+            if let Some(tag) = tag {
+                out.push((tag, seen.clone()));
+            }
+            seen.push_str(o.plain_text());
+        }
+        out
+    }
+
+    #[test]
+    fn markers_in_a_link_result_keep_their_place_and_follow_a_compact_field() {
+        let content = r#"<w:r><w:t>a</w:t></w:r><w:bookmarkStart w:id="2" w:name="part"/><w:commentRangeStart w:id="1"/><w:permStart w:id="3" w:edGrp="everyone"/><w:r><w:t>a</w:t><w:tab/></w:r><w:bookmarkEnd w:id="2"/><w:commentRangeEnd w:id="1"/><w:permEnd w:id="3"/><w:r><w:t>b</w:t></w:r>"#;
+        for instr in [r#"HYPERLINK \l &quot;target&quot;"#, "QUOTE x"] {
+            let mut doc = read_body(&format!(r#"<w:p><w:fldSimple w:instr="{instr}">{content}</w:fldSimple></w:p>"#));
+            for cycle in 0..=2 {
+                let p = doc.body[0].as_para().unwrap();
+                assert_eq!(p.plain_text(), "aa\tb");
+                let expected = if instr.starts_with("HYPERLINK") {
+                    [
+                        ("bookmark+", "a"),
+                        ("comment+", "a"),
+                        ("permission+", "a"),
+                        ("bookmark-", "aa\t"),
+                        ("comment-", "aa\t"),
+                        ("permission-", "aa\t"),
+                    ]
+                } else {
+                    [
+                        ("bookmark+", "aa\tb"),
+                        ("comment+", "aa\tb"),
+                        ("permission+", "aa\tb"),
+                        ("bookmark-", "aa\tb"),
+                        ("comment-", "aa\tb"),
+                        ("permission-", "aa\tb"),
+                    ]
+                };
+                assert_eq!(markers(p), expected.map(|(kind, text)| (kind, text.to_string())), "{instr}, save {cycle}");
+                if instr.starts_with("HYPERLINK") {
+                    assert_eq!(p.props_of_char(p.text.find('b').unwrap()).link.as_deref(), Some("#target"));
+                } else {
+                    assert!(doc.field_ranges(StoryRef::Body).is_empty());
+                    assert!(matches!(p.objects.first(), Some(InlineObject::Field { instr, .. }) if instr == "QUOTE x"));
+                }
+                if cycle < 2 {
+                    doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap().insert_text(0, "Edit. ", &Default::default()).unwrap();
+                    doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+
+    /// A range round the whole page number, or an empty one between two numbers, can
+    /// straddle field characters without changing which number it covers. Compare with
+    /// the same markers outside the fields, including the empty control between them.
+    #[test]
+    fn ranges_at_compact_result_edges_keep_their_span() {
+        let start = r#"<w:bookmarkStart w:id="2" w:name="value"/><w:commentRangeStart w:id="1"/><w:permStart w:id="3" w:edGrp="everyone"/>"#;
+        let end = r#"<w:permEnd w:id="3"/><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:bookmarkEnd w:id="2"/>"#;
+        let empty = r#"<w:sdt><w:sdtPr><w:tag w:val="box"/></w:sdtPr><w:sdtContent/></w:sdt>"#;
+        let (page, pages, two, seven) = (complex("PAGE"), complex("NUMPAGES"), t("2"), t("7"));
+        let whole = format!("{start}{empty}{page}{two}{END}{end}{pages}{seven}{END}");
+        let point = format!("{page}{two}{END}{start}{empty}{end}{pages}{seven}{END}");
+        for (inside, outside) in [
+            (format!("{page}{start}{empty}{two}{END}{pages}{end}{seven}{END}"), &whole),
+            (format!("{page}{start}{empty}{two}{end}{END}{pages}{seven}{END}"), &whole),
+            (format!("{page}{two}{start}{empty}{END}{pages}{end}{seven}{END}"), &point),
+            (format!("{page}{two}{END}{pages}{start}{empty}{end}{seven}{END}"), &point),
+        ] {
+            let expected = read_body(&format!("<w:p>{outside}</w:p>"));
+            let mut doc = read_body(&format!("<w:p>{inside}</w:p>"));
+            for cycle in 0..=2 {
+                let p = doc.body[0].as_para().unwrap();
+                assert_eq!(p.objects, expected.body[0].as_para().unwrap().objects, "{inside}, save {cycle}");
+                if cycle < 2 {
+                    doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+
+    /// Only the end paired with a leading start can make its range partial. In particular
+    /// an empty bookmark between two runs doesn't shorten the bookmark around both.
+    #[test]
+    fn only_a_bookmark_spanning_the_whole_result_wraps_the_field() {
+        let start = r#"<w:bookmarkStart w:id="2" w:name="outer"/>"#;
+        let end = r#"<w:bookmarkEnd w:id="2"/>"#;
+        let point = r#"<w:bookmarkStart w:id="3" w:name="point"/><w:bookmarkEnd w:id="3"/>"#;
+        let (one, two) = (t("1"), t("2"));
+        for (result, whole) in [(format!("{start}{one}{point}{two}{end}"), true), (format!("{start}{one}{point}{end}{two}"), false)] {
+            let mut doc = read_body(&format!(r#"<w:p><w:fldSimple w:instr="PAGE">{result}</w:fldSimple></w:p>"#));
+            for cycle in 0..=2 {
+                let p = doc.body[0].as_para().unwrap();
+                assert_eq!(matches!(p.objects.first(), Some(InlineObject::BookmarkStart { name }) if name == "outer"), whole);
+                let from = if whole { "" } else { "12" };
+                assert_eq!(
+                    markers(p),
+                    [("bookmark+", from.into()), ("bookmark+", "12".into()), ("bookmark-", "12".into()), ("bookmark-", "12".into())]
+                );
+                if cycle < 2 {
+                    doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+
+    /// A range that ends partway through a nested field's result covers neither that field nor
+    /// the one around it, whether the outer field ends in the same paragraph and stays compact
+    /// too, or in the next one, which makes its result ordinary text.
+    #[test]
+    fn a_partial_range_in_a_nested_result_does_not_expand() {
+        let bookmark = (r#"<w:bookmarkStart w:id="3" w:name="part"/>"#, r#"<w:bookmarkEnd w:id="3"/>"#);
+        let editable = (r#"<w:permStart w:id="3" w:edGrp="everyone"/>"#, r#"<w:permEnd w:id="3"/>"#);
+        let (one, six, quote) = (t("1"), t("6"), complex("QUOTE 16"));
+        for ((start, end), partial) in [(bookmark, ["16", "16"]), (editable, ["", ""])] {
+            for (result, compact, across) in [(format!("{one}{end}{six}"), partial, ["", ""]), (format!("{one}{six}{end}"), ["", "16"], ["", "16"])] {
+                let inner = format!(r#"<w:fldSimple w:instr="NUMPAGES" w:fldLock="1">{result}</w:fldSimple>"#);
+                for (body, span) in [
+                    (format!(r#"<w:p><w:fldSimple w:instr="QUOTE 16" w:fldLock="1">{start}{inner}</w:fldSimple></w:p>"#), compact),
+                    (format!("<w:p>{quote}{start}{inner}</w:p><w:p>{END}</w:p>"), across),
+                ] {
+                    let mut doc = read_body(&body);
+                    for cycle in 0..=2 {
+                        let found = markers(doc.body[0].as_para().unwrap());
+                        assert_eq!(found.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), span, "{body}, save {cycle}");
+                        if cycle < 2 {
+                            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A compact field can't hold the end of a range. A bookmark, comment or editable range that
+    /// starts before the field and ends partway through its result leaves the field out:
+    /// covering all of it would make protected text editable.
+    #[test]
+    fn a_range_ending_inside_a_compact_field_leaves_it_out() {
+        let start = r#"<w:bookmarkStart w:id="2" w:name="part"/><w:commentRangeStart w:id="1"/><w:permStart w:id="3" w:edGrp="everyone"/>"#;
+        let end = r#"<w:bookmarkEnd w:id="2"/><w:commentRangeEnd w:id="1"/><w:permEnd w:id="3"/>"#;
+        let (page, link, a) = (complex("PAGE"), complex(r#"HYPERLINK \l "target""#), t("A"));
+        let ends_in = format!("{page}{}{end}{}{END}", t("1"), t("6"));
+        for body in [format!("{start}{a}{ends_in}"), format!("{start}{link}{a}{ends_in}{END}"), format!("{link}{start}{a}{ends_in}{END}")] {
+            let mut doc = read_body(&format!("<w:p>{body}</w:p>"));
+            for cycle in 0..=2 {
+                assert_eq!(
+                    markers(doc.body[0].as_para().unwrap()),
+                    [("bookmark+", ""), ("comment+", ""), ("permission+", ""), ("bookmark-", "A"), ("comment-", "A"), ("permission-", "A")]
+                        .map(|(kind, text)| (kind, text.to_string())),
+                    "{body}, save {cycle}"
+                );
+                if cycle < 2 {
+                    doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+
+    /// The reader holds back 100,000 pieces of a result, and as many markers. An end that comes
+    /// after them is still kept: an editable range without its end runs to the end of the
+    /// document, and a content control without its end isn't saved. The result stays in its
+    /// field: that of a `SET` is never shown.
+    #[test]
+    fn an_end_after_a_full_result_is_kept() {
+        let start = r#"<w:permStart w:id="3" w:edGrp="everyone"/>"#;
+        let end = r#"<w:permEnd w:id="3"/>"#;
+        let control =
+            |content: &str| format!(r#"<w:sdt><w:sdtPr><w:lock w:val="sdtLocked"/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#);
+        let full = |code: &str| format!("{}<w:r>{}</w:r>", complex(code), "<w:tab/>".repeat(100_000));
+        let (quote, set) = (full("QUOTE x"), full("SET name other"));
+        let nested = format!("{}{}{end}{END}", complex("NUMPAGES"), t("7"));
+        for body in [
+            format!("{start}{}{end}{END}", control(&quote)),
+            format!("{start}{}{END}", control(&format!("{quote}{nested}"))),
+            format!("{start}{}{end}{}{END}", control(&set), t("In")),
+            format!("{start}{}{end}{END}", control(&format!("{}{}", complex("QUOTE x"), r#"<w:commentRangeEnd w:id="1"/>"#.repeat(100_000)))),
+        ] {
+            let doc = read_body(&format!("<w:p>{body}{}</w:p>", t("Out")));
+            assert_eq!(doc.control_ranges(StoryRef::Body).len(), 1);
+            let editable = &doc.perm_ranges()[0];
+            assert_eq!(editable.end.path, Path::top(0));
+            let text = &doc.body[0].as_para().unwrap().text;
+            assert!(text[editable.end.off..].ends_with("Out"));
+            assert!(!text.contains('\t') && !text.contains("In"));
+        }
+    }
+
+    /// A marker in a field's code, or in a legacy form field, goes before that field. When the
+    /// field is in another field's result, the marker waits there with it: straight in the
+    /// paragraph it would overtake what that result holds back, and a range that started there
+    /// would end before its start.
+    #[test]
+    fn a_range_between_a_result_and_a_nested_code_keeps_its_ends_in_order() {
+        let start = r#"<w:bookmarkStart w:id="2" w:name="part"/><w:commentRangeStart w:id="1"/><w:permStart w:id="3" w:edGrp="everyone"/>"#;
+        let end = r#"<w:bookmarkEnd w:id="2"/><w:commentRangeEnd w:id="1"/><w:permEnd w:id="3"/>"#;
+        let code = r#"<w:r><w:fldChar w:fldCharType="begin"/><w:instrText>NUMPAGES</w:instrText></w:r>"#;
+        let form =
+            r#"<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:textInput/></w:ffData></w:fldChar><w:instrText>FORMTEXT</w:instrText></w:r>"#;
+        let separate = r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+        let (a, b, c, seven) = (t("a"), t("b"), t("c"), t("7"));
+        let in_code = |mark: &str| format!("{code}{mark}{separate}{seven}{END}");
+        let in_form = |mark: &str| format!("{form}{separate}{mark}{seven}{END}");
+        for (starts_in, ends_in) in [(in_code(start), in_code(end)), (in_form(start), in_form(end))] {
+            for (result, from, to) in [(format!("{a}{start}{b}{ends_in}{c}"), "a", "ab"), (format!("{a}{starts_in}{b}{end}{c}"), "a", "a7b")] {
+                // In a link the ends keep their places. A range round part of a compact field's result follows the field.
+                for (instr, from, to) in [(r#"HYPERLINK \l "target""#, Some(from), Some(to)), ("QUOTE x", None, None)] {
+                    let mut doc = read_body(&format!("<w:p>{}{result}{END}</w:p>", complex(instr)));
+                    for cycle in 0..=2 {
+                        let p = doc.body[0].as_para().unwrap();
+                        let all = p.plain_text();
+                        let (from, to) = (from.unwrap_or(&all), to.unwrap_or(&all));
+                        assert_eq!(
+                            markers(p),
+                            [
+                                ("bookmark+", from),
+                                ("comment+", from),
+                                ("permission+", from),
+                                ("bookmark-", to),
+                                ("comment-", to),
+                                ("permission-", to)
+                            ]
+                            .map(|(kind, text)| (kind, text.to_string())),
+                            "{instr}: {result}, save {cycle}"
+                        );
+                        if cycle < 2 {
+                            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The range ending at the second field's leading edge covers the first field or
+    /// nothing. A bookmark ending inside the second result cannot move that edge.
+    #[test]
+    fn a_partial_bookmark_does_not_extend_an_adjacent_editable_range() {
+        let start = r#"<w:permStart w:id="3" w:edGrp="everyone"/>"#;
+        let end = r#"<w:permEnd w:id="3"/>"#;
+        let bookmark = r#"<w:bookmarkStart w:id="3" w:name="part"/>"#;
+        let (page, pages, four) = (complex("PAGE"), complex("NUMPAGES"), t("4"));
+        let rest = format!(r#"{}<w:bookmarkEnd w:id="3"/>{}{END}"#, t("1"), t("6"));
+        for left in [format!("{start}{four}"), format!("{four}{start}")] {
+            let expected = read_body(&format!("<w:p>{page}{left}{END}{end}{pages}{bookmark}{rest}</w:p>"));
+            for edge in [format!("{end}{bookmark}"), format!("{bookmark}{end}")] {
+                let mut doc = read_body(&format!("<w:p>{page}{left}{END}{pages}{edge}{rest}</w:p>"));
+                for cycle in 0..=2 {
+                    assert_eq!(doc.body[0].as_para().unwrap().objects, expected.body[0].as_para().unwrap().objects, "{edge}, save {cycle}");
+                    if cycle < 2 {
+                        doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    fn nested_in_code(result: &str) -> String {
+        format!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/><w:instrText>IF </w:instrText></w:r><w:fldSimple w:instr="QUOTE x">{result}</w:fldSimple><w:r><w:instrText> = "a" "yes" "no"</w:instrText><w:fldChar w:fldCharType="separate"/><w:t>yes</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+        )
+    }
+
+    #[test]
+    fn a_bookmark_under_an_outer_field_code_keeps_both_ends() {
+        let mut doc = read_body(&nested_in_code(r#"<w:bookmarkStart w:id="5" w:name="inner"/><w:r><w:t>a</w:t></w:r><w:bookmarkEnd w:id="5"/>"#));
+        for _ in 0..2 {
+            assert_eq!(markers(doc.body[0].as_para().unwrap()).iter().map(|(kind, _)| *kind).collect::<Vec<_>>(), ["bookmark+", "bookmark-"]);
+            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_point_comment_under_an_outer_field_code_keeps_its_anchor() {
+        let mut doc = read_body(&nested_in_code(r#"<w:r><w:t>a</w:t><w:commentReference w:id="1"/></w:r>"#));
+        for _ in 0..2 {
+            let p = doc.body[0].as_para().unwrap();
+            let anchors: Vec<_> = p
+                .objects
+                .iter()
+                .filter_map(|o| match o {
+                    InlineObject::CommentEnd { id } => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(anchors.len(), 1);
+            assert!(doc.comments.contains_key(&anchors[0]));
+            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_page_result_with_an_empty_bookmark_stays_compact() {
+        for (empty, control) in [
+            (r#"<w:bookmarkStart w:id="0" w:name="return_point"/><w:bookmarkEnd w:id="0"/>"#, false),
+            (r#"<w:sdt><w:sdtPr><w:tag w:val="box"/></w:sdtPr><w:sdtContent/></w:sdt>"#, true),
+        ] {
+            let mut doc = read_body(&format!(r#"<w:p><w:fldSimple w:instr="PAGE">{empty}<w:r><w:t>1</w:t></w:r></w:fldSimple></w:p>"#));
+            for _ in 0..2 {
+                let p = doc.body[0].as_para().unwrap();
+                assert!(matches!(p.objects.first(), Some(InlineObject::Field { instr, result, .. }) if instr == "PAGE" && result == "1"));
+                if control {
+                    assert!(matches!(
+                        p.objects.as_slice(),
+                        [InlineObject::Field { .. }, InlineObject::ControlStart { .. }, InlineObject::ControlEnd]
+                    ));
+                } else {
+                    assert_eq!(markers(p), [("bookmark+", "1".into()), ("bookmark-", "1".into())]);
+                }
+                doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            }
+        }
+    }
+
+    /// One tracked change on all of a result's text leaves the field compact. A bookmark in the
+    /// result has no change of its own and doesn't count as a second one.
+    #[test]
+    fn a_bookmark_in_a_tracked_result_leaves_the_field_compact() {
+        let ins = |runs: &str| format!(r#"<w:ins w:id="8" w:author="Reviewer">{runs}</w:ins>"#);
+        let formatted = r#"<w:r><w:rPr><w:b/><w:rPrChange w:id="9" w:author="Reviewer"><w:rPr/></w:rPrChange></w:rPr><w:t>2</w:t></w:r>"#;
+        for (begin, two, end) in [(complex("PAGE"), formatted.to_string(), END.to_string()), (ins(&complex("PAGE")), ins(&t("2")), ins(END))] {
+            let result = format!(r#"<w:bookmarkStart w:id="2" w:name="number"/>{two}<w:bookmarkEnd w:id="2"/>"#);
+            let mut doc = read_body(&format!("<w:p>{begin}{result}{end}</w:p>"));
+            for cycle in 0..=2 {
+                let objects = &doc.body[0].as_para().unwrap().objects;
+                assert!(
+                    matches!(objects.as_slice(), [InlineObject::BookmarkStart { .. }, InlineObject::Field { .. }, InlineObject::BookmarkEnd { .. }]),
+                    "{result}, save {cycle}: {objects:?}"
+                );
+                if cycle < 2 {
+                    doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+
+    /// `SET` never shows its result: a content control in it doesn't make the field a range, which
+    /// would put the result in the paragraph's text.
+    #[test]
+    fn a_control_in_a_set_result_leaves_it_hidden() {
+        let control = format!(r#"<w:sdt><w:sdtPr><w:tag w:val="box"/></w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>"#, t("In"));
+        let mut doc = read_body(&format!("<w:p>{}{control}{END}</w:p>", complex("SET name other")));
+        for cycle in 0..=2 {
+            let text = &doc.body[0].as_para().unwrap().text;
+            assert!(!text.contains("In"), "save {cycle}: {text:?}");
+            if cycle < 2 {
+                doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            }
+        }
+    }
+
+    /// A link without text stays a field, with the markers of its result in it.
+    #[test]
+    fn a_link_holding_only_markers_stays_a_field_round_them() {
+        let link = complex(r#"HYPERLINK "http://example.org/" \l "part""#);
+        let bookmark = r#"<w:bookmarkStart w:id="2" w:name="here"/><w:bookmarkEnd w:id="2"/>"#;
+        let control = r#"<w:sdt><w:sdtPr><w:tag w:val="box"/></w:sdtPr><w:sdtContent/></w:sdt>"#;
+        let mut doc = read_body(&format!("<w:p>{link}{bookmark}{control}{END}{}</w:p>", t("part")));
+        for cycle in 0..=2 {
+            let objects = &doc.body[0].as_para().unwrap().objects;
+            assert!(
+                matches!(
+                    objects.as_slice(),
+                    [
+                        InlineObject::FieldStart { .. },
+                        InlineObject::BookmarkStart { .. },
+                        InlineObject::BookmarkEnd { .. },
+                        InlineObject::ControlStart { .. },
+                        InlineObject::ControlEnd,
+                        InlineObject::FieldEnd
+                    ]
+                ),
+                "save {cycle}: {objects:?}"
+            );
+            if cycle < 2 {
+                doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn an_inline_control_in_a_field_keeps_its_content_and_placeholder() {
+        for instr in ["QUOTE x", r#"HYPERLINK \l &quot;target&quot;"#] {
+            let mut doc = read_body(&format!(
+                r#"<w:p><w:fldSimple w:instr="{instr}"><w:sdt><w:sdtPr><w:alias w:val="Box"/><w:tag w:val="box"/><w:showingPlcHdr/></w:sdtPr><w:sdtContent><w:r><w:t>In</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t>Out</w:t></w:r></w:fldSimple></w:p>"#
+            ));
+            for _ in 0..2 {
+                let p = doc.body[0].as_para().unwrap();
+                let mut inside = String::new();
+                let mut depth = 0;
+                let mut objects = p.objects.iter();
+                for c in p.text.chars() {
+                    if c == craft_wordmodel::para::OBJ {
+                        match objects.next().unwrap() {
+                            InlineObject::ControlStart { control } => {
+                                depth += 1;
+                                assert_eq!(control.placeholder_text, "In");
+                            }
+                            InlineObject::ControlEnd => depth -= 1,
+                            o if depth > 0 => inside.push_str(o.plain_text()),
+                            _ => {}
+                        }
+                    } else if depth > 0 {
+                        inside.push(c);
+                    }
+                }
+                assert_eq!(inside, "In", "{instr}");
+                assert_eq!(p.plain_text(), "InOut");
+                assert_eq!(depth, 0);
+                doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            }
+        }
+    }
+
+    /// A link is written inside a content control, never round its start, so a control in a
+    /// link's result, with text or empty, must read back as it was first read.
+    #[test]
+    fn a_control_in_a_link_result_reads_back_as_it_was_read() {
+        let control = |content: &str| format!(r#"<w:sdt><w:sdtPr><w:tag w:val="box"/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#);
+        let (text, out) = ("<w:r><w:t>In</w:t></w:r>", "<w:r><w:t>Out</w:t></w:r>");
+        let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK \l "target" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+        let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+        for body in [
+            format!(r#"<w:p><w:fldSimple w:instr="HYPERLINK \l &quot;target&quot;">{}{out}</w:fldSimple></w:p>"#, control(text)),
+            format!("<w:p>{begin}{}{out}{end}</w:p>", control(text)),
+            format!("<w:p>{begin}{out}{}{end}</w:p>", control("")),
+            format!("<w:p>{begin}{}{out}{end}</w:p>", control("")),
+        ] {
+            let doc = read_body(&body);
+            let p = doc.body[0].as_para().unwrap();
+            let mut text = p.text.char_indices().filter(|(_, c)| *c != craft_wordmodel::para::OBJ);
+            assert!(text.all(|(at, _)| p.props_of_char(at).link.as_deref() == Some("#target")), "{body}");
+            let again = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            assert_eq!(doc.body, again.body, "{body}");
+        }
+    }
+
+    /// The inline content controls of `p` in the order they start: whether each shows its
+    /// placeholder, its placeholder text, and the text it holds (a compact field's result
+    /// counted).
+    fn controls(p: &Paragraph) -> Vec<(bool, String, String)> {
+        let (mut found, mut open) = (Vec::new(), Vec::new());
+        let mut objects = p.objects.iter();
+        for c in p.text.chars() {
+            let piece = match c {
+                craft_wordmodel::para::OBJ => match objects.next().unwrap() {
+                    InlineObject::ControlStart { control } => {
+                        open.push(found.len());
+                        found.push((control.showing_placeholder, control.placeholder_text.clone(), String::new()));
+                        continue;
+                    }
+                    InlineObject::ControlEnd => {
+                        open.pop();
+                        continue;
+                    }
+                    o => o.plain_text().to_string(),
+                },
+                c => c.to_string(),
+            };
+            for &i in &open {
+                found[i].2.push_str(&piece);
+            }
+        }
+        found
+    }
+
+    fn complex(instr: &str) -> String {
+        format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> {instr} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#
+        )
+    }
+
+    const END: &str = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+
+    fn t(text: &str) -> String {
+        format!("<w:r><w:t>{text}</w:t></w:r>")
+    }
+
+    /// A control that opens before a field and ends in its result holds the result's text
+    /// before its end and none after it. A compact field, whose markers follow it, can't keep
+    /// that when text follows the end, so the field stays a range then, and only then.
+    #[test]
+    fn a_control_ending_inside_a_field_result_holds_only_its_own_text() {
+        let control = |content: &str| format!(r#"<w:sdt><w:sdtPr><w:tag w:val="box"/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#);
+        let quote = complex("QUOTE x");
+        let code = r#"<w:r><w:fldChar w:fldCharType="begin"/><w:instrText>NUMPAGES</w:instrText></w:r>"#;
+        let separate = r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+        // (body, the text each control holds, whether the field stays compact)
+        for (body, held, compact) in [
+            (format!("{}{}{END}", control(&format!("{quote}{}", t("In"))), t("Out")), vec!["In"], false),
+            (format!("{}{}{END}", control(&quote), t("In")), vec![""], false),
+            (format!("{}{}{END}", control(&control(&format!("{quote}{}", t("In")))), t("Out")), vec!["In", "In"], false),
+            (format!("{}{END}{}", control(&format!("{quote}{}", t("In"))), t("Out")), vec!["In"], true),
+            // Begun in the result, ended in the code of a field in it: before that field.
+            (format!("{quote}{}{separate}{}{END}{END}", control(&format!("{}{code}", t("In"))), t("Out")), vec!["In"], false),
+        ] {
+            let mut doc = read_body(&format!("<w:p>{body}</w:p>"));
+            let text = doc.body[0].as_para().unwrap().plain_text();
+            for cycle in 0..=2 {
+                let p = doc.body[0].as_para().unwrap();
+                assert_eq!(controls(p).iter().map(|(_, _, text)| text.as_str()).collect::<Vec<_>>(), held, "{body}, save {cycle}");
+                assert_eq!(p.plain_text(), text, "{body}, save {cycle}");
+                let kept_compact = p.objects.iter().any(|o| matches!(o, InlineObject::Field { instr, .. } if instr == "QUOTE x"));
+                assert_eq!(kept_compact, compact, "{body}, save {cycle}");
+                if cycle < 2 {
+                    doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+
+    /// A field begun before a control showing its placeholder can end inside the control, or
+    /// begin in it and end after it: the placeholder text is still the text the control shows,
+    /// and the document reads back from a save as it was first read.
+    #[test]
+    fn a_placeholder_control_crossing_a_field_keeps_its_placeholder_text() {
+        let control = |content: &str| {
+            format!(
+                r#"<w:sdt><w:sdtPr><w:alias w:val="Box"/><w:tag w:val="box"/><w:showingPlcHdr/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#
+            )
+        };
+        let (link, quote) = (complex(r#"HYPERLINK \l "target""#), complex("QUOTE x"));
+        for body in [
+            format!("{link}{}", control(&format!("{}{END}", t("In")))),
+            format!("{link}{}{}{}", t("A"), control(&format!("{}{END}{}", t("In"), t("Mid"))), t("Out")),
+            format!("{quote}{}{}{}", t("A"), control(&format!("{}{END}{}", t("In"), t("Mid"))), t("Out")),
+            format!("{link}{}{}{END}", control(&format!("{}{END}{quote}{}", t("In"), t("x"))), t("y")),
+            format!("{}{}{END}", control(&format!("{quote}{}", t("In"))), t("Out")),
+            // The field stays compact: its result is part of what the control shows.
+            format!("{}{END}{}", control(&format!("{quote}{}", t("In"))), t("Out")),
+            control(&format!("{}{quote}{}{END}{}", t("A"), t("In"), t("Mid"))),
+        ] {
+            let doc = read_body(&format!("<w:p>{body}</w:p>"));
+            let found = controls(doc.body[0].as_para().unwrap());
+            assert_eq!(found.len(), 1, "{body}");
+            assert!(found.iter().all(|(showing, placeholder, text)| *showing && !text.is_empty() && placeholder == text), "{body}: {found:?}");
+            let again = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            assert_eq!(doc.body, again.body, "{body}");
+        }
+        // The control doesn't show the result of a `SET`.
+        let doc = read_body(&format!("<w:p>{}</w:p>", control(&format!("{}{}{}{END}", t("A"), complex("SET name other"), t("In")))));
+        assert_eq!(controls(doc.body[0].as_para().unwrap())[0].1, "A");
+    }
+
+    #[test]
+    fn legacy_form_ancestors_keep_their_definition_and_markers() {
+        let mut doc = read_body(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="Input"/><w:textInput/></w:ffData></w:fldChar><w:instrText>FORMTEXT</w:instrText><w:fldChar w:fldCharType="separate"/></w:r><w:fldSimple w:instr="QUOTE x"><w:bookmarkStart w:id="2" w:name="part"/><w:r><w:t>A</w:t></w:r><w:bookmarkEnd w:id="2"/></w:fldSimple><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        );
+        for _ in 0..2 {
+            let p = doc.body[0].as_para().unwrap();
+            assert_eq!(p.plain_text(), "A");
+            assert_eq!(markers(p).iter().map(|(kind, _)| *kind).collect::<Vec<_>>(), ["bookmark+", "bookmark-"]);
+            assert!(p.objects.iter().any(|o| matches!(o, InlineObject::Field { instr, form, .. } if instr == "FORMTEXT" && form.contains("Input"))));
+            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn point_comment_in_a_complex_field_stays_after_its_result_text() {
+        let mut doc = read_body(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>HYPERLINK https://example.org</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>abc</w:t><w:commentReference w:id="1"/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        );
+        for _ in 0..2 {
+            assert_eq!(markers(doc.body[0].as_para().unwrap()), vec![("comment-", "abc".to_string())]);
+            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        }
+    }
+}
+
 #[test]
 fn bookmark_end_name_and_id_trim() {
     let body = r#"<w:p>

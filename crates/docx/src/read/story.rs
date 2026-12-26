@@ -43,6 +43,8 @@ const MAX_VML_GROUP_DEPTH: usize = 8;
 const MAX_INSTR: usize = 2 * 1024 * 1024;
 /// Longest legacy form field definition (`w:ffData`) we keep.
 const MAX_FORM: usize = 64 * 1024;
+/// Most pieces of a field's result we hold back until its end, and most markers beside them.
+const MAX_RESULT: usize = 100_000;
 
 /// Inherited run context (from `w:hyperlink`, `w:ins`, `w:del` wrappers).
 #[derive(Clone, Default)]
@@ -73,6 +75,9 @@ struct FieldState {
     phase: Phase,
     spilled: bool,
     buf: Vec<(Item, CharProps)>,
+    /// How many pieces of `buf` are boundaries of bookmarks, comments, editable ranges or content
+    /// controls. They have a limit apart from the rest: dropping one would leave its partner alone.
+    markers: usize,
     props: CharProps,
     locked: bool,
     /// `w:dirty` from the begin marker: the result is stale, Word refreshes it on open.

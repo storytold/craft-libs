@@ -2,8 +2,10 @@ use craft_wordmodel::math::MathJc;
 use craft_wordmodel::props::BreakClear;
 
 use super::{
-    CharProps, El, InlineObject, Item, MAX_FORM, MAX_INSTR, NoteKind, PB, PTabAlign, PTabBase, Phase, Reader, Rels, RevisionKind, RunCtx, StoryCtx,
-    TextColor, children_of_choice, clean_text, int, measure, on_off_attr, placeholder_of, sink,
+    CharProps, El, FieldState, InlineObject, Item, MAX_FORM, MAX_INSTR, MAX_RESULT, NoteKind, PB, PTabAlign, PTabBase, Phase, Reader, Rels,
+    RevisionKind, RunCtx, StoryCtx, TextColor, children_of_choice, clean_text,
+    fields::{is_result_marker, shows_nothing},
+    int, measure, on_off_attr, placeholder_of, sink,
 };
 
 impl Reader<'_> {
@@ -65,30 +67,10 @@ impl Reader<'_> {
             "w:bookmarkStart" | "w:bookmarkEnd" | "w:commentRangeStart" | "w:commentRangeEnd" | "w:permStart" | "w:permEnd" => {
                 if let Some(o) = self.marker(k) {
                     let props = self.run_props_none(ctx);
-                    // Markers go straight into the paragraph (never into a field's cached result).
-                    pb.push_obj(o, &props);
+                    self.emit_marker(sc, pb, o, &props);
                 }
             }
-            "w:sdt" => {
-                let Some(c) = k.child("w:sdtContent") else { return };
-                let mut ctl = crate::read::sdt::sdt_pr(k.child("w:sdtPr"), false);
-                ctl.end_pr_xml = crate::read::sdt::sdt_end_pr(k.child("w:sdtEndPr"));
-                ctl.run_props = k.child("w:sdtPr").and_then(|pr| pr.child("w:rPr")).map(|r| self.pc.rpr(r));
-                // The markers take the formatting of the content's first run (typing at the
-                // start of the content continues it).
-                let props = c.find("w:rPr").map(|p| self.run_props(p, ctx)).unwrap_or_else(|| self.run_props_none(ctx));
-                let (at, k0) = (pb.text.len(), pb.objects.len());
-                pb.push_obj(InlineObject::ControlStart { control: Box::new(ctl) }, &props);
-                self.read_inline_children(sc, pb, c, rels, ctx, depth + 1);
-                if let Some(InlineObject::ControlStart { control }) = pb.objects.get_mut(k0)
-                    && control.showing_placeholder
-                {
-                    let shown: String = pb.text.get(at..).unwrap_or("").chars().filter(|c| *c != craft_wordmodel::para::OBJ).collect();
-                    control.placeholder_text = placeholder_of(&shown);
-                }
-                let end_props = pb.runs.last().map(|r| r.props.clone()).unwrap_or(props);
-                pb.push_obj(InlineObject::ControlEnd, &end_props);
-            }
+            "w:sdt" => self.read_inline_control(sc, pb, k, rels, ctx, depth),
             "w:smartTag" | "w:customXml" | "w:dir" | "w:bdo" => self.read_inline_children(sc, pb, k, rels, ctx, depth + 1),
             "m:oMath" => {
                 let props = self.run_props_none(ctx);
@@ -139,6 +121,63 @@ impl Reader<'_> {
                 self.read_run_child(sc, pb, k, (&props, rels), &mut None, depth + 1);
             }
             _ => {}
+        }
+    }
+
+    /// An inline content control (`w:sdt`). Its start and end go where its content goes, into
+    /// the paragraph or into the result of the field buffering it, so the control keeps it. A
+    /// field can begin or end inside the control, moving its start or content out of the result
+    /// it was read into, so its placeholder text waits for the paragraph
+    /// ([`Self::placeholders_shown`]).
+    fn read_inline_control(&mut self, sc: &mut StoryCtx, pb: &mut PB, k: &El, rels: &Rels, ctx: &RunCtx, depth: usize) {
+        let Some(content) = k.child("w:sdtContent") else { return };
+        let mut control = crate::read::sdt::sdt_pr(k.child("w:sdtPr"), false);
+        control.end_pr_xml = crate::read::sdt::sdt_end_pr(k.child("w:sdtEndPr"));
+        control.run_props = k.child("w:sdtPr").and_then(|pr| pr.child("w:rPr")).map(|r| self.pc.rpr(r));
+        // The markers take the formatting of the content's first run (typing at the start of the
+        // content continues it).
+        let props = content.find("w:rPr").map(|p| self.run_props(p, ctx)).unwrap_or_else(|| self.run_props_none(ctx));
+        self.emit_marker(sc, pb, InlineObject::ControlStart { control: Box::new(control) }, &props);
+        self.read_inline_children(sc, pb, content, rels, ctx, depth + 1);
+        // The end takes the formatting of what comes before it where it goes: the result of the
+        // field buffering markers now, or the paragraph.
+        let before = match Self::marker_field(&sc.fields) {
+            Some(field) => sc.fields.get(field).and_then(|f| f.buf.last()).map(|(_, p)| p.clone()),
+            None => pb.runs.last().map(|r| r.props.clone()),
+        };
+        self.emit_marker(sc, pb, InlineObject::ControlEnd, &before.unwrap_or(props));
+    }
+
+    /// Give each inline content control showing its placeholder the text it shows, once the
+    /// paragraph is read: the text between its start and its end, with the results its compact
+    /// fields show.
+    pub(super) fn placeholders_shown(pb: &mut PB) {
+        let width = craft_wordmodel::para::OBJ.len_utf8();
+        let (mut open, mut shown) = (Vec::new(), Vec::new());
+        let objects = pb.text.char_indices().filter(|(_, c)| *c == craft_wordmodel::para::OBJ).map(|(at, _)| at);
+        for (index, (at, o)) in objects.zip(&pb.objects).enumerate() {
+            match o {
+                InlineObject::ControlStart { control } if !control.block => open.push((index, at + width, control.showing_placeholder)),
+                InlineObject::ControlEnd => {
+                    // Copy text only for a control that keeps it, and no more than it keeps: over a
+                    // hundred controls can nest round one long text.
+                    if let Some((start, from, true)) = open.pop() {
+                        let results = pb.objects.get(start + 1..index).unwrap_or_default().iter().map(|o| match o {
+                            InlineObject::Field { instr, result, .. } if !shows_nothing(instr) => result.as_str(),
+                            _ => "",
+                        });
+                        let texts = pb.text.get(from..at).unwrap_or("").split(craft_wordmodel::para::OBJ);
+                        let text = texts.zip(results.chain([""])).flat_map(|(text, result)| text.chars().chain(result.chars()));
+                        shown.push((start, placeholder_of(&text.take(craft_wordmodel::control::MAX_CONTROL_TEXT).collect::<String>())));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (start, text) in shown {
+            if let Some(InlineObject::ControlStart { control }) = pb.objects.get_mut(start) {
+                control.placeholder_text = text;
+            }
         }
     }
 
@@ -336,7 +375,7 @@ impl Reader<'_> {
                     && !self.comments_ended.contains(&cid)
                 {
                     self.comments_ended.insert(cid);
-                    pb.push_obj(InlineObject::CommentEnd { id: cid }, props);
+                    self.emit_marker(sc, pb, InlineObject::CommentEnd { id: cid }, props);
                 }
             }
             "w:pgNum" => self.emit_obj(
@@ -414,10 +453,46 @@ impl Reader<'_> {
         self.emit_obj(sc, pb, obj, &bp);
     }
 
+    /// The field whose cached result takes a bookmark, comment, editable range or content
+    /// control read now, so it stays among the result's text: the innermost field that buffers
+    /// content, while it is in its result. A field still collecting its code (a field nested in
+    /// a code is folded into that code, which holds no objects) and a legacy form field take
+    /// none: a marker read inside one goes before that field, where the field itself will go.
+    /// That is the result around it or, with none (`None`), the paragraph, so the two ends of a
+    /// range stay in order.
+    fn marker_field(fields: &[FieldState]) -> Option<usize> {
+        let closed = |f: &FieldState| !f.form.is_empty() || (!f.spilled && !f.range && f.phase == Phase::Instr);
+        let around = fields.iter().position(closed).unwrap_or(fields.len());
+        let i = fields.iter().take(around).rposition(|f| !f.range)?;
+        fields.get(i).is_some_and(|f| !f.spilled).then_some(i)
+    }
+
+    pub(super) fn emit_marker(&mut self, sc: &mut StoryCtx, pb: &mut PB, o: InlineObject, props: &CharProps) {
+        Self::hold_marker(&mut sc.fields, pb, o, props);
+    }
+
+    /// Put a marker into the result that takes it, of one of `fields`, or into the paragraph.
+    fn hold_marker(fields: &mut [FieldState], pb: &mut PB, o: InlineObject, props: &CharProps) {
+        let i = Self::marker_field(fields).unwrap_or(fields.len());
+        let (around, [f, ..]) = fields.split_at_mut(i) else { return pb.push_obj(o, props) };
+        if f.markers == MAX_RESULT {
+            // Too many to hold back. A lost marker would leave its partner alone, so those held
+            // go before the field, in order.
+            f.markers = 0;
+            for (item, p) in f.buf.extract_if(.., |(it, _)| is_result_marker(it)) {
+                if let Item::Obj(o) = item {
+                    Self::hold_marker(around, pb, *o, &p);
+                }
+            }
+        }
+        f.markers += 1;
+        f.buf.push((Item::Obj(Box::new(o)), props.clone()));
+    }
+
     pub(super) fn emit_text(&mut self, sc: &mut StoryCtx, pb: &mut PB, s: &str, props: &CharProps) {
         match sink(sc) {
             Some(f) => {
-                if f.phase == Phase::Result && f.buf.len() < 100_000 {
+                if f.phase == Phase::Result && f.buf.len() < MAX_RESULT + f.markers {
                     f.buf.push((Item::Text(s.to_string()), props.clone()));
                 }
             }
@@ -450,7 +525,7 @@ impl Reader<'_> {
     pub(super) fn emit_obj(&mut self, sc: &mut StoryCtx, pb: &mut PB, o: InlineObject, props: &CharProps) {
         match sink(sc) {
             Some(f) => {
-                if f.phase == Phase::Result && f.buf.len() < 100_000 {
+                if f.phase == Phase::Result && f.buf.len() < MAX_RESULT + f.markers {
                     f.buf.push((Item::Obj(Box::new(o)), props.clone()));
                 }
             }
