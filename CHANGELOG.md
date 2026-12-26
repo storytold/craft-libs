@@ -1384,6 +1384,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - For tests, `craft_ui::testing::style::report_os_caret_blink` and `SystemReader::report_caret_blink` report a setting,
   and `os_activation_count` and `SystemReader::activation_count` count the activations.
 
+### craft-audio: a level meter reports its level inside its range
+
+- The numeric value `LevelMeter` gives assistive tools and automation, also for each bar of a `MeterBridge`, stays
+  inside the meter's declared range. A level below the floor, minus infinity included, reads as the floor, where it
+  read below the declared minimum or as no value. A level over the end reads as the end. A NaN level still has no
+  value.
+
 ### craft-automation: the agent link reads and writes its files off the UI thread
 
 - `AgentLink::sync` no longer reads or writes the token and connection files on the calling thread. A slow settings
