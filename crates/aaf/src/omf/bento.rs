@@ -84,6 +84,7 @@ const MAX_VALUE_BYTES: usize = 16 << 20;
 const MAX_NAME_BYTES: usize = 4 << 20;
 
 /// Builds a Bento container.
+#[cfg_attr(test, derive(Clone))]
 pub struct Writer {
     data: Vec<u8>,
     names: HashMap<(u32, String), u32>,
@@ -383,24 +384,37 @@ impl<'a> Container<'a> {
 
     /// The first value of property `name` of `obj`.
     pub fn get(&self, obj: u32, name: &str) -> Option<Vec<u8>> {
-        let pid = self.id_of(name)?;
-        let p = self.objects.get(&obj)?.iter().find(|p| p.prop == pid)?;
-        self.value(p).ok()
+        self.try_get(obj, name).ok().flatten()
+    }
+
+    // A missing property is optional. A present value that failed to decode
+    // must remain distinguishable from absence for strict traversal.
+    pub(super) fn try_get(&self, obj: u32, name: &str) -> Result<Option<Vec<u8>>, String> {
+        let Some(pid) = self.id_of(name) else { return Ok(None) };
+        self.property_value(obj, pid)
+    }
+
+    fn property_value(&self, obj: u32, pid: u32) -> Result<Option<Vec<u8>>, String> {
+        self.objects.get(&obj).and_then(|props| props.iter().find(|p| p.prop == pid)).map(|p| self.value(p)).transpose()
+    }
+
+    pub(super) fn reference_table(&self, obj: u32) -> Result<Vec<u8>, String> {
+        Ok(self.property_value(obj, OBJ_REFERENCES)?.unwrap_or_default())
     }
 
     /// Resolve an object reference key of `obj` through its reference list.
     pub fn resolve(&self, obj: u32, key: u32) -> u32 {
-        if let Some(p) = self.objects.get(&obj).and_then(|v| v.iter().find(|p| p.prop == OBJ_REFERENCES))
-            && let Ok(v) = self.value(p)
-        {
-            for pair in v.as_chunks::<8>().0 {
-                if be32(pair, 0) == Some(key) {
-                    return be32(pair, 4).unwrap_or(key);
-                }
-            }
-        }
-        key
+        self.reference_table(obj).map_or(key, |table| resolve_key(&table, key))
     }
+}
+
+pub(super) fn resolve_key(table: &[u8], key: u32) -> u32 {
+    for pair in table.as_chunks::<8>().0 {
+        if be32(pair, 0) == Some(key) {
+            return be32(pair, 4).unwrap_or(key);
+        }
+    }
+    key
 }
 
 #[cfg(test)]
@@ -424,5 +438,52 @@ mod tests {
         let p = Prop { prop: 1, ty: 1, segs: vec![Seg::At(0, MAX_VALUE_BYTES as u32), Seg::Imm(vec![0])] };
         let c = Container { data: &[], objects: BTreeMap::new(), names: HashMap::new(), by_name: HashMap::new() };
         assert!(c.value(&p).unwrap_err().contains("budget"));
+    }
+
+    #[test]
+    fn strict_import_distinguishes_unreadable_references_from_missing_ones() {
+        use crate::{Error, Report, omf};
+
+        let mut w = Writer::new();
+        let [head, mob, slot, seq, sound, filler] = [b"HEAD", b"CMOB", b"MSLT", b"SEQU", b"DDEF", b"FILL"].map(|class| {
+            let id = w.new_object();
+            w.set(id, "OMFI:OOBJ:ObjClass", "omfi:ClassID", class);
+            id
+        });
+        for (owner, name, target) in [(head, "OMFI:HEAD:Mobs", mob), (mob, "OMFI:MOBJ:Slots", slot), (seq, "OMFI:SEQU:Components", filler)] {
+            let mut list = 1u16.to_be_bytes().to_vec();
+            list.extend_from_slice(&target.to_be_bytes());
+            w.set(owner, name, "omfi:ObjRefArray", &list);
+        }
+        w.set(slot, "OMFI:MSLT:Segment", "omfi:ObjRef", &seq.to_be_bytes());
+        w.set(seq, "OMFI:CPNT:DataKind", "omfi:ObjRef", &sound.to_be_bytes());
+        w.set(sound, "OMFI:DDEF:DataKindID", "omfi:UniqueName", b"omfi:data:Sound\0");
+        w.set_references(seq, &[filler]);
+        w.set_references(slot, &[seq]);
+
+        // A missing primary list and missing tables on other objects are valid.
+        let doc = omf::read_strict(&w.clone().finish(), &mut Report::default()).unwrap();
+        assert_eq!(doc.compositions[0].tracks[0].items.len(), 1);
+        for (owner, property) in [
+            (seq, w.property("OMFI:SEQU:Components")),
+            (head, w.property("OMFI:HEAD:Mobs")),
+            (slot, w.property("OMFI:MSLT:Segment")),
+            (seq, w.property("OMFI:CPNT:DataKind")),
+            (seq, OBJ_REFERENCES),
+            (slot, OBJ_REFERENCES),
+        ] {
+            let mut w = w.clone();
+            let entry = w.entries.iter_mut().find(|e| (e.0, e.1) == (owner, property)).unwrap();
+            // Oversize a value using only TOC segments, without allocating its claimed bytes.
+            entry.3 = vec![Seg::At(0, MAX_VALUE_BYTES as u32), Seg::Imm(vec![0])];
+            let file = w.finish();
+            omf::read(&file, &mut Report::default()).unwrap();
+            let result = omf::read_strict(&file, &mut Report::default());
+            assert!(
+                matches!(result, Err(Error::Parse { format: "OMF", message })
+                if message.contains("decoded-value budget") && message.ends_with(&format!("object {owner}"))),
+                "object {owner}, property {property}"
+            );
+        }
     }
 }

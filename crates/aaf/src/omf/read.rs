@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use craft_timeline::{FrameRate, Tick};
 
-use super::bento::Container;
+use super::bento::{Container, resolve_key};
 use crate::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, Source, units_to_ticks};
 use crate::{Error, Report, Result};
 
@@ -12,9 +12,68 @@ type Uid = [u8; 12];
 
 const MAX_REFERENCE_VISITS: usize = 65_536;
 
+// Dense automation can expand one stored point list many times. Keep that work
+// separate from discovery, with one allowance shared by all compositions.
+const MAX_EXPANSION_VISITS: usize = 1_048_576;
+const DISCOVERY_LIMIT: &str = "reference discovery budget exceeded (65,536 visits)";
+const EXPANSION_LIMIT: &str = "composition/automation expansion budget exceeded (1,048,576 visits)";
+const MAX_SEGMENT_DEPTH: usize = 32;
+
+fn traversal_error(message: &str, object: impl std::fmt::Display) -> Error {
+    Error::Parse { format: "OMF", message: format!("{message} at object {object}") }
+}
+
+fn ref_keys(value: &[u8]) -> impl ExactSizeIterator<Item = &[u8; 4]> {
+    let count = value.get(..2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize).unwrap_or(0);
+    value.get(2..).unwrap_or_default().as_chunks::<4>().0.iter().take(count)
+}
+
+// Only recovery mode can treat an unreadable property as absent or fall
+// back to interpreting a reference key as the object ID.
+fn reference_data<T: Default>(value: std::result::Result<T, String>, strict: bool, object: u32, property: &str) -> Result<T> {
+    match value {
+        Ok(value) => Ok(value),
+        Err(reason) if strict => Err(traversal_error(&format!("cannot decode {property}: {reason}"), object)),
+        Err(_) => Ok(T::default()),
+    }
+}
+
+fn refs(c: &Container<'_>, o: u32, p: &str, strict: bool, budget: Option<(&mut usize, &str)>) -> Result<Vec<u32>> {
+    let Some(v) = reference_data(c.try_get(o, p), strict, o, p)? else { return Ok(Vec::new()) };
+    let keys = ref_keys(&v);
+    // Resolving one key can scan a whole Bento table. Reserve every complete
+    // entry before resolving any key, even for lists with a first-match lookup.
+    // A nested list must not spend work already reserved for its siblings.
+    if let Some((remaining, reason)) = budget {
+        *remaining = remaining.checked_sub(keys.len()).ok_or_else(|| traversal_error(reason, o))?;
+    }
+    if keys.len() == 0 {
+        return Ok(Vec::new());
+    }
+    let table = reference_data(c.reference_table(o), strict, o, "reference table")?;
+    Ok(keys.map(|key| resolve_key(&table, u32::from_be_bytes(*key))).collect())
+}
+
+fn check_path(seg: u32, path: &[u32]) -> Result<()> {
+    if path.contains(&seg) {
+        return Err(traversal_error("cycle in segment references", seg));
+    }
+    if path.len() > MAX_SEGMENT_DEPTH {
+        return Err(traversal_error("segment nesting exceeds depth limit (32 edges)", seg));
+    }
+    Ok(())
+}
+
 /// A source-clip search stopped at its work limit.
 #[derive(Clone, Copy)]
 struct SearchLimit;
+
+#[derive(Clone, Copy)]
+struct ClipSearch {
+    result: std::result::Result<Option<u32>, SearchLimit>,
+    /// Cached searches still count their logical work in strict mode.
+    expansion_cost: usize,
+}
 
 struct R<'a, 'b> {
     c: &'b Container<'a>,
@@ -25,10 +84,12 @@ struct R<'a, 'b> {
     media: HashMap<Uid, Vec<u8>>,
     doc: Document,
     sources: HashMap<(Uid, u32, String), usize>,
+    /// Strict import fails on incomplete traversal. The default reader recovers with gaps.
+    strict: bool,
     /// Component visits left for [`R::segment`] over the whole document.
     budget: usize,
     /// Outcome of the source-clip search under each segment: deterministic, so it is made once.
-    clip_search: HashMap<u32, std::result::Result<Option<u32>, SearchLimit>>,
+    clip_search: HashMap<u32, ClipSearch>,
     /// Visits and queued references left for source-clip searches over the whole document:
     /// distinct roots over one shared graph would otherwise each search it in full.
     search_budget: usize,
@@ -47,10 +108,14 @@ const MAX_CLIP_SEARCH_PENDING: usize = 1_000_000;
 const MAX_DOCUMENT_SEARCH_WORK: usize = 2_000_000;
 
 pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
-    read_with_budget(bytes, report, MAX_COMPONENT_VISITS)
+    read_with_budget(bytes, report, MAX_COMPONENT_VISITS, false)
 }
 
-fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<Document> {
+pub(super) fn read_strict(bytes: &[u8], report: &mut Report) -> Result<Document> {
+    read_with_budget(bytes, report, MAX_EXPANSION_VISITS, true)
+}
+
+fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize, strict: bool) -> Result<Document> {
     let perr = |m: String| Error::Parse { format: "OMF", message: m };
     let c = Container::open(bytes).map_err(perr)?;
     let class_of = |o: u32| c.get(o, "OMFI:OOBJ:ObjClass").and_then(|v| v.get(..4).map(|b| [b[0], b[1], b[2], b[3]]));
@@ -64,11 +129,12 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         media: HashMap::new(),
         doc: Document::default(),
         sources: HashMap::new(),
+        strict,
         budget,
         clip_search: HashMap::new(),
         search_budget: MAX_DOCUMENT_SEARCH_WORK,
     };
-    let mob_list = r.refs(head, "OMFI:HEAD:Mobs");
+    let mob_list = refs(&c, head, "OMFI:HEAD:Mobs", strict, None)?;
     let mob_list = if mob_list.is_empty() {
         c.objects.keys().copied().filter(|&o| matches!(class_of(o).as_ref(), Some(b"CMOB" | b"MMOB" | b"SMOB"))).collect()
     } else {
@@ -79,7 +145,7 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
             r.mobs.insert(id, m);
         }
     }
-    let md = r.refs(head, "OMFI:HEAD:MediaData");
+    let md = refs(&c, head, "OMFI:HEAD:MediaData", strict, None)?;
     let md =
         if md.is_empty() { c.objects.keys().copied().filter(|&o| matches!(class_of(o).as_ref(), Some(b"WAVE" | b"AIFC"))).collect() } else { md };
     for m in md {
@@ -93,11 +159,14 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
     let cmobs: Vec<u32> = mob_list.iter().copied().filter(|&m| class_of(m) == Some(*b"CMOB")).collect();
     let mut referenced = HashSet::new();
     let mut visited = HashSet::new();
-    let mut visits = 0;
+    let mut remaining = MAX_REFERENCE_VISITS;
     for &m in &cmobs {
-        r.collect_refs(m, &mut referenced, &mut visited, &mut visits, 0);
+        r.collect_refs(m, &mut referenced, &mut visited, &mut remaining, 0)?;
     }
-    let primary: Vec<u32> = r.refs(head, "OMFI:HEAD:PrimaryMobs").into_iter().filter(|m| cmobs.contains(m)).collect();
+    // The set is for membership only. Both the explicit primary list and the
+    // fallback below must retain file order and repeated compositions.
+    let composition_ids: HashSet<_> = cmobs.iter().copied().collect();
+    let primary: Vec<u32> = refs(&c, head, "OMFI:HEAD:PrimaryMobs", strict, None)?.into_iter().filter(|m| composition_ids.contains(m)).collect();
     let top: Vec<u32> = if !primary.is_empty() {
         primary
     } else {
@@ -105,13 +174,15 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
     };
     for m in top {
         // every composition spends from the budget too: a list of up to 65,535 repeated entries must not yield that many
-        if r.budget == 0 && !r.doc.compositions.is_empty() {
+        if !strict && r.budget == 0 && !r.doc.compositions.is_empty() {
             r.report.warn(BUDGET_WARNING);
             break;
         }
-        let comp = r.composition(m);
+        let comp = r.composition(m)?;
         r.doc.compositions.push(comp);
-        r.budget = r.budget.saturating_sub(1);
+        if !strict {
+            r.budget = r.budget.saturating_sub(1);
+        }
     }
     if r.doc.compositions.is_empty() {
         return Err(Error::Empty);
@@ -151,49 +222,74 @@ impl R<'_, '_> {
     fn uid(&self, o: u32, p: &str) -> Option<Uid> {
         self.c.get(o, p).and_then(|v| v.get(..12).and_then(|b| b.try_into().ok()))
     }
-    fn r#ref(&self, o: u32, p: &str) -> Option<u32> {
-        let v = self.c.get(o, p)?;
-        let key = u32::from_be_bytes(v.get(..4)?.try_into().ok()?);
-        Some(self.c.resolve(o, key))
+    fn r#ref(&self, o: u32, p: &str) -> Result<Option<u32>> {
+        let Some(v) = reference_data(self.c.try_get(o, p), self.strict, o, p)? else { return Ok(None) };
+        let Some(&key) = v.first_chunk::<4>() else { return Ok(None) };
+        let table = reference_data(self.c.reference_table(o), self.strict, o, "reference table")?;
+        Ok(Some(resolve_key(&table, u32::from_be_bytes(key))))
     }
-    fn refs(&self, o: u32, p: &str) -> Vec<u32> {
-        let Some(v) = self.c.get(o, p) else { return Vec::new() };
-        if v.len() < 2 {
-            return Vec::new();
-        }
-        let n = u16::from_be_bytes([v[0], v[1]]) as usize;
-        v[2..].as_chunks::<4>().0.iter().take(n).map(|k| self.c.resolve(o, u32::from_be_bytes([k[0], k[1], k[2], k[3]]))).collect()
+
+    fn expansion_refs(&mut self, o: u32, p: &str) -> Result<Vec<u32>> {
+        refs(self.c, o, p, self.strict, self.strict.then_some((&mut self.budget, EXPANSION_LIMIT)))
     }
-    fn data_kind(&self, o: u32) -> String {
-        self.r#ref(o, "OMFI:CPNT:DataKind").and_then(|d| self.string(d, "OMFI:DDEF:DataKindID")).unwrap_or_default()
+
+    fn visit(&mut self, object: u32) -> Result<()> {
+        self.budget = self.budget.checked_sub(1).ok_or_else(|| traversal_error(EXPANSION_LIMIT, object))?;
+        Ok(())
+    }
+
+    fn data_kind(&self, o: u32) -> Result<String> {
+        Ok(self.r#ref(o, "OMFI:CPNT:DataKind")?.and_then(|d| self.string(d, "OMFI:DDEF:DataKindID")).unwrap_or_default())
     }
     fn len(&self, o: u32) -> i64 {
         self.i32(o, "OMFI:CPNT:Length").unwrap_or(0).max(0)
     }
 
-    fn collect_refs(&self, o: u32, out: &mut HashSet<Uid>, visited: &mut HashSet<u32>, visits: &mut usize, depth: usize) {
-        if depth > 64 || !visited.insert(o) || *visits >= MAX_REFERENCE_VISITS {
-            return;
+    fn collect_refs(&self, o: u32, out: &mut HashSet<Uid>, visited: &mut HashSet<u32>, remaining: &mut usize, depth: usize) -> Result<()> {
+        if self.strict {
+            // A repeated edge is work even when its target has already been discovered.
+            *remaining = remaining.checked_sub(1).ok_or_else(|| traversal_error(DISCOVERY_LIMIT, o))?;
         }
-        *visits += 1;
+        self.discover(o, out, visited, remaining, depth)
+    }
+
+    // Roots and single references pay in collect_refs, list children in refs.
+    fn discover(&self, o: u32, out: &mut HashSet<Uid>, visited: &mut HashSet<u32>, remaining: &mut usize, depth: usize) -> Result<()> {
+        if self.strict {
+            if depth > 64 {
+                return Err(traversal_error("reference nesting exceeds depth limit (64 edges)", o));
+            }
+            if !visited.insert(o) {
+                return Ok(());
+            }
+        } else {
+            if depth > 64 || *remaining == 0 || !visited.insert(o) {
+                return Ok(());
+            }
+            *remaining -= 1;
+        }
         if self.class(o) == *b"SCLP"
             && let Some(id) = self.uid(o, "OMFI:SCLP:SourceID")
         {
             out.insert(id);
         }
         for p in ["OMFI:MOBJ:Slots", "OMFI:SEQU:Components", "OMFI:EFFE:EffectSlots"] {
-            for c in self.refs(o, p) {
-                self.collect_refs(c, out, visited, visits, depth + 1);
+            for c in refs(self.c, o, p, self.strict, self.strict.then_some((remaining, DISCOVERY_LIMIT)))? {
+                self.discover(c, out, visited, remaining, depth + 1)?;
             }
         }
         for p in ["OMFI:MSLT:Segment", "OMFI:ESLT:ArgValue"] {
-            if let Some(c) = self.r#ref(o, p) {
-                self.collect_refs(c, out, visited, visits, depth + 1);
+            if let Some(c) = self.r#ref(o, p)? {
+                self.collect_refs(c, out, visited, remaining, depth + 1)?;
             }
         }
+        Ok(())
     }
 
-    fn composition(&mut self, m: u32) -> Composition {
+    fn composition(&mut self, m: u32) -> Result<Composition> {
+        if self.strict {
+            self.visit(m)?;
+        }
         let name = self.string(m, "OMFI:MOBJ:Name").unwrap_or_else(|| "Sequence".into());
         let mut comp = Composition {
             name,
@@ -207,19 +303,20 @@ impl R<'_, '_> {
             tracks: Vec::new(),
             markers: Vec::new(),
         };
-        let slots = self.refs(m, "OMFI:MOBJ:Slots");
+        let slots = self.expansion_refs(m, "OMFI:MOBJ:Slots")?;
         let mut na = 0;
         for s in slots {
-            if self.budget == 0 {
-                self.report.warn(BUDGET_WARNING);
-                break;
+            if !self.strict {
+                if self.budget == 0 {
+                    self.report.warn(BUDGET_WARNING);
+                    break;
+                }
+                // Skipped slots still cost work on every repeated composition.
+                self.budget -= 1;
             }
-            // Every slot spends a unit, skipped ones too: a list of up to 65,535 repeated slots
-            // must not cost that much work in each of 65,535 repeated compositions.
-            self.budget -= 1;
-            let Some(seg) = self.r#ref(s, "OMFI:MSLT:Segment") else { continue };
+            let Some(seg) = self.r#ref(s, "OMFI:MSLT:Segment")? else { continue };
             let rate = self.rational(s, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0).unwrap_or((25, 1));
-            let kind = self.data_kind(seg);
+            let kind = self.data_kind(seg)?;
             if self.class(seg) == *b"TCCP" || kind == "omfi:data:Timecode" {
                 comp.rate = FrameRate::new(rate.0, rate.1);
                 if self.class(seg) == *b"TCCP" {
@@ -243,15 +340,15 @@ impl R<'_, '_> {
             if rate.1 == 1 && rate.0 >= 8000 {
                 comp.sample_rate = rate.0 as u32;
             }
-            let items = self.segment(seg, rate, 0);
+            let items = self.segment(seg, rate, &mut Vec::new())?;
             na += 1;
-            let td = self.r#ref(s, "OMFI:MSLT:TrackDesc");
+            let td = self.r#ref(s, "OMFI:MSLT:TrackDesc")?;
             let tname = td.and_then(|t| self.string(t, "OMFI:TRKD:TrackName")).unwrap_or_else(|| format!("A{na}"));
             let number = td.and_then(|t| self.u32(t, "OMFI:TRKD:PhysicalTrack")).unwrap_or(na);
             let channels = items
                 .iter()
                 .filter_map(|i| match i {
-                    CItem::Clip(c) => Some(self.doc.sources[c.source].channels),
+                    CItem::Clip(c) => self.doc.sources.get(c.source).map(|s| s.channels),
                     _ => None,
                 })
                 .max()
@@ -259,67 +356,86 @@ impl R<'_, '_> {
                 .min(6);
             comp.tracks.push(CTrack { kind: CKind::Sound, name: tname, number, channels, items });
         }
-        comp
+        Ok(comp)
     }
 
-    fn segment(&mut self, seg: u32, rate: (i64, i64), depth: usize) -> Vec<CItem> {
+    fn segment(&mut self, seg: u32, rate: (i64, i64), path: &mut Vec<u32>) -> Result<Vec<CItem>> {
+        if self.strict {
+            self.visit(seg)?;
+        }
+        self.expand(seg, rate, path)
+    }
+
+    fn expand(&mut self, seg: u32, rate: (i64, i64), path: &mut Vec<u32>) -> Result<Vec<CItem>> {
         let len = units_to_ticks(self.len(seg), rate.0, rate.1);
-        // Depth alone does not bound a graph that references the same component many times at
-        // every level, so each visit also spends from a per-document budget.
-        // A visit stopped by depth spends from it too.
-        if self.budget == 0 {
-            self.report.warn(BUDGET_WARNING);
-            return vec![CItem::Filler(len)];
+        if self.strict {
+            check_path(seg, path)?;
+        } else {
+            // Depth-limited visits still cost work, even when replaced with gaps.
+            if self.budget == 0 {
+                self.report.warn(BUDGET_WARNING);
+                return Ok(vec![CItem::Filler(len)]);
+            }
+            self.budget -= 1;
+            if path.len() > MAX_SEGMENT_DEPTH {
+                return Ok(vec![CItem::Filler(len)]);
+            }
         }
-        self.budget -= 1;
-        if depth > 32 {
-            return vec![CItem::Filler(len)];
-        }
-        match &self.class(seg) {
+        path.push(seg);
+        let items = match &self.class(seg) {
             b"SEQU" => {
                 let mut out = Vec::new();
                 let mut expanded = 0i64;
-                for c in self.refs(seg, "OMFI:SEQU:Components") {
-                    if self.budget == 0 {
-                        // the rest of the sequence keeps its duration as one gap, not a gap per reference
-                        self.report.warn(BUDGET_WARNING);
-                        let rest = self.len(seg).saturating_sub(expanded);
-                        if rest > 0 {
-                            out.push(CItem::Filler(units_to_ticks(rest, rate.0, rate.1)));
+                for c in self.expansion_refs(seg, "OMFI:SEQU:Components")? {
+                    if !self.strict {
+                        if self.budget == 0 {
+                            // Preserve the remaining duration as one gap, not a gap per reference.
+                            self.report.warn(BUDGET_WARNING);
+                            let rest = self.len(seg).saturating_sub(expanded);
+                            if rest > 0 {
+                                out.push(CItem::Filler(units_to_ticks(rest, rate.0, rate.1)));
+                            }
+                            break;
                         }
-                        break;
+                        expanded = expanded.saturating_add(self.len(c));
                     }
-                    expanded = expanded.saturating_add(self.len(c));
-                    out.extend(self.segment(c, rate, depth + 1));
+                    // Strict mode reserved this child with its siblings above.
+                    out.extend(self.expand(c, rate, path)?);
                 }
                 out
             }
             b"FILL" => vec![CItem::Filler(len)],
-            b"SCLP" => vec![self.clip(seg, rate)],
+            b"SCLP" => vec![self.clip(seg, rate)?],
             b"TRAN" => {
                 let cut = units_to_ticks(self.i32(seg, "OMFI:TRAN:CutPoint").unwrap_or(0), rate.0, rate.1);
                 let effect = self
-                    .r#ref(seg, "OMFI:TRAN:Effect")
+                    .r#ref(seg, "OMFI:TRAN:Effect")?
                     .and_then(|e| self.string(e, "FilmCraft:EFFE:EffectID"))
                     .unwrap_or_else(|| "constant_power".into());
                 vec![CItem::Transition(CTransition { len, cut: cut.clamp(Tick::ZERO, len), effect })]
             }
             b"EFFE" => {
-                let kind = self.r#ref(seg, "OMFI:EFFE:EffectKind").and_then(|k| self.string(k, "OMFI:EDEF:EffectID")).unwrap_or_default();
-                let slots = self.refs(seg, "OMFI:EFFE:EffectSlots");
-                let arg = |r: &Self, id: i64| {
-                    slots.iter().copied().find(|&s| r.i32(s, "OMFI:ESLT:ArgID") == Some(id)).and_then(|s| r.r#ref(s, "OMFI:ESLT:ArgValue"))
+                let kind = self.r#ref(seg, "OMFI:EFFE:EffectKind")?.and_then(|k| self.string(k, "OMFI:EDEF:EffectID")).unwrap_or_default();
+                let slots = self.expansion_refs(seg, "OMFI:EFFE:EffectSlots")?;
+                let arg = |id: i64| {
+                    let Some(&slot) = slots.iter().find(|&&s| self.i32(s, "OMFI:ESLT:ArgID") == Some(id)) else { return Ok(None) };
+                    self.r#ref(slot, "OMFI:ESLT:ArgValue")
                 };
-                let Some(input) = arg(self, -1).or_else(|| arg(self, 1).filter(|_| kind != "omfi:effect:MonoAudioGain")) else {
-                    return vec![CItem::Filler(len)];
+                let input = match arg(-1)? {
+                    None if kind != "omfi:effect:MonoAudioGain" => arg(1)?,
+                    input => input,
+                };
+                let Some(input) = input else {
+                    path.pop();
+                    return Ok(vec![CItem::Filler(len)]);
                 };
                 let gain = if kind == "omfi:effect:MonoAudioGain" {
-                    arg(self, 1).and_then(|v| self.gain(v, len))
+                    arg(1)?.map(|v| self.gain(v, len)).transpose()?.flatten()
                 } else {
                     self.report.warn("OMF effects other than audio gain are not imported (their input is used)");
                     None
                 };
-                let mut items = self.segment(input, rate, depth + 1);
+                let mut items = self.segment(input, rate, path)?;
                 if let (Some(g), [CItem::Clip(c)]) = (gain, items.as_mut_slice()) {
                     c.gain = Some(g);
                 }
@@ -329,20 +445,22 @@ impl R<'_, '_> {
                 self.report.info("an unsupported OMF component was imported as a gap");
                 vec![CItem::Filler(len)]
             }
-        }
+        };
+        path.pop();
+        Ok(items)
     }
 
     fn amp(&self, v: &[u8]) -> Option<f64> {
         self.rational_of(v).filter(|r| r.1 != 0).map(|(n, d)| n as f64 / d as f64)
     }
 
-    fn gain(&mut self, v: u32, len: Tick) -> Option<Gain> {
-        match &self.class(v) {
+    fn gain(&mut self, v: u32, len: Tick) -> Result<Option<Gain>> {
+        Ok(match &self.class(v) {
             b"CVAL" => self.c.get(v, "OMFI:CVAL:Value").and_then(|d| self.amp(&d)).map(Gain::Constant),
             b"VVAL" => {
                 let linear = self.u16(v, "OMFI:VVAL:Interpolation") != Some(1);
-                let points: Vec<(Tick, f64)> = self
-                    .refs(v, "OMFI:VVAL:PointList")
+                let refs = self.expansion_refs(v, "OMFI:VVAL:PointList")?;
+                let points: Vec<(Tick, f64)> = refs
                     .into_iter()
                     .filter_map(|p| {
                         let (n, d) = self.rational(p, "OMFI:CTLP:Time").filter(|r| r.1 != 0)?;
@@ -353,47 +471,58 @@ impl R<'_, '_> {
                 (!points.is_empty()).then_some(Gain::Varying { linear, points })
             }
             _ => None,
-        }
+        })
     }
 
-    fn clip(&mut self, c: u32, rate: (i64, i64)) -> CItem {
+    fn clip(&mut self, c: u32, rate: (i64, i64)) -> Result<CItem> {
         let len = units_to_ticks(self.len(c), rate.0, rate.1);
         let start = units_to_ticks(self.i32(c, "OMFI:SCLP:StartTime").unwrap_or(0), rate.0, rate.1);
         let name = self.string(c, "FilmCraft:SCLP:ClipName").unwrap_or_default();
-        let (Some(id), Some(track)) = (self.uid(c, "OMFI:SCLP:SourceID"), self.u32(c, "OMFI:SCLP:SourceTrackID")) else { return CItem::Filler(len) };
+        let (Some(id), Some(track)) = (self.uid(c, "OMFI:SCLP:SourceID"), self.u32(c, "OMFI:SCLP:SourceTrackID")) else {
+            return Ok(CItem::Filler(len));
+        };
         if id == [0; 12] {
-            return CItem::Filler(len);
+            return Ok(CItem::Filler(len));
         }
-        match self.resolve(id, track, start, None, 0) {
+        Ok(match self.resolve(id, track, start, None, 0)? {
             Some((source, t)) => CItem::Clip(CClip { len, source, start: t, gain: None, name }),
             None => CItem::Filler(len),
-        }
+        })
     }
 
-    fn slot_of(&self, mob: u32, track: u32) -> Option<u32> {
-        self.refs(mob, "OMFI:MOBJ:Slots")
-            .into_iter()
-            .find(|&s| self.r#ref(s, "OMFI:MSLT:TrackDesc").and_then(|t| self.u32(t, "OMFI:TRKD:TrackID")) == Some(track))
+    fn slot_of(&mut self, mob: u32, track: u32) -> Result<Option<u32>> {
+        let slots = self.expansion_refs(mob, "OMFI:MOBJ:Slots")?;
+        for s in slots {
+            if self.r#ref(s, "OMFI:MSLT:TrackDesc")?.and_then(|t| self.u32(t, "OMFI:TRKD:TrackID")) == Some(track) {
+                return Ok(Some(s));
+            }
+        }
+        Ok(None)
     }
 
-    /// First source clip under `seg`, depth-first; a sequence referencing itself (directly or
-    /// through a cycle) ends the search rather than the stack. `Err` when the search spent its
-    /// budget of visited components or queued references before finishing (the answer is unknown).
-    fn first_clip(&mut self, seg: u32) -> std::result::Result<Option<u32>, SearchLimit> {
-        if let Some(found) = self.clip_search.get(&seg) {
-            return *found;
+    /// A root always yields the same first clip. Cache its result, including
+    /// the strict cost so repeated edits cannot bypass the document budget.
+    fn first_clip(&mut self, seg: u32) -> Result<ClipSearch> {
+        if let Some(&cached) = self.clip_search.get(&seg) {
+            self.budget = self.budget.checked_sub(cached.expansion_cost).ok_or_else(|| traversal_error(EXPANSION_LIMIT, seg))?;
+            return Ok(cached);
         }
-        let mut spent = 0;
-        let found = if self.search_budget == 0 {
+        let before = self.budget;
+        let result = if self.strict {
+            Ok(self.strict_clip(seg, &mut Vec::new())?)
+        } else if self.search_budget == 0 {
             Err(SearchLimit)
         } else {
             let visits = MAX_CLIP_SEARCH_VISITS.min(self.search_budget);
             let pending = MAX_CLIP_SEARCH_PENDING.min(self.search_budget);
-            self.first_clip_within(seg, visits, pending, &mut spent)
+            let mut spent = 0;
+            let found = self.first_clip_within(seg, visits, pending, &mut spent);
+            self.search_budget = self.search_budget.saturating_sub(spent);
+            found
         };
-        self.search_budget = self.search_budget.saturating_sub(spent);
+        let found = ClipSearch { result, expansion_cost: before.saturating_sub(self.budget) };
         self.clip_search.insert(seg, found);
-        found
+        Ok(found)
     }
 
     /// `spent` receives the visits plus queued references the search used.
@@ -424,12 +553,15 @@ impl R<'_, '_> {
             match &self.class(seg) {
                 b"SCLP" => return Ok(Some(seg)),
                 b"SEQU" => {
-                    let comps = self.refs(seg, "OMFI:SEQU:Components");
+                    let mut remaining = max_pending.saturating_sub(*queued);
+                    let comps =
+                        refs(self.c, seg, "OMFI:SEQU:Components", self.strict, Some((&mut remaining, "clip search limit"))).map_err(|_| {
+                            // A rejected queue must still exhaust this search's allowance.
+                            *queued = max_pending;
+                            SearchLimit
+                        })?;
                     // sequences may share one component list, so queued references grow with expansions, not visits
                     *queued = queued.saturating_add(comps.len());
-                    if *queued > max_pending {
-                        return Err(SearchLimit);
-                    }
                     todo.extend(comps.into_iter().rev());
                 }
                 _ => {}
@@ -438,47 +570,105 @@ impl R<'_, '_> {
         Ok(None)
     }
 
-    fn resolve(&mut self, id: Uid, track: u32, start: Tick, master: Option<String>, depth: usize) -> Option<(usize, Tick)> {
+    fn source_clip(&mut self, seg: u32, master: bool) -> Result<Option<u32>> {
+        match self.first_clip(seg)?.result {
+            Ok(clip) => Ok(clip),
+            Err(SearchLimit) => {
+                if master {
+                    self.report.warn("a master mob is too large to search for its source clip (imported as a gap)");
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    // Strict traversal counts every occurrence, including paths shared by
+    // several parents. A visited set would hide cycles and repeated work.
+    fn strict_clip(&mut self, seg: u32, path: &mut Vec<u32>) -> Result<Option<u32>> {
+        self.visit(seg)?;
+        check_path(seg, path)?;
+        path.push(seg);
+        let mut clip = None;
+        match &self.class(seg) {
+            b"SCLP" => clip = Some(seg),
+            b"SEQU" => {
+                let components = self.expansion_refs(seg, "OMFI:SEQU:Components")?;
+                for c in components {
+                    clip = self.strict_clip(c, path)?;
+                    if clip.is_some() {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+        path.pop();
+        Ok(clip)
+    }
+
+    fn source_timecode(&mut self, seg: u32, rate: (i64, i64)) -> Result<Option<(i64, FrameRate)>> {
+        let Some(clip) = self.source_clip(seg, false)? else { return Ok(None) };
+        let Some(tape) = self.uid(clip, "OMFI:SCLP:SourceID").and_then(|id| self.mobs.get(&id)).copied() else { return Ok(None) };
+        let slots = self.expansion_refs(tape, "OMFI:MOBJ:Slots")?;
+        for s in slots {
+            let Some(g) = self.r#ref(s, "OMFI:MSLT:Segment")? else { continue };
+            if self.class(g) != *b"TCCP" {
+                continue;
+            }
+            let start_tc = self.i32(g, "OMFI:TCCP:Start").unwrap_or(0);
+            let fps = self.u16(g, "OMFI:TCCP:FPS").unwrap_or(25);
+            let tcr = self
+                .rational(s, "OMFI:MSLT:EditRate")
+                .filter(|r| r.0 > 0 && r.1 > 0)
+                .map(|r| FrameRate::new(r.0, r.1))
+                .unwrap_or_else(|| FrameRate::new(fps.max(1) as i64, 1));
+            let off = units_to_ticks(self.i32(clip, "OMFI:SCLP:StartTime").unwrap_or(0), rate.0, rate.1);
+            return Ok(Some((start_tc.saturating_add(tcr.frame_at(off)), tcr)));
+        }
+        Ok(None)
+    }
+
+    fn resolve(&mut self, id: Uid, track: u32, start: Tick, master: Option<String>, depth: usize) -> Result<Option<(usize, Tick)>> {
         if depth > 16 {
-            return None;
+            if !self.strict {
+                return Ok(None);
+            }
+            let object = self.mobs.get(&id).map(u32::to_string).unwrap_or_else(|| format!("UID {id:02x?}"));
+            return Err(traversal_error("source chain exceeds depth limit (16 edges)", object));
         }
         let Some(&mob) = self.mobs.get(&id) else {
             self.report.warn("a clip references a mob that is not in the file (imported as a gap)");
-            return None;
+            return Ok(None);
         };
-        let slot = self.slot_of(mob, track)?;
+        let Some(slot) = self.slot_of(mob, track)? else { return Ok(None) };
         let rate = self.rational(slot, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0).unwrap_or((48_000, 1));
-        let seg = self.r#ref(slot, "OMFI:MSLT:Segment")?;
+        let Some(seg) = self.r#ref(slot, "OMFI:MSLT:Segment")? else { return Ok(None) };
         match &self.class(mob) {
             b"MMOB" => {
                 let key = master.unwrap_or_else(|| id.iter().map(|b| format!("{b:02x}")).collect());
-                let clip = match self.first_clip(seg) {
-                    Ok(c) => c?,
-                    Err(SearchLimit) => {
-                        self.report.warn("a master mob is too large to search for its source clip (imported as a gap)");
-                        return None;
-                    }
-                };
+                let Some(clip) = self.source_clip(seg, true)? else { return Ok(None) };
                 let inner = units_to_ticks(self.i32(clip, "OMFI:SCLP:StartTime").unwrap_or(0), rate.0, rate.1);
-                let next = self.uid(clip, "OMFI:SCLP:SourceID")?;
-                let next_track = self.u32(clip, "OMFI:SCLP:SourceTrackID")?;
+                let Some(next) = self.uid(clip, "OMFI:SCLP:SourceID") else { return Ok(None) };
+                let Some(next_track) = self.u32(clip, "OMFI:SCLP:SourceTrackID") else { return Ok(None) };
                 let name = self.string(mob, "OMFI:MOBJ:Name");
-                let r = self.resolve(next, next_track, start + inner, Some(key), depth + 1)?;
-                if let Some(n) = name {
-                    self.doc.sources[r.0].name = n;
+                let Some(r) = self.resolve(next, next_track, start + inner, Some(key), depth + 1)? else { return Ok(None) };
+                if let Some(n) = name
+                    && let Some(source) = self.doc.sources.get_mut(r.0)
+                {
+                    source.name = n;
                 }
-                Some(r)
+                Ok(Some(r))
             }
             b"SMOB" => {
-                let desc = self.r#ref(mob, "OMFI:SMOB:MediaDescription")?;
+                let Some(desc) = self.r#ref(mob, "OMFI:SMOB:MediaDescription")? else { return Ok(None) };
                 let sr = self.rational(desc, "OMFI:MDFL:SampleRate");
                 if sr.is_none() && !self.media.contains_key(&id) {
-                    return None; // a tape / physical source
+                    return Ok(None); // a tape / physical source
                 }
                 let key = master.unwrap_or_else(|| id.iter().map(|b| format!("{b:02x}")).collect());
                 let skey = (id, track, key.clone());
                 if let Some(&i) = self.sources.get(&skey) {
-                    return Some((i, start));
+                    return Ok(Some((i, start)));
                 }
                 let file_rate = sr.filter(|r| r.0 > 0 && r.1 > 0).unwrap_or(rate);
                 let length = units_to_ticks(self.i32(desc, "OMFI:MDFL:Length").unwrap_or(0), file_rate.0, file_rate.1);
@@ -487,7 +677,7 @@ impl R<'_, '_> {
                     .or_else(|| craft_audio::essence_pcm::parse_aiff(&summary))
                     .map(|(_, ch, sr, bits)| (ch as u32, sr, bits));
                 let mut path = None;
-                for l in self.refs(desc, "OMFI:MDES:Locator") {
+                for l in self.expansion_refs(desc, "OMFI:MDES:Locator")? {
                     let p = match &self.class(l) {
                         b"UNXL" => self.string(l, "OMFI:UNXL:PathName"),
                         b"DOSL" => self.string(l, "OMFI:DOSL:PathName"),
@@ -501,31 +691,11 @@ impl R<'_, '_> {
                         break;
                     }
                 }
-                let sound_slots = self.refs(mob, "OMFI:MOBJ:Slots").len();
+                let sound_slots = self.expansion_refs(mob, "OMFI:MOBJ:Slots")?.len();
                 let (file_channels, sample_rate, bits) = fmt.unwrap_or((1, file_rate.0 as u32, 16));
                 let channel = (file_channels > 1 && sound_slots > 1).then(|| track.saturating_sub(1).min(file_channels - 1));
                 // timecode of the physical source
-                let first = self.first_clip(seg).ok().flatten();
-                let tc = first.and_then(|clip| {
-                    let tid = self.uid(clip, "OMFI:SCLP:SourceID")?;
-                    let tape = *self.mobs.get(&tid)?;
-                    let (start_tc, fps, trate) = self.refs(tape, "OMFI:MOBJ:Slots").into_iter().find_map(|s| {
-                        let g = self.r#ref(s, "OMFI:MSLT:Segment")?;
-                        (self.class(g) == *b"TCCP").then(|| {
-                            (
-                                self.i32(g, "OMFI:TCCP:Start").unwrap_or(0),
-                                self.u16(g, "OMFI:TCCP:FPS").unwrap_or(25),
-                                self.rational(s, "OMFI:MSLT:EditRate"),
-                            )
-                        })
-                    })?;
-                    let tcr = trate
-                        .filter(|r| r.0 > 0 && r.1 > 0)
-                        .map(|r| FrameRate::new(r.0, r.1))
-                        .unwrap_or_else(|| FrameRate::new(fps.max(1) as i64, 1));
-                    let off = units_to_ticks(self.i32(clip, "OMFI:SCLP:StartTime").unwrap_or(0), rate.0, rate.1);
-                    Some((start_tc + tcr.frame_at(off), tcr))
-                });
+                let tc = self.source_timecode(seg, rate)?;
                 let mut s = Source {
                     key,
                     name: self.string(mob, "OMFI:MOBJ:Name").unwrap_or_default(),
@@ -561,15 +731,18 @@ impl R<'_, '_> {
                 let i = self.doc.sources.len();
                 self.doc.sources.push(s);
                 self.sources.insert(skey, i);
-                Some((i, start))
+                Ok(Some((i, start)))
             }
             _ => {
                 self.report.warn("nested OMF compositions are not supported (imported as gaps)");
-                None
+                Ok(None)
             }
         }
     }
 }
+
+#[cfg(test)]
+mod strict_tests;
 
 #[cfg(test)]
 mod tests {
@@ -603,6 +776,7 @@ mod tests {
             media: HashMap::new(),
             doc: Document::default(),
             sources: HashMap::new(),
+            strict: false,
             budget: 0,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
@@ -659,7 +833,7 @@ mod tests {
         list(&mut w, head, "OMFI:HEAD:PrimaryMobs", &[cm]);
         let bytes = w.finish();
         let mut report = Report::default();
-        read_with_budget(&bytes, &mut report, 50).unwrap();
+        read_with_budget(&bytes, &mut report, 50, false).unwrap();
         assert!(report.mentions(BUDGET_WARNING), "slots with no segment cost nothing before");
     }
 
@@ -679,14 +853,15 @@ mod tests {
             media: HashMap::new(),
             doc: Document::default(),
             sources: HashMap::new(),
+            strict: false,
             budget: 0,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
         };
-        let first = r.first_clip(s).ok();
+        let first = r.first_clip(s).unwrap().result.ok();
         assert!(matches!(first, Some(Some(_))));
         assert_eq!(r.clip_search.len(), 1);
-        assert_eq!(r.first_clip(s).ok(), first);
+        assert_eq!(r.first_clip(s).unwrap().result.ok(), first);
         assert_eq!(r.clip_search.len(), 1);
     }
 
@@ -706,14 +881,14 @@ mod tests {
         list(&mut w, head, "OMFI:HEAD:PrimaryMobs", &[cm; 200]);
         let bytes = w.finish();
         let mut report = Report::default();
-        let doc = read_with_budget(&bytes, &mut report, 50).unwrap();
+        let doc = read_with_budget(&bytes, &mut report, 50, false).unwrap();
         let tracks: usize = doc.compositions.iter().map(|c| c.tracks.len()).sum();
         assert!(tracks <= 50, "{tracks} tracks from a budget of 50");
         assert!(doc.compositions.len() <= 2, "{} compositions", doc.compositions.len());
         assert!(report.has_warnings());
     }
 
-    fn with_reader<T>(bytes: &[u8], budget: usize, search_budget: usize, f: impl FnOnce(&mut R) -> T) -> (T, Report) {
+    pub(super) fn with_reader<T>(bytes: &[u8], budget: usize, search_budget: usize, f: impl FnOnce(&mut R) -> T) -> (T, Report) {
         let c = Container::open(bytes).unwrap();
         let mut report = Report::default();
         let mut r = R {
@@ -724,6 +899,7 @@ mod tests {
             media: HashMap::new(),
             doc: Document::default(),
             sources: HashMap::new(),
+            strict: false,
             budget,
             clip_search: HashMap::new(),
             search_budget,
@@ -743,7 +919,7 @@ mod tests {
         }
         list(&mut w, chain[32], "OMFI:SEQU:Components", &[deep; 1000]);
         let bytes = w.finish();
-        let (items, report) = with_reader(&bytes, 100, MAX_DOCUMENT_SEARCH_WORK, |r| r.segment(chain[0], (48_000, 1), 0));
+        let (items, report) = with_reader(&bytes, 100, MAX_DOCUMENT_SEARCH_WORK, |r| r.segment(chain[0], (48_000, 1), &mut Vec::new()).unwrap());
         assert!(items.len() <= 100, "{} items from a budget of 100", items.len());
         assert!(report.mentions(BUDGET_WARNING));
     }
@@ -760,10 +936,11 @@ mod tests {
             list(&mut w, root, "OMFI:SEQU:Components", &[shared]);
         }
         let bytes = w.finish();
-        let (results, _) = with_reader(&bytes, 0, 500, |r| roots.iter().map(|&root| r.first_clip(root)).collect::<Vec<_>>());
+        let (results, _) = with_reader(&bytes, 0, 500, |r| roots.iter().map(|&root| r.first_clip(root).unwrap().result).collect::<Vec<_>>());
         assert!(matches!(results[0], Ok(None)), "the first search fits");
         assert!(results.iter().any(|r| r.is_err()), "later searches run out of the shared budget");
-        let (results, _) = with_reader(&bytes, 0, MAX_DOCUMENT_SEARCH_WORK, |r| roots.iter().map(|&root| r.first_clip(root)).collect::<Vec<_>>());
+        let (results, _) =
+            with_reader(&bytes, 0, MAX_DOCUMENT_SEARCH_WORK, |r| roots.iter().map(|&root| r.first_clip(root).unwrap().result).collect::<Vec<_>>());
         assert!(results.iter().all(|r| matches!(r, Ok(None))));
     }
 }
