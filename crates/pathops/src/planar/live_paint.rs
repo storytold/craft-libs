@@ -655,7 +655,7 @@ fn find_gaps_with_work(
     report.searched = true;
     let (tracks, grid, eps) = gap_tracks(shapes, max_gap, entries);
     let [closed_left, loose_left] = left;
-    match closed_gaps(&tracks, grid.as_ref(), max_gap, eps, closed_left) {
+    match closed_gaps(&tracks, grid.as_ref(), max_gap, closed_contact(eps), closed_left) {
         Ok(gaps) => report.gaps = gaps,
         Err(e) if checked => return Err(e),
         Err(TooManyPieces) => report.closed_limited = true,
@@ -708,17 +708,24 @@ fn repeated_closed_segments_can_match_after_a_different_start() {
 
 /// The subpaths of `shapes` as [`find_gaps`] searches them, a grid of their segments when any of
 /// them is open (holding at most `entries` cell listings), and the distance within which two points
-/// count as one: at least [`gap_contact`] of the finest sweep, as the map joins outlines nearer
-/// than that.
+/// count as one, for a loose end. Closed contours count as one within [`closed_contact`] of it.
 fn gap_tracks(shapes: &[Shape], max_gap: f64, entries: usize) -> (Vec<Track>, Option<SegGrid>, f64) {
     let tracks: Vec<Track> = shapes.iter().flat_map(|s| &s.path.subpaths).filter_map(Track::new).collect();
-    let eps = (max_gap * 1e-4).max(gap_contact(1e-6));
+    let eps = (max_gap * 1e-4).max(1e-6);
     // The finest grid cells are as wide as the gap, or 1/4096 of the art where that is wider.
     let grid = tracks.iter().any(|t| !t.closed).then(|| {
         let bounds = tracks.iter().map(|t| t.bounds).reduce(|a, b| a.union(b)).unwrap_or_default();
         SegGrid::new(&tracks, bounds.origin(), max_gap.max(bounds.width().max(bounds.height()) / 4096.0), entries)
     });
     (tracks, grid, eps)
+}
+
+/// The distance within which two closed contours count as touching, where a loose end counts as
+/// joined within `eps`: at least [`gap_contact`] of the finest sweep, as the map joins contours
+/// nearer than that. A loose end that near a path still gets a bridge: callers match the ends of
+/// paths themselves, and the map does not move the ends of short segments.
+fn closed_contact(eps: f64) -> f64 {
+    eps.max(gap_contact(1e-6))
 }
 
 /// The gap search of [`gap_search_work`] with a grid of at most `entries` cell listings, and the
@@ -790,7 +797,7 @@ pub(super) fn contact_work(shapes: &[Shape], p: Point, max_gap: f64) -> Result<(
     let (tracks, grid, eps) = gap_tracks(shapes, max_gap, GAP_GRID_ENTRIES);
     let Some(grid) = grid else { return Ok((0, 0)) };
     let mut left = CLOSED_GAP_WORK;
-    let places = contacts(&tracks, &grid, p, eps, &mut left)?;
+    let places = contacts(&tracks, &grid, p, closed_contact(eps), &mut left)?;
     Ok((places.len(), CLOSED_GAP_WORK - left))
 }
 

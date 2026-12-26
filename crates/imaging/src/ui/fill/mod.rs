@@ -866,6 +866,11 @@ impl ContentAwareFillWorkspace {
         }
     }
 
+    /// Whether the tool host runs a gesture on the canvas.
+    fn in_gesture(&self, ctx: &Context) -> bool {
+        self.canvas_id.is_some_and(|id| ToolHost::in_gesture(ctx, id))
+    }
+
     /// Cancels the gesture the current tool holds (a stroke, a lasso or a resize, or the Hand's or Zoom's drag)
     /// through the host, and the canvas's own state if the host held none. Without a context (a request between
     /// passes) only the canvas's own state is dropped.
@@ -1048,6 +1053,29 @@ impl FullWindowWorkspace for ContentAwareFillWorkspace {
                 }
             }
             _ => set_serde_field(&mut self.settings, field, value)?,
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the state the ones before it left. A refusal puts back the session, its undo
+    /// and redo steps, the settings, the bar, the tool and the message under the panel as they were before the first, and
+    /// drops the events of the list. A gesture on the canvas goes on. One that a tool of the list ended stays canceled, as
+    /// after any tool switch: a resize or a Zoom drag is back where it began.
+    fn set_json_fields(&mut self, ctx: &Context, source: &Self::Source, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let recorded = (self.session.clone(), self.history.clone(), self.settings.clone(), self.events.clone(), self.error.clone());
+        let bar = (self.tool, self.last_used.clone(), self.options, self.canvas.clone());
+        let held = self.in_gesture(ctx);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                (self.session, self.history, self.settings, self.events, self.error) = recorded;
+                (self.tool, self.last_used, self.options, self.canvas) = bar;
+                if held && !self.in_gesture(ctx) {
+                    // The tool host no longer runs the gesture put back with the canvas: it ends here, and the app hears of it.
+                    self.cancel_gesture(None, CancelReason::Removed);
+                    ctx.request_repaint();
+                }
+                return Err(refusal);
+            }
         }
         Ok(())
     }

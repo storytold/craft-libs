@@ -8,6 +8,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
   The circle left after its half under a rectangle was erased had two anchors 0.007 pt apart there.
+### craft-ui-widgets: a tile grid's scroll bar covers no tile
+
+- The columns of a `TileGrid` with `ColumnRule::Exactly` or `ColumnRule::FillRow` share the width the scroll bar leaves
+  while the grid scrolls. The bar covered the end of the last column, as in the picture library's panel. A grid whose
+  tiles fit takes the whole width, as before, and apps change nothing. Tiles that fit only at the narrower width keep it,
+  with the bar's room empty.
+- `Collection::layout_beside_bar` gives the items step the narrower layout of a collection of your own, and
+  `layout_settled` tells the collection that its rows are placed by it. A collection that does not implement them is laid
+  out as before.
+- Rows that run past a collection's view by half a point or less, as rounding can make them, show no scroll bar.
+
 ### craft-dxf: a table style keeps its true colors
 
 - `TableStyle::read` takes the true colors of a TABLESTYLE for the text (group 420), the fill (421) and the borders
@@ -47,6 +58,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
   opened, or the system passed the focus through another window as it closed, every menu closed with it. Apps change
   nothing.
+- A submenu or another popup window that closes while a native dialog (`FrameInput::external_modal`) is open leaves the
+  focus where it is. It also gives no focus to a minimized window or, on Windows, to one that a minimized owner hides.
+- On Windows, a window that an app opens with egui itself and gives an owner (`ViewportBuilder::with_owner`) counts as
+  hidden while that owner is minimized: a closing popup does not give it the focus, and the palettes it owns hide.
 
 ### craft-ui-contract: a held key toggles something in a list once
 
@@ -70,6 +85,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   circles with two more about its center at 3, 6 and 12 pt. It no longer measures pairs of curves that can't hold a
   bridge. The work limit is unchanged.
 - `FaceMerger` merges the faces beside a thin overlap into one outline when other outlines of the art touch.
+- The gap searches (`find_gaps`, `try_find_gaps`, `find_gaps_with_report`) list a gap from the end of an open path that
+  is longer than 0.000001 and 1/10,000 of the gap length searched for, as they did before outlines that touch got a
+  shared anchor. They left out every such gap up to 0.000014 long.
 
 ### craft-font-manager: the date of a font list comes from craft-i18n instead of chrono
 
@@ -186,12 +204,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A container that fills its width, such as a `Field`, a `NamedPresetRow` or a `FooterBar`, narrows or wraps in a `Row`
   sized from its content (`Row::new()` without `fill_width`) when the row is too short. It kept the width its content
   took in the whole room, and the control beside it ran past the room. A `Row` given its width shares it as before.
+- A column after a picture, such as a `PreviewPane`, in an unwrapped `Row` sized from its content has the room that the
+  picture leaves. It was measured as if the picture took the whole row, so its controls were cut or gone, as the Image
+  choice of the Color Range dialog was.
 
 ### craft-ui-patterns: a refused `ui.dialog.set` list leaves a properties dialog as it was
 
 - When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
   empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
 
+### craft-imaging: a refused `ui.dialog.set` list leaves the full-window workspaces as they were
+
+- When Adaptive Wide Angle, Content-Aware Fill, Filter Gallery, Liquify, Select and Mask or Vanishing Point refuses one
+  field of a list, everything the fields before it changed goes back. Strokes and edits of the list stayed in the session
+  or left undo steps, and what could be redone was lost.
+- The events of the list are dropped. Content-Aware Fill and Select and Mask do not show the limit that refused it.
+  In Content-Aware Fill, Liquify, and Select and Mask, a stroke or drag goes on unless the list picked another tool.
+  If it did, the gesture ends as after any tool switch. In Vanishing Point, a drag under way always goes on.
 ### Dialogs: a refused `ui.dialog.set` list leaves the other hosted dialogs as they were
 
 - When one of these dialogs refuses a field of a list, everything the fields before it changed goes back: Create Shape,
@@ -219,6 +248,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a conjunct (क्ष), a half form, a reph or a consonant with a nukta. An app that writes new text in such a font can use
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
+
+### craft-font-catalog, craft-font-manager: a family's names keep their languages, and Traditional Chinese its own
+
+- The font picker shows a family's name in the script of the interface. A Traditional Chinese interface showed the
+  Simplified name of a font that listed it first under another tag (`zh-SG` before `zh-MO`), and a Latin Serbian one
+  the Cyrillic name. Without a name in that script the picker still shows the language's other name.
+- `FaceInfo::localized_families` also lists a language in which the name equals `FaceInfo::family`, except English, so
+  an app can tell it from a language the font has no name in. A language that only repeats the English legacy name of
+  one weight (`Roboto Light`) is listed with the family name. An app that reads the list as names that differ from the
+  family compares each with `FaceInfo::family`.
+- A legacy name stays out of the list when the typographic records name the family in the same language under another
+  region (`de-AT` beside `de-DE`) or in its usual script without naming it (`sr-RS` beside
+  `sr-Cyrl-RS`). Simplified and Traditional Chinese count as two languages, and so does a language in a region that
+  writes it in another script (`sr-ME` beside `sr-RS`).
 
 ### craft-host: background jobs have a larger stack
 
@@ -359,6 +402,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `tree::check_text` counts a style sheet of the caller's own too, and `craft_pdf::write::svg` uses it. An embedded SVG
   left out for this counts in `ImageUsage::svg_resource_limit_images`.
 - `paths::import` and `tree` read a style sheet of many at-rules once.
+
+### craft-doc: several layers of a `.pcraft` document from one opened bundle
+
+- With `pcraft-pixels`, `PcraftLayers::open` opens a bundle and reads its manifest once, and `layer_rgba` then reads one
+  layer at a time. One set of `Limits` covers the manifest and every layer read, so an app that combines layers can cap
+  the bytes read for the whole document with `max_total`. `pcraft_layer_rgba` opens the bundle again on every call.
+- `Masks::Enabled` leaves out a layer mask that is turned off without reading its pixels.
+- `PcraftLayers::open_with_cancel` takes one cancellation callback for the opening and every read.
+- Every call that reads a `.pcraft` bundle opens its ZIP archive once. It opened the archive twice before.
 
 ### craft-svg: the checks before parsing read a damaged document type once
 
@@ -1088,6 +1140,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In an open `CellGrid` cell, Shift+arrows that ended where they began, then Backspace, used to leave the deleted stretch
   marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
   character.
+
+### craft-font-store: a withdrawn font stays withdrawn when the ledger could not be saved after it
+
+- When `withdraw` or `remove_family` deleted a family's copies in the OS user font folder but could not save
+  `os-fonts.json` without them, the next update or reinstall of the family made the copies again. The ledger now lists
+  the files with `withdrawing: true` before the copies are deleted, and such an update makes no copies. The version of
+  `os-fonts.json` is still 1, and an earlier build reads the file and ignores the new field.
+- A change that would save `os-fonts.json` larger than the 16 MiB the store reads now gives `Error::Ledger` and leaves
+  the file as it is.
+- `withdraw` and `remove_family` give `Error::Io` when a copy can't be read, and the family stays available. Before, that
+  copy was left in place and dropped from `os-fonts.json`.
 
 ### craft-font-store, craft-font-manager: font previews load again after their threads could not start
 
