@@ -4,19 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-theme: a Charcoal built-in theme
-
-- New built-in `craft.charcoal`, dark only, with a `filmcraft` section: one flat dark grey with near-black panel gaps,
-  three text levels that are easy to tell apart and a blue accent. There are now eighteen built-in themes with 29 mode
-  variants. An app that lists every built-in shows it after it moves its `rev`; no other theme changes.
-- Its focus line is a light blue that reads on a focused accent button. A video editor's playhead is drawn in
-  `line.focus`, so it is that light blue too.
-
-### craft-timeline: lit clip edges
-
-- An app that sets the new `ClipEdges::Lit` env value gets a faded hairline round each clip, in `text.on_picture`. The
-  default, `ClipEdges::Flush`, paints as before.
-
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
@@ -2671,6 +2658,19 @@ Breaking (migrate as shown):
   buffers, where `Bands::reader` ends the process. `JpegBands` and `craft-video`'s MJPEG decoder use it.
 - Converting an `Image` through floating point no longer makes two `f32` copies of the whole picture. The bytes it
   returns are the same.
+
+### craft-theme: a Charcoal built-in theme
+
+- New built-in `craft.charcoal`, dark only, with a `filmcraft` section: one flat dark grey with near-black panel gaps,
+  three text levels that are easy to tell apart and a blue accent. There are now eighteen built-in themes with 29 mode
+  variants. An app that lists every built-in shows it after it moves its `rev`; no other theme changes.
+- Its focus line is a light blue that reads on a focused accent button. A video editor's playhead is drawn in
+  `line.focus`, so it is that light blue too.
+
+### craft-timeline: lit clip edges
+
+- An app that sets the new `ClipEdges::Lit` env value gets a faded hairline round each clip, in `text.on_picture`. The
+  default, `ClipEdges::Flush`, paints as before.
 
 ### craft-image-codecs, craft-jpeg: JPEG headers are read in linear time, and past stray bytes
 
