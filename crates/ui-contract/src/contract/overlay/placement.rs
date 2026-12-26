@@ -5,11 +5,13 @@ use super::opener::{Opener, Opening, opener_anchor};
 use super::place::{Anchor, FloatPlace, OverlayFit, Place, ViewportShare};
 use super::props::Overlay;
 use crate::runtime::egui::areas::{self};
+use crate::runtime::egui::{pass, repaint};
 use crate::runtime::env::{Env, PopupRegion};
 use crate::runtime::memory::MemoryStage;
 use crate::runtime::overlay::{self};
 use craft_behavior::OwnerClass;
-use craft_behavior::overlay::{PlaceRequest, Side, place, place_with_horizontal_fallback};
+use craft_behavior::overlay::{PlaceRequest, Placement, Side, place, place_with_horizontal_fallback};
+use egui::emath::GuiRounding as _;
 use egui::{Context, Id, Pos2, Rect};
 
 /// The anchor of `overlay` in screen space: the opener's rect through the opener's own layer, else `own` (the
@@ -326,6 +328,70 @@ pub(crate) fn content_room(overlay: &Overlay, covers: bool, bounds: Rect, kept: 
     if vertical { egui::Vec2::new(preferred.x, preferred.y.max(other.y)) } else { egui::Vec2::new(preferred.x.max(other.x), preferred.y) }
 }
 
+/// The room a body has when its layer stands off the rect it avoids: `room` (`content_room` for its anchor) less what the
+/// rect takes. `None` when the rect takes nothing or leaves less than half of `room`. `content` gives `content_room` for
+/// another anchor.
+fn room_off_avoided(overlay: &Overlay, anchor: Rect, room: egui::Vec2, content: impl Fn(Rect) -> egui::Vec2) -> Option<egui::Vec2> {
+    let Place::Anchored { side, avoid: Some(avoid), .. } = &overlay.place else { return None };
+    let (vertical, reach) = (is_vertical(*side), anchor.union(*avoid));
+    let (across, down) = if vertical { (anchor, reach) } else { (reach, anchor) };
+    let off = content(Rect::from_x_y_ranges(across.x_range(), down.y_range()));
+    let (left, whole) = (along(*side, off), along(*side, room));
+    if left >= whole || left < whole / 2.0 {
+        return None;
+    }
+    Some(rounded_along(*side, if vertical { egui::vec2(room.x, left) } else { egui::vec2(left, room.y) }))
+}
+
+const fn is_vertical(side: Side) -> bool {
+    matches!(side, Side::Above | Side::Below)
+}
+
+/// The part of `size` on the axis a layer on `side` hangs along.
+const fn along(side: Side, size: egui::Vec2) -> f32 {
+    if is_vertical(side) { size.y } else { size.x }
+}
+
+/// `room` rounded down, along the axis a layer on `side` hangs along, to a step egui rounds a size to, so the rounded size
+/// of a body that fills it is not larger than the room.
+fn rounded_along(side: Side, room: egui::Vec2) -> egui::Vec2 {
+    let rounded = |room: f32| (room - TOUCHING).floor_ui().max(0.0);
+    if is_vertical(side) { egui::vec2(room.x, rounded(room.y)) } else { egui::vec2(rounded(room.x), room.y) }
+}
+
+/// A body this much smaller than its room fills it: its size is rounded to a fraction of a point.
+const ROUNDED: f32 = 0.05;
+
+/// An overlap no deeper than this is two edges that meet, rounded, as `craft_behavior::overlay` places by.
+const TOUCHING: f32 = 0.01;
+
+/// The room of a layer without a measured size in the place `placed` it took for `request`, where `room` is left: the size
+/// its body takes in it is the one the layer is placed by next pass. A body that filled the room beside the anchor and
+/// covers the rect the layer avoids is laid out again in the room off that rect (`off_avoided`).
+fn unmeasured_room(
+    ctx: &Context,
+    request: &PlaceRequest,
+    placed: &Placement,
+    room: egui::Vec2,
+    off_avoided: impl Fn() -> Option<egui::Vec2>,
+    memory: &mut LayerMemory,
+) -> egui::Vec2 {
+    if placed.anchor != request.anchor {
+        // A body that fits here keeps the room it takes.
+        return rounded_along(placed.side, room).max(request.size.min(room));
+    }
+    if memory.off_avoided.is_none() {
+        let fills = along(placed.side, request.size) >= along(placed.side, room) - ROUNDED;
+        let covers = request.avoid.is_some_and(|avoid| avoid.intersect(placed.rect).size().min_elem() > TOUCHING);
+        if !fills || !covers || off_avoided().is_none() {
+            return room;
+        }
+        memory.off_avoided = Some(request.anchor);
+        repaint::request_next_frame(ctx, pass::current_viewport(ctx));
+    }
+    off_avoided().unwrap_or(room)
+}
+
 /// Where the layer goes and the room its body has there.
 pub(super) struct Placed {
     pub(super) at: Pos2,
@@ -347,7 +413,8 @@ pub(super) struct Placed {
 /// content fits there or that side is the larger. A layer that `covers` its anchor ([`layer_covers_anchor`]) and fits
 /// neither side keeps its height within the bounds and slides over the anchor. Before its size is known (a popup's
 /// first, hidden pass) it takes no side and its body is offered `content_room`, so the size it measures decides the
-/// side.
+/// side. A body that fills that room and covers the rect it avoids is offered the room off the rect from then on, while
+/// its anchor stays where it is ([`LayerMemory::off_avoided`]).
 pub(super) fn placement(
     ctx: &Context,
     layer: &Layer<'_>,
@@ -363,19 +430,22 @@ pub(super) fn placement(
     match &layer.overlay.place {
         Place::Anchored { side, align, flips_across, offset, clear, avoid, .. } => {
             memory.forget_top();
+            memory.off_avoided = memory.off_avoided.filter(|at| *at == anchor);
             let kept = off_edge(layer.overlay, layer_bounds(layer, bounds), anchor, layer.env.tokens.space.pad.regular);
+            let content = |anchor: Rect| content_room(layer.overlay, covers, bounds, kept, anchor, rtl, gap);
+            let off_avoided = || room_off_avoided(layer.overlay, anchor, content(anchor), content);
             let Some(size) = size else {
-                let room = content_room(layer.overlay, covers, bounds, kept, anchor, rtl, gap);
+                let off = memory.off_avoided.and_then(|_| off_avoided());
+                let room = off.unwrap_or_else(|| content(anchor));
                 return Placed { at: anchor.left_bottom().clamp(kept.min, kept.max), side: None, asked: None, room };
             };
             // The side taken in an earlier pass is the preferred one while the layer stays open and asks for the same side:
             // it stays while the content fits there or that side is the larger, so a size measured later (a body that
             // grew) still flips it. A host that asks for another side gets that side's placement.
-            let vertical = |side| matches!(side, Side::Above | Side::Below);
             let taken = overlay::entry(ctx, layer.id)
                 .filter(|entry| entry.asked == Some(*side))
                 .and_then(|entry| entry.side)
-                .filter(|taken| vertical(*taken) == vertical(*side))
+                .filter(|taken| is_vertical(*taken) == is_vertical(*side))
                 .unwrap_or(*side);
             let request = PlaceRequest::new(anchor, size, kept)
                 .side(taken)
@@ -395,6 +465,7 @@ pub(super) fn placement(
             let mut most = request.kept(Some(placed.side)).size(cap).avoid(None);
             most.anchor = placed.anchor;
             let room = place(&most).size;
+            let room = if layer.size.is_some() { room } else { unmeasured_room(ctx, &request, &placed, room, off_avoided, memory) };
             Placed { at: placed.rect.min, side: Some(placed.side), asked: Some(*side), room }
         }
         Place::Float(float) => {

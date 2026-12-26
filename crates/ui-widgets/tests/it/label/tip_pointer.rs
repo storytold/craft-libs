@@ -2,20 +2,26 @@
 //! control and whose body reaches past it.
 
 use super::kit::PlainStyle;
+use crate::menu::above_palettes::Floating;
+use craft_host::target::{Backend, Caps, Os, ShellInfo};
 use craft_i18n::Direction;
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::{DELAY, TipStyle};
-use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Show as _, TooltipAt, TooltipSpec};
+use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Show as _, ShowContainer as _, TooltipAt, TooltipSpec};
+use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::cursor::PointerExtent;
 use craft_ui::runtime::env::Scale;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::layout::allocate;
 use craft_ui::testing::pointer::moved;
+use craft_ui::testing::windows::FakeSystem;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui_test_kit::windows::Windows;
 use egui::emath::TSTransform;
-use egui::{Key, LayerId, Modifiers, Pos2, Rect, Response, Shape, UiBuilder, Vec2};
+use egui::{Key, LayerId, Modifiers, Pos2, Rect, Response, Shape, UiBuilder, Vec2, ViewportInfo};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 const WINDOW: Vec2 = Vec2::new(600.0, 400.0);
 const BUTTON: Vec2 = Vec2::new(24.0, 24.0);
@@ -118,6 +124,96 @@ fn a_tooltip_under_the_pointer_offers_its_body_the_room_left_there() {
     assert!((body.top() - pointer.bottom()).abs() < 1.0, "under the pointer: {body:?} {pointer:?}");
     assert!(body.bottom() <= WINDOW.y + 0.5, "no more room than the window has there: {body:?}");
     assert!(body.height() >= BODY.y, "room for the body it has: {body:?}");
+}
+
+/// Where the body of the tooltip of `button` lies once the pointer rested on the button at `at`: as tall as `height` says
+/// for the room it is offered.
+fn body_beside(button: Rect, at: Pos2, height: fn(f32) -> f32) -> Rect {
+    let body = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&body);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Button::new("S").show_at_with_tip(ui, button, |ui| {
+            let size = Vec2::new(80.0, height(ui.available_height()));
+            seen.set(allocate(ui, size));
+        });
+    });
+    let extent = PointerExtent::new(LARGE, Vec2::ZERO).expect("a pointer with a size");
+    fixture.window(WINDOW).root_value(extent).settle();
+    fixture.frame(vec![moved(at)]).advance(DELAY).settle();
+    body.get()
+}
+
+/// A body as tall as its room is offered the room past the pointer, so it stands there. One whose own height is more than
+/// that room, one that would get less than half of its room there and one the pointer does not reach stay at the control
+/// with the room they have beside it.
+#[trial]
+fn a_tooltip_as_tall_as_its_room_stands_clear_of_the_pointer() {
+    // The room under the control is the larger one.
+    let button = button_at(Pos2::new(MIDDLE.x, 100.0));
+    for aside in [Vec2::ZERO, Vec2::new(0.0, 0.45)] {
+        let at = button.center() + aside;
+        let filled = body_beside(button, at, |room| room);
+        assert!(!covered(filled, at, LARGE), "pointer at {at:?}: {filled:?}");
+        let left = WINDOW.y - (at.y + LARGE.y);
+        assert!((filled.height() - left).abs() <= 1.0, "it fills the room of {left} under the pointer: {filled:?}");
+    }
+
+    // A point less than the room under the control.
+    let tall = body_beside(button, button.center(), |room| room.min(287.0));
+    assert!((tall.top() - button.bottom()).abs() < 1.0, "whole at the control only: {tall:?}");
+    assert_eq!(tall.height(), 287.0);
+
+    let wide = Rect::from_min_max(Pos2::new(200.0, button.top()), Pos2::new(400.0, button.bottom()));
+    let aside = body_beside(wide, Pos2::new(380.0, wide.center().y), |room| room);
+    assert!((aside.height() - (WINDOW.y - wide.bottom())).abs() < 1.0, "the pointer is beside it, so it keeps its room: {aside:?}");
+
+    let long = Rect::from_min_max(Pos2::new(MIDDLE.x, 10.0), Pos2::new(MIDDLE.x + BUTTON.x, 340.0));
+    let short = body_beside(long, long.center_bottom() - Vec2::Y, |room| room);
+    assert!((short.height() - (WINDOW.y - long.bottom())).abs() < 1.0, "it keeps the room under the control: {short:?}");
+}
+
+/// The same body in a palette, whose tooltips show in a window of their own.
+#[trial]
+fn a_palettes_tooltip_as_tall_as_its_room_stands_clear_of_the_pointer() {
+    // The room under the palette's button is the larger one.
+    let palette = Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0));
+    let button = button_at(Pos2::new(30.0, 30.0));
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        let main = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+        windows.root_info(ViewportInfo { focused: Some(false), inner_rect: main, ..ViewportInfo::default() });
+        let place = Some(palette);
+        windows.child_info(ViewportInfo { focused: Some(true), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
+        let shown = Cell::new(None);
+        let frame = |events| {
+            windows.frame(vec![], events, |ui| {
+                Floating::palette().show(ui, |ui, _| {
+                    // The window is as large as its content, and a control shown at a rect takes no room in it.
+                    allocate(ui, palette.size());
+                    let _ = Button::new("S").show_at_with_tip(ui, button, |ui| {
+                        let room = ui.available_height();
+                        allocate(ui, Vec2::new(80.0, room));
+                        shown.set(Some(ui.ctx().viewport_id()));
+                    });
+                });
+            })
+        };
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        frame(vec![moved(button.center())]);
+        // The kit runs sixty frames a second.
+        for _ in 0..(DELAY * 60.0) as usize + 40 {
+            frame(vec![]);
+        }
+        let window = shown.get().expect("a rest shows the tooltip");
+        let tip = windows.facts(window).inner_rect.expect("the tooltip has a window");
+        // The standard arrow and hand, on the desktop.
+        let at = button.center() + palette.min.to_vec2();
+        assert!(!covered(tip, at, Vec2::new(16.0, 24.0)), "{os:?}, pointer at {at:?}: {tip:?}");
+        assert!(tip.top() > at.y && tip.height() > 400.0, "{os:?}: it fills the room under the pointer: {tip:?}");
+    }
 }
 
 #[trial]

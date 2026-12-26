@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a tooltip as tall as its room stands clear of the pointer
+
+- A rich tooltip body that takes all the room it is offered and lies under the mouse pointer is laid out again in the room
+  past the pointer, also in a palette's own tooltip window. It stayed at the control, partly covered. A body that would
+  get less than half of its room there stays at the control, as before, and so does one whose own height is more than the
+  room past the pointer. No call changes.
+
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes

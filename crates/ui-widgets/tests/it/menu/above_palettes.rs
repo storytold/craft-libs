@@ -22,7 +22,7 @@ use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2, ViewportCommand, ViewportId,
 /// A floating palette in a window of its own.
 #[derive(craft_ui::contract::Component)]
 #[component(container)]
-pub(super) struct Floating {
+pub(crate) struct Floating {
     #[common]
     common: Common,
     #[container]
@@ -31,7 +31,7 @@ pub(super) struct Floating {
 
 impl Floating {
     /// The palette of the trials here: a tool window titled `palette`.
-    pub(super) fn palette() -> Self {
+    pub(crate) fn palette() -> Self {
         let mount = Mount::viewport_with(Overlay::floating(), WindowSpec::tool());
         Floating { common: Common::new(), props: ContainerProps::new().mount(mount) }.label("palette")
     }
