@@ -55,6 +55,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
   bridge. The work limit is unchanged.
 - `FaceMerger` merges the faces beside a thin overlap into one outline when other outlines of the art touch.
 
+### craft-font-manager: the date of a font list comes from craft-i18n instead of chrono
+
+- The fonts panel and the font sources work out the day a font list was issued with `craft_i18n::DateTime`, which uses
+  jiff, because chrono is unmaintained (RUSTSEC-2026-0543). They show the same UTC day as before, and the public API is
+  the same.
+
+### craft-cms: black point compensation fits the shadows of version 2 perceptual and saturation tables
+
+- With compensation on, a perceptual or saturation conversion into a version 2 gray, RGB or CMYK profile that has a
+  table for the intent now maps the source's black to the lightness where the table's shadows start. It used the
+  darkest color the device reaches, or device zero for gray and RGB, so shadows came out too light or lost detail.
+  Dark colors convert to slightly different values. Version 4 profiles, matrix profiles, the colorimetric intents and
+  conversions without compensation give the same values as before.
+- `black_point` returns that luminance for such a profile when `input` is false. `BlackPreserving` prints black alone as
+  light as the compensated conversion does, or with all of the black ink when that ink alone can't print as dark. It
+  returns `Unsupported` when the conversion prints a darker black more than 1 L\* lighter than a lighter one, and evens
+  out a smaller reversal. Two profiles with the same tables are never compensated to each other.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
@@ -235,6 +253,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `secret::holds_secret` finds a binary secret key that comes after data of partial length, such as an encrypted
   message.
 
+### craft-openpgp: repeated User IDs and subkeys, and malformed signatures, in Public keys
+
+- When a key holds the same User ID more than once, a revocation on any copy counts, unless a newer certification on
+  any copy takes it back. Before, the address could stay in `PublicKey::addresses` and `KeyRing::for_address`.
+- A User ID or subkey that a key holds more than once is kept once, with the newest self-signature and the revocation
+  found on its copies. Before, the copies took up the room for User IDs and subkeys, and `KeyRing::insert` could leave
+  out a new subkey of the owner.
+- A signing subkey keeps working when its newest binding signature lacks the subkey's signature back to the primary key
+  and another of its binding signatures has it. The newest one still says when the subkey ends and whether it signs.
+  Before, `KeyRing::insert` could take a copy's binding for the newest one, and the subkey's signatures no longer
+  counted.
+- Of a subkey's binding signatures made in the same second, one that doesn't let it sign counts, then the one that ends
+  first, whatever order they come in. Before, it was the last one, and a copy of the key could change it.
+- A signing subkey whose signature back to the primary key uses MD5 no longer signs for the key.
+- `PublicKey::parse`, `parse_autocrypt` and `keys_in_message` leave out a key with a malformed revocation after a User ID
+  or a subkey, as they did for one after the primary key. One of version 2 or 3 is passed over, malformed or not, and so
+  is one after a user attribute or a subkey that can't be read.
+- A key is read, and told as revoked, when a revocation of the whole key checks and another one is malformed. A
+  malformed signature after the primary key that is no revocation is passed over. Before, both left out the key.
+- Each key of a binary block is read by itself. Before, a key could be left out because the one after it can't be read.
+- The documentation says that a revocation made by a Revocation Key (RFC 9580 §5.2.3.23, deprecated) is passed over.
+
 ### craft-svg: a drawing with many gradients opens in time that grows with their number
 
 - `vendor/usvg` is a copy of usvg 0.48.1 that lists the gradients, patterns, clip paths, masks and filters of a drawing
@@ -333,6 +373,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `LibraryAction` asks for. The panel keeps 200 small pictures, or as many as are in view when that is more, and empties
   its state when the account changes.
 - Its words are in the new set `LibraryWords`.
+
+### craft-menu: the Keyboard Shortcuts table keeps its width under a few short tabs
+
+- The table takes its share of a dialog that its buttons make wider than the table, the detail pane and the header.
+  With `Options::area_tabs` and one or two short areas it was as narrow as its column headings, and the shortcuts and
+  the add buttons had no room. Apps change nothing.
 
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 
@@ -1011,6 +1057,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - With `HeaderPlace::end_capped(0.0)` the items take one control at every width. The tab strip has the rest of the line,
   where a drag moves the group, and the drag band narrows before any title is cut.
 - Tab and assistive technology reach end-placed items after the tabs.
+
+### craft-ui-panels: the empty room of a dock header's end items drags the group
+
+- With `HeaderPlace::End` beside a tab strip, a drag where the `group_header` items leave their room empty moves the
+  group, and a double press there minimizes it. A press there only focused the group's panel before, such as in the
+  space next to the drag band when the shown panel has no items. It still does. A press on an item, a disabled
+  framework control or a label with a tooltip included, moves and minimizes no group. A disabled egui widget of the
+  app's own is not told from the empty room. Existing `header_place` and `group_header` code needs no edit.
+- A header whose items have a large share, such as `HeaderPlace::end(0.7)`, no longer repaints every other frame at the
+  widths where its shrunk tabs start to fit beside one control.
 
 ### craft-ui-panels: a press on a tool slot closes its open flyout
 
