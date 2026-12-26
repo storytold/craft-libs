@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas, craft-imaging: a tool switch ends a momentary Zoom or Hand drag in a full-window workspace
+
+- In Adaptive Wide Angle, Content-Aware Fill, Liquify, RAW Develop, Select and Mask and Vanishing Point, a tool switch or
+  the Undo or Redo command during a drag with Space, Cmd+Space or Alt+Space ends the drag, and the view goes back to where
+  the press found it. The zoom marquee stayed up while the key was held, for example after `ui.dialog.set` set the tool.
+  In Adaptive Wide Angle, Content-Aware Fill, Liquify and Select and Mask, the `undo` and `redo` fields of
+  `ui.dialog.set` leave such a drag running, as before.
+- In RAW Develop and Select and Mask, the same ends a drag of the Hand tool, which went on.
+- In Vanishing Point, the `tool` field of `ui.dialog.set` cancels the drag in progress when it selects a different tool, as
+  a pick in the strip does. The field with the current tool leaves the drag running.
+- `FullWindowCanvas::cancel` ends the gesture on a full-window canvas, with the momentary tools the canvas keeps. An app
+  that calls `ToolHost::cancel` with the id of a `FullWindowCanvas` should call it instead.
+
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
@@ -315,7 +328,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   or left undo steps, and what could be redone was lost.
 - The events of the list are dropped. Content-Aware Fill and Select and Mask do not show the limit that refused it.
   In Content-Aware Fill, Liquify, and Select and Mask, a stroke or drag goes on unless the list picked another tool.
-  If it did, the gesture ends as after any tool switch. In Vanishing Point, a drag under way always goes on.
+  If it did, the gesture ends as after any tool switch. In Vanishing Point that holds for a stamp stroke and a drag of
+  the paste, and a drag of a plane's node always goes on.
 ### Dialogs: a refused `ui.dialog.set` list leaves the other hosted dialogs as they were
 
 - When one of these dialogs refuses a field of a list, everything the fields before it changed goes back: Create Shape,

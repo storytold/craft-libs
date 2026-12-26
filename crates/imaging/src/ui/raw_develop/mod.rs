@@ -39,7 +39,7 @@ use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, Sam
 use craft_host::target::WindowChrome;
 use craft_theme::{ControlSize, TypeRole};
 use craft_ui::buttons::ToggleButton;
-use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ToolHost, ViewCommands, ZoomTool};
+use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ViewCommands, ZoomTool};
 use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
@@ -954,21 +954,23 @@ impl RawDevelopWorkspace {
         (rect, self.view.device_zoom())
     }
 
-    /// Ends the gesture the active tool holds on the canvas, through the host that runs it.
+    /// Ends the gesture on the canvas, the active tool's or a momentary one's, through the host that runs it.
     fn end_gesture(&mut self, ctx: &Context, reason: CancelReason) {
         let Some(canvas) = self.canvas else { return };
         let size = [self.size.width, self.size.height];
         // These tools request no URLs, so the cancel response has nothing to open.
         match self.tool {
-            RawTool::Hand => {}
+            RawTool::Hand => {
+                let _ = FullWindowCanvas::cancel(ctx, canvas, None, reason);
+            }
             RawTool::Zoom => {
                 if let Some(zoom) = self.zoom_tool.as_mut() {
-                    let _ = ToolHost::new().cancel(ctx, canvas, zoom, reason);
+                    let _ = FullWindowCanvas::cancel(ctx, canvas, Some(zoom), reason);
                 }
             }
             RawTool::Sampler => {
                 let mut pass = self.sampler_tool.pass(&self.samplers, size);
-                let _ = ToolHost::new().cancel(ctx, canvas, &mut pass, reason);
+                let _ = FullWindowCanvas::cancel(ctx, canvas, Some(&mut pass), reason);
             }
         }
     }

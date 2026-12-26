@@ -190,19 +190,17 @@ pub enum VanishingPointEvent {
     Refused(StatusMessage),
 }
 
-/// What the dialog's body keeps between passes: the view, the strip's memory and the canvas the tools run under.
+/// What the dialog's body keeps between passes: the view and the strip's memory.
 #[derive(Clone)]
 struct VanishingView {
     view: FullWindowView,
     last_used: Tracked<LastUsed<Pick>>,
     slots: Tracked<Vec<ToolSlot<Pick>>>,
-    /// The canvas the tools run under, to cancel their gestures outside a pass.
-    canvas: Option<Id>,
 }
 
 impl Default for VanishingView {
     fn default() -> Self {
-        VanishingView { view: FullWindowView::default(), last_used: Tracked::default(), slots: Tracked::new(slots()), canvas: None }
+        VanishingView { view: FullWindowView::default(), last_used: Tracked::default(), slots: Tracked::new(slots()) }
     }
 }
 
@@ -243,6 +241,8 @@ pub struct VanishingPointWorkspace {
     strip: VanishingPointStripTool,
     hand: HandTool,
     zoom: ZoomTool,
+    /// The canvas the tools ran on in the last pass, to cancel their gestures outside it.
+    canvas: Option<Id>,
     new_plane: NewPlaneState,
     /// The zoom on screen at the end of the last pass, for the title.
     zoom_percent: f64,
@@ -267,6 +267,7 @@ impl VanishingPointWorkspace {
             strip: VanishingPointStripTool::Editor,
             hand: HandTool::new(open.navigation),
             zoom: ZoomTool::new(open.navigation),
+            canvas: None,
             new_plane: NewPlaneState::default(),
             zoom_percent: 100.0,
         }
@@ -419,7 +420,7 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                 // An open drag is cancelled first, so the step finds the session as the history has it.
                 while let Some(step) = cx.take_step(work.history.can_undo(), work.history.can_redo()) {
                     // pc: crates/ui-egui/src/dialogs/vp_ui.rs:383 `step`.
-                    work.cancel_gesture(&ctx, &state, CancelReason::UndoDuringGesture, &mut out);
+                    work.cancel_gesture(&ctx, CancelReason::UndoDuringGesture, &mut out);
                     work.step_now(step);
                 }
                 while let Some((command, _)) = cx.take_command::<ViewCommands>() {
@@ -439,7 +440,7 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                         tool_pick(&tools, slot.id, &current, &state.last_used, PickStep::of(&fired), |_| true).map(|entry| (slot.id, entry.id))
                     });
                     if let Some((slot_id, pick)) = picked {
-                        work.pick(&ctx, &state, pick, &mut out);
+                        work.pick(&ctx, pick, &mut out);
                         state.last_used.set(slot_id, pick);
                     }
                 }
@@ -502,7 +503,7 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                     })
                     .inner;
                 if let Some(pick) = chosen {
-                    work.pick(&ctx, &state, pick, &mut out);
+                    work.pick(&ctx, pick, &mut out);
                 }
                 if work.new_plane.open {
                     let NewPlaneState { open, values } = &mut work.new_plane;
@@ -511,8 +512,8 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                         editor.add_plane(session, scene, corners, words.new_plane.as_str());
                     }
                 }
-                state.canvas = shown.as_ref().map(|canvas| canvas.response.id);
-                shown_canvas.set(state.canvas);
+                work.canvas = shown.as_ref().map(|canvas| canvas.response.id);
+                shown_canvas.set(work.canvas);
                 work.zoom_percent = state.view.zoom_percent();
                 out.extend(work.editor.take_events());
                 events.borrow_mut().extend(out);
@@ -561,7 +562,10 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
         match field {
             "tool" => {
                 let tool = serde_json::from_value::<VanishingTool>(value.clone()).map_err(|_| rejects(field, &value, "edit|create|stamp"))?;
-                self.tool(tool);
+                let mut events = Vec::new();
+                self.pick(ctx, Pick::of(VanishingPointStripTool::Editor, tool), &mut events);
+                self.record(&events, words.source_step.as_str());
+                self.queued.extend(events);
             }
             "select" => {
                 let index = match &value {
@@ -626,8 +630,11 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
 
     /// Sets the fields in turn, each over the state the ones before it left. A refusal puts back the session, its undo
     /// and redo steps, the settings, the tool, the selected plane, the pending corners and a drag in progress as they were
-    /// before the first, and drops the events of the list.
+    /// before the first, and drops the events of the list. A stroke or a drag of the paste that a tool of the list ended
+    /// in the tool host stays canceled.
     fn set_json_fields(&mut self, ctx: &egui::Context, source: &Self::Source, fields: &[(String, Value)]) -> Result<(), String> {
+        let in_gesture = |canvas: Option<Id>| canvas.is_some_and(|id| ToolHost::in_gesture(ctx, id));
+        let held = in_gesture(self.canvas);
         let recorded = (self.session.clone(), self.history.clone(), self.recorded.clone(), self.revision);
         let shown = (self.settings, self.reported, self.strip, self.editor.clone());
         let queued = self.queued.len();
@@ -636,6 +643,11 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                 (self.session, self.history, self.recorded, self.revision) = recorded;
                 (self.settings, self.reported, self.strip, self.editor) = shown;
                 self.queued.truncate(queued);
+                // The host no longer runs the drag, so the restored editor drops it too and the next pass reports it.
+                if held && !in_gesture(self.canvas) {
+                    self.editor.cancel(&mut self.session, CancelReason::Removed);
+                    ctx.request_repaint();
+                }
                 return Err(refusal);
             }
         }
@@ -673,28 +685,28 @@ impl VanishingPointWorkspace {
         }
     }
 
-    /// Cancels the gesture the strip's tool holds with `reason`: the editor puts back what the press found (the
-    /// Hand's and Zoom's drags go through the host).
-    fn cancel_gesture(&mut self, ctx: &egui::Context, state: &VanishingView, reason: CancelReason, out: &mut Vec<VanishingPointEvent>) {
-        // The Hand and Zoom request no URLs, so the cancel response has nothing to open.
-        match (self.strip, state.canvas) {
-            (VanishingPointStripTool::Hand, Some(canvas)) => {
-                let _ = ToolHost::new().cancel(ctx, canvas, &mut self.hand, reason);
-            }
-            (VanishingPointStripTool::Zoom, Some(canvas)) => {
-                let _ = ToolHost::new().cancel(ctx, canvas, &mut self.zoom, reason);
-            }
-            _ => self.editor.cancel(&mut self.session, reason),
+    /// Cancels the gesture on the canvas with `reason`: a drag of the Hand or Zoom, the momentary ones included, through
+    /// the host, and a drag of the editor, which puts back what the press found.
+    fn cancel_gesture(&mut self, ctx: &egui::Context, reason: CancelReason, out: &mut Vec<VanishingPointEvent>) {
+        if let Some(canvas) = self.canvas {
+            // These tools request no URLs, so the cancel response has nothing to open.
+            let _ = match self.strip {
+                VanishingPointStripTool::Hand => FullWindowCanvas::cancel(ctx, canvas, Some(&mut self.hand), reason),
+                VanishingPointStripTool::Zoom => FullWindowCanvas::cancel(ctx, canvas, Some(&mut self.zoom), reason),
+                // The editor's own drag ends below: its tool exists only during a pass.
+                _ => FullWindowCanvas::cancel(ctx, canvas, None, reason),
+            };
         }
+        self.editor.cancel(&mut self.session, reason);
         out.extend(self.editor.take_events());
     }
 
     /// Switches to `pick`, cancelling the old tool's gesture first.
-    fn pick(&mut self, ctx: &egui::Context, state: &VanishingView, pick: Pick, out: &mut Vec<VanishingPointEvent>) {
+    fn pick(&mut self, ctx: &egui::Context, pick: Pick, out: &mut Vec<VanishingPointEvent>) {
         if pick == Pick::of(self.strip, self.editor.tool()) {
             return;
         }
-        self.cancel_gesture(ctx, state, CancelReason::Removed, out);
+        self.cancel_gesture(ctx, CancelReason::Removed, out);
         let (strip, tool) = pick.picks();
         self.strip = strip;
         if let Some(tool) = tool {
