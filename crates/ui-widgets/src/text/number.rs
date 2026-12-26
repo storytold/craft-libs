@@ -589,7 +589,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// is committed as it is, outside the range too: the range, whole-number and positive-only holds apply to typed
     /// numbers, not to it. A draft of such text proposes nothing while it is typed. A mixed field, or a value type
     /// with no blank, rejects empty text instead and keeps the value it held.
-    #[prop]
+    #[prop(quantity = "field value")]
     unreadable_as: Option<f64>,
     /// A typed number past the range is held to it for the host, which shows no alert for it: the Enter that commits
     /// it is not kept back by [`whole_only`](Self::whole_only) either. A fraction in range that `whole_only` rounds
