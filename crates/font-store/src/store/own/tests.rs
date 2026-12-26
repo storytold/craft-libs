@@ -1316,6 +1316,94 @@ fn a_copy_a_share_left_stays_listed_until_it_can_be_read() {
     assert!(!copy.exists() && !f.store.is_available(SOURCE, "My Sans"));
 }
 
+/// Closes `folder`, so that nothing can tell whether a file is in it. `false` for root, which modes
+/// don't hold back.
+#[cfg(unix)]
+fn close_folder(folder: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let closed = std::fs::read_dir(folder).is_err();
+    if !closed {
+        open_folder(folder);
+    }
+    closed
+}
+
+#[cfg(unix)]
+fn open_folder(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The folder of the copy can't be opened while the family is withdrawn: the copy is in its place,
+/// or a withdrawal that stopped left it there or aside.
+#[cfg(unix)]
+#[test]
+fn a_copy_in_a_folder_that_cant_be_opened_stays_listed() {
+    for (stopped, moved) in [(false, false), (true, false), (true, true)] {
+        let f = Fixture::new();
+        let copy = if stopped {
+            withdrawal_stopped(&f)
+        } else {
+            f.install(&[&font("My Sans", "Regular", 500)]);
+            f.store.make_available(SOURCE, "My Sans").unwrap().remove(0)
+        };
+        let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+        if moved {
+            std::fs::rename(&copy, &aside).unwrap();
+        }
+        f.install(&[&font("Other Sans", "Regular", 500)]);
+        let folder = copy.parent().unwrap();
+        if !close_folder(folder) {
+            return;
+        }
+        // Changes to another family settle this one too.
+        let other = f.store.make_available(SOURCE, "Other Sans");
+        let withdrawn = f.store.withdraw(SOURCE, "My Sans");
+        open_folder(folder);
+        other.unwrap();
+        assert!(matches!(withdrawn, Err(Error::Io { .. })), "stopped: {stopped}, moved: {moved}, {withdrawn:?}");
+        assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy), "stopped: {stopped}, moved: {moved}");
+
+        assert!(f.store.withdraw(SOURCE, "My Sans").unwrap().is_empty(), "stopped: {stopped}, moved: {moved}");
+        assert!(!copy.exists() && !aside.exists(), "stopped: {stopped}, moved: {moved}");
+        assert!(!f.store.is_available(SOURCE, "My Sans"), "stopped: {stopped}, moved: {moved}");
+    }
+}
+
+/// The system file that stands in for a copy is in a folder that can't be opened for now.
+#[cfg(unix)]
+#[test]
+fn a_reference_in_a_folder_that_cant_be_opened_stays_listed() {
+    let f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+    let folder = f.root.join("elsewhere");
+    std::fs::create_dir(&folder).unwrap();
+    let system = folder.join("System.ttf");
+    std::fs::rename(&copy, &system).unwrap();
+    let ledger = f.store.dir.join(super::super::os_fonts::LEDGER);
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    let file = &mut json["families"][0]["files"][0];
+    file["mechanism"] = "present".into();
+    file["path"] = system.to_str().unwrap().into();
+    std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    if !close_folder(&folder) {
+        return;
+    }
+
+    // Changes to another family settle this one too.
+    let other = f.store.make_available(SOURCE, "Other Sans");
+    open_folder(&folder);
+    other.unwrap();
+    assert!(f.store.is_available(SOURCE, "My Sans"));
+
+    std::fs::remove_file(&system).unwrap();
+    f.store.withdraw(SOURCE, "Other Sans").unwrap();
+    assert!(!f.store.is_available(SOURCE, "My Sans"), "a file that is gone leaves the ledger");
+}
+
 /// A share that stopped before its copy was made isn't a withdrawal: the next update makes it.
 #[test]
 fn an_update_makes_the_copies_of_a_share_that_stopped() {
@@ -1917,6 +2005,28 @@ fn an_earlier_copy_that_cant_be_deleted_goes_at_a_later_change() {
     assert!(left);
 
     f.store.make_available("google/fonts", "Taken Sans").unwrap();
+    assert!(!aside.exists());
+    assert_eq!(std::fs::read(copy).unwrap(), newer);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_earlier_copy_in_a_folder_that_cant_be_opened_goes_at_a_later_change() {
+    let f = Fixture::new();
+    let newer = font("Taken Sans", "Regular", 600);
+    let (copy, aside) = update_stopped(&f, &newer, "active");
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    let folder = copy.parent().unwrap();
+    if !close_folder(folder) {
+        return;
+    }
+    // Any change settles the ledger.
+    let other = f.store.make_available(SOURCE, "My Sans");
+    open_folder(folder);
+    other.unwrap();
+    assert!(aside.is_file());
+
+    f.store.withdraw(SOURCE, "My Sans").unwrap();
     assert!(!aside.exists());
     assert_eq!(std::fs::read(copy).unwrap(), newer);
 }

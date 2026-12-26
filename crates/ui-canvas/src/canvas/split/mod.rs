@@ -612,7 +612,14 @@ fn resize<D: Clone + Send + Sync + 'static>(cx: &mut Cx<'_, SplitViews<'_, D>>, 
         }
         match dragged {
             Some(Drag::Start(coord) | Drag::To(coord)) => cx.propose(moved(laid, index, divider, coord, rect)),
-            Some(Drag::Release) => cx.commit(),
+            Some(Drag::Release) => {
+                if cx.gesture().is_some()
+                    && let Some(coord) = divider::pointer_coord(cx, DIVIDER, index as u64, divider)
+                {
+                    cx.propose(moved(laid, index, divider, coord, rect));
+                }
+                cx.commit();
+            }
             None => {}
         }
     }

@@ -842,6 +842,29 @@ fn a_closed_window_leaves_no_flyout_record() {
     assert_eq!(flyout_records(bed.fixture.ctx()), 0, "the record goes with the window");
 }
 
+/// The record a docked collapsed column keeps of its open flyout goes with the column when it leaves the layout, also when
+/// an expanded column takes its place.
+#[trial]
+fn a_docked_column_that_is_gone_leaves_no_flyout_record() {
+    let docked = |columns: Vec<Column<usize>>| {
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.8), Node::tabs(vec![DOCKED], 0), Node::dock(DockEdge::End, columns));
+        Layout::new(Some(root), Vec::new())
+    };
+    let expanded = Column::new(vec![Group::new(vec![SHORT], 0)]);
+    for after in [Vec::new(), vec![expanded]] {
+        let left = after.len();
+        let mut column = Column::new(vec![Group::new(vec![WINDOW], 0)]);
+        column.iconic = true;
+        let mut bed = bed(docked(vec![column]));
+        let icon = button_rect(&bed, &title(WINDOW)).expect("the docked collapsed column shows its icon");
+        bed.fixture.click_at(icon.center()).settle();
+        assert_eq!(flyout_records(bed.fixture.ctx()), 1, "{left} columns after: the column has a record of its open flyout");
+        Arc::make_mut(&mut bed.workspace.borrow_mut()).replace(Workspace::new(docked(after)));
+        bed.fixture.settle();
+        assert_eq!(flyout_records(bed.fixture.ctx()), 0, "{left} columns after: the record goes with the column");
+    }
+}
+
 /// A collapsed window keeps to the edge it kept when its move began: dragged across the middle of the float area,
 /// its strip stays under the pointer, and it stays where it is dropped. So does a strip dropped in the middle band,
 /// where the strip is nearer one edge and its window's expanded rect the other.
