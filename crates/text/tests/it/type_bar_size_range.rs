@@ -440,11 +440,14 @@ fn letters_typed(typed: &str, unit: DocUnit, end: End) -> (bool, usize) {
 
 /// photocraft#28396: Enter over text that is no number puts the size back in the field and reports the entry once,
 /// without a size edit. Leaving the field with such text, with Tab or a press elsewhere, puts the size back with no
-/// report. In a unit other than points Enter leaves the text in the field and reports nothing.
+/// report. In a unit other than points Enter leaves the text in the field and reports nothing, unless the unit has no usable
+/// resolution and shows points.
 #[trial]
 fn enter_over_letters_in_the_size_puts_it_back_and_reports_an_invalid_entry() {
     let points = DocUnit::points();
     let (pixels, millimetres) = (DocUnit::new(UnitKind::Pixels, 72.0), DocUnit::new(UnitKind::Millimetres, 72.0));
+    // Pixels with no resolution fall back to showing points, so Enter puts the size back as it does in points.
+    let no_resolution = DocUnit::new(UnitKind::Pixels, 0.0);
     let cases = [
         ("abc", points, End::Key(Key::Enter), (false, 1)),
         ("a7b", points, End::Key(Key::Enter), (false, 1)),
@@ -452,6 +455,7 @@ fn enter_over_letters_in_the_size_puts_it_back_and_reports_an_invalid_entry() {
         ("abc", points, End::PressElsewhere, (false, 0)),
         ("abc", pixels, End::Key(Key::Enter), (true, 0)),
         ("abc", millimetres, End::Key(Key::Enter), (true, 0)),
+        ("abc", no_resolution, End::Key(Key::Enter), (false, 1)),
     ];
     for (typed, unit, end, expected) in cases {
         assert_eq!(letters_typed(typed, unit, end), expected, "{typed}, {end:?}: whether the text stays, and the reports");

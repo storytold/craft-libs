@@ -115,9 +115,9 @@ pub(crate) enum RowMode {
     /// apply as they move. The host decides what the entry changes.
     StrictPanel,
     /// An options bar's field: only its side label scrubs, the value changes when the text commits, and it reads the
-    /// locale's decimal mark only. In points, Enter over text that is no number puts the value back
-    /// ([`NumberField::cancel_rejected_submit`]) and is reported in [`RowAlerts::invalid_entry`]; in another unit the
-    /// text stays, marked invalid.
+    /// locale's decimal mark only. In points (also where another unit falls back to points for want of a usable
+    /// resolution), Enter over text that is no number puts the value back ([`NumberField::cancel_rejected_submit`])
+    /// and is reported in [`RowAlerts::invalid_entry`]; in another unit the text stays, marked invalid.
     Bar,
 }
 
@@ -132,6 +132,12 @@ pub(super) struct RowLook {
 }
 
 impl Lengths<'_> {
+    /// Whether the fields show points: the unit is points, or its conversion from points is unusable (a pixel unit
+    /// whose resolution is zero or not finite) and the field shows the stored points as they are.
+    fn shows_points(&self) -> bool {
+        self.unit.kind == UnitKind::Points || self.units.length_scale(self.unit.lengths()).is_none()
+    }
+
     /// `field` with the rows' edit target, when one is set.
     fn targeted<'a, V: NumberValue + 'static>(&self, field: NumberField<'a, V>) -> NumberField<'a, V> {
         match self.target {
@@ -151,7 +157,7 @@ impl Lengths<'_> {
     /// field: only its side label scrubs, and a drag on the field selects its text (photocraft#16814); typing and the
     /// step keys change only its text until the text commits ([`NumberField::applies_on_commit`], photocraft#19757).
     /// It reads the locale's decimal mark only ([`NumberField::strict_decimal`]): text with the other mark commits the
-    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`]. In points so is Enter over
+    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`]. In points (or the fallback to them) so is Enter over
     /// text that is no number ([`NumberField::cancel_rejected_submit`]), which keeps the value (photocraft#28396).
     pub(crate) fn row_with_alert(
         &self,
@@ -251,7 +257,7 @@ impl Lengths<'_> {
                 RowMode::StrictPanel => field.strict_decimal().cancel_rejected_submit().commit_typed(true),
                 RowMode::Bar => {
                     let field = field.label_scrub_only().applies_on_commit().strict_decimal();
-                    if self.unit.kind == UnitKind::Points { field.cancel_rejected_submit() } else { field }
+                    if self.shows_points() { field.cancel_rejected_submit() } else { field }
                 }
             };
             let field = match key {
