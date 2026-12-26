@@ -479,3 +479,67 @@ fn a_sublists_header_written_from_the_model_stays_in_its_parent_item() {
         assert_eq!(rows(&import(&out).unwrap()), rows(&d));
     }
 }
+
+/// A numbered list, a paragraph, and a second list that goes on after the first. The second has an
+/// attribute the model has no place for, so it shows whether it was written as read.
+fn continued_lists() -> (String, String, Document) {
+    continued_lists_by(r#"text:continue-list="part-a""#)
+}
+
+/// The same, the second list naming the first by `continues` (an attribute written as XML allows).
+fn continued_lists_by(continues: &str) -> (String, String, Document) {
+    let first = r#"<text:list xml:id="part-a" text:style-name="Steps"><text:list-item><text:p>Alpha</text:p></text:list-item></text:list>"#;
+    let second = format!(
+        r#"<text:list xml:id="part-b" x:unknown="1" {continues} text:style-name="Steps"><text:list-item><text:p>Beta</text:p></text:list-item></text:list>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:x="urn:example:x"><office:automatic-styles><text:list-style style:name="Steps"><text:list-level-style-number text:level="1" style:num-format="1"/></text:list-style></office:automatic-styles><office:body><office:text>{first}<text:p>Between</text:p>{second}</office:text></office:body></office:document-content>"#
+    );
+    let doc = import(&package(&content, None)).unwrap();
+    (first.to_string(), second.to_string(), doc)
+}
+
+#[test]
+fn a_list_going_on_after_another_is_written_as_read_with_it() {
+    let (first, second, doc) = continued_lists();
+    let saved = crate::text::tests::content_of(&export(&doc).unwrap());
+    assert!(saved.contains(&first) && saved.contains(&second), "{saved}");
+}
+
+#[test]
+fn a_list_going_on_after_one_written_anew_still_goes_on_after_it() {
+    for continues in [r#"text:continue-list="part-a""#, "text:continue-list='part-a'", r#"text:continue-list = "part-a""#] {
+        after_the_first_is_edited(continues);
+    }
+}
+
+fn after_the_first_is_edited(continues: &str) {
+    let (_, _, mut doc) = continued_lists_by(continues);
+    // The first list is edited, so it is written from the model.
+    doc.insert_text(&craft_wordmodel::Pos::body(0, 0), "Edited ", &Default::default()).unwrap();
+    let back = import(&export(&doc).unwrap()).unwrap();
+    let numbering =
+        |text: &str| back.body.iter().filter_map(|b| b.as_para()).find(|p| p.text.ends_with(text)).and_then(|p| p.props.numbering).map(|n| n.num);
+    assert!(numbering("Alpha").is_some());
+    assert_eq!(numbering("Alpha"), numbering("Beta"), "{continues}: the second list is no longer the first's continuation");
+}
+
+#[test]
+fn a_continuation_is_found_past_a_quoted_greater_than_sign() {
+    let first = r#"<text:list xml:id="part-a" text:style-name="Steps"><text:list-item><text:p>Alpha</text:p></text:list-item></text:list>"#;
+    let second = r#"<text:list xml:id="part-b" x:unknown="a>b" text:continue-list="part-a" text:style-name="Steps"><text:list-item><text:p>Beta</text:p></text:list-item></text:list>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:x="urn:example:x"><office:automatic-styles><text:list-style style:name="Steps"><text:list-level-style-number text:level="1" style:num-format="1"/></text:list-style></office:automatic-styles><office:body><office:text>{first}<text:p>Between</text:p>{second}</office:text></office:body></office:document-content>"#
+    );
+    let mut doc = import(&package(&content, None)).unwrap();
+    // The first list is edited, so it is written anew under another name.
+    doc.insert_text(&craft_wordmodel::Pos::body(0, 0), "Edited ", &Default::default()).unwrap();
+    let saved = crate::text::tests::content_of(&export(&doc).unwrap());
+    // The second must not keep naming a list that no longer has that name.
+    assert!(!saved.contains(r#"text:continue-list="part-a""#), "{saved}");
+    let back = import(&export(&doc).unwrap()).unwrap();
+    let numbering =
+        |text: &str| back.body.iter().filter_map(|b| b.as_para()).find(|p| p.text.ends_with(text)).and_then(|p| p.props.numbering).map(|n| n.num);
+    assert!(numbering("Alpha").is_some(), "the lists are still lists");
+    assert_eq!(numbering("Alpha"), numbering("Beta"), "the second list is no longer the first's continuation");
+}

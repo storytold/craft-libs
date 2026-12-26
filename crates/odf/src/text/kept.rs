@@ -209,6 +209,20 @@ pub(super) fn attr_text(raw: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(craft_xml::unescape(raw))
 }
 
+/// The start tag `xml` begins with (what follows `<`), up to its first `>` outside a quoted value.
+pub(super) fn start_tag(xml: &str) -> &str {
+    let mut quote = None;
+    for (at, c) in xml.char_indices() {
+        match (quote, c) {
+            (None, '>') => return xml.get(..at).unwrap_or(xml),
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), _) if q == c => quote = None,
+            _ => {}
+        }
+    }
+    xml
+}
+
 /// Attribute `name`'s value as `tag` (a start tag) writes it, spaced and quoted however XML allows.
 pub(super) fn raw_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let past_space = |at: usize| Some(at + tag.get(at..)?.find(|c: char| !c.is_ascii_whitespace())?);
