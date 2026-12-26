@@ -1740,6 +1740,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `RulersOutput::double_pressed` then names the strip, so an app can open its ruler settings from it. The default is
   unchanged: a double press places a guide and the field stays `None`.
 
+### craft-menu: automation keys for more parts of the Keyboard Shortcuts window
+
+In a keyed dialog, scripts, tests and apps can now point at these controls, each under the dialog's key:
+
+- the detail pane: `detail.replace.<n>` and `detail.remove.<n>` for the shortcut at place `n`, from 0, `detail.new`,
+  `detail.type`, `detail.typeMore`, `detail.assign`, `detail.useDefault`, `detail.clear`, `detail.holder.<n>`,
+  `detail.shadow.<n>` and `detail.context`; the command lists use `detail.assign` and `detail.remove` for their buttons;
+- the answers: `prompt.resetAll`, `prompt.delete`, `prompt.save`, `prompt.dontSave`, `prompt.cancel`, `conflict.takeIt`,
+  `conflict.takeAndGo`, `conflict.keepBoth`, `conflict.undo`, `message.goToConflict`, `message.undo`,
+  `pending.takeAndGo`, `pending.undo` and `accept`;
+- the form for a new or renamed set: `setForm.name`, `setForm.basedOn`, `setForm.ok`, `setForm.cancel`;
+- the drawn keyboard: the toggles above the keys, `mods.<Mod>`, then `assignKey` and `keyHolder.<n>`;
+- the search by key: `searchKey` and, while it records, `searchRecorder`;
+- the table's add buttons: `add.<command>`, `addHold.<command>`, `addClick.<command>`;
+- the link under the table that shows the clashes: `clashes`.
+
+A keyed `ShortcutsPage` gets `searchKey`, `searchRecorder` and `add.<command>` under the page's key too, and
+`addClick.<command>` where it shows the Mouse column.
+
+Existing keys are unchanged, and nothing changes on screen.
+
 ### craft-ui-contract, craft-pages: Select All in a list keeps the lead, and a page list can leave it to the app
 
 - Select All on a focused multi-select collection keeps the lead on its row when that row is in the new selection:

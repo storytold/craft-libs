@@ -152,9 +152,8 @@ pub(in crate::shortcuts) fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, sta
         .id_salt("searchKey")
         .label(name.clone())
         .tooltip(name.clone())
-        .selected(searching)
-        .show(ui);
-    if clicked(&toggle) {
+        .selected(searching);
+    if clicked(&env.keyed(toggle, "searchKey").show(ui)) {
         if searching {
             state.stop_recording();
         } else {
@@ -163,7 +162,7 @@ pub(in crate::shortcuts) fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, sta
     }
     if matches!(state.recording.as_ref().map(|recording| &recording.target), Some(Target::Search)) {
         let shown = recording_text(env, state);
-        let out = ChordRecorder::new(name, true, shown).id_salt("searchRecorder").show(ui);
+        let out = env.keyed(ChordRecorder::new(name, true, shown).id_salt("searchRecorder"), "searchRecorder").show(ui);
         if let Some(recording) = state.recording.as_mut() {
             recording.started = true;
         }

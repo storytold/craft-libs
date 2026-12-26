@@ -211,7 +211,7 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
     let cancel_label = words.cancel.as_str().to_owned();
     Row::new().enabled(idle).show(ui, |ui, _| {
         Text::new(name_label.clone()).show(ui);
-        let field = TextField::new(name_label.clone(), Bind::bound(&mut form.name)).show(ui);
+        let field = env.keyed(TextField::new(name_label.clone(), Bind::bound(&mut form.name)), "setForm.name").show(ui);
         if std::mem::take(&mut form.focus) {
             focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
         }
@@ -221,11 +221,11 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
             Text::new(based_label.clone()).show(ui);
             let mut entries = vec![Entry::new(None, current.clone())];
             entries.extend(picker_labels(env, names, Some(&current)).into_iter().map(|(name, label)| Entry::new(Some(name), label)));
-            Select::new(based_label.clone(), Bind::bound(based_on), &entries).show(ui);
+            env.keyed(Select::new(based_label.clone(), Bind::bound(based_on), &entries), "setForm.basedOn").show(ui);
         }
         let valid = set_name(&form.name).is_some();
-        submit |= clicked(&Button::new(ok.clone()).enabled(valid).show(ui));
-        cancel |= clicked(&Button::new(cancel_label.clone()).show(ui));
+        submit |= clicked(&env.keyed(Button::new(ok.clone()).enabled(valid), "setForm.ok").show(ui));
+        cancel |= clicked(&env.keyed(Button::new(cancel_label.clone()), "setForm.cancel").show(ui));
     });
     if cancel {
         state.set_form = None;
