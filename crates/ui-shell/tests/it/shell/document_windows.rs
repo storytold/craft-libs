@@ -1,7 +1,7 @@
 //! The peer document windows' bookkeeping (`DocumentWindows`) and the window-cycle key read once per frame
 //! (`window_cycle_pressed`), craft-libs#5013.
 
-use craft_ui::shell::{DocumentWindows, window_cycle_pressed};
+use craft_ui::shell::{DocumentWindows, reopen, take_reopened, wake_root, window_cycle_pressed};
 use craft_ui::testing::trial;
 use egui::Context;
 
@@ -32,6 +32,20 @@ fn next_and_previous_wrap_in_opening_order() {
     assert_eq!(windows.cycle(false), Some("c"), "before the first comes the last");
     windows.sync(&["c"]);
     assert_eq!(windows.cycle(true), None, "one window has no neighbour");
+}
+
+#[trial]
+fn a_dock_reopen_survives_a_root_wake_and_is_reported_once_in_its_own_context() {
+    let ctx = Context::default();
+    let other = Context::default();
+    wake_root(&ctx);
+    assert!(!take_reopened(&ctx));
+    reopen(&ctx);
+    reopen(&ctx);
+    DocumentWindows::<u32>::new().keep_root_running(&ctx);
+    assert!(!take_reopened(&other));
+    assert!(take_reopened(&ctx));
+    assert!(!take_reopened(&ctx));
 }
 
 #[trial]

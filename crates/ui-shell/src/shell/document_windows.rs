@@ -10,6 +10,7 @@
 //! comes forward next, next and previous window, and what is left when one closes. Closing a window closes its
 //! document only; no document moves into another window.
 
+use crate::runtime::egui::memory;
 use craft_host::target::{Os, Runtime};
 use craft_window::{WindowId, WindowList};
 use egui::{Context, ViewportCommand, ViewportId};
@@ -177,7 +178,7 @@ impl<K: Clone + PartialEq> DocumentWindows<K> {
             let root_hidden = viewports.get(&ViewportId::ROOT).and_then(|info| info.visible()) == Some(false);
             (root_hidden, viewports.keys().filter(|id| **id != ViewportId::ROOT).count())
         });
-        let woken = ctx.data_mut(|d| d.remove_temp::<bool>(wake_id()).unwrap_or(false));
+        let woken = memory::with::<RootState, _>(ctx, |state| std::mem::take(&mut state.woken));
         if root_hidden && (woken || children != self.list.len() || !self.raise.is_empty()) {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
         }
@@ -189,31 +190,36 @@ impl<K: Clone + PartialEq> DocumentWindows<K> {
     }
 }
 
-fn wake_id() -> egui::Id {
-    egui::Id::unique("craft-ui-shell.wake-root")
-}
-
-fn reopen_id() -> egui::Id {
-    egui::Id::unique("craft-ui-shell.reopened")
+/// What the functions below keep for a context.
+#[derive(Default)]
+struct RootState {
+    /// [`wake_root`] ran since the root last looked.
+    woken: bool,
+    /// [`reopen`] ran since the last [`take_reopened`].
+    reopened: bool,
+    /// [`hide_root`] hid the root.
+    hidden: bool,
+    /// The root frame whose window-cycle press was reported.
+    cycled: Option<u64>,
 }
 
 /// Asks for one UI pass of the hidden root: from a menu's event handler or the Dock icon, between frames, with every
 /// window closed. Safe from any thread that holds the context.
 pub fn wake_root(ctx: &Context) {
-    ctx.data_mut(|d| d.insert_temp(wake_id(), true));
+    memory::with::<RootState, _>(ctx, |state| state.woken = true);
     ctx.request_repaint_of(ViewportId::ROOT);
 }
 
 /// The user clicked the app's Dock icon (or opened the app again) while it runs: [`take_reopened`] reports it once.
 pub fn reopen(ctx: &Context) {
-    ctx.data_mut(|d| d.insert_temp(reopen_id(), true));
+    memory::with::<RootState, _>(ctx, |state| state.reopened = true);
     wake_root(ctx);
 }
 
 /// Whether [`reopen`] ran since the last call. An app with no window open then opens its start view, as a Mac app
 /// does.
 pub fn take_reopened(ctx: &Context) -> bool {
-    ctx.data_mut(|d| d.remove_temp::<bool>(reopen_id()).unwrap_or(false))
+    memory::with::<RootState, _>(ctx, |state| std::mem::take(&mut state.reopened))
 }
 
 /// Calls [`reopen`] for each click on the Dock icon, for the life of the app. macOS only; does nothing elsewhere or
@@ -227,8 +233,7 @@ pub fn install_dock_reopen(ctx: &Context) {
 /// The peer model's hidden root, from the root's UI pass: eframe shows the root after its first painted frame, and
 /// this hides it again in that frame's output.
 pub fn hide_root(ctx: &Context) {
-    let id = egui::Id::unique("craft-ui-shell.root-hidden");
-    if !ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(id), true)) {
+    if !memory::with::<RootState, _>(ctx, |state| std::mem::replace(&mut state.hidden, true)) {
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(false));
     }
 }
@@ -250,11 +255,6 @@ pub fn window_cycle_pressed(ctx: &Context) -> Option<bool> {
         })
     })?;
     let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
-    let id = egui::Id::unique("craft-ui-shell.window-cycle-frame");
-    let first = ctx.data_mut(|d| {
-        let first = d.get_temp::<u64>(id) != Some(frame);
-        d.insert_temp(id, frame);
-        first
-    });
+    let first = memory::with::<RootState, _>(ctx, |state| state.cycled.replace(frame) != Some(frame));
     first.then_some(pressed)
 }
