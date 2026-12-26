@@ -12,7 +12,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   In Adaptive Wide Angle, Content-Aware Fill, Liquify and Select and Mask, the `undo` and `redo` fields of
   `ui.dialog.set` leave such a drag running, as before.
 - In RAW Develop and Select and Mask, the same ends a drag of the Hand tool, which went on.
-- In Vanishing Point, a tool set by `ui.dialog.set` cancels the drag in progress, as a pick in the strip does.
+- In Vanishing Point, the `tool` field of `ui.dialog.set` cancels the drag in progress when it selects a different tool, as
+  a pick in the strip does. The field with the current tool leaves the drag running.
 - `FullWindowCanvas::cancel` ends the gesture on a full-window canvas, with the momentary tools the canvas keeps. An app
   that calls `ToolHost::cancel` with the id of a `FullWindowCanvas` should call it instead.
 
