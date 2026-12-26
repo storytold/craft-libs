@@ -506,6 +506,7 @@ pub struct DialogHost {
 struct OpenedDialog {
     dialog: Box<dyn AnyStackDialog>,
     serial: u64,
+    window: DialogWindow,
     /// The layer whose body was running when the dialog was opened.
     opener: Option<egui::Id>,
     /// The dialog it was opened from ([`open_child`](DialogHost::open_child)), and the serial of that dialog's
@@ -514,7 +515,23 @@ struct OpenedDialog {
     parent: Option<(DialogId, Option<u64>)>,
 }
 
+/// Window placement and failure belong to one opening, just like its accepted answer.
+#[derive(Clone, Copy, Default)]
+enum DialogWindow {
+    #[default]
+    New,
+    Open {
+        size: egui::Vec2,
+        position: Option<egui::Pos2>,
+    },
+    FinishInDocument,
+}
+
 impl OpenedDialog {
+    fn in_own_window(&self) -> bool {
+        self.windowed() && !matches!(self.window, DialogWindow::FinishInDocument)
+    }
+
     /// The dialog it was opened from, for a child.
     fn parent_id(&self) -> Option<DialogId> {
         self.parent.map(|(parent, _)| parent)
@@ -717,7 +734,7 @@ impl DialogHost {
             let scope = id.with(shown_ids[..place].iter().filter(|&&under| under == id).count());
             let stack = &self.stack;
             let dialog = &mut self.open[at];
-            if dialog.windowed() {
+            if dialog.in_own_window() {
                 continue; // shown by run_windowed in a window of its own
             }
             let opener = dialog.opener;
@@ -767,7 +784,9 @@ impl DialogHost {
     /// what its dialog shows and placed at the document window's top right the first pass; closing
     /// the window cancels the dialog. A finished dialog's result is stored exactly as `run` stores
     /// one, so [`take`](DialogHost::take) and the `_by_id` calls see it. While a windowed dialog is
-    /// not modeless, the document window behind it stays blocked.
+    /// not modeless, the document window behind it stays blocked. If the renderer refuses its
+    /// window, the opening is cancelled unless it already has an accepted answer. The next
+    /// [`run`](Self::run) finishes that answer in the document.
     pub fn run_windowed(&mut self, ctx: &Context) {
         // A measuring run draws its body in the parent's pass to size it: a window opened there would be the
         // parent's child, closed again when the pass ends (a flashing window, and the textures queued for it lost).
@@ -783,23 +802,11 @@ impl DialogHost {
             .filter_map(|id| {
                 let at = self.position_by_id(id)?;
                 let dialog = &self.open[at];
-                dialog.windowed().then_some((id, dialog.serial, dialog.modeless()))
+                dialog.in_own_window().then_some((id, dialog.serial))
             })
             .collect();
-        if windows.iter().any(|&(_, _, modeless)| !modeless) {
-            // The panel is a separate window, so it covers no caption area of this one, but the
-            // backdrop does: a drag started on a caption move area still moves the window, as
-            // behind an in-window modal.
-            let on_caption = crate::runtime::overlay::block_behind_window(ctx).is_some_and(|p| {
-                crate::runtime::windows::WindowHost::of(ctx)
-                    .caption_regions(ctx.viewport_id())
-                    .is_some_and(|regions| regions.moves.iter().any(|moves| moves.contains(p)))
-            });
-            if on_caption {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
-        }
-        for (id, serial, _) in windows {
+        let mut blocking = None;
+        for (id, serial) in windows {
             let Some(at) = self.position_by_id(id) else { continue };
             if self.open[at].serial != serial {
                 continue;
@@ -807,13 +814,12 @@ impl DialogHost {
             let place = self.stack.ids().position(|open| open == id).unwrap_or_default();
             // Each document window has its own host and opens the same dialog under the same key: its window's id
             // takes the document window's, or two documents' panels would share one OS window.
-            let viewport = egui::ViewportId::from_hash_of(("craft_windowed_dialog", ctx.viewport_id(), id));
+            let viewport = egui::ViewportId::from_hash_of(("craft_windowed_dialog", ctx.viewport_id(), id, serial));
             let title = self.open[at].window_title();
-            let size = crate::runtime::memory::with_session(ctx, viewport.0, |kept: &mut Option<egui::Vec2>| *kept).unwrap_or(FIRST_SIZE);
-            let parent = ctx.input(|i| i.viewport().outer_rect);
-            let at_pos = crate::runtime::memory::with_session(ctx, viewport.0.with("at"), |kept: &mut Option<Option<egui::Pos2>>| {
-                *kept.get_or_insert_with(|| parent.map(|r| egui::pos2(r.right() - size.x - 40.0, r.top() + 90.0)))
-            });
+            let (size, at_pos) = match self.open[at].window {
+                DialogWindow::Open { size, position } => (size, position),
+                _ => (FIRST_SIZE, ctx.input(|i| i.viewport().outer_rect).map(|r| egui::pos2(r.right() - FIRST_SIZE.x - 40.0, r.top() + 90.0))),
+            };
             let mut builder =
                 egui::ViewportBuilder::default().with_inner_size(size).with_resizable(false).with_minimize_button(false).with_maximize_button(false);
             builder = builder.with_panel(true);
@@ -823,11 +829,8 @@ impl DialogHost {
             if let Some(at) = at_pos {
                 builder = builder.with_position(at);
             }
-            /// What the window's pass produced: the finished result, a child to open, and the size it wants.
-            type Taken = (Option<Box<dyn Any + Send>>, Option<Box<dyn AnyStackDialog>>, egui::Vec2);
-            let mut taken: Option<Taken> = None;
-            let close = ctx.show_viewport_immediate(viewport, builder, |ui, _| {
-                let mut close = ui.input(|i| i.viewport().close_requested());
+            let shown = ctx.try_show_viewport_immediate(viewport, builder, |ui, _| {
+                let close = ui.input(|i| i.viewport().close_requested());
                 let DialogHost { stack, open, key_values, .. } = &mut *self;
                 let dialog = &mut open[at];
                 let opener = dialog.opener;
@@ -857,25 +860,25 @@ impl DialogHost {
                 let drawn = framed.response.rect.size();
                 let content = drawn - margin.sum();
                 let want = if ui.is_sizing_pass() || content.min_elem() < 1.0 { size } else { drawn.round() };
-                if shown.is_some() {
-                    close = true;
-                }
-                taken = Some((shown, child, want));
-                close
+                (shown, child, want, close)
             });
-            let Some((result, child, want)) = taken else { continue };
+            let Some((result, child, want, close)) = shown else {
+                if self.finishes_accepted(at) {
+                    self.open[at].window = DialogWindow::FinishInDocument;
+                } else {
+                    self.cancel_at(ctx, at);
+                }
+                ctx.request_repaint();
+                continue;
+            };
+            self.open[at].window = DialogWindow::Open { size: want, position: at_pos };
             if want != size {
-                crate::runtime::memory::with_session(ctx, viewport.0, |kept: &mut Option<egui::Vec2>| *kept = Some(want));
                 ctx.request_repaint();
             }
             // As in `run`: a dialog that finished or whose window closed would close its child with it, so its request
             // is dropped.
-            if let Some(child) = child.filter(|_| result.is_none() && !close) {
-                self.open_with_parent(child, Some(id));
-            }
             match result {
                 Some(result) => {
-                    forget_window(ctx, viewport);
                     let Some(at) = self.position_by_id(id) else { continue };
                     let (mut dialog, _) = self.remove_at(at);
                     crate::runtime::overlay::end_stack_dialog(ctx, id);
@@ -883,12 +886,31 @@ impl DialogHost {
                     self.cancel_orphans(Some(ctx));
                 }
                 None if close => {
-                    forget_window(ctx, viewport);
                     if let Some(at) = self.position_by_id(id) {
                         self.cancel_at(ctx, at);
                     }
                 }
-                None => {}
+                None => {
+                    if !self.open[at].modeless() {
+                        blocking = Some(place);
+                    }
+                    if let Some(child) = child {
+                        self.open_with_parent(child, Some(id));
+                    }
+                }
+            }
+        }
+        if let Some(place) = blocking {
+            // The panel is a separate window, so it covers no caption area of this one, but the
+            // backdrop does: a drag started on a caption move area still moves the window, as
+            // behind an in-window modal.
+            let on_caption = crate::runtime::overlay::block_behind_window(ctx, place).is_some_and(|p| {
+                crate::runtime::windows::WindowHost::of(ctx)
+                    .caption_regions(ctx.viewport_id())
+                    .is_some_and(|regions| regions.moves.iter().any(|moves| moves.contains(p)))
+            });
+            if on_caption {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
         }
     }
@@ -1318,7 +1340,7 @@ impl DialogHost {
                 child.parent = Some((id, Some(self.opens)));
             }
         }
-        self.open.push(OpenedDialog { dialog, serial: self.opens, opener, parent });
+        self.open.push(OpenedDialog { dialog, serial: self.opens, window: DialogWindow::New, opener, parent });
         self.sync_stack();
         id
     }
@@ -1397,9 +1419,3 @@ const WINDOW_MARGIN: i8 = 16;
 
 /// The size a windowed dialog's window opens at, until its dialog has drawn in it.
 const FIRST_SIZE: egui::Vec2 = egui::Vec2::new(460.0, 480.0);
-
-/// A windowed dialog that finished or whose window closed opens fresh next time: its place and size are dropped.
-fn forget_window(ctx: &egui::Context, viewport: egui::ViewportId) {
-    crate::runtime::memory::with_session(ctx, viewport.0.with("at"), |kept: &mut Option<Option<egui::Pos2>>| *kept = None);
-    crate::runtime::memory::with_session(ctx, viewport.0, |kept: &mut Option<egui::Vec2>| *kept = None);
-}
