@@ -1,3 +1,4 @@
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 //! A versioned style guide shared by document and presentation editors.
 //!
 //! The manifest defines named style roles. Its companion theme supplies the color and font
