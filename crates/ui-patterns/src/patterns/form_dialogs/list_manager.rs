@@ -620,6 +620,11 @@ impl Naming {
         if self.exact { name } else { name.trim() }
     }
 
+    /// A new name as a rename reports it: [`clean`](Naming::clean), and never with a line break or tab at its ends.
+    fn committed<'n>(&self, name: &'n str) -> &'n str {
+        self.clean(name.trim_matches(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')))
+    }
+
     /// What two names share when they are the same name.
     fn key(&self, name: &str) -> String {
         if self.exact { name.to_lowercase() } else { self.folder.fold(name).as_str().to_owned() }
@@ -1106,7 +1111,7 @@ impl<'a> ListManager<'a> {
                             }
                             CollectionEvent::Rename(EditEvent::Begin { .. } | EditEvent::Update { .. }) => taken.set(false),
                             CollectionEvent::Rename(EditEvent::Commit { after: rename, .. }) => {
-                                let name = naming.clean(&rename.name);
+                                let name = naming.committed(&rename.name);
                                 // The entry's own name, in other letters, is no clash.
                                 let clash = entries.iter().enumerate().any(|(at, entry)| at != rename.key && is_named(entry, &naming, name));
                                 if clash {
