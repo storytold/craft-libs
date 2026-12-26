@@ -6188,6 +6188,22 @@ fn a_strict_decimal_field_reports_text_with_the_other_mark_on_enter() {
     }
 }
 
+/// Under a space-grouped decimal-comma locale (French), typing `.25`, `0.25` or `1.25` with the numpad `.` commits the
+/// decimal value alongside `0,25`, and a leading `.25` commits in dot-grouped comma locales (German) too; a strict
+/// field still reports the dot as an invalid entry (storytold/designcraft#4602).
+#[trial]
+fn a_number_field_reads_numpad_decimal_points_in_comma_locales() {
+    for (tag, text, want) in [("fr-FR", ".25", 0.25), ("fr-FR", "0.25", 0.25), ("fr-FR", "1.25", 1.25), ("fr-FR", "0,25", 0.25), ("de", ".25", 0.25)]
+    {
+        let (value, reports) = strict_entered(region_host(tag), text, false);
+        assert_eq!(value, Some(want), "{text} under {tag}");
+        assert!(reports.is_empty(), "{text} under {tag}: {reports:?}");
+    }
+    let (value, reports) = strict_entered(region_host("fr-FR"), "0.25", true);
+    assert_eq!(value, Some(0.1), "strict French field keeps the leading 0 held to its range");
+    assert_eq!(reports.len(), 1, "strict French field still reports a decimal point: {reports:?}");
+}
+
 /// A strict field that cancels a rejected Enter reports text that is no number as an invalid entry once, over its
 /// range, and keeps its value; without the cancel it reports nothing, as before (PhotoCraft #17865).
 #[trial]

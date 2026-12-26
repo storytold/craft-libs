@@ -692,15 +692,15 @@ impl NumberCodec {
         }
     }
 
-    /// `text` holds the mark a strict codec never reads ([`NumberCodec::strict_decimal`]): the other of `.` and `,`
-    /// when the reader's decimal mark is one of them. Always false for a codec that is not strict.
+    /// `text` holds a mark a strict codec never reads ([`NumberCodec::strict_decimal`]): `,` when the reader's
+    /// decimal mark is `.`, and `.` otherwise (so the lenient `.` alias never applies to strict shares either).
+    /// Always false for a codec that is not strict.
     fn holds_other_mark(&self, text: &str) -> bool {
         let other = match self.reader.decimal_separator() {
-            '.' => Some(','),
-            ',' => Some('.'),
-            _ => None,
+            '.' => ',',
+            _ => '.',
         };
-        self.strict && other.is_some_and(|mark| text.contains(mark))
+        self.strict && text.contains(other)
     }
 
     /// The widest text the codec writes for a number in `range`: the longest of each end and the number one place of
@@ -1117,6 +1117,11 @@ mod tests {
             point.parse("12.5%", &Some(30.0)),
             NumberCodec::new(Reader::new().group(',').unit("%", 1.0), 3).share_of_start().parse("12.5%", &Some(30.0))
         );
+        let arabic = NumberCodec::new(Reader::new().decimal('\u{066b}').group('\u{066c}').unit("%", 1.0), 3).share_of_start();
+        let arabic_strict = arabic.clone().strict_decimal();
+        assert_eq!(arabic.parse("0.25%", &Some(40.0)), Ok(Some(0.1)), "lenient Arabic share still reads ASCII '.'");
+        assert_eq!(arabic_strict.parse("0.25%", &Some(40.0)), Err(NotAValue), "strict Arabic share refuses ASCII '.'");
+        assert_eq!(arabic_strict.parse("0\u{066b}25%", &Some(40.0)), Ok(Some(0.1)), "strict Arabic share keeps its native mark");
     }
 }
 
