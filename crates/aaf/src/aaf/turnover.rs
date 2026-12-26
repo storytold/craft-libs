@@ -392,7 +392,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
             other => other,
         };
         let mut mix = Mix::default();
-        let seg = mix.dry(seg).map_err(&at)?;
+        let seg = mix.dry(seg).map_err(at)?;
         let items = components(seg);
         let mut lanes: [Vec<Cut>; 2] = Default::default();
         let mut width = None;
@@ -408,18 +408,18 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
                 if iter.peek().is_none() || data_kind(t) != DataKind::Sound {
                     return Err(at(bad("Invalid audio transition placement")));
                 }
-                mix.trims(t).map_err(&at)?
+                mix.trims(t).map_err(at)?
             } else {
                 (0, 0)
             };
-            let original = length(raw).map_err(&at)?;
+            let original = length(raw).map_err(at)?;
             let span = original
                 .checked_sub(head)
                 .and_then(|n| n.checked_sub(tail))
                 .filter(|n| *n >= 0)
                 .ok_or_else(|| at(bad("Dissolves exceed component")))?;
             let end = cursor.checked_add(span).ok_or_else(|| at(bad("Timeline length overflow")))?;
-            let item = mix.dry(raw).map_err(&at)?;
+            let item = mix.dry(raw).map_err(at)?;
             let clips = match item.class {
                 cls::FILLER => &[][..],
                 cls::SELECTOR if item.strong(pid::SELECTED).is_some_and(|s| s.class == cls::FILLER && same_span(item, s)) => {
@@ -457,7 +457,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
                     out.warnings.push(format!("Read a SourceClip with no source in {name} as silence"));
                     continue;
                 }
-                let (source, offset) = files.resolve(clip, er.units(original)?, &mut mix).map_err(&at)?;
+                let (source, offset) = files.resolve(clip, er.units(original)?, &mut mix).map_err(at)?;
                 let offset = offset.plus(er.units(head)?)?;
                 if clips.len() == 2 && files.sources[source].channels != Some(1) {
                     return Err(at(bad("Expected mono channel input")));

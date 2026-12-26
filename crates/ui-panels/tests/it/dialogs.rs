@@ -603,6 +603,26 @@ fn automation_answers_a_recovery_prompt_with_discard() {
     );
 }
 
+/// A refused list that chose Discard and a document that cannot be recovered leaves the first document and Recover.
+#[trial]
+fn a_refused_list_leaves_the_recovery_choice_and_the_chosen_document() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let age = Duration::from_secs(300);
+    let documents =
+        [RecoveredDocument::new("poster", "poster.psd", age), RecoveredDocument::new("flyer", "flyer.psd", age).blocked("Stop recording first")];
+    let id = host.open(RecoveryDialog::sessions(documents).expect("two documents"));
+    let listed = |host: &DialogHost| host.open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields);
+    let before = listed(&host);
+    let list =
+        [("choice", json!("discard")), ("document", json!("flyer")), ("noSuchField", json!(1))].map(|(field, value)| (field.to_owned(), value));
+    let refused = host.set_json_fields(&ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(listed(&host), before);
+    assert!(host.confirm_by_id(&ctx, id));
+    assert!(matches!(host.take::<RecoveryDialog>(), Some(DialogResult::Ok(RecoveryChoice { answer: RecoveryAnswer::Recover, .. }))));
+}
+
 /// A prompt given an automation key is listed under it while open and keeps its answer under it, so automation finds
 /// the question and the app tells which command asked it.
 #[trial]
@@ -2280,6 +2300,61 @@ fn a_new_question_in_place_of_another_waits_again_for_its_armed_answer() {
     assert!(host.borrow().is_empty(), "after its delay the OK answers it");
 }
 
+/// An idle window draws no frames, so its next pass comes after a gap of any length. The gap does not count toward an
+/// armed answer's delay when the question opens after it, the window gets the focus back after it, a pointer button was
+/// held through it, or the window lost the focus and got it back within it.
+#[trial]
+fn a_gap_without_frames_does_not_arm_an_answer() {
+    const GAP: f64 = 10.0;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    let waits = |fixture: &Fixture| fixture.tree().is_disabled_key(fixture.by_label("OK").expect("the OK button is shown").node);
+    fixture.frame(vec![egui::Event::WindowFocused(true)]).idle(2);
+
+    host.borrow_mut().open(Approval { key: "a" });
+    fixture.advance(GAP).idle(2);
+    assert!(waits(&fixture), "the question opened after the gap");
+    fixture.idle(60);
+    assert!(!waits(&fixture), "it arms once its delay has passed on the screen");
+
+    fixture.frame(vec![egui::Event::WindowFocused(false)]);
+    fixture.advance(GAP).frame(vec![egui::Event::WindowFocused(true)]).idle(2);
+    assert!(waits(&fixture), "the window was without the focus through the gap");
+
+    let corner = Pos2::new(1.0, 1.0);
+    fixture.frame(vec![pointer::press(corner)]);
+    fixture.advance(GAP).frame(vec![pointer::release(corner)]).idle(2);
+    assert!(waits(&fixture), "the button was held through the gap");
+
+    fixture.idle(60);
+    assert!(!waits(&fixture), "it arms again");
+    fixture.advance(GAP).frame(vec![egui::Event::WindowFocused(false), egui::Event::WindowFocused(true)]).idle(2);
+    assert!(waits(&fixture), "the window lost the focus and got it back within the gap");
+}
+
+/// An armed answer waits for the focus of its window and then its delay where the window system tells no window
+/// position, as on Wayland: the button stayed disabled there for as long as the question was open.
+#[trial]
+fn an_armed_answer_arms_in_a_window_that_reports_no_position() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut host = DialogHost::new();
+    host.open(Approval { key: "a" });
+    let mut armed_after = |focused: bool, frames: usize| {
+        windows.root_info(egui::ViewportInfo { focused: Some(focused), ..Default::default() });
+        let mut armed = None;
+        for _ in 0..frames {
+            let out = windows.frame(vec![], vec![], |ui| host.run(ui));
+            let (_, tree) = out.trees.iter().rfind(|(window, _)| *window == ViewportId::ROOT).expect("the root's tree");
+            let ok = tree.keys().into_iter().find(|key| tree.role_of(*key) == Some(Role::BUTTON) && tree.name_of(*key) == Some("OK"));
+            armed = ok.map(|key| !tree.is_disabled_key(key));
+        }
+        armed
+    };
+    assert_eq!(armed_after(false, 60), Some(false), "the delay does not count in a window without the focus");
+    assert_eq!(armed_after(true, 10), Some(false), "the focused window waits the delay");
+    assert_eq!(armed_after(true, 60), Some(true), "after its delay the answer takes input");
+}
+
 /// A dialog is padded `space.pad.dialog` and its footer buttons stand `size.dialog.button_height` high (VectorCraft's
 /// 22-point margin and 28-point buttons); an app that sets neither keeps a panel's padding and a push button's height.
 #[trial]
@@ -3411,6 +3486,42 @@ fn a_dialogs_footer_content_holds_the_start_edge_apart_from_its_buttons() {
         assert!(dialog.right() - ok.right() < 20.0, "{look:?}: the buttons at the end edge: {ok:?} in {dialog:?}");
         assert!(cancel.left() - import.right() > 40.0, "{look:?}: room between the groups: {import:?} {cancel:?}");
         assert!(dialog.width() < 700.0, "{look:?}: the dialog keeps the width its body asks for: {dialog:?}");
+    }
+}
+
+/// A push button in a dialog's footer content is as high as the dialog's own buttons and stands on their line, also
+/// under a scope's own button height; its width stays its label's. A button of a popover opened there keeps a control's
+/// height.
+#[trial]
+fn a_button_in_a_dialogs_footer_content_is_as_high_as_the_buttons_beside_it() {
+    for size in [None, Some(craft_ui::buttons::DialogButtonSize::new(120.0, 40.0))] {
+        let mut fixture = Fixture::new(|ui| {
+            let (mut open, mut presets) = (true, true);
+            Dialog::new("Presets")
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept)])
+                .footer(|ui, _| {
+                    let opener = craft_ui::buttons::Button::new("In").show(ui);
+                    Popover::new("Presets", Bind::bound(&mut presets)).opened_by(&opener.response).show(ui, |ui, _| {
+                        craft_ui::buttons::Button::new("Popover").show(ui);
+                    });
+                })
+                .show(ui, |ui, _| {
+                    craft_ui::buttons::Button::new("Body").show(ui);
+                });
+        });
+        if let Some(size) = size {
+            fixture.root_value(size);
+        }
+        fixture.settle();
+        let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} button")).rect;
+        let (content, ok, body, popover) = (rect("In"), rect("OK"), rect("Body"), rect("Popover"));
+        assert!((content.top() - ok.top()).abs() < 0.5 && (content.bottom() - ok.bottom()).abs() < 0.5, "{size:?}: {content:?} beside {ok:?}");
+        assert!(content.width() < ok.width(), "{size:?}: {content:?} beside {ok:?}");
+        if size.is_some() {
+            assert!(body.height() < ok.height(), "a button of the body keeps a control's height: {body:?}");
+            assert!(popover.height() < ok.height(), "and so does one of the popover: {popover:?}");
+        }
     }
 }
 

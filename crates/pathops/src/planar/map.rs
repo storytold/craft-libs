@@ -2,9 +2,11 @@ use super::graph::{
     Edge, Fill, Outlines, cycle_bezpath, far_end, find, half_segs, leaving_angle, origin, pin_ends, there_and_back, twin, unshear, without_spurs,
 };
 use super::index::{Crossings, RectIndex, SHEAR, UNSHEAR, mid};
+use super::touch::join_within;
 use super::*;
 use crate::offset::close_all;
 use crate::scanline::crossings;
+use crate::weld::stub_limits;
 
 /// What is left of input `shape` when the faces that hold `merged` merge on their own, with the
 /// inputs that cover them marked in `cover` ([`Map::merge`]).
@@ -92,6 +94,7 @@ fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, f
         return None;
     }
     let tidy = Tidy::keeping(precision, inputs.iter().map(|p| &p.0));
+    join_within(&mut inputs, eps, crate::budget::MAX_SEGMENT_PAIRS);
     let (points, edges) = sweep_graph(&inputs, eps, precision, max_edges, fills_only.then_some(shapes), capped)?;
     let nv = points.len();
 
@@ -280,13 +283,10 @@ fn sweep_graph(
     // Where two passes of one path cross another (an open path's way there and back, coincident
     // outlines), the sweep can also join its two cuts, a rounding error apart, with a stub of that
     // length: a speck of a piece, and a vertex twice over. Such stubs are no edges: their ends are
-    // one vertex. The sweep moves points by a few `eps` at most up and down its frame; along a path
-    // that runs nearly level in it (where the height a cut is found at pins its position down
-    // least) a cut can slide further, here up to a small fraction of the precision results are
-    // tidied to, below which no edge is drawn anyway. A vertex's cluster stays within those bounds
-    // as a whole: a run of short, nearly level segments (a finely flattened or traced path) is real
-    // geometry, not one stub after another, and must not collapse into one vertex.
-    let (stub_y, stub_x) = (4.0 * eps, (DEFAULT_PRECISION / 16.0).max(4.0 * eps));
+    // one vertex. A vertex's cluster stays within the limits of a stub as a whole: a run of short,
+    // nearly level segments (a finely flattened or traced path) is real geometry, not one stub after
+    // another, and must not collapse into one vertex.
+    let (stub_x, stub_y) = stub_limits(eps, DEFAULT_PRECISION);
     let mut extent: Vec<kurbo::Rect> = points.iter().map(|&p| kurbo::Rect::from_points(p, p)).collect();
     for (segs, [v0, v1]) in &pieces {
         let Some(&p0) = points.get(*v0) else { continue };

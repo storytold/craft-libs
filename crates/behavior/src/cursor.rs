@@ -126,6 +126,8 @@ pub enum RingTone {
     Dark,
     /// A white core with a faint dark halo: for a dark backdrop.
     Light,
+    /// A black core with an opaque white halo: for any backdrop, in every theme.
+    BlackOnWhite,
 }
 
 /// How thick a brush tip's ring is drawn, in hairlines (the theme's thin stroke) across: 1, 2, 2.5 and 3. The ring
@@ -221,7 +223,7 @@ pub enum PaintedCursor {
         /// The strokes.
         strokes: Vec<Vec<Pos2>>,
     },
-    /// An open hand, closed into a fist while the primary or middle button is down.
+    /// An open hand, also while the primary button drags the view; closed into a fist while the middle button is down.
     Hand,
     /// The Rotate View hand with a curved arrow above it, open both at rest and during a drag.
     RotateView,
@@ -244,7 +246,8 @@ pub enum PaintedCursor {
         /// Zooming out.
         out: bool,
     },
-    /// A tool's icon.
+    /// A tool's icon in the pointer's mark color over its halo. In an icon drawn in white and a dark or strong
+    /// color, the white parts (a page behind its lines) take the halo's color.
     #[non_exhaustive]
     Tool {
         /// The icon.
@@ -297,6 +300,8 @@ pub enum PaintedCursor {
         hollow: bool,
         /// The art turns about its hotspot to point along this direction; `None` is the base art.
         toward: Option<Vec2>,
+        /// A mark at the base art's lower right, in the arrow's colours and never over it.
+        badge: Option<CursorBadge>,
     },
     /// A hollow arrow with the anchor square beside it.
     #[non_exhaustive]
@@ -322,7 +327,7 @@ pub enum PaintedCursor {
         end: bool,
     },
     /// A pointer with the tool's icon below and right of it: a crosshair (Perspective Crop), or an arrow with its tip
-    /// on the hotspot (Paint Bucket, Ruler, the lassos).
+    /// on the hotspot (Paint Bucket, Ruler, the lassos). The icon is drawn as [`PaintedCursor::Tool`] draws one.
     #[non_exhaustive]
     PointerTool {
         /// The pointer the icon rides beside.
@@ -446,7 +451,12 @@ impl PaintedCursor {
 
     /// An arrow with its tip on the hotspot, hollow when `hollow`.
     pub const fn arrow(hollow: bool) -> Self {
-        PaintedCursor::Arrow { hollow, toward: None }
+        PaintedCursor::Arrow { hollow, toward: None, badge: None }
+    }
+
+    /// A hollow arrow with its tip on the hotspot and a mark at its lower right.
+    pub const fn hollow_arrow_badged(badge: CursorBadge) -> Self {
+        PaintedCursor::Arrow { hollow: true, toward: None, badge: Some(badge) }
     }
 
     /// A hollow arrow with a filled square for a selected anchor, or an outlined square otherwise.
@@ -456,7 +466,7 @@ impl PaintedCursor {
 
     /// A solid arrow turned about its hotspot to point along `dir`.
     pub const fn arrow_toward(dir: Vec2) -> Self {
-        PaintedCursor::Arrow { hollow: false, toward: Some(dir) }
+        PaintedCursor::Arrow { hollow: false, toward: Some(dir), badge: None }
     }
 
     /// An I-beam across the path with a triangle toward each grabbable side.
