@@ -36,9 +36,15 @@ fn two_sum(a: f64, b: f64) -> (f64, f64) {
 }
 
 /// The difference `a - b` as a high and a low part: the low part holds what the rounded
-/// difference dropped.
+/// difference dropped. A difference that overflows is taken from the operands divided by a power
+/// of two, which keeps the order.
 fn two_diff(a: f64, b: f64) -> (f64, f64) {
-    two_sum(a, -b)
+    let s = a - b;
+    if s.is_finite() {
+        return two_sum(a, -b);
+    }
+    let sc = scale_for(a.abs().max(b.abs()));
+    two_sum(a / sc, -b / sc)
 }
 
 /// The dot product of two vectors given as a high and a low part each, keeping the low-order
@@ -191,19 +197,22 @@ impl EdgeLine {
     /// The point of the infinite line nearest `p`.
     pub fn project(&self, p: Point) -> Point {
         let (along, across) = self.frame(p);
-        let magnitude = p.x.abs().max(p.y.abs());
-        if across.is_finite() && magnitude <= self.from.x.abs().max(self.from.y.abs()) + along.abs() {
-            // The point is near the line: remove the perpendicular offset from the point itself,
-            // which keeps a small on-line offset next to a large origin.
+        let from = self.from.x.abs().max(self.from.y.abs());
+        // The reconstruction from the edge's start cancels when its start and the along offset
+        // are of a like magnitude: the perpendicular offset is then removed from the point
+        // itself, which keeps the along coordinate a small one.
+        let cancels = from > 0.0 && along.is_finite() && along.abs() > 0.0 && along.abs() <= 2.0 * from && from <= 2.0 * along.abs();
+        if across.is_finite() && cancels {
             return p - self.normal * across;
         }
-        if across.is_finite() {
+        if across.is_finite() && along.is_finite() {
             // Far from the line: rebuild the point from the edge's start, whose cancellation is
             // the smaller one.
             return self.from + self.dir * along;
         }
-        // The perpendicular offset overflows: project in coordinates divided by a power of two
-        // at or above the largest magnitude, so the offset stays finite there.
+        // The perpendicular offset or the along coordinate overflows: project in coordinates
+        // divided by a power of two at or above the largest magnitude, so the offset stays finite
+        // there.
         let m = p.x.abs().max(p.y.abs()).max(self.from.x.abs()).max(self.from.y.abs());
         let s = scale_for(m);
         let (px, py, fx, fy) = (p.x / s, p.y / s, self.from.x / s, self.from.y / s);
@@ -302,12 +311,16 @@ fn along_order(e: &EdgeLine, p: (f64, f64), q: (f64, f64)) -> f64 {
     let (px, exx) = two_diff(p.0, q.0);
     let (py, eyy) = two_diff(p.1, q.1);
     let value = dot2([dx, dy], [ex, ey], [px, py], [exx, eyy]);
-    if value.is_finite() {
+    let scaled = || {
+        // The products overflowed or underflowed: scale both by a power of two, which keeps the
+        // order.
+        let s = scale_for(dx.abs().max(dy.abs()).max(px.abs()).max(py.abs()));
+        dot2([dx / s, dy / s], [ex / s, ey / s], [px / s, py / s], [exx / s, eyy / s])
+    };
+    if value.is_finite() && (value != 0.0 || (dx == 0.0 && dy == 0.0)) {
         return value;
     }
-    // The products overflowed: scale both by a power of two, which keeps the order.
-    let s = scale_for(dx.abs().max(dy.abs()).max(px.abs()).max(py.abs()));
-    dot2([dx / s, dy / s], [ex / s, ey / s], [px / s, py / s], [exx / s, eyy / s])
+    scaled()
 }
 
 impl EdgeDistances {
@@ -447,6 +460,7 @@ fn side_reaches(points: &[Point], e: &EdgeLine, contact: f64, lo: f64, hi: f64, 
     // cannot overflow into the extent and be taken for contact.
     let scale = e.along_scale();
     let tol = 1e-6 / scale;
+    let moved = shift;
     let shift = shift / scale;
     let mut previous: Option<(bool, f64)> = None;
     for p in points {
@@ -454,7 +468,12 @@ fn side_reaches(points: &[Point], e: &EdgeLine, contact: f64, lo: f64, hi: f64, 
         let (_, across) = e.frame(*p);
         let facing = (across - contact).abs() <= 1e-6;
         let a = along + shift;
-        if facing && a >= lo - tol && a <= hi + tol {
+        // The point is within the edge's extent when it is neither past the end nor before the
+        // start: the differences to the ends are exact for a nearby point, so a point a little
+        // past the end is not taken for contact.
+        let past_end = e.dir.x * (p.x - e.to.x) + e.dir.y * (p.y - e.to.y) + moved > 1e-6;
+        let before_start = e.dir.x * (p.x - e.from.x) + e.dir.y * (p.y - e.from.y) + moved < -1e-6;
+        if facing && !past_end && !before_start && a >= lo - tol && a <= hi + tol {
             return true;
         }
         if let Some((was_facing, was)) = previous
@@ -1068,6 +1087,9 @@ mod tests {
         // A point on a 1e16 line keeps its on-line offset when projected.
         let e = EdgeLine::new(Point::new(-1e16, 0.0), Point::new(1e16, 0.0)).expect("a 1e16 edge");
         assert_eq!(e.project(Point::new(-1.0, 0.0)), Point::new(-1.0, 0.0));
+        // A perpendicular offset does not change the projected along coordinate.
+        let e = EdgeLine::new(Point::new(-1e16, 0.0), Point::new(0.0, 0.0)).expect("a 1e16 edge");
+        assert_eq!(e.project(Point::new(-1.0, 1e20)), Point::new(-1.0, 0.0));
         // A point far along a diagonal edge's line is its own projection.
         let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1.0, 1.0)).expect("a diagonal edge");
         let far = Point::new(1.3e308, 1.3e308);
@@ -1127,6 +1149,23 @@ mod tests {
         let e = EdgeLine::new(Point::new(-1e308, 0.0), Point::new(1e308, 0.0)).expect("a huge edge");
         let past = vec![Point::new(1.5e308, 0.0)];
         assert!(!outline_contact(&[past], &[e]), "past the end is not contact");
+        // Samples whose difference overflows keep their order.
+        let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1.0, 0.0)).expect("an edge");
+        let measured = EdgeDistances::measure(&[(-1e308, 0.0, 0.1), (1e308, 0.0, 0.9)], &[e, e]);
+        let ext = measured.extrema(0).expect("finite samples");
+        assert_eq!((ext.start.0, ext.end.0), (-1e308, 1e308), "wide samples stay ordered: {ext:?}");
+        // Samples whose difference underflows keep their order.
+        let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1e-200, 0.0)).expect("a tiny edge");
+        let measured = EdgeDistances::measure(&[(0.0, 0.0, 0.1), (1e-200, 0.0, 0.9)], &[e, e]);
+        let ext = measured.extrema(0).expect("finite samples");
+        assert_eq!((ext.start.0, ext.end.0), (0.0, 1e-200), "tiny samples stay ordered: {ext:?}");
+        // A point just past the end of a huge edge is not contact: the extent is compared with
+        // the ends in the edge's own coordinates.
+        let e = EdgeLine::new(Point::new(-1.3e308, -1.3e308), Point::new(0.0, 0.0)).expect("a huge edge");
+        let past = vec![Point::new(1.0, 1.0)];
+        assert!(!outline_contact(std::slice::from_ref(&past), &[e]), "past the end is not contact");
+        assert!(snap_outlines(std::slice::from_ref(&past), &[e], 8.0).is_none(), "and nothing snaps to it");
+        assert!(outline_contact(&[vec![Point::new(0.0, 0.0)]], &[e]), "the end itself is contact");
     }
 
     /// A short or long edge keeps a finite nonzero length, and an edge's along coordinate is
