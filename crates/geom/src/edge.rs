@@ -15,12 +15,19 @@ use kurbo::{Point, Vec2};
 /// Distance from `p` to the finite segment `a`–`b`.
 pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
     let v = b - a;
-    let len = v.hypot2();
-    if len <= f64::EPSILON {
-        return (p - a).hypot();
+    let s = v.x.abs().max(v.y.abs());
+    if !(s > 0.0 && s.is_finite()) {
+        // A zero-length segment (or one whose span overflowed): measure from `a`.
+        return f64::hypot(p.x - a.x, p.y - a.y);
     }
-    let t = ((p - a).dot(v) / len).clamp(0.0, 1.0);
-    (a + v * t - p).hypot()
+    // Scale the direction before dotting, so a long segment's squared length or the sample's
+    // dot product cannot overflow to infinity and turn the projection into NaN. A short
+    // nonzero segment is a segment: only an exact zero length takes the fallback above.
+    let u = v / s;
+    let t = ((p - a).dot(u) / s / u.hypot2()).clamp(0.0, 1.0);
+    let d = a + v * t - p;
+    // `f64::hypot` rather than `Vec2::hypot`, which squares: a far sample's distance stays finite.
+    f64::hypot(d.x, d.y)
 }
 
 /// One edge: a finite segment and its unit direction and normal.
@@ -165,9 +172,10 @@ impl EdgeDistances {
     }
 
     /// Add the samples a stroke gained to the running distances: `samples` is the whole stroke,
-    /// and the cache measures the samples past the ones it already holds. The stroke is measured
-    /// again when the edges have moved or when the samples are not the measured stroke grown at
-    /// the end, so a growing stroke costs one measurement per sample.
+    /// and the cache measures the samples past the ones it already holds, after checking that the
+    /// cached prefix is still the one it measured. The stroke is measured again when the edges
+    /// have moved or when the samples are not the measured stroke grown at the end. A caller that
+    /// appends samples as they arrive uses [`EdgeDistances::append`], which scans nothing.
     pub fn push(&mut self, samples: &[(f64, f64, f32)], edges: &[EdgeLine; 2]) {
         // The cached prefix must still be the one the distances were measured from: another
         // stroke, a rewritten prefix or a shorter list is measured again in full.
@@ -181,6 +189,24 @@ impl EdgeDistances {
             self.add(*sample, edges);
         }
         self.samples = samples.len();
+    }
+
+    /// Add one sample at the end of the measured stroke, for a caller that samples a stroke as it
+    /// is drawn: one measurement and one fingerprint step per sample, with no scan of the stroke.
+    ///
+    /// Returns whether the cache still describes the stroke. The edges must be the ones it was
+    /// measured against; when they have moved (or nothing was measured yet) the cache describes
+    /// nothing afterwards and `false` is returned, so the caller measures the whole stroke again
+    /// with [`EdgeDistances::measure`] or [`EdgeDistances::push`].
+    pub fn append(&mut self, sample: (f64, f64, f32), edges: &[EdgeLine; 2]) -> bool {
+        if !self.matches(edges) {
+            *self = Self::default();
+            return false;
+        }
+        self.fingerprint = self.fingerprint.extend(sample);
+        self.add(sample, edges);
+        self.samples += 1;
+        true
     }
 
     /// Whether these distances describe exactly `samples` against `edges`, so they can be used
@@ -620,24 +646,52 @@ mod tests {
         assert!(!outline_contact(&[u], &edges), "only spanning the line is not touching the edge");
     }
 
-    /// The running distances of a growing stroke are the whole stroke's distances, and edges
-    /// that moved are measured again.
+    /// The running distances of a growing stroke are the whole stroke's distances: appending one
+    /// sample at a time costs no scan of the stroke, and edges that moved leave the cache
+    /// describing nothing until the stroke is measured again.
     #[test]
     fn the_running_distances_match_a_whole_measurement() {
         let edges = horizontal(300.0, 200.0, 480.0, 26.0);
         let samples: Vec<(f64, f64, f32)> = (0..12).map(|i| (240.0 + i as f64 * 8.0, 174.0 + f64::from(i % 3), 0.6)).collect();
         let mut running = EdgeDistances::measure(&samples[..1], &edges);
-        for n in 2..=samples.len() {
-            running.push(&samples[..n], &edges);
+        for sample in &samples[1..] {
+            assert!(running.append(*sample, &edges), "the stroke grows along the measured edges");
         }
         assert_eq!(running.nearest(), EdgeDistances::measure(&samples, &edges).nearest());
         assert!(running.fits(&samples, &edges), "the cache describes the whole stroke");
-        // A moved edge makes the old distances meaningless: the stroke is measured again.
+        // A moved edge makes the old distances meaningless: the cache describes nothing and the
+        // stroke is measured again.
         let moved = horizontal(300.0, 210.0, 480.0, 26.0);
-        let mut running = EdgeDistances::measure(&samples, &edges);
+        assert!(!running.append(samples[1], &moved), "the moved edges are not the measured ones");
+        assert!(running.nearest().is_none(), "the cache describes no stroke after moved edges");
+        assert!(!running.fits(&samples, &moved) && !running.fits(&samples, &edges));
         running.push(&samples, &moved);
         assert_eq!(running.nearest(), EdgeDistances::measure(&samples, &moved).nearest());
         assert!(running.matches(&moved) && !running.matches(&edges));
+    }
+
+    /// A segment shorter than the zero-length tolerance is still a segment, and a segment long
+    /// enough to overflow its squared length keeps a finite projection.
+    #[test]
+    fn segment_distances_hold_at_both_extremes() {
+        // A short nonzero segment: its own end is at distance zero, not at its length.
+        let (a, b) = (Point::new(0.0, 0.0), Point::new(1e-8, 0.0));
+        assert_eq!(segment_distance(b, a, b), 0.0, "the segment's own end is on it");
+        assert!((segment_distance(Point::new(5e-9, 3.0), a, b) - 3.0).abs() < 1e-6);
+        let e = EdgeLine::new(a, b).expect("a short nonzero edge");
+        assert_eq!(e.segment_distance(b), 0.0);
+        // A segment whose squared length and whose sample's dot product overflow: the projection
+        // is taken on a scaled direction, so the distance stays finite.
+        let (a, b) = (Point::new(-1e200, 0.0), Point::new(1e200, 0.0));
+        assert!((segment_distance(Point::new(0.0, 5.0), a, b) - 5.0).abs() < 1e-9);
+        // A far sample against a long diagonal edge: the dot product overflows in unreduced
+        // arithmetic, and the distance must stay finite rather than become NaN.
+        let e = EdgeLine::new(Point::new(-1e150, -1e150), Point::new(1e150, 1e150)).expect("a long diagonal edge");
+        assert!(e.segment_distance(Point::new(1e200, -1e200)).is_finite(), "the far distance stays finite");
+        // A sample 5 pt off the same edge keeps its distance instead of losing it to NaN.
+        let measured = EdgeDistances::measure(&[(0.0, 5.0, 0.5)], &[e, e]);
+        assert!(measured.is_valid(), "the sample is finite");
+        assert_eq!(measured.nearest(), Some((0, 5.0)), "the distance is kept, not lost to NaN");
     }
 
     /// A non-finite sample invalidates the running distances even when the earlier samples were
