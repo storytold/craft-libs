@@ -344,6 +344,16 @@ struct ZoomView {
     shown_lead: Option<GlyphCell>,
 }
 
+/// What the panel's body hands its footer, which is drawn after it in the room under the grid.
+struct FooterPass {
+    settings: GlyphsPanelSettings,
+    /// The selection's text.
+    info: String,
+    /// The zoom this panel allows, and the size shown.
+    zoom: TileZoom,
+    size: f64,
+}
+
 /// [`ZOOM`] in a panel `width` points wide, where the medium thumbnail is `thumb` points: up to one cell across.
 fn zoom_in_width(width: f32, thumb: f32) -> TileZoom {
     let across = f64::from(width / thumb);
@@ -559,11 +569,9 @@ impl<'a> GlyphsPanel<'a> {
         let mut font_changed = false;
         let mut menu: Option<GlyphCellMenu> = None;
         let settings = RefCell::new(settings);
-        // The body hands the footer the pass's settings, its selection text and the zoom shown: the footer is drawn
-        // after the body, in the room under the grid.
-        let pass: RefCell<Option<(GlyphsPanelSettings, String, (TileZoom, f64))>> = RefCell::new(None);
+        let pass: RefCell<Option<FooterPass>> = RefCell::new(None);
         let footer = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
-            let Some((mut state, info, (zoom, size))) = pass.borrow_mut().take() else {
+            let Some(FooterPass { settings: mut state, info, zoom, size }) = pass.borrow_mut().take() else {
                 return;
             };
             let mut zoom_value = size;
@@ -827,7 +835,7 @@ impl<'a> GlyphsPanel<'a> {
                 }
                 activated_out = Some(cell);
             }
-            *pass.borrow_mut() = Some((state, info, (zoom, size)));
+            *pass.borrow_mut() = Some(FooterPass { settings: state, info, zoom, size });
         });
         GlyphsPanelOutput { response: shown.output, activated: activated_out, alternate: picked, font_changed, menu }
     }
