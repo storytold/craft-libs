@@ -3,26 +3,31 @@
 
 mod contributors;
 mod credits;
+pub(crate) mod featured;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
 pub use contributors::{CommitShare, ContributorSort, NameMode};
-pub use credits::{AboutImage, AboutInfo, AboutLicense, AboutLink, Contributor, Credits, ModelCredit};
+pub use credits::{AboutFact, AboutFeatured, AboutImage, AboutInfo, AboutLicense, AboutLink, Contributor, Credits, ModelCredit};
 
+use super::section_list::SectionList;
 use crate::buttons::{Button, IconButton, Link};
 use crate::choice::Segmented;
 use crate::contract::Gap;
 use crate::contract::{
-    Bind, CollectionEvent, ColumnEvent, ColumnSort, ColumnSpec, Entry, LeastWidth, NoValue, Outcome, Props as _, Remember as _, Scroll, SelectMode,
-    Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+    Bind, CollectionEvent, ColumnEvent, ColumnSort, ColumnSpec, Entry, LeastHeight, LeastWidth, NoValue, Outcome, Props as _, Remember as _, Scroll,
+    SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
 };
 use crate::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use crate::display::{Divider, Picture, PictureSize, Shade, Text};
 use crate::layout::RowAlign;
+use crate::layout_components::Grid;
 use crate::layout_components::{Row, Stack};
 use crate::list::{ListRow, ThumbSize};
 use crate::pickers::Select;
 use crate::primitives::HAlign;
+use crate::runtime::access::{Politeness, announce};
+use crate::runtime::commands::{ClipItem, ClipboardHandle};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
@@ -33,8 +38,10 @@ use crate::tabs::{DialogTabLook, Tab, TabKind, TabStrip};
 use crate::text::SelectableText;
 use contributors::{Writer, sorted_indices};
 use craft_behavior::{ColumnKey, ColumnWidth, EditEvent, IconId, Mixed, SelectionChange, keyed};
-use craft_theme::{Mode, Variant};
+use craft_platform::clipboard::Written;
+use craft_theme::{ControlSize, Mode, Variant};
 use egui::{Response, Ui};
+use featured::FeaturedRow;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -57,6 +64,18 @@ craft_ui::words! {
         license: "aboutDialog.license" = "License";
         /// The footer button of the listed layout ([`AboutLayout::Listed`]).
         close: "aboutDialog.close" = "Close";
+        /// The small button beside the version line of the sidebar layout ([`AboutLayout::Sidebar`]).
+        copy: "aboutDialog.copy" = "Copy";
+        /// The tooltip of that button, and what it copies.
+        copy_tip: "aboutDialog.copyTip" = "Copy the app name and version";
+        /// Said to assistive technology after the copy.
+        copied: "aboutDialog.copied" = "Version copied";
+        /// Said to assistive technology when the fallback clipboard only queued the copy.
+        copy_queued: "aboutDialog.copyQueued" = "Version copy requested";
+        /// Said to assistive technology when the clipboard refuses the copy.
+        copy_failed: "aboutDialog.copyFailed" = "Couldn't copy the version";
+        /// The name of the sidebar layout's list of tabs.
+        sections: "aboutDialog.sections" = "Sections";
         version: template "aboutDialog.version" = "Version {version}";
         show: "aboutDialog.show" = "Show";
         username: "aboutDialog.username" = "Username";
@@ -147,6 +166,12 @@ pub enum AboutLayout {
     /// line as a faint caption, the four blocks set apart by the item gap; Close closes. [`AboutColumn`] says how the
     /// column's lines stand.
     Column,
+    /// Side navigation: a tinted column at the start edge with the app's mark over the tabs as a list (arrow keys
+    /// move, the list takes focus), and the shown tab beside it. The About tab reads the name as a heading, the
+    /// version with a small Copy button, the blurb, the [featured rows](AboutInfo::featured) as large link rows, then
+    /// the community link and the links as label and value rows ([`AboutLink::term`]) and the
+    /// [facts](AboutInfo::facts). A wide dialog; Close closes.
+    Sidebar,
 }
 
 /// How [`AboutLayout::Column`]'s lines stand ([`AboutDialog::column`]).
@@ -192,12 +217,25 @@ impl AboutAppTab {
         AboutAppTab { name, title: title.into(), hint: None, body: Box::new(body) }
     }
 
-    /// The hint the tab shows under the pointer; none by default.
+    /// The hint the tab shows under the pointer in a tab strip; none by default. The list of [`AboutLayout::Sidebar`]
+    /// shows no hints.
     #[must_use]
     pub fn hint(mut self, hint: impl Into<Label>) -> Self {
         self.hint = Some(hint.into());
         self
     }
+}
+
+/// The sidebar About's rows: the term, then its value.
+const TERM_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
+
+/// The height of the sidebar layout's body, the same on every tab: just under half the wide dialog's width, or what a
+/// short window leaves between the title and the footer.
+fn sidebar_height(ui: &Ui) -> f32 {
+    let env = Env::of(ui);
+    let size = &env.tokens.size;
+    let frame = 4.0 * size.dialog.button_height.max(size.control.md);
+    (size.dialog.wide * 0.48).min(ui.ctx().content_rect().height() * 0.9 - frame).max(2.0 * size.dialog.button_height)
 }
 
 /// What the dialog keeps while it is open, in its container's slot.
@@ -396,7 +434,7 @@ impl<'a> AboutDialog<'a> {
         let view = RefCell::new(View::default());
         let button = match layout {
             AboutLayout::Centred => common.ok.clone(),
-            AboutLayout::Listed | AboutLayout::Column | AboutLayout::Branded => words.close.clone(),
+            AboutLayout::Listed | AboutLayout::Column | AboutLayout::Branded | AboutLayout::Sidebar => words.close.clone(),
         };
         // OK or Close is the first button given, the app's button the second (`DialogOutput::picked` counts in this order);
         // the single page gives no closing button, so the app's is the first.
@@ -413,7 +451,7 @@ impl<'a> AboutDialog<'a> {
         // The listed layout is a wide dialog, as WordCraft's About, whose tabs hold the credit tables. The column
         // layout is narrow on its About tab and as wide on the tabs that hold a table or a license text, as
         // FilmCraft's production sized it: its body asks for that width in the pass that shows the tab.
-        if matches!(layout, AboutLayout::Listed | AboutLayout::Branded) {
+        if matches!(layout, AboutLayout::Listed | AboutLayout::Branded | AboutLayout::Sidebar) {
             dialog = dialog.least_width(LeastWidth::WideDialog);
         }
         let shown_dialog = dialog.show(ui, |ui, cx| {
@@ -431,13 +469,9 @@ impl<'a> AboutDialog<'a> {
             // The column layout is as narrow as its About tab, as DeckCraft's; its credit tables open as wide as the
             // listed layout's, so their toolbars and columns show whole.
             let credits = layout == AboutLayout::Column && matches!(kept.tab, AboutTab::Contributors | AboutTab::Models | AboutTab::Licenses);
-            let shown = Shown { wide: matches!(layout, AboutLayout::Listed | AboutLayout::Branded) || credits, ..shown_at };
+            let shown = Shown { wide: matches!(layout, AboutLayout::Listed | AboutLayout::Branded | AboutLayout::Sidebar) || credits, ..shown_at };
             *view.borrow_mut() = kept;
-            // The section gap sets the tab strip apart from the shown tab's content; the single page has no strip.
-            let body = Stack::new().gap(Gap::Section).fill_width();
-            let body = if single { body } else { body.header(|ui, _| shown.tabs(ui, &title, &app_titles, &view)) };
-            let body = if credits { body.least_width(LeastWidth::WideDialog) } else { body };
-            body.show(ui, |ui, _| {
+            let mut content = |ui: &mut Ui| {
                 let tab = view.borrow().tab;
                 let app = match tab {
                     AboutTab::App(at) => app_tabs.as_deref_mut().and_then(|tabs| tabs.get_mut(usize::from(at))),
@@ -453,7 +487,22 @@ impl<'a> AboutDialog<'a> {
                     // An app tab past the given ones, and Licenses without licenses, show About.
                     _ => shown.about(ui),
                 }
-            });
+            };
+            if layout == AboutLayout::Sidebar && !single {
+                // One height for every tab, so the list stays under the pointer while the tabs change.
+                let height = sidebar_height(ui);
+                Row::new()
+                    .fill_width()
+                    .room_height(height)
+                    .least_height(LeastHeight::Points(height))
+                    .show(ui, |ui, _| shown.sidebar(ui, &title, &app_titles, &view, &mut content));
+            } else {
+                // The section gap sets the tab strip apart from the shown tab's content; the single page has no strip.
+                let body = Stack::new().gap(Gap::Section).fill_width();
+                let body = if single { body } else { body.header(|ui, _| shown.tabs(ui, &title, &app_titles, &view)) };
+                let body = if credits { body.least_width(LeastWidth::WideDialog) } else { body };
+                body.show(ui, |ui, _| content(ui));
+            }
             let picked = view.borrow().tab;
             if picked != before
                 && let Some(bind) = tab.as_mut()
@@ -467,6 +516,9 @@ impl<'a> AboutDialog<'a> {
         AboutOutput { response, closed, link: link.into_inner(), action: picked == Some(action_at) }
     }
 }
+
+/// A listed tab: its key, its title and the hint it shows under the pointer.
+type TabEntry = (AboutTab, Label, Option<Label>);
 
 /// What the tabs read while the dialog shows them.
 struct Shown<'s> {
@@ -497,9 +549,8 @@ impl Shown<'_> {
         *self.link.borrow_mut() = url.map(str::to_owned);
     }
 
-    /// The tab strip: the three built in, Licenses when there are licenses, then one per app tab of `app`'s title and
-    /// hint. Each tab shows its hint under the pointer. A pick of a tab is kept in `view`.
-    fn tabs(&self, ui: &mut Ui, title: &Label, app: &[(Label, Option<Label>)], view: &RefCell<View>) {
+    /// The tabs: the three built in, Licenses when there are licenses, then one per app tab of `app`'s title and hint.
+    fn tab_list(&self, app: &[(Label, Option<Label>)]) -> Vec<TabEntry> {
         let words = self.words;
         let mut tabs = vec![
             (AboutTab::About, words.about_tab.clone(), Some(words.about_hint.clone())),
@@ -512,14 +563,21 @@ impl Shown<'_> {
         tabs.extend(
             app.iter().enumerate().filter_map(|(at, (title, hint))| u8::try_from(at).ok().map(|at| (AboutTab::App(at), title.clone(), hint.clone()))),
         );
-        let source = keyed(&tabs[..], |tab: &(AboutTab, Label, Option<Label>)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
+        tabs
+    }
+
+    /// The tab strip over [`tab_list`](Self::tab_list). Each tab shows its hint under the pointer. A pick of a tab is
+    /// kept in `view`.
+    fn tabs(&self, ui: &mut Ui, title: &Label, app: &[(Label, Option<Label>)], view: &RefCell<View>) {
+        let tabs = self.tab_list(app);
+        let source = keyed(&tabs[..], |tab: &TabEntry| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
         let shown = view.borrow().tab;
         // The strip sits in the stack's header, which is as tall as what it holds: it takes its tabs' height. The listed
         // layout's tabs are a strip of tab faces over a rule, as WordCraft's About had them; the centred and column
         // layouts' are the app's dialog categories (`DialogTabLook`), as its other tabbed dialogs show them.
         let kind = match self.layout {
             AboutLayout::Listed => TabKind::Panel,
-            AboutLayout::Centred | AboutLayout::Column | AboutLayout::Branded => Env::of(ui).get::<DialogTabLook>().kind(),
+            AboutLayout::Centred | AboutLayout::Column | AboutLayout::Branded | AboutLayout::Sidebar => Env::of(ui).get::<DialogTabLook>().kind(),
         };
         let out = TabStrip::new(title.clone()).kind(kind).shown(shown).natural_height(true).show_items(ui, &source, &mut |key, _| {
             let entry = tabs.iter().find(|tab| tab.0 == *key);
@@ -542,16 +600,125 @@ impl Shown<'_> {
         }
     }
 
+    /// The version line, with the app's version in the scope's language.
+    fn version_line(&self, ui: &Ui) -> String {
+        let version = Env::of(ui).view().resolve(&self.info.version);
+        self.words.version.fill(&[("version", version.as_str())])
+    }
+
     /// The version line in `shade`: selectable text, so the whole version (a nightly's build and commit too) can be
     /// selected and copied into a report. It wraps rather than cuts, so none of it is lost on a narrow dialog.
     fn version(&self, ui: &mut Ui, shade: Shade) {
-        let line = self.words.version.fill(&[("version", self.info.version.as_str())]);
+        let line = self.version_line(ui);
         SelectableText::new(line.clone(), &line).multiline().shade(shade).id_salt("version").show(ui);
+    }
+
+    /// The sidebar layout: the tinted list of tabs, headed by the app's mark, beside the shown tab.
+    fn sidebar(&self, ui: &mut Ui, title: &Label, app: &[(Label, Option<Label>)], view: &RefCell<View>, content: &mut dyn FnMut(&mut Ui)) {
+        let tabs = self.tab_list(app);
+        let source = keyed(&tabs[..], |tab: &TabEntry| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
+        // A tab that is not listed (an app tab past the given ones, Licenses without licenses) shows About.
+        let shown = Some(view.borrow().tab).filter(|shown| tabs.iter().any(|tab| tab.0 == *shown)).unwrap_or(AboutTab::About);
+        let dark = Env::of(ui).view().mode() == Mode::Dark;
+        let mark = self.info.mark.clone();
+        // The credit, license and app tabs scroll in parts of their own; About scrolls as a whole in a small window.
+        let picked = SectionList::new(self.words.sections.clone(), &source, shown)
+            .body_label(title.clone())
+            .tinted()
+            .fixed_body(shown != AboutTab::About)
+            .head(|ui| {
+                if let Some(mark) = &mark {
+                    Picture::svg(mark.label.clone(), mark.source(dark)).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui);
+                }
+            })
+            .show(
+                ui,
+                |key| {
+                    let label = tabs.iter().find(|tab| tab.0 == *key).map_or_else(Label::default, |tab| tab.1.clone());
+                    let row = ListRow::new(label).strong(*key == shown);
+                    match TAB_NAMES.iter().find(|(known, _)| known == key) {
+                        Some((_, name)) => row.automation_key(format!("about.tab.{name}")),
+                        None => row,
+                    }
+                },
+                |ui| content(ui),
+            );
+        if let Some(picked) = picked {
+            view.borrow_mut().tab = picked;
+        }
+    }
+
+    /// The text Copy puts on the clipboard: the app's name and the version line.
+    fn version_text(&self, ui: &Ui) -> String {
+        format!("{} {}", Env::of(ui).view().resolve(&self.info.app_name).as_str(), self.version_line(ui))
+    }
+
+    /// The About tab of the sidebar layout.
+    fn about_sidebar(&self, ui: &mut Ui) {
+        let (words, info) = (self.words, self.info);
+        Stack::new().gap(Gap::Section).fill_width().show(ui, |ui, _| {
+            Stack::new().fill_width().show(ui, |ui, _| {
+                Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
+                Row::new().align(RowAlign::Center).show(ui, |ui, _| {
+                    self.version(ui, Shade::Muted);
+                    let copy = Button::new(words.copy.clone()).size(ControlSize::Sm).tooltip(words.copy_tip.clone()).id_salt("copy").show(ui);
+                    if clicked(&copy) {
+                        let text = self.version_text(ui);
+                        let clipboard = ClipboardHandle::of(ui.ctx());
+                        match clipboard.offer(&[ClipItem::Text(Arc::from(text.as_str()))]) {
+                            Ok(Written::Written) if clipboard.is_queued() => {
+                                announce(ui.ctx(), words.copy_queued.as_str(), Politeness::Polite);
+                            }
+                            Ok(Written::Written) => announce(ui.ctx(), words.copied.as_str(), Politeness::Polite),
+                            // Synthetic input writes nothing: the clipboard keeps what the user copied, so nothing is said.
+                            Ok(Written::Fenced) => {}
+                            Err(_) => announce(ui.ctx(), words.copy_failed.as_str(), Politeness::Assertive),
+                        }
+                    }
+                });
+                Text::new(info.blurb.clone()).show(ui);
+            });
+            if !info.featured.is_empty() {
+                Stack::new().fill_width().show(ui, |ui, _| {
+                    for (at, item) in info.featured.iter().enumerate() {
+                        let row = FeaturedRow::new(item.title.clone(), item.description.clone(), item.address.clone(), item.url.clone())
+                            .icon(item.icon.clone())
+                            .sizing(Sizing::FillWidth)
+                            .id_salt(("featured", at))
+                            .show(ui);
+                        if clicked(&row) {
+                            self.activate(ui, Some(&item.url));
+                        }
+                    }
+                });
+            }
+            let links: Vec<(usize, &AboutLink)> = info.community.iter().chain(info.links.iter()).enumerate().collect();
+            if !links.is_empty() || !info.facts.is_empty() {
+                Grid::new(&TERM_COLUMNS).gap(Gap::Section).show(ui, |ui, _| {
+                    for &(at, item) in &links {
+                        let term = item.term.clone().unwrap_or_default();
+                        Text::new(term).shade(Shade::Muted).show(ui);
+                        if clicked(&Link::new(item.label.clone()).id_salt(("link", at)).show(ui)) {
+                            self.activate(ui, Some(&item.url));
+                        }
+                    }
+                    for (at, fact) in info.facts.iter().enumerate() {
+                        Text::new(fact.label.clone()).shade(Shade::Muted).show(ui);
+                        let value = Env::of(ui).view().resolve(&fact.value);
+                        SelectableText::new(value.clone(), value.as_str()).multiline().id_salt(("fact", at)).show(ui);
+                    }
+                });
+            }
+        });
     }
 
     /// The About tab, laid out as [`AboutLayout`] says.
     fn about(&self, ui: &mut Ui) {
         let (words, info) = (self.words, self.info);
+        if self.layout == AboutLayout::Sidebar {
+            self.about_sidebar(ui);
+            return;
+        }
         if self.layout == AboutLayout::Listed {
             // Three blocks set apart by the item gap, as WordCraft's About spaced them: the name, version and blurb; the
             // links; the built-with line.
