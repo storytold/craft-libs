@@ -40,7 +40,7 @@ use craft_behavior::dock::{
     tree_panels,
 };
 use craft_behavior::overlay::Side;
-use craft_behavior::{Axis, CancelReason, DockSide, EditEvent, EditEvents, Flow, GestureId, GesturePhase, Metrics, Mixed, Proposal, Sense};
+use craft_behavior::{Axis, CancelReason, DockSide, EditEvent, EditEvents, Flow, GestureId, GesturePhase, Metrics, Mixed, Proposal, Sense, Value};
 use craft_host::target::WindowKind;
 use egui::{Context, Id, Pos2, Rect, Response, Ui, UiBuilder, Vec2, ViewportId};
 use std::borrow::Cow;
@@ -360,6 +360,9 @@ struct AreaMemory<P> {
     moving: Option<Moving>,
     /// The running drag of a divider in a column, a flyout or an accordion.
     resizing: Option<Resizing<P>>,
+    /// A change of the host ended a divider drag whose button is still down: the last pass that showed the area. The
+    /// dividers set no size until the release.
+    ended_drag: Option<u64>,
     /// The least window id above every id the workspaces this area showed held: an undo that brings back an older
     /// workspace keeps its new windows above it ([`Workspace::raise_window_floor`]).
     window_floor: u64,
@@ -390,8 +393,11 @@ struct Resizing<P> {
     resized: Vec<Action<P>>,
     /// The workspace with the sizes the drag reached in the last pass.
     reached: Arc<Workspace<P>>,
-    /// The binding took an update of the drag, so the host holds what the drag reached and no longer its start.
+    /// The binding took an update of the drag, or a host that gives the workspace showed one, so the host holds what the
+    /// drag reached and no longer its start.
     written: bool,
+    /// An edit beside the drag changed the workspace since the start.
+    edited: bool,
     /// The pass that last showed the area.
     pass: u64,
 }
@@ -417,7 +423,7 @@ impl<P: Clone> Shift for Pending<P> {
 
 impl<P> Default for AreaMemory<P> {
     fn default() -> Self {
-        AreaMemory { open: None, in_flyout: None, moving: None, resizing: None, window_floor: 0, focused: None, column_runs: 0 }
+        AreaMemory { open: None, in_flyout: None, moving: None, resizing: None, ended_drag: None, window_floor: 0, focused: None, column_runs: 0 }
     }
 }
 
@@ -1419,10 +1425,17 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             let memory = body.memory::<AreaMemory<P>>();
             let window_floor = memory.window_floor.max(current.layout().window_floor());
             memory.window_floor = window_floor;
+            let given = workspace.reborrow().is_given();
+            if given
+                && let Some(held) = memory.resizing.as_mut()
+                && held.reached == host_workspace
+                && !holds_sizes(&host_workspace, &held.start, &held.resized)
+            {
+                held.written = true;
+            }
             let input = Input {
                 id,
                 ctx: &ctx,
-                host_workspace: &host_workspace,
                 current: &current,
                 config: &config,
                 specs: &model.specs,
@@ -1451,26 +1464,32 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 }
                 snapshot
             });
+            let mut left_out = false;
             for edit in std::mem::take(&mut result.edit) {
-                let mut workspace = workspace.reborrow();
-                let edit = match edit {
-                    // The check judges a drag at its commit, after the drag's proposals were written.
-                    EditEvent::Commit { id, before, after, .. } => match workspace.validity(&after) {
-                        Validity::Refuse(_) => EditEvent::cancel(id, CancelReason::Refused, Some(before)),
-                        Validity::Fix(fixed) => EditEvent::commit(id, before, fixed),
-                        _ => EditEvent::commit(id, before, after),
-                    },
-                    edit => edit,
+                let Some(edit) = checked_edit(&workspace.reborrow(), edit) else {
+                    left_out = true;
+                    continue;
                 };
-                let written = workspace.write(body, &edit);
-                // The binding's check may have written another size than the drag proposed.
-                if let Some(Mixed::Same(installed)) = workspace.read(body)
+                // The value the check gave in place of another is no new proposal, and the check may change it again.
+                let written = workspace.reborrowed().check(|_| Validity::Ok).reborrow().write(body, &edit);
+                // The check may give the drag another size than the pointer proposed, also one the binding holds already.
+                if let Some(value) = edit.value()
                     && let Some(held) = body.memory::<AreaMemory<P>>().resizing.as_mut().filter(|held| edit.id() == Some(held.id))
-                    && (written || held.written)
                 {
-                    (held.reached, held.written) = (installed, true);
+                    held.reached = Arc::clone(value);
+                    held.written |= written;
                 }
                 result.edit.push(edit);
+            }
+            if left_out && result.edit.is_empty() {
+                result.geometry.clear();
+            }
+            // A binding that took the drag holds what it reached. Another workspace there is then an edit of the host, also
+            // when it is the one this pass began with.
+            if let Some(held) = &body.memory::<AreaMemory<P>>().resizing
+                && (given || !held.written)
+            {
+                Facts::register(&ctx, Pending { dock: id, host: Arc::clone(&host_workspace), reached: Arc::clone(&held.reached) });
             }
             result.actions.extend(dropped.take());
             if !result.actions.is_empty() {
@@ -1635,8 +1654,6 @@ fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
 struct Input<'i, P> {
     id: Id,
     ctx: &'i Context,
-    /// The workspace the host holds.
-    host_workspace: &'i Arc<Workspace<P>>,
     /// The workspace the area shows: the host's, or what a divider drag proposed that the host has yet to take
     /// ([`Pending`]).
     current: &'i Arc<Workspace<P>>,
@@ -1743,7 +1760,6 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let Input {
         id,
         ctx,
-        host_workspace,
         current,
         config,
         specs,
@@ -1974,10 +1990,18 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let mut fitted: Vec<Fit<P>> =
         std::mem::take(&mut report.fitted).into_iter().map(|fit| Fit { rect: origin.stored_rect(fit.rect), ..fit }).collect();
     // The drag keeps what it did in the arrangement another one replaced.
+    let pass_nr = ctx.cumulative_pass_nr();
+    let mut resizes = std::mem::take(&mut report.resizes);
+    let mut drag_ended = memory.ended_drag.take().is_some_and(|last| pass_nr <= last + 1);
     if let Some(ended) = memory.resizing.take_if(|held| held.replaced(ctx, current)) {
         edit.push(EditEvent::cancel(ended.id, CancelReason::HostChanged, None));
+        drag_ended = true;
     }
-    let resizes = std::mem::take(&mut report.resizes);
+    // The divider follows its press until the release, which also saves heights: none of it reaches the host's change.
+    if drag_ended {
+        resizes.clear();
+        memory.ended_drag = (!crate::runtime::pointer::held_in_any_window(ctx).is_empty()).then_some(pass_nr);
+    }
     if memory.resizing.is_some() || !resizes.is_empty() {
         // A window sized by its content grows with a drag in it, so its fit joins the drag's gesture. The fits of other
         // windows wait for the drag's end: an edit beside a gesture would end it.
@@ -1998,9 +2022,6 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         edit.extend(events);
         geometry.extend(taken);
         fitted = if memory.resizing.is_none() { others } else { Vec::new() };
-    }
-    if let Some(held) = &memory.resizing {
-        Facts::register(ctx, Pending { dock: id, host: Arc::clone(host_workspace), reached: Arc::clone(&held.reached) });
     }
 
     // The panel the area itself proposes for the open flyout, which the host's check has yet to judge.
@@ -4720,6 +4741,25 @@ fn window_edit<P: Clone + Eq + Hash>(
     }
 }
 
+/// Applies the check of `bind` to `edit`. A refused edit or a fixed value equal to the starting value produces `None`
+/// for a `Set` and a cancel for a `Commit`. A refused update stays, as the check judges a drag at its commit.
+fn checked_edit<T: Value>(bind: &BindMut<'_, T>, edit: EditEvent<T>) -> Option<EditEvent<T>> {
+    let Some(value) = edit.value() else { return Some(edit) };
+    let verdict = bind.validity(value);
+    Some(match (verdict, edit) {
+        (Validity::Refuse(_), EditEvent::Set { .. }) => return None,
+        (Validity::Refuse(_), EditEvent::Commit { id, before, .. }) => EditEvent::cancel(id, CancelReason::Refused, Some(before)),
+        (Validity::Fix(value), EditEvent::Update { id, .. }) => EditEvent::update(id, value),
+        (Validity::Fix(after), EditEvent::Commit { id, before, .. }) if matches!(&before, Mixed::Same(value) if *value == after) => {
+            EditEvent::cancel(id, CancelReason::Unchanged, Some(before))
+        }
+        (Validity::Fix(after), EditEvent::Set { before: Mixed::Same(before), .. }) if before == after => return None,
+        (Validity::Fix(after), EditEvent::Commit { id, before, .. }) => EditEvent::commit(id, before, after),
+        (Validity::Fix(after), EditEvent::Set { before, label, doc_key, .. }) => EditEvent::set(before, after, label, doc_key),
+        (_, edit) => edit,
+    })
+}
+
 /// The panel that names what a divider's resize, or the fit of a window to it, sets the size of.
 fn sized_panel<P>(action: &Action<P>) -> Option<&P> {
     match action {
@@ -4811,8 +4851,9 @@ fn resize_edit<P: Clone + Eq + Hash>(
     let policy = |panel: &P| rights.get(panel).copied().unwrap_or(Permissions::ALL);
     let mut next = Workspace::clone(&base);
     // A host that waits for the commit still holds the sizes the drag began with ([`Resizing::replaced`]).
-    if let Some(held) = resizing.as_ref().filter(|held| held.reached != base) {
+    if let Some(held) = resizing.as_mut().filter(|held| held.reached != base) {
         take_sizes(&mut next, &held.reached, &held.resized);
+        held.edited = true;
     }
     let taken: Vec<Action<P>> = resizes.into_iter().filter(|action| next.apply(action.clone(), locked, policy).is_ok()).collect();
     let mut events = EditEvents::new();
@@ -4829,7 +4870,7 @@ fn resize_edit<P: Clone + Eq + Hash>(
     let held = resizing.get_or_insert_with(|| {
         let id = crate::runtime::edit::next_gesture_id(ctx);
         events.push(EditEvent::begin(id, Mixed::Same(Arc::clone(&base)), label, None));
-        Resizing { id, start: base, resized: Vec::new(), reached: Arc::clone(&next), written: false, pass }
+        Resizing { id, start: base, resized: Vec::new(), reached: Arc::clone(&next), written: false, edited: false, pass }
     });
     (held.reached, held.pass) = (Arc::clone(&next), pass);
     for action in &taken {
@@ -4843,13 +4884,19 @@ fn resize_edit<P: Clone + Eq + Hash>(
             events.push(EditEvent::update(held.id, next));
         }
     } else if let Some(held) = resizing.take() {
-        let mut before = Workspace::clone(&next);
-        take_sizes(&mut before, &held.start, &held.resized);
-        events.push(if before == *next {
+        // The start as it was also takes back what the binding's check changed beside the drag's sizes.
+        let before = if held.edited {
+            let mut before = Workspace::clone(&next);
+            take_sizes(&mut before, &held.start, &held.resized);
+            Arc::new(before)
+        } else {
+            held.start
+        };
+        events.push(if before == next {
             // The resizes of this pass went back to the start, which the host does not hold yet.
             EditEvent::cancel(held.id, CancelReason::Unchanged, changed.then(|| Mixed::Same(next)))
         } else {
-            EditEvent::commit(held.id, Mixed::Same(Arc::new(before)), next)
+            EditEvent::commit(held.id, Mixed::Same(before), next)
         });
     }
     (events, taken)

@@ -709,6 +709,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   pass of the drag, so a host that records an undo step per edit got many for one drag. The `Commit` holds the heights
   the area saves at the release. A key that moves a divider is still one `Set`.
 - A host that takes only commits (`EditPolicy::OnCommit`) now takes such a drag at its release.
+- When a change of the host ends such a drag, these dividers set no size until the button is released.
+- The events of dividers and in-app window moves hold the values the binding's check gave, and a `Set` the check refuses
+  is not reported. The check runs once on each of them. It ran again as the binding was written, and the events held the
+  values before the check. If the check restores the value the edit began with, the edit is not reported as a change.
 - `Workspace::restore_sizes` sets the sizes of resize actions back to another workspace's, a size the user never set
   included.
 
