@@ -652,7 +652,7 @@ impl Reader {
             let widths = column_grid(&mut rows, &rights);
             // Word draws only the borders the cells name: no grid style, each cell its own.
             let extra = std::mem::take(&mut self.table_rtl).then(|| Box::new(model::TableExtra { rtl: true, ..Default::default() }));
-            self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra, kept: None, wrap: None }));
+            self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra, kept: None, wrap: None, header_rows: None }));
         }
     }
 }
