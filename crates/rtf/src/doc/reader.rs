@@ -314,11 +314,14 @@ impl Reader {
         use craft_wordmodel::section::{NumFormat, SectionStart};
         let on = p != Some(0);
         let pv = p.unwrap_or(0);
-        // Shape text also uses the body reader, but its column controls are local to the box.
-        let shape_column_word = matches!(w, "colno" | "colw" | "colsr") && self.in_shape_text();
+        // Shape text also uses the body reader, but its column and line numbering controls, and a
+        // `\sectd` that resets them, are local to the box.
+        let shape_local_word =
+            matches!(w, "sectd" | "colno" | "colw" | "colsr" | "linemod" | "linex" | "linestarts" | "lineppage" | "linerestart" | "linecont")
+                && self.in_shape_text();
         // Section words in a header, footer or note must not change the body's section.
         let mut scratch;
-        let sec = if self.hf.is_some() || self.sub.is_some() || shape_column_word {
+        let sec = if self.hf.is_some() || self.sub.is_some() || shape_local_word {
             scratch = SecFmt::default();
             &mut scratch
         } else {
@@ -362,6 +365,13 @@ impl Reader {
             "pgnrestart" => sec.pgn_restart = true,
             "pgncont" => sec.pgn_restart = false,
             "pgnstarts" => sec.pgn_start = Some(pv),
+            // Line numbering (RTF 1.9.1 section formatting): on when `\linemod` is above 0.
+            "linemod" => sec.linemod = Some(pv),
+            "linex" => sec.linex = Some(pv),
+            "linestarts" => sec.linestarts = Some(pv),
+            "lineppage" => sec.line_restart = craft_wordmodel::section::LineNumberRestart::Page,
+            "linerestart" => sec.line_restart = craft_wordmodel::section::LineNumberRestart::Section,
+            "linecont" => sec.line_restart = craft_wordmodel::section::LineNumberRestart::Continuous,
             "pgndec" => sec.pgn_fmt = NumFormat::Decimal,
             "pgnucrm" => sec.pgn_fmt = NumFormat::UpperRoman,
             "pgnlcrm" => sec.pgn_fmt = NumFormat::LowerRoman,

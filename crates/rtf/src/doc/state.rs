@@ -240,6 +240,9 @@ pub(super) struct St {
     pub(super) widctlpar: Option<bool>,
     /// The document-level `\widowctrl`, which `\pard` leaves alone like the other defaults.
     pub(super) widow_doc: bool,
+    /// `\noline` (`Some(true)`) or `\noline0`: whether the paragraph's lines are left out of
+    /// line numbering; `None` follows its style.
+    pub(super) noline: Option<bool>,
     pub(super) field: Option<usize>,
     /// Inside a group of shapes (`\shpgrp`), whose members are not read as shapes of their own.
     pub(super) in_shpgrp: bool,
@@ -285,6 +288,7 @@ impl Default for St {
             pagebb: false,
             widctlpar: None,
             widow_doc: false,
+            noline: None,
             field: None,
             in_shpgrp: false,
             cp: None,
@@ -389,6 +393,14 @@ pub(super) struct SecFmt {
     pub(super) pgn_start: Option<i32>,
     pub(super) pgn_fmt: craft_wordmodel::section::NumFormat,
     pub(super) title_page: bool,
+    /// `\linemod`: number every this many lines; line numbering is on only when it is above 0.
+    pub(super) linemod: Option<i32>,
+    /// `\linex`: the numbers' distance from the text, twips.
+    pub(super) linex: Option<i32>,
+    /// `\linestarts`: the first number.
+    pub(super) linestarts: Option<i32>,
+    /// `\lineppage`, `\linerestart` or `\linecont`.
+    pub(super) line_restart: craft_wordmodel::section::LineNumberRestart,
 }
 
 impl SecFmt {
@@ -448,6 +460,15 @@ impl SecFmt {
             s.page_num_start = Some(self.pgn_start.unwrap_or(1).clamp(0, 32_767) as u32);
         }
         s.page_num_format = self.pgn_fmt;
+        if let Some(count_by) = self.linemod.filter(|m| *m > 0) {
+            s.line_numbers = Some(craft_wordmodel::section::LineNumbering {
+                count_by: count_by.min(100) as u32,
+                start: self.linestarts.unwrap_or(1).clamp(1, 32_767) as u32,
+                // Unsaid, a quarter inch (RTF 1.9.1: `\linex` defaults to 360).
+                distance: (self.linex.unwrap_or(360) as f32 / 20.0).clamp(0.0, 1584.0),
+                restart: self.line_restart,
+            });
+        }
         s.title_page = self.title_page;
         s
     }
