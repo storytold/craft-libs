@@ -248,8 +248,9 @@ fn whole_bounds(low: f64, high: f64) -> (f64, f64) {
     }
     let near_integer = |value: f64| {
         let integer = value.round();
-        // The cap keeps a half that a huge number still holds from counting as rounding.
-        let lost = (4.0 * f64::EPSILON * value.abs().max(1.0)).min(0.25);
+        // A conversion loses a share of the value, so a bound just off zero is no rounded zero. The cap keeps a half
+        // that a huge number still holds from counting as rounding.
+        let lost = (4.0 * f64::EPSILON * value.abs()).min(0.25);
         if (value - integer).abs() <= lost { integer } else { value }
     };
     // Adding zero turns the -0 that `ceil` gives for a low end between -1 and 0 into 0.
@@ -2371,6 +2372,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         if let Some(range) = self.popup_slider.clone() {
             self.show_slider(ui, cx, &range);
+        } else {
+            self.end_removed_slider(cx);
         }
     }
 

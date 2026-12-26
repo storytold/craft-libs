@@ -227,10 +227,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui-widgets, craft-ui-patterns: whole numbers and slider stops at a fractional range end
 
 - A number typed into a `NumberField::whole_only` field commits the last whole number inside a fractional range end: 101
-  in 0 to 100.6 commits 100, where it committed 100.6. A range with no whole number in it keeps its own ends.
+  in 0 to 100.6 commits 100, where it committed 100.6. A range with no whole number in it keeps its own ends. An end
+  within rounding of zero, such as 1e-16, no longer counts as zero, for the popup slider's track too.
 - On a range row with `Param::arrow_step`, `Param::decimals` and `Param::numeric_range`, a slider stop whose rounding
   passes the track's end stores that end. The stop at 1.6 of a 0.6 to 1.9 track stored 2. Typed numbers use the wider
   range as before.
+- A `NumberField` that loses its `popup_slider` while the slider is open closes the popup and commits a running drag of
+  the slider or its arrow. The drag never ended, and the popup came back open with the slider.
 - `NumberOutput::slid` and `SliderFieldOutput::slid` say that the slider made the pass's edit, not the number field.
 
 ### craft-ui-patterns: a refused `ui.dialog.set` list leaves a properties dialog as it was
