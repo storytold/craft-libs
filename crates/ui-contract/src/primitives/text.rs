@@ -1220,25 +1220,23 @@ pub(crate) mod memo_tests {
         let ctx = Context::default();
         ctx.set_fonts(crate::fonts::deflated_default_definitions());
         pass(&ctx, |ctx| {
+            // The run's least width and what it shows in it, without the marks.
             let least = |text: &str, wrap: Wrap| {
                 let mut run = TextRun::new(text);
                 run.wrap = wrap;
-                run.least(ctx, &env)
+                let room = run.least(ctx, &env).width;
+                (room, craft_i18n::strip_isolates(run.layout(ctx, &env, room).galley.text()))
             };
             for (text, wrap) in [("@mira", Wrap::Elide), ("@mirabelle", Wrap::Elide), ("pictures/mirabelle", Wrap::ElidePath)] {
-                let plain = least(text, wrap).width;
-                let marked = least(&format!("\u{2068}{text}\u{2069}"), wrap).width;
+                let ((plain, shown), (marked, marked_shown)) = (least(text, wrap), least(&format!("\u{2068}{text}\u{2069}"), wrap));
+                assert_eq!(marked_shown, shown, "{text}: with marks, and without");
                 let rounding = f32::EPSILON * plain.max(marked);
                 assert!((plain - marked).abs() <= rounding, "{text}: {marked} with marks, {plain} without");
             }
-            let short = least("\u{2068}@mira\u{2069}", Wrap::Elide);
+            let short = TextRun::new("\u{2068}@mira\u{2069}").elide().least(ctx, &env);
             assert!(short.width >= short.whole.size().x, "a short name is never cut");
             // The cut shown at that width counts the characters the same way: the narrow last one keeps its place.
-            let mut middle = TextRun::new("\u{2068}abcWWWWWi\u{2069}");
-            middle.wrap = Wrap::ElideMiddle;
-            let room = middle.least(ctx, &env).width;
-            let shown = middle.layout(ctx, &env, room);
-            assert_eq!(craft_i18n::strip_isolates(shown.galley.text()), "abc\u{2026}i");
+            assert_eq!(least("\u{2068}abcWWWWWi\u{2069}", Wrap::ElideMiddle).1, "abc\u{2026}i");
         });
     }
 

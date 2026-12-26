@@ -1433,11 +1433,11 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                         layout_memory::emit_width(ui.ctx(), host_items_key(cx.id), took.max(0.0));
                     }
                     // The items run once, at the line's end in the room the tabs leave at their ideal widths, and in
-                    // at least `share` of the line where the tabs need more: a row aligned to the end sets their row
-                    // flush against the end parts, and the row fills that room, so the room is what the tab row gives
-                    // up. The tabs' width is a measure that runs nothing, so the tab row still runs once, before the
-                    // items. The room is not handed forward: it follows the line, and the drag band narrows by what
-                    // `end_items_line` works out from the tabs.
+                    // at least `share` of the line where the tabs need more. Their row fills that room, so the room is
+                    // what the tab row gives up: the items stand beside the tab row, and what they leave of it is empty
+                    // before the end parts. The tabs' width is a measure that runs nothing, so the tab row still runs
+                    // once, before the items. The room is not handed forward: it follows the line, and the drag band
+                    // narrows by what `end_items_line` works out from the tabs.
                     (Some(hook), Some((share, when))) => {
                         let listed = strip_tabs(self.panels.as_slice(), self.closable);
                         let strip = panel_strip(Label::default(), self.tab_look);
