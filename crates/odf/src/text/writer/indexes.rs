@@ -3,6 +3,7 @@
 //! around its entries — becomes the ODF index with its title, its source (what LibreOffice
 //! regenerates it from) and its entries as last generated.
 
+use super::super::xml::{Ev, events_at};
 use super::{FBlock, Inline, Para, Writer, x};
 
 /// What a Word index field stands for in ODF.
@@ -140,6 +141,13 @@ impl Writer {
             IndexKind::Alphabetical => ("text:alphabetical-index", "<text:alphabetical-index-source/>".to_string()),
             IndexKind::Bibliography => ("text:bibliography", "<text:bibliography-source/>".to_string()),
         };
+        // Its source as read (its entry templates), where the index was kept as read: one
+        // written anew for its entries (a changed line numbering start) keeps them.
+        let source = match blocks.first() {
+            Some(FBlock::Para(p)) => p.index.as_deref().and_then(|ix| kept_source(&ix.0, element)).filter(|s| self.kept_defs_of(s)),
+            _ => None,
+        }
+        .unwrap_or(source);
         out.push_str(&format!("<{element} text:name=\"{name}\">{source}<text:index-body>"));
         let (title, entries) = if titled { blocks.split_at(blocks.len().min(1)) } else { (&[][..], blocks) };
         if !title.is_empty() {
@@ -152,5 +160,51 @@ impl Writer {
         self.in_index = false;
         self.close_ins(out);
         out.push_str(&format!("</text:index-body></{element}>\n"));
+    }
+}
+
+/// The source (`<element>-source`, §8.3) of index `element` in `xml` (markup kept as read):
+/// the whole element, found as a reader finds it (a `>` in a quoted value, a comment or CDATA
+/// holding tag-like text don't end it). `None` without one, or with one left open.
+fn kept_source(xml: &str, element: &str) -> Option<String> {
+    let name = format!("{element}-source");
+    // Its start's offset, how deep inside it the reader is, and where its end tag ends.
+    let (mut from, mut depth, mut to) = (None, 0usize, None);
+    events_at(xml.as_bytes(), |ev, (start, end)| {
+        if to.is_some() {
+            return;
+        }
+        match ev {
+            Ev::Start(q, _) if from.is_none() && q == name => (from, depth) = (Some(start), 1),
+            Ev::Start(..) if from.is_some() => depth += 1,
+            Ev::End(_) if from.is_some() => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    to = Some(end);
+                }
+            }
+            _ => {}
+        }
+    });
+    xml.get(from?..to?).map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kept_source;
+
+    #[test]
+    fn a_kept_source_is_the_whole_element_as_a_reader_reads_it() {
+        let element = "text:illustration-index";
+        // A `/>` in a quoted value doesn't make it empty.
+        let src = r#"<text:illustration-index-source text:caption-sequence-name="a/>b"/>"#;
+        let xml = format!(r#"<text:illustration-index text:name="I">{src}<text:index-body/></text:illustration-index>"#);
+        assert_eq!(kept_source(&xml, element).as_deref(), Some(src));
+        // Nor does a comment holding its end tag end it.
+        let src = r#"<text:illustration-index-source><!-- </text:illustration-index-source> --><text:illustration-index-entry-template text:style-name="Figure"/></text:illustration-index-source>"#;
+        let xml = format!(r#"<text:illustration-index text:name="I">{src}<text:index-body/></text:illustration-index>"#);
+        assert_eq!(kept_source(&xml, element).as_deref(), Some(src));
+        // One left open is none.
+        assert_eq!(kept_source(r#"<text:illustration-index text:name="I"><text:illustration-index-source>"#, element), None);
     }
 }

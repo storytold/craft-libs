@@ -335,6 +335,8 @@ fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<B
         keep_lines: p.keep_lines.filter(|k| *k),
         outline_level,
         widow_control: p.widow_control.filter(|w| !*w),
+        // Left out of line numbering, by itself or its style.
+        suppress_line_numbers: doc.styles.resolve_para(p).suppress_line_numbers.then_some(true),
         // Hyphenated (the document hyphenates and the paragraph doesn't opt out): `Some(false)`.
         suppress_hyphens: (doc.settings.auto_hyphenation && p.suppress_hyphens != Some(true)).then_some(false),
         ..Default::default()
