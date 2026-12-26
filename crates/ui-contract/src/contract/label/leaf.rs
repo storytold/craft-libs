@@ -458,14 +458,26 @@ impl Component for LabelLeaf {
             // enabled one's.
             let underlined = self.link && (cx.core.resolved.enabled || !cx.style.drops_underline);
             let underline = cx.style.underline.filter(|_| underlined && !wrapped);
+            let key = self.shown_access_key(cx);
             let named = if underlined && underline.is_none() {
                 TextRun::spans(vec![Span::new(cx.core.resolved.label).underline()])
             } else {
-                TextRun::mnemonic(cx.core.resolved.label, self.shown_access_key(cx))
+                TextRun::mnemonic(cx.core.resolved.label, key)
             };
             let run = named.role(cx.style.name.role).color(name_ink);
-            let run = if wrapped { run.wrap(Wrap::Wrap) } else { run.elide() };
-            let name = draw.layout(&run, (rest.rect().width() - colon_width).max(0.0)).size();
+            let mut run = if wrapped { run.wrap(Wrap::Wrap) } else { run.elide() };
+            let room = (rest.rect().width() - colon_width).max(0.0);
+            let mut name = draw.layout(&run, room).size();
+            if key.is_some() && !wrapped {
+                // The underlined letter is laid out on its own, without the kerning to its neighbours, so the name can
+                // be a hair wider than the plain name its cell was measured for. Only the plain name's width decides
+                // whether it elides and where the colon sits, so holding Alt moves and cuts nothing.
+                let plain = draw.layout(&TextRun::new(cx.core.resolved.label).role(cx.style.name.role).elide(), room);
+                if !plain.elided {
+                    run = run.wrap(Wrap::Line);
+                    name.x = plain.size().x;
+                }
+            }
             let (name_rect, after) = rest.take_start(name.x);
             let name_at =
                 if wrapped { Rect::from_min_size(egui::pos2(name_rect.min.x, middle - line / 2.0), name) } else { centred(name_rect, name.y) };
