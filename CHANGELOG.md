@@ -70,7 +70,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Windows a window opened with egui whose owner is replaced is listed at the level, and with the pointer passthrough,
   its builder names. It kept those a command gave the window before it.
 - The focused window stays behind a window raised over it when the app moves or resizes it, also to a size outside its
-  limits. Only a move or a resize by the user puts it back in front. Apps change nothing.
+  limits. A user move or resize, including a slow drag, puts it back in front. Apps change nothing.
 
 ### craft-ui-contract: a held key toggles something in a list once
 

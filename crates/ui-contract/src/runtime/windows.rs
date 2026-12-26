@@ -275,8 +275,7 @@ impl FocusedAt {
     /// How far, in desktop units, a window can come to lie from where it was sent: a pixel's rounding each way.
     const SLACK: f32 = 1.5;
 
-    /// This tolerance allows for floating-point error on each axis of the corner and size, in desktop units.
-    /// Even when both shifts add up at the far corner, they stay below the threshold in [`FocusedAt::moved`].
+    /// The floating-point tolerance for corners, sizes, and distances in desktop units.
     const SAME: f32 = 0.1;
 
     /// Where `viewport`'s window last reported itself.
@@ -305,8 +304,8 @@ impl FocusedAt {
         by * self.scale > 0.5
     }
 
-    /// Whether the change from `before` is where `sent` put the window: each of its corner and its size stayed or is one
-    /// that was sent. That one and those sent before it are dropped: the window has reached them.
+    /// Whether the corner and size stayed or reached a sent place, with at least one reaching a sent place.
+    /// Drops each reached place and those sent before it.
     fn follows(self, before: Self, sent: &mut SentPlaces) -> bool {
         let near = |by: Vec2| by.abs().max_elem() <= Self::SLACK;
         let corner_by = match self.corner.zip(before.corner) {
@@ -317,10 +316,12 @@ impl FocusedAt {
         let foot_stayed = near(self.inner.left_bottom() * self.scale - before.inner.left_bottom() * before.scale);
         // A window that comes to a display of another scale keeps its size in points.
         let size_stayed = (self.scale - before.scale).abs() > f32::EPSILON || self.has_size(before.inner.size() * before.scale, Self::SLACK);
-        let to_corner = sent.corners.iter().rposition(|corner| self.lies_at(*corner, Self::SLACK));
-        // A sent size with two outcomes is reached for certain only by both. A window at one of them can still be on its way
-        // to the other, so the oldest such size counts.
-        let certain = sent.sizes.iter().rposition(|sent| sent.iter().all(|size| self.has_size(*size, Self::SLACK)));
+        let to_corner = self.corner.and_then(|at| Self::nearest_sent(&sent.corners, |corner| (at * self.scale - *corner).abs().max_elem()));
+        // A sent size is reached for certain when both outcomes are in range. Otherwise use the oldest size with an outcome in range.
+        let certain = Self::nearest_sent(&sent.sizes, |sizes| {
+            let [first, second] = sizes.map(|size| (self.inner.size() * self.scale - size).abs().max_elem());
+            first.max(second)
+        });
         let to_size = certain.or_else(|| sent.sizes.iter().position(|sent| sent.iter().any(|size| self.has_size(*size, Self::SLACK))));
         let corner_follows = near(corner_by) || to_corner.is_some() || (to_size.is_some() && foot_stayed);
         let follows = corner_follows && (size_stayed || to_size.is_some()) && (to_corner.is_some() || to_size.is_some());
@@ -331,6 +332,14 @@ impl FocusedAt {
             *sent = SentPlaces::default();
         }
         follows
+    }
+
+    /// The last sent place within `SLACK` whose distance is within `SAME` of the nearest distance.
+    fn nearest_sent<T>(places: &[T], distance: impl Fn(&T) -> f32) -> Option<usize> {
+        let mut distances = places.iter().map(&distance);
+        let nearest = distances.clone().filter(|&distance| distance <= Self::SLACK).min_by(f32::total_cmp)?;
+        let limit = (nearest + Self::SAME).min(Self::SLACK);
+        distances.rposition(|distance| distance <= limit)
     }
 
     /// Whether the corner of the window's frame lies within `tolerance` of `corner`, in desktop units.
@@ -374,12 +383,11 @@ impl SentPlaces {
         self.sizes.drain(..self.sizes.len().saturating_sub(Self::MOST));
     }
 
-    /// Drops the places once the window, which its own pass at the time `now` finds unmoved at `place`, has lain at the last
-    /// of them for [`SentPlaces::SETTLE_WAIT`]: it does not come to the others any more. Returns the seconds until then
-    /// while it lies there.
-    fn settle(&mut self, place: Option<FocusedAt>, now: f64) -> Option<f64> {
+    /// Drops the sent places after the window stays near the last one for [`SentPlaces::SETTLE_WAIT`].
+    /// Returns the remaining wait while it is there and whether this pass dropped the places.
+    fn settle(&mut self, place: Option<FocusedAt>, now: f64) -> (Option<f64>, bool) {
         if self.corners.is_empty() && self.sizes.is_empty() {
-            return None;
+            return (None, false);
         }
         let at_last = place.is_some_and(|place| {
             let at_size = self.sizes.last().is_none_or(|sizes| sizes.iter().any(|size| place.has_size(*size, FocusedAt::SLACK)));
@@ -387,13 +395,13 @@ impl SentPlaces {
         });
         if !at_last {
             self.at_last_since = None;
-            return None;
+            return (None, false);
         }
         let left = *self.at_last_since.get_or_insert(now) + Self::SETTLE_WAIT - now;
         if left <= 0.0 {
             *self = Self::default();
         }
-        (left > 0.0).then_some(left)
+        ((left > 0.0).then_some(left), left <= 0.0)
     }
 }
 
@@ -462,6 +470,8 @@ pub(crate) struct Record {
     size_limits: viewports::SizeLimits,
     /// Where the window's own pass last found it.
     own_place: Option<FocusedAt>,
+    /// The place from which the next move is measured.
+    counted_place: Option<FocusedAt>,
     /// How many of the window's own passes found it moved or resized by the user. A place the app sent it to does not count,
     /// as that leaves the order of the windows as it is. Neither does the root's listing of the window, which can be older
     /// than the window's own pass. A pass that finds the focus back counts too: the window can lose it and take it again,
@@ -685,19 +695,28 @@ impl Record {
         recreated
     }
 
-    /// Takes over where the window's own pass at the time `at` finds it, and counts a move or a resize by the user
-    /// ([`Record::user_moves`]). Returns the seconds after which another pass tells whether the window stays there
-    /// ([`SentPlaces::settle`]).
+    /// Records the window's latest place and counts user moves and resizes from the last measured place.
+    /// Returns the remaining wait for a sent place to settle.
     fn follow_place(&mut self, now: Option<FocusedAt>, at: f64) -> Option<f64> {
-        let before = std::mem::replace(&mut self.own_place, now);
-        let Some((before, now)) = before.zip(now).filter(|(before, now)| now.moved(*before)) else {
-            return self.sent_places.settle(now, at);
-        };
-        self.sent_places.at_last_since = None;
-        if !now.follows(before, &mut self.sent_places) {
-            self.user_moves += 1;
+        self.own_place = now;
+        if let Some((before, current)) = self.counted_place.zip(now) {
+            if current.moved(before) {
+                self.counted_place = now;
+                self.sent_places.at_last_since = None;
+                if !current.follows(before, &mut self.sent_places) {
+                    self.user_moves += 1;
+                }
+            } else if (current.scale - before.scale).abs() > f32::EPSILON || (current.zoom - before.zoom).abs() > f32::EPSILON {
+                self.counted_place = now;
+            }
+        } else {
+            self.counted_place = now;
         }
-        self.sent_places.settle(Some(now), at)
+        let (wait, settled) = self.sent_places.settle(now, at);
+        if settled {
+            self.counted_place = now;
+        }
+        wait
     }
 
     /// Keeps where the app sends the window, in the window's points: a window that comes to lie there was not moved by the

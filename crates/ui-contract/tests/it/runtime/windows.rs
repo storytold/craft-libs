@@ -7667,6 +7667,62 @@ fn a_focused_window_moved_or_resized_by_a_unit_or_less_by_the_app_stays_behind_a
     }
 }
 
+/// A focused window that the user drags or resizes by less than half a unit a pass comes in front of a window raised over
+/// it once the steps add up to more.
+#[trial]
+fn a_slow_user_move_or_resize_brings_the_focused_window_in_front() {
+    for (by, size_by, action) in [(0.25, 0.0, "drag"), (0.0, 0.25, "resize")] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        over.own_pass(1.1, by, 300.0 + size_by);
+        assert_eq!(over.front(), Some(over.raised), "after the first step of the user {action}");
+        over.own_pass(1.2, 2.0 * by, 300.0 + 2.0 * size_by);
+        assert_eq!(over.front(), Some(over.focused), "after the second step of the user {action}");
+    }
+}
+
+/// A focused window that the app sends to two places a unit apart stays behind a window raised over it while it reports the
+/// one and then the other: at the first it has yet to come to the second.
+#[trial]
+fn a_focused_window_that_reports_two_nearby_sent_places_stays_behind() {
+    let corner = |at| ViewportCommand::OuterPosition(Pos2::new(at, at));
+    let inner = |size| ViewportCommand::InnerSize(Vec2::splat(size));
+    let moved = ([corner(1.0), corner(2.0)], [(1.0, 300.0), (2.0, 300.0)], "move");
+    let resized = ([inner(301.0), inner(302.0)], [(0.0, 301.0), (0.0, 302.0)], "resize");
+    for (commands, places, action) in [moved, resized] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        for command in commands {
+            over.main_pass(Some(command));
+        }
+        for ((time, step), (at, size)) in [(1.1, "first"), (1.2, "second")].into_iter().zip(places) {
+            over.own_pass(time, at, size);
+            assert_eq!(over.front(), Some(over.raised), "after reporting the {step} app {action}");
+        }
+    }
+}
+
+/// A step of less than half a unit that the app sent a window does not count toward a move by the user once the window has
+/// come to rest there.
+#[trial]
+fn a_small_settled_app_move_does_not_add_to_a_later_user_move() {
+    let over = RaisedOver::new(ViewportBuilder::default());
+    over.main_pass(None);
+    over.own_pass(1.0, 0.0, 300.0);
+    over.raise();
+    over.main_pass(Some(ViewportCommand::OuterPosition(Pos2::new(0.25, 0.25))));
+    over.own_pass(1.1, 0.25, 300.0);
+    assert_eq!(over.front(), Some(over.raised), "after reporting the small app move");
+    over.own_pass(2.0, 0.25, 300.0);
+    assert_eq!(over.front(), Some(over.raised), "after the small app move settles");
+    over.own_pass(2.1, 0.5, 300.0);
+    assert_eq!(over.front(), Some(over.raised), "after a small user move from the settled app position");
+}
+
 /// A move of the focused window ends only the raises before it: a window raised after it stays in front, also where the
 /// main window's listing of the moved window is older than that window's own pass.
 #[trial]
