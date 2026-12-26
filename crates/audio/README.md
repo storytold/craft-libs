@@ -37,7 +37,7 @@ No default features. The shared types (`AudioBuffer`, `AudioInfo`, `ChannelLayou
 | `aac-decode`, `aac-encode` | `aac::Decoder`, `aac::Encoder`; with `aac-decode`, `aac::latm_config` / `latm_split` for LOAS / LATM frames (AAC in MPEG transport streams); with `aac-encode`, `encode`, `FileEncoder` for AAC in M4A and `PacketEncoder` for AAC | craft-media `bitstream`; `aac-encode` also `isobmff` |
 | `alac-decode` | `alac::Decoder` | none |
 | `alac-encode` | `alac::Encoder`; `encode`, `FileEncoder` for ALAC in M4A; `PacketEncoder` for ALAC | craft-media `isobmff` |
-| `opus-decode`, `opus-encode` | `opus::Decoder`/`StreamDecoder`, `opus::Encoder`; with `opus-encode`, `PacketEncoder` for Opus | none |
+| `opus-decode`, `opus-encode` | `opus::Decoder`/`StreamDecoder`, `opus::Encoder`; with `opus-encode`, `PacketEncoder` for Opus and `encode`, `FileEncoder` for Ogg Opus (`.opus`) | `opus-encode`: craft-media `ogg` |
 | `vorbis-encode` | `vorbis::encoder::Encoder` (pure Rust); `encode_ogg_vorbis`, `encode_ogg` and `encode` for Ogg Vorbis files (whole buffer; not `FileEncoder`) | craft-media `ogg` |
 | `vorbis-decode` | `vorbis::decoder::Decoder` (packets), `vorbis::decoder::decode_ogg` (whole Ogg Vorbis files); native Vorbis I: floors 0 and 1, residues 0 to 2, channel coupling, both block sizes. `decode` and `Decoder` use it for Ogg Vorbis files | craft-media `ogg` |
 | `ac3-decode` | `ac3::Decoder`, `ac3::ProgrammeDecoder` | craft-media `bitstream` |
@@ -249,8 +249,9 @@ let mut enc = FileEncoder::new(std::fs::File::create("take.wav")?, &EncodeOption
 enc.write(&buf.channels, buf.frames())?;   // one slice (or Vec) per channel
 enc.finish()?;
 
-// The coded formats go the same way: AAC in M4A at 192 kbit/s, 5.1 as E-AC-3, 16-bit ALAC.
+// The coded formats go the same way: AAC in M4A at 192 kbit/s, 5.1 as E-AC-3, 16-bit ALAC, Opus.
 let m4a = encode(&buf, &EncodeOptions::new(EncodeFormat::Aac).with_bitrate(192_000))?;
+let opus = encode(&buf, &EncodeOptions::new(EncodeFormat::Opus).with_bitrate(128_000))?; // 48 kHz
 let eac3 = encode(&surround, &EncodeOptions::new(EncodeFormat::Eac3).with_layout(ChannelLayout::SURROUND_5_1_SIDE))?;
 let alac = encode(&buf, &EncodeOptions::new(EncodeFormat::Alac).with_bit_depth(BitDepth::Int16))?;
 ```
@@ -271,6 +272,7 @@ writes nothing. After a write fails for another reason, every later
 | `Aac` | M4A | AAC-LC, 1–8 channels, the 13 AAC rates (7350–96000 Hz) | `rate_control`, `layout` |
 | `Mp3` | `.mp3` stream | mono or stereo; 32, 44.1, 48 kHz or 16, 22.05, 24 kHz | `rate_control` (bit rate), `layout` |
 | `Ac3`, `Eac3` | `.ac3` / `.eac3` stream | up to 5.1 (E-AC-3: 7.1); 32, 44.1, 48 kHz | `rate_control` (bit rate), `layout` |
+| `Opus` | `.opus` (Opus in Ogg) | mono or stereo, 48 kHz | `rate_control` (bit rate), `layout` |
 
 `with_bitrate(bits_per_second)` sets a constant bit rate for all channels together. A rate the
 stream cannot carry is moved to the nearest one it can: MP3 and AC-3 use the highest rate of their
@@ -278,8 +280,13 @@ tables not above it, AAC and E-AC-3 keep it inside their range (AAC from 6 kbit/
 the sample rate per channel, whichever is more: from about half of that down the encoder codes
 silence). `with_quality(0.0..=1.0)` is AAC's
 constant quality (VBR); the other lossy formats return `Unsupported` for it. Without either, AAC
-is written at 64 kbit/s per channel, MP3 at 96 kbit/s per channel, and AC-3 and E-AC-3 at
-96 kbit/s per full-bandwidth channel (the LFE not counted).
+is written at 64 kbit/s per channel, MP3 at 96 kbit/s per channel, AC-3 and E-AC-3 at
+96 kbit/s per full-bandwidth channel (the LFE not counted), and Opus at 64 kbit/s per channel.
+
+An Ogg Opus file decodes to the frames written: its `OpusHead` holds the encoder's delay as the
+pre-skip, and the last page's granule position (the pre-skip plus the frames) cuts the padding
+of the last 20 ms packet (RFC 7845 §4). More than two channels (mapping family 1) needs a multistream encoder this crate
+does not have yet, and there is no resampler, so other rates are `Unsupported`.
 
 The audio is in WAV channel order for every format; `layout` (the usual layout for the channel
 count when unset) names the speakers, and the channels are reordered into the codec's own order.
@@ -439,10 +446,10 @@ The encoder takes 48 kHz only, and craft-audio has no resampler.
 
 Opus goes into Ogg, Matroska/WebM or MP4:
 
-- **Ogg (`.opus`):** `craft_media::ogg::PageWriter` with `head` and `opus_tags` as the two header
-  packets, each packet's granule position the samples decoded so far (pre-skip included, as
-  the input above starts with it), and `finish(Some(pre_skip + length))` to trim the end
-  (RFC 7845 §4).
+- **Ogg (`.opus`):** `encode` and `FileEncoder` with `EncodeFormat::Opus` write the file. By
+  hand: `craft_media::ogg::PageWriter` with `head` and `opus_tags` as the two header packets,
+  each packet's granule position the samples decoded so far (pre-skip included, as the input
+  above starts with it), and `finish(Some(pre_skip + length))` to trim the end (RFC 7845 §4).
 
 - **Matroska/WebM:** `head` is the track's `CodecPrivate`, and the pre-skip goes in
   `TrackSpec::codec_delay_ns` (in nanoseconds at 48 kHz). The Matroska muxer cannot write
@@ -525,7 +532,7 @@ match craft_audio::decode(&bytes, None) {
 | ALAC | native | native; M4A through `encode` / `FileEncoder`, packets through `alac::Encoder` |
 | MP1, MP2 (MPEG audio Layer I/II) | native | — |
 | MP3 (Layer III) | native | native; `.mp3` through `encode` / `FileEncoder`, frames through `mp3::Encoder` |
-| Opus | native | native, packets (`opus::Encoder`; no file writer) |
+| Opus | native | native; `.opus` (Ogg) through `encode` / `FileEncoder`, packets through `opus::Encoder` |
 | AC-3, E-AC-3 | native | native; `.ac3` / `.eac3` through `encode` / `FileEncoder`, packets through `ac3::encoder::Encoder` |
 | Vorbis | native in Ogg; symphonia in Matroska | native, Ogg Vorbis files (`encode_ogg_vorbis`) |
 | ADPCM, A-law, µ-law | symphonia | — |
@@ -618,6 +625,8 @@ match craft_audio::decode(&bytes, None) {
   which Apple's decoders read as written. ffmpeg assumes such a stream is a mislabelled 7.1 with
   backs and sides and moves the channels accordingly, unless run with `-strict 1`.
 - A file with no audio: MP3, AC-3 and E-AC-3 are then zero bytes, which nothing can probe. An
+  empty Ogg Opus file holds one packet of silence, all of it trimmed, so ffmpeg and opusdec open
+  it and decode zero frames. An
   empty AAC M4A (a track with no samples) is read by ffmpeg; this crate's native reader passes it
   on, so `decode-native` alone refuses it and symphonia reads only some as zero frames.
 - ALAC 32-bit streams: ffmpeg does not decode their uncompressed (escaped) stereo frames, which

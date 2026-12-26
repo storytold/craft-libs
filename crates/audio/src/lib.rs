@@ -20,8 +20,9 @@
 //!   `f32` in WAV channel order.
 //! - [`encode`], [`FileEncoder`]: WAV/BWF/RF64 and AIFF/AIFF-C (feature `pcm-encode`, which also
 //!   gives [`wav_float_header`], [`wav_float_header_with_bwf`] and [`repair_wav`]), FLAC (feature
-//!   `flac-encode`), AAC-LC and ALAC in M4A (`aac-encode`, `alac-encode`) and MP3, AC-3 and E-AC-3
-//!   streams (`mp3-encode`, `ac3-encode`, `eac3-encode`), whole-buffer or incremental into any `Write + Seek`. Feature
+//!   `flac-encode`), AAC-LC and ALAC in M4A (`aac-encode`, `alac-encode`), MP3, AC-3 and E-AC-3
+//!   streams (`mp3-encode`, `ac3-encode`, `eac3-encode`) and Opus in Ogg (`opus-encode`),
+//!   whole-buffer or incremental into any `Write + Seek`. Feature
 //!   `lossless-encode` turns on WAV, AIFF and FLAC; feature `encode` turns on every format and encoder.
 //! - [`PacketEncoder`] (any of `aac-encode`, `alac-encode`, `mp3-encode`, `ac3-encode`,
 //!   `eac3-encode`, `opus-encode`): planar `f32` in WAV channel order to packets of AAC-LC, ALAC,
@@ -127,7 +128,8 @@ pub mod wav_markers;
     feature = "mp3-encode",
     feature = "ac3-encode",
     feature = "eac3-encode",
-    feature = "vorbis-encode"
+    feature = "vorbis-encode",
+    feature = "opus-encode"
 ))]
 mod write;
 
@@ -213,7 +215,8 @@ pub use track::{LOOKAHEAD_PACKETS, TrackDecoder};
     feature = "alac-encode",
     feature = "mp3-encode",
     feature = "ac3-encode",
-    feature = "eac3-encode"
+    feature = "eac3-encode",
+    feature = "opus-encode"
 ))]
 pub use write::FileEncoder;
 #[cfg(any(
@@ -224,7 +227,8 @@ pub use write::FileEncoder;
     feature = "mp3-encode",
     feature = "ac3-encode",
     feature = "eac3-encode",
-    feature = "vorbis-encode"
+    feature = "vorbis-encode",
+    feature = "opus-encode"
 ))]
 pub use write::{ENCODE_EXTENSIONS, encode, encode_format_for};
 #[cfg(feature = "pcm-encode")]
@@ -362,8 +366,9 @@ impl From<opus::encoder::Error> for AudioError {
 }
 
 /// The file formats [`encode`] writes. Each needs its feature: WAV and AIFF `pcm-encode`, FLAC
-/// `flac-encode`, AAC `aac-encode`, ALAC `alac-encode`, MP3 `mp3-encode`, AC-3 `ac3-encode` and
-/// E-AC-3 `eac3-encode`; asking for one that is not built returns [`AudioError::Unsupported`].
+/// `flac-encode`, AAC `aac-encode`, ALAC `alac-encode`, MP3 `mp3-encode`, AC-3 `ac3-encode`,
+/// E-AC-3 `eac3-encode`, Ogg Vorbis `vorbis-encode` and Ogg Opus `opus-encode`; asking for one
+/// that is not built returns [`AudioError::Unsupported`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -390,6 +395,11 @@ pub enum EncodeFormat {
     /// rate: a [`RateControl::Bitrate`] picks the quality whose nominal rate it is
     /// ([`quality_for_bitrate`]), [`RateControl::Quality`] sets it directly.
     Ogg,
+    /// Opus in Ogg (`.opus`, RFC 7845), mono or stereo at 48 kHz, at a bit rate set with
+    /// [`RateControl::Bitrate`] (64 kbit/s per channel by default). The `OpusHead` records the
+    /// encoder's delay as the pre-skip, and the last page's granule position is the pre-skip plus
+    /// the frames written, so the file decodes to the length that was written.
+    Opus,
 }
 
 impl EncodeFormat {
@@ -405,10 +415,11 @@ impl EncodeFormat {
         EncodeFormat::Ac3,
         EncodeFormat::Eac3,
         EncodeFormat::Ogg,
+        EncodeFormat::Opus,
     ];
 
     /// The extension a new file of this format gets, lower case and without the dot: `"wav"`,
-    /// `"aif"`, `"flac"`, `"m4a"` (AAC and ALAC), `"mp3"`, `"ac3"`, `"eac3"`.
+    /// `"aif"`, `"flac"`, `"m4a"` (AAC and ALAC), `"mp3"`, `"ac3"`, `"eac3"`, `"ogg"`, `"opus"`.
     /// [`encode_format_for`] maps it back, `"m4a"` to AAC.
     pub fn extension(self) -> &'static str {
         match self {
@@ -420,6 +431,7 @@ impl EncodeFormat {
             EncodeFormat::Ac3 => "ac3",
             EncodeFormat::Eac3 => "eac3",
             EncodeFormat::Ogg => "ogg",
+            EncodeFormat::Opus => "opus",
         }
     }
 
@@ -433,7 +445,7 @@ impl EncodeFormat {
             EncodeFormat::Mp3 => "audio/mpeg",
             EncodeFormat::Ac3 => "audio/ac3",
             EncodeFormat::Eac3 => "audio/eac3",
-            EncodeFormat::Ogg => "audio/ogg",
+            EncodeFormat::Ogg | EncodeFormat::Opus => "audio/ogg",
         }
     }
 
@@ -446,7 +458,7 @@ impl EncodeFormat {
             EncodeFormat::Aac | EncodeFormat::Alac => Container::Mp4,
             EncodeFormat::Mp3 => Container::MpegAudio,
             EncodeFormat::Ac3 | EncodeFormat::Eac3 => Container::Ac3,
-            EncodeFormat::Ogg => Container::Ogg,
+            EncodeFormat::Ogg | EncodeFormat::Opus => Container::Ogg,
         }
     }
 
@@ -461,6 +473,7 @@ impl EncodeFormat {
             EncodeFormat::Ac3 => CodecId::Ac3,
             EncodeFormat::Eac3 => CodecId::Eac3,
             EncodeFormat::Ogg => CodecId::Vorbis,
+            EncodeFormat::Opus => CodecId::Opus,
         }
     }
 
@@ -475,6 +488,7 @@ impl EncodeFormat {
             EncodeFormat::Ac3 => "ac3-encode",
             EncodeFormat::Eac3 => "eac3-encode",
             EncodeFormat::Ogg => "vorbis-encode",
+            EncodeFormat::Opus => "opus-encode",
         }
     }
 
@@ -490,6 +504,7 @@ impl EncodeFormat {
             EncodeFormat::Ac3 => cfg!(feature = "ac3-encode"),
             EncodeFormat::Eac3 => cfg!(feature = "eac3-encode"),
             EncodeFormat::Ogg => cfg!(feature = "vorbis-encode"),
+            EncodeFormat::Opus => cfg!(feature = "opus-encode"),
         }
     }
 
@@ -500,6 +515,7 @@ impl EncodeFormat {
             EncodeFormat::Aac => Some(&[7350, 8000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000, 64_000, 88_200, 96_000]),
             EncodeFormat::Mp3 => Some(&[16_000, 22_050, 24_000, 32_000, 44_100, 48_000]),
             EncodeFormat::Ac3 | EncodeFormat::Eac3 => Some(&[32_000, 44_100, 48_000]),
+            EncodeFormat::Opus => Some(&[48_000]),
             EncodeFormat::Wav | EncodeFormat::Aiff | EncodeFormat::Flac | EncodeFormat::Alac | EncodeFormat::Ogg => None,
         }
     }
@@ -512,12 +528,12 @@ impl EncodeFormat {
             EncodeFormat::Wav | EncodeFormat::Aiff => 32_767,
             EncodeFormat::Flac | EncodeFormat::Aac | EncodeFormat::Alac | EncodeFormat::Eac3 | EncodeFormat::Ogg => 8,
             EncodeFormat::Ac3 => 6,
-            EncodeFormat::Mp3 => 2,
+            EncodeFormat::Mp3 | EncodeFormat::Opus => 2,
         }
     }
 
     /// The speaker layouts of a format that has a fixed set of them, as WAV masks, for a channel
-    /// count: one each for AAC, ALAC and MP3, one per coding mode for AC-3 and E-AC-3. Empty for a
+    /// count: one each for AAC, ALAC, MP3 and Opus, one per coding mode for AC-3 and E-AC-3. Empty for a
     /// count the format has not, and for WAV, AIFF and FLAC, which have no such set.
     pub(crate) fn layout_masks(self, channels: u16) -> &'static [u32] {
         let per_count: &[&[u32]] = match self {
@@ -526,7 +542,8 @@ impl EncodeFormat {
             EncodeFormat::Aac => &[&[0x4], &[0x3], &[0x7], &[0x107], &[0x607], &[0x60F], &[0x70F], &[0xFF]],
             // Apple's layout tags for 1–8 channels, surrounds as back speakers.
             EncodeFormat::Alac => &[&[0x4], &[0x3], &[0x7], &[0x107], &[0x37], &[0x3F], &[0x13F], &[0xFF]],
-            EncodeFormat::Mp3 => &[&[0x4], &[0x3]],
+            // Opus: mapping family 0 (RFC 7845 §5.1.1.1), mono and stereo as L R.
+            EncodeFormat::Mp3 | EncodeFormat::Opus => &[&[0x4], &[0x3]],
             // The Vorbis I §4.3.9 layouts for 1–8 channels (6.1 with a back centre and sides, 7.1
             // with sides and backs), written in Vorbis order.
             EncodeFormat::Ogg => &[&[0x4], &[0x3], &[0x7], &[0x33], &[0x37], &[0x3F], &[0x70F], &[0x63F]],
@@ -542,7 +559,7 @@ impl EncodeFormat {
     }
 
     /// The speaker layouts a format with a fixed set of them has for `channels` channels: one for
-    /// AAC, ALAC and MP3, one per coding mode for AC-3 and E-AC-3; empty when the format cannot
+    /// AAC, ALAC, MP3 and Opus, one per coding mode for AC-3 and E-AC-3; empty when the format cannot
     /// hold that many channels. `None` for WAV, AIFF and FLAC, which take any layout. Audio in
     /// another layout has to be rearranged into one of these before it is written.
     ///
@@ -577,10 +594,10 @@ impl EncodeFormat {
         matches!(self, EncodeFormat::Aac | EncodeFormat::Ogg)
     }
 
-    /// Whether the format loses audio: AAC, MP3, AC-3 and E-AC-3. These take
+    /// Whether the format loses audio: AAC, MP3, AC-3, E-AC-3, Vorbis and Opus. These take
     /// [`EncodeOptions::rate_control`] and ignore the bit depth and dither.
     pub fn is_lossy(self) -> bool {
-        matches!(self, EncodeFormat::Aac | EncodeFormat::Mp3 | EncodeFormat::Ac3 | EncodeFormat::Eac3 | EncodeFormat::Ogg)
+        matches!(self, EncodeFormat::Aac | EncodeFormat::Mp3 | EncodeFormat::Ac3 | EncodeFormat::Eac3 | EncodeFormat::Ogg | EncodeFormat::Opus)
     }
 }
 
@@ -803,16 +820,16 @@ pub struct EncodeOptions {
     /// usual layouts for those counts get one; see the README's limits); AIFF has a fixed channel
     /// order and ignores it. It must have as many channels as the audio.
     ///
-    /// AAC, ALAC, MP3, AC-3 and E-AC-3 store channels in their own order, so here the layout says
-    /// which speaker each channel of the audio (in WAV order) is, and the channels are reordered
-    /// to match. Each of these formats has a fixed set of layouts (AAC and ALAC one per channel
-    /// count, AC-3 one per coding mode); a layout outside it is [`AudioError::Unsupported`]. Side
+    /// AAC, ALAC, MP3, AC-3, E-AC-3 and Opus store channels in their own order, so here the layout
+    /// says which speaker each channel of the audio (in WAV order) is, and the channels are
+    /// reordered to match. Each of these formats has a fixed set of layouts (AAC, ALAC and Opus one
+    /// per channel count, AC-3 one per coding mode); a layout outside it is [`AudioError::Unsupported`]. Side
     /// and back surrounds are taken as the same pair where the format has only one.
     pub layout: Option<ChannelLayout>,
     /// Write WAV in the RF64 layout even below 4 GiB (WAV only; ignored for other formats).
     pub force_rf64: bool,
     /// The bit rate or quality of a lossy format (ignored by the others). `None` is a constant
-    /// 64 kbit/s per channel for AAC, 96 kbit/s per channel for MP3, and 96 kbit/s per
+    /// 64 kbit/s per channel for AAC and Opus, 96 kbit/s per channel for MP3, and 96 kbit/s per
     /// full-bandwidth channel (the LFE not counted) for AC-3 and E-AC-3, moved to the nearest rate
     /// the stream can carry.
     pub rate_control: Option<RateControl>,

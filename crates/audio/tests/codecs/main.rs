@@ -17,6 +17,7 @@ mod mp3_decoder_oracle;
 mod mp3_encoder_oracle;
 mod mpa_oracle;
 mod opus;
+mod opus_file;
 mod opusenc;
 mod packet_encoder;
 mod routing_oracle;

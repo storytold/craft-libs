@@ -10,6 +10,9 @@ use craft_audio::{
 };
 
 const CODED: [EncodeFormat; 5] = [EncodeFormat::Aac, EncodeFormat::Alac, EncodeFormat::Mp3, EncodeFormat::Ac3, EncodeFormat::Eac3];
+/// The coded formats and Opus, which takes 48 kHz only.
+const CODED_48K: [EncodeFormat; 6] =
+    [EncodeFormat::Aac, EncodeFormat::Alac, EncodeFormat::Mp3, EncodeFormat::Ac3, EncodeFormat::Eac3, EncodeFormat::Opus];
 
 /// `channels` channels of `frames` frames, each channel a tone of its own frequency, on the
 /// 16-bit grid (so a lossless 16-bit format returns it exactly).
@@ -219,7 +222,7 @@ fn streaming_writes_the_bytes_of_encode() {
 #[test]
 fn a_file_starts_at_the_sinks_position() {
     let buf = tones(48_000, 1, 6000);
-    for format in CODED {
+    for format in CODED_48K {
         let opts = EncodeOptions::new(format);
         let mut sink = Cursor::new(b"junk".to_vec());
         sink.seek(SeekFrom::End(0)).unwrap();
@@ -316,7 +319,7 @@ fn what_a_format_cannot_hold_is_refused() {
     assert!(is_unsupported(refused(EncodeFormat::Aac, 48_000, 8, None)));
     assert!(is_unsupported(refused(EncodeFormat::Alac, 48_000, 8, Some(ChannelLayout::SURROUND_7_1))));
     assert!(is_unsupported(refused(EncodeFormat::Aac, 48_000, 2, Some(ChannelLayout::unordered(2)))));
-    for format in CODED {
+    for format in CODED_48K {
         assert!(is_unsupported(refused(format, 48_000, 9, None)), "{format:?}");
         assert!(matches!(refused(format, 48_000, 2, Some(ChannelLayout::MONO)), Err(AudioError::Encode(_))), "{format:?}");
         assert!(matches!(refused(format, 0, 2, None), Err(AudioError::Encode(_))), "{format:?}");
@@ -341,7 +344,7 @@ fn non_finite_and_loud_samples_are_written() {
     buf.channels[0][100] = f32::NAN;
     buf.channels[0][200] = f32::INFINITY;
     buf.channels[1][300] = -7.5;
-    for format in CODED {
+    for format in CODED_48K {
         let file = encode(&buf, &EncodeOptions::new(format)).unwrap();
         let (_, out) = decode(&file, Some(format.extension())).unwrap();
         assert!(out.channels.iter().flatten().all(|s| s.is_finite()), "{format:?}");
@@ -376,7 +379,7 @@ impl Seek for Full {
 #[test]
 fn a_failed_write_ends_the_encoder() {
     let buf = tones(48_000, 2, 48_000);
-    for format in CODED {
+    for format in CODED_48K {
         let mut enc = FileEncoder::new(Full { inner: Cursor::new(Vec::new()), room: 2000 }, &EncodeOptions::new(format), 48_000, 2).unwrap();
         assert!(matches!(enc.write(&buf.channels, 48_000), Err(AudioError::Io(_))), "{format:?}");
         assert!(matches!(enc.write(&buf.channels, 1), Err(AudioError::Encode(_))), "{format:?}");
@@ -392,6 +395,7 @@ fn the_formats_are_named() {
     assert_eq!(encode_format_for("ac3"), Some(EncodeFormat::Ac3));
     assert_eq!(encode_format_for("eac3"), Some(EncodeFormat::Eac3));
     assert_eq!(encode_format_for("ec3"), Some(EncodeFormat::Eac3));
+    assert_eq!(encode_format_for(".Opus"), Some(EncodeFormat::Opus));
     for &format in EncodeFormat::ALL {
         assert!(ENCODE_EXTENSIONS.contains(&format.extension()), "{format:?}");
         let named = encode_format_for(format.extension()).unwrap();
@@ -401,14 +405,25 @@ fn the_formats_are_named() {
     for name in ENCODE_EXTENSIONS {
         assert!(encode_format_for(name).is_some(), "{name}");
     }
-    assert_eq!(ENCODE_EXTENSIONS.len(), 13);
+    assert_eq!(ENCODE_EXTENSIONS.len(), 14);
     for format in CODED {
         assert!(EncodeFormat::ALL.contains(&format) && format.is_built());
     }
     let features: Vec<_> = EncodeFormat::ALL.iter().map(|f| f.feature()).collect();
     assert_eq!(
         features,
-        ["pcm-encode", "pcm-encode", "flac-encode", "alac-encode", "aac-encode", "mp3-encode", "ac3-encode", "eac3-encode", "vorbis-encode"]
+        [
+            "pcm-encode",
+            "pcm-encode",
+            "flac-encode",
+            "alac-encode",
+            "aac-encode",
+            "mp3-encode",
+            "ac3-encode",
+            "eac3-encode",
+            "vorbis-encode",
+            "opus-encode"
+        ]
     );
 }
 
@@ -531,7 +546,7 @@ fn the_format_queries_agree_with_the_writer() {
     // The most channels is the most: one more is refused, by the layouts of a format that has
     // a fixed set and by the writer of one that has not.
     let most: Vec<u16> = EncodeFormat::ALL.iter().map(|f| f.max_channels()).collect();
-    assert_eq!(most, [32_767, 32_767, 8, 8, 8, 2, 6, 8, 8]);
+    assert_eq!(most, [32_767, 32_767, 8, 8, 8, 2, 6, 8, 8, 2]);
     for &format in EncodeFormat::ALL {
         let most = format.max_channels();
         match format.fixed_layouts(most) {
