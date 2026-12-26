@@ -6907,6 +6907,37 @@ fn a_palette_in_a_deferred_window_gives_no_focus_back_under_an_old_report_of_an_
     }
 }
 
+/// A palette shown again after a restore reports the focus, and a third window takes it before the pass of the window that
+/// had it: that window does not ask for the focus. Without the third window it asks once.
+#[trial]
+fn a_window_that_takes_the_focus_before_the_recipient_runs_ends_the_focus_return() {
+    let (window, third) = (ViewportId::from_hash_of("egui window"), ViewportId::from_hash_of("third window"));
+    for (taken, asked) in [(false, 1), (true, 0)] {
+        let windows = windows_on(Os::Windows);
+        let takes = Cell::new(false);
+        let frame = |minimized: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(minimized), ..focus(false) });
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+                if takes.get() {
+                    windows.focus(third);
+                }
+                ui.ctx().show_viewport_immediate(third, ViewportBuilder::default(), |_, _| {});
+                ui.ctx().show_viewport_immediate(window, ViewportBuilder::default(), |_, _| {});
+            })
+        };
+        windows.focus(window);
+        let tool = builder_titled(&after_frames(4, || frame(false)), "tool").0;
+        after_frames(3, || frame(true));
+        let shown = (0..3).any(|_| frame(false).commands.contains(&(tool, ViewportCommand::Visible(true))));
+        assert!(shown, "premise: a third window takes the focus: {taken}: the main window restored: the palette is shown again");
+        windows.focus(tool);
+        takes.set(taken);
+        let back: usize = (0..3).map(|_| focus_requests(&frame(false), window)).sum();
+        assert_eq!(back, asked, "a third window takes the focus: {taken}: how often the egui window asks for the focus");
+    }
+}
+
 /// A palette opened from a deferred window takes the focus as it is shown again. Its own pass does not run with the main
 /// window's. The egui window that had the focus gets it back once the document window that owns it is restored, but not
 /// when the palette lost the focus by then, nor when the system reports the app inactive before the egui window's own pass
