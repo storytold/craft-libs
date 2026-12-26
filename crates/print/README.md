@@ -208,7 +208,8 @@ and arranges the copies itself. Collated copies repeat the document. Uncollated 
 repeat each sheet, keeping its front and back together. On duplex jobs an odd page count gets a
 blank back wherever another sheet follows. If one job can't safely hold the ordered sheets
 (for example, due to annotations, encryption, or finishing settings), craft-print sends collated
-copies as separate jobs. It reports an error for uncollated copies before sending anything.
+copies as separate jobs, at most 999 for one request. It reports an error for more than that,
+and for uncollated copies, before sending anything.
 Without an explicit duplex request, the queue default applies. Without a grayscale request the
 ticket names no colour, so the colour in the user's printing preferences (Properties…, or
 Windows Settings) applies, black and white included. Single-page or single-copy jobs have no

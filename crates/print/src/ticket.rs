@@ -171,7 +171,7 @@ fn ticket_with_options(job: &Job, landscape: bool, duplex: String, grey: Grey) -
             "\n <psf:Feature name=\"psk:PageOutputColor\"><psf:Option name=\"psk:Grayscale\"/></psf:Feature>"
         }
     };
-    let copies = job.copies.clamp(1, 999);
+    let copies = job.copies.clamp(1, crate::MOST_COPIES);
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <psf:PrintTicket version="1" xmlns:psf="{NS_PSF}" xmlns:psk="{NS_PSK}" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
@@ -597,7 +597,7 @@ fn unreliable_copy_provider(parameter: roxmltree::Node<'_, '_>) -> bool {
 /// collation or changed the requested collation and the job has more than one page to order.
 #[cfg(any(test, windows))]
 pub(crate) fn arranges_copies(xml: &str, job: &Job, pages: usize, offered: Offered) -> bool {
-    let copies = job.copies.clamp(1, 999);
+    let copies = job.copies.clamp(1, crate::MOST_COPIES);
     let kept = || {
         crate::xml::parse(xml).is_ok_and(|document| {
             let root = document.root_element();
@@ -677,7 +677,7 @@ pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Of
             .and_then(|f| f.children().find(|n| n.has_tag_name((NS_PSF, "Option"))))
     };
     let refused = |field: &str| spool_error(format!("the printer's driver did not retain the requested {field}; nothing was sent"));
-    let copies = job.copies.clamp(1, 999);
+    let copies = job.copies.clamp(1, crate::MOST_COPIES);
     if integer(&document, root, "ParameterInit", "JobCopiesAllDocuments") != Some(copies) {
         return Err(refused("copy count"));
     }

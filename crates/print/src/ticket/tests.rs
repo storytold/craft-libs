@@ -77,6 +77,7 @@ fn a_driver_that_prints_the_copies_is_left_to_print_them() {
         assert!(!arranged(&job(148, collate), 1, copies_caps(9999, COLLATE)));
         assert!(!arranged(&job(148, collate), 4, copies_caps(9999, COLLATE)));
         assert!(!arranged(&job(2, collate), 4, copies_caps(2, COLLATE)), "as many as it prints");
+        assert!(!arranged(&job(crate::MOST_COPIES, collate), 4, copies_caps(9999, COLLATE)), "past 999, up to the most a job takes");
         // Without collation only the order of several pages is arranged.
         assert!(!arranged(&job(148, collate), 1, copies_caps(9999, &[])));
         assert!(arranged(&job(148, collate), 4, copies_caps(9999, &[])));
