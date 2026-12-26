@@ -46,7 +46,9 @@ pub enum BundleError {
 pub fn write_bundle(session: &Session, limits: BundleLimits) -> Result<(Vec<u8>, Session), BundleError> {
     let mut fresh = session.clone();
     let mut zip = Writer::new();
-    let mut names = HashSet::new();
+    // A source without audio keeps its path. A file of that name would play in its place when the
+    // bundle is opened, so those names are taken.
+    let mut names: HashSet<String> = fresh.sources.iter().filter(|s| fresh.pool.media(s.id).is_none()).map(|s| s.path.clone()).collect();
     let mut count = 0usize;
     let mut total = 0u64;
 
@@ -249,6 +251,39 @@ mod tests {
         let wav = files.get(&source.path).unwrap();
         let (_, decoded) = craft_audio::decode(wav, Some("wav")).unwrap();
         assert_eq!(decoded.channels[0], samples);
+    }
+
+    /// The clips of a missing file would play another source's audio if a bundle held it by that name.
+    #[test]
+    fn audio_gets_another_name_than_a_source_without_audio() {
+        use crate::{FileFormat, Source, SourceAudio, SourceId};
+        use craft_audio::AudioBuffer;
+        use std::sync::Arc;
+
+        let source = |id| Source {
+            id: SourceId(id),
+            name: "Vox".into(),
+            path: "Audio Files/Vox.wav".into(),
+            channels: 1,
+            frames: 4,
+            sample_rate: 48_000,
+            format: FileFormat::Wav,
+            media_identity: None,
+            original_media_identity: None,
+            reference: Default::default(),
+            time_reference: 0,
+            unsaved: false,
+        };
+        let mut session = Session::default();
+        // The loaded one comes first: the order of the sources doesn't matter.
+        session.sources.extend([source(1), source(2)]);
+        session.pool.insert(SourceId(1), Arc::new(SourceAudio::new(AudioBuffer::new(48_000, 1, 4))));
+
+        let (bytes, fresh) = write_bundle(&session, DEFAULT_BUNDLE_LIMITS).unwrap();
+        let (_, files) = read_bundle(&bytes, DEFAULT_BUNDLE_LIMITS).unwrap();
+        assert!(files.contains_key(&fresh.sources[0].path));
+        assert_eq!(fresh.sources[1].path, "Audio Files/Vox.wav");
+        assert!(!files.contains_key(&fresh.sources[1].path), "still missing");
     }
 
     #[test]
