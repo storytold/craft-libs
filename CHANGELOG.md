@@ -111,7 +111,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that declares 250 entities with short names may refer to them about a million times.
 - The SVG documents embedded in a drawing's `<image>` data URLs share one allowance for their entity references, of
   `Limits::entity_bytes` and those steps, with `ImageResolver`, `image_resolver` and `ValidatedImageResolver`. Each
-  document had an allowance of its own.
+  document had an allowance of its own. `ValidatedImageResolver` reads an embedded document a second time when it
+  repairs an image URL in it, and that read takes from the allowance too.
 - `ImageUsage` counts an embedded SVG that needs more than the ones before it left in `svg_limit_images` and
   `svg_resource_limit_images`. One that is over the limit on its own still counts in `invalid_svg_images`.
 - There is no API change.

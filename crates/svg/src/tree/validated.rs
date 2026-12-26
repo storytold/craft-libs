@@ -3,7 +3,7 @@
 use super::draw::{RasterValidationFailure, decode_raster, probe_raster_pixels};
 use super::{
     ChildRefusal, Error, ImageUsage, Limits, Preflight, child_total_depth, declared_raster, embedded_text, image_href, preflight, preflight_child,
-    usvg,
+    preflight_within, usvg,
 };
 use crate::guard::EntityAllowance;
 use crate::svgz;
@@ -176,7 +176,7 @@ impl ValidatedImageResolver {
         // contributes its complete checked height, as in legacy child admission.
         let _scope = self.root_scope(checked.height.saturating_sub(1))?;
         options.image_href_resolver = self.resolver();
-        self.convert_checked(checked, &options)
+        self.convert_checked(checked, &options, false)
     }
 
     /// Resolve an already-decoded child SVG, charging original text before XML
@@ -347,7 +347,7 @@ impl ValidatedImageResolver {
             state.svg_depth = state.svg_depth.max(state.depth);
             Scope { state: Arc::clone(&self.state), previous, child: true }
         };
-        let result = self.convert_checked(checked, options);
+        let result = self.convert_checked(checked, options, true);
         drop(scope);
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         match result {
@@ -355,7 +355,9 @@ impl ValidatedImageResolver {
                 state.svg_count = state.svg_count.saturating_add(1);
                 Some(usvg::ImageKind::SVG(tree))
             }
-            Err(Error::Stylesheet(_)) => {
+            // The original text fitted the entity allowance, so Entities means that
+            // too little of it was left to read the repaired text as well.
+            Err(Error::Stylesheet(_) | Error::Entities) => {
                 state.svg_limits = state.svg_limits.saturating_add(1);
                 state.svg_resource_limits = state.svg_resource_limits.saturating_add(1);
                 None
@@ -366,13 +368,23 @@ impl ValidatedImageResolver {
             }
         }
     }
-    fn convert_checked(&self, checked: Preflight<'_>, options: &usvg::Options<'_>) -> Result<usvg::Tree, Error> {
+
+    /// Converts a checked document, with its image URLs repaired first where they need it. The
+    /// repaired text is read again: that of an embedded document (`child`) takes from the entity
+    /// allowance they all share, and that of the outer drawing is held to the limit of one document.
+    fn convert_checked(&self, checked: Preflight<'_>, options: &usvg::Options<'_>, child: bool) -> Result<usvg::Tree, Error> {
         match image_href::normalize(&checked) {
             Ok(std::borrow::Cow::Borrowed(_)) => checked.parse(options),
             Ok(std::borrow::Cow::Owned(text)) => {
                 let limits = checked.limits;
                 drop(checked);
-                preflight(&text, &limits)?.parse(options)
+                let repaired = if child {
+                    // The state is unlocked again before the conversion, which can resolve nested images.
+                    preflight_within(&text, &limits, &mut self.state.lock().unwrap_or_else(PoisonError::into_inner).entities)
+                } else {
+                    preflight(&text, &limits)
+                };
+                repaired?.parse(options)
             }
             Err(repair_error) => {
                 // Keep the original checked DOM if its URLs are safe to pass to

@@ -601,8 +601,9 @@ pub struct ImageUsage {
     /// Embedded SVG data refused by byte, entity, nesting or style limits.
     pub svg_limit_images: usize,
     /// Subset of `svg_limit_images` refused by unpacked byte or embedded-document-chain limits, for
-    /// entity references that come to more than the embedded documents before it left, or for more
-    /// styles than the parser keeps.
+    /// entity references that come to more than the embedded documents before it left (counted at each
+    /// read: the validated context reads a document again when it repairs an image URL in it), or for
+    /// more styles than the parser keeps.
     /// XML/tree-depth omissions and invalid or corrupt data do not set this counter. Consumers
     /// can reject resource overruns while still allowing an optional, over-deep child to be omitted.
     pub svg_resource_limit_images: usize,
