@@ -534,6 +534,70 @@ fn paragraph_formatting_is_read() {
     assert_eq!(ps[1].props.align, Some(craft_wordmodel::props::Align::Center));
 }
 
+/// A Word 6/95 BRC: width, type, shadow, `Ico` colour, space in points.
+fn brc(width: u16, ty: u16, shadow: u16, ico: u16, space: u16) -> [u8; 2] {
+    (width | ty << 3 | shadow << 5 | ico << 6 | space << 11).to_le_bytes()
+}
+
+#[test]
+fn paragraph_borders_and_shading_are_read() {
+    use craft_wordmodel::props::BorderStyle as S;
+    let (top, left, bottom, right, between) = (brc(2, 1, 0, 6, 3), brc(3, 3, 0, 1, 0), brc(1, 2, 0, 1, 0), brc(4, 0, 0, 1, 0), brc(7, 1, 0, 1, 0));
+    // Sprms 0x26-0x2A, shading 0x2F (solid red), then justified: a border sprm that is
+    // mis-framed would swallow what follows it.
+    let mut g = Vec::new();
+    for (op, b) in [(0x26u8, top), (0x27, left), (0x28, bottom), (0x29, right), (0x2A, between)] {
+        g.extend_from_slice(&[op, b[0], b[1]]);
+    }
+    g.extend_from_slice(&[0x2F, 0x06, 0x04, 0x05, 0x03]);
+    let paras: &[(u32, u32, &[u8])] = &[(0, 3, &g)];
+    let doc = read(&word6_file(&Doc6 { text: b"Hi\r", paras, ..Default::default() })).expect("opens");
+    let p = &first_para(&doc).props;
+    let b = p.borders.expect("borders");
+    let seen = [b.top, b.left, b.bottom, b.right, b.between].map(|s| s.map(|s| (s.style, s.width, s.space)));
+    // Thick is a single at twice the width; width 7 is dashed at 3/4 point; type 0 is no border.
+    let want = [(S::Single, 1.5, 3.0), (S::Double, 2.25, 0.0), (S::Single, 1.5, 0.0), (S::None, 0.0, 0.0), (S::Dashed, 0.75, 0.0)];
+    assert_eq!(seen.map(|s| s.map(|(st, w, sp)| (st, if st == S::None { 0.0 } else { w }, sp))), want.map(Some));
+    assert_eq!(b.top.and_then(|t| t.color), Some(craft_wordmodel::Rgb(255, 0, 0)));
+    assert_eq!(p.shading, Some(craft_wordmodel::Rgb(255, 0, 0)));
+    assert_eq!(p.align, Some(craft_wordmodel::props::Align::Justify));
+}
+
+#[test]
+fn cell_shading_is_read() {
+    let text = b"A\x07B\x07\x07";
+    let mut row = vec![0x18, 1, 0x19, 1];
+    row.extend(def_table(&[0, 1440, 2880], &[0, 0]));
+    // Two cells: solid red, then none.
+    row.extend_from_slice(&[0xBF, 4, 0x06, 0x04, 0x00, 0x00]);
+    let cell: &[u8] = &[0x18, 1];
+    let paras: &[(u32, u32, &[u8])] = &[(0, 2, cell), (2, 4, cell), (4, 5, &row)];
+    let doc = read(&word6_file(&Doc6 { text, paras, ..Default::default() })).expect("opens");
+    let t = doc.body.iter().find_map(|b| b.as_table()).expect("a table");
+    let fills: Vec<_> = t.rows[0].cells.iter().map(|c| c.props.shading).collect();
+    assert_eq!(fills, [Some(craft_wordmodel::Rgb(255, 0, 0)), None]);
+}
+
+#[test]
+fn cell_borders_are_read() {
+    let text = b"A\x07B\x07\x07";
+    let mut row = vec![0x18, 1, 0x19, 1];
+    let mut def = def_table(&[0, 1440, 2880], &[0, 0]);
+    // The first cell's top and right BRCs (single 3/4 point, and double); the second sets none.
+    def[12..14].copy_from_slice(&brc(1, 1, 0, 1, 0));
+    def[18..20].copy_from_slice(&brc(2, 3, 0, 1, 0));
+    row.extend(def);
+    let cell: &[u8] = &[0x18, 1];
+    let paras: &[(u32, u32, &[u8])] = &[(0, 2, cell), (2, 4, cell), (4, 5, &row)];
+    let doc = read(&word6_file(&Doc6 { text, paras, ..Default::default() })).expect("opens");
+    let t = doc.body.iter().find_map(|b| b.as_table()).expect("a table");
+    let b = t.rows[0].cells[0].props.borders.expect("borders");
+    assert!(b.top.is_some_and(|s| s.is_visible()));
+    assert!(b.right.is_some_and(|s| s.is_visible() && s.width > b.top.map_or(0.0, |t| t.width)));
+    assert_eq!((b.left, b.bottom), (None, None));
+    assert_eq!(t.rows[0].cells[1].props.borders, None);
+}
+
 /// A Word 6 table definition sprm (0xBE): the cell edges, then a 10-byte descriptor per cell
 /// whose first word holds the merge flags.
 fn def_table(edges: &[i16], rgfs: &[u16]) -> Vec<u8> {
