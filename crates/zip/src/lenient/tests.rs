@@ -481,3 +481,22 @@ mod legacy_zstandard {
         }
     }
 }
+
+#[test]
+fn a_truncated_walk_is_memoised_for_the_same_slice_only() {
+    let mut data = vec![0u8; 92];
+    data[0..4].copy_from_slice(b"PK\x01\x02");
+    data[46..50].copy_from_slice(b"PK\x01\x02");
+    data[74..76].copy_from_slice(&500u16.to_le_bytes());
+    let mut walker = DirectoryWalker::new(1000);
+    assert!(!walker.walks_to_end(&data, 0, 0, 92, 2));
+    assert!(walker.truncated_memo.contains_key(&(0, 0, 92)));
+    assert!(walker.truncated_memo.contains_key(&(46, 0, 92)));
+    assert!(!walker.walks_to_end(&data, 0, 46, 92, 1));
+    // A wider slice continues the same records: the truncated answer for the
+    // 92-byte slice must not poison it.
+    let mut wider = vec![0u8; 638];
+    wider[..92].copy_from_slice(&data);
+    wider[592..596].copy_from_slice(b"PK\x01\x02");
+    assert!(walker.walks_to_end(&wider, 0, 0, 638, 3));
+}
