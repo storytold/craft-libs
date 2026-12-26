@@ -302,6 +302,7 @@ impl Reader {
                 self.def_cur = CellDef::default();
                 self.row_header = false;
                 self.row_rtl = false;
+                self.row_props = Default::default();
             }
             "trhdr" => self.row_header = true,
             // RTF 1.9.1: `\taprtl`, the table's direction, and `\rtlrow`, the cells' right-to-left
@@ -355,6 +356,16 @@ impl Reader {
                     self.st.fmt.link = link.as_deref().and_then(model::kept_link);
                 }
             }
+            // A table row's own height and keep flag.
+            _ => self.row_word(w, pv, on),
+        }
+    }
+
+    /// `\trrh` (the row's height in twips, negative for exactly) and `\trkeep`.
+    fn row_word(&mut self, w: &str, pv: i32, on: bool) {
+        match w {
+            "trrh" => self.row_props.height = pv,
+            "trkeep" => self.row_props.keep = on,
             _ => {}
         }
     }
