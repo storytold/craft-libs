@@ -103,11 +103,26 @@ pub fn blip_fill(w: &mut Writer, out: &mut dyn Sink, tag: &str, pf: &PictureFill
     // An image that lives outside the package is a linked picture: `a:blip` names it through
     // `r:link`; `r:embed` may only reference a part inside the package.
     let linked = out.media_linked(pf.media);
-    let rid = out.media_rel(pf.media, "image").unwrap_or_else(|| out.placeholder_rel());
+    // A distinct explicit vector keeps the primary media as `r:embed`: rasterizing a primary SVG
+    // here would replace it with a PNG and lose that vector identity on reimport.
+    let explicit = pf.svg.filter(|&id| id != pf.media);
+    // A vector picture carries a raster fallback in `r:embed` and the vector in the extension,
+    // which the package layer writes; `pf.svg` is an explicit vector of a picture fill.
+    let (rid, blip_svg) = if explicit.is_some() {
+        out.media_rel(pf.media, "image").map(|rid| (rid, None)).unwrap_or_else(|| (out.placeholder_rel(), None))
+    } else {
+        out.blip_rels(pf.media).unwrap_or_else(|| (out.placeholder_rel(), None))
+    };
+    // The fill's own vector wins over the one the package layer derived from the media. An
+    // explicit vector the package cannot resolve is omitted; the raster `r:embed` still draws.
+    // A picture whose only vector is the media itself writes no extension: its `r:embed` is the
+    // vector.
+    let svg = explicit.and_then(|id| out.media_rel(id, "image")).or(blip_svg);
+    let has_svg = svg.is_some();
     w.tag(tag).attr("rotWithShape", if pf.upright { "0" } else { "1" }).open();
     let adj = &pf.adjust;
     let has_kids = pf.alpha.is_some()
-        || pf.svg.is_some()
+        || has_svg
         || adj.brightness != 0.0
         || adj.contrast != 0.0
         || adj.grayscale
@@ -151,29 +166,28 @@ pub fn blip_fill(w: &mut Writer, out: &mut dyn Sink, tag: &str, pf: &PictureFill
             w.tag("a:lum").attr("bright", pct(adj.brightness.clamp(-1.0, 1.0))).attr("contrast", pct(adj.contrast.clamp(-1.0, 1.0))).empty();
         }
         // Artistic effect: the blip is the processed picture; the original rides in an
-        // `a14:imgLayer` with the effect's name, as PowerPoint writes it.
-        if let Some(art) = &pf.artistic
-            && art.effect.starts_with("artistic")
-            && art.effect.chars().all(|c| c.is_ascii_alphanumeric())
-            && let Some(orig) = out.media_rel(art.original, "image")
-        {
+        // `a14:imgLayer` with the effect's name, as PowerPoint writes it. The SVG extension
+        // shares the one `a:extLst`: Schema allows one per blip, and a reader looks there.
+        let artistic = pf.artistic.as_ref().filter(|art| art.effect.starts_with("artistic") && art.effect.chars().all(|c| c.is_ascii_alphanumeric()));
+        let orig = artistic.and_then(|art| out.media_rel(art.original, "image").map(|orig| (art, orig)));
+        if orig.is_some() || svg.is_some() {
             w.open("a:extLst", &[]);
-            w.tag("a:ext").attr("uri", "{BEBA8EAE-BF5A-486C-A8C5-ECC9F3942E4B}").open();
-            w.tag("a14:imgProps").attr("xmlns:a14", crate::ns::NS_A14).open();
-            w.tag("a14:imgLayer").attr("r:embed", &orig).open();
-            w.open("a14:imgEffect", &[]);
-            w.empty(&format!("a14:{}", art.effect), &[]);
-            w.close();
-            w.close();
-            w.close();
-            w.close();
-            w.close();
-        }
-        if let Some(svg) = pf.svg.and_then(|id| out.media_rel(id, "image")) {
-            w.open("a:extLst", &[]);
-            w.tag("a:ext").attr("uri", "{96DAC541-7B7A-43D3-8B79-37D633B846F1}").open();
-            w.tag("asvg:svgBlip").attr("xmlns:asvg", "http://schemas.microsoft.com/office/drawing/2016/SVG/main").attr("r:embed", &svg).empty();
-            w.close();
+            if let Some((art, orig)) = &orig {
+                w.tag("a:ext").attr("uri", "{BEBA8EAE-BF5A-486C-A8C5-ECC9F3942E4B}").open();
+                w.tag("a14:imgProps").attr("xmlns:a14", crate::ns::NS_A14).open();
+                w.tag("a14:imgLayer").attr("r:embed", orig).open();
+                w.open("a14:imgEffect", &[]);
+                w.empty(&format!("a14:{}", art.effect), &[]);
+                w.close();
+                w.close();
+                w.close();
+                w.close();
+            }
+            if let Some(svg) = &svg {
+                w.tag("a:ext").attr("uri", "{96DAC541-7B7A-43D3-8B79-37D633B846F1}").open();
+                w.tag("asvg:svgBlip").attr("xmlns:asvg", "http://schemas.microsoft.com/office/drawing/2016/SVG/main").attr("r:embed", svg).empty();
+                w.close();
+            }
             w.close();
         }
         w.close();
