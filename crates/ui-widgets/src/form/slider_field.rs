@@ -7,7 +7,7 @@ use crate::contract::{
     Access, Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome,
     PaintUi, Props as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
 };
-use crate::primitives::TextRun;
+use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::access::{FieldLabel, FieldLabelRole};
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
 use crate::runtime::focus::{FocusRequest, is_focused};
@@ -87,6 +87,8 @@ pub struct SliderFieldStyle {
     inline_gap: f32,
     /// The height of the caption line.
     row: f32,
+    /// The width a caption icon and the gap after it take before a stacked row's caption.
+    caption_icon: f32,
     /// The width of a stacked row with no more room offered: the same for every row, so a column of rows lines up.
     width: f32,
 }
@@ -123,6 +125,12 @@ pub struct SliderField<'a> {
     /// precedence over a tooltip set through `Common`, which is then not shown; a disabled row shows only its own.
     #[prop(into)]
     controls_tooltip: Option<crate::contract::Tooltip>,
+    /// An icon before the caption of a [`Stacked`](SliderFieldLayout::Stacked) row ([`SideLabel::icon()`]). The caption
+    /// of an inline row belongs to its enclosing `Field`, whose own side label takes the icon.
+    #[prop(into)]
+    caption_icon: Option<IconSpec<'static>>,
+    /// The access key a stacked row's caption underlines, set by [`caption_access_key`](Self::caption_access_key).
+    caption_access_key: Option<(char, Option<usize>)>,
     /// How positions along the slider's track map to values.
     #[prop]
     scale: SliderScale,
@@ -330,6 +338,8 @@ impl<'a> SliderField<'a> {
             numeric_range: None,
             layout: SliderFieldLayout::Stacked,
             controls_tooltip: None,
+            caption_icon: None,
+            caption_access_key: None,
             scale: SliderScale::Linear,
             number_codec: None,
             truncate_display: None,
@@ -401,6 +411,28 @@ impl<'a> SliderField<'a> {
     pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
         self.edit_target = Some(egui::IdSalt::new(key));
         self
+    }
+
+    /// Underlines the access key `letter` in the caption of a [`Stacked`](SliderFieldLayout::Stacked) row while Alt is
+    /// held, on the character `at` or, without it, the first that types the letter ([`SideLabel::access_key()`]). The
+    /// caption only shows the letter; the host that owns the form handles the key.
+    #[must_use]
+    pub fn caption_access_key(mut self, letter: char, at: Option<usize>) -> Self {
+        self.caption_access_key = Some((letter, at));
+        self
+    }
+
+    /// How the caption of a stacked row shows: beside the number field on its line, which a drag on it scrubs, with
+    /// the icon and the access key the field was given.
+    fn caption_side(&self) -> SideLabel {
+        let mut side = SideLabel::new().layout(FieldLayout::Line).scrub(true);
+        if let Some(icon) = &self.caption_icon {
+            side = side.icon(icon.clone());
+        }
+        if let Some((letter, at)) = self.caption_access_key {
+            side = side.access_key(letter, at);
+        }
+        side
     }
 
     /// Apply wheel offsets and scrubs at the given stored decimal precision, or keep the full stored
@@ -758,6 +790,7 @@ impl Component for SliderField<'_> {
             metrics: Metrics::new().gap(control.gap),
             inline_gap: cx.tokens.space.gap.section,
             row: control.height,
+            caption_icon: control.icon + cx.tokens.space.gap.inline,
             width: control.field,
         }
     }
@@ -795,7 +828,8 @@ impl Component for SliderField<'_> {
                 // At its least the line holds the caption and the number field, over a slider at its least. Offered
                 // less room than its usual width (a popover sized narrower than its rows), it takes that room down to
                 // its least, so the slider ends inside its container instead of past its edge.
-                let caption = cx.layout(&TextRun::new(cx.resolved.label)).size().x;
+                let icon = if self.caption_icon.is_some() { cx.style.caption_icon } else { 0.0 };
+                let caption = icon + cx.layout(&TextRun::new(cx.resolved.label)).size().x;
                 let least_slider = cx.child("least", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
                 let least = (caption + cx.style.inline_gap + field.x).max(least_slider.x);
                 let ideal = slider.x.max(cx.style.width).max(least);
@@ -852,6 +886,7 @@ impl Component for SliderField<'_> {
         // stacked, and the slider comes before the field on the inline line.
         // The group has no stop, so its tooltip, and with it the reason it is disabled, is carried by the first stop.
         let controls_tip = self.controls_tooltip.as_ref().filter(|_| cx.resolved.enabled);
+        let side = self.caption_side();
         let face = self.track_face.take();
         let bind = self.value.reborrow();
         let field_view = look.field(&name, shown, Some(bind.check_of()), look.length_scale(&cx.env));
@@ -904,7 +939,7 @@ impl Component for SliderField<'_> {
                     Some(tooltip) => slider.tooltip(tooltip.clone()),
                     None => slider,
                 };
-                let typed = ui.labelled("field", place(field), cx.label(), SideLabel::new().layout(FieldLayout::Line).scrub(true), field_view);
+                let typed = ui.labelled("field", place(field), cx.label(), side, field_view);
                 (typed, ui.child("slider", place(track), slider))
             }
             SliderFieldLayout::Inline => {

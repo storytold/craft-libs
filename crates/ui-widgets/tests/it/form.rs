@@ -842,6 +842,26 @@ fn a_slider_drag_with_an_unchanged_edit_target_continues() {
     assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1, "one commit: {events:?}");
 }
 
+/// The least width of a stacked slider field counts its caption icon and the gap after it, so the icon takes no room from
+/// the caption or the number field.
+#[trial]
+fn a_stacked_slider_fields_least_width_counts_its_caption_icon() {
+    use craft_behavior::{IconId, Proposal};
+    let widths = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
+    let seen = Rc::clone(&widths);
+    let mut fixture = Fixture::new(move |ui| {
+        // The caption, not the slider under it, sets the least width.
+        let field = || SliderField::new("Opacity of the shadow under the selected objects", Bind::given(40.0), 0.0..=100.0);
+        let plain = field().measure_in(ui, Proposal::Min).x;
+        let marked = field().caption_icon(IconId::new("settings")).measure_in(ui, Proposal::Min).x;
+        seen.set((plain, marked));
+    });
+    fixture.settle();
+    let lead = craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| cx.control().icon + cx.tokens.space.gap.inline);
+    let (plain, marked) = widths.get();
+    assert!((marked - plain - lead).abs() < 1.0, "the icon and its gap add {lead}: {plain} without, {marked} with");
+}
+
 /// Guards a child row losing its inset: in an inspector group a level-1 field's label starts past its parent's
 /// while both controls keep the group's one column, and a level-1 check box row moves its box in past its parent's.
 #[trial]
