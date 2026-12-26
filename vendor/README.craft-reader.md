@@ -659,3 +659,13 @@ Ported from approved PdfCraft head `8b1d5f96a8f293e7280169b2d57fbbc8d93c7e41` (M
 The interpreter expands complete, unmasked one-bit DeviceGray rows directly to grayscale samples for the default or inverted Decode array. It avoids the intermediate component and RGB buffers. Images with masks, transfer functions, other Decode arrays or incomplete samples keep their existing decoding path. A synthetic PDF regression in `crates/pdf/tests/interpretation.rs` exercises the actual interpreter and checks row padding, inversion and the existing masked and truncated cases.
 
 If the grayscale buffer cannot be reserved, the interpreter reports an image decoding failure and permits a later request to retry. Vendor unit tests exercise the warning and the successful retry followed by a cache hit using a deterministic reservation failure.
+
+## Content completion for inspection (craft-libs #10149)
+
+A craft-libs patch, labeled `Craft patch (inspect)` in code comments, for `craft_pdf::inspect`: it reports whether page and form content was read whole.
+
+- `Stream::decoded_content_within` decodes page or form operators and returns whether every filter stage finished within the limit. ASCII85 needs its `~>` end, ASCIIHex its `>`, RunLength its end-of-data byte, LZW its end code, and Flate its final block. A predictor's partial last row also counts as unfinished. A `/Filter` entry that names an unknown filter is a decode failure. `[]` and `null` name no filter.
+- `Page::content_reader_for_inspection(cap)` is `content_reader` with a caller's cap and completion checks. It marks a stream truncated when its payload has no verified `endstream`, when its filters are unknown or did not finish, when an entry of a `/Contents` array is not a stream, or when `/Contents` is a value or an existing object that is neither a stream, an array nor `null`. A reference to an object the file has no entry for stands for `null` (`XRef::has_entry`). A chain with an unknown filter is not read whole, whatever the filters it knows.
+- Each filter keeps its existing entry point. The completion variants (`decode_with_completion`, `Filter::apply_content`) are used only by the two functions above, never for image samples.
+
+Tests: `crates/pdf/tests/inspect.rs` (hand-written PDFs). They cover Flate cut before its final block, LZW without its end code, a predictor's partial row, `/Filter []` and `null`, `/Contents null`, damaged Flate in a form, and complete ASCIIHex chains.

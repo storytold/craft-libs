@@ -768,6 +768,16 @@ impl XRef {
         }
     }
 
+    /// Craft patch (inspect): whether the table has an entry for `id`. A reference to an object
+    /// with no entry stands for `null`; one with an entry names an object that exists, readable or
+    /// not.
+    pub(crate) fn has_entry(&self, id: ObjectIdentifier) -> bool {
+        let Inner::Some(repr) = &self.0 else {
+            return false;
+        };
+        repr.map.get().xref_map.contains_key(&id)
+    }
+
     /// Return the object with the given identifier.
     #[allow(private_bounds)]
     pub fn get<'a, T>(&'a self, id: ObjectIdentifier) -> Option<T>
