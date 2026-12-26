@@ -45,6 +45,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::picker::TWO_COLUMNS;
+use super::system_panel::{self, Answer, Shown};
 use super::{
     ColorPicker, ColorPickerLayout, ColorPickerWords, ColorWarning, CompareSwatch, Gamut, HeldInput, PaletteCell, PickedColor, ScreenPickGesture,
     SwatchPalette,
@@ -333,6 +334,10 @@ pub struct ColorPickerDialog {
     sample: Option<Srgba>,
     host: Option<Arc<Host>>,
     started: bool,
+    /// The system Colors panel while it stands in for the dialog ([`use_system_color_panel`](super::use_system_color_panel)).
+    system: Option<Shown>,
+    /// The system panel couldn't show (another dialog has it, or off the main thread): this dialog stays in the window.
+    in_window: bool,
     open: bool,
     layout: ColorPickerDialogLayout,
     /// The Standard tab's honeycomb cells and grey row.
@@ -530,6 +535,8 @@ impl ColorPickerDialog {
             sample: None,
             host: None,
             started: false,
+            system: None,
+            in_window: false,
             open: true,
             layout: ColorPickerDialogLayout::default(),
             standard: None,
@@ -801,6 +808,9 @@ impl ColorPickerDialog {
             return;
         };
         self.current = Some(picked);
+        if let Some(system) = &self.system {
+            system.set(picked.color);
+        }
         self.restored_swatch = false;
         self.color_set = true;
         self.picked_swatch = None;
@@ -991,6 +1001,61 @@ impl ColorPickerDialog {
         }
     }
 
+    /// A pass with the system Colors panel standing in for the dialog: it opens on the first pass, blocks the window
+    /// behind it, as the modal dialog does, and answers as OK or Cancel would. `None` when the panel can't show (off the
+    /// main thread, as in headless tests, or no single colour to show), so the dialog shows in the window. Below a
+    /// child dialog (`top` false) the panel's answer waits: taking it would close the child with this dialog.
+    fn show_system(&mut self, ui: &Ui, top: bool) -> Option<Option<DialogResult<ColorPickerResult>>> {
+        if self.in_window {
+            return None;
+        }
+        if self.system.is_none() {
+            // Mixed colours: the panel always shows one, so OK there would answer it unpicked; the in-window dialog
+            // keeps OK off until a colour is picked.
+            let Some(picked) = self.current.or(self.opening) else {
+                self.in_window = true;
+                return None;
+            };
+            let common = Env::of(ui).words::<CommonWords>();
+            self.system = Shown::open(picked.color, common.ok.as_str(), common.cancel.as_str());
+            self.in_window = self.system.is_none();
+        }
+        // A panel that failed to open leaves the in-window dialog, with nothing drawn over it.
+        let system = self.system.as_ref()?;
+        let answer = if top {
+            system_panel::block_behind(ui.ctx());
+            system.poll()
+        } else {
+            None
+        };
+        let Some(answer) = answer else {
+            // The panel is another window: its clicks don't wake this one.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            return Some(None);
+        };
+        self.system = None;
+        Some(match answer {
+            Answer::Ok(color) => {
+                self.take_panel_color(color);
+                self.accept(ui.ctx()).map(DialogResult::Ok)
+            }
+            Answer::Cancel => {
+                self.requests.cancel();
+                Some(DialogResult::Cancel)
+            }
+        })
+    }
+
+    /// Takes the system panel's colour as the current one. The panel shows no alpha, so the colour keeps the dialog's;
+    /// a colour the panel left as it was keeps its model values.
+    fn take_panel_color(&mut self, color: Srgba) {
+        let held = self.current.or(self.opening);
+        let color = Srgba { a: held.map_or(1.0, |picked| picked.color.a), ..color };
+        if held.is_none_or(|picked| picked.color != color) {
+            self.set_color(PickedColor::rgb(color));
+        }
+    }
+
     /// Files or withdraws the canvas eyedropper request as the dialog gains or loses the top.
     fn follow_top(&mut self, top: bool) {
         let sampling = self.canvas_samples && top && self.layout == ColorPickerDialogLayout::Full;
@@ -1038,6 +1103,10 @@ impl StackDialog for ColorPickerDialog {
     /// snap) has run, the memory is stored, and the colour is the current one.
     fn confirm(&mut self, ctx: &Context) -> Option<ColorPickerResult> {
         self.start_headless(ctx);
+        // With the system panel up, OK there would answer the colour it shows (the dialog keeps its alpha).
+        if let Some(color) = self.system.as_ref().and_then(Shown::color) {
+            self.take_panel_color(color);
+        }
         self.accept(ctx)
     }
 
@@ -1105,6 +1174,7 @@ impl StackDialog for ColorPickerDialog {
     /// The host closed the dialog from outside: its dropper ends with it.
     fn cancelled(&mut self, _: &Context) {
         self.requests.cancel();
+        self.system = None;
     }
 
     fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<ColorPickerResult>> {
@@ -1118,6 +1188,13 @@ impl StackDialog for ColorPickerDialog {
         let common = env.words::<CommonWords>();
         if !self.started {
             self.start(env.view().host());
+        }
+        // A panel already up stays in charge until it answers, even if the setting is turned off meanwhile: the
+        // in-window dialog and the panel would otherwise hold two colours.
+        if (system_panel::wanted() || self.system.is_some())
+            && let Some(answer) = self.show_system(ui, stack.is_top(self.id))
+        {
+            return answer;
         }
         self.follow_top(stack.is_top(self.id));
         let answered = self.requests.take_answers().into_iter().rev().find_map(|answer| match answer {
@@ -1325,5 +1402,24 @@ impl StackDialog for ColorPickerDialog {
             }
             (false, None) => None,
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use craft_ui::testing::trial;
+
+    #[trial]
+    fn the_panel_colour_keeps_the_dialog_alpha_and_an_unchanged_colour_keeps_its_model_values() {
+        let black = Srgba { r: 0.0, g: 0.0, b: 0.0, a: 0.5 };
+        let held = PickedColor::cmyk(black, [0.0, 0.0, 0.0, 100.0]);
+        let mut dialog = ColorPickerDialog::new("fill", "Fill", black);
+        dialog.set_color(held);
+        dialog.take_panel_color(Srgba { a: 1.0, ..black });
+        assert_eq!(dialog.current, Some(held), "the panel left the colour as it was");
+        let red = Srgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        dialog.take_panel_color(red);
+        assert_eq!(dialog.current, Some(PickedColor { color: Srgba { a: 0.5, ..red }, model: None }), "a new colour drops them");
     }
 }
