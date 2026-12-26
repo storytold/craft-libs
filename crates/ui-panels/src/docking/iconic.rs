@@ -2,8 +2,8 @@
 
 use super::divider::{self, Divider};
 use super::dock_column::{
-    BarRecord, CHEVRON, ColumnArrow, ColumnBar, ColumnRowsFn, bar_band, bar_slots, card_bar_style, card_rect, card_style, column_grip,
-    describe_chevron, paint_card, paint_chevron, register_edges, show_bar,
+    BarRecord, CHEVRON, ColumnArrow, ColumnBar, ColumnRowsFn, ColumnStatesFn, HostRows, bar_band, bar_slots, card_bar_style, card_rect, card_style,
+    column_grip, describe_chevron, paint_card, paint_chevron, register_edges, show_bar,
 };
 use super::group::GripMarks;
 use super::{
@@ -223,6 +223,9 @@ pub struct IconicColumnOutput<P> {
     /// The dock row the user picked in the column menu from the host's rows
     /// ([`column_menu_after`](IconicColumn::column_menu_after)).
     pub after_picked: Option<GroupItem>,
+    /// The dock commands the user ran from the host's rows of the column menu; the host runs them on the column's
+    /// first panel.
+    pub after_commands: Vec<super::DockCommands>,
     /// The row the user picked in an icon's menu, with that icon's panel: one of the host's rows
     /// ([`icon_menu`](IconicColumn::icon_menu)), Expand Panels (Collapse to Icons beside a rail's expanded column) or
     /// Auto-Collapse Iconic Panels.
@@ -406,10 +409,17 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     #[prop]
     icon_menu_after: Option<IconRowsFn<'a, P>>,
     /// The rows the host puts at the end of the menu of the column's own bar, whose first row then has the name it has
-    /// in the tab menu (Collapse to Icons, Expand Panels). Command rows run by themselves; a dock row comes back in
-    /// [`IconicColumnOutput::after_picked`]. The rows are built only while the menu is open.
+    /// in the tab menu (Collapse to Icons, Expand Panels). A dock row comes back in
+    /// [`IconicColumnOutput::after_picked`] and a dock command ([`DockCommands`](super::DockCommands)) in
+    /// [`IconicColumnOutput::after_commands`], both for the column's first panel; other command rows run by themselves.
+    /// The rows are built only while the menu is open.
     #[prop]
     column_menu_after: Option<ColumnRowsFn<'a>>,
+    /// The states of the dock commands among the [`column_menu_after`](IconicColumn::column_menu_after) rows, as they
+    /// apply to the column's first panel ([`dock_states`](super::dock_states)): they enable, check and title those
+    /// rows. A command with no state shows enabled. Read only while the menu is open.
+    #[prop]
+    column_menu_command_states: Option<ColumnStatesFn<'a>>,
     /// Whether the host lets a dock command run on the icon's panel: `false` greys the column's own row for it in the
     /// icon's menu (`CollapseToIcons`, `AutoCollapse`). Every command runs without one.
     #[prop]
@@ -496,6 +506,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             icon_menu: None,
             icon_menu_after: None,
             column_menu_after: None,
+            column_menu_command_states: None,
             icon_command_enabled: None,
             icon_picked: None,
         }
@@ -1142,6 +1153,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             front: self.front,
             picked: self.record.picked,
             after_picked: self.record.after_picked,
+            after_commands: self.record.after_commands,
             icon_picked: self.icon_picked,
             width: self.width,
             flyout: self.flyout,
@@ -1269,7 +1281,8 @@ impl<P: Value + Hash + Debug + 'static> Container for IconicColumn<'_, P> {
         }
         let (column, spec, auto_collapse) = (self.column, self.spec, self.auto_collapse);
         let band = bar_band(ui, self.bar_rect, self.edge);
-        let after = self.column_menu_after;
+        let states = self.column_menu_command_states;
+        let after = self.column_menu_after.map(|rows| HostRows { rows, states });
         self.record = show_bar(ui, band, self.expanded(), auto_collapse, ColumnArrow::Collapse, true, after, column_grip(column, spec, cx));
     }
 }

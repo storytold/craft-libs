@@ -5,9 +5,11 @@ use crate::buttons::IconButton;
 use crate::buttons::icon_button::IconButtonStyleKey;
 use crate::contract::overlay::Trigger;
 use crate::contract::{Access, MemoProps, MemoView, Name, Outbox, PaintUi, Props as _, Role, Show as _, ShowContainer as _};
+use crate::docking::commands::DockCommands;
 use crate::docking::group::{GroupGrip, SHOW_HIDDEN, ShowHidden};
 use crate::docking::{ColumnArrow, DockWords, DragUnit, GroupDrag, PanelKey, PanelSpec};
 use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow, entry_rows};
+use crate::runtime::commands::{CommandChain, CommandSet as _, CommandState, Commands as _, take_around};
 use crate::runtime::env::Label;
 use crate::runtime::memory::{sub, with_shown};
 use craft_behavior::PartKey;
@@ -23,6 +25,16 @@ pub(in crate::docking) const CHEVRON: PartKey = PartKey::new("chevron");
 /// The rows a host adds to the end of the column menu.
 pub(in crate::docking) type ColumnRowsFn<'a> = &'a dyn Fn() -> Vec<PanelRow>;
 
+/// The states of the dock commands among a host's rows of the column menu.
+pub(in crate::docking) type ColumnStatesFn<'a> = &'a dyn Fn() -> Vec<(DockCommands, CommandState)>;
+
+/// What a host adds to the column menu: its rows, and the states of the dock commands among them.
+#[derive(Clone, Copy)]
+pub(in crate::docking) struct HostRows<'a> {
+    pub(in crate::docking) rows: ColumnRowsFn<'a>,
+    pub(in crate::docking) states: Option<ColumnStatesFn<'a>>,
+}
+
 /// What the user did on a column bar this pass, for the container to read when it finishes.
 #[derive(Default)]
 pub(in crate::docking) struct BarRecord {
@@ -32,6 +44,8 @@ pub(in crate::docking) struct BarRecord {
     pub(in crate::docking) picked: Option<GroupItem>,
     /// The dock row of the host's picked in the column menu.
     pub(in crate::docking) after_picked: Option<GroupItem>,
+    /// The dock commands run from the host's rows of the column menu.
+    pub(in crate::docking) after_commands: Vec<DockCommands>,
 }
 
 /// What the user did on a column bar, as its view sends it.
@@ -42,6 +56,8 @@ enum BarEvent {
     Picked(GroupItem),
     /// A dock row of the column menu that is one of the host's.
     AfterPicked(GroupItem),
+    /// A dock command run from one of the host's rows of the column menu.
+    AfterCommand(DockCommands),
     /// A drag of the column started on the band.
     DragStarted,
 }
@@ -107,8 +123,9 @@ pub(in crate::docking) fn bar_band(ui: &Ui, bar: Rect, edge: DockEdge) -> Rect {
 /// Shows a column's bar in `band`: the band of a column bar ([`bar_band`]) and the column menu, as a memoized view
 /// ([`column_bar`]) held to the band. A drag on the band moves the column, a double click collapses or expands it, and a
 /// context request opens the column menu, which offers the collapse only where the column's double arrow (`arrow`)
-/// collapses it, and there ends with the host's rows (`after`). The chevron at the bar's outer end is the column's own
-/// part. `icons` is a collapsed column's bar.
+/// collapses it, and there ends with the host's rows (`after`). With those rows the menu is an instance of the dock
+/// commands' scope, so a dock command among them is reported here and not run by the group that has the focus. The
+/// chevron at the bar's outer end is the column's own part. `icons` is a collapsed column's bar.
 /// Returns what the user did.
 #[allow(clippy::too_many_arguments, reason = "one argument per input of the bar's view")]
 pub(in crate::docking) fn show_bar<P: Clone + Hash + Send + Sync + 'static>(
@@ -118,7 +135,7 @@ pub(in crate::docking) fn show_bar<P: Clone + Hash + Send + Sync + 'static>(
     auto_collapse: bool,
     arrow: ColumnArrow,
     icons: bool,
-    after: Option<ColumnRowsFn<'_>>,
+    after: Option<HostRows<'_>>,
     grip: Option<ColumnGrip<P>>,
 ) -> BarRecord {
     let mut record = BarRecord::default();
@@ -135,6 +152,7 @@ pub(in crate::docking) fn show_bar<P: Clone + Hash + Send + Sync + 'static>(
             BarEvent::Iconic(iconic) => record.iconic = Some(iconic),
             BarEvent::Picked(item) => record.picked = Some(item),
             BarEvent::AfterPicked(item) => record.after_picked = Some(item),
+            BarEvent::AfterCommand(command) => record.after_commands.push(command),
             // The column's extent goes on the drag here, outside the view, whose measuring runs see no extent: a
             // collapsed column's drag floats it collapsed with its icons under the pointer.
             BarEvent::DragStarted => {
@@ -157,9 +175,9 @@ struct BarProps<'a, P> {
     expanded: bool,
     auto_collapse: bool,
     arrow: ColumnArrow,
-    /// The host's rows, built only while the column menu is open.
+    /// The host's rows and their commands' states, built only while the column menu is open.
     #[memo_props(covered_by = "unit", reason = "the rows show only in the open column menu, and the context request that opens it runs the view")]
-    after: Option<ColumnRowsFn<'a>>,
+    after: Option<HostRows<'a>>,
     #[memo_props(hash = "a dock's panels are plain values it keys by their hash")]
     unit: DragUnit<P>,
     active: PanelKey,
@@ -197,12 +215,28 @@ fn column_bar<P: Clone + Hash + Send + Sync + 'static>(props: &mut BarProps<'_, 
     let (ctx, owner) = (ui.ctx().clone(), held.response.id);
     let hidden_id = sub(owner, SHOW_HIDDEN);
     let show_hidden = with_shown(&ctx, owner, hidden_id, |shown: &mut ShowHidden| shown.0);
-    let menu = Menu::new(Label::from(words.panels.as_str().to_owned())).opened_by(&held.response, Trigger::Context).show(ui, |ui, _| {
+    let mut menu = Menu::new(Label::from(words.panels.as_str().to_owned())).opened_by(&held.response, Trigger::Context);
+    // A dock command of the host's resolves in the menu, not in the group that has the focus.
+    if after.is_some() {
+        menu = menu.command_scope(DockCommands::SCOPE);
+    }
+    let menu = menu.show(ui, |ui, cx| {
+        // The states come before the rows that read them.
+        for (command, state) in after.and_then(|after| after.states).into_iter().flat_map(|states| states()) {
+            cx.publish(command, state);
+        }
         // The bar's own rows and the host's report apart: only the bar's own are no panel's.
         let own_picked = entry_rows(ui, &own).and_then(|at| own.get(at)).and_then(crate::contract::Entry::value).copied();
-        let rows = after.into_iter().flat_map(|after| after()).collect();
-        (own_picked, PanelMenu::new(rows, Vec::new()).show_hidden(show_hidden).show(ui))
+        let rows = after.into_iter().flat_map(|after| (after.rows)()).collect();
+        // The host's rows follow the bar's own, so a separator they start with shows between the two.
+        (own_picked, PanelMenu::new(rows, Vec::new()).follows_rows(true).show_hidden(show_hidden).show(ui))
     });
+    // A command reaches the menu the pass after its row ran, when the menu has closed: taken here, not in its body.
+    if after.is_some() {
+        while let Some((command, _)) = take_around::<DockCommands>(&ctx, menu.output.response.id, &CommandChain::default()) {
+            props.sent.send(BarEvent::AfterCommand(command));
+        }
+    }
     // Show All Menu Items keeps the menu open, with every row from the next pass on; a closed menu hides them again.
     let open = menu.output.closed.is_none();
     let show_all = menu.inner.is_some_and(|(_, shown)| open && (show_hidden || shown.show_all));
