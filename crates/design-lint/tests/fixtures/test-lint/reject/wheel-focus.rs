@@ -286,3 +286,33 @@ fn step_and_type_over(h: &mut Harness) {
     h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
     h.type_into("X position", "5");
 }
+
+/// The assertions name X only for a function that clicks it and a closure that points at it.
+#[trial]
+fn functions_that_only_aim_at_the_focused_field() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_there(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    let point = |label: &str| h.fixture.frame(vec![moved(h.target(label).center())]).settled();
+    assert!(point("X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_place(&mut h, h.target("X position").rect.center()));
+}
+
+fn click_place(h: &mut Harness, place: Pos2) -> bool {
+    h.fixture.click_at(place);
+    h.fixture.settled()
+}
+
+fn click_there(h: &mut Harness, label: &str) -> bool {
+    click_field(h, label)
+}
+
+fn click_field(h: &mut Harness, label: &str) -> bool {
+    let field = h.target(label);
+    h.fixture.click(&field);
+    h.fixture.settled()
+}

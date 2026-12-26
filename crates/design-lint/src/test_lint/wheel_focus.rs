@@ -101,6 +101,8 @@ struct Helper {
     reads: HashSet<Read>,
     /// The controls it types into.
     typed: HashSet<Control>,
+    /// The arguments that it takes only to click or point there, or to type.
+    aimed: HashSet<usize>,
     /// Whether it leaves Alt, Control or Command held, when it changes the held modifiers.
     held: Option<bool>,
     /// The turns whose focused field it does not read, without their fixture. Its caller can still read the field.
@@ -118,6 +120,7 @@ impl Helper {
             moves_focus: true,
             moves_pointer: true,
             reads: self.reads.union(&other.reads).cloned().collect(),
+            aimed: self.aimed.intersection(&other.aimed).copied().collect(),
             held: (self.held == Some(true) || other.held == Some(true)).then_some(true),
             pending,
             by_pointer: self.by_pointer || other.by_pointer,
@@ -309,6 +312,11 @@ struct Body<'h> {
     explains: bool,
     /// Whether the current node only tells where to click or point, or what to type.
     aims: bool,
+    /// Whether the current node only finds the control that a local names: `let field = h.target(label);`.
+    finds: bool,
+    /// The parameters that the body names to click or point there or to type, and those that it uses in another way.
+    aimed: HashSet<usize>,
+    used: HashSet<usize>,
     /// Whether the body changed the held modifiers.
     holds: bool,
     /// The closures in locals, and those that ran.
@@ -342,6 +350,9 @@ impl<'h> Body<'h> {
             asserts: false,
             explains: false,
             aims: false,
+            finds: false,
+            aimed: HashSet::new(),
+            used: HashSet::new(),
             holds: false,
             closures: Vec::new(),
             ran: Vec::new(),
@@ -367,6 +378,7 @@ impl<'h> Body<'h> {
             wheels,
             reads: self.reads,
             typed: self.typed,
+            aimed: self.aimed.difference(&self.used).copied().collect(),
             held: self.holds.then_some(held),
             pending: self.pending.into_iter().map(|turn| Turn { host: None, ..turn }).collect(),
             by_pointer: self.by_pointer,
@@ -574,6 +586,29 @@ impl<'h> Body<'h> {
         }
     }
 
+    /// Whether an expression only names a control or tells where it is, and reads no value of it:
+    /// `h.target("Width").center()`, and not `h.target("Width").value`. A function of the file can read the control that it
+    /// finds.
+    fn locates(&self, expr: &Expr) -> bool {
+        let finds = |name: &syn::Ident, args: &Punctuated<Expr, Token![,]>| {
+            let name = name.to_string();
+            let word = |word: &str| matches!(word, "by" | "label" | "target" | "field" | "find" | "named" | "rect");
+            let known = self.helpers.contains_key(&name) || self.names.contains_key(&name);
+            !args.is_empty() && !known && name.split('_').all(word) && args.iter().all(|arg| self.locates(arg))
+        };
+        match peel(expr) {
+            Expr::Lit(syn::ExprLit { lit: Lit::Str(_), .. }) | Expr::Path(_) => true,
+            Expr::Field(f) => matches!(&f.member, Member::Named(name) if name == "rect") && self.locates(&f.base),
+            Expr::Try(t) => self.locates(&t.expr),
+            Expr::MethodCall(m) => {
+                let place = matches!(m.method.to_string().as_str(), "center" | "rect" | "unwrap" | "expect");
+                finds(&m.method, &m.args) || (place && self.locates(&m.receiver))
+            }
+            Expr::Call(c) => matches!(&*c.func, Expr::Path(p) if p.path.segments.last().is_some_and(|name| finds(&name.ident, &c.args))),
+            _ => false,
+        }
+    }
+
     /// The closure or the function of the file that a call runs.
     fn known(&mut self, name: &str, method: bool) -> Option<Rc<Helper>> {
         if let (false, Some(Bound::Closure(helper))) = (method, self.names.get(name)) {
@@ -612,7 +647,13 @@ impl<'h> Body<'h> {
             // The name of the field to focus next does not read the field.
             self.move_on();
         }
-        args.iter().for_each(|arg| self.visit_expr(arg));
+        for (i, arg) in args.iter().enumerate() {
+            // The name of a field that the function only clicks or points at reads nothing.
+            let aims = self.aims || (helper.aimed.contains(&i) && self.locates(arg));
+            let outer = std::mem::replace(&mut self.aims, aims);
+            self.visit_expr(arg);
+            self.aims = outer;
+        }
         for wheel in &helper.wheels {
             if let Some(over) = &wheel.over {
                 self.point(self.resolve(over, args));
@@ -785,6 +826,11 @@ impl<'h> Body<'h> {
         let mut body = Body::new(self.helpers, Vec::new());
         body.names.clone_from(&self.names);
         body.driven.clone_from(&self.driven);
+        let words = Words::of(e.body.to_token_stream());
+        self.used.extend(self.names.iter().filter_map(|(name, bound)| match bound {
+            Bound::Control(Control::Param(i)) if words.has(name) => Some(*i),
+            _ => None,
+        }));
         // An outer parameter has no place in the closure's arguments.
         body.names.values_mut().filter(|bound| matches!(bound, Bound::Control(Control::Param(_)))).for_each(|bound| *bound = Bound::Other);
         for (i, pat) in e.inputs.iter().enumerate() {
@@ -906,6 +952,11 @@ fn host_of(expr: &Expr) -> Option<String> {
     }
 }
 
+/// Whether a field or a method tells what a control shows. In a click argument it is a read, and not a place.
+fn tells_value(name: &syn::Ident) -> bool {
+    matches!(name.to_string().as_str(), "number" | "text" | "text_of" | "value" | "value_of")
+}
+
 /// The local that a host from [`host_of`] starts with.
 fn local_of(host: &str) -> &str {
     host.split(['.', '[']).next().unwrap_or(host)
@@ -978,7 +1029,11 @@ impl<'ast> Visit<'ast> for Body<'_> {
                     self.closures.push(Rc::clone(&closure));
                     Bound::Closure(closure)
                 } else {
+                    // The body can still read the control through the local, which `let Ok(value) = ..` does not name.
+                    let finds = bound_name(&local.pat).is_some() && self.control(&init.expr).is_some() && self.locates(&init.expr);
+                    let outer = std::mem::replace(&mut self.finds, finds);
                     self.visit_expr(&init.expr);
+                    self.finds = outer;
                     self.bound(&init.expr)
                 };
                 if let Some((_, diverges)) = &init.diverge {
@@ -1069,7 +1124,20 @@ impl<'ast> Visit<'ast> for Body<'_> {
         }
     }
 
+    fn visit_expr_field(&mut self, e: &'ast syn::ExprField) {
+        let outer = self.aims;
+        self.aims &= !matches!(&e.member, Member::Named(name) if tells_value(name));
+        visit::visit_expr_field(self, e);
+        self.aims = outer;
+    }
+
     fn visit_expr_method_call(&mut self, e: &'ast ExprMethodCall) {
+        if self.aims && tells_value(&e.method) {
+            self.aims = false;
+            self.visit_expr_method_call(e);
+            self.aims = true;
+            return;
+        }
         self.visit_expr(&e.receiver);
         let off = matches!(e.args.first(), Some(Expr::Lit(syn::ExprLit { lit: Lit::Bool(on), .. })) if !on.value);
         self.by_pointer |= e.method == "pointer_scoped_field_wheel" && !off;
@@ -1114,6 +1182,13 @@ impl<'ast> Visit<'ast> for Body<'_> {
                 let control = control.clone();
                 self.mention(control);
             }
+            Some(Bound::Control(Control::Param(i))) => {
+                if self.aims {
+                    self.aimed.insert(*i);
+                } else if !self.finds && !self.explains {
+                    self.used.insert(*i);
+                }
+            }
             Some(Bound::Closure(closure)) => {
                 let closure = Rc::clone(closure);
                 self.ran.push(Rc::clone(&closure));
@@ -1125,7 +1200,14 @@ impl<'ast> Visit<'ast> for Body<'_> {
     }
 
     fn visit_lit_str(&mut self, label: &'ast syn::LitStr) {
-        self.mention(Control::Label(label.value()));
+        let text = label.value();
+        // `format!("{label}: 131")` uses the parameter `label`.
+        let holds = |name: &str| text.contains(&format!("{{{name}}}")) || text.contains(&format!("{{{name}:"));
+        self.used.extend(self.names.iter().filter_map(|(name, bound)| match bound {
+            Bound::Control(Control::Param(i)) if holds(name) => Some(*i),
+            _ => None,
+        }));
+        self.mention(Control::Label(text));
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {

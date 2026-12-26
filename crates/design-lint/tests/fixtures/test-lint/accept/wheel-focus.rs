@@ -270,3 +270,73 @@ fn text_after_the_stepped_value() {
     h.fixture.type_text("5");
     assert!(close(h.number("X position"), 1315.0));
 }
+
+/// The functions click X and also tell the assertion what it shows.
+#[trial]
+fn functions_that_click_and_read_the_focused_field() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert_eq!(text_after_a_click(&mut h, "X position"), "131");
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(shows_after_a_click(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(stepped_before_a_click(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_beside(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_at_the_value(&mut h, "X position"));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(enter_text(&mut h, &h.target("X position").value));
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(click_target(&mut h, by_label(&h, "X position")));
+}
+
+fn click_target(h: &mut Harness, target: Target) -> bool {
+    h.fixture.click(&target);
+    h.fixture.settled()
+}
+
+fn by_label(h: &Harness, label: &str) -> Target {
+    let target = h.target(label);
+    assert_eq!(target.value, "131");
+    target
+}
+
+fn click_beside(h: &mut Harness, label: &str) -> bool {
+    let point = h.target(label).center() + vec2(h.target(label).value.len() as f32, 0.0);
+    h.fixture.click_at(point);
+    h.fixture.settled()
+}
+
+fn click_at_the_value(h: &mut Harness, label: &str) -> bool {
+    h.fixture.click_at(h.target(label).center() + vec2(h.number(label) as f32, 0.0));
+    h.fixture.settled()
+}
+
+fn enter_text(h: &mut Harness, text: &str) -> bool {
+    h.fixture.type_text(text);
+    h.fixture.settled()
+}
+
+fn stepped_before_a_click(h: &mut Harness, label: &str) -> bool {
+    let Ok(value) = h.target(label).value.parse::<f64>() else { return false };
+    h.fixture.click(&h.target(label));
+    close(value, 131.0)
+}
+
+fn text_after_a_click(h: &mut Harness, label: &str) -> String {
+    let field = h.target(label);
+    h.fixture.click(&field);
+    h.fixture.text_of(&field)
+}
+
+fn shows_after_a_click(h: &mut Harness, label: &str) -> bool {
+    h.fixture.click(&h.target(label));
+    h.fixture.by_label(&format!("{label}: 131")).is_some()
+}
