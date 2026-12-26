@@ -12,49 +12,28 @@
 
 use kurbo::{Point, Vec2};
 
+/// Coordinates at or below this magnitude cannot overflow a dot product with a unit vector or a
+/// difference of two coordinates, so they are measured without scaling.
+const SAFE_COORD: f64 = 1e300;
+
 /// The largest power of two at or below `m`: dividing finite coordinates by it is exact and
 /// leaves their magnitudes under two, so products, differences and dot products of the scaled
-/// coordinates stay finite. Zero and subnormal magnitudes give `1`.
+/// coordinates stay finite. Zero, subnormal and non-finite magnitudes give `1`.
 fn scale_for(m: f64) -> f64 {
+    if !m.is_finite() {
+        return 1.0;
+    }
     let exp = (m.to_bits() >> 52) & 0x7ff;
     if exp == 0 { 1.0 } else { f64::from_bits(exp << 52) }
 }
 
 /// Distance from `p` to the finite segment `a`–`b`.
 pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
-    // An endpoint is on the segment itself.
-    if p == a || p == b {
-        return 0.0;
+    match EdgeLine::new(a, b) {
+        Some(e) => e.segment_distance(p),
+        // Coincident or non-finite ends: measure from `a`.
+        None => f64::hypot(p.x - a.x, p.y - a.y),
     }
-    // Measure in coordinates divided by a power of two at or above the largest magnitude: the
-    // division is exact, so differences and dot products stay finite, and the projection is
-    // compared through absolute dot products with the ends, so a small offset next to a large
-    // origin is not lost to the subtraction. A zero-length segment measures from `a` directly.
-    let m = a.x.abs().max(a.y.abs()).max(b.x.abs()).max(b.y.abs()).max(p.x.abs()).max(p.y.abs());
-    if !m.is_finite() {
-        return f64::hypot(p.x - a.x, p.y - a.y);
-    }
-    let s = scale_for(m);
-    let (ax, ay, bx, by, px, py) = (a.x / s, a.y / s, b.x / s, b.y / s, p.x / s, p.y / s);
-    let (vx, vy) = (bx - ax, by - ay);
-    let span = vx.abs().max(vy.abs());
-    if span <= 0.0 {
-        return f64::hypot(p.x - a.x, p.y - a.y);
-    }
-    // A direction proportional to the span, divided component-wise so a subnormal span cannot
-    // overflow a reciprocal; its length is between one and the square root of two.
-    let (ux, uy) = (vx / span, vy / span);
-    let along = |ox: f64, oy: f64| ux * px + uy * py - (ux * ox + uy * oy);
-    if along(ax, ay) <= 0.0 {
-        return f64::hypot(px - ax, py - ay) * s;
-    }
-    if along(bx, by) >= 0.0 {
-        return f64::hypot(px - bx, py - by) * s;
-    }
-    // Interior: the perpendicular offset from the line through the ends, measured from absolute
-    // dot products so the offset is not cancelled by the origin.
-    let across = (-uy * px + ux * py) - (-uy * ax + ux * ay);
-    across.abs() / f64::hypot(ux, uy) * s
 }
 
 /// One edge: a finite segment and its unit direction and normal.
@@ -76,31 +55,55 @@ impl EdgeLine {
         if !(from.x.is_finite() && from.y.is_finite() && to.x.is_finite() && to.y.is_finite()) {
             return None;
         }
-        let delta = to - from;
-        // `f64::hypot` rather than `Vec2::hypot`, which squares: a short or long edge keeps a
-        // finite nonzero length.
-        let len = f64::hypot(delta.x, delta.y);
+        // Scale the ends by a power of two before differencing: a span that overflows `to - from`
+        // keeps a finite direction, and a subnormal one keeps its own.
+        let m = from.x.abs().max(from.y.abs()).max(to.x.abs()).max(to.y.abs());
+        let s = scale_for(m);
+        let (dx, dy) = (to.x / s - from.x / s, to.y / s - from.y / s);
+        let len = f64::hypot(dx, dy);
         if !(len.is_finite() && len > 0.0) {
             return None;
         }
-        let dir = delta / len;
+        // Divide component-wise: `Vec2 / f64` multiplies by the reciprocal, which overflows for a
+        // subnormal length and turns a zero component into `0 * inf`.
+        let dir = Vec2::new(dx / len, dy / len);
         Some(EdgeLine { from, to, dir, normal: Vec2::new(-dir.y, dir.x) })
     }
 
     /// `p` in the edge's own frame: its offset along `dir` from `from`, and its signed offset
     /// from the edge's line along `normal`.
     ///
-    /// The coordinates are divided by a power of two at or above the largest magnitude of `p`
-    /// and `from`, so the division is exact and the dot products with the unit direction and
-    /// normal stay finite. Both offsets are dotted from the absolute coordinates rather than
-    /// from `p - from`, which would lose a small offset next to a large origin.
+    /// Nearby points subtract exactly (Sterbenz) at any magnitude, so a small offset next to a
+    /// large origin keeps its digits through the difference. A point of another magnitude is
+    /// dotted from the absolute coordinates: unscaled while they cannot overflow, divided by a
+    /// power of two when they could.
     fn frame(&self, p: Point) -> (f64, f64) {
-        let m = p.x.abs().max(p.y.abs()).max(self.from.x.abs()).max(self.from.y.abs());
+        let d = p - self.from;
+        let (pm, dm) = (p.x.abs().max(p.y.abs()), self.from.x.abs().max(self.from.y.abs()));
+        if d.x.is_finite() && d.y.is_finite() && pm.max(dm) <= 2.0 * pm.min(dm) {
+            return (self.dir.x * d.x + self.dir.y * d.y, self.normal.x * d.x + self.normal.y * d.y);
+        }
+        let m = pm.max(dm);
+        if m <= SAFE_COORD {
+            let along = (self.dir.x * p.x + self.dir.y * p.y) - (self.dir.x * self.from.x + self.dir.y * self.from.y);
+            let across = (self.normal.x * p.x + self.normal.y * p.y) - (self.normal.x * self.from.x + self.normal.y * self.from.y);
+            return (along, across);
+        }
         let s = scale_for(m);
         let (px, py, fx, fy) = (p.x / s, p.y / s, self.from.x / s, self.from.y / s);
         let along = (self.dir.x * px + self.dir.y * py - (self.dir.x * fx + self.dir.y * fy)) * s;
         let across = (self.normal.x * px + self.normal.y * py - (self.normal.x * fx + self.normal.y * fy)) * s;
         (along, across)
+    }
+
+    /// `p`'s offset along the edge from `from`, in units of the edge's own scale (the power of
+    /// two at or above its largest endpoint coordinate), so two samples' offsets stay comparable
+    /// even when the absolute offset would overflow `f64`.
+    fn along_relative(&self, p: Point) -> f64 {
+        let s = scale_for(self.from.x.abs().max(self.from.y.abs()).max(self.to.x.abs()).max(self.to.y.abs()));
+        let (px, py) = (p.x / s, p.y / s);
+        let (fx, fy) = (self.from.x / s, self.from.y / s);
+        self.dir.x * (px - fx) + self.dir.y * (py - fy)
     }
 
     /// Perpendicular distance from `p` to the infinite line the segment lies on.
@@ -110,11 +113,48 @@ impl EdgeLine {
 
     /// Distance from `p` to the finite segment (past an end counts the along-axis gap too).
     pub fn segment_distance(&self, p: Point) -> f64 {
-        segment_distance(p, self.from, self.to)
+        // The projection relative to each end: past an end, the distance is to that end.
+        let (df, dt) = (p - self.from, p - self.to);
+        let da = self.dir.x * df.x + self.dir.y * df.y;
+        let db = self.dir.x * dt.x + self.dir.y * dt.y;
+        if da <= 0.0 {
+            return f64::hypot(p.x - self.from.x, p.y - self.from.y);
+        }
+        if db >= 0.0 {
+            return f64::hypot(p.x - self.to.x, p.y - self.to.y);
+        }
+        // Interior: the perpendicular offset, from the difference to `from` when the point is of
+        // the edge's magnitude (exact subtraction), else from the absolute coordinates.
+        let (pm, em) = (p.x.abs().max(p.y.abs()), self.from.x.abs().max(self.from.y.abs()).max(self.to.x.abs()).max(self.to.y.abs()));
+        if df.x.is_finite() && df.y.is_finite() && pm.max(em) <= 2.0 * pm.min(em) {
+            return (self.normal.x * df.x + self.normal.y * df.y).abs();
+        }
+        let m = pm.max(em);
+        if m <= SAFE_COORD {
+            let across = (self.normal.x * p.x + self.normal.y * p.y) - (self.normal.x * self.from.x + self.normal.y * self.from.y);
+            return across.abs();
+        }
+        let s = scale_for(m);
+        let (px, py, fx, fy) = (p.x / s, p.y / s, self.from.x / s, self.from.y / s);
+        ((self.normal.x * px + self.normal.y * py - (self.normal.x * fx + self.normal.y * fy)) * s).abs()
     }
 
     /// The point of the infinite line nearest `p`.
     pub fn project(&self, p: Point) -> Point {
+        // Anchor at the end nearer `p`: the difference to a nearby end is exact (Sterbenz), so a
+        // point on the line keeps its offset instead of losing it to a large origin.
+        let (df, dt) = (p - self.from, p - self.to);
+        let (mf, mt) = (df.x.abs().max(df.y.abs()), dt.x.abs().max(dt.y.abs()));
+        if mf.is_finite() && mf <= mt {
+            let along = self.dir.x * df.x + self.dir.y * df.y;
+            return self.from + self.dir * along;
+        }
+        if mt.is_finite() {
+            let along = self.dir.x * dt.x + self.dir.y * dt.y;
+            return self.to + self.dir * along;
+        }
+        // Both differences overflow: project in coordinates divided by a power of two at or above
+        // the largest magnitude.
         let m = p.x.abs().max(p.y.abs()).max(self.from.x.abs()).max(self.from.y.abs());
         let s = scale_for(m);
         let (px, py, fx, fy) = (p.x / s, p.y / s, self.from.x / s, self.from.y / s);
@@ -303,7 +343,7 @@ impl EdgeDistances {
             if d > self.max[i] {
                 self.max[i] = d;
             }
-            let at = e.frame(p).0;
+            let at = e.along_relative(p);
             let entry = self.extrema[i].get_or_insert(Extrema { lo: at, hi: at, start: sample, end: sample });
             if at < entry.lo {
                 entry.lo = at;
@@ -779,6 +819,8 @@ mod tests {
         let measured = EdgeDistances::measure(&[(0.0, 5.0, 0.5)], &[e, e]);
         assert!(measured.is_valid(), "the sample is finite");
         assert_eq!(measured.nearest(), Some((0, 5.0)), "the distance is kept, not lost to NaN");
+        // A tiny sample component beside a huge segment keeps its distance.
+        assert_eq!(segment_distance(Point::new(0.0, 1e-200), Point::new(-1e200, 0.0), Point::new(1e200, 0.0)), 1e-200);
     }
 
     /// A non-finite sample invalidates the running distances even when the earlier samples were
@@ -918,6 +960,35 @@ mod tests {
         assert!(snap_outlines_along(&[past], &[edge], 8.0, 0).is_none());
         let on = vec![Point::new(1.35e308, 1.35e308)];
         assert!(outline_contact(&[on], &[edge]), "a point on the edge is contact");
+        // Samples beyond f64::MAX along a huge edge stay ordered: the extrema advance.
+        let e = EdgeLine::new(Point::new(-1e308, 0.0), Point::new(-5e307, 0.0)).expect("a huge edge");
+        let samples = [(9e307, 0.0, 0.1), (1e308, 0.0, 0.9)];
+        let measured = EdgeDistances::measure(&samples, &[e, e]);
+        let ext = measured.extrema(0).expect("finite samples");
+        assert_eq!((ext.start.0, ext.start.2), (9e307, 0.1), "the start: {ext:?}");
+        assert_eq!((ext.end.0, ext.end.2), (1e308, 0.9), "the end: {ext:?}");
+        let mut grown = EdgeDistances::measure(&samples[..1], &[e, e]);
+        assert!(grown.append(samples[1], &[e, e]));
+        let ext = grown.extrema(0).expect("finite samples");
+        assert_eq!((ext.start.0, ext.end.0), (9e307, 1e308), "append advances the extrema too: {ext:?}");
+        // A point on the line of a 1e16 edge keeps its offset when projected, in both orientations.
+        let e = EdgeLine::new(Point::new(-1e16, 0.0), Point::new(0.0, 0.0)).expect("a 1e16 edge");
+        assert_eq!(e.project(Point::new(-1.0, 0.0)), Point::new(-1.0, 0.0));
+        let r = EdgeLine::new(Point::new(0.0, 0.0), Point::new(-1e16, 0.0)).expect("a 1e16 edge");
+        assert_eq!(r.project(Point::new(-1.0, 0.0)), Point::new(-1.0, 0.0));
+        // A 1e16 edge's own end lies on its line, and its samples keep distinct along coordinates.
+        let e = EdgeLine::new(Point::new(1e16, 1e16), Point::new(1e16 + 10.0, 1e16 + 20.0)).expect("a 1e16 edge");
+        assert_eq!(e.distance(e.to), 0.0, "the end lies on the line: {}", e.distance(e.to));
+        let measured = EdgeDistances::measure(&[(1e16, 1e16 + 2.0, 0.4), (1e16 + 6.0, 1e16, 0.6)], &[e, e]);
+        let ext = measured.extrema(0).expect("finite samples");
+        assert_eq!(ext.start.0, 1e16, "the first sample's along: {ext:?}");
+        assert_eq!(ext.end.0, 1e16 + 6.0, "the second sample's along: {ext:?}");
+        // A tiny sample component beside a huge edge keeps its distance and its projection.
+        let e = EdgeLine::new(Point::new(-1e200, 0.0), Point::new(1e200, 0.0)).expect("a huge edge");
+        assert_eq!(e.distance(Point::new(0.0, 1e200)), 1e200);
+        assert_eq!(e.distance(Point::new(0.0, 1e-200)), 1e-200);
+        let e = EdgeLine::new(Point::new(0.0, 1e200), Point::new(1.0, 1e200)).expect("a huge edge");
+        assert_eq!(e.project(Point::new(1e-200, 0.0)), Point::new(1e-200, 1e200));
     }
 
     /// A short or long edge keeps a finite nonzero length, and an edge's along coordinate is
@@ -935,6 +1006,16 @@ mod tests {
         let ext = measured.extrema(0).expect("finite samples");
         assert_eq!((ext.start.0, ext.start.2), (1e16, 0.1), "the start keeps its sample and pressure: {ext:?}");
         assert_eq!((ext.end.0, ext.end.2), (1e16 + 2.0, 0.9), "the end keeps its sample and pressure: {ext:?}");
+        // A subnormal edge keeps a finite unit direction and advances extrema.
+        let sub = EdgeLine::new(Point::new(0.0, 0.0), Point::new(5e-324, 0.0)).expect("a subnormal edge");
+        assert_eq!(sub.dir, Vec2::new(1.0, 0.0));
+        assert!((sub.distance(Point::new(0.0, 1.0)) - 1.0).abs() < 1e-12, "a finite distance");
+        let measured = EdgeDistances::measure(&[(0.0, 0.0, 0.2), (1.0, 0.0, 0.8)], &[sub, sub]);
+        let ext = measured.extrema(0).expect("finite samples");
+        assert_eq!((ext.start.0, ext.end.0), (0.0, 1.0), "extrema advance along a subnormal edge: {ext:?}");
+        // A span that overflows the difference keeps a finite direction.
+        let wide = EdgeLine::new(Point::new(-1e308, 0.0), Point::new(1e308, 0.0)).expect("an overflowing span");
+        assert_eq!(wide.dir, Vec2::new(1.0, 0.0));
     }
 
     #[test]
