@@ -1247,6 +1247,17 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   layer or a toast over the dialog that reaches past the dialog and over the palette. Palettes without an owner and
   palettes on other platforms hide as before.
 
+### craft-pathops: parametric arrows with two heads and gears with a hole
+
+- `ParametricShape::heads` is an arrow's number of heads: 1, the default, draws the head at the top only, and 2
+  (`MAX_HEADS`) adds one at the bottom. With two heads, `a` is each head's length of half the height. Other kinds
+  ignore it, and `check` refuses an arrow with another count. A new public field: struct literals that name every
+  field need it (VectorCraft's use `..`).
+- A gear's `b` is the radius of a hole in its middle, of the nearest the straight roots between its teeth come to
+  its centre (0 to 0.95; 0, the default, draws none), so even the largest hole in a three-tooth gear stays inside.
+  Like the teeth, the hole is drawn in a round gear and then scaled to the width and the height, so a gear that is
+  wider than high has an elliptical hole. The hole runs the other way, as a ring's does.
+
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 
 - In a preferences page, a drag that starts on a check box sets every enabled check box of the same group it passes to

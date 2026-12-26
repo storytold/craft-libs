@@ -1,6 +1,6 @@
 //! The Parametric Shape Tool's geometry (Path Precision Tools): shapes described by a few numbers
-//! (kind, centre, size, rotation, a count and up to two values of the kind's own, corner radius)
-//! that stay editable as those numbers. [`ParametricShape::path`] draws one; [`fingerprint`] and
+//! (kind, centre, size, rotation, a count, up to two values of the kind's own, an arrow's heads,
+//! corner radius) that stay editable as those numbers. [`ParametricShape::path`] draws one; [`fingerprint`] and
 //! [`ParametricShape::recover`] tell whether a path is still the shape it was drawn as, moved,
 //! turned or scaled since, or was edited into something else; [`recognise`] finds the shape a
 //! plain rectangle, ellipse or regular polygon is.
@@ -12,6 +12,8 @@ use craft_geom::shapes::KAPPA;
 use craft_geom::{Anchor, AnchorKind, PathData, SubPath};
 use kurbo::{Affine, Line, ParamCurve, PathSeg, Point, Vec2};
 
+/// The most heads an arrow has: one at its top, or one at each end.
+pub const MAX_HEADS: u32 = 2;
 /// The fewest sides, points or teeth.
 pub const MIN_COUNT: u32 = 3;
 /// The most sides, points or teeth.
@@ -112,9 +114,12 @@ impl ShapeKind {
     }
 
     /// The kind's own values `a` and `b` (as fractions of its size), where it has them: a star's
-    /// and a ring's inner radius; an arrow's head length and shaft width; a cross's bar offset
-    /// (−: up) and arm thickness; a heart's notch depth and the roundness of its point; a gear's
-    /// tooth height; a speech bubble's tail height and where its tip is across (−1 left, 1 right).
+    /// and a ring's inner radius; an arrow's head length (with two heads, each head's, of half the
+    /// height) and shaft width; a cross's bar offset (−: up) and arm thickness; a heart's notch
+    /// depth and the roundness of its point; a gear's tooth height and the radius of the hole in
+    /// its middle, of the nearest the straight roots between its teeth come to its centre (0: no
+    /// hole); a speech bubble's tail
+    /// height and where its tip is across (−1 left, 1 right).
     pub fn values(self) -> [Option<ValueRange>; 2] {
         match self {
             ShapeKind::Star => [range(0.01, 1.0, 0.5), None],
@@ -122,7 +127,7 @@ impl ShapeKind {
             ShapeKind::Arrow => [range(0.05, 0.95, 0.4), range(0.05, 0.95, 0.4)],
             ShapeKind::Cross => [range(-0.9, 0.9, 0.0), range(0.05, 0.95, 1.0 / 3.0)],
             ShapeKind::Heart => [range(0.0, 1.0, 0.4), range(0.0, 1.0, 0.0)],
-            ShapeKind::Gear => [range(0.01, 0.9, 0.2), None],
+            ShapeKind::Gear => [range(0.01, 0.9, 0.2), range(0.0, 0.95, 0.0)],
             ShapeKind::Bubble => [range(0.05, 0.9, 0.25), range(-1.0, 1.0, -0.4)],
             ShapeKind::Rectangle | ShapeKind::Ellipse | ShapeKind::Polygon => [None, None],
         }
@@ -143,6 +148,9 @@ pub struct ParametricShape {
     /// The kind's own values ([`ShapeKind::values`]); a kind without one ignores it.
     pub a: f64,
     pub b: f64,
+    /// An arrow's heads, 1 to [`MAX_HEADS`]: one at its top, or one at each end. Other kinds
+    /// ignore it.
+    pub heads: u32,
     /// The corners' radius (pt), each no larger than fits ([`ShapeKind::rounds`]).
     pub radius: f64,
     /// Where a slice starts and ends ([`ShapeKind::slices`]): degrees clockwise from the shape's
@@ -161,11 +169,24 @@ impl ParametricShape {
     /// A `kind` of shape about `center`, `width` × `height`, with the kind's defaults.
     pub fn new(kind: ShapeKind, center: Point, width: f64, height: f64) -> Self {
         let [a, b] = kind.values().map(|v| v.map_or(0.0, |v| v.default));
-        Self { kind, center, width, height, rotation: 0.0, count: kind.default_count(), a, b, radius: 0.0, slice_start: 0.0, slice_end: 0.0 }
+        Self {
+            kind,
+            center,
+            width,
+            height,
+            rotation: 0.0,
+            count: kind.default_count(),
+            a,
+            b,
+            heads: 1,
+            radius: 0.0,
+            slice_start: 0.0,
+            slice_end: 0.0,
+        }
     }
 
     /// The shape as another kind, keeping its place, size, rotation, corner radius and slice;
-    /// its count and values are the new kind's defaults.
+    /// its count, values and heads are the new kind's defaults.
     pub fn with_kind(self, kind: ShapeKind) -> Self {
         if kind == self.kind {
             return self;
@@ -209,6 +230,9 @@ impl ParametricShape {
         if !(MIN_COUNT..=MAX_COUNT).contains(&self.count) {
             return Err(("count", f64::from(MIN_COUNT), f64::from(MAX_COUNT)));
         }
+        if self.kind == ShapeKind::Arrow && !(1..=MAX_HEADS).contains(&self.heads) {
+            return Err(("heads", 1.0, f64::from(MAX_HEADS)));
+        }
         // A value the kind doesn't have is left alone.
         for (key, v, spec) in [("a", self.a, self.kind.values()[0]), ("b", self.b, self.kind.values()[1])] {
             if let Some(r) = spec.filter(|r| !within(v, r.min, r.max)) {
@@ -224,8 +248,8 @@ impl ParametricShape {
     }
 
     /// The shape's outline on the page: closed subpaths, starting at the top (a rectangle's and a
-    /// speech bubble's at the top left corner) and running clockwise; a ring's hole runs the
-    /// other way. `None` when a number is out of range ([`Self::check`]).
+    /// speech bubble's at the top left corner) and running clockwise; a ring's and a gear's hole
+    /// runs the other way. `None` when a number is out of range ([`Self::check`]).
     pub fn path(&self) -> Option<PathData> {
         self.path_with_open_slice(false)
     }
@@ -260,6 +284,22 @@ impl ParametricShape {
                 let mut hole = ellipse(rx * a, ry * a);
                 hole.reverse();
                 vec![ellipse(rx, ry), hole]
+            }
+            ShapeKind::Arrow if self.heads >= 2 => {
+                // A head from the top down to `yb`, the shaft, and a head from `yt` down to the bottom.
+                let (yb, yt, sw) = (-1.0 + a, 1.0 - a, b);
+                polygon(&[
+                    at(0.0, -1.0),
+                    at(1.0, yb),
+                    at(sw, yb),
+                    at(sw, yt),
+                    at(1.0, yt),
+                    at(0.0, 1.0),
+                    at(-1.0, yt),
+                    at(-sw, yt),
+                    at(-sw, yb),
+                    at(-1.0, yb),
+                ])
             }
             ShapeKind::Arrow => {
                 // The head from the top down to `yb`, the shaft below it.
@@ -297,7 +337,16 @@ impl ParametricShape {
                         anchors.push(Anchor::corner(at(r * s, -r * c)));
                     }
                 }
-                vec![SubPath::new(anchors, true)]
+                let mut subpaths = vec![SubPath::new(anchors, true)];
+                // The hole, `b` of the nearest the straight roots come to the centre: half way
+                // between two teeth, a fifth of a tooth's turn from each end.
+                if b > 0.0 {
+                    let inner = root * (0.2 * step).cos() * b;
+                    let mut hole = ellipse(rx * inner, ry * inner);
+                    hole.reverse();
+                    subpaths.push(hole);
+                }
+                subpaths
             }
             ShapeKind::Bubble => {
                 // The body above `by`, the tail's base on its bottom edge, its tip on the bottom.
@@ -717,6 +766,7 @@ mod tests {
         differ(ShapeKind::Heart, 0.8, 0.0);
         differ(ShapeKind::Heart, 0.4, 1.0);
         differ(ShapeKind::Gear, 0.5, 0.0);
+        differ(ShapeKind::Gear, 0.2, 0.5);
         differ(ShapeKind::Bubble, 0.5, -0.4);
         differ(ShapeKind::Bubble, 0.25, 0.8);
         // An arrow's head reaches down `a` of the height.
@@ -926,10 +976,81 @@ mod tests {
             (ParametricShape { slice_start: -1.0, ..s }, "sliceStart"),
             (ParametricShape { slice_end: 360.5, ..s }, "sliceEnd"),
             (ParametricShape { slice_end: f64::NAN, ..s }, "sliceEnd"),
+            (ParametricShape { heads: 0, ..shape(ShapeKind::Arrow) }, "heads"),
+            (ParametricShape { heads: MAX_HEADS + 1, ..shape(ShapeKind::Arrow) }, "heads"),
+            (ParametricShape { b: 0.96, ..shape(ShapeKind::Gear) }, "b"),
         ];
         for (shape, key) in bad {
             assert_eq!(shape.check().map_err(|e| e.0), Err(key));
             assert_eq!(shape.path(), None);
+        }
+    }
+
+    #[test]
+    fn an_arrow_with_two_heads_points_both_ways() {
+        let one = shape(ShapeKind::Arrow);
+        let two = ParametricShape { heads: 2, ..one };
+        let p = two.path().unwrap();
+        assert_eq!((one.path().unwrap().anchor_count(), p.anchor_count()), (7, 10));
+        assert!(closed(&p) && within_box(&p, &two));
+        let pts: Vec<Point> = p.anchors().map(|(_, _, a)| a.p).collect();
+        // A tip at the top and one at the bottom, both on the upright through the centre.
+        let (top, bottom) = (Point::new(100.0, 20.0), Point::new(100.0, 80.0));
+        assert!(pts.iter().any(|q| q.distance(top) < 1e-9) && pts.iter().any(|q| q.distance(bottom) < 1e-9), "{pts:?}");
+        // Mirrored top to bottom: each anchor has one across the middle.
+        assert!(pts.iter().all(|q| pts.iter().any(|m| m.distance(Point::new(q.x, 100.0 - q.y)) < 1e-9)), "{pts:?}");
+        assert!(p.subpaths[0].signed_area() * one.path().unwrap().subpaths[0].signed_area() > 0.0, "clockwise as one head");
+        // The longest heads still leave a shaft between them.
+        let long = ParametricShape { a: 0.95, ..two }.path().unwrap();
+        let shoulders = (long.subpaths[0].anchors[2].p, long.subpaths[0].anchors[3].p);
+        assert!(shoulders.1.y - shoulders.0.y > 1.0, "{shoulders:?}");
+        assert_eq!(ParametricShape { heads: 2, ..shape(ShapeKind::Star) }.path(), shape(ShapeKind::Star).path(), "other kinds ignore heads");
+        let xf = Affine::translate((40.0, -15.0)) * Affine::rotate_about(0.5, two.center);
+        assert_eq!(two.recover(&p.transformed(xf)).map(|r| r.heads), Some(2));
+    }
+
+    #[test]
+    fn a_gear_with_a_hole_keeps_it_inside_its_teeth() {
+        let solid = shape(ShapeKind::Gear);
+        let holed = ParametricShape { b: 0.5, ..solid };
+        let p = holed.path().unwrap();
+        assert_eq!(p.subpaths.len(), 2);
+        assert_eq!(p.subpaths[0], solid.path().unwrap().subpaths[0], "the teeth as without a hole");
+        // The hole runs the other way, so it stays a hole under the non-zero rule.
+        assert!(p.subpaths[0].signed_area() * p.subpaths[1].signed_area() < 0.0);
+        let roots = p.subpaths[0].anchors.iter().map(|a| a.p.distance(solid.center)).fold(f64::INFINITY, f64::min);
+        let far = p.subpaths[1].anchors.iter().map(|a| a.p.distance(solid.center)).fold(0.0, f64::max);
+        assert!(far < roots, "the hole {far} inside the roots {roots}");
+        assert!(closed(&p) && within_box(&p, &holed));
+        // Rounding cuts the teeth; the hole has no corners.
+        let round = ParametricShape { radius: 2.0, ..holed }.path().unwrap();
+        assert!(round.subpaths[0].anchors.len() > p.subpaths[0].anchors.len());
+        assert_eq!(round.subpaths[1], p.subpaths[1]);
+        let xf = Affine::translate((40.0, -15.0)) * Affine::rotate_about(0.5, holed.center);
+        assert_eq!(holed.recover(&p.transformed(xf)).map(|r| r.b), Some(0.5));
+        assert_eq!(solid.recover(&p), None, "a gear drawn without its hole is not this one");
+    }
+
+    /// The straight roots between the teeth come closer to the centre than their ends do, most
+    /// with few teeth: the largest hole stays inside them.
+    #[test]
+    fn the_largest_hole_stays_inside_the_roots_of_three_teeth() {
+        let max = ShapeKind::Gear.values()[1].map_or(0.0, |r| r.max);
+        for count in [MIN_COUNT, 12] {
+            let g = ParametricShape { count, b: max, ..ParametricShape::new(ShapeKind::Gear, Point::ZERO, 100.0, 100.0) };
+            let p = g.path().unwrap();
+            let outline = &p.subpaths[0];
+            // The nearest each straight edge comes to the centre.
+            let nearest = (0..outline.anchors.len())
+                .map(|k| {
+                    let (a, b) = (outline.anchors[k].p, outline.anchors[(k + 1) % outline.anchors.len()].p);
+                    let t = ((Point::ZERO - a).dot(b - a) / (b - a).hypot2()).clamp(0.0, 1.0);
+                    (a + (b - a) * t).distance(Point::ZERO)
+                })
+                .fold(f64::INFINITY, f64::min);
+            // The hole's curves bulge past its anchors by less than a thousandth of its radius.
+            let far = p.subpaths[1].anchors.iter().map(|a| a.p.distance(Point::ZERO)).fold(0.0, f64::max) * 1.001;
+            assert!(far < nearest, "{count} teeth: the hole {far} inside the roots {nearest}");
         }
     }
 
