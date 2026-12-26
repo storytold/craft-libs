@@ -116,8 +116,8 @@ pub struct Outline {
     pub scale_with: bool,
 }
 
-/// An arrowhead (R96), in widths of the outline it ends, so that it grows and shrinks with the
-/// outline.
+/// An arrowhead (R96, R105, R106), in widths of the outline it ends, so that it grows and shrinks
+/// with the outline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arrowhead {
     /// The head's shape, with the end of the line at the origin. Negative x lies along the line
@@ -420,10 +420,9 @@ pub enum Warning {
     UnknownColors,
     /// Library spot colors whose look the file doesn't store; shown black.
     SpotLooks,
-    /// Outline arrowheads of version 3 drawings and `.cmx` files. From version 6 arrowheads are read
-    /// as [`Shape::arrowheads`], and give this warning when the outline of a shape with an open
-    /// subpath names one that the file does not hold. Those of versions 1, 2, 4 and 5 give no
-    /// warning.
+    /// An outline arrowhead that the file does not hold, named by the outline of a shape with an
+    /// open subpath. Those the file holds are read as [`Shape::arrowheads`]. Arrowheads of versions
+    /// 1 and 2 are not looked for and give no warning.
     Arrowheads,
     /// Envelopes, which are not applied: the shapes under them keep their outlines.
     Envelopes,
