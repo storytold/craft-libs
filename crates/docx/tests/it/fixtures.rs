@@ -5459,6 +5459,22 @@ fn drop_cap_frame_keeps_other_fonts() {
     assert_eq!(p[0].props_of_char(1).font.as_deref(), Some("Liberation Sans"), "the other letter keeps its own");
 }
 
+/// #10514: a drop cap's frame takes in the paragraph it starts and no more. The one after a short text
+/// is a paragraph of its own, also where a custom XML element wraps the text.
+#[test]
+fn a_drop_cap_on_a_short_text_leaves_the_next_paragraph_alone() {
+    let para = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let cap = r#"<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="2" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/></w:pPr><w:r><w:t>H</w:t></w:r></w:p>"#;
+    let wrapped = format!(r#"<w:customXml w:element="title">{}</w:customXml>"#, para("ello."));
+    for text in [para("ello."), wrapped] {
+        let first = read_body(&format!("{cap}{text}{}{}", para("Next"), para("Last")));
+        let again = craft_docx::read(&craft_docx::write(&first).expect("write")).expect("read");
+        for d in [&first, &again] {
+            assert_eq!(paras(d).iter().map(|p| p.plain_text()).collect::<Vec<_>>(), ["Hello.", "Next", "Last"], "{text}");
+        }
+    }
+}
+
 /// A VML horizontal rule (`o:hr`, a web page's `<hr>` pasted into Word) is read as one: the whole
 /// line when it has no width and no `o:hrpct`, a share of it (`o:hrpct`, tenths of a percent), or
 /// its own width (`o:hrpct="0"`), placed by `o:hralign`. It saves back as the same VML rule.
