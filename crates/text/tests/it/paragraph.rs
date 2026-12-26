@@ -212,38 +212,62 @@ fn changing_the_edit_target_drops_an_unfinished_value_in_every_paragraph_number_
     }
 }
 
-/// A clamped indent or space comes back as a report. Text that is no number does too, but only for a host that asks for it with
-/// `invalid_entries`; without that, Enter leaves the text in the field (photocraft#31463).
+/// A clamped indent or space commits the nearest limit and comes back as a report naming it. Text that is no number commits
+/// nothing, and is reported only to a host that asks with `invalid_entries`; without that, Enter leaves the text in the field
+/// (photocraft#31463).
 #[trial]
 fn each_number_field_reports_a_clamped_value_and_on_request_text_that_is_no_number() {
+    use craft_text::ui::character::ParagraphChange;
     use egui::{Key, Modifiers};
 
-    let cases = [
-        ("Indent left margin", "5000", false, 1, 0),
-        ("Indent right margin", "5000", false, 1, 0),
-        ("Indent first line", "5000", false, 1, 0),
-        ("Add space before paragraph", "5000", false, 1, 0),
-        ("Add space after paragraph", "5000", false, 1, 0),
-        ("Indent left margin", "abc", true, 0, 1),
-        ("Indent left margin", "abc", false, 0, 0),
+    type Change = fn(f32) -> ParagraphChange;
+    let cases: [(&str, Change); 5] = [
+        ("Indent left margin", ParagraphChange::StartIndent),
+        ("Indent right margin", ParagraphChange::EndIndent),
+        ("Indent first line", ParagraphChange::FirstLineIndent),
+        ("Add space before paragraph", ParagraphChange::SpaceBefore),
+        ("Add space after paragraph", ParagraphChange::SpaceAfter),
     ];
-    for (label, typed, asks, clamped, invalid) in cases {
-        let reports = Rc::new(RefCell::new((Vec::new(), Vec::new())));
-        let seen = Rc::clone(&reports);
-        let mut fixture = Fixture::new(move |ui| {
-            let values = ParagraphValues { start_indent: Some(12.0), ..ParagraphValues::default() };
-            let out = ParagraphControls::new("Paragraph", &values).invalid_entries(asks).show(ui);
-            let mut seen = seen.borrow_mut();
-            seen.0.extend(out.out_of_range);
-            seen.1.extend(out.invalid_entry);
-        });
-        fixture.room(Vec2::new(402.0, 800.0)).idle(10);
-        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
-        fixture.click(&field).settle();
-        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
-        let reports = reports.borrow();
-        assert_eq!((reports.0.len(), reports.1.len()), (clamped, invalid), "{label} {typed}, asked {asks}: {reports:?}");
-        let kept = fixture.texts().iter().any(|text| text.text == "abc");
-        assert_eq!(kept, typed == "abc" && !asks, "{label} {typed}, asked {asks}: whether the text stays in the field");
+    for (label, change) in cases {
+        for (typed, asks) in [("5000", false), ("-5000", false), ("abc", true), ("abc", false)] {
+            let case = format!("{label} {typed}, asked {asks}");
+            let seen = Rc::new(RefCell::new((Vec::new(), Vec::new(), Vec::new())));
+            let sink = Rc::clone(&seen);
+            let mut fixture = Fixture::new(move |ui| {
+                let values = ParagraphValues {
+                    start_indent: Some(12.0),
+                    end_indent: Some(12.0),
+                    first_line_indent: Some(12.0),
+                    space_before: Some(12.0),
+                    space_after: Some(12.0),
+                    ..ParagraphValues::default()
+                };
+                let out = ParagraphControls::new("Paragraph", &values).invalid_entries(asks).show(ui);
+                let mut sink = sink.borrow_mut();
+                sink.0.extend(out.edits.iter().filter_map(|event| event.value().copied()));
+                sink.1.extend(out.out_of_range);
+                sink.2.extend(out.invalid_entry);
+            });
+            fixture.room(Vec2::new(402.0, 800.0)).idle(10);
+            let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+            let seen = seen.borrow();
+            let (edits, clamped, invalid) = &*seen;
+            if let Ok(number) = typed.parse::<f64>() {
+                let [report] = clamped.as_slice() else { panic!("{case}: one report, got {clamped:?}") };
+                let limit = if number > 0.0 { *report.range.end() } else { *report.range.start() };
+                assert_eq!((report.typed, report.kept), (number, limit), "{case}: the report names the entry and the nearest limit");
+                assert!(report.unit.is_some() || report.unit_kind.is_some(), "{case}: the report names the unit");
+                assert_eq!(*edits, [change(limit as f32)], "{case}: the limit commits, once");
+                assert!(invalid.is_empty(), "{case}: a number is no invalid entry: {invalid:?}");
+            } else {
+                assert_eq!(*edits, [], "{case}: nothing commits");
+                assert!(clamped.is_empty(), "{case}: nothing was clamped: {clamped:?}");
+                assert_eq!(invalid.len(), usize::from(asks), "{case}: {invalid:?}");
+            }
+            let kept = fixture.texts().iter().any(|text| text.text == "abc");
+            assert_eq!(kept, typed == "abc" && !asks, "{case}: whether the text stays in the field");
+        }
     }
 }
