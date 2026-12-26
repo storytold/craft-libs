@@ -2,9 +2,12 @@
 //! Ellipse tool's centre mark, the rotate handle and the Line tool's live-line controls, with box or free ends, the
 //! corner-only and side-only handle sets, sides grabbed along an edge band, and the rotate knob.
 
-use super::{BOX, BoxLook, EDGE, LINE_END, LineEnd, LineEnds, LineLook, ROTATE_HANDLE, RotateZone, TransformBox, TransformBoxOutput, TransformReach};
+use super::{
+    BOX, BoxLook, EDGE, HandlePlacement, LINE_END, LineEnd, LineEnds, LineLook, ROTATE_HANDLE, RotateZone, TransformBox, TransformBoxOutput,
+    TransformReach,
+};
 use craft_behavior::GesturePhase;
-use craft_behavior::geometry::quad::{BoxAllow, BoxHandles, BoxPart, BoxRules, BoxState, ScaleRule, TransformMode};
+use craft_behavior::geometry::quad::{BoxAllow, BoxHandles, BoxPart, BoxRules, BoxState, ScaleOrigin, ScaleRule, TransformMode};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::Canvas;
@@ -13,7 +16,7 @@ use craft_ui::dialog::Dialog;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::DataColor;
 use craft_ui::testing::canvas_story::{OUTLINE, StoryDocument, StoryPicture, StoryShape, accent, paint_shapes, show_document, show_quad};
-use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
+use craft_ui::testing::{Drive, EditKind, Grip, StoryData, StoryOutput, story};
 use egui::{Color32, Ui, vec2};
 
 #[story(TransformBox<'static>, covers = [Default], drive = Drive::Never)]
@@ -78,6 +81,37 @@ fn free_transform(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     on_canvas(ui, data, |state| free_box(state).reference_point(true))
 }
 
+/// Handles remain reachable when the picture extends beyond the canvas.
+#[story(TransformBox<'static>, covers = [], drive = Drive::Never)]
+fn transform_box_handles_in_view(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (state, state_at) = data.value_at("box", BoxState::from_rect(PICTURE));
+    let room = craft_ui::testing::stage(ui);
+    let ppp = ui.pixels_per_point();
+    let view = craft_ui::testing::canvas_story::story_view(room, ppp, PICTURE.center(), 100.0);
+    let top = view.to_doc(room.center_top());
+    let view = craft_ui::testing::canvas_story::story_view(room, ppp, PICTURE.center() + DocVec::new(0.0, PICTURE.y0 - top.y + 30.0), 100.0);
+    let layer = layer();
+    Canvas::new("Document")
+        .view(view)
+        .show_at(ui, room, |ui, body| {
+            show_document(ui, body.rect, &StoryDocument::STANDARD);
+            show_quad(ui, body.rect, "Layer", state.quad, &layer);
+            free_box(state_at.bind(&mut *state)).handle_placement(HandlePlacement::InView).show_at(ui, body.rect)
+        })
+        .inner
+        .map(|output| StoryOutput::from(output.edit))
+        .unwrap_or_default()
+}
+
+/// Scaling about an off-centre reference point.
+#[story(TransformBox<'static>, covers = [Default], drive = Drive::Drag(Grip::part(BOX.at(BoxPart::Corner(2).index())).toward(vec2(1.0, 1.0))))]
+fn transform_box_scale_about_reference(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let initial =
+        BoxState::new(BoxState::from_rect(PICTURE).quad, Point::new(PICTURE.x0 + PICTURE.width() * 0.3, PICTURE.y0 + PICTURE.height() * 0.3));
+    data.value("box", initial);
+    on_canvas(ui, data, |state| free_box(state).rules(BoxRules::default().with_scale_origin(ScaleOrigin::Reference)))
+}
+
 /// Proportional corners follow the axis with the larger relative change.
 #[story(TransformBox<'static>, covers = [Default], drive = Drive::Drag(Grip::part(BOX.at(BoxPart::Corner(2).index())).toward(vec2(1.0, 0.5))))]
 fn larger_axis_scale(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -136,6 +170,12 @@ fn text_frame(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(TransformBox<'static>, covers = [Default])]
 fn text_frame_overflow(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     on_canvas(ui, data, |state| TransformBox::text_frame("Text frame", state, PICTURE).overflow(true))
+}
+
+/// The overflowing frame with the alert mark: the enlarged handle filled in the failure colour, the plus on it.
+#[story(TransformBox<'static>, covers = [], title = "Overflow marked as an alert")]
+fn text_frame_overflow_alert(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    on_canvas(ui, data, |state| TransformBox::text_frame("Text frame", state, PICTURE).overflow(true).overflow_mark(super::OverflowMark::Alert))
 }
 
 /// The Move tool's controls with the Ellipse tool's centre mark at the middle of the box.
@@ -205,18 +245,26 @@ fn document_look_editing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn line_free_ends(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let quad = BoxState::from_rect(PICTURE).quad;
     let ends = *data.value("ends", [quad[3], quad[1]]);
+    // The ends a drag started from, kept from the first pass so a cancelled drag leaves the story as it was.
+    let before = *data.value("before", ends);
     let line = LineLook::new(ends[0], ends[1]).ends(LineEnds::Free);
     let shown = shown_on_canvas(ui, data, false, move |state| {
         free_box(state).rotate_zone(RotateZone::Band).inside_moves(false).reference_point(false).line(line)
     });
     let Some(output) = shown else { return StoryOutput::default() };
+    let mut story_output = StoryOutput::from(output.edit);
     if let Some(drag) = output.line_end {
         let index = usize::from(drag.end == LineEnd::To);
+        // The host's edit of its line: the end's gesture, as the box reports its own.
+        story_output.edits.extend(match drag.phase {
+            GesturePhase::Begin => Some(EditKind::Begin),
+            GesturePhase::Update => Some(EditKind::Update),
+            GesturePhase::Commit => Some(EditKind::Commit),
+            GesturePhase::Cancel => Some(EditKind::Cancel),
+            _ => None,
+        });
         match drag.phase {
-            GesturePhase::Cancel => {
-                let before = *data.value("before", ends);
-                *data.value("ends", ends) = before;
-            }
+            GesturePhase::Cancel => *data.value("ends", ends) = before,
             phase => {
                 if phase == GesturePhase::Begin {
                     *data.value("before", ends) = ends;
@@ -225,5 +273,5 @@ fn line_free_ends(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             }
         }
     }
-    StoryOutput::from(output.edit)
+    story_output
 }

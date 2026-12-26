@@ -1,6 +1,13 @@
 config_version = 1
 
 [[exception]]
+name = "swatch-state-invalid"
+kind = "probe"
+rule = "probe/exempt/state:Invalid"
+path = "crates/ui-widgets/src/choice/swatch.rs"
+reason = "A host refuses a chip by not applying `toggled`; production's filter chip has no refused look."
+
+[[exception]]
 name = "segmented-story-wrap-stage-allocate"
 kind = "marker"
 rule = "contract/allocate"

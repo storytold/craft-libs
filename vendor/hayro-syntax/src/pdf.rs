@@ -1,12 +1,13 @@
 //! The starting point for reading PDF files.
 
 use crate::PdfData;
-use crate::object::Object;
+use crate::object::{Object, ObjectIdentifier};
 use crate::page::Pages;
 use crate::page::cached::CachedPages;
 use crate::reader::Reader;
 use crate::sync::Arc;
 use crate::xref::{XRef, XRefError, cut_off_update_follows, fallback_controlled, root_xref_controlled};
+use alloc::vec::Vec;
 
 pub use crate::crypto::DecryptionError;
 use crate::metadata::Metadata;
@@ -214,7 +215,7 @@ impl Pdf {
             Err(e) => match e {
                 XRefError::Unknown => {
                     crate::cancel::check(control.as_ref()).ok_or(LoadPdfError::Invalid)?;
-                    crate::xref::fallback_controlled(data.clone(), password, limits, control.clone()).ok_or(LoadPdfError::Invalid)?
+                    fallback_controlled(data.clone(), password, limits, control.clone()).ok_or(LoadPdfError::Invalid)?
                 }
                 XRefError::Encryption(e) => return Err(LoadPdfError::Decryption(e)),
             },
@@ -247,6 +248,22 @@ impl Pdf {
     /// Return an iterator over all objects defined in the PDF file.
     pub fn objects(&self) -> impl IntoIterator<Item = Object<'_>> {
         self.xref.objects()
+    }
+
+    /// Read every in-use object from a small, single-revision PDF with a classic xref table.
+    ///
+    /// Returns `None` for unsupported storage, malformed object framing, exceeded limits or
+    /// cancellation. The entry limit counts parsed xref entries. The byte limit covers the
+    /// whole file. Objects are read without resolving references, repairing the table or decoding
+    /// streams. Consumers must check nested values and references for their own proof.
+    /// Cancellation is checked between object reads and before returning the complete list.
+    pub fn bounded_direct_objects(
+        &self,
+        max_entries: usize,
+        max_bytes: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<(ObjectIdentifier, Object<'_>)>> {
+        self.xref.bounded_direct_objects(max_entries, max_bytes, cancelled)
     }
 
     /// Return the version of the PDF file.
@@ -342,13 +359,14 @@ impl PdfVersion {
 #[cfg(test)]
 mod tests {
     use crate::pdf::{Pdf, PdfVersion};
+    use alloc::vec::Vec;
 
     #[test]
     fn issue_49() {
         let _ = Pdf::new(Vec::new());
     }
 
-    fn version_pdf(header: &str, catalog_version: &str) -> alloc::vec::Vec<u8> {
+    fn version_pdf(header: &str, catalog_version: &str) -> Vec<u8> {
         alloc::format!(
             "%PDF-{header}\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R {catalog_version} >>\nendobj\n\
              2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n\

@@ -21,8 +21,10 @@ fn newer() -> Release {
     Release { tag: "v9.0.0".into(), version: craft_update::parse_version("9.0.0"), ..Release::default() }
 }
 
+/// The host builder of a test app. Its jobs run inline, so an icon's raster lands in the next frame, not whenever a
+/// background thread gets to it.
 fn photocraft() -> craft_host::HostBuilder {
-    Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: "1.0" })
+    Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: "1.0" }).jobs(Arc::new(craft_host::InlineJobs))
 }
 
 /// A fixture running `dialogs` every pass for an app named PhotoCraft.
@@ -162,7 +164,7 @@ fn the_update_dialogs_show_the_icon_the_app_gives_its_host() {
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .unwrap_or_else(|error| panic!("the icon encodes: {error}"));
     let icon: &'static [u8] = Box::leak(png.into_boxed_slice());
-    let (with_icon, initial_with_icon) = check_dialog_head(photocraft().icon_png(icon).build());
+    let (with_icon, initial_with_icon) = check_dialog_head(photocraft().app_icon(craft_host::AppIconSource::new(icon)).build());
     let (without, initial_without) = check_dialog_head(photocraft().build());
     assert!(with_icon > without, "the icon paints a picture: {with_icon} textured shapes against {without}");
     assert!(!initial_with_icon, "the icon takes the initial's place");
@@ -459,7 +461,7 @@ fn the_updaters_prompt_shows_the_apps_icon_and_accent() {
     let branded: &'static craft_update::app::App =
         Box::leak(Box::new(craft_update::app::App { icon_png: Some(icon), accent: Some([0xb7, 0x02, 0x28]), ..craft_update::suite::PDFCRAFT }));
     let shown = |app: &'static craft_update::app::App| {
-        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).build();
+        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).jobs(Arc::new(craft_host::InlineJobs)).build();
         let (mut fixture, dialogs) = rig_for(DialogHost::new(), host);
         let mut u = Updater::new(app, "0.23.0").with_source(Arc::new(|| Ok(Some(newer())))).with_pins_path(no_pins());
         u.check_now();
@@ -494,11 +496,50 @@ fn a_check_dialog_drawn_before_the_updater_runs_takes_its_icon() {
     dialog.set_status(Status::UpToDate);
     let mut dialogs = DialogHost::new();
     dialogs.open(dialog);
-    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).build();
+    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).jobs(Arc::new(craft_host::InlineJobs)).build();
     let (mut fixture, dialogs) = rig_for(dialogs, host);
     assert!(fixture.texts().iter().any(|t| t.text == "P"), "before the updater runs: the initial");
     let mut u = Updater::new(branded, "0.23.0").with_pins_path(no_pins());
     u.run(&mut dialogs.borrow_mut(), true);
     fixture.idle(3);
     assert!(!fixture.texts().iter().any(|t| t.text == "P"), "after it runs: the updater's icon");
+}
+
+/// The prompt's version line and the size of the app's mark for an app with an icon under the root value `look`.
+fn prompt_head(look: craft_update::stack_dialogs::UpdateHeadLook) -> (Vec<String>, f32) {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([240, 122, 30, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap_or_else(|error| panic!("the icon encodes: {error}"));
+    let icon: &'static [u8] = Box::leak(png.into_boxed_slice());
+    let mut dialogs = DialogHost::new();
+    dialogs.open(UpdatePromptDialog::new(newer(), "0.1.0", true));
+    let dialogs: Dialogs = Rc::new(RefCell::new(dialogs));
+    let shown = dialogs.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.host(Arc::new(photocraft().app_icon(craft_host::AppIconSource::new(icon)).build()));
+    fixture.root_value(look);
+    fixture.settle();
+    let lines = fixture.texts().iter().filter(|t| t.text.starts_with("v0.1.0")).map(|t| t.text.clone()).collect();
+    let mark = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds().width()),
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    (lines, mark)
+}
+
+/// By default the prompt's head shows the app's mark as an inline icon and its version line as "v0.1.0 - 9.0.0"; under
+/// `UpdateHeadLook::Thumbnail` (FilmCraft's) the mark is a larger thumbnail and the line reads "v0.1.0 to 9.0.0".
+#[trial]
+fn the_update_head_keeps_its_icon_and_dash_unless_the_app_asks_for_the_thumbnail_look() {
+    use craft_update::stack_dialogs::UpdateHeadLook;
+    let (icon_lines, icon) = prompt_head(UpdateHeadLook::Icon);
+    let (thumb_lines, thumb) = prompt_head(UpdateHeadLook::Thumbnail);
+    assert!(icon_lines.iter().any(|line| line.contains(" - ")), "the default line has the dash: {icon_lines:?}");
+    assert!(thumb_lines.iter().any(|line| line.contains(" to ")), "the thumbnail look's line reads to: {thumb_lines:?}");
+    assert!(icon > 0.0 && thumb > icon + 1.0, "the thumbnail is larger than the icon: {thumb} against {icon}");
 }

@@ -1,6 +1,6 @@
 //! Where a panel goes ([`DockPlacement`]), where it was ([`Location`]) and the transaction unit ([`Action`]).
 
-use emath::Rect;
+use emath::{Rect, Vec2};
 
 use crate::placement::Placement;
 
@@ -135,6 +135,16 @@ pub enum Action<P> {
         /// The panel the action applies to.
         panel: P,
     },
+    /// Select a panel in its group, and open whatever container hides it: a minimized group expands, and a column
+    /// collapsed to icons expands with it, docked or floating, so the panel ends showing
+    /// ([`PanelState::Front`](super::PanelState::Front)). Only the panel's column changes its collapsed state; the
+    /// rest of the layout keeps its sizes and state. A panel the layout does not hold is refused as `Activate` is:
+    /// open it first ([`Self::Open`], [`Self::OpenAt`]).
+    #[non_exhaustive]
+    Reveal {
+        /// The panel the action applies to.
+        panel: P,
+    },
     /// Reveal a registered, currently absent panel. Applications validate their panel registry.
     /// `anchor` names the group it joins as the last tab. Without one it becomes the root of an
     /// empty layout, else joins the first dock group that accepts tabs and is shown (not
@@ -234,7 +244,7 @@ pub enum Action<P> {
         /// The destination.
         to: Target<P>,
     },
-    /// Close Tab Group.
+    /// Close Panel Group.
     #[non_exhaustive]
     CloseGroup {
         /// The panel the action applies to.
@@ -388,6 +398,11 @@ impl<P> Action<P> {
         Self::Activate { panel }
     }
 
+    /// Builds [`Action::Reveal`].
+    pub fn reveal(panel: P) -> Self {
+        Self::Reveal { panel }
+    }
+
     /// Builds [`Action::Open`].
     pub fn open(panel: P, anchor: Option<P>) -> Self {
         Self::Open { panel, anchor }
@@ -517,6 +532,24 @@ impl<P> Action<P> {
     pub fn restore(panel: P, location: Location<P>) -> Self {
         Self::Restore { panel, location }
     }
+
+    /// The action with the rect of every floating window it names moved by `by`: a new window's (`Float`, a move to
+    /// [`Target::Float`]), a moved one's (`MoveFloating`) and a restored panel's former window (`Restore`). A dock
+    /// whose float rects are kept from its float area's corner converts the actions it measured on screen this way.
+    #[must_use]
+    pub fn translated(mut self, by: Vec2) -> Self {
+        match &mut self {
+            Self::Float { rect, .. } | Self::MoveFloating { rect, .. } => *rect = rect.translate(by),
+            Self::MoveGroup { to, .. } | Self::MoveColumn { to, .. } | Self::MoveWindow { to, .. } | Self::MovePanel { to, .. } => {
+                if let Target::Float { rect, .. } = to {
+                    *rect = rect.translate(by);
+                }
+            }
+            Self::Restore { location, .. } => location.floating = location.floating.map(|rect| rect.translate(by)),
+            _ => {}
+        }
+        self
+    }
 }
 
 impl<P> DockPlacement<P> {
@@ -533,6 +566,12 @@ impl<P> DockPlacement<P> {
     /// Builds [`DockPlacement::Column`].
     pub fn column(after: bool) -> Self {
         Self::Column { after }
+    }
+
+    /// Builds [`DockPlacement::SplitSized`]: the new split takes `size`, and the enclosing split that gives the room takes
+    /// `outer`.
+    pub fn split_sized(zone: DockSide, size: SplitSize, outer: SplitSize) -> Self {
+        Self::SplitSized { zone, size, outer }
     }
 }
 

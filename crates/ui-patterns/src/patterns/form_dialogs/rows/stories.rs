@@ -6,13 +6,14 @@ use crate::runtime::requests::PathKind;
 
 use crate::contract::Show as _;
 use crate::display::Text;
+use crate::list::ThumbAspect;
 use crate::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 use crate::patterns::form_dialogs::{NumberUnit, Param, ParamKind};
 use crate::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use crate::runtime::env::{Env, UnitKind};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 
-use egui::Ui;
+use egui::{Shape, Stroke, Ui};
 
 const SPEC: &str = r#"{"radius":0.1..1000=1,"method":"spin|zoom","smooth":bool,"seed":u32=0,"tint":color=#336699}"#;
 
@@ -74,6 +75,7 @@ fn params() -> Vec<Param> {
     params.push(Param::section("Camera Data"));
     params.push(Param::read_only_text("make", "Make", "Canon"));
     params.push(Param::read_only_text("exposure", "Exposure", "1/250 s at f/8"));
+    params.push(Param::read_only_text("size", "File size", "—").action("measure", "Calculate"));
     params
 }
 
@@ -83,6 +85,65 @@ fn param_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let patterns = patterns();
     let (fields, fields_at) = data.value_at("fields", DialogFields::new());
     ParamRows::new("Filter", &params, fields_at.bind(fields)).patterns(&patterns).show(ui).into()
+}
+
+/// The rows of an app that sets `FormLook::Plain` at its root: the section headings plain label text with no rule,
+/// and the note no caption names in the muted ink at the row's start; a divider line sets the last row apart.
+#[story(ParamRows<'static>, covers = [], drive = Drive::Never, title = "Plain form prose")]
+fn param_rows_plain_prose(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let params = vec![
+        Param::section("Video Attributes"),
+        Param::new("motion", "Motion", ParamKind::bool(true)),
+        Param::new("opacity", "Opacity", ParamKind::bool(true)),
+        Param::section("Effects"),
+        Param::read_only_text("noEffects", "", "No effects"),
+        Param::separator("scaleRule"),
+        Param::new("scaleTimes", "Scale Attribute Times", ParamKind::bool(true)),
+    ];
+    let (fields, fields_at) = data.value_at("fields", DialogFields::new());
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::patterns::form_dialogs::FormLook::Plain);
+        },
+        |ui| ParamRows::new("Paste", &params, fields_at.bind(fields)).show(ui).into(),
+    )
+}
+
+/// Radio rows whose options stand in a row after their caption, under the label column a number row shares, beside an
+/// uncaptioned check box row and a check box row whose caption stands in the label column.
+#[story(ParamRows<'static>, covers = [], drive = Drive::Never, title = "Radio options after their caption")]
+fn param_rows_options_after_caption(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rates = vec![("44100".to_owned(), "44100".into()), ("48000".to_owned(), "48000".into()), ("96000".to_owned(), "96000".into())];
+    let bits = vec![("16".to_owned(), "16".into()), ("24".to_owned(), "24".into())];
+    let params = vec![
+        Param::new("mixdown", "Mixdown video", ParamKind::bool(false)),
+        Param::new("rate", "Sample Rate:", ParamKind::radio(rates, Some("48000".to_owned()))).options_after_caption(),
+        Param::new("bits", "Bits per Sample:", ParamKind::radio(bits, Some("16".to_owned()))).options_after_caption(),
+        Param::new("trim", "Trim audio files", ParamKind::bool(false)).check_caption("Rendering:"),
+        Param::new("handles", "Handle Frames:", ParamKind::int(Some(0), Some(1000), 0)),
+    ];
+    rows_story(ui, data, &params, |_| {})
+}
+
+/// A titled framed group whose radio options stand at its edge with a check box after one of them and a number row
+/// under them, an untitled framed group of a radio row in a row, then a check box after the section's end, outside
+/// the frames.
+#[story(ParamRows<'static>, covers = [], drive = Drive::Never, title = "Framed groups")]
+fn param_rows_framed_groups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let points = vec![("in".to_owned(), "In Points".into()), ("timecode".to_owned(), "Timecode".into()), ("audio".to_owned(), "Audio".into())];
+    let audio = vec![("one".to_owned(), "Camera 1".into()), ("all".to_owned(), "All Cameras".into())];
+    let params = vec![
+        Param::framed("Synchronize Point"),
+        Param::new("method", "Synchronize Point", ParamKind::radio(points, Some("audio".to_owned()))).stacked_options(),
+        Param::new("hours", "Ignore Hours", ParamKind::bool(false)).under_option("timecode").beside_previous(),
+        Param::new("offset", "Offset", ParamKind::int(Some(-100), Some(100), 0)),
+        Param::framed(""),
+        Param::new("audio", "Audio", ParamKind::radio(audio, Some("one".to_owned()))).options_in_row(),
+        Param::section_end("end"),
+        Param::new("bin", "Move source clips", ParamKind::bool(true)),
+    ];
+    rows_story(ui, data, &params, |_| {})
 }
 
 /// Number, int and range rows with unit text no `UnitKind` names (`kbps`, `s`, `MiB`) beside a row in milliseconds.
@@ -285,6 +346,18 @@ fn param_choice_separated(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ];
     let params = vec![Param::new("paper", "Paper Size", ParamKind::choice(sizes, Some("letter".to_owned()))).separated_at(3)];
     ParamRows::new("Page Setup", &params, data.bind("fields", DialogFields::new())).show(ui).into()
+}
+
+/// A Choice row with a picture before each option: a ramp that runs one way or the other.
+#[story(ParamRows<'static>, covers = [], drive = Drive::Never)]
+fn param_choice_pictures(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ramps = vec![("rising".to_owned(), "Rising".into()), ("falling".to_owned(), "Falling".into())];
+    let ramp = ParamKind::choice(ramps, Some("rising".to_owned()));
+    let row = Param::new("ramp", "Ramp", ramp).option_pictures(ThumbAspect::new(3, 1), |id, cx, rect| {
+        let peak = if id == "rising" { rect.right_top() } else { rect.left_top() };
+        cx.data_shapes([Shape::convex_polygon(vec![peak, rect.right_bottom(), rect.left_bottom()], cx.ink(), Stroke::NONE)]);
+    });
+    ParamRows::new("Gradient", &[row], data.bind("fields", DialogFields::new())).show(ui).into()
 }
 
 #[story(ParamRows<'static>, covers = [], drive = Drive::Never)]

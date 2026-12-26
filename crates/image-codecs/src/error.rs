@@ -2,7 +2,7 @@ use crate::format::Format;
 
 /// Errors produced by this crate. Decoders never panic on malformed input;
 /// they return [`CodecError::Malformed`] instead.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum CodecError {
     #[error("unrecognized image format")]
     UnknownFormat,

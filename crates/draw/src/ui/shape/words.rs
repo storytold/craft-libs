@@ -62,19 +62,19 @@ craft_ui::words! {
         set_as_default: "shape.setAsDefault" = "Set as default";
         /// The tooltip of that check box.
         set_as_default_tip: "shape.setAsDefaultTip" = "Use these settings for new arrows";
-        /// The Rectangle gear's button: its accessible name and tooltip.
+        /// The shape gear's button: its accessible name and tooltip.
         shape_options: "shape.shapeOptions" = "Set additional shape and path options";
         /// The gear's radio that draws the dragged box.
         unconstrained: "shape.unconstrained" = "Unconstrained";
         /// The gear's radio that draws a square.
         square: "shape.square" = "Square";
-        /// The gear's radio that draws a box of a fixed width and height.
+        /// The gear's fixed-size choice: box dimensions or independent Star radii.
         fixed_size: "shape.fixedSize" = "Fixed Size";
         /// The Star gear's outer radius (not a corner radius).
         star_outer_radius: "shape.starOuterRadius" = "Outer Radius";
         /// The Star gear's inner radius (not a corner radius).
         star_inner_radius: "shape.starInnerRadius" = "Inner Radius";
-        /// An honest limit until the Star preview has a path-style host seam.
+        /// Shown only when the host has not opted into preview styling.
         star_path_options_unavailable: "shape.starPathOptionsUnavailable" = "Path preview options are not available for Star yet.";
         /// The gear's radio that draws a box of a fixed width to height ratio.
         proportional: "shape.proportional" = "Proportional";

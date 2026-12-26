@@ -51,6 +51,7 @@
 //!
 //! [`native_menu`] makes the platform's own menu bar (macOS, feature `appkit`) from a plain
 //! description of the menus and reports the chosen items by id. On other platforms it does nothing.
+//! [`color_panel`] manages sessions on the system colour panel where supported.
 //!
 //! # Window restore
 //!
@@ -61,6 +62,7 @@
 #[cfg(any(windows, test))]
 mod borderless;
 pub mod capture;
+pub mod color_panel;
 pub mod desktop;
 mod layout;
 mod list;
@@ -73,11 +75,19 @@ pub mod policy;
 pub mod system;
 #[cfg(windows)]
 mod win32;
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+mod x11;
+#[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
+#[path = "x11/none.rs"]
+mod x11;
+mod x11_search;
 
 pub mod restore;
 
 pub use list::{Closed, WindowId, WindowList};
 pub use lock_state::caps_lock;
+#[cfg(all(feature = "wayland", target_os = "linux"))]
+pub use lock_state::{CapsLockWatch, watch_caps_lock};
 pub use menu::{Document, MenuEntry, WindowMenu};
 
 /// The environment-variable prefix an app overrides the frame with: `<PREFIX>_TITLEBAR`.

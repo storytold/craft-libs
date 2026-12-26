@@ -2,6 +2,8 @@
 
 use std::{collections::HashSet, hash::Hash};
 
+use emath::Vec2;
+
 use crate::flow::Axis;
 
 use super::{
@@ -103,6 +105,14 @@ impl<P> Layout<P> {
         for at in stale {
             let id = incoming.fresh_window_id();
             incoming.floating[at].id = id;
+        }
+    }
+
+    /// Moves every floating window's `rect` by `by`: between a dock's float area and the space its layout keeps rects
+    /// in. OS window placements stay.
+    pub fn translate_floating(&mut self, by: Vec2) {
+        for window in &mut self.floating {
+            window.rect = window.rect.translate(by);
         }
     }
 }

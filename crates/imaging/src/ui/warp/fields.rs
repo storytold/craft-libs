@@ -22,7 +22,7 @@ craft_ui::words! {
         split_vertically: "warpFields.splitVertically" = "Split Warp Vertically";
         split_horizontally: "warpFields.splitHorizontally" = "Split Warp Horizontally";
         grid: "warpFields.grid" = "Grid";
-        custom: "warpFields.custom" = "Custom";
+        custom: "warpFields.custom" = "Custom…";
         default_grid: "warpFields.defaultGrid" = "Default";
         three: "warpFields.three" = "3 x 3";
         four: "warpFields.four" = "4 x 4";
@@ -47,7 +47,7 @@ const DISTORTION_RANGE: std::ops::RangeInclusive<f64> = -100.0..=100.0;
 
 /// One warp style of the style select, as the app lists them (Photoshop's 15 styles, None and
 /// Custom; the styles are the app's warp model).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct WarpStyleEntry {
     /// The app's id ("arc", "custom").
@@ -62,12 +62,27 @@ pub struct WarpStyleEntry {
     pub greyed_over_type: bool,
     /// Split and Grid act on the style (false for Cylinder).
     pub splits: bool,
+    /// The icon before the name, in the list and on the closed field.
+    pub icon: Option<craft_ui::primitives::IconSpec<'static>>,
+    /// The style starts a group: a separator stands before the group's first style that is offered, never at the top
+    /// of the list and never twice.
+    pub starts_group: bool,
 }
 
 impl WarpStyleEntry {
-    /// A style `key` shown as `label`, not a preset, offered over a type layer and enabling Split and Grid.
+    /// A style `key` shown as `label`, not a preset, offered over a type layer and enabling Split and Grid, with no
+    /// icon and no separator before it.
     pub fn new(key: impl Into<String>, label: impl Into<String>) -> Self {
-        Self { key: key.into(), label: label.into(), preset: false, over_type: true, greyed_over_type: false, splits: true }
+        Self {
+            key: key.into(),
+            label: label.into(),
+            preset: false,
+            over_type: true,
+            greyed_over_type: false,
+            splits: true,
+            icon: None,
+            starts_group: false,
+        }
     }
 
     /// Whether the style is offered over a type layer.
@@ -97,14 +112,30 @@ impl WarpStyleEntry {
         self.preset = preset;
         self
     }
+
+    /// The icon before the name; `None` shows the name alone.
+    #[must_use]
+    pub fn icon(mut self, icon: impl Into<Option<craft_ui::primitives::IconSpec<'static>>>) -> Self {
+        self.icon = icon.into();
+        self
+    }
+
+    /// Whether the style starts a group of the list. The separator stands before the group's first style that is
+    /// offered, never at the top of the list and never twice.
+    #[must_use]
+    pub fn starts_group(mut self, on: bool) -> Self {
+        self.starts_group = on;
+        self
+    }
 }
 
 /// The Grid menu's reading of a mesh (PhotoCraft `warp_grid_id`): Default is one patch, the
-/// numbered entries uniform n × n patches, anything split by hand Custom.
+/// numbered entries uniform n × n patches, anything else — split by hand or a grid with its own
+/// column and row counts — Custom.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum WarpGridChoice {
-    /// A mesh split by hand.
+    /// The menu's Custom… entry, and the reading of a mesh no listed size covers.
     Custom,
     /// One patch.
     #[default]
@@ -185,8 +216,15 @@ impl WarpFieldValues {
 pub enum WarpFieldsEdit {
     /// A Split tool armed or disarmed; `None` disarms. View state, not a warp change.
     Split(Option<WarpSplit>),
-    /// A Grid pick: an even n × n mesh over the box (Custom is never picked, only read).
+    /// A size pick from the Grid menu: an even n × n mesh over the box.
     Grid(usize),
+    /// Custom… picked: the app opens its Custom Grid Size dialog and builds the chosen columns and
+    /// rows; the framework only asks for the dialog, the counts never pass through it. Every pick of
+    /// Custom… asks, also while the Grid already reads Custom, as the Custom… rows of the form
+    /// dialogs ask for the app's picker. A move that only highlights the row — a step over the closed
+    /// field, a key move in the open list — is not a pick: Custom… is [not
+    /// stepped](Entry::stepped), and a key move in the list only proposes.
+    CustomGrid,
     /// A style pick, by [`WarpStyleEntry::key`]. PhotoCraft's rule for the app: Custom keeps the
     /// current surface as a one-patch mesh, None resets to the box, a preset keeps the bend when
     /// coming from a preset and takes 50 otherwise.
@@ -224,9 +262,11 @@ pub struct WarpFieldsOutput {
 /// reads the edits from the output.
 ///
 /// - In order: "Split" and three toggle buttons (Crosswise, Vertically, Horizontally; the armed
-///   one pressed, a press on it disarms), a divider, "Grid" and a select (Custom, Default,
-///   3 x 3, 4 x 4, 5 x 5), a divider, "Warp" and the style select, the orientation toggle
-///   (pressed when vertical), and Bend, H, V number fields (−100 to 100 %).
+///   one pressed, a press on it disarms), a divider, "Grid" and a select (Custom…, a separator,
+///   then Default, 3 x 3, 4 x 4, 5 x 5), a divider, "Warp" and the style select, the orientation
+///   toggle (pressed when vertical), and Bend, H, V number fields (−100 to 100 %, to one decimal). Picking
+///   Custom… reports [`CustomGrid`](WarpFieldsEdit::CustomGrid) so the app opens its Custom Grid
+///   Size dialog.
 /// - [`on_type`](Self::on_type): Split is not drawn, Grid draws disabled, the styles with no
 ///   [`over_type`](WarpStyleEntry::over_type) are not offered (PhotoCraft #3004) and the ones
 ///   [`greyed_over_type`](WarpStyleEntry::greyed_over_type) are listed disabled (PhotoCraft #12499). Split and
@@ -270,7 +310,9 @@ impl<'a> WarpFields<'a> {
                 }
                 Field::new(words.grid.clone()).layout(caption).sizing(Sizing::Content).show(ui, |ui, _| {
                     let entries = [
-                        Entry::new(WarpGridChoice::Custom, words.custom.clone()),
+                        // Custom… is an action, not a size to step onto: it opens the app's dialog.
+                        Entry::new(WarpGridChoice::Custom, words.custom.clone()).stepped(false),
+                        Entry::separator(),
                         Entry::new(WarpGridChoice::Default, words.default_grid.clone()),
                         Entry::new(WarpGridChoice::Three, words.three.clone()),
                         Entry::new(WarpGridChoice::Four, words.four.clone()),
@@ -283,16 +325,23 @@ impl<'a> WarpFields<'a> {
                     {
                         edits.push(WarpFieldsEdit::Grid(size));
                     }
+                    // Every pick of Custom… asks, also while the readout already shows Custom, like the
+                    // Custom… rows of the form dialogs ask for the app's picker. Only a committed pick
+                    // counts: a key move that only highlights the row, or a step over the closed field,
+                    // never commits Custom… — it is [not stepped](Entry::stepped).
+                    if pick.events.committed() == Some(&WarpGridChoice::Custom) {
+                        edits.push(WarpFieldsEdit::CustomGrid);
+                    }
                 });
             });
             Divider::vertical().show(ui);
             Field::new(words.warp.clone()).layout(caption).sizing(Sizing::Content).show(ui, |ui, _| {
-                let entries: Vec<Entry<String>> = styles
-                    .iter()
-                    .filter(|entry| !(on_type && !entry.over_type))
-                    .map(|entry| Entry::new(entry.key.clone(), entry.label.clone()).enabled(!(on_type && entry.greyed_over_type)))
-                    .collect();
-                let pick = Select::new(words.warp.clone(), Bind::given(values.style.clone()), &entries).sizing(Sizing::Content).show(ui);
+                let entries = style_rows(styles, on_type);
+                let pick = Select::new(words.warp.clone(), Bind::given(values.style.clone()), &entries)
+                    .sizing(Sizing::Content)
+                    .no_wheel_picking()
+                    .lists_every_option()
+                    .show(ui);
                 if let Some(picked) = pick.value()
                     && *picked != values.style
                 {
@@ -324,7 +373,8 @@ impl<'a> WarpFields<'a> {
                         let field = NumberField::new(name.clone(), Bind::given(Some(value)))
                             .range(DISTORTION_RANGE)
                             .unit_kind(UnitKind::Percent)
-                            .fixed_decimals(0)
+                            .fixed_decimals(1)
+                            .commit_decimals(1)
                             .show(ui);
                         for event in field.edit.events.iter().cloned() {
                             edits.push(edit(event.map(|typed| typed.unwrap_or(value))));
@@ -335,6 +385,29 @@ impl<'a> WarpFields<'a> {
         });
         WarpFieldsOutput { edits }
     }
+}
+
+/// The rows of the style list: the styles offered, with a separator before each group that has a style above it.
+fn style_rows(styles: &[WarpStyleEntry], on_type: bool) -> Vec<Entry<String>> {
+    let mut rows = Vec::with_capacity(styles.len());
+    // A group whose first style is not offered over type still starts at its next one.
+    let mut new_group = false;
+    for style in styles {
+        new_group |= style.starts_group;
+        if on_type && !style.over_type {
+            continue;
+        }
+        if new_group && !rows.is_empty() {
+            rows.push(Entry::separator());
+        }
+        new_group = false;
+        let row = Entry::new(style.key.clone(), style.label.clone()).enabled(!(on_type && style.greyed_over_type));
+        rows.push(match style.icon.clone() {
+            Some(icon) => row.icon(icon),
+            None => row,
+        });
+    }
+    rows
 }
 
 /// "Split" and its three toggle buttons: the armed one pressed, a press on it disarms.

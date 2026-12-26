@@ -5,7 +5,7 @@ use crate::font::{Font, StandardFont};
 use crate::interpret::state::{ClipType, State, TextStateFont};
 use crate::ocg::OcgState;
 use crate::util::{BezPathExt, Float64Ext};
-use crate::{ClipPath, Device, FillRule, InterpreterSettings, InterpreterWarning, StrokeProps};
+use crate::{ClipPath, Device, FillRule, InterpreterSettings, StrokeProps};
 use hayro_syntax::content::ops::Transform;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
@@ -287,6 +287,7 @@ pub(crate) struct TextClip {
 pub(crate) struct StreamState {
     floor: usize,
     text_clip: TextClip,
+    in_text_object: bool,
 }
 
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
@@ -294,6 +295,9 @@ pub struct Context<'a> {
     states: Vec<State<'a>>,
     /// Pending glyph outlines belong to a text object and are outside the `q/Q` state stack.
     pub(crate) text_clip: TextClip,
+    /// Craft patch (text operators): the current content has begun a text object that hasn't
+    /// ended.
+    pub(crate) in_text_object: bool,
     path: BezPath,
     sub_path_start: Point,
     last_point: Point,
@@ -359,6 +363,8 @@ impl<'a> Context<'a> {
         hayro_syntax::set_page_jbig2_work(settings.jbig2_work);
         // PdfCraft patch (55): a fallback left over from another page is not this page's.
         crate::color::take_color_fallback();
+        // Craft patch (ICC fallback): and so are its ICC profile fallbacks.
+        crate::color::reset_icc_fallbacks();
         crate::encode::reset_mesh_budget();
 
         Self::new_with(initial_transform, bbox, cache, xref, settings, state, 0)
@@ -394,6 +400,7 @@ impl<'a> Context<'a> {
             clip: None,
             bbox: vec![bbox],
             text_clip: TextClip::default(),
+            in_text_object: false,
             path: BezPath::new(),
             interpreter_cache: cache.clone(),
             ocg_state,
@@ -647,14 +654,11 @@ impl<'a> Context<'a> {
         name: &Name<'_>,
     ) -> Option<ColorSpace> {
         let cs_object = resources.get_color_space(name)?;
-        self.interpreter_cache
-            .object_cache
-            .get_or_insert_with(cs_object.cache_key(), || {
-                ColorSpace::new_allowing_tableless(
-                    cs_object.clone(),
-                    &self.interpreter_cache.object_cache,
-                )
-            })
+        // Craft patch (ICC fallback): a space read for an earlier page reports for this one.
+        let cache = &self.interpreter_cache.object_cache;
+        ColorSpace::cached(cache, cs_object.cache_key(), || {
+            ColorSpace::read_allowing_tableless(cs_object.clone(), cache)
+        })
     }
 
     pub(crate) fn stroke_props(&self) -> StrokeProps {
@@ -667,6 +671,7 @@ impl<'a> Context<'a> {
         StreamState {
             floor: std::mem::replace(&mut self.stream_floor, depth),
             text_clip: std::mem::take(&mut self.text_clip),
+            in_text_object: std::mem::take(&mut self.in_text_object),
         }
     }
 
@@ -674,6 +679,7 @@ impl<'a> Context<'a> {
     pub(crate) fn leave_stream(&mut self, outer: StreamState) {
         self.stream_floor = outer.floor;
         self.text_clip = outer.text_clip;
+        self.in_text_object = outer.in_text_object;
     }
 
     /// PdfCraft patch (68): every `q` of the current content stream has been matched, so a `Q`

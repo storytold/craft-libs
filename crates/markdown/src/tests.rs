@@ -4,6 +4,13 @@ fn inl(s: &str) -> Vec<Inline> {
     parse_inlines(s, &Fmt::default(), 0, &Refs::new())
 }
 
+/// What `f` returns, and the inline parsing work it did on this thread.
+fn with_work<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    inlines::INLINE_WORK.with(|w| w.set(0));
+    let out = f();
+    (out, inlines::INLINE_WORK.with(std::cell::Cell::get))
+}
+
 fn spans(s: &str) -> Vec<(String, bool, bool)> {
     inl(s).into_iter().filter_map(|i| if let Inline::Text(t, f) = i { Some((t, f.bold, f.italic)) } else { None }).collect()
 }
@@ -38,10 +45,11 @@ fn empty_html_anchor() {
 #[test]
 fn a_paragraph_of_anchor_tags_parses_in_linear_time() {
     let src = "<a x>".repeat(1_000_000);
-    let t = std::time::Instant::now();
-    inl(&src);
-    // Well under a second now; the per-tag copy took 40 s in a release build.
-    assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+    let (out, work) = with_work(|| inl(&src));
+    let text: String = out.iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect();
+    assert_eq!(text, src, "no tag here is an anchor");
+    // Each tag reads its own few bytes; a per-tag copy of the rest of the text reads about 2.5e12.
+    assert!(work <= 2 * src.len(), "{work} bytes read for {} bytes of tags", src.len());
 }
 
 #[test]
@@ -130,11 +138,11 @@ fn reference_links_resolve_and_their_definitions_leave_the_body() {
 fn nested_undefined_reference_labels_have_bounded_work() {
     let literal = format!("prefix {}x{} suffix", "[".repeat(128_000), "]".repeat(128_000));
     let src = format!("{literal}\n\n[other]: https://example.com/other\n");
-    let started = std::time::Instant::now();
-    let doc = import(&src);
-    let elapsed = started.elapsed();
+    let (doc, work) = with_work(|| import(&src));
     assert_eq!(doc.plain_text(craft_wordmodel::StoryRef::Body), literal);
-    assert!(elapsed < std::time::Duration::from_secs(10), "nested undefined references took {elapsed:?}");
+    // The scans and label lookups stop at the budget of eight bytes per byte of text; looking
+    // up every nested label reads about 1.6e10.
+    assert!(work <= 9 * src.len() + 8192, "{work} bytes read for {} bytes of text", src.len());
 }
 
 #[test]
@@ -660,6 +668,52 @@ fn ordered_list_keeps_start_number() {
     assert_eq!(export(&import("5. a\n6. b")).trim_end(), "5. a\n6. b");
 }
 
+#[test]
+fn nested_ordered_start_survives_two_markdown_exports() {
+    for quote in ["", "> "] {
+        let blank = quote.trim_end();
+        let source = format!("{quote}4. Parent A\n{blank}\n{quote}   8. Child start\n{quote}   9. Child next\n{quote}5. Parent B\n");
+        let first = export(&import(&source));
+        let second = export(&import(&first));
+        let boundary = format!("{quote}4. Parent A\n{blank}\n{quote}    8. Child start\n{quote}    9. Child next\n{quote}5. Parent B");
+        for md in [&first, &second] {
+            assert_eq!(md.trim_end(), boundary);
+            let rows: Vec<_> = parse(md)
+                .blocks
+                .iter()
+                .map(|block| {
+                    let FBlock::Para(p) = block else { panic!("expected a list paragraph") };
+                    let list = p.list.expect("each row remains a list item");
+                    (list.ordered, list.level, list.start, p.text())
+                })
+                .collect();
+            assert_eq!(
+                rows,
+                [
+                    (true, 0, 4, "Parent A".to_string()),
+                    (true, 1, 8, "Child start".to_string()),
+                    (true, 1, 8, "Child next".to_string()),
+                    (true, 0, 4, "Parent B".to_string()),
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn ordered_list_separator_preserves_compact_lists_and_hard_breaks() {
+    for want in [
+        "4. Parent A\n    1. Child start\n    2. Child next\n5. Parent B",
+        "4.\n    8. Child start\n    9. Child next\n5. Parent B",
+        "4. Top start\n5. Top next",
+        "4. Parent A\\\n   next line\n\n    8. Child start\n    9. Child next\n5. Parent B",
+    ] {
+        let first = export(&import(want));
+        assert_eq!(first.trim_end(), want);
+        assert_eq!(export(&import(&first)).trim_end(), want);
+    }
+}
+
 /// A list inside a block quote stays in the quote: its items were imported as quoted list
 /// paragraphs but written back without `>`, so the list moved out of the quote.
 #[test]
@@ -776,10 +830,9 @@ fn a_paragraph_of_delimiters_parses_in_linear_time() {
     // #3714: each delimiter's literal looked back for the text before it, to the start of
     // the paragraph when there was none (quadratic).
     let src = "*_".repeat(200_000);
-    let t = std::time::Instant::now();
-    let out = inl(&src);
-    // Under a second on a loaded machine; the backwards search ran past 6 minutes.
-    assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+    let (out, work) = with_work(|| inl(&src));
+    // A few stack entries and nodes per delimiter; a backwards search looks at about 2.7e10.
+    assert!(work <= 4 * src.len(), "{work} stack entries and nodes looked at for {} delimiters", src.len());
     let text: String = out.iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect();
     assert!(text.chars().all(|c| matches!(c, '*' | '_')), "only delimiters come out");
     // Literal delimiters still take the link of the text before them.
@@ -924,4 +977,108 @@ fn a_quoted_items_further_paragraph_keeps_the_list() {
     assert!(md.contains("> 2. Two") && !md.contains("> 1. Two"), "{md}");
     let html = craft_html::doc::export(&d);
     assert_eq!(html.matches("<ol").count(), 1, "one list: {html}");
+}
+
+/// A quoted list item's further paragraph after a sublist was joined to the sublist's last item.
+/// It is a paragraph of the item it is written in, and stays one when written and read again.
+#[test]
+fn a_quoted_items_paragraph_after_a_sublist_stays_in_its_item() {
+    let shape = |d: &Document| {
+        let paras = d.body.iter().filter_map(|b| b.as_para());
+        paras.map(|p| (p.text.clone(), p.props.numbering.map(|n| n.level), p.props.list_item, p.props.style.clone())).collect::<Vec<_>>()
+    };
+    let md = "> 1. Parent\n>     - Child\n>\n>       Its\n>\n>    More\\\n>    lines\n>\n>    Last\n>\n> 2. Next\n\nAfter\n";
+    let d = import(md);
+    let quote = |text: &str, level: Option<u8>, item: Option<u8>| (text.to_string(), level, item, Some("Quote".to_string()));
+    let expected = [
+        quote("Parent", Some(0), None),
+        quote("Child", Some(1), None),
+        quote("Its", None, Some(1)),
+        quote("More\nlines", None, Some(0)),
+        quote("Last", None, Some(0)),
+        quote("Next", Some(0), None),
+        ("After".to_string(), None, None, None),
+    ];
+    assert_eq!(shape(&d), expected);
+    let written = export(&d);
+    assert_eq!(written.trim_end(), md.trim_end());
+    assert_eq!(shape(&import(&written)), expected, "{written}");
+    let html = craft_html::doc::export(&d);
+    let quoted = "<blockquote><p>More<br>lines</p><p>Last</p></blockquote></li>\n<li>Next</li></ol>";
+    assert!(html.contains(&format!("<li>Child<blockquote><p>Its</p></blockquote></li></ul>{quoted}")), "{html}");
+}
+
+/// A quote in a list item was joined to the paragraph before it, a sublist's included. It stays a
+/// quote in its item, read and written, and the list goes on after it.
+#[test]
+fn a_quote_in_a_list_item_stays_a_quote_in_it() {
+    let md = "1. One\n\n   > a\\\n   > b\n   >\n   > more\n\n2. Two\n    - Sub\n\n   > c\n\n3. Three\n";
+    let d = import(md);
+    let quotes = |d: &Document| {
+        let quoted = d.body.iter().filter_map(|b| b.as_para()).filter(|p| p.props.style.as_deref() == Some("Quote"));
+        quoted.map(|p| (p.text.clone(), p.props.numbering.is_some(), p.props.list_item)).collect::<Vec<_>>()
+    };
+    let expected = ["a\nb", "more", "c"].map(|text| (text.to_string(), false, Some(0)));
+    assert_eq!(quotes(&d), expected);
+    let written = export(&d);
+    assert_eq!(written.trim_end(), md.trim_end());
+    assert_eq!(quotes(&import(&written)), expected, "{written}");
+    let html = craft_html::doc::export(&d);
+    assert!(html.contains("<li>One<blockquote><p>a<br>b</p><p>more</p></blockquote></li>\n<li>Two<ul>"), "{html}");
+    assert!(html.contains("</ul><blockquote><p>c</p></blockquote></li>\n<li>Three</li></ol>"), "{html}");
+    // Code or a heading after it isn't the quote's text.
+    for (after, text) in [("```\n   x\n   y\n   ```", "x\ny"), ("# x", "x"), ("# x\n\n   ```\n   y\n   z\n   ```", "x\ny\nz")] {
+        let d = import(&format!("1. One\n\n   > a\n\n   {after}\n\n2. Two\n"));
+        assert_eq!(quotes(&d), [("a".to_string(), false, Some(0))], "{after}");
+        let rest: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).skip(2).map(|p| (p.text.as_str(), p.props.list_item)).collect();
+        assert_eq!(rest, [(text, Some(0)), ("Two", None)], "{after}");
+        assert!(export(&d).contains("\n2. Two"), "{after}");
+    }
+}
+
+/// Whether a further paragraph's quote is around the list or in the item is for its own item to
+/// say, not for a sublist's item before it.
+#[test]
+fn a_quote_after_a_quoted_sublist_is_in_its_own_item() {
+    let para = |text: &str, kind: Kind, list: Option<u8>| {
+        let mut p = Para::new(kind);
+        p.push_text(text, &Fmt::default());
+        p.list = list.map(|level| ListInfo { ordered: level == 0, level, ..Default::default() });
+        if list.is_none() {
+            p.item = Some(0);
+            p.spacing.left = Some(36.0);
+        }
+        FBlock::Para(p)
+    };
+    let blocks = vec![para("One", Kind::Normal, Some(0)), para("Sub", Kind::Quote, Some(1)), para("More", Kind::Quote, None)];
+    let d = model::to_doc(&model::Flow { blocks, ..Default::default() });
+    let md = export(&d);
+    assert!(md.ends_with("- Sub\n\n   > More\n"), "{md}");
+    let html = craft_html::doc::export(&d);
+    assert!(html.contains("</ul><blockquote><p>More</p></blockquote></li></ol>"), "{html}");
+}
+
+/// Each unclosed `<!--` searched the rest of its paragraph for `-->` (wordcraft#5417):
+/// quadratic on a paragraph of openers, also after a comment that did close.
+#[test]
+fn a_paragraph_of_unclosed_comment_openers_parses_in_linear_time() {
+    let text_of = |out: Vec<Inline>| out.into_iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t) } else { None }).collect::<String>();
+    for before in ["", "a <!-- b --> c "] {
+        let work_for = |n: usize| {
+            let openers = "<!--".repeat(n);
+            let (out, work) = with_work(|| inl(&format!("{before}{openers}")));
+            assert_eq!(text_of(out), format!("{}{openers}", before.replace("<!-- b -->", "")), "unclosed openers stay text");
+            work
+        };
+        // Eight times the openers is about eight to eleven times the work (the tag scan's window
+        // is cut short near the end); a search of the rest of the text per opener makes it 40.
+        let (small, large) = (work_for(2_000), work_for(16_000));
+        assert!(large <= 16 * small, "{small} then {large} bytes read for 8x the openers, after {before:?}");
+    }
+    // A comment that closes still goes, before or after an unclosed opener, and the shortest
+    // forms read as before.
+    assert_eq!(text_of(inl("a <!-- b --> c <!-- d")), "a  c <!-- d");
+    assert_eq!(text_of(inl("a <!-- b <!-- c --> d")), "a  d");
+    assert_eq!(text_of(inl("a <!-->b--> c")), "a  c");
+    assert_eq!(text_of(inl("a <!---> c")), "a <!---> c");
 }

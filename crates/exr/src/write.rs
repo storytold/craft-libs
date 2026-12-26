@@ -215,6 +215,12 @@ pub(crate) fn write_scanlines_with_workers<W: Write + Seek + ?Sized>(
 /// Parts follow input order and tiles are requested left to right, then top to bottom.
 /// The output and block limits are as for [`write_scanlines`], with the uncompressed block
 /// limit applied to the nominal tile dimensions.
+///
+/// When more than one compression thread is available, tiles of a compressed part with blocks of at
+/// least 16 KiB are requested ahead of the output by up to two blocks per compression thread (at
+/// most eight) and 16 MiB of samples plus one block, so that the blocks can be compressed in
+/// parallel; after a callback error, tiles already requested but not yet written are dropped.
+/// Otherwise tiles are requested one at a time, after the previous chunk has been written.
 pub fn write_tiles<W: Write + Seek + ?Sized>(
     out: &mut W,
     display_window: Window,

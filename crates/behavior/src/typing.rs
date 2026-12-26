@@ -43,6 +43,8 @@ pub enum EscapeRule {
     /// Escape clears the text and commits the empty text; it never restores. A host passes Escape on only while
     /// the text is already empty (a search field).
     Clear,
+    /// Escape ends the run as leaving the field does: the draft commits and the field gives up focus.
+    Keep,
 }
 
 /// What typing did to the run.
@@ -136,12 +138,12 @@ impl<C: Codec> TypingRun<C> {
     }
 
     /// The draft is now `text`: characters the codec refuses and characters past the limit drop out. The `bool`
-    /// is whether the codec's `filter` dropped a character of this edit; characters past the limit do not set it.
+    /// is whether the codec's `filter_draft` dropped a character of this edit; characters past the limit do not set it.
     pub fn edit(&self, run: &mut EditRun<C::Value>, start: &C::Value, text: &str) -> (Typed<C::Value>, bool) {
         if !run.is_open() {
             run.start = start.clone();
         }
-        let mut draft: String = text.chars().filter(|c| self.codec.filter(*c)).collect();
+        let mut draft = self.codec.filter_draft(text);
         let dropped = draft.chars().count() != text.chars().count();
         if let Some(limit) = self.limit
             && let Some((at, _)) = draft.char_indices().nth(limit)
@@ -161,9 +163,18 @@ impl<C: Codec> TypingRun<C> {
     }
 
     /// Replaces the draft with the codec's normal form of the value it reads (`Codec::normalise`, as a commit
-    /// shows it); whether it read one. The run stays open, so nothing applies.
+    /// shows it); whether it read one, so the field selects it. The run stays open, so nothing applies. A draft the
+    /// codec keeps as typed (`Codec::rewrites`) is left as it is and still counts as read.
     pub fn rewrite(&self, run: &mut EditRun<C::Value>) -> bool {
         let Some(draft) = run.draft.as_deref() else { return false };
+        if !self.codec.rewrites(draft) {
+            let kept = self.codec.parse(draft, &run.start).is_ok();
+            if kept {
+                run.error = None;
+                run.rejected = None;
+            }
+            return kept;
+        }
         let Ok(value) = self.codec.parse(draft, &run.start) else { return false };
         let normal = self.codec.normalise(draft, &value);
         run.draft = Some(normal);

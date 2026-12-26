@@ -8,7 +8,7 @@ for wasm: opening a port, writing to it and waiting for the device stay with the
 | Language | Module | What it writes |
 |---|---|---|
 | HP-GL (the `IN SP PU PD` subset, also valid HP-GL/2) | `hpgl` | `IN;` `SP<n>;` then `PUx,y;` / `PDx,y,…;` per path, `PU;` `SP0;`. 40 units per mm, origin bottom-left, y flipped about the design's bottom edge. One command per line. `VS`, `FS` and `AS` after `SP` when an operation sets them; with an `hpgl::Setup`, the blade offset (`FC`), media feeds (`PG`) and band tiling. |
-| DMPL | `dmpl` | `;:` `EC1` then `Ux,y` / `Dx,y,…` per path, `U0,0`, `@`. 0.001 in units, origin bottom-left. One command per line. Experimental. |
+| DMPL | `dmpl` | `;:` `EC1` `A`, then `Ux,y` / `Dx,y,…` per path, `U0,0`, `@`. Absolute coordinates in 0.001 in units, origin bottom-left. One command per line. Experimental. |
 | GP-GL, plain | `gpgl` | `!<speed>` when set, `M<down>,<right>` / `D<down>,<right>` at 0.1 mm steps, park `M<below>,0`. Each command ends with ETX. |
 | GP-GL, Silhouette dialect | `gpgl::silhouette` | Setup preamble per generation (legacy, Cameo 3, Cameo 4 line), registration marks, `M`/`D` at 0.05 mm units, park `M<below>,0` `SO0`. Each command ends with ETX. Status, firmware-version and tool-setup queries and their reply parsers. |
 
@@ -62,8 +62,8 @@ short name (`"12x24"`).
 ## Limits
 
 Input is not trusted. A job is refused, and nothing encoded, past 64 operations
-(`MAX_OPERATIONS`), 2,000,000 points (`MAX_POINTS`), 10 passes (`MAX_PASSES`) or a 2 mm overcut
-(`MAX_OVERCUT_MM`), with an acceleration outside 1 to 10 (`MAX_ACCELERATION`), or when a
+(`MAX_OPERATIONS`), 2,000,000 points (`MAX_POINTS`) or 10 passes (`MAX_PASSES`), with an overcut
+outside 0 to 2 mm (`MAX_OVERCUT_MM`), with an acceleration outside 1 to 10 (`MAX_ACCELERATION`), or when a
 coordinate, offset or setting is not finite. The HP-GL encoder also refuses a blade offset outside
 0 to 2 mm when it sends one (`hpgl::MAX_BLADE_OFFSET_MM`), a feed or band length outside 0 to
 10,000 mm (`hpgl::MAX_FEED_MM`), more than 256 bands (`hpgl::MAX_BANDS`), and more than 2,000,000
@@ -98,8 +98,9 @@ They were not verified on hardware by this crate's authors.
   the HP-GL instruction set; how a cutter scales their values, `PG` with a feed length, and `FC`
   in the GP-GL `FC p,q` form of the GP-GL list above were not checked against a published cutter
   manual. They are experimental: test on scrap.
-- DMPL: no published manual was found for the `;:`, `EC1`, `U`/`D`, `@` framing. It is
-  experimental: test on scrap.
+- DMPL: [Summa Cutters Programmer's Guide](https://support.summa.eu/helpdesk/attachments/43536422444),
+  section 2.1, documents language selection, coordinate resolution, absolute addressing, vector
+  commands, and deselect. Hardware coverage is experimental: test on scrap.
 
 Those drivers were read as specifications only: for the facts of what a device accepts, not for
 code. No GPL code was ported or adapted; the Rust here was written from the facts, and the crate

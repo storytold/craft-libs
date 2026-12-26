@@ -558,12 +558,89 @@ fn a_groups_title_sits_under_its_body_and_the_group_ends_with_it() {
     assert!(plain.rect.top() - third.bottom() < plain.rect.height(), "the title {:?} sits directly under the body {third:?}", plain.rect);
     let launcher = fixture.by_label("Launched settings").expect("the launcher").rect;
     assert!((launcher.center().y - launched.rect.center().y).abs() <= 1.0, "the launcher {launcher:?} is on the title's line {:?}", launched.rect);
-    assert!(launcher.left() >= launched.rect.right() - 0.5, "the launcher {launcher:?} is after the title {:?}", launched.rect);
+    assert!(launcher.contains_rect(launched.rect), "the launcher {launcher:?} covers the full caption row containing {:?}", launched.rect);
+    // The ribbon's row is a group too: the title's own group is the narrowest one around it.
+    let launched_group = fixture
+        .by_role(Role::GROUP)
+        .into_iter()
+        .filter(|group| group.rect.contains(launched.rect.center()))
+        .min_by(|a, b| a.rect.width().total_cmp(&b.rect.width()))
+        .expect("the launched group");
+    assert!(
+        launcher.left() <= launched_group.rect.left() + 0.5,
+        "the launcher {launcher:?} reaches the reading start of its group {launched_group:?}"
+    );
+    assert!(launcher.right() <= launched_group.rect.right(), "the launcher {launcher:?} stays in its group {launched_group:?}");
     let foot = plain.rect.bottom().max(launcher.bottom());
     for group in
         fixture.by_role(Role::GROUP).iter().filter(|group| group.rect.contains(plain.rect.center()) || group.rect.contains(launched.rect.center()))
     {
         assert!(group.rect.bottom() <= foot + 2.0, "the group {:?} ends with its title (at {foot}), not further down the room", group.rect);
+    }
+}
+
+/// A titled group's launcher covers the caption row from edge to edge of the group's content, whichever of the body and
+/// the title is wider, in both reading directions and in a row that scrolls, whether or not its groups fit: a press on
+/// the title or on the empty start of the row runs its command once. Its icon keeps clear of a title as wide as the
+/// group.
+#[trial]
+fn a_press_anywhere_on_a_caption_row_runs_the_groups_launcher() {
+    use craft_ui::runtime::frame::take_output;
+
+    const WIDE_BODY: &str = "A control much wider than the title";
+    const LONG_TITLE: &str = "A title much wider than its body";
+    const NARROW: f32 = 300.0;
+    let scrolls = RibbonLook::default().fit(RibbonFit::Scroll);
+    let looks = [(RibbonLook::default(), 900.0), (scrolls, 900.0), (scrolls, NARROW)];
+    for (direction, (look, room)) in [Direction::Ltr, Direction::Rtl].into_iter().flat_map(|direction| looks.map(|look| (direction, look))) {
+        let mut fixture = Fixture::new(move |ui| {
+            let tabs = [RibbonTab::new(0_usize, "Home")];
+            let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+                row.group(RibbonGroup::new("body", "Body", IconId::new("list").into()).launcher(CommandRef::new("body.dialog")), |ui| {
+                    Button::new(WIDE_BODY).show(ui);
+                });
+                row.group(RibbonGroup::new("title", LONG_TITLE, IconId::new("list").into()).launcher(CommandRef::new("title.dialog")), |ui| {
+                    Button::new("One").show(ui);
+                });
+            });
+        });
+        fixture.direction(direction).room(vec2(room, 400.0)).motion(MotionMode::Reduced).settle();
+        let shapes = fixture.frame_shapes();
+        let mut groups = vec![("Body", "body.dialog"), (LONG_TITLE, "title.dialog")];
+        if room == NARROW {
+            groups.truncate(1);
+            let past = fixture.by_label(&format!("{LONG_TITLE} settings")).expect("its launcher").rect;
+            assert!(past.left() < 0.0 || past.right() > room, "the row overflows its {room} points: {past:?}");
+        }
+        for (title, command) in groups {
+            let caption = fixture.texts().iter().find(|run| run.text == title).expect("the title shows").rect;
+            let launcher = fixture.by_label(&format!("{title} settings")).expect("the launcher").rect;
+            if title == LONG_TITLE {
+                assert!(launcher.width() >= caption.width() + 2.0 * launcher.height() - 0.5, "{launcher:?} keeps its icon's room beside {caption:?}");
+            } else {
+                let body = fixture.by_label(WIDE_BODY).expect("the body").rect;
+                assert!(
+                    (launcher.left() - body.left()).abs() <= 0.5 && (launcher.right() - body.right()).abs() <= 0.5,
+                    "the launcher {launcher:?} spans the content {body:?}"
+                );
+            }
+            let icon = shapes
+                .iter()
+                .filter(|shape| !matches!(shape, egui::Shape::Text(_)))
+                .map(egui::Shape::visual_bounding_rect)
+                .filter(|rect| rect.is_positive() && launcher.expand(1.0).contains_rect(*rect))
+                .reduce(|all, rect| all.union(rect))
+                .expect("the launcher's icon paints");
+            let clear = if direction.is_rtl() { icon.right() <= caption.left() } else { icon.left() >= caption.right() };
+            assert!(clear, "{direction:?}: the icon {icon:?} is past the reading end of the title {caption:?}");
+            let start = if direction.is_rtl() { launcher.right() - 2.0 } else { launcher.left() + 2.0 };
+            for at in [caption.center(), Pos2::new(start, launcher.center().y)] {
+                let _ = take_output(fixture.ctx());
+                fixture.click_at(at).settle();
+                let fired: Vec<_> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command).collect();
+                assert_eq!(fired, vec![CommandRef::new(command)], "{direction:?}: a press at {at:?} on {title} runs its launcher once");
+            }
+        }
     }
 }
 
@@ -1115,4 +1192,164 @@ fn card_ribbon_context_menu_opens_from_margin_and_row_with_consistent_anchor() {
         (margin_at.x - row_at.x).abs() < 0.5 && (margin_at.y - row_at.y).abs() < 0.5,
         "both anchor on the outer Region rect: {margin_at:?} vs {row_at:?}"
     );
+}
+
+/// The ribbon's own record locates commands that show in its
+/// scrolling row, without substituting a holder for a hidden control.
+/// Multiple settled layouts and real scroll steps are needed to check
+/// geometry throughout the ribbon's transition, rather than one frame.
+#[trial]
+fn ribbon_command_hit_rects_follow_scrolling_and_resizing() {
+    fn command(label: &str) -> CommandRef {
+        if matches!(label, "One1" | "One2") { CommandRef::new("trial.shared") } else { CommandRef::new(format!("trial.{label}")) }
+    }
+
+    let controls: Controls = Rc::new(RefCell::new(None));
+    let out = controls.clone();
+
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().fit(RibbonFit::Scroll);
+
+        let shown = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            for (key, labels) in &FIVE {
+                row.group(RibbonGroup::new(*key, *key, IconId::new("list").into()), |ui| {
+                    for label in labels {
+                        Button::new(*label).command(command(label)).arrangement(Arrangement::Stacked).show(ui);
+                    }
+                });
+            }
+        });
+
+        if let Some(recorded) = shown.controls {
+            *out.borrow_mut() = Some(recorded);
+        }
+    });
+
+    let query = |fixture: &Fixture, label: &str| {
+        controls.borrow().as_ref().expect("the ribbon records its controls").command_hit_rects(fixture.ctx(), &command(label))
+    };
+
+    // The full row exposes both instances of the shared command.
+    fixture.room(vec2(2000.0, 300.0));
+    fixture.settle();
+
+    let shared = query(&fixture, "One1");
+
+    assert_eq!(shared.len(), 2, "COMMAND_QUERY: both controls bound to the command are returned",);
+
+    assert_ne!(shared[0], shared[1], "distinct controls keep separate geometry",);
+
+    assert!(shared.iter().all(|rect| rect.is_positive()));
+
+    let last = query(&fixture, "Five3");
+
+    assert_eq!(last.len(), 1);
+    assert!(last[0].is_positive());
+
+    assert!(query(&fixture, "missing").is_empty(), "COMMAND_QUERY: an unrecorded command has no geometry",);
+
+    // Narrow the window until the last group is outside the clip.
+    fixture.room(vec2(420.0, 300.0));
+    fixture.settle();
+
+    assert!(fixture.by_label("Scroll ribbon right").is_some(), "the ribbon genuinely overflows",);
+
+    assert!(painted(&fixture, "One1"));
+    assert!(!query(&fixture, "One1").is_empty());
+
+    assert!(!painted(&fixture, "Five3"));
+    assert!(query(&fixture, "Five3").is_empty(), "COMMAND_QUERY: a hidden command is not a click target",);
+
+    // Use the real ribbon scroll controls to reach the last group.
+    scroll_to_end(&mut fixture);
+
+    assert!(fixture.by_label("Scroll ribbon right").is_none(), "the ribbon has reached its end",);
+
+    assert!(painted(&fixture, "Five3"));
+
+    let last = query(&fixture, "Five3");
+
+    assert_eq!(last.len(), 1, "the newly revealed command has a hit rectangle",);
+
+    assert!(last[0].is_positive());
+
+    assert!(last[0].left() >= 0.0 && last[0].right() <= 420.0, "the returned rectangle is inside the window: {:?}", last[0],);
+
+    // Command-bound controls dispatch their command instead
+    // of reporting an ordinary clicked response.
+    use craft_ui::runtime::commands::FireSource;
+    use craft_ui::runtime::frame::take_output;
+
+    let _ = take_output(fixture.ctx());
+
+    let at = last[0].center();
+
+    println!("COMMAND_CLICK | rect={:?} at={at:?}", last[0]);
+
+    fixture.click_at(at).settle();
+
+    let fired: Vec<_> = take_output(fixture.ctx()).fired.into_iter().map(|fired| (fired.command, fired.source)).collect();
+
+    println!("COMMAND_DISPATCH | {fired:?}");
+
+    assert_eq!(fired, vec![(command("Five3"), FireSource::Pointer)], "COMMAND_DISPATCH: the reported rectangle fires its own command once",);
+
+    // Enlarging the room restores the commands' geometry.
+    fixture.room(vec2(2000.0, 300.0));
+    fixture.settle();
+
+    assert_eq!(query(&fixture, "One1").len(), 2);
+    assert_eq!(query(&fixture, "Five3").len(), 1);
+}
+
+/// The group row's height in the latest frame for `look`.
+fn row_height(look: RibbonLook) -> f32 {
+    let height = Rc::new(Cell::new(f32::NAN));
+    let seen = height.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let out = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            row.group(RibbonGroup::new("g", "Group", IconId::new("list").into()), |ui| {
+                Button::new("One").arrangement(Arrangement::Stacked).show(ui);
+            });
+        });
+        seen.set(out.row.map_or(f32::NAN, |row| row.height()));
+    });
+    fixture.room(vec2(600.0, 300.0));
+    fixture.settle();
+    height.get()
+}
+
+/// #7680: the app look restores v0.18.1's 64-point body + 18-point label + 6-point frame, and the two fields are
+/// independent of the body.
+#[trial]
+fn a_ribbon_look_can_restore_the_v018_body_and_label_height() {
+    let default = row_height(RibbonLook::new(32, 17).arrow(10).row(20).tabs(3).body(RibbonBody::Band));
+    let old = row_height(RibbonLook::new(32, 17).arrow(10).row(20).tabs(3).body(RibbonBody::Band).row_pad(6).title(18));
+    let pad_only = row_height(RibbonLook::new(32, 17).arrow(10).row(20).tabs(3).body(RibbonBody::Band).row_pad(6));
+    let title_only = row_height(RibbonLook::new(32, 17).arrow(10).row(20).tabs(3).body(RibbonBody::Band).title(18));
+    assert!((default - 78.0).abs() < 0.5, "the framework look is 64 body + 14 caption line: {default}");
+    assert!((old - 94.0).abs() < 0.5, "v0.18.1 is 64 + 18 + 2 x 6: {old}");
+    assert!((pad_only - 90.0).abs() < 0.5, "pad without the old label is 64 + 14 + 12: {pad_only}");
+    assert!((title_only - 82.0).abs() < 0.5, "label without the frame is 64 + 18: {title_only}");
+}
+
+/// #7680: a minimised ribbon shows no group row, so it reports none.
+#[trial]
+fn a_minimised_ribbon_reports_no_group_row() {
+    let output_row: Rc<Cell<Option<egui::Rect>>> = Rc::new(Cell::new(None));
+    let seen = output_row.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let out = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).minimised(Bind::given(true)).show(ui, |row, _| {
+            row.group(RibbonGroup::new("g", "Group", IconId::new("list").into()), |ui| {
+                Button::new("One").show(ui);
+            });
+        });
+        seen.set(out.row);
+    });
+    fixture.room(vec2(600.0, 300.0));
+    fixture.settle();
+    assert!(output_row.get().is_none(), "a minimised ribbon shows no group row: {:?}", output_row.get());
 }

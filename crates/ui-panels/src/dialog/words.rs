@@ -44,6 +44,12 @@ craft_ui::words! {
         recovery_recover: "recovery.recover" = "Recover";
         recovery_discard: "recovery.discard" = "Discard";
         recovery_protected: "recovery.protected" = "Password-protected";
+        /// The session list's answer that keeps every copy for later.
+        recovery_later: "recovery.later" = "Not Now";
+        /// The heading of the session list.
+        recovery_sessions: count "recovery.sessions" = "{n} session has unsaved changes:" | "{n} sessions have unsaved changes:";
+        /// One row of the session list: `{name}` is the document and `{age}` when it was autosaved ("5 minutes ago").
+        recovery_session: template "recovery.session" = "{name} — {age}";
         job_progress_hide: "jobProgress.hide" = "Continue in Background";
         // full-window parts
         full_window_title_zoom: template "fullWindowTitle.zoomed" = "{name} ({subject}, {zoom})";

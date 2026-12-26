@@ -19,7 +19,7 @@ craft_ui::words! {
     /// The words of the appearance page.
     pub struct AppearanceWords {
         appearance: "appearancePage.appearance" = "Appearance";
-        mode: "appearancePage.mode" = "Appearance Mode";
+        mode: "appearancePage.appearanceMode" = "Appearance Mode";
         mode_system: "appearancePage.modeSystem" = "Sync with system";
         mode_dark: "appearancePage.modeDark" = "Dark";
         mode_light: "appearancePage.modeLight" = "Light";
@@ -109,7 +109,7 @@ pub struct AppearancePage<'a> {
 }
 
 impl<'a> AppearancePage<'a> {
-    /// The page over the suite `suite` (from [`SuiteClient::view`]), editing `draft`.
+    /// The page over the suite `suite` (from [`SuiteClient::app_view`]), editing `draft`.
     pub fn new(suite: &'a SuiteView, draft: Bind<'a, SelectionChange>) -> Self {
         AppearancePage { suite, draft, favorites: &[], can_favorite: true, size: true, text_size: true, contrast: true, system_dark: false }
     }

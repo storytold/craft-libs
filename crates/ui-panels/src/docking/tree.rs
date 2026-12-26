@@ -27,8 +27,10 @@ type DockWidthFn<'a, P> = dyn Fn(&[Column<P>]) -> f32 + 'a;
 pub struct FrameRules<'a, P> {
     limits: &'a dyn Fn(&P) -> SizeLimits,
     dock_width: Option<&'a DockWidthFn<'a, P>>,
+    dock_claim_width: Option<&'a dyn Fn(DockEdge) -> Option<f32>>,
     stripless: Option<&'a dyn Fn(&P) -> bool>,
     dock_gap: Option<f32>,
+    docks_over: bool,
 }
 
 impl<P> Clone for FrameRules<'_, P> {
@@ -43,13 +45,22 @@ impl<'a, P> FrameRules<'a, P> {
     /// Rules with the panels' `limits`. A dock is as wide as its columns' stored widths (the dock column width for
     /// a column without one) until a `dock_width` says otherwise, and every panel has a strip.
     pub fn new(limits: &'a dyn Fn(&P) -> SizeLimits) -> Self {
-        FrameRules { limits, dock_width: None, stripless: None, dock_gap: None }
+        FrameRules { limits, dock_width: None, dock_claim_width: None, stripless: None, dock_gap: None, docks_over: false }
     }
 
     /// The room between a dock and the node beside it, in place of the dividers' gap (`DockSizes::dock_gap`).
     #[must_use]
     pub fn dock_gap(mut self, gap: f32) -> Self {
         self.dock_gap = Some(gap);
+        self
+    }
+
+    /// Docks lie over the node beside them instead of taking room from it: that node keeps the whole rect, as revealed
+    /// docks do over a body-only window's canvas. Where one canvas (a [`stripless`](Self::stripless) group) has other
+    /// groups beside it, they lie over it as well, between the docks, and the canvas has the whole tree's rect.
+    #[must_use]
+    pub fn docks_over(mut self) -> Self {
+        self.docks_over = true;
         self
     }
 
@@ -60,11 +71,44 @@ impl<'a, P> FrameRules<'a, P> {
         self
     }
 
+    /// The width each dock reserves for the panels that are already visible before an edge reveal.
+    /// A revealed dock still draws at its usual width. Use zero if the entire dock is transient;
+    /// `None` keeps the ordinary layout for that side.
+    #[must_use]
+    pub fn dock_claim_width(mut self, claim: &'a dyn Fn(DockEdge) -> Option<f32>) -> Self {
+        self.dock_claim_width = Some(claim);
+        self
+    }
+
     /// The panels that draw no strip when alone in a group.
     #[must_use]
     pub fn stripless(mut self, stripless: &'a dyn Fn(&P) -> bool) -> Self {
         self.stripless = Some(stripless);
         self
+    }
+
+    /// `panels` is a canvas alone in its group.
+    fn is_stripless(&self, panels: &[P]) -> bool {
+        matches!(panels, [panel] if self.stripless.is_some_and(|stripless| stripless(panel)))
+    }
+
+    /// The groups under `node` outside every dock: how many are a canvas and how many are not.
+    fn groups_of(&self, node: &Node<P>) -> (usize, usize) {
+        match node {
+            Node::Split { first, second, .. } => {
+                let (a, b) = (self.groups_of(first), self.groups_of(second));
+                (a.0 + b.0, a.1 + b.1)
+            }
+            Node::Dock { .. } => (0, 0),
+            Node::Tabs { panels, .. } if self.is_stripless(panels) => (1, 0),
+            _ => (0, 1),
+        }
+    }
+
+    /// Whether the groups beside the canvas under `node` lie over it as the docks do: with
+    /// [`docks_over`](Self::docks_over), around one canvas.
+    pub fn groups_over(&self, node: &Node<P>) -> bool {
+        self.docks_over && matches!(self.groups_of(node), (1, 1..))
     }
 
     fn dock_width_of(&self, columns: &[Column<P>], default: f32) -> f32 {
@@ -138,6 +182,13 @@ pub fn frames<'a, P>(root: &'a Node<P>, rect: Rect, sizes: &DockSizes, rules: &F
     let flow = Flow::new(rect, rtl);
     let mut out = Frames::default();
     sizer.collect(root, rect, &mut Vec::new(), &mut out);
+    if rules.groups_over(root) {
+        for group in &mut out.groups {
+            if matches!(group.node, Node::Tabs { panels, .. } if rules.is_stripless(panels)) {
+                group.rect = rect;
+            }
+        }
+    }
     for group in &mut out.groups {
         group.rect = flow.to_physical(group.rect);
     }
@@ -169,6 +220,19 @@ pub fn drag_range<P>(root: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &Fram
 /// Whether every divider across `axis` along a side of the group at `group` can travel `DROP_MARGIN` both ways.
 pub fn frees<P>(root: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>, group: Rect, axis: Axis) -> bool {
     Sizer { rules, sizes }.frees((root, rect), group, axis)
+}
+
+/// Whether the split at `root` fits both its children in `rect` at their least sizes: their least extents along its
+/// axis with the divider between them, and the second child's least extent across it. A root that is no split fits.
+pub fn pair_fits<P>(root: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>) -> bool {
+    let Node::Split { axis, second, .. } = root else { return true };
+    let sizer = Sizer { rules, sizes };
+    let (whole, second) = (sizer.bounds(root), sizer.bounds(second));
+    let across = match axis {
+        Axis::X => Axis::Y,
+        _ => Axis::X,
+    };
+    along(whole.min, *axis) <= extent(rect, *axis) && along(second.min, across) <= extent(rect, across)
 }
 
 /// Writes `sizes` (from `drag_sizes`) into the splits of `root`.
@@ -298,7 +362,15 @@ impl<P> Sizer<'_, '_, P> {
     }
 
     fn stripless(&self, panels: &[P]) -> bool {
-        matches!(panels, [panel] if self.rules.stripless.is_some_and(|stripless| stripless(panel)))
+        self.rules.is_stripless(panels)
+    }
+
+    fn dock_claim(&self, side: DockEdge) -> Option<f32> {
+        self.rules.dock_claim_width.and_then(|width| width(side)).filter(|width| width.is_finite() && *width >= 0.0)
+    }
+
+    fn dock_gap(&self, claim: Option<f32>) -> f32 {
+        if claim == Some(0.0) { 0.0 } else { self.rules.dock_gap.unwrap_or(self.sizes.gap) }
     }
 
     /// The size policy of a subtree.
@@ -306,9 +378,20 @@ impl<P> Sizer<'_, '_, P> {
         let sizes = self.sizes;
         let bound = SizeLimits::BOUND;
         match node {
-            Node::Dock { columns, .. } => {
-                let width = self.rules.dock_width_of(columns, sizes.column);
-                Bounds { min: vec2(width.clamp(sizes.least_pane, bound), sizes.least_pane), max: OPEN_MAX }
+            Node::Dock { side, columns, .. } => {
+                let claim = self.dock_claim(*side);
+                let min = match claim {
+                    Some(0.0) => Vec2::ZERO,
+                    // A dock that keeps part of its width reserves it as its resting layout does, at least a pane.
+                    Some(width) => vec2(width.clamp(sizes.least_pane, bound), sizes.least_pane),
+                    None => {
+                        let width = self.rules.dock_width_of(columns, sizes.column);
+                        vec2(width.clamp(sizes.least_pane, bound), sizes.least_pane)
+                    }
+                };
+                // A dock that keeps no width is not there for its split: it lifts no sibling's maximum width.
+                let max = if claim == Some(0.0) { vec2(0.0, bound) } else { OPEN_MAX };
+                Bounds { min, max }
             }
             // A group is as large as its largest panel allows: a panel without a maximum lifts the maximum of
             // the panels it joins.
@@ -344,7 +427,10 @@ impl<P> Sizer<'_, '_, P> {
             }
             Node::Split { axis, first, second, .. } => {
                 let (a, b) = (self.bounds(first), self.bounds(second));
-                let gap = if *axis == Axis::X && (is_dock(first) || is_dock(second)) { self.rules.dock_gap.unwrap_or(sizes.gap) } else { sizes.gap };
+                let gap = match (axis, &**first, &**second) {
+                    (Axis::X, Node::Dock { side, .. }, _) | (Axis::X, _, Node::Dock { side, .. }) => self.dock_gap(self.dock_claim(*side)),
+                    _ => sizes.gap,
+                };
                 let (min, max) = match axis {
                     Axis::X => (vec2(a.min.x + b.min.x + gap, a.min.y.max(b.min.y)), vec2(a.max.x + b.max.x + gap, a.max.y.min(b.max.y))),
                     _ => (vec2(a.min.x.max(b.min.x), a.min.y + b.min.y + gap), vec2(a.max.x.min(b.max.x), a.max.y + b.max.y + gap)),
@@ -365,17 +451,34 @@ impl<P> Sizer<'_, '_, P> {
 
     /// The rects of a dock and of the node beside it in `rect`.
     fn dock_cells(&self, edge: DockEdge, columns: &[Column<P>], other: &Node<P>, rect: Rect) -> (Rect, Rect) {
-        let gap = self.rules.dock_gap.unwrap_or(self.sizes.gap);
+        let claim = self.dock_claim(edge);
+        let gap = self.dock_gap(claim);
         let room = (rect.width() - gap - self.bounds(other).min.x).clamp(0.0, rect.width());
-        let width = self.rules.dock_width_of(columns, self.sizes.column).clamp(0.0, room);
+        let natural = self.rules.dock_width_of(columns, self.sizes.column);
+        if self.rules.docks_over {
+            let width = natural.clamp(0.0, room);
+            let dock = match edge {
+                DockEdge::End => Rect::from_min_max(pos2(rect.right() - width, rect.top()), rect.max),
+                _ => Rect::from_min_max(rect.min, pos2(rect.left() + width, rect.bottom())),
+            };
+            // Groups that lie over the canvas too keep their place beside the dock (`frames` gives the canvas the room).
+            let rest = match edge {
+                _ if !self.rules.groups_over(other) => rect,
+                DockEdge::End => rect.with_max_x((dock.left() - gap).max(rect.left())),
+                _ => rect.with_min_x((dock.right() + gap).min(rect.right())),
+            };
+            return (dock, rest);
+        }
+        let reserved = claim.unwrap_or(natural).clamp(0.0, room);
+        let shown = claim.map_or(reserved, |_| natural.clamp(0.0, rect.width()).max(reserved));
         match edge {
             DockEdge::End => (
-                Rect::from_min_max(pos2(rect.right() - width, rect.top()), rect.max),
-                Rect::from_min_max(rect.min, pos2((rect.right() - width - gap).max(rect.left()), rect.bottom())),
+                Rect::from_min_max(pos2(rect.right() - shown, rect.top()), rect.max),
+                Rect::from_min_max(rect.min, pos2((rect.right() - reserved - gap).max(rect.left()), rect.bottom())),
             ),
             _ => (
-                Rect::from_min_max(rect.min, pos2(rect.left() + width, rect.bottom())),
-                Rect::from_min_max(pos2((rect.left() + width + gap).min(rect.right()), rect.top()), rect.max),
+                Rect::from_min_max(rect.min, pos2(rect.left() + shown, rect.bottom())),
+                Rect::from_min_max(pos2((rect.left() + reserved + gap).min(rect.right()), rect.top()), rect.max),
             ),
         }
     }

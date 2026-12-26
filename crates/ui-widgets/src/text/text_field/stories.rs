@@ -3,10 +3,10 @@
 use super::TextField;
 use crate::contract::LabelScheme;
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing, Validity};
-use crate::display::{Shade, Text};
+use crate::display::{Elide, Shade, Text};
 use crate::form::{Field, FieldGroup};
 use crate::layout_components::Stack;
-use crate::primitives::{Completer, Completion, IconSpec, SubmitKey};
+use crate::primitives::{Completer, Completion, IconSpec, LineBreak, LineBreaks, SubmitKey};
 use crate::runtime::env::Message;
 use crate::style::TypeRole;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
@@ -18,6 +18,17 @@ use std::ops::Range;
 const SIZES: [(&str, ControlSize); 2] = [("Sm", ControlSize::Sm), ("Md", ControlSize::Md)];
 const LAYER_LONG: &str = "A layer name long enough to scroll inside the field while the caret moves along it";
 const LONG: &str = "A name that runs on well past the end of the field, so the field scrolls its text under the caret";
+const PATH: &str = "/srv/projects/Brick Wall/Exports/brick_wall_basecolor.png";
+
+#[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never)]
+fn text_field_keeps_on_escape(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    TextField::new("Name", data.bind("keeps", String::from("Layer"))).escape_keeps().show(ui).into()
+}
+
+#[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never)]
+fn text_field_grows_from_one_row(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    TextField::new("Notes", data.bind("growing", String::new())).lines(1).max_lines(4).show(ui).into()
+}
 
 /// A row of the states story, in the group's inspector rows.
 fn row(label: &'static str) -> Field<'static> {
@@ -74,6 +85,12 @@ fn text_field_heading(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(TextField<'static, PlainText>, covers = [LongText], drive = Drive::Never)]
 fn text_field_long(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     TextField::new("Name", data.bind("long", LONG.to_owned())).show(ui).into()
+}
+
+/// An output path in a narrow field: at rest the start is cut so the file name stays; editing shows the whole path.
+#[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never, title = "Start-elided field")]
+fn text_field_start_elided(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    TextField::new("Output path", data.bind("path", PATH.to_owned())).elide(Elide::Start).width_chars(16).show(ui).into()
 }
 
 #[story(TextField<'static, PlainText>, covers = [Mixed], drive = Drive::Never)]
@@ -214,6 +231,51 @@ fn text_field_tab_reports(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             *last = String::from(if forward { "Tab" } else { "Shift+Tab" });
         }
         Text::new(format!("Last key: {last}")).shade(Shade::Muted).show(ui);
+        field
+    });
+    shown.inner.map(StoryOutput::from).unwrap_or_default()
+}
+
+/// The lines a recalling field steps through, oldest first.
+const RECALLED: [&str; 3] = ["play", "loop 4", "tempo 128"];
+
+/// A command line that recalls earlier lines: Up takes the line before the one shown, Down the one after, and the
+/// caret never moves for them; Tab stays in the field and is reported too (`tab_reports` beside `up_down_reports`).
+#[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never)]
+fn text_field_recalls_lines(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ((line, line_at), (at, _)) = data.pair_at(("line", String::new()), ("recalled", RECALLED.len()));
+    let shown = Stack::new().show(ui, |ui, _| {
+        let field = TextField::new("Command", line_at.bind(&mut *line)).tab_reports().up_down_reports().show(ui);
+        // `at` is the index of the recalled line shown, or the length for the fresh line past the newest.
+        match field.up_down {
+            Some(true) if *at > 0 => *at -= 1,
+            Some(false) if *at < RECALLED.len() => *at += 1,
+            _ => {}
+        }
+        if field.up_down.is_some() {
+            *line = RECALLED.get(*at).map_or_else(String::new, |recalled| (*recalled).to_owned());
+        }
+        let readout = if *at < RECALLED.len() { format!("Recalled line {} of {}", *at + 1, RECALLED.len()) } else { String::from("New line") };
+        Text::new(readout).shade(Shade::Muted).show(ui);
+        field
+    });
+    shown.inner.map(StoryOutput::from).unwrap_or_default()
+}
+
+/// One line of a document of lines: Enter, Backspace at the start and a paste with a line break are left to the host,
+/// and the readout shows the last one the field reported.
+#[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never)]
+fn text_field_document_line(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ((line, line_at), (last, _)) = data.pair_at(("line", "INT. KITCHEN - NIGHT".to_owned()), ("last", String::from("none")));
+    let shown = Stack::new().show(ui, |ui, _| {
+        let field = TextField::new("Line", line_at.bind(&mut *line)).line_breaks(LineBreaks::Host).show(ui);
+        match &field.line_break {
+            Some(LineBreak::Split { at, .. }) => *last = format!("Split at byte {at}"),
+            Some(LineBreak::JoinPrevious) => *last = String::from("Join with the line before"),
+            Some(LineBreak::Paste { selection, .. }) => *last = format!("Paste of lines over bytes {}..{}", selection.start, selection.end),
+            Some(_) | None => {}
+        }
+        Text::new(format!("Last break: {last}")).shade(Shade::Muted).show(ui);
         field
     });
     shown.inner.map(StoryOutput::from).unwrap_or_default()

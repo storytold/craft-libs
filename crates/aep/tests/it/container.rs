@@ -13,6 +13,7 @@ mod effects;
 mod effects_batch4;
 mod effects_batch5;
 mod effects_exposure;
+mod footage_old_alias;
 mod header;
 mod keyframes;
 mod layer_switches;

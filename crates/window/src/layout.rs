@@ -2,7 +2,7 @@
 //! functions over strings; the file reads at the bottom are thin.
 
 use crate::{
-    Layout,
+    Layout, Prefix,
     policy::{CaptionFamily, Decision, Frame, Os},
 };
 
@@ -85,6 +85,12 @@ fn parse_or_default(text: Option<&str>, kind: DesktopKind) -> Layout {
     text.map(Layout::parse).filter(Layout::is_usable).unwrap_or_else(|| default_layout(kind))
 }
 
+/// The usable layout `<PREFIX>_CAPTION_LAYOUT` names, read as the frame decision reads it: from
+/// `CRAFT_CAPTION_LAYOUT` when the prefix's variable is unset.
+fn caption_override(prefix: Prefix, var: impl Fn(&str) -> Option<String>) -> Option<Layout> {
+    var(&prefix.caption_layout_var()).or_else(|| var(&Prefix::default().caption_layout_var())).as_deref().map(Layout::parse).filter(Layout::is_usable)
+}
+
 /// The layout `kind` uses, read from the desktop's files (`kwinrc` on KDE, GTK's `settings.ini`
 /// elsewhere). GNOME's comes from `gsettings`, then GTK's `settings.ini`, then Close only.
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
@@ -122,6 +128,14 @@ pub(crate) fn read_layout(kind: DesktopKind, var: &dyn Fn(&str) -> Option<String
 /// A value that names no usable button gives the desktop's default (Close only on GNOME, all
 /// three elsewhere).
 ///
+/// [`LayoutWatch::set_gnome`] and [`LayoutWatch::on_focus`] do not change an empty caption layout
+/// (a tool window's) or a caption layout that a `<PREFIX>_CAPTION_LAYOUT` override set.
+/// [`LayoutWatch::new`] compares the decision's layout with every layout an override has set in a
+/// [`crate::policy::decide_for`] call in this process, so in a process that decides frames with
+/// two prefixes, a window whose desktop layout equals the other prefix's override keeps it too.
+/// [`LayoutWatch::new_with_prefix`] compares it with the layout `<PREFIX>_CAPTION_LAYOUT` names, or
+/// `CRAFT_CAPTION_LAYOUT` when the prefix's variable is unset.
+///
 /// ```ignore
 /// let mut layouts = LayoutWatch::new(&decision);
 /// // Each frame, with the app's one `craft_platform::appearance::Watcher`:
@@ -142,24 +156,45 @@ pub struct LayoutWatch {
     /// GNOME's `button-layout` as the platform watcher last reported it.
     gnome: Option<String>,
     current: Layout,
+    /// Whether the integrated caption layout matches an override.
+    explicit: bool,
 }
 
 impl LayoutWatch {
-    /// Start from `decision`: its desktop, and its caption layout when the app draws the frame.
-    /// For any other frame the desktop's layout is read now (on GNOME with `gsettings`, bounded
-    /// at 500 ms), so a later switch to the app's bar has one.
+    /// Start with the decision's integrated caption layout, or read the desktop layout for a native
+    /// or inset frame. On GNOME the desktop read uses `gsettings` for up to 500 ms. The watch preserves
+    /// an integrated layout if it matches any caption layout override applied in this process.
     pub fn new(decision: &Decision) -> Self {
+        Self::with_overrides(decision, &crate::policy::applied_caption_layouts())
+    }
+
+    /// Start with the same layout as [`LayoutWatch::new`]. The watch preserves a usable integrated layout
+    /// if it matches `<PREFIX>_CAPTION_LAYOUT`, or `CRAFT_CAPTION_LAYOUT` when the prefix's variable is unset.
+    pub fn new_with_prefix(decision: &Decision, prefix: Prefix) -> Self {
+        let override_layout = caption_override(prefix, |key| std::env::var(key).ok());
+        Self::with_overrides(decision, override_layout.as_slice())
+    }
+
+    fn with_overrides(decision: &Decision, overrides: &[Layout]) -> Self {
         let os = Os::current();
+        Self::from_decision(os, decision, overrides, &|kind| crate::policy::desktop_layout(os, kind))
+    }
+
+    /// The watch for `decision` on `os`. A caption layout equal to one of `overrides` stays as it is; `desktop` reads
+    /// the desktop's layout for a frame the app does not draw.
+    fn from_decision(os: Os, decision: &Decision, overrides: &[Layout], desktop: &dyn Fn(DesktopKind) -> Layout) -> Self {
         let kind = decision.desktop.kind;
-        let read = match &decision.frame {
-            Frame::Integrated(captions) => captions.layout.clone(),
-            Frame::Native | Frame::Inset(_) => crate::policy::desktop_layout(os, kind),
-        };
-        Self::with(os, kind, read)
+        match &decision.frame {
+            Frame::Integrated(captions) => {
+                let explicit = !captions.is_empty() && overrides.contains(&captions.layout);
+                Self { explicit, ..Self::with(os, kind, captions.layout.clone()) }
+            }
+            Frame::Native | Frame::Inset(_) => Self::with(os, kind, desktop(kind)),
+        }
     }
 
     fn with(os: Os, kind: DesktopKind, read: Layout) -> Self {
-        Self { os, kind, current: read.clone(), read, gnome: None }
+        Self { os, kind, current: read.clone(), read, gnome: None, explicit: false }
     }
 
     /// The layout to draw the caption buttons in.
@@ -170,7 +205,7 @@ impl LayoutWatch {
     /// Take GNOME's `button-layout` from `craft_platform::appearance::Watcher::button_layout`.
     /// Only GNOME follows it; `None` keeps the startup layout. Returns whether the layout changed.
     pub fn set_gnome(&mut self, value: Option<&str>) -> bool {
-        if self.gnome.as_deref() == value {
+        if self.explicit || !self.read.is_usable() || self.gnome.as_deref() == value {
             return false;
         }
         self.gnome = value.map(str::to_owned);
@@ -194,7 +229,7 @@ impl LayoutWatch {
 
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
     fn refresh_with(&mut self, var: &dyn Fn(&str) -> Option<String>) -> bool {
-        if self.os != Os::Linux || self.kind == DesktopKind::Gnome {
+        if self.explicit || !self.read.is_usable() || self.os != Os::Linux || self.kind == DesktopKind::Gnome {
             return false;
         }
         self.read = read_layout(self.kind, var);
@@ -248,4 +283,128 @@ fn read_config(var: &dyn Fn(&str) -> Option<String>, relative: &str) -> Option<S
     // Config files are small; the cap keeps a stray huge file from stalling startup.
     std::fs::File::open(config.join(relative)).ok()?.take(1 << 20).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::{Captions, Desktop};
+
+    fn decision(kind: DesktopKind, layout: &str) -> Decision {
+        Decision {
+            frame: Frame::Integrated(Captions { family: family(kind, None), layout: Layout::parse(layout) }),
+            overridden: None,
+            desktop: Desktop { kind, ssd: None, gtk_theme: None, icon_theme: None },
+        }
+    }
+
+    /// The decision's caption layout: the override `decide_for` applied.
+    const DECIDED: &str = "close,minimize:";
+
+    fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |key: &str| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| (*v).to_owned())
+    }
+
+    /// A watch for a decision whose caption layout is [`DECIDED`], made by the app with prefix `TESTCRAFT`, in the
+    /// environment `pairs`.
+    fn watch_in(kind: DesktopKind, pairs: &'static [(&'static str, &'static str)]) -> LayoutWatch {
+        let override_layout = caption_override(Prefix::new("TESTCRAFT"), env(pairs));
+        LayoutWatch::from_decision(Os::Linux, &decision(kind, DECIDED), override_layout.as_slice(), &default_layout)
+    }
+
+    const NOT_OVERRIDDEN: [&[(&str, &str)]; 4] = [
+        &[],
+        &[("TESTCRAFT_CAPTION_LAYOUT", "appmenu:")],
+        &[("TESTCRAFT_CAPTION_LAYOUT", "minimize:close")],
+        &[("TESTCRAFT_CAPTION_LAYOUT", ""), ("CRAFT_CAPTION_LAYOUT", DECIDED)],
+    ];
+
+    #[test]
+    fn the_shared_variable_counts_when_the_app_variable_is_unset() {
+        let mut watch = watch_in(DesktopKind::Gnome, &[("CRAFT_CAPTION_LAYOUT", DECIDED)]);
+        assert!(!watch.set_gnome(Some("appmenu:minimize,maximize,close")));
+        assert_eq!(watch.layout(), &Layout::parse(DECIDED));
+    }
+
+    #[test]
+    fn caption_override_reads_the_shared_variable_only_when_the_app_variable_is_unset() {
+        let app = Prefix::new("TESTCRAFT");
+        assert_eq!(caption_override(app, env(&[("CRAFT_CAPTION_LAYOUT", "close:")])), Some(Layout::parse("close:")));
+        assert_eq!(
+            caption_override(app, env(&[("TESTCRAFT_CAPTION_LAYOUT", ":minimize,close"), ("CRAFT_CAPTION_LAYOUT", "close:")])),
+            Some(Layout::parse(":minimize,close"))
+        );
+        assert_eq!(caption_override(app, env(&[("TESTCRAFT_CAPTION_LAYOUT", ""), ("CRAFT_CAPTION_LAYOUT", "close:")])), None);
+        assert_eq!(caption_override(app, env(&[])), None);
+    }
+
+    #[test]
+    fn a_tool_window_keeps_its_buttonless_layout_under_an_override() {
+        let mut tool = decision(DesktopKind::Gnome, DECIDED);
+        tool.frame = crate::policy::tool_frame(Os::Linux, crate::policy::Runtime::Native);
+        let mut watch = LayoutWatch::from_decision(Os::Linux, &tool, &[Layout::parse(DECIDED)], &default_layout);
+        assert!(!watch.explicit);
+        assert!(!watch.set_gnome(Some("appmenu:minimize,maximize,close")));
+        assert_eq!(watch.layout(), &Layout { left: Vec::new(), right: Vec::new() });
+
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+        {
+            let config = kwin_config("X");
+            let path = config.path().display().to_string();
+            let var = |key: &str| (key == "XDG_CONFIG_HOME").then(|| path.clone());
+            tool.desktop.kind = DesktopKind::Kde;
+            let mut watch = LayoutWatch::from_decision(Os::Linux, &tool, &[Layout::parse(DECIDED)], &default_layout);
+            assert!(!watch.refresh_with(&var));
+            assert_eq!(watch.layout(), &Layout { left: Vec::new(), right: Vec::new() });
+        }
+    }
+
+    #[test]
+    fn caption_layout_override_survives_gnome_button_layout_updates() {
+        let mut watch = watch_in(DesktopKind::Gnome, &[("TESTCRAFT_CAPTION_LAYOUT", DECIDED)]);
+        assert!(!watch.set_gnome(Some("appmenu:minimize,maximize,close")));
+        assert_eq!(watch.layout(), &Layout::parse(DECIDED));
+    }
+
+    #[test]
+    fn without_a_matching_caption_layout_override_gnome_updates_go_through() {
+        for pairs in NOT_OVERRIDDEN {
+            let mut watch = watch_in(DesktopKind::Gnome, pairs);
+            assert!(watch.set_gnome(Some("appmenu:minimize,maximize,close")), "{pairs:?}");
+            assert_eq!(watch.layout(), &Layout::parse("appmenu:minimize,maximize,close"), "{pairs:?}");
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    fn kwin_config(buttons_on_right: &str) -> tempfile::TempDir {
+        let Ok(config) = tempfile::tempdir() else { panic!("no temporary directory") };
+        let written =
+            std::fs::write(config.path().join("kwinrc"), format!("[org.kde.kdecoration2]\nButtonsOnLeft=\nButtonsOnRight={buttons_on_right}\n"));
+        assert!(written.is_ok(), "{written:?}");
+        config
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn caption_layout_override_survives_a_focus_reread_of_kwinrc() {
+        let config = kwin_config("X");
+        let path = config.path().display().to_string();
+        let var = |key: &str| (key == "XDG_CONFIG_HOME").then(|| path.clone());
+        let mut watch = watch_in(DesktopKind::Kde, &[("TESTCRAFT_CAPTION_LAYOUT", DECIDED)]);
+        assert!(!watch.refresh_with(&var));
+        assert_eq!(watch.layout(), &Layout::parse(DECIDED));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn without_a_caption_layout_override_a_focus_reread_follows_kwinrc() {
+        let config = kwin_config("X");
+        let path = config.path().display().to_string();
+        let var = |key: &str| (key == "XDG_CONFIG_HOME").then(|| path.clone());
+        for pairs in NOT_OVERRIDDEN {
+            let mut watch = watch_in(DesktopKind::Kde, pairs);
+            assert!(watch.refresh_with(&var), "{pairs:?}");
+            assert_eq!(watch.layout(), &Layout::parse(":close"), "{pairs:?}");
+        }
+    }
 }

@@ -6,8 +6,8 @@
 use crate::collection::kit::{Count, Dismissed, List, Row, Words};
 use craft_behavior::{CanvasTransform, EditEvent, FreeLayout, HitLevel, HitPriority, ItemSource, PartKey, PartRef, Selection};
 use craft_ui::contract::{
-    Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropAt, DropKind,
-    DropPlace, ListDrag, PartsCx, Pointer as _, Props as _, Role, SelectMode, ShowCollection as _,
+    Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DragSelection, DropAt,
+    DropKind, DropPlace, ListDrag, PartsCx, Pointer as _, Props as _, Role, SelectMode, ShowCollection as _,
 };
 use craft_ui::style::StyleCx;
 use craft_ui::testing::layout::in_region;
@@ -74,6 +74,11 @@ impl<'a> Board<'a> {
 
     fn selection(mut self, selection: Bind<'a, Selection<usize>>) -> Self {
         self.selection = Some(selection);
+        self
+    }
+
+    fn drag_selection(mut self, selection: DragSelection) -> Self {
+        self.items = self.items.drag_selection(selection);
         self
     }
 
@@ -554,6 +559,42 @@ fn a_press_on_a_declared_part_moves_the_selection_when_the_collection_says_so() 
     assert_eq!(sorted(&selection), [0], "the selection is as it was");
 }
 
+/// A material graph applies each preview offset to the card while the same press is held.
+#[trial]
+fn a_spatial_drag_follows_the_grabbed_card_after_it_leaves_the_press_origin() {
+    let shown = Shown::default();
+    let delta = Cell::new(Vec2::ZERO);
+    let mut events = Vec::new();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut rects = three_items();
+        rects[0] = rects[0].translate(delta.get());
+        let out = Board::new(rects).id_salt("moving board").show_items(ui, &Count(3), &mut |key, row| {
+            shown.note(*key, row.rect);
+            Row::new()
+        });
+        for event in out.events {
+            if let CollectionEvent::Move(edit) = event {
+                if let EditEvent::Update { value, .. } = &edit {
+                    delta.set(*value);
+                }
+                events.push(edit);
+            }
+        }
+    };
+    frames.idle(3, &mut show);
+    let from = shown.rect(0).center();
+    frames.frame(vec![moved(from)], &mut show);
+    frames.frame(vec![press(from)], &mut show);
+    for step in [40.0, 75.0, 100.0, 65.0] {
+        frames.frame(vec![moved(from + Vec2::new(step, 0.0))], &mut show);
+        frames.idle(1, &mut show);
+        assert!((delta.get().x - step).abs() < SAME, "each frame previews the pointer's current travel");
+    }
+    frames.frame(vec![release(from + delta.get())], &mut show);
+    assert_eq!(events.iter().filter(|edit| matches!(edit, EditEvent::Commit { .. })).count(), 1);
+}
+
 /// q151: a press-drag on an item outside the selection selects it alone, before the move begins, and moves it in the
 /// same gesture; a press-drag on an item of a multiple selection moves all of it and keeps it whole.
 #[trial]
@@ -595,6 +636,44 @@ fn a_drag_on_an_unselected_item_selects_and_moves_it() {
     fixture.drag_at(item(0), by).advance(1.0).idle(1);
     assert_eq!(sorted(&selection), [0, 2], "a drag on a selected item keeps the selection whole");
     assert_eq!(moves(&events).commits.len(), 1, "and moves it");
+}
+
+/// Under `DragSelection::Preserve` a press-drag on an unselected item leaves the selection as it was, before, during
+/// and after the move, and the lead is on the dragged item, so the host carries that item alone; a click still picks.
+#[trial]
+fn a_drag_that_preserves_the_selection_leads_with_the_dragged_item() {
+    let selection = Rc::new(RefCell::new(Selection::<usize>::default()));
+    let (shown, events) = (Rc::new(Shown::default()), Rc::new(RefCell::new(Events::new())));
+    let mut fixture = Fixture::new({
+        let (selection, shown, events) = (selection.clone(), shown.clone(), events.clone());
+        move |ui: &mut Ui| {
+            let mut held = selection.borrow().clone();
+            let board = Board::new(three_items()).drag_selection(DragSelection::Preserve).selection(Bind::bound(&mut held));
+            let out = board.id_salt("board").show_items(ui, &Count(3), &mut |key, cx| {
+                shown.note(*key, cx.rect);
+                Row::new()
+            });
+            *selection.borrow_mut() = held;
+            events.borrow_mut().extend(out.events);
+        }
+    });
+    fixture.idle(3);
+    let item = |key: usize| shown.rect(key).center();
+    fixture.click_at(item(0)).advance(1.0).idle(1);
+    assert_eq!(sorted(&selection), [0], "a click still picks");
+    events.borrow_mut().clear();
+
+    let by = Vec2::new(30.0, 20.0);
+    fixture.drag_hold_at(item(2), by);
+    assert_eq!(sorted(&selection), [0], "mid-move the selection is as it was");
+    fixture.release_at(item(2) + by).advance(1.0).idle(1);
+    assert_eq!(sorted(&selection), [0], "after the move too");
+    let events = events.borrow();
+    assert!(!events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. })), "no selection change: {events:?}");
+    let led = events.iter().rev().find_map(|event| if let CollectionEvent::LeadMoved { key, .. } = event { Some(*key) } else { None });
+    assert_eq!(led, Some(2), "the lead moved to the dragged item");
+    let commits = events.iter().filter(|event| matches!(event, CollectionEvent::Move(EditEvent::Commit { .. }))).count();
+    assert_eq!(commits, 1, "and the drag moved");
 }
 
 /// q131: a collection's body part (`PartsCx::in_body`) lies in its rows' space. A press finds it where the body's

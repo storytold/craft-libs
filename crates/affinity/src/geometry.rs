@@ -147,7 +147,22 @@ fn curves(r: &mut Reader, crvs: ObjId, budget: &mut OutlineBudget) -> Option<Pat
         _ => return None,
     };
     budget.spend(r, count)?;
-    let corners = s.obj(crvs, b"CnrD").and_then(|c| corner_radii(s.positional(c).collect()));
+    // Only the second and third fields are read: never collect all of a shared curve's corner
+    // fields, which would be repeated for every occurrence.
+    let corner_fields = s.obj(crvs, b"CnrD").map(|c| {
+        let mut fields = s.positional(c);
+        fields.next();
+        (fields.next(), fields.next())
+    });
+    // Each visit of a shared curve scans both arrays: charge their lengths to the document's work
+    // first (the outline's own budget starts afresh for each node).
+    if let Some((indices, radii)) = corner_fields {
+        let slots = indices.and_then(Value::array_len).unwrap_or(0).saturating_add(radii.and_then(Value::array_len).unwrap_or(0));
+        if r.budget.spend(slots).is_err() {
+            budget.fail(r, "compound outlines exceeding the geometry work limit")?;
+        }
+    }
+    let corners = corner_fields.and_then(|(indices, radii)| corner_radii(indices, radii));
     let mut path = Path::default();
     let mut seen = 0usize;
     for index in 0..count {
@@ -334,8 +349,8 @@ fn subpath(anchors: &[Anchor], closed: bool, radii: Option<&Vec<(usize, f64)>>) 
 }
 
 /// `CnrD`: positional `[u8, i32[] record indices, f64[] radii, u8[] types]`.
-fn corner_radii(fields: Vec<&Value>) -> Option<Vec<(usize, f64)>> {
-    let (Some(Value::Array(idx)), Some(Value::Array(rad))) = (fields.get(1), fields.get(2)) else { return None };
+fn corner_radii(indices: Option<&Value>, radii: Option<&Value>) -> Option<Vec<(usize, f64)>> {
+    let (Some(Value::Array(idx)), Some(Value::Array(rad))) = (indices, radii) else { return None };
     Some(
         idx.iter()
             .zip(rad)

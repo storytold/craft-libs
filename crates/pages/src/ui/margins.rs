@@ -441,7 +441,7 @@ impl Component for MarginHandles<'_> {
             metrics: Metrics::new(),
             grab: cx.tokens.size.hit.target,
             strip: Rulers::content_rect(cx, Rect::ZERO).min.x,
-            active: cx.color(cx.tokens.color.accent.solid),
+            active: cx.color(cx.tokens.color.accent.indicator),
         }
     }
 
@@ -461,14 +461,16 @@ impl Component for MarginHandles<'_> {
         let rules = self.rules(edges, 0.0);
         let (grab, strip) = (cx.style.grab, cx.style.strip);
         let words = cx.words::<MarginHandlesWords>();
-        // A hole round each marker as drawn leaves the marker to the ruler. An edge the holes cut into is widened to three
-        // grabs, so it stays grabbable beside a marker at the margin (indent 0).
-        let holes: Vec<(Pos2, f32)> = self.clear_of.iter().map(|clear| (clear.center(), clear.size().length() / 2.0)).collect();
+        // A hole round each marker's press area leaves the marker to the ruler: a disc as wide as the area's larger side,
+        // so its corners stay the edge's. An edge the holes cut into is widened to a grab past the widest hole on each
+        // side (at least three grabs), so it stays grabbable beside a marker at the margin (indent 0).
+        let holes: Vec<(Pos2, f32)> = self.clear_of.iter().map(|clear| (clear.center(), clear.width().max(clear.height()) / 2.0)).collect();
+        let beside = holes.iter().fold(3.0 * grab, |width, &(_, radius)| width.max(2.0 * (radius + grab)));
         for &visible in self.edges_shown() {
             let mut divider = self.divider(&rules, visible, rect, (grab, strip));
             let bar = Flow::new(rect, cx.flow.is_rtl()).to_physical(divider.bar);
             if holes.iter().any(|&(centre, radius)| bar.distance_to_pos(centre) < radius) {
-                divider = self.divider(&rules, visible, rect, (3.0 * grab, strip));
+                divider = self.divider(&rules, visible, rect, (beside, strip));
             }
             divider::declare_focusing_excluding(cx, rect, EDGE, visible.index(), &divider, holes.clone()).tooltip(visible.name(&words).clone());
         }
@@ -494,18 +496,29 @@ impl Component for MarginHandles<'_> {
                 *cx.press_slot::<Anchor>() = Some(Anchor(edges));
                 cx.begin();
             }
+            let to = |cx: &mut Cx<'_, Self>, coord: f32| {
+                let anchor = cx.press_slot::<Anchor>().map_or(edges, |anchor| anchor.0);
+                (anchor, dragged_margin(visible, f64::from(coord - origin) / scale, &self.rules(anchor, snap)))
+            };
             // The drag's start moves the edge as each later move does, in the same pass.
             match dragged {
                 Some(Drag::Start(coord) | Drag::To(coord)) => {
-                    let anchor = cx.press_slot::<Anchor>().map_or(edges, |anchor| anchor.0);
-                    let change = dragged_margin(visible, f64::from(coord - origin) / scale, &self.rules(anchor, snap));
+                    let (anchor, change) = to(cx, coord);
                     cx.propose(anchor.with(change));
                     if let PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } = press.phase {
                         let name = visible.name(&words).clone();
                         readout(cx, pos, &[(name, self.shown(&units, change.points))]);
                     }
                 }
-                Some(Drag::Release) => cx.commit(),
+                Some(Drag::Release) => {
+                    if cx.gesture().is_some()
+                        && let Some(coord) = divider::pointer_coord(cx, EDGE, visible.index(), &divider)
+                    {
+                        let (anchor, change) = to(cx, coord);
+                        cx.propose(anchor.with(change));
+                    }
+                    cx.commit();
+                }
                 _ => {}
             }
             if let Some(value) = cx.intents().take_set_value_at(EDGE.at(visible.index())) {

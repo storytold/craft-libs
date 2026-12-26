@@ -276,7 +276,9 @@ order:
 
 On Windows, for a name that holds `_` and no `-`, the first two are read in the other order.
 Windows environment names ignore case, so in a package with `CLI_tool` and `cli-tool`, `NEXTEST_BIN_EXE_cli_tool` for `cli-tool` replaces
-`NEXTEST_BIN_EXE_CLI_tool`. For such a name, the exact nextest variable counts only when its file is the binary's own (`<name>.exe`).
+`NEXTEST_BIN_EXE_CLI_tool`. If the exact nextest variable names the colliding alias, the lookup
+tries the requested `<name>.exe` beside that alias. This also works when the nextest archive was
+unpacked elsewhere and the build machine's path is unavailable.
 
 The variables with the exact name come first, so a package with both `cli-tool` and `cli_tool`
 finds each binary under its own name when one of them is set. When only
@@ -604,6 +606,25 @@ test binary again as a child process with that variable set.
 
 The tests use channel handshakes and contain no sleeps or time limits.
 
+## port
+
+`port` is native only. A test that needs a port number nothing listens on, or that closes a listener
+and binds its number again, takes a `ReservedPort` instead of binding port 0 and dropping the
+listener. With port 0 the system can give the number to another program in between.
+
+```rust
+let reserved = craft_testkit::port::ReservedPort::new()?;
+let listener = reserved.listen()?; // or pass `reserved.port()` to the server under test
+drop(listener);
+let again = reserved.listen()?;
+```
+
+- The number is from 20000 to 26999, below the ports that Linux, macOS and Windows hand out by
+  default.
+- Until it is dropped, a `ReservedPort` holds the UDP port of the same number, so no other
+  reservation in any process gets the number. Declare it before the servers that use it.
+- A program that binds a fixed port in the range during the test is not kept out.
+
 ## prop
 
 The `prop` feature adds the `prop` module and the `proptest` dependency. The module is not built for
@@ -695,10 +716,10 @@ PhotoCraft and DeckCraft. `holders_take_turns` waits on channels where the copie
 
 | Code | Repository | Path | SHA |
 |---|---|---|---|
-| Search order, `find_in`, format and version parsing, `require_ffmpeg!`, `require_ffprobe!` | storytold/filmcraft | `crates/testkit/src/oracle.rs`, `crates/testkit/src/lib.rs` | `e4ab3c6a` |
-| `Oracle`, the version probe, install hints, `or_skip!` | storytold/pdfcraft | `crates/oracle/src/lib.rs` | `eead4541` |
-| The same probe, with `CRAFT_PDF_ORACLES_REQUIRED` | storytold/craft-libs | `crates/pdf/tests/cos/oracle.rs` | `75a654f4` |
-| Search order and install folders | storytold/craft-libs | `crates/media-testkit/src/lib.rs` | `75a654f4` |
+| Search order, `find_in`, format and version parsing, `require_ffmpeg!`, `require_ffprobe!` | storytold/filmcraft | `crates/testkit/src/oracle.rs`, `crates/testkit/src/lib.rs` | `e4ab3c6a99c355290ad536d012421e06ed33e11b` |
+| `Oracle`, the version probe, install hints, `or_skip!` | storytold/pdfcraft | `crates/oracle/src/lib.rs` | `eead45410575e6bc69e887d744387af6a1555f35` |
+| The same probe, with `CRAFT_PDF_ORACLES_REQUIRED` | storytold/craft-libs | `crates/pdf/tests/cos/oracle.rs` | `75a654f4f83d0aa0a825c767fc498d43dde1b840` |
+| Search order and install folders | storytold/craft-libs | `crates/media-testkit/src/lib.rs` | `75a654f4f83d0aa0a825c767fc498d43dde1b840` |
 
 ### temp
 
@@ -767,11 +788,11 @@ PhotoCraft and DeckCraft. `holders_take_turns` waits on channels where the copie
 
 | Module | Source | Path | Commit |
 |---|---|---|---|
-| `bin` (`bin_path!`, both nextest spellings) | storytold/soundcraft | `apps/soundcraft-cli/tests/common.rs` | `2688ccac88` |
-| `bin` (`bin_path!`, runtime `CARGO_BIN_EXE_`) | storytold/vectorcraft | `apps/vectorcraft-cli/tests/it/main.rs` | `bada8e1710` |
-| `bin` (lookup tests `cli_binary_prefers_relocated_runner_path`, `cli_binary_defaults_to_cargo_path`) | storytold/texturecraft | `apps/texturecraft-cli/tests/cli.rs` | `386630ee85` |
-| `bin` (test `cli_executable_is_resolved`) | storytold/filmcraft | `apps/filmcraft-cli/tests/it/main.rs` | `e4ab3c6a99` |
-| `bin` (`run`: null stdin, environment on top of the inherited one) | storytold/soundcraft | `apps/soundcraft-cli/tests/it/behaviour.rs` | `2688ccac88` |
+| `bin` (`bin_path!`, both nextest spellings) | storytold/soundcraft | `apps/soundcraft-cli/tests/common.rs` | `2688ccac8859c45cc0830fb193c5979952507b16` |
+| `bin` (`bin_path!`, runtime `CARGO_BIN_EXE_`) | storytold/vectorcraft | `apps/vectorcraft-cli/tests/it/main.rs` | `bada8e17103db9917de44e40a1cead5a7fc71c3c` |
+| `bin` (lookup tests `cli_binary_prefers_relocated_runner_path`, `cli_binary_defaults_to_cargo_path`) | storytold/texturecraft | `apps/texturecraft-cli/tests/cli.rs` | `386630ee85cb22679295b24013575d1aecb39ad2` |
+| `bin` (test `cli_executable_is_resolved`) | storytold/filmcraft | `apps/filmcraft-cli/tests/it/main.rs` | `e4ab3c6a99c355290ad536d012421e06ed33e11b` |
+| `bin` (`run`: null stdin, environment on top of the inherited one) | storytold/soundcraft | `apps/soundcraft-cli/tests/it/behaviour.rs` | `2688ccac8859c45cc0830fb193c5979952507b16` |
 
 ### prop
 

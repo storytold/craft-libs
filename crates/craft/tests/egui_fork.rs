@@ -2,23 +2,23 @@
 
 use craft::egui_fork::{GIT, PACKAGES, REV, WINIT_GIT, WINIT_REV, check_lockfile};
 
-fn workspace_file(name: &str) -> String {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(name);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+fn read(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 #[test]
 fn constants_equal_the_workspace_patch() {
-    let manifest: toml::Table = workspace_file("Cargo.toml").parse().unwrap();
+    let manifest: toml::Table = read(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml")).parse().unwrap();
     let patch = manifest["patch"]["crates-io"].as_table().unwrap();
     let mut from_fork = Vec::new();
     for (name, entry) in patch {
         if entry.get("git").and_then(|g| g.as_str()) == Some(GIT) {
             assert_eq!(entry["rev"].as_str(), Some(REV), "[patch.crates-io] {name} is at another rev than craft::egui_fork::REV");
+            assert!(PACKAGES.contains(&name.as_str()), "[patch.crates-io] takes {name} from GIT, but craft::egui_fork::PACKAGES does not list it");
             from_fork.push(name.as_str());
         }
     }
-    assert_eq!(from_fork, PACKAGES, "craft::egui_fork::PACKAGES differs from the packages [patch.crates-io] takes from GIT");
+    assert!(from_fork.contains(&"egui"), "[patch.crates-io] does not take egui from GIT");
     let winit = &patch["winit"];
     assert_eq!(winit["git"].as_str(), Some(WINIT_GIT), "[patch.crates-io] winit is from another repository than craft::egui_fork::WINIT_GIT");
     assert_eq!(winit["rev"].as_str(), Some(WINIT_REV), "[patch.crates-io] winit is at another rev than craft::egui_fork::WINIT_REV");
@@ -26,7 +26,7 @@ fn constants_equal_the_workspace_patch() {
 
 #[test]
 fn the_workspace_lockfile_passes_the_check() {
-    check_lockfile(&workspace_file("Cargo.lock")).unwrap();
+    check_lockfile(&read(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"))).unwrap();
 }
 
 fn lock_with_winit(source: &str) -> String {

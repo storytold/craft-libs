@@ -59,6 +59,107 @@ fn one_press_per_pass_and_a_discard_pass_gets_no_held_events() {
     assert_eq!(run(&mut frames, vec![], false), vec![Vec::<&str>::new()]);
 }
 
+/// The system's modal takes new input and any interaction a previous frame deferred. Key and pointer releases
+/// still reach the app, and closing the modal never replays the buttons that were pressed while it was open.
+#[trial]
+fn an_external_modal_discards_new_and_deferred_input() {
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+
+    let mut frames = Frames::new();
+    let mut run = |open, events| {
+        set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(open));
+        let mut seen = Vec::new();
+        frames.frame_without_input(events, |ui| {
+            seen = kinds(&ui.input(|i| i.events.clone()));
+        });
+        seen
+    };
+    assert_eq!(run(false, vec![press(true), press(false), press(true)]), ["press"]);
+    assert_eq!(
+        run(true, vec![Event::PointerMoved(AT), Event::Text("held by the dialog".to_owned()), Event::Zoom(1.1), press(true)]),
+        ["release", "move"],
+        "only release and position updates reach the app"
+    );
+    assert!(run(false, vec![]).is_empty(), "the modal's presses and text are never delivered later");
+    assert_eq!(run(false, vec![press(true)]), ["press"], "normal input resumes when the dialog closes");
+}
+
+#[trial]
+fn an_external_modal_keeps_touch_teardown() {
+    use craft_host::target::ShellInfo;
+    use craft_ui::runtime::InstallSpec;
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    use craft_ui::runtime::keys::{claim_alt_tap, take_alt_tap};
+    use craft_ui::testing::focus::named_id;
+    use craft_ui::testing::windows::FakeSystem;
+    use egui::{TouchDeviceId, TouchId, TouchPhase};
+    use std::sync::Arc;
+
+    for phase in [TouchPhase::End, TouchPhase::Cancel] {
+        let mut frames = Frames::uninstalled();
+        let system = Arc::new(FakeSystem::new());
+        system.set_buttons_held(None);
+        craft_ui::install(&frames.ctx, InstallSpec::new(ShellInfo::default(), system)).unwrap();
+        let touch = |id, phase| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(id), phase, pos: AT, force: None };
+        let tool = named_id("external modal touch Alt tool");
+        let taps = Cell::new(0);
+        let mut step = |external, events| {
+            set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(external));
+            frames.frame_without_input(events, |ui| {
+                taps.set(taps.get() + usize::from(take_alt_tap(ui.ctx(), tool)));
+                claim_alt_tap(ui.ctx(), tool);
+            });
+        };
+        let alt_down = || vec![Event::ModifiersChanged(Modifiers::ALT)];
+        let alt_up = || vec![Event::ModifiersChanged(Modifiers::NONE)];
+        step(false, vec![]);
+        step(false, vec![touch(1, TouchPhase::Start), Event::PointerMoved(AT), press(true)]);
+        step(false, alt_down());
+        step(false, alt_up());
+        step(false, vec![]);
+        assert_eq!(taps.get(), 0, "Alt is a drag modifier while the touch holds the primary button");
+        step(true, vec![touch(2, TouchPhase::Start), touch(1, phase), Event::PointerGone]);
+        step(false, alt_down());
+        step(false, alt_up());
+        step(false, vec![]);
+        assert_eq!(taps.get(), 1, "Alt is a standalone tap after a touch ends under the dialog");
+    }
+}
+
+/// A control keeps its enabled appearance while the system dialog ends a press that began in the app.
+#[trial]
+fn an_external_modal_cancels_a_press_that_has_already_started() {
+    use craft_behavior::{PressCancel, PressPhase};
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+
+    let mut frames = Frames::new();
+    let seen = RefCell::new(Seen::default());
+    let mut run = |open, events| {
+        set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(open));
+        frames.frame_without_input(events, |ui| {
+            Probe::new(&seen).show(ui);
+        });
+    };
+    run(false, vec![]);
+    run(false, vec![]);
+    let pos = seen.borrow().rect.center();
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    run(false, vec![Event::PointerMoved(pos), button(true)]);
+    assert!(seen.borrow().press.iter().any(|phase| matches!(phase, PressPhase::Down { .. })), "the probe held the first press");
+
+    run(true, vec![button(false)]);
+    assert!(seen.borrow().press.iter().any(|phase| matches!(phase, PressPhase::Cancel { reason: PressCancel::Host, .. })));
+    assert!(seen.borrow().enabled, "the control retains the enabled appearance");
+    assert_eq!(seen.borrow().activations, 0, "the old press cannot become a click behind the dialog");
+
+    run(false, vec![button(true)]);
+    run(false, vec![button(false)]);
+    assert_eq!(seen.borrow().activations, 1, "the control takes a new click when the dialog closes");
+}
+
 /// Pass-local state: inside a pass the pipeline looks up no service in context data per run, and each run reaches the
 /// pass state and the pass's facts through its component tree's binding, so a settled pass of forty command-bound
 /// leaves (each registers the command it shows, a per-viewport record) makes as many lookups and unbound reads as one
@@ -176,7 +277,7 @@ fn gate(refuses: bool) -> CommandInput {
 
 /// A modal layer with an empty body.
 #[derive(craft_ui::contract::Component)]
-#[component(container, unregistered)]
+#[component(container, overlay, unregistered)]
 struct Modal {
     #[common]
     common: Common,
@@ -294,6 +395,182 @@ fn a_command_state_change_with_no_input_repaints_the_settled_region() {
     scene.settle(&mut frames);
     assert_eq!(scene.frame(&mut frames), 0, "it settles again");
     assert!(!scene.disabled(&mut frames), "a settled frame keeps Apply enabled");
+}
+
+/// A control bound to a command the modal rule blocks, in the window behind a modal layer: under the default dim
+/// backdrop it shows disabled; under `ModalBackdrop::Clear` (the window behind stays as it is, FilmCraft's) it keeps
+/// its enabled look, as production's tools and buttons stay lit behind its dialogs. The access tree hides what sits
+/// behind the layer, so the probe's own resolved state is read.
+#[trial]
+fn a_control_behind_a_modal_keeps_its_look_under_a_clear_backdrop() {
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::style::ModalBackdrop;
+    let enabled = |backdrop: ModalBackdrop| {
+        let seen = RefCell::new(Seen::default());
+        let open = Cell::new(false);
+        let show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(backdrop);
+                },
+                |ui| {
+                    in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 80.0)), |ui| {
+                        Probe::new(&seen).command(Shown::Apply).show(ui);
+                    });
+                    if open.get() {
+                        let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                        Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+                    }
+                },
+            );
+        };
+        let mut frames = Frames::new();
+        frames.idle(30, show);
+        let before = seen.borrow().enabled;
+        open.set(true);
+        frames.idle(30, show);
+        let under = seen.borrow().enabled;
+        (before, under)
+    };
+    assert_eq!(enabled(ModalBackdrop::Dim), (true, false), "under the dim backdrop the blocked control shows disabled behind the modal");
+    assert_eq!(enabled(ModalBackdrop::Clear), (true, true), "under the clear backdrop the blocked control keeps its enabled look behind the modal");
+}
+
+/// An external modal surface can own input without changing the look of commands that were available beforehand.
+#[trial]
+fn a_modal_gate_blocks_commands_and_keeps_their_look_under_a_clear_backdrop() {
+    use craft_ui::contract::Tracked;
+    use craft_ui::runtime::commands::{self, CommandState, CommandStates, FireSource, GateDecision};
+    use craft_ui::runtime::env::{RootEnv, with_env};
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    use craft_ui::style::ModalBackdrop;
+
+    let mut frames = Frames::new();
+    let seen = RefCell::new(Seen::default());
+    let show = |ui: &mut Ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(ModalBackdrop::Clear);
+            },
+            |ui| {
+                Probe::new(&seen).command(Shown::Apply).show(ui);
+            },
+        );
+    };
+    let mut states = Tracked::new(CommandStates::new());
+    for (external, modal, available) in [(false, false, true), (false, true, true), (true, true, true), (true, true, false), (false, false, true)] {
+        states.edit(|states| states.set(Shown::Apply, CommandState::new().enabled(available)));
+        let gate = CommandGate::with_decision(modal, |modal, _| if *modal { GateDecision::Modal } else { GateDecision::Allow });
+        let input = FrameInput::new(RootEnv::default()).external_modal(external).commands(CommandInput::new().states(&states).gate(gate));
+        set_input(&frames.ctx, input);
+        frames.frame_without_input(vec![], show);
+        let command = commands::resolve(&frames.ctx, Shown::Apply);
+        assert_eq!(seen.borrow().enabled, available, "the control keeps its look with modal={modal}");
+        assert_eq!(command.shows_enabled(ModalBackdrop::Clear), available, "a menu command keeps its look with external={external}");
+        assert_eq!(command.shows_enabled(ModalBackdrop::Dim), available && !modal);
+        assert_eq!(command.enabled, available && !modal);
+        if modal {
+            assert!(!commands::fire(&frames.ctx, Shown::Apply, FireSource::Pointer), "the control cannot run while a modal has input");
+        }
+    }
+}
+
+#[trial]
+fn the_system_dialog_gates_commands_on_the_current_pass() {
+    use craft_ui::runtime::commands::{self, FireSource};
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    use craft_ui::style::ModalBackdrop;
+
+    let mut frames = Frames::new();
+    let ready = RefCell::new(Seen::default());
+    frames.idle(5, |ui| {
+        Probe::new(&ready).command(Shown::Apply).show(ui);
+    });
+    for external in [false, true, false] {
+        set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(external));
+        frames.frame_without_input(vec![], |ui| {
+            let command = commands::resolve(ui.ctx(), Shown::Apply);
+            assert!(command.shows_enabled(ModalBackdrop::Clear), "the command keeps its appearance under a clear backdrop");
+            assert_eq!(command.shows_enabled(ModalBackdrop::Dim), !external);
+            assert_eq!(command.enabled, !external);
+            if external {
+                assert!(!commands::fire(ui.ctx(), Shown::Apply, FireSource::Pointer), "the first modal pass blocks commands");
+            }
+        });
+    }
+}
+
+#[trial]
+fn a_system_dialog_preserves_the_focused_fields_copy_availability() {
+    use craft_behavior::{EditCommand, Input};
+    use craft_ui::runtime::commands::{self, EditCommands};
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::focus::{EditSet, FocusTarget, KeyUse, request};
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    use craft_ui::style::ModalBackdrop;
+    use craft_ui::testing::focus::{Stop, named_id, register_stop, widget};
+
+    for selected in [false, true] {
+        let field = named_id("focused copy field");
+        let mut focus = true;
+        let inactive = if selected { EditSet::NONE } else { EditSet::NONE.with(EditCommand::Copy) };
+        let mut show = |ui: &mut Ui| {
+            widget(ui, field);
+            register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Text).with_inactive(inactive)));
+            if std::mem::take(&mut focus) {
+                request(ui.ctx(), FocusTarget::Id(field));
+            }
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        assert_eq!(commands::resolve(&frames.ctx, EditCommands::Copy).enabled, selected, "the field decides whether Copy is available");
+        for _ in 0..2 {
+            set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(true));
+            frames.frame_without_input(vec![], &mut show);
+        }
+        let copy = commands::resolve(&frames.ctx, EditCommands::Copy);
+        assert_eq!(copy.shows_enabled(ModalBackdrop::Clear), selected, "Copy retains the field's appearance behind the dialog");
+        assert!(!copy.enabled);
+    }
+}
+
+/// The fills of the rects a modal layer's cover paints under `backdrop`, set around the modal as a dialog sets it: a
+/// shaded backdrop paints black at its own alpha whatever the theme's scrim, a clear one nothing.
+#[trial]
+fn a_shaded_backdrop_dims_the_window_in_black_at_its_alpha() {
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::style::ModalBackdrop;
+    let covers = |backdrop: ModalBackdrop| {
+        let show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(backdrop);
+                },
+                |ui| {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::dialog()));
+                    Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+                },
+            );
+        };
+        let mut frames = Frames::new();
+        frames.idle(30, show);
+        let mut fills = Vec::new();
+        let mut stack = frames.frame_shapes(show);
+        while let Some(shape) = stack.pop() {
+            match shape {
+                egui::Shape::Vec(nested) => stack.extend(nested),
+                egui::Shape::Rect(rect) if rect.rect.width() > 300.0 && rect.fill.r() == 0 && rect.fill.a() > 0 => fills.push(rect.fill),
+                _ => {}
+            }
+        }
+        fills
+    };
+    assert!(covers(ModalBackdrop::Shade(100)).contains(&egui::Color32::from_black_alpha(100)), "the shade dims the window in black at 100");
+    assert!(covers(ModalBackdrop::Clear).is_empty(), "a clear backdrop paints no cover");
 }
 
 /// fx.F23's count relation: a frame given a new gate closure that answers as the last one did resolves every reader to

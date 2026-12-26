@@ -7,7 +7,7 @@ use egui::{Context, Id, Vec2};
 
 /// Registers `taker` for the next pass's split.
 pub fn register(ctx: &Context, taker: WheelTaker<Id>) {
-    wheel::register(ctx, taker);
+    wheel::register(ctx, taker, None);
 }
 
 /// The scroll `id` takes this pass, if it has a share.

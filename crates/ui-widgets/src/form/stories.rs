@@ -2,15 +2,17 @@
 
 use super::Help;
 use super::{Field, FieldGroup, SliderField, SliderFieldLayout};
-use crate::buttons::{IconButton, Link};
+use crate::buttons::{IconButton, Link, ToggleButton};
 use crate::choice::Swatch;
 use crate::contract::{
-    CaptionInk, FieldLayout, GlyphColon, GlyphLabel, LabelGap, LabelKind, LabelScheme, LinkLabelInk, Props as _, Show as _, ShowContainer as _,
-    SideLabel, Validity,
+    CaptionInk, Entry, FieldLayout, FormControls, GlyphColon, GlyphLabel, LabelGap, LabelKind, LabelScheme, LinkLabelInk, Props as _, Show as _,
+    ShowContainer as _, SideLabel, Validity,
 };
 use crate::display::Text;
 use crate::layout_components::{Row, Stack};
+use crate::pickers::Select;
 use crate::runtime::env::{Message, with_env};
+use crate::style::{DataChannel, Hue};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use crate::text::{HexField, NumberField, TextField};
 use craft_behavior::IconId;
@@ -113,6 +115,48 @@ fn field_caption_ink(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     StoryOutput::default()
 }
 
+/// Trailing controls: each field pins a button to its row's end, so the buttons stand in one column however wide
+/// each field's control is.
+#[story(Field<'static>, covers = [], drive = Drive::Never)]
+fn field_trailing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    use crate::buttons::IconButton;
+    FieldGroup::new("Transform").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        for (label, key) in [("Scale", "scale"), ("Rotation", "rotation")] {
+            Field::new(label)
+                .id_salt(key)
+                .trailing(move |ui, _| {
+                    IconButton::new(IconId::new("list")).label("Options").show(ui);
+                })
+                .show(ui, |ui, _| NumberField::new(label, data.bind(key, Some(SIZE))).show(ui));
+        }
+    });
+    StoryOutput::default()
+}
+
+/// A lead slot: the animated rows show a glyph-sized button before their label, and every label of their group keeps
+/// one column whether or not its row has one; the group with no lead reserves no slot.
+#[story(Field<'static>, covers = [], drive = Drive::Never, title = "Lead slot before the label")]
+fn field_leading(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    use crate::buttons::IconButton;
+    FieldGroup::new("Transform").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        for (label, key, lead) in [("Scale", "scale", true), ("Tracking", "tracking", false), ("Rotation", "rotation", true)] {
+            let field = Field::new(label).id_salt(key);
+            let field = if lead {
+                field.leading(move |ui, _| {
+                    IconButton::new(IconId::new("list")).label("Animate").show(ui);
+                })
+            } else {
+                field
+            };
+            field.show(ui, |ui, _| NumberField::new(label, data.bind(key, Some(SIZE))).show(ui));
+        }
+    });
+    FieldGroup::new("Layout").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        Field::new("Opacity").id_salt("opacity").show(ui, |ui, _| NumberField::new("Opacity", data.bind("opacity", Some(SIZE))).show(ui));
+    });
+    StoryOutput::default()
+}
+
 /// A glyph label: the icon shows, the text only names the control.
 #[story(Field<'static>, covers = [], drive = Drive::Never)]
 fn field_icon_label(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -154,6 +198,47 @@ fn field_with_cross_field_error(ui: &mut Ui, data: &mut StoryData) -> StoryOutpu
     out.map(StoryOutput::from).unwrap_or_default()
 }
 
+/// A form of an app that sets `UncaptionedRows::Start` at its root: the check box row starts at the row's start under
+/// the "Timecode" caption, not in the control column.
+#[story(FieldGroup, covers = [], drive = Drive::Never, title = "Uncaptioned rows at the start")]
+fn field_group_uncaptioned_start(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::contract::UncaptionedRows::Start);
+        },
+        |ui| {
+            FieldGroup::new("Frame hold").show(ui, |ui, _| {
+                crate::choice::Checkbox::new(data.bind("hold", true)).label("Hold On").show(ui);
+                Field::new("Timecode").show(ui, |ui, _| NumberField::new("Timecode", data.bind("frame", Some(23.0))).show(ui));
+                crate::choice::Checkbox::new(data.bind("filters", false)).label("Hold Filters").show(ui);
+            });
+        },
+    );
+    StoryOutput::default()
+}
+
+/// A form of an app that sets `FormControls::Fill` at its root: the select and the text field fill the width their
+/// captions leave and end at one edge; the number field keeps its own width.
+#[story(FieldGroup, covers = [], drive = Drive::Never, title = "Form controls that fill")]
+fn field_group_controls_fill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let formats = [Entry::new(0u8, "H.264"), Entry::new(1, "HEVC"), Entry::new(2, "ProRes")];
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(FormControls::Fill);
+        },
+        |ui| {
+            FieldGroup::new("Export").show(ui, |ui, _| {
+                Field::new("File Name").show(ui, |ui, _| TextField::new("File Name", data.bind("name", String::from("Main Edit"))).show(ui));
+                Field::new("Format").show(ui, |ui, _| Select::new("Format", data.bind("format", 0u8), &formats).show(ui));
+                Field::new("Quality").show(ui, |ui, _| NumberField::new("Quality", data.bind("quality", Some(80.0))).show(ui));
+            });
+        },
+    );
+    StoryOutput::default()
+}
+
 #[story(FieldGroup, covers = [Default], drive = Drive::Never)]
 fn field_group(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let rows = [("Width", "width"), ("Corner radius", "radius"), ("Maximum number of layers", "layers")];
@@ -185,7 +270,9 @@ fn field_glyph_captions_with_colons(ui: &mut Ui, data: &mut StoryData) -> StoryO
                     Field::new(name).side(side).show(ui, |ui, _| NumberField::new(name, data.bind(key, Some(value))).show(ui));
                 }
                 Field::new("Opacity").show(ui, |ui, _| NumberField::new("Opacity", data.bind("opacity", Some(100.0))).show(ui));
-                Field::new("Hex color").side(HexField::hash_label()).show(ui, |ui, _| HexField::hex("Hex color", data.bind("hex", BLUE)).show(ui));
+                Field::new("Hex color")
+                    .side(HexField::hash_label_in(ui))
+                    .show(ui, |ui, _| HexField::hex("Hex color", data.bind("hex", BLUE)).show(ui));
             })
         },
     )
@@ -233,6 +320,27 @@ fn field_inspector_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// Child rows in an inspector: Hardness and Falloff sit one level under the Culling check box, their labels a child
+/// inset in and their controls in the group's one column; an option under its check box steps in with its box.
+#[story(FieldGroup, covers = [], drive = Drive::Never)]
+fn field_child_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    FieldGroup::new("Culling")
+        .labels(LabelScheme::Inspector)
+        .show(ui, |ui, _| {
+            Field::new("Back-face culling")
+                .layout(FieldLayout::After)
+                .show(ui, |ui, _| crate::choice::Checkbox::new(data.bind("culling", true)).show(ui));
+            for (label, key) in [("Hardness", "hardness"), ("Falloff", "falloff")] {
+                Field::new(label).level(1).show(ui, |ui, _| NumberField::new(label, data.bind(key, Some(50.0))).show(ui));
+            }
+            Field::new("Keep edges")
+                .layout(FieldLayout::After)
+                .level(1)
+                .show(ui, |ui, _| crate::choice::Checkbox::new(data.bind("edges", false)).show(ui));
+        })
+        .into()
+}
+
 /// A property row that ends with its actions: the slider and its number, then two buttons at the row's end, after the
 /// control in Tab order.
 #[story(Field<'static>, covers = [], drive = Drive::Never)]
@@ -240,7 +348,54 @@ fn field_trailing_actions(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     trailing_row(ui, data, "actions")
 }
 
-// PLAN: the sheet names `field_trailing_narrow`; the narrow room is the shared suite's small-room case and the trial checks 240 points, so the story is dropped.
+/// Rows of a group that share the trailing column: the first ends with a link toggle, the two after it have no
+/// trailing group and still end their sliders where the first one's does.
+#[story(FieldGroup, covers = [], drive = Drive::Never)]
+fn field_trailing_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    FieldGroup::new("Brush")
+        .show(ui, |ui, _| {
+            // The row's toggle and slider both bind it while the row shows, so they are two parts of one value.
+            let (size_row, at) = data.value_at("size_row", (true, 0.5));
+            let (linked, size) = (&mut size_row.0, &mut size_row.1);
+            Field::new("Size")
+                .trailing(|ui, _| {
+                    ToggleButton::new("Link to brush size", at.bind(&mut *linked)).icon(IconId::new("link")).icon_only().show(ui);
+                })
+                .show(ui, |ui, _| SliderField::new("Size", at.bind(&mut *size), 0.0..=1.0).layout(SliderFieldLayout::Inline).show(ui));
+            for (label, key) in [("Flow", "flow"), ("Hardness", "hardness")] {
+                Field::new(label)
+                    .show(ui, |ui, _| SliderField::new(label, data.bind(key, 0.5), 0.0..=1.0).layout(SliderFieldLayout::Inline).show(ui));
+            }
+        })
+        .into()
+}
+
+/// Labels that read in the hue of the channel their control edits; the disabled row keeps the disabled ink.
+#[story(Field<'static>, covers = [], drive = Drive::Never)]
+fn field_label_hue(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = [("Red", "red", DataChannel::Red, true), ("Green", "green", DataChannel::Green, true), ("Blue", "blue", DataChannel::Blue, false)];
+    Stack::new()
+        .show(ui, |ui, _| {
+            for (label, key, channel, enabled) in rows {
+                Field::new(label)
+                    .side(SideLabel::new().hue(Hue::from(channel)))
+                    .enabled(enabled)
+                    .show(ui, |ui, _| SliderField::new(label, data.bind(key, 128.0), 0.0..=255.0).layout(SliderFieldLayout::Inline).show(ui));
+            }
+        })
+        .into()
+}
+
+/// A label with an info mark at its start: hovering the mark shows the explanation under the row, and the
+/// explanation joins the control's description.
+#[story(Field<'static>, covers = [], drive = Drive::Never)]
+fn field_info_mark(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    Field::new("Padding")
+        .side(SideLabel::new().info("The room kept around each island so its colours do not bleed into a neighbour"))
+        .show(ui, |ui, _| NumberField::new("Padding", data.bind("padding", Some(4.0))).unit("px").show(ui))
+        .into()
+}
+
 /// A Roughness row over `key`, with an expose and a menu button in its trailing group.
 fn trailing_row(ui: &mut Ui, data: &mut StoryData, key: &'static str) -> StoryOutput {
     Field::new("Roughness")
