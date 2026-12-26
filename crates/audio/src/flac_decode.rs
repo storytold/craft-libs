@@ -116,15 +116,30 @@ fn crc8(data: &[u8]) -> u8 {
     crc
 }
 
-fn crc16(data: &[u8]) -> u16 {
-    let mut crc = 0u16;
-    for &b in data {
-        crc ^= u16::from(b) << 8;
-        for _ in 0..8 {
+/// The frame footer's CRC-16 (polynomial 0x8005), a byte at a time.
+const CRC16_TABLE: [u16; 256] = {
+    let mut table = [0u16; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = (i as u16) << 8;
+        let mut bit = 0;
+        while bit < 8 {
             crc = if crc & 0x8000 != 0 { crc << 1 ^ 0x8005 } else { crc << 1 };
+            bit += 1;
         }
+        table[i] = crc;
+        i += 1;
     }
-    crc
+    table
+};
+
+/// `crc` continued over `data`. A whole frame, footer included, comes to 0.
+pub(crate) fn crc16_update(crc: u16, data: &[u8]) -> u16 {
+    data.iter().fold(crc, |crc, &b| crc << 8 ^ CRC16_TABLE[usize::from((crc >> 8) as u8 ^ b)])
+}
+
+fn crc16(data: &[u8]) -> u16 {
+    crc16_update(0, data)
 }
 
 // ---- bits ----
@@ -215,6 +230,15 @@ struct FrameHeader {
     mode: Stereo,
 }
 
+/// What a frame header says about the frame's place in the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeaderFields {
+    /// Variable block size: `number` counts samples, not frames.
+    pub(crate) variable: bool,
+    pub(crate) number: u64,
+    pub(crate) block_size: usize,
+}
+
 /// A frame decoder. `info` supplies what a frame header leaves to the STREAMINFO.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Decoder {
@@ -300,26 +324,41 @@ impl Decoder {
 
     /// Read a FLAC packet's sample count from an intact header even if the body is damaged.
     pub(crate) fn packet_block_size(&self, data: &[u8]) -> Option<usize> {
+        self.header_fields(data).map(|h| h.block_size)
+    }
+
+    /// The frame header at the start of `data`, when its CRC-8 holds and it matches the
+    /// STREAMINFO's rate, depth and channel count.
+    pub(crate) fn header_fields(&self, data: &[u8]) -> Option<HeaderFields> {
         let info = self.info?;
         let header = self.read_frame_header(&mut Bits::new(data)).ok()?;
         (header.sample_rate == info.sample_rate
             && header.bits == u32::from(info.bits_per_sample)
             && header.channels == usize::from(info.channels)
             && header.block_size <= usize::from(u16::MAX))
-        .then_some(header.block_size)
+        .then_some(HeaderFields { variable: header.variable, number: header.number, block_size: header.block_size })
     }
 
-    /// Decode the frame at the start of `data`.
-    pub fn decode_frame(&self, data: &[u8]) -> Result<Frame> {
+    /// The bytes the frame at the start of `data` takes, header and CRC-16 footer included: its
+    /// subframes read as [`Decoder::decode_frame`] reads them, without predicting the samples,
+    /// and its CRC-16 checked.
+    #[cfg(feature = "decode-native")]
+    pub(crate) fn frame_len(&self, data: &[u8]) -> Result<usize> {
+        Ok(self.read_frame(data, false)?.2)
+    }
+
+    /// The header, subframes and length of the frame at the start of `data`, once its CRC-16
+    /// holds. The subframes hold their samples only when `predict`.
+    fn read_frame(&self, data: &[u8], predict: bool) -> Result<(FrameHeader, Vec<Vec<i64>>, usize)> {
         let mut r = Bits::new(data);
-        let FrameHeader { variable, number, block_size, sample_rate, bits, channels, mode } = self.read_frame_header(&mut r)?;
-        let mut out: Vec<Vec<i64>> = Vec::with_capacity(channels);
-        for c in 0..channels {
-            let extra = match (mode, c) {
+        let header = self.read_frame_header(&mut r)?;
+        let mut out: Vec<Vec<i64>> = Vec::with_capacity(header.channels);
+        for c in 0..header.channels {
+            let extra = match (header.mode, c) {
                 (Stereo::LeftSide, 1) | (Stereo::SideRight, 0) | (Stereo::MidSide, 1) => 1,
                 _ => 0,
             };
-            out.push(subframe(&mut r, block_size, bits + extra)?);
+            out.push(subframe(&mut r, header.block_size, header.bits + extra, predict)?);
         }
         r.align();
         let size = r.pos / 8;
@@ -327,7 +366,12 @@ impl Decoder {
         if crc16(&data[..size]) != crc {
             return Err(DecodeError::Crc("a frame"));
         }
-        let size = size + 2;
+        Ok((header, out, size + 2))
+    }
+
+    /// Decode the frame at the start of `data`.
+    pub fn decode_frame(&self, data: &[u8]) -> Result<Frame> {
+        let (FrameHeader { variable, number, block_size, sample_rate, bits, channels, mode }, mut out, size) = self.read_frame(data, true)?;
         if mode != Stereo::Independent {
             let (first, rest) = out.split_at_mut(1);
             let (a, b) = (&mut first[0], &mut rest[0]);
@@ -385,8 +429,9 @@ fn coded_number(r: &mut Bits) -> Result<u64> {
     Ok(v)
 }
 
-/// One subframe: `bits` is the frame bit depth (plus 1 for a side channel).
-fn subframe(r: &mut Bits, n: usize, bits: u32) -> Result<Vec<i64>> {
+/// One subframe: `bits` is the frame bit depth (plus 1 for a side channel). Without `predict`,
+/// a predicted subframe is only read: its samples are left unpredicted.
+fn subframe(r: &mut Bits, n: usize, bits: u32, predict: bool) -> Result<Vec<i64>> {
     if r.bit()? != 0 {
         return Err(DecodeError::Invalid("subframe header padding bit set"));
     }
@@ -411,6 +456,9 @@ fn subframe(r: &mut Bits, n: usize, bits: u32) -> Result<Vec<i64>> {
             let order = (kind - 8) as usize;
             warmup(r, &mut s, order, bps)?;
             residual(r, &mut s, order)?;
+            if !predict {
+                return Ok(s);
+            }
             for i in order..n {
                 let at = |k: usize| s[i - k];
                 // Wrapping: hostile residuals can overflow; such samples fail the range check later.
@@ -440,6 +488,9 @@ fn subframe(r: &mut Bits, n: usize, bits: u32) -> Result<Vec<i64>> {
                 *c = r.signed(precision)?;
             }
             residual(r, &mut s, order)?;
+            if !predict {
+                return Ok(s);
+            }
             for i in order..n {
                 let mut sum = 0i64;
                 for (k, &c) in coefs.iter().take(order).enumerate() {
