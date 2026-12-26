@@ -30,6 +30,7 @@ mod export;
 mod lex;
 mod limits;
 mod parser;
+mod rules;
 mod table;
 mod units;
 

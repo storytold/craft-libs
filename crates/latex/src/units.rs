@@ -183,3 +183,74 @@ fn spec_widths_at(spec: &str, depth: usize) -> (usize, Vec<f32>) {
     }
     (cols, if all && widths.len() == cols { widths } else { Vec::new() })
 }
+
+/// Where a `tabular` column spec draws its bars: whether a `|` stands before each column and,
+/// last, after them all. One entry more than the spec has columns, the columns counted as
+/// [`spec_widths`] counts them, up to [`craft_wordmodel::table::MAX_COLS`].
+pub(super) fn spec_bars(spec: &str) -> Vec<bool> {
+    spec_bars_at(spec, 0)
+}
+
+fn spec_bars_at(spec: &str, depth: usize) -> Vec<bool> {
+    let max_cols = craft_wordmodel::table::MAX_COLS;
+    let chars: Vec<char> = spec.chars().collect();
+    let braces = closers(&chars, '{', '}');
+    let mut bars = vec![false];
+    let column = |bars: &mut Vec<bool>| {
+        if bars.len() <= max_cols {
+            bars.push(false);
+        }
+    };
+    let mut i = 0;
+    while let Some(&c) = chars.get(i) {
+        match c {
+            '|' => {
+                if let Some(last) = bars.last_mut() {
+                    *last = true;
+                }
+            }
+            'l' | 'c' | 'r' | 'X' | 'S' | 'L' | 'C' | 'R' | 'J' => column(&mut bars),
+            'p' | 'm' | 'b' => {
+                column(&mut bars);
+                if let Some((_, end)) = balanced(&chars, &braces, i + 1) {
+                    i = end;
+                    continue;
+                }
+            }
+            '*' => {
+                if let Some((n, end)) = balanced(&chars, &braces, i + 1)
+                    && let Some((inner, end2)) = balanced(&chars, &braces, end)
+                {
+                    if depth < MAX_NEST {
+                        // The repeated part is read once: its last bar and its next first one meet.
+                        let n: usize = n.trim().parse().unwrap_or(1).min(64);
+                        let inner = spec_bars_at(&inner, depth + 1);
+                        if let Some((first, rest)) = inner.split_first() {
+                            for _ in 0..if rest.is_empty() { n.min(1) } else { n } {
+                                if let Some(last) = bars.last_mut() {
+                                    *last |= *first;
+                                }
+                                let room = (max_cols + 1).saturating_sub(bars.len());
+                                if room == 0 {
+                                    break;
+                                }
+                                bars.extend(rest.iter().take(room));
+                            }
+                        }
+                    }
+                    i = end2;
+                    continue;
+                }
+            }
+            '@' | '!' | '>' | '<' => {
+                if let Some((_, end)) = balanced(&chars, &braces, i + 1) {
+                    i = end;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    bars
+}
