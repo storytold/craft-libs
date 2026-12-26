@@ -2,7 +2,7 @@
 //! Each is a named type over a boxed closure; the setter's `func` attribute spells the closure's signature, so the
 //! caller's closure parameters are inferred.
 
-use crate::contract::{ListDrag, ReorderMove};
+use crate::contract::{ListDrag, RenameTab, ReorderMove};
 
 /// Whether the row of a key passes: `List::can_rename` and `List::can_drag`.
 pub struct RowTest<'a, K>(Box<dyn Fn(&K) -> bool + 'a>);
@@ -36,6 +36,22 @@ impl<'a, K> RowText<'a, K> {
 impl<K> RowText<'_, K> {
     #[doc(hidden)]
     pub fn text(&self, key: &K) -> Option<String> {
+        (self.0)(key)
+    }
+}
+
+/// What Tab in an open rename does at the row of a key: `List::rename_tab`.
+pub struct RowTab<'a, K>(Box<dyn Fn(&K) -> RenameTab + 'a>);
+
+impl<'a, K> RowTab<'a, K> {
+    /// The answer `tab` gives.
+    pub fn new(tab: impl Fn(&K) -> RenameTab + 'a) -> Self {
+        RowTab(Box::new(tab))
+    }
+}
+
+impl<K> RowTab<'_, K> {
+    pub(crate) fn at(&self, key: &K) -> RenameTab {
         (self.0)(key)
     }
 }
