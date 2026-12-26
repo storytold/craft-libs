@@ -442,6 +442,33 @@ fn a_refresh_does_not_undo_a_sign_out_that_could_not_write_the_list() {
     }
 }
 
+/// The list is full, so a refresh of the account is refused for its size. The other account then goes,
+/// and there is room for one.
+#[test]
+fn room_in_a_full_list_does_not_let_a_refresh_undo_a_sign_out_that_was_cut_short() {
+    let computer = Computer::new();
+    let store = computer.installed();
+    // Long enough that the list fits with its line breaks once this row is gone.
+    let long = NewAccount { display: "Sam".repeat(100), ..sam() };
+    let account = store.sign_in(&long, &secret("a-session"), NOW).unwrap();
+    let lee = NewAccount { user: "lee".to_owned(), ..sam() };
+    let lee = store.sign_in(&lee, &secret("lee"), NOW + 1).unwrap().id;
+    let full = fill_the_list(&store, 0);
+    assert_eq!(full.accounts[0].id, lee, "the other account takes the room");
+    cut_short_a_sign_out(&computer, &computer.installed_dir(), &account.id);
+
+    store.discard(&lee).unwrap();
+    let refreshed = store.update_token(&account.id, account.generation, &secret("refreshed"), NOW + 10);
+    assert!(matches!(refreshed, Err(Error::StaleGeneration { .. })), "{refreshed:?}");
+    assert_eq!(computer.keychain.count(), 0, "the refresh stored nothing");
+
+    // The row was left without its details, and the file has a name.
+    let file = session_file(&computer);
+    let adopted = crate::migrate::adopt(&store, &file, NOW + 20);
+    let Ok(Adopted::Taken(again)) = adopted else { panic!("expected the session to be taken over, got {adopted:?}") };
+    assert_eq!((again.display.as_str(), again.added), (USER, NOW + 20));
+}
+
 /// Signs the account out with a [`ListLost`] keychain, and puts the list back as it was then.
 fn cut_short_a_sign_out(computer: &Computer, dir: &Path, id: &str) {
     let path = paths::file(dir);
@@ -572,6 +599,26 @@ fn a_session_file_does_not_undo_a_sign_out_that_ends_while_the_keychain_is_read(
     }
 }
 
+/// The sign-out removes the token after the keychain has said that it is there, and ends before the row
+/// is off the list. The file then holds the only session.
+#[test]
+fn a_session_file_stays_when_a_sign_out_is_cut_short_after_the_keychain_was_read() {
+    let computer = Computer::new();
+    let dir = computer.installed_dir();
+    let id = computer.installed().sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+    let file = session_file(&computer);
+    let meanwhile = || cut_short_a_sign_out(&computer, &dir, &id);
+    let tokens = DuringRead { tokens: computer.keychain.clone(), entry: id.clone(), reads: Cell::new(0), meanwhile: Box::new(meanwhile) };
+    let store = Store::at(Some(dir.clone()), tokens);
+    let adopted = crate::migrate::adopt(&store, &file, NOW + 10);
+    assert!(matches!(adopted, Err(Error::StaleGeneration { .. })), "{adopted:?}");
+    assert!(file.exists(), "the next start looks at it again");
+
+    assert!(matches!(crate::migrate::adopt(&store, &file, NOW + 20), Ok(Adopted::Taken(_))));
+    assert_eq!(token(&store), some("from-file"));
+    assert!(!file.exists());
+}
+
 /// The application ended before it removed the token. The one in the file can be older.
 #[test]
 fn a_session_file_does_not_replace_a_token_a_sign_out_did_not_get_to() {
@@ -614,8 +661,8 @@ impl TokenStore for RefusesDuringRefresh {
     }
 }
 
-/// A list that is `full` has no room for the tombstone, and none for the refresh either. The refresh is
-/// then refused for the size, and not for the generation.
+/// A list that is `full` has no room for the tombstone beside the whole row, and none for the refresh
+/// either. The refresh is then refused for the size, and not for the generation.
 #[test]
 fn a_refresh_that_starts_during_a_refused_sign_out_is_stored() {
     for full in [false, true] {
@@ -693,7 +740,7 @@ fn an_account_whose_row_is_too_large_to_write_again_can_be_signed_out() {
     }
 }
 
-/// Makes the list of one account exactly as large as a list can be, with the account at `generation`.
+/// Makes the list exactly as large as a list can be, with its first account at `generation`.
 /// It is stored without line breaks, which every write adds.
 fn fill_the_list(store: &Store<Memory>, generation: u32) -> Accounts {
     let mut list = store.accounts().unwrap();

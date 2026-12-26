@@ -557,11 +557,35 @@ pub(crate) fn encode(path: &Path, accounts: &Accounts) -> Result<Vec<u8>, Error>
     capped(path, serde_json::to_vec_pretty(accounts))
 }
 
-/// [`encode`] for a list that [`Accounts::bury`] was called on, which holds more than the one that was
-/// read. When it is too large, the line breaks go. `None` when it is too large without them too, which
-/// takes a file that has none and is full to the last bytes.
-pub(crate) fn encode_leaving(path: &Path, accounts: &Accounts) -> Option<Vec<u8>> {
-    encode(path, accounts).or_else(|_| capped(path, serde_json::to_vec(accounts))).ok()
+/// [`encode`] for a list that [`Accounts::bury`] was called on for `id`, which holds more than the one
+/// that was read. When it is too large, the line breaks go. When it is too large without them too, the
+/// row goes in without [`DETAILS`].
+///
+/// Without them a list that this crate wrote always fits. `None` takes a file whose rows did not have
+/// all their fields and that is full to the last bytes.
+pub(crate) fn encode_leaving(path: &Path, accounts: &Accounts, id: &str) -> Option<Vec<u8>> {
+    encode(path, accounts)
+        .or_else(|_| capped(path, serde_json::to_vec(accounts)))
+        .or_else(|_| capped(path, without_details(accounts, id).and_then(|list| serde_json::to_vec(&list))))
+        .ok()
+}
+
+/// The fields of a row that finding its token, checking its address and refusing a refresh do not need.
+/// A row without them reads with their defaults. They take at least 64 bytes, and [`Accounts::bury`]
+/// adds at most 59: a tombstone of 58 with its comma, and a digit of the row's generation.
+const DETAILS: [&str; 5] = ["display", "email", "added", "last_used", "linked"];
+
+/// The list as JSON, with the row of `id` without its [`DETAILS`].
+fn without_details(accounts: &Accounts, id: &str) -> serde_json::Result<serde_json::Value> {
+    use serde_json::Value;
+    let mut list = serde_json::to_value(accounts)?;
+    let rows = list.get_mut("accounts").and_then(Value::as_array_mut).into_iter().flatten();
+    for row in rows.filter_map(Value::as_object_mut).filter(|row| row.get("id").and_then(Value::as_str) == Some(id)) {
+        for field in DETAILS {
+            row.remove(field);
+        }
+    }
+    Ok(list)
 }
 
 /// `json`, unless it is past `MAX_BYTES`.

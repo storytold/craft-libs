@@ -184,10 +184,17 @@ pub fn adopt<S: TokenStore>(store: &Store<S>, path: &Path, now: i64) -> Result<A
     let existing = match listed {
         // `has_token` is also true for a token that is only in the entry of an earlier build, which
         // the installed applications can remove. `keeps_token` copies that one first.
-        Some(listed) if store.keeps_token(&listed)? => store.accounts()?.get(&id).cloned(),
+        // A sign-out can have removed the token since, so `kept` looks again before the file goes.
+        Some(listed) if store.keeps_token(&listed)? => store.kept(&id)?,
         // A sign-out that was cut short after it removed the token left the row, and a refresh of it
-        // is refused.
-        Some(listed) if leaving => Some(store.sign_in_again(&listed, seen, &legacy.token, now)?),
+        // is refused. The row can be without a name and an address, and the file has them then.
+        Some(mut listed) if leaving => {
+            if listed.display.is_empty() {
+                listed.display = legacy.display.clone();
+                listed.email = listed.email.or_else(|| legacy.email.clone());
+            }
+            Some(store.sign_in_again(&listed, seen, &legacy.token, now)?)
+        }
         // A listed account whose entry is gone or is not a token gets the file's token. It is not a
         // sign-in: the accounts in use stay as the person chose them. The generation is from before
         // the keychain was read, so a sign-in that has landed since is not overwritten.

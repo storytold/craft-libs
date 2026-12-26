@@ -316,6 +316,30 @@ impl<S: TokenStore> Store<S> {
         }
     }
 
+    /// The row of an account whose token [`Store::keeps_token`] has found, for a caller that gives up its
+    /// own copy of the session next. `None` when the account has been signed out since.
+    ///
+    /// The list is read under the accounts lock, so no sign-out is part way through it. A row that a
+    /// sign-out left is [`Error::StaleGeneration`] when its token is gone. Where there can be no lock, as
+    /// on a write-protected folder, no sign-out can run either, and the list is read without it.
+    pub(crate) fn kept(&self, id: &str) -> Result<Option<Account>, Error> {
+        let path = self.path().ok_or(Error::Isolated)?;
+        let row = || {
+            let list = accounts::read(&path)?;
+            let settled = list.settled(id);
+            // Only a sign-out that was cut short takes the token and leaves the row. The keychain is not
+            // asked with the lock held for any other account.
+            if let Some(account) = &settled
+                && list.is_leaving(id)
+                && !self.has_token(id)?
+            {
+                return Err(Error::StaleGeneration { id: id.to_owned(), expected: account.generation, current: list.seen(id).reached() });
+            }
+            Ok(settled)
+        };
+        lock::with_lock_or(&path, row, |_| row())
+    }
+
     /// The keychain entries of this folder's own, or `None` when it uses the ones the installed
     /// applications share. A folder that is to get its own and has none yet answers with a new id
     /// that is not on disk; only then is `list` read, for the accounts that are there already.
@@ -544,7 +568,9 @@ impl<S: TokenStore> Store<S> {
                 return Err(Error::StaleGeneration { id: id.clone(), expected: seen.reached(), current: current.reached() });
             }
             let existing = list.get(&id).cloned();
-            let added = existing.as_ref().map_or(now, |a| a.added);
+            // A sign-out that was cut short can have left the row without its time.
+            let has_time = |a: &&Account| a.added != 0 || !list.is_leaving(&id);
+            let added = existing.as_ref().filter(has_time).map_or(now, |a| a.added);
             // A fresh generation, continuing past whatever this handle last reached, whether that
             // was an active row (a sign-in replacing it) or a tombstone (a removal, per RFC-0025
             // lifecycle guarantee 2: generations are monotonic across removal and re-add, never
@@ -740,8 +766,9 @@ impl<S: TokenStore> Store<S> {
     /// The list is written twice: the tombstone before the keychain is touched, and the row goes after.
     /// When the keychain refuses, the list is put back and the account stays signed in. When the
     /// second write fails, the row stays with no token behind it. A refresh is then
-    /// [`Error::StaleGeneration`], and calling this again removes the row. A list that is so close to
-    /// the size limit that the tombstone does not fit beside the row gets only the second write.
+    /// [`Error::StaleGeneration`], and calling this again removes the row. In a list so close to the size
+    /// limit that the tombstone does not fit beside the whole row, the row is without its name, address,
+    /// times and link until the second write, or until the list is put back.
     pub fn discard(&self, id: &str) -> Result<(), Error> {
         let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
         let path = paths::file(dir);
@@ -751,9 +778,9 @@ impl<S: TokenStore> Store<S> {
                 let before = accounts::read_capped(&path, "an account list")?.unwrap_or_default();
                 let mut leaving = list.clone();
                 leaving.bury(id, generation)?;
-                // A list with no room for the tombstone is written once, after the token is gone. It would
-                // otherwise keep the account from being signed out.
-                let leaving = accounts::encode_leaving(&path, &leaving);
+                // A list that another program wrote can have no room for the tombstone at all. The list is
+                // then written once, after the token is gone, so the account can still be signed out.
+                let leaving = accounts::encode_leaving(&path, &leaving, id);
                 list.remove_with_tombstone(id, generation)?;
                 let json = accounts::encode(&path, &list)?;
                 let own = OwnEntries::read(dir)?;

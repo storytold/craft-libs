@@ -304,6 +304,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   use as they are.
 - `migrate::adopt` returns `Error::StaleGeneration` when another application signs an account that is not on the list in
   or out at the same time. It stored the token of the session file over that change. The file stays for the next call.
+- `migrate::adopt` also returns it, and leaves the file, when a sign-out that is cut short removes the token of an account
+  on the list after the keychain was read. It deleted the file, which then held the only session.
 
 ### craft-suite-account: a portable folder and the installed apps keep separate sign-ins
 
