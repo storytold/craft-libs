@@ -875,26 +875,146 @@ pub(crate) fn classified_face(family: &str, style: &str, weight: u16, panose: [u
 
 /// [`classified_face`] with the PostScript name `postscript`, which tells apart two faces of one family and style.
 pub(crate) fn named_face(family: &str, style: &str, postscript: &str, weight: u16, panose: [u8; 10]) -> Vec<u8> {
+    translated_face(family, style, postscript, weight, panose, &[])
+}
+
+/// The language tags [`translated_face`] writes in a face's own list, for languages without a Windows language ID. Their
+/// language IDs count from 0x8000.
+const OWN_TAGS: [&str; 4] = ["zh-Latn-TW", "mni-Beng-IN", "mni-Mtei-IN", "zh-Phag-CN"];
+const ZH_LATN_TW: u16 = 0x8000;
+const MNI_BENG: u16 = 0x8001;
+const MNI_MTEI: u16 = 0x8002;
+const ZH_PHAG_CN: u16 = 0x8003;
+
+/// [`named_face`] with its family name in other languages too, each after its Windows language ID or the ID of one of
+/// [`OWN_TAGS`].
+fn translated_face(family: &str, style: &str, postscript: &str, weight: u16, panose: [u8; 10], translations: &[(u16, &str)]) -> Vec<u8> {
     use write_fonts::FontBuilder;
     use write_fonts::tables::head::Head;
     use write_fonts::tables::maxp::Maxp;
-    use write_fonts::tables::name::{Name, NameRecord};
+    use write_fonts::tables::name::{LangTagRecord, Name, NameRecord};
     use write_fonts::tables::os2::Os2;
     use write_fonts::types::{NameId, Tag};
 
-    let records = vec![
+    let mut records = vec![
         NameRecord::new(3, 1, 0x409, NameId::new(1), family.to_owned().into()),
         NameRecord::new(3, 1, 0x409, NameId::new(2), style.to_owned().into()),
         NameRecord::new(3, 1, 0x409, NameId::new(4), format!("{family} {style}").into()),
         NameRecord::new(3, 1, 0x409, NameId::new(6), postscript.to_owned().into()),
     ];
+    records.extend(translations.iter().map(|&(language, name)| NameRecord::new(3, 1, language, NameId::new(1), name.to_owned().into())));
+    records.sort_by_key(|r| (r.platform_id, r.encoding_id, r.language_id, r.name_id));
+    let mut name = Name::new(records);
+    if translations.iter().any(|&(language, _)| language >= 0x8000) {
+        name.lang_tag_record = Some(OWN_TAGS.iter().map(|tag| LangTagRecord::new((*tag).to_owned().into())).collect());
+    }
     let mut builder = FontBuilder::new();
-    builder.add_table(&Name::new(records)).expect("name");
+    builder.add_table(&name).expect("name");
     builder.add_table(&Os2 { us_weight_class: weight, us_width_class: 5, panose_10: panose, ..Default::default() }).expect("OS/2");
     builder.add_table(&Maxp::new(1)).expect("maxp");
     builder.add_table(&Head { units_per_em: 1000, ..Default::default() }).expect("head");
     builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
     builder.build()
+}
+
+/// The one listed family of `catalog` as an interface in `language` shows it.
+fn shown_in(catalog: &Arc<Catalog>, language: &str) -> String {
+    let rows = family_rows(catalog, &FamilyInfos::of(catalog), "", None, &FontFilters::default(), &[], language);
+    assert_eq!(rows.len(), 1, "one family");
+    rows[0].shown.clone()
+}
+
+/// A Chinese interface shows the family's name in its own characters, whatever region the font tags them with, and the
+/// name in the other characters only when the font has no nearer one. A Serbian one tells Latin from Cyrillic.
+#[trial]
+fn a_family_shows_its_name_in_the_script_of_the_interface() {
+    let face = |translations: &[(u16, &str)]| catalog_of(&[&translated_face("Test Song", "Regular", "TestSong", 400, [0; 10], translations)]);
+    // Taiwan, mainland China (tagged zh-Hans), Hong Kong (tagged zh-Hant), Singapore and Macau.
+    const TW: u16 = 0x0404;
+    const CN: u16 = 0x0804;
+    const HK: u16 = 0x0C04;
+    const SG: u16 = 0x1004;
+    const MO: u16 = 0x1404;
+
+    let singapore_first = face(&[(SG, "测试宋体"), (MO, "測試宋體")]);
+    for language in ["zh-Hant", "zh-hant", "zh-TW", "zh_HK"] {
+        assert_eq!(shown_in(&singapore_first, language), "測試宋體", "{language}");
+    }
+    for language in ["zh", "zh-Hans", "zh-CN"] {
+        assert_eq!(shown_in(&singapore_first, language), "测试宋体", "{language}");
+    }
+    let taiwan_first = face(&[(TW, "測試宋體"), (CN, "测试宋体"), (MO, "測試宋體 MO")]);
+    assert_eq!(shown_in(&taiwan_first, "zh-CN"), "测试宋体");
+    assert_eq!(shown_in(&taiwan_first, "zh-HK"), "測試宋體 MO", "Macau has the forms of Hong Kong");
+    assert_eq!(shown_in(&taiwan_first, "zh-Hant"), "測試宋體");
+    let hong_kong = face(&[(TW, "測試宋體"), (HK, "測試宋體 HK"), (MO, "測試宋體 MO")]);
+    assert_eq!(shown_in(&hong_kong, "zh-HK"), "測試宋體 HK");
+    let english_in_hong_kong = face(&[(TW, "測試宋體"), (CN, "测试宋体"), (HK, "Test Song")]);
+    assert_eq!(shown_in(&english_in_hong_kong, "zh-Hant"), "測試宋體", "a name of its own before the repeated English one");
+    assert_eq!(shown_in(&face(&[(CN, "测试宋体")]), "zh-Hant"), "测试宋体", "the only Chinese name");
+    assert_eq!(shown_in(&face(&[(TW, "Test Song"), (CN, "测试宋体")]), "zh-Hant"), "Test Song", "its name in Traditional Chinese is the English one");
+
+    let latin_in_taiwan = face(&[(CN, "测试宋体"), (ZH_LATN_TW, "Test Song")]);
+    assert_eq!(shown_in(&latin_in_taiwan, "zh-Latn-TW"), "Test Song", "Chinese in Latin letters before Chinese characters");
+    assert_eq!(shown_in(&latin_in_taiwan, "zh-CN"), "测试宋体");
+    let english_in_china = face(&[(CN, "Test Song"), (ZH_LATN_TW, "Ceshi Songti")]);
+    assert_eq!(shown_in(&english_in_china, "zh-Bopo"), "Test Song", "Chinese in Bopomofo is nearer to Chinese characters than to Latin letters");
+
+    let serbian = face(&[(0x241A, "Test Pesma"), (0x281A, "Тест Песма")]);
+    assert_eq!(shown_in(&serbian, "sr"), "Тест Песма");
+    assert_eq!(shown_in(&serbian, "sr-Latn"), "Test Pesma");
+
+    // Inuktitut in syllabics, a script `craft_i18n::Script` does not list, and in Latin letters.
+    const IU_CANS: u16 = 0x045D;
+    const IU_LATN: u16 = 0x085D;
+    let inuktitut = face(&[(IU_CANS, "ᑎᔅᑦ ᓱᖕ"), (IU_LATN, "Test Inngiut")]);
+    for language in ["iu-Latn", "iu_CA.UTF-8@latin"] {
+        assert_eq!(shown_in(&inuktitut, language), "Test Inngiut", "{language}");
+    }
+    for language in ["iu", "iu-CA", "iu-Cans", "iu-Cans-CA"] {
+        assert_eq!(shown_in(&inuktitut, language), "ᑎᔅᑦ ᓱᖕ", "{language}");
+    }
+    let english_in_latin = face(&[(IU_CANS, "ᑎᔅᑦ ᓱᖕ"), (IU_LATN, "TEST SONG")]);
+    assert_eq!(shown_in(&english_in_latin, "iu-Latn-CA"), "Test Song", "the repeated English name before syllabics");
+    let english_in_syllabics = face(&[(IU_CANS, "Test Song"), (IU_LATN, "Test Inngiut")]);
+    assert_eq!(shown_in(&english_in_syllabics, "iu-Latn.UTF-8"), "Test Inngiut", "a locale with a character set");
+    assert_eq!(shown_in(&face(&[(IU_CANS, "ᑎᔅᑦ ᓱᖕ")]), "iu-Latn-CA"), "ᑎᔅᑦ ᓱᖕ", "the only Inuktitut name");
+
+    // Meitei Mayek is not listed either, and a tag in it is not one in Bengali letters, the usual script of `mni`.
+    let manipuri = face(&[(MNI_BENG, "টেস্ট ইশৈ"), (MNI_MTEI, "ꯇꯦꯁ꯭ꯠ ꯏꯁꯩ")]);
+    assert_eq!(shown_in(&manipuri, "mni-Mtei"), "ꯇꯦꯁ꯭ꯠ ꯏꯁꯩ");
+    assert_eq!(shown_in(&manipuri, "mni"), "টেস্ট ইশৈ");
+
+    // Nor is Phags-pa, and Chinese in it is not Chinese in Han characters.
+    let phags_pa = face(&[(CN, "测试宋体"), (ZH_PHAG_CN, "ꡄꡠ ꡛꡟꡃ")]);
+    assert_eq!(shown_in(&phags_pa, "zh-Phag"), "ꡄꡠ ꡛꡟꡃ");
+    let english_in_han = face(&[(CN, "Test Song"), (ZH_PHAG_CN, "ꡄꡠ ꡛꡟꡃ")]);
+    assert_eq!(shown_in(&english_in_han, "zh-CN"), "Test Song", "the repeated English name before Phags-pa");
+}
+
+/// A face that repeats the English family name for the interface language leaves the family the name another of its
+/// faces gives, and that repeated name does not make the face a Japanese one.
+#[trial]
+fn a_repeated_english_family_name_is_no_name_in_the_language() {
+    const JA: u16 = 0x0411;
+    let face =
+        |style: &str, weight: u16, name: &str| translated_face("Test Gothic", style, &format!("TestGothic-{style}"), weight, [0; 10], &[(JA, name)]);
+    let repeated = face("Regular", 400, "Test Gothic");
+    let japanese = |catalog: &Arc<Catalog>| {
+        let mut filters = FontFilters::default();
+        filters.script = Some(FontScript::Japanese);
+        listed(catalog, &filters, &[])
+    };
+    let alone = catalog_of(&[&repeated]);
+    assert_eq!(shown_in(&alone, "ja"), "Test Gothic");
+    assert!(japanese(&alone).is_empty(), "{:?}", japanese(&alone));
+
+    let named = face("Regular", 400, "テストゴシック");
+    assert_eq!(japanese(&catalog_of(&[&named])).len(), 1, "a Japanese name lists the family");
+    let bold = face("Bold", 700, "テストゴシック");
+    assert_eq!(shown_in(&catalog_of(&[&repeated, &bold]), "ja"), "テストゴシック");
+    let shouting = translated_face("TEST GOTHIC", "Black", "TestGothic-Black", 900, [0; 10], &[(JA, "TEST GOTHIC")]);
+    assert_eq!(shown_in(&catalog_of(&[&repeated, &shouting]), "ja"), "Test Gothic", "the catalog's spelling of the family");
 }
 
 /// A system face that the platform's complete list of available fonts leaves out is not in the picker's family list,

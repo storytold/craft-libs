@@ -203,11 +203,13 @@ fn a_small_tips_image_leaves_a_clear_gap_between_the_tip_and_its_arms() {
             assert!(at(extent) > 0, "scale {scale} ({dx}, {dy}): the ring is drawn");
             // Clear of the ring's and the arm's halo by two points on each side.
             let mut p = extent + 2.0;
+            #[expect(clippy::while_float, reason = "the gap is a few points wide")]
             while p <= extent + gap - 2.0 {
                 assert_eq!(at(p), 0, "scale {scale} ({dx}, {dy}): the gap is clear at {p} points");
                 p += 0.25;
             }
             let mut p = extent + gap + 1.0;
+            #[expect(clippy::while_float, reason = "the arm is a few points long")]
             while p <= extent + gap + arm - 1.0 {
                 assert_eq!(at(p), 255, "scale {scale} ({dx}, {dy}): the arm is opaque at {p} points");
                 p += 0.25;

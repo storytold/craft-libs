@@ -242,6 +242,29 @@ fn divide_slice_names_each_axis_control_by_its_axis() {
     }
 }
 
+/// An axis that is off lists null, and a list that turns it on with another count and is then refused leaves the count
+/// it held: turning the axis on again answers that one.
+#[trial]
+fn a_refused_list_leaves_the_count_of_an_axis_that_is_off() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(900.0, 700.0));
+    let divide = DivideSlices::new(Some(DivideBy::Count(4)), Some(DivideBy::Count(2)));
+    let id = host.borrow_mut().open(DivideSlicesDialog::new(divide));
+    fixture.idle(10);
+    let ctx = fixture.ctx().clone();
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "rows", serde_json::Value::Null), Ok(()));
+    let list = [("rows", 7), ("noSuchField", 1)].map(|(field, value)| (field.to_owned(), serde_json::json!(value)));
+    let refused = host.borrow_mut().set_json_fields(&ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    fixture.idle(4);
+    let rows = fixture.by_role(Role::CHECK_BOX).first().cloned().expect("the check box of the rows");
+    fixture.click(&rows).idle(4);
+    assert!(host.borrow_mut().confirm::<DivideSlicesDialog>(&ctx), "OK is enabled");
+    assert_eq!(host.borrow_mut().take::<DivideSlicesDialog>().and_then(DialogResult::ok), Some(divide));
+}
+
 const STALE_SELECTION: &str = "Select the opening slices and try again.";
 
 #[trial]

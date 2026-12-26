@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use crate::bytes::Bytes;
-use crate::canvas::{BS_HATCHED, Brush, Canvas, LogFont, Obj, Pen, colorref};
+use crate::canvas::{BS_HATCHED, Brush, Canvas, LogFont, MAX_TILE_SIDE, Obj, Pen, colorref};
 use crate::combine::MAX_REGION_RECTS;
-use crate::dib;
+use crate::dib::{self, Rgba};
 use crate::geom::{self, ArcKind, P};
 use crate::text::{ETO_CLIPPED, ETO_OPAQUE, Font, MAX_CHARS, decode_bytes};
 use crate::{Error, Frame, MAX_PATH_OPS};
@@ -312,9 +312,26 @@ fn record(cv: &mut Canvas, func: u16, r: Bytes) {
         0x012C => r.u16(6).map(|h| cv.select_region(u32::from(h))),
         // OFFSETCLIPRGN.
         0x0220 => xy16(r, 6).map(|d| cv.offset_clip(d)),
-        // Palettes and old-style pattern brushes take a handle slot too, so later SELECTOBJECT
-        // handles count them; selecting one draws nothing.
-        0x00F7 | 0x01F9 => {
+        0x0228 | 0x0429 | 0x012A | 0x012B => {
+            let read = paint_region(cv, r, func);
+            if read.is_none() {
+                cv.skip();
+            }
+            read
+        }
+        // CREATEPATTERNBRUSH. As with a DIB pattern, one that is not read takes its handle slot and
+        // is counted as a dropped image unless it has no pixels.
+        0x01F9 => {
+            let brush = pattern_brush(r);
+            if brush.is_none() && r.i16(8) != Some(0) && r.i16(10) != Some(0) {
+                cv.drop_image();
+            }
+            cv.add_object(None, brush.map_or(Obj::Other, Obj::Brush));
+            Some(())
+        }
+        // Palettes take a handle slot too, so later SELECTOBJECT handles count them; selecting one
+        // draws nothing.
+        0x00F7 => {
             cv.add_object(None, Obj::Other);
             Some(())
         }
@@ -337,7 +354,7 @@ fn record(cv: &mut Canvas, func: u16, r: Bytes) {
         0x0940 => dib_bitblt(cv, r),
         f if IGNORED.contains(&f) => Some(()),
         _ => {
-            cv.skipped = cv.skipped.saturating_add(1);
+            cv.skip();
             Some(())
         }
     };
@@ -392,12 +409,58 @@ fn dib_pattern_brush(r: Bytes) -> Option<Brush> {
     Brush::pattern(img, usage == 1)
 }
 
+/// FILLREGION (0x0228), FRAMEREGION (0x0429), INVERTREGION (0x012A) and PAINTREGION (0x012B): a region
+/// handle, for the first two a brush handle, then the height and the width of a frame. None when the
+/// handle names no region that was read.
+fn paint_region(cv: &mut Canvas, r: Bytes, func: u16) -> Option<()> {
+    let region = cv.region_object(u32::from(r.u16(6)?))?;
+    match func {
+        0x0228 => cv.fill_region(&region, Some(wmf_handle(r.u16(8)?))),
+        0x0429 => cv.frame_region(&region, wmf_handle(r.u16(8)?), f64::from(r.i16(12)?), f64::from(r.i16(10)?)),
+        0x012A => cv.invert_region(&region),
+        _ => cv.fill_region(&region, None),
+    }
+    Some(())
+}
+
+/// CREATEPATTERNBRUSH (MS-WMF 2.3.4.4): a Bitmap16 object without its pixels (type, width, height,
+/// bytes a row, planes, bits a pixel and four bytes that are not used), 18 bytes that are not used,
+/// then the pixels from 38, the top row first, each row padded to a word. A set bit of a one-bit bitmap
+/// takes the background color and a clear one the text color. Pixels of 24 and 32 bits are blue, green
+/// and red, as in a DIB. None for other depths, whose colors the record does not give, for a side past
+/// [`MAX_TILE_SIDE`] and when the pixels run past the record.
+fn pattern_brush(r: Bytes) -> Option<Brush> {
+    let side = |off: usize| usize::try_from(r.i16(off)?).ok().filter(|n| (1..=MAX_TILE_SIDE).contains(n));
+    let (w, h) = (side(8)?, side(10)?);
+    let [planes, bits] = *r.slice(14, 2)?.first_chunk::<2>()?;
+    if planes != 1 || !matches!(bits, 1 | 24 | 32) {
+        return None;
+    }
+    let bits = usize::from(bits);
+    let stride = (w * bits).div_ceil(16) * 2;
+    let mut px = Vec::with_capacity(w * h * 4);
+    for row in r.slice(38, stride * h)?.chunks_exact(stride) {
+        for x in 0..w {
+            let color = if bits == 1 {
+                [if row.get(x / 8)? & (0x80 >> (x % 8)) != 0 { 255 } else { 0 }; 3]
+            } else {
+                let [b, g, r] = *row.get(x * bits / 8..)?.first_chunk::<3>()?;
+                [r, g, b]
+            };
+            px.extend(color);
+            px.push(255);
+        }
+    }
+    Brush::pattern(Rgba { w, h, px }, bits == 1)
+}
+
 /// CREATEREGION: a region object (MS-WMF 2.2.1.5) with its scan count at 16 and its scans from 28.
 /// A scan (2.2.2.21) is a count of x values, a top and a bottom, the values as left and right pairs,
-/// and the count again. The rectangles `[l, t, r, b]` are in logical units. None when the scans run
-/// past the record or hold more than [`MAX_REGION_RECTS`] rectangles, or when the two counts of a scan
-/// differ.
+/// and the count again. The rectangles `[l, t, r, b]` are in logical units. None when the fields before
+/// the scans or the scans run past the record, when the scans hold more than [`MAX_REGION_RECTS`]
+/// rectangles, or when the two counts of a scan differ.
 fn region(r: Bytes) -> Option<Vec<[f64; 4]>> {
+    r.slice(6, 22)?;
     let mut rects = Vec::new();
     let mut at = 28usize;
     for _ in 0..r.u16(16)? {

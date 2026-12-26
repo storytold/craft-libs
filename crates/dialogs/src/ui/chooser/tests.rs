@@ -120,6 +120,22 @@ fn saved(path: impl AsRef<Path>) -> Option<DialogResult<Answer>> {
     Some(DialogResult::Ok(Answer::Saved { path: path.as_ref().to_path_buf(), filter: None }))
 }
 
+/// A chooser whose start folder is not known yet shows none again after a refused list that set one.
+#[trial]
+fn a_refused_list_leaves_a_chooser_that_shows_no_folder_yet() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let folders = FolderCache::new(Arc::new(tree()), Arc::new(ManualJobs::new()), Wake::none());
+    let id = host.open(FileChooser::new(PickRequest::save("document"), None, folders));
+    let listed = |host: &DialogHost| host.open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields).unwrap_or(Value::Null);
+    let before = listed(&host);
+    assert_eq!(before["folder"], Value::Null, "no folder is shown yet");
+    let list = [("folder", "/d"), ("name", "chapter"), ("noSuchField", "x")].map(|(field, value)| (field.to_owned(), Value::from(value)));
+    let refused = host.set_json_fields(&ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(listed(&host), before);
+}
+
 // WordCraft's `save_adds_the_extension_and_asks_before_replacing`, `selecting_a_file_preserves_leading_spaces`,
 // `a_selected_folder_never_replaces_the_typed_save_name` and `a_removed_selected_file_keeps_its_exact_save_path`, with
 // `~` and "not found". The extension is the service's policy now, so the chooser answers the name as typed.
