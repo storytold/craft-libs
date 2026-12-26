@@ -36,8 +36,9 @@ fn the_rows_show_the_sample_word_and_the_banner_the_preview_text() {
                 fx.by_label(&format!("{family}: Sample")).unwrap_or_else(|| panic!("{preview:?}: {family}'s row shows the sample word")).rect;
             let word = texts.iter().find(|text| text.text == "Sample" && sample.contains(text.rect.center()));
             let word = word.unwrap_or_else(|| panic!("{preview:?}: {family}'s sample word is painted"));
-            let whole = !word.elided && sample.expand(0.5).contains_rect(word.rect);
-            assert!(whole, "{preview:?}: {family}'s word {word:?} is whole in its place {sample:?}");
+            // The accessibility bounds are not clipped, so the word must also fit the clip it was painted under.
+            let whole = !word.elided && sample.expand(0.5).contains_rect(word.rect) && word.clip.expand(0.5).contains_rect(word.rect);
+            assert!(whole, "{preview:?}: {family}'s word {word:?} is whole in its place {sample:?} and its clip {:?}", word.clip);
         }
     }
 }
