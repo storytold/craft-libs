@@ -118,7 +118,7 @@ impl<T: Settings> Profiles<T> {
     pub fn export(&self, name: &str, to: &Path) -> Result<(), ProfileError> {
         let path = self.find(name)?;
         let bytes = std::fs::read(path)?;
-        craft_atomic::atomic_write(to, &bytes)?;
+        craft_atomic::atomic_write(to, &bytes).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
         Ok(())
     }
 

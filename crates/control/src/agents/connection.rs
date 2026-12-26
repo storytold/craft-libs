@@ -56,7 +56,11 @@ pub fn write_connection(dir: &Path, c: &Connection) -> std::io::Result<()> {
     std::fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
     let path = dir.join(CONNECTION_FILE);
     let text = serde_json::to_string_pretty(c).map_err(|e| io_error(&path, e))?;
-    craft_atomic::atomic_write(&path, text.as_bytes()).map_err(|e| io_error(&path, e))
+    match craft_atomic::atomic_write(&path, text.as_bytes()) {
+        // Readers find the connection, so it is published; it does not have to outlive this process.
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => Ok(()),
+        written => written.map_err(|e| io_error(&path, e)),
+    }
 }
 
 /// Publishes `c` in `dir` (created if missing) only if the connection file is absent.
