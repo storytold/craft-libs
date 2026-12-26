@@ -52,8 +52,8 @@ pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
 /// pass's state decides.
 pub(crate) fn expand_clicks<C: Component>(comp: &C, core: &mut CxCore<'_>) {
     let (takes, results) = (takes_activation(core.resolved), &core.results);
-    let clicks = |part: PartRef, open: bool| takes && results.contains_key(&(part.key, part.index)) && comp.part_expanded(part) != Some(open);
-    core.intents.settle_expand_clicks(clicks);
+    core.intents
+        .settle_expand_clicks(|part, shown| takes && results.contains_key(&(part.key, part.index)) && comp.part_expanded(part, shown) == Some(shown));
 }
 
 /// Step 9, before the component: a gesture cancelled under its press is live again once the press is released.

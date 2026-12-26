@@ -299,7 +299,7 @@ impl Component for Link {
         }
     }
 
-    fn part_expanded(&self, _: PartRef) -> Option<bool> {
+    fn part_expanded(&self, _: PartRef, _: bool) -> Option<bool> {
         self.expanded
     }
 

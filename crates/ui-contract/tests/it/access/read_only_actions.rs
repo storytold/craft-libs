@@ -54,6 +54,8 @@ struct Seen {
     clicked: Cell<usize>,
     /// Whether the app has closed the later part.
     closed: Cell<bool>,
+    /// Whether a click on the later part no longer opens or closes anything.
+    plain: Cell<bool>,
 }
 
 /// Three open parts: a focus stop, a pointer-only chevron that takes the request itself, and a pointer-only part whose
@@ -90,8 +92,8 @@ impl Component for Panel {
         cx.part(LATER, cell(2.0)).sense(Sense::CLICK).pointer_only("the stop opens and closes with the keys");
     }
 
-    fn part_expanded(&self, part: PartRef) -> Option<bool> {
-        (part == PartRef::from(LATER)).then(|| !self.seen.closed.get())
+    fn part_expanded(&self, _: PartRef, _: bool) -> Option<bool> {
+        (!self.seen.plain.get()).then(|| !self.seen.closed.get())
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
@@ -169,4 +171,9 @@ fn a_read_only_node_offers_expand_and_collapse_only_where_they_are_served() {
         fixture.access(request, &later).settle();
         assert_eq!(seen.clicked.get(), before, "a part that is already as {request:?} asks takes no click");
     }
+    // A request on the node of a part whose click means something else in the pass that takes the request.
+    let later = fixture.part(root.get(), LATER).expect("the later part's node");
+    seen.plain.set(true);
+    fixture.access(AccessActionKind::Collapse, &later).settle();
+    assert_eq!(seen.clicked.get(), before, "a part that no longer opens and closes takes no click from an earlier Collapse");
 }
