@@ -247,6 +247,7 @@ impl FontStore {
         if let Some(before_write) = &self.before_write {
             before_write(&path);
         }
+        // atomic/unflushed: allow(the caller asks whether the file lasts; `write_file` does not)
         craft_atomic::atomic_write(&path, bytes).map_err(io(format!("saving {name}")))
     }
 

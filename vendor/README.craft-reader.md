@@ -498,6 +498,13 @@ comments label them `Craft patch (flatten)`.
 | hayro-interpret `types.rs`, `x_object.rs` | `RasterImage::with_inks`: an image's samples in its own space's inks (`InkImage`), `/Decode` and `/Matte` applied, transfer functions left out, with its alpha at the alpha's own size |
 | hayro-interpret `interpret/mod.rs` | The `sh` operator drops the shading's `/Background`, which only a shading pattern paints (ISO 32000-2 §8.7.4.5.1) |
 
+Optional content of XObjects, marked `Craft patch (XObject groups)` in hayro-interpret `device.rs`
+and `x_object.rs`: `Device::begin_xobject_optional_content` and `end_xobject_optional_content` are
+called round a form, image XObject or inline image that is drawn and has an `/OC` entry of its own
+(ISO 32000-2 §8.11.3.3), with its dictionary. Both default to no-ops. Tests:
+`marked_content_tests::an_xobject_with_a_group_of_its_own_reaches_the_device` and
+`a_form_ends_after_its_clip_and_group`.
+
 Marked content language, marked `Craft patch (language)` in hayro-interpret `device.rs` and
 `interpret/mod.rs`: `Device::language` receives the `/Lang` text string of a `BDC` sequence's
 property list (ISO 32000-2 §14.9.2), inline or named in the resources' `/Properties`, right after

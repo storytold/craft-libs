@@ -221,6 +221,9 @@ pub(crate) struct Shared {
     modal_places: Vec<(ViewportId, Vec<Rect>)>,
     /// The layers shown in windows above the palettes ([`lift_layer`]).
     lifts: lift::Lifts,
+    /// The popup windows of the palettes and the windows shown from inside them, back to front, each with the root frame
+    /// it last came forward in ([`viewport::stack_popups`]).
+    popup_stack: Vec<(ViewportId, u64)>,
     /// The app's windows from the one that came to the front longest ago to the one that came last ([`restacked`]): the
     /// stacking order of overlapping windows.
     stacking: Vec<ViewportId>,
@@ -533,8 +536,8 @@ pub(crate) struct Record {
     /// Whether the window last stood as one of an app without the focus, and the root frame in which that last changed.
     /// A popup window follows a frame after its opener's (`viewport::away_after_opener`).
     stood_away: Option<(bool, Option<u64>)>,
-    /// The root frame in which the window last came in front of the other windows at its level: it appeared or took the
-    /// level. `None` while the window is hidden.
+    /// The root frame in which the mounted window last appeared, took its level or was brought forward again.
+    /// `None` while the window is hidden.
     in_front_since: Option<u64>,
     /// The dialog appeared under a native dialog or while the app was away, and comes in front of its opener once no native
     /// dialog is open and the app is back, if it still shows.
@@ -542,6 +545,10 @@ pub(crate) struct Record {
     /// The root frame in which a press, the focus or the app last brought the window in front of the others at its level
     /// ([`note_came_forward`]).
     came_forward: Option<u64>,
+    /// The root frame in which the window last got a pointer press from the window system, including while it had focus,
+    /// or opened with the focus. One frame later where the focus put the window in front of another one that came forward
+    /// in the same frame (`viewport::raise_covered_popups`).
+    pressed_in: Option<u64>,
     /// Whether the window reported the focus in its last pass.
     focus_in_pass: Option<bool>,
     /// Whether the window had the focus as its last pass began ([`WindowHost::focused`]). `facts` can also hold the
@@ -1139,8 +1146,10 @@ fn size_changed(before: egui::Vec2, now: egui::Vec2) -> bool {
 /// the press position would be a click. Where the system tells nothing, nothing is released. The primary press of a
 /// touch contact, which egui makes from a touch or a pen on a touch screen or a pen tablet, is not released while the
 /// contact is down: the system's mouse button state does not include it. Reads only the raw input, the system's
-/// pointer, button and modifier state, the injected holds and the viewport's record. Returns whether it added an event.
-pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> (bool, bool) {
+/// pointer, button and modifier state, the injected holds and the viewport's record. `physical_press` tells whether the
+/// window system delivered a pointer press, including one that only closed a menu. Returns whether it added an event
+/// and whether a native caption event positioned the pointer or sent a button event.
+pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, physical_press: bool) -> (bool, bool) {
     let viewport = input.viewport_id;
     let caption = replay_caption_events(ctx, viewport, input);
     // Overwrite on every input pass, including an empty replay, and only for its viewport.
@@ -1269,6 +1278,13 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> (bool, bool) {
             repaint::request_of(ctx, ViewportId::ROOT);
         }
     }
+    if physical_press || caption.pressed {
+        let frame = pass::root_frame_nr(ctx);
+        PerViewport::<Record>::with(ctx, viewport, |record| record.pressed_in = Some(frame));
+        if viewport != ViewportId::ROOT {
+            repaint::request_of(ctx, ViewportId::ROOT);
+        }
+    }
     (released || located, caption.pointed)
 }
 
@@ -1369,6 +1385,9 @@ pub(crate) fn begin(ctx: &Context) {
         let settles_in = record.follow_place(own_place, now);
         let before = record.focus_in_pass.replace(focus);
         record.user_moves += u64::from(before == Some(false) && focus);
+        if before.is_none() && focus {
+            record.pressed_in = Some(frame);
+        }
         (settles_in, before)
     });
     if let Some(seconds) = settles_in {
@@ -2640,6 +2659,7 @@ fn follow_activity(ctx: &Context) -> bool {
     if let Some(modal) = raise {
         act(ctx, modal, WindowAction::Raise);
     }
+    viewport::stack_popups(ctx, &windows, &stacked);
     if !native_dialog
         && shared(ctx, |shared| shared.modal_restore.is_some() && shared.left_out.is_empty())
         && !app_elsewhere(ctx, &open)

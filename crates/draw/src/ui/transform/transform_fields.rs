@@ -164,6 +164,10 @@ pub struct TransformRow {
     pub state: BoxState,
     /// The vertical skew, in degrees.
     pub skew_v: f64,
+    /// Whether an edit of the angle or a skew set how the box reads ([`Reading::typed`]). Position and size edits leave it.
+    ///
+    /// [`Reading::typed`]: craft_behavior::geometry::quad::Reading::typed
+    pub typed: bool,
     /// A session-origin readout branch, kept in the field's existing gesture basis. Not document geometry.
     pub(super) half_turn_scales: bool,
 }
@@ -171,7 +175,7 @@ pub struct TransformRow {
 impl TransformRow {
     /// The box `state` read with the V skew `skew_v`.
     pub fn new(state: BoxState, skew_v: f64) -> Self {
-        Self { state, skew_v, half_turn_scales: false }
+        Self { state, skew_v, typed: false, half_turn_scales: false }
     }
 }
 

@@ -191,6 +191,11 @@ const COLLECTION: &[Forwarded] = &[
         "The rename editor takes text up to this many UTF-16 units, cut at whole characters. A longer name stays whole.",
     ),
     (
+        "rename_first_line",
+        "bool",
+        "The rename editor keeps only the first line of typed, pasted or dictated text; off, a pasted line break becomes a space.",
+    ),
+    (
         "label_double_click_rename",
         "bool",
         "A double click on the label of a renamable row opens its rename editor; elsewhere on the row it activates, on the release.",

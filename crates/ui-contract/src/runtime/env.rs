@@ -422,6 +422,9 @@ pub struct Scoped {
     /// The innermost scrolling body that encloses the scope: a collection under it owns no scroll of its own, and
     /// page and end moves a component leaves untaken go to it.
     pub(crate) scroll_owner: Option<ScrollOwner>,
+    /// The innermost layer with a scrolling body, for its header, end region and footer too: where no scroll owner
+    /// encloses a component, the page and end moves it leaves untaken go to this layer's body.
+    pub(crate) page_keys: Option<Id>,
     /// The enclosing strip row's reveal geometry.
     pub(crate) scroll_reveal_row: Option<crate::runtime::lazy::StripRow>,
     /// The enclosing region's fallback collection for unused moves.
@@ -722,6 +725,7 @@ impl Scoped {
         self.roving = None;
         self.view_scale = 1.0;
         self.scroll_owner = None;
+        self.page_keys = None;
         self.scroll_reveal_row = None;
         self.fallback_collection = None;
         self.wheel = WheelScope::Plain;
@@ -926,7 +930,7 @@ impl Scoped {
             // The OS, which `EnvView::os` reads without subscribing to `Input::Shell`: a measuring replay has no place to
             // compare `EnvKey`, so a size measured for another OS must not match.
             key.feed_hash(&self.os);
-            key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
+            key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view)), self.page_keys));
             key.feed_hash(&self.sweep_group);
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
             key.feed_hash(&self.view_scale.to_bits());
@@ -1190,6 +1194,7 @@ impl Env {
                 shown_least: None,
                 measure: None,
                 scroll_owner: None,
+                page_keys: None,
                 scroll_reveal_row: None,
                 fallback_collection: None,
                 unbounded: (false, false),

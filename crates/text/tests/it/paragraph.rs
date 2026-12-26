@@ -274,6 +274,76 @@ fn changing_the_edit_target_drops_an_unfinished_value_in_every_paragraph_number_
     }
 }
 
+/// A clamped indent or space commits the nearest limit and comes back as a report naming it. Text that is no number commits
+/// nothing, and is reported only to a host that asks with `invalid_entries`; without that, Enter leaves the text in the field
+/// (photocraft#31463).
+#[trial]
+fn each_number_field_reports_a_clamped_value_and_on_request_text_that_is_no_number() {
+    use craft_behavior::EditEvent;
+    use craft_text::ui::character::ParagraphChange;
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+
+    type Change = fn(f32) -> ParagraphChange;
+    let cases: [(&str, Change); 5] = [
+        ("Indent left margin", ParagraphChange::StartIndent),
+        ("Indent right margin", ParagraphChange::EndIndent),
+        ("Indent first line", ParagraphChange::FirstLineIndent),
+        ("Add space before paragraph", ParagraphChange::SpaceBefore),
+        ("Add space after paragraph", ParagraphChange::SpaceAfter),
+    ];
+    for (label, change) in cases {
+        for (typed, asks) in [("5000", false), ("-5000", false), ("abc", true), ("abc", false)] {
+            let case = format!("{label} {typed}, asked {asks}");
+            let seen = Rc::new(RefCell::new((Vec::new(), Vec::new(), Vec::new())));
+            let sink = Rc::clone(&seen);
+            let mut fixture = Fixture::new(move |ui| {
+                let values = ParagraphValues {
+                    start_indent: Some(12.0),
+                    end_indent: Some(12.0),
+                    first_line_indent: Some(12.0),
+                    space_before: Some(12.0),
+                    space_after: Some(12.0),
+                    ..ParagraphValues::default()
+                };
+                let out = ParagraphControls::new("Paragraph", &values).invalid_entries(asks).show(ui);
+                let mut sink = sink.borrow_mut();
+                // The typed number is proposed live (`Update`) before Enter commits it.
+                sink.0.extend(out.edits.iter().filter_map(|event| match event {
+                    EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(*after),
+                    _ => None,
+                }));
+                sink.1.extend(out.out_of_range);
+                sink.2.extend(out.invalid_entry);
+            });
+            fixture.room(Vec2::new(402.0, 800.0)).idle(10);
+            let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+            let seen = seen.borrow();
+            let (edits, clamped, invalid) = &*seen;
+            if let Ok(number) = typed.parse::<f64>() {
+                let [report] = clamped.as_slice() else { panic!("{case}: one report, got {clamped:?}") };
+                let limit = if number > 0.0 { *report.range.end() } else { *report.range.start() };
+                assert_eq!((report.typed, report.kept), (number, limit), "{case}: the report names the entry and the nearest limit");
+                assert_eq!(report.unit_kind, Some(UnitKind::Points), "{case}: the report names the field's unit");
+                assert_eq!(*edits, [change(limit as f32)], "{case}: the limit commits, once");
+                assert!(invalid.is_empty(), "{case}: a number is no invalid entry: {invalid:?}");
+            } else {
+                assert_eq!(*edits, [], "{case}: nothing commits");
+                assert!(clamped.is_empty(), "{case}: nothing was clamped: {clamped:?}");
+                assert_eq!(invalid.len(), usize::from(asks), "{case}: {invalid:?}");
+                if let [report] = invalid.as_slice() {
+                    assert_eq!((report.typed, report.kept), (12.0, 12.0), "{case}: the report names the number the field holds");
+                    assert_eq!(report.unit_kind, Some(UnitKind::Points), "{case}: the report names the field's unit");
+                }
+            }
+            let kept = fixture.texts().iter().any(|text| text.text == "abc");
+            assert_eq!(kept, typed == "abc" && !asks, "{case}: whether the text stays in the field");
+        }
+    }
+}
+
 /// storytold/photocraft#31462: the space fields take negative values and stop a typed value where the indents do.
 #[trial]
 fn the_space_fields_take_negative_values_down_to_the_indent_limit() {

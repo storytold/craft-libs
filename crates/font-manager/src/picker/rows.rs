@@ -945,6 +945,13 @@ impl ListSize {
         let fit = ((room + 0.5) / row).floor().max(1.0);
         (self.entries.max(LEAST_ROWS) as f32).min(fit) * row
     }
+
+    /// The list's height beside something `beside` points high: [`ListSize::height`], and where that stops short of it,
+    /// a cut row fills the rest as far as the list has rows, so no empty strip stays while more fonts follow. A style
+    /// search can list more rows, `listed`, than the unfiltered list.
+    fn height_beside(&self, room: f32, row: f32, beside: f32, listed: usize) -> f32 {
+        self.height(room, row).max(beside.min(room).min(self.entries.max(listed) as f32 * row))
+    }
 }
 
 /// How many rows the list holds with nothing typed and no filter on, each heading and gap counted as a row: the length
@@ -1401,6 +1408,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut rows_width = cx.memory::<Typing>().rows_width;
     let mut popup_floor = cx.memory::<Typing>().popup_floor;
     let mut properties_open = cx.memory::<Typing>().properties_open;
+    let mut current_shown = cx.memory::<Typing>().current_shown;
+    let mut list_height = cx.memory::<Typing>().list_height;
     let mut unavailable = cx.memory::<Typing>().unavailable.clone();
     let family = cx.value().cloned().unwrap_or_default();
     let settings = picker.read_settings(cx);
@@ -1438,6 +1447,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         // Another picker can resize the same SaveKey while this one is closed.
         typing.popup_floor = None;
         popup_floor = None;
+        (current_shown, list_height) = (false, 0.0);
     }
     // A closed popup lists with the reads already held, so a bound property filter starts no reads for a list nobody
     // sees, and a fading popup keeps its rows.
@@ -1447,7 +1457,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let style_search = found.styles.is_some();
     let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len(), script: FontScript::of_language(&language_code) };
     let shown_host = host_rows(picker.host, &query, &folder);
-    // The sections at the top, the recents, the language's group and the emoji families, show when the list opens.
+    // The sections at the top, the recents, the language's group and the emoji families, show when the list opens, unless
+    // the current row lies further down.
     let has_recents = !plain && found.families.first().is_some_and(|row| listed_again(row) || row.emoji);
     // The `Toolbar` layout's similar view lists the ranked families only, with no styles to open between them. The
     // `Chips` layout and the plain list keep their tree.
@@ -1588,7 +1599,22 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 // A fitted remembered popup can clip its body before the layout's available room ends.
                 // Give the list its actual visible height so keyboard scrolling uses the drawn viewport.
                 let room_height = if resizable && !sizing { room.y.min((ui.clip_rect().bottom() - ui.cursor().min.y).max(0.0)) } else { room.y };
-                let height = list_size.height(room_height, sample_size.row);
+                // The class column beside the list can be higher than the whole rows that fit. Hiding it keeps the
+                // menu's height.
+                let column = classes_room.filter(|_| has_filters && !chips).map_or(0.0, |column| column.y.min(room_height));
+                let beside = if resizable && !sizing { room_height } else { column };
+                let height = list_size.height_beside(room_height, sample_size.row, beside, slots.len());
+                // An opened list brings the current row into view until its height stands: the first passes can still
+                // change it. A search ends that, so clearing the query later moves nothing.
+                current_shown |= open && !query.trim().is_empty();
+                let brings_current = open && !sizing && !current_shown;
+                if brings_current {
+                    current_shown = (height - list_height).abs() < 0.5;
+                    list_height = height;
+                    if !current_shown {
+                        craft_ui::runtime::frame::request_repaint(ui.ctx());
+                    }
+                }
                 let mut list = |ui: &mut egui::Ui| {
                     if information_loading {
                         Text::new(words.information_loading.clone()).show(ui);
@@ -1612,7 +1638,15 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     let selection =
                         current.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, |at| Selection::single(slots[at].key()));
                     let mut no_lead: Option<SlotKey> = None;
-                    let rows = family_list(name.clone(), enters_results, &mut no_lead)
+                    let mut family_rows = family_list(name.clone(), enters_results, &mut no_lead);
+                    if let Some(at) = current.filter(|_| brings_current) {
+                        family_rows = family_rows.reveal(slots[at].key());
+                    }
+                    // Rows past the list's height fill it to its foot, where a list as high as its rows ends on a whole one.
+                    if slots.len() as f32 * sample_size.row > height.min(ui.available_height()) {
+                        family_rows = family_rows.sizing(Sizing::Fill);
+                    }
+                    let rows = family_rows
                         .id(families)
                         .tree(!style_search)
                         .tree_leaves(leaves)
@@ -1691,7 +1725,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 // the text at the list's width, also where the least widths take more than the menu's share.
                 let width = Sizing::RoleWidth(LeastWidth::Points(place.width.ceil() as u16));
                 rows_width = Some(before.x - room.x + place.width);
-                Row::new().least_height(LeastHeight::Points(height.max(kept.y))).show(ui, |ui, _| {
+                Row::new().least_height(LeastHeight::Points(height.max(column))).show(ui, |ui, _| {
                     Stack::new().sizing(width).room_height(height).show(ui, |ui, _| list(ui));
                 });
             });
@@ -1760,6 +1794,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     typing.classes_room = classes_room;
     typing.rows_width = rows_width;
     typing.popup_floor = popup_floor;
+    (typing.current_shown, typing.list_height) = (current_shown, list_height);
     typing.over_rows = over_rows;
     search_lead.keep(typing, stamp, open, !slots.is_empty());
     typing.unavailable = unavailable;
