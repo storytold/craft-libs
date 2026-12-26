@@ -118,6 +118,12 @@ crates/text/assets/spell/en-us-scowl-50.txt.deflate: SCOWL (Spell Checker Orient
 
 The optional PDF writer bundles four CC0 ICC profiles by Clinton Ingram. See ATTRIBUTION.md for per-file sources and hashes.
 
+New Document device icons
+Lucide Icons and Contributors, copyright (c) 2026, ISC.
+The smartphone and tablet include Feather icons by Cole Bemis, copyright (c) 2013-present, MIT.
+Phosphor Icons, copyright (c) 2023, MIT.
+The full notices are in crates/ui-contract/icons/lucide/LICENSE and crates/ui-contract/icons/phosphor/LICENSE.
+
 Source provenance
 
 crates/image-codecs (craft-image-codecs) is moved from PhotoCraft's standalone `photocraft-codecs`
