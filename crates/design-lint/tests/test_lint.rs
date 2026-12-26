@@ -228,6 +228,27 @@ fn a_joined_local_stands_for_its_value() {
     assert_eq!(hits(&format!("{doubled}std::fs::read(root.join(name).join(\"a\"))?;")), [(HELD_FOLDER, 69)]);
 }
 
+#[test]
+fn a_local_with_a_literal_stands_for_the_literal() {
+    let hits = |name: &str, held: &str, read: &str| {
+        let body = format!("let name = \"{name}\";\nlet held = Folder::hold({held})?;\nstd::fs::read({read})?;");
+        hits_at(OWN, &format!("fn f(root: &Path) -> io::Result<()> {{\n{body}\n}}\n"))
+    };
+    let reported = [(HELD_FOLDER, 4)];
+    assert_eq!(hits("family", "root.join(name)", "root.join(\"family\").join(\"a\")"), reported);
+    assert_eq!(hits("family", "root.join(name)", "root.join(\"family2\").join(\"a\")"), []);
+    // A literal with several parts is the same path as the parts joined one by one.
+    assert_eq!(hits("family/regular", "root.join(name)", "root.join(\"family\").join(\"regular\").join(\"a\")"), reported);
+    assert_eq!(hits("family/a", "root.join(\"family\")", "root.join(name)"), reported);
+    assert_eq!(hits("fonts/family", "Path::new(name)", "Path::new(\"fonts\").join(\"family/a\")"), reported);
+    // A literal can lead out of the folder it is joined to. A local with one still names one path.
+    for out in ["/other", "../other", "D:/other"] {
+        assert_eq!(hits(out, "root.join(name)", &format!("root.join(\"{out}\").join(\"a\")")), [], "{out}");
+        assert_eq!(hits(out, "root.join(name)", "root.join(name).join(\"a\")"), reported, "{out}");
+    }
+    assert_eq!(hits("family:regular", "root.join(name)", "root.join(\"family:regular/a\")"), reported);
+}
+
 /// A function of the file is found by each form of its path, and `self` as an argument is not one of the paths.
 #[test]
 fn a_function_of_the_file_is_followed_from_each_form_of_call() {

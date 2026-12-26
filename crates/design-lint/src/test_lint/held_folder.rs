@@ -566,6 +566,7 @@ impl<'a> Scan<'a> {
                 let Some(name) = p.path.get_ident().map(ToString::to_string) else { return Some(p.path.to_token_stream().to_string()) };
                 Some(self.scopes.iter().rev().find_map(|scope| scope.get(&name)).cloned().unwrap_or(name))
             }
+            Expr::Lit(syn::ExprLit { lit: Lit::Str(text), .. }) => literal(&text.value()).and_then(followed),
             Expr::Field(f) => match &f.member {
                 Member::Named(name) => Some(format!("{}.{name}", self.place(&f.base)?)),
                 Member::Unnamed(_) => None,
@@ -594,17 +595,13 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// The path of `name` in the folder at the path `from`; `None` for a name that starts at the root.
+    /// The path of `name` in the folder at the path `from`; `None` for a literal that can lead out of the folder.
     fn joined(&self, from: &str, name: &Expr) -> Option<String> {
-        let text = match peel(name) {
-            Expr::Lit(syn::ExprLit { lit: Lit::Str(text), .. }) => text.value(),
-            name => return followed(format!("{from}/{}", self.argument(name))),
+        let name = match peel(name) {
+            Expr::Lit(syn::ExprLit { lit: Lit::Str(text), .. }) => literal(&text.value())?,
+            name => self.argument(name),
         };
-        if text.starts_with('/') {
-            return None;
-        }
-        let parts = text.split('/').filter(|part| !part.is_empty()).map(|part| format!("/{part:?}"));
-        followed(std::iter::once(from.to_owned()).chain(parts).collect())
+        followed(format!("{from}/{name}"))
     }
 
     /// What a method of a path takes, as text. A local stands for the value it has here, so that a name which was given
@@ -619,7 +616,8 @@ impl<'a> Scan<'a> {
         self.held.iter().any(|held| holds(&held.by) && is(&held.place))
             || self.file.holders.iter().any(|field| {
                 let path = format!(".{field}.path()");
-                // In a name joined to another path, the folder is not what the path starts from.
+                // In a name joined to another path, the folder is not what the path starts from. An absolute name would
+                // replace that path, but the source does not show whether it is one, so the call passes.
                 let start = place.split('/').next().unwrap_or(place);
                 start.find(&path).is_some_and(|at| holds(&place[..=at + field.len()]) && is(&place[..at + path.len()]))
             })
@@ -680,6 +678,17 @@ impl<'a> Scan<'a> {
 enum Made {
     Path(Option<String>),
     Holder(Vec<String>),
+}
+
+/// The path of a string literal, part by part: `"a"/"b"` for `a/b`, as [`Scan::joined`] writes the parts one by one.
+/// `None` for one that starts at the root or at a drive, that goes to a parent, or that is empty.
+fn literal(text: &str) -> Option<String> {
+    let drive = text.get(1..2) == Some(":");
+    if text.starts_with(['/', '\\']) || drive || text.split('/').any(|part| part == "..") {
+        return None;
+    }
+    let parts: Vec<String> = text.split('/').filter(|part| !part.is_empty()).map(|part| format!("{part:?}")).collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 /// A path made from others, unless it is longer than [`MAX_PLACE`]: `path = path.join(&path)` doubles it each time.
