@@ -297,6 +297,39 @@ fn fields_links_and_bookmarks_round_trip() {
     assert!(q.objects.iter().any(|o| matches!(o, InlineObject::BookmarkEnd { name } if name == "Spot")));
 }
 
+/// Whether each field of the main text is locked and dirty in the file, in the order the fields
+/// end ([MS-DOC] grffldEnd `fLocked`, `fResultsDirty`): the reader doesn't take these.
+fn field_flags(d: &Document) -> Vec<(bool, bool)> {
+    let bytes = write(d).expect("write");
+    let comp = crate::open_container(&bytes).unwrap();
+    let stream = |name| crate::stream(&comp, name).unwrap().unwrap();
+    // PlcfFldMom: a position (4 bytes) per field character and one more, then their Flds (2 bytes).
+    let (fc, lcb) = crate::fib::Fib::parse(&stream("WordDocument")).unwrap().pair(16).unwrap();
+    let plc = &stream("1Table")[fc as usize..(fc + lcb) as usize];
+    let flds = &plc[(plc.len() - 4) / 6 * 4 + 4..];
+    flds.chunks(2).filter(|f| f[0] == 0x15).map(|f| (f[1] & 0x10 != 0, f[1] & 0x04 != 0)).collect()
+}
+
+/// A field kept as runs has its own lock and dirty flag in the file: inside another one, and when
+/// the text leaves it for the writer to end.
+#[test]
+fn a_field_kept_as_runs_keeps_its_lock_and_dirty_flag() {
+    let plain = CharProps::default();
+    let start = |(locked, dirty)| InlineObject::FieldStart { instr: "QUOTE x".into(), locked, dirty, form: String::new() };
+    for (outer, inner) in [((true, false), (false, true)), ((false, true), (true, false))] {
+        for ends in [2, 1, 0] {
+            let mut p = Paragraph::new();
+            p.push_object(start(outer), &plain);
+            p.push_object(start(inner), &plain);
+            p.push_text("x", &plain);
+            for _ in 0..ends {
+                p.push_object(InlineObject::FieldEnd, &plain);
+            }
+            assert_eq!(field_flags(&doc_of(vec![p])), [inner, outer], "{ends} of the 2 fields end in the text");
+        }
+    }
+}
+
 /// A 2×1 PNG.
 fn png() -> Vec<u8> {
     let img = image::RgbaImage::from_pixel(2, 1, image::Rgba([10, 200, 30, 255]));

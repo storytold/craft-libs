@@ -30,6 +30,25 @@ fn shows_nothing(instr: &str) -> bool {
     instr.split_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("ASK") || name.eq_ignore_ascii_case("SET"))
 }
 
+/// Whether a cached result mixes a symbol (`w:sym`, in a font of its own) with ordinary text.
+/// One run's text can't hold both: written with the symbol's font, the text and an ordinary
+/// `w:noBreakHyphen` or `w:softHyphen` next to it go out as symbols in that font; written with the
+/// text's, the symbol goes out as plain text (#3890).
+/// It matters only for literal text ([`crate::is_literal_text`]), which the caller checks.
+fn symbols_mixed(buf: &[(Item, CharProps)], props: &CharProps) -> bool {
+    fn symbol_font(p: &CharProps) -> Option<&str> {
+        p.sym_font.as_deref().filter(|f| !f.trim().is_empty())
+    }
+    buf.iter().any(|(it, p)| {
+        let shown = |c: char| c >= ' ';
+        let visible = match it {
+            Item::Text(t) => t.chars().any(shown),
+            Item::Obj(o) => o.plain_text().chars().any(shown),
+        };
+        visible && symbol_font(p) != symbol_font(props)
+    })
+}
+
 impl Reader<'_> {
     // ---- fields ----
 
@@ -123,22 +142,37 @@ impl Reader<'_> {
             }
             return;
         }
+        // The visible result owns the field's formatting; empty results keep the begin's.
+        let props = f
+            .buf
+            .iter()
+            .find_map(|(it, p)| match it {
+                Item::Text(t) if !t.is_empty() => Some(p),
+                Item::Obj(o) if !o.plain_text().is_empty() => Some(p),
+                _ => None,
+            })
+            .unwrap_or(&f.props)
+            .clone();
         // A cached result holding a picture, chart or shape (`INCLUDEPICTURE`'s embedded
         // picture) can't be a text result: keep the field as a range around it so the picture
         // stays in the document and is saved again. The linked source is never read.
         // A tracked insertion or deletion inside the result (one the field itself isn't wrapped
         // in) keeps the field a range too: a cached text result has one revision at most, so
         // each piece stays an ordinary run with its own `w:ins` / `w:del` (#1037).
+        // So does a symbol next to ordinary text ([`symbols_mixed`]) in literal text: each piece
+        // keeps its own font.
         let tracked_inside = f.buf.iter().any(|(_, p)| (p.ins, p.del) != (f.props.ins, f.props.del));
         // A uniform result needs one formatting revision; a mix needs independent runs.
         let mixed_format_changes = f.buf.windows(2).any(|pair| pair[0].1.fmt_change != pair[1].1.fmt_change);
         // A text result keeps no run properties of its own: a break clearing floats keeps its run,
         // except in a result that is never shown, which a range would put in the visible text.
         let clearing_break = !shows_nothing(&f.instr) && f.buf.iter().any(|(_, p)| p.break_clear.is_some());
+        let mixed_symbols = crate::is_literal_text(&f.instr, &f.form) && symbols_mixed(&f.buf, &props);
         if !nested_in_instr
             && (tracked_inside
                 || mixed_format_changes
                 || clearing_break
+                || mixed_symbols
                 || f.buf.iter().any(|(it, _)| matches!(it, Item::Obj(o) if o.frame().is_some())))
         {
             self.emit_obj(
@@ -168,17 +202,6 @@ impl Reader<'_> {
             Some(e) => (e.instr(), if result.is_empty() { e.text } else { result }),
             None => (f.instr.trim().to_string(), result),
         };
-        // The visible result owns the field's formatting; empty results keep the begin's.
-        let props = f
-            .buf
-            .iter()
-            .find_map(|(it, p)| match it {
-                Item::Text(t) if !t.is_empty() => Some(p),
-                Item::Obj(o) if !o.plain_text().is_empty() => Some(p),
-                _ => None,
-            })
-            .unwrap_or(&f.props)
-            .clone();
         let obj = InlineObject::Field { instr, result, locked: f.locked, dirty: f.dirty, code: false, form: f.form };
         if let Some(parent) = sc.fields.last_mut()
             && !parent.spilled

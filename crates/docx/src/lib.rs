@@ -165,6 +165,16 @@ impl Flavor {
     }
 }
 
+/// Whether a field shows its stored result as it is: literal text, with no form definition (kept as
+/// runs, it would no longer be a form field, see `InlineObject::legacy_form`). Only there do symbols
+/// (`w:sym`) keep their own font, at both file boundaries: the reader keeps a symbol next to
+/// ordinary text as runs, and in a result read as one text the writer couldn't tell them apart. As
+/// runs, any other field would show its stored text instead of the page number or reference it works
+/// out, or the text that `SET` and `ASK` hide.
+fn is_literal_text(instr: &str, form: &str) -> bool {
+    form.is_empty() && instr.split_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("QUOTE") || name.eq_ignore_ascii_case("FORMTEXT"))
+}
+
 /// Bound the tooltip at both file boundaries. A whole link can have many formatted runs.
 fn bounded_link_tooltip(text: &str) -> Option<&str> {
     const MAX_BYTES: usize = 4096;

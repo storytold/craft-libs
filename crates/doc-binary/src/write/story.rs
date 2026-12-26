@@ -164,6 +164,8 @@ pub(crate) struct Text<'d> {
     pub(crate) dropped: Dropped,
     /// Fields begun with a `FieldStart` and not yet ended (their nesting depth counts here).
     open_fields: usize,
+    /// The flags ([`end_flags`]) for the end of each open field that is written.
+    open_ends: Vec<u8>,
     /// The note story being written: its own reference mark is its leading 0x02.
     note: Option<(NoteKind, u32)>,
     /// Inside a table cell: section marks can't end a cell's paragraph.
@@ -186,6 +188,7 @@ impl<'d> Text<'d> {
             pictures: Pictures::default(),
             dropped: Dropped::default(),
             open_fields: 0,
+            open_ends: Vec::new(),
             note: None,
             in_cell: false,
         }
@@ -419,16 +422,18 @@ impl<'d> Text<'d> {
                 self.text(&format!(" {} ", instr.trim()), chpx);
                 self.field_char(FIELD_SEP, 0, chpx);
                 // The end's flags are decided now: they don't depend on the result.
+                self.open_ends.push(end_flags(true, *locked, *dirty, self.open_fields > 0));
                 self.open_fields += 1;
-                let _ = (locked, dirty);
             }
             InlineObject::FieldEnd => {
                 if self.open_fields == 0 {
                     return;
                 }
                 self.open_fields -= 1;
-                if self.open_fields < MAX_FIELD_DEPTH {
-                    self.field_char(FIELD_END, end_flags(true, false, false, self.open_fields > 0), chpx);
+                if self.open_fields < MAX_FIELD_DEPTH
+                    && let Some(flags) = self.open_ends.pop()
+                {
+                    self.field_char(FIELD_END, flags, chpx);
                 }
             }
             InlineObject::NoteRef { kind, id, custom } => {
@@ -495,9 +500,11 @@ impl<'d> Text<'d> {
         let mut wrote = false;
         while self.open_fields > 0 {
             self.open_fields -= 1;
-            if self.open_fields < MAX_FIELD_DEPTH {
+            if self.open_fields < MAX_FIELD_DEPTH
+                && let Some(flags) = self.open_ends.pop()
+            {
                 let chpx = self.chpx.get(Vec::new());
-                self.field_char(FIELD_END, end_flags(true, false, false, self.open_fields > 0), chpx);
+                self.field_char(FIELD_END, flags, chpx);
                 wrote = true;
             }
         }
