@@ -268,7 +268,7 @@ pub fn set_opacity(title: &str, opacity: f32) -> bool {
 /// title bar as tall as the toolbar and centres the traffic lights in it, with a matching left inset, and keeps
 /// them there through resizing, full screen and appearance changes. An app-drawn bar under a transparent title bar
 /// takes its height (twice `centre_from_top`) and its leading room from [`measure`]. Like [`set_opacity`] it finds
-/// the window by title. Returns whether a window titled `title` has the toolbar. Requires macOS 11 or later.
+/// the window by title. Returns whether a window titled `title` has the toolbar, or `false` on macOS before 11.
 ///
 /// A change makes the next [`Cache::inset`] measure again. [`measure`] reads the first titled
 /// full-size-content window, so give the toolbar to every such window of the app, not to some of them.
