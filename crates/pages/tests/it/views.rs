@@ -3194,6 +3194,92 @@ fn full_screen_two_page_view_fits_the_spread_it_shows() {
     assert!((spread.center().x - centre).abs() < 1.0, "the spread is centred across: {} against {centre}", spread.center().x);
 }
 
+/// Two small pages, then a tall page beside a wide one: a comic scanned with a double page as one image.
+struct ComicPages(DemoPages);
+
+impl ThumbSource<usize> for ComicPages {
+    fn revision(&self, key: &usize, request: &ThumbRequest) -> Revision {
+        self.0.revision(key, request)
+    }
+
+    fn render(&self, key: &usize, request: &ThumbRequest) -> ThumbRender {
+        self.0.render(key, request)
+    }
+}
+
+impl PageSource for ComicPages {
+    fn page_count(&self) -> usize {
+        4
+    }
+
+    fn page_size(&self, page: usize) -> kurbo::Size {
+        match page {
+            2 => kurbo::Size::new(1780.0, 2590.0),
+            3 => kurbo::Size::new(3456.0, 2590.0),
+            _ => kurbo::Size::new(424.0, 624.0),
+        }
+    }
+}
+
+/// Two-page view that shows one spread at a time fits each spread by its own pages in a window too, so a larger
+/// spread elsewhere in the document does not shrink it.
+#[trial]
+fn two_page_view_in_a_window_fits_each_spread_by_its_own_pages() {
+    let state = Rc::new(RefCell::new(state_with(|s| {
+        s.display = PageDisplay::TwoUp;
+        s.continuous = false;
+        s.fit = Fit::Page;
+    })));
+    let seen = Rc::new(RefCell::new((Vec::<egui::Rect>::new(), egui::Rect::NOTHING)));
+    let (kept, recorded) = (Rc::clone(&state), Rc::clone(&seen));
+    let pages = ComicPages(DemoPages::new(4));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = kept.borrow().clone();
+        let out = PageView::new("Pages", &pages, &mut now, PAPER).options(LayoutOptions::ACROBAT).show(ui, |_, _| ());
+        *recorded.borrow_mut() = (out.pages.iter().map(|p| p.rect).collect(), out.canvas.response.rect);
+        *kept.borrow_mut() = now;
+    });
+    fixture.room(vec2(1000.0, 600.0));
+    fixture.settle();
+    for first in [0, 2] {
+        state.borrow_mut().go_to(first);
+        fixture.idle(2);
+        let (rects, view) = seen.borrow().clone();
+        assert_eq!(rects.len(), 2, "one spread shows");
+        let spread = rects[0].union(rects[1]);
+        assert!(view.expand(0.5).contains_rect(spread), "the spread from page {first} fits whole: {spread:?} in {view:?}");
+        let filled = (spread.width() / view.width()).max(spread.height() / view.height());
+        assert!(filled > 0.8, "the spread from page {first} fills the view on one axis, not {filled} of it: {spread:?} in {view:?}");
+        assert!((spread.center().x - view.center().x).abs() < 1.0, "the spread from page {first} is centred: {spread:?} in {view:?}");
+    }
+}
+
+/// A cover shown alone in a window stays on the right of the centre line, and in view, when a later spread is larger.
+#[trial]
+fn a_cover_in_a_window_stays_on_the_right_when_a_later_spread_is_larger() {
+    let state = Rc::new(RefCell::new(state_with(|s| {
+        s.display = PageDisplay::TwoUp;
+        s.continuous = false;
+        s.cover = true;
+        s.fit = Fit::Page;
+    })));
+    let seen = Rc::new(RefCell::new((Vec::<egui::Rect>::new(), egui::Rect::NOTHING)));
+    let recorded = Rc::clone(&seen);
+    let pages = ComicPages(DemoPages::new(4));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = state.borrow().clone();
+        let out = PageView::new("Pages", &pages, &mut now, PAPER).options(LayoutOptions::ACROBAT).show(ui, |_, _| ());
+        *recorded.borrow_mut() = (out.pages.iter().map(|p| p.rect).collect(), out.canvas.response.rect);
+        *state.borrow_mut() = now;
+    });
+    fixture.room(vec2(1000.0, 600.0));
+    fixture.settle();
+    let (rects, view) = seen.borrow().clone();
+    assert_eq!(rects.len(), 1, "the cover shows alone");
+    assert!(rects[0].min.x >= view.center().x - 0.5, "the cover is on the right: {:?} in {view:?}", rects[0]);
+    assert!(view.expand(0.5).contains_rect(rects[0]), "the cover is in view: {:?} in {view:?}", rects[0]);
+}
+
 /// Full screen's edge-to-edge view (`fill_screen`) has no scroll bars, so a press along the window's edges reaches the
 /// pages; by default the bars show.
 #[trial]
