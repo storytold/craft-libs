@@ -4,15 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### Automation keys for the Appearance group, the recovery answers and a parameter dialog's presets
-
-- craft-ui-patterns: `AppearanceGroup::keys` names the group's rows under a prefix: `<key>.applyTo`, `<key>.sameAsAll`,
-  `<key>.mode`, `<key>.theme`, `<key>.import`, `<key>.size`, `<key>.textSize`, `<key>.contrast` and `<key>.motion`.
-- craft-ui-patterns: the preset row of a parameter dialog is keyed `<dialog key>.preset` and
-  `<dialog key>.presets.<button>`.
-- craft-ui-panels: the answers of `RecoveryDialog` are keyed `recovery.discard`, `recovery.later` and `recovery.recover`.
-- craft-theme-store: the favourite star of a keyed `ThemeChip` is keyed `<chip key>.favorite`.
-
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
@@ -1592,6 +1583,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ShapeBar` shows a Rectangle's Radius and a Line's Weight in pixels with up to three decimals: 2.3456 shows 2.346
   (storytold/photocraft#28399). The value is still kept whole. The stroke width, the Triangle's Radius, a Radius shown
   in another unit and the Shape panel's cells keep the decimals they had.
+
+### Automation keys for the Appearance group, the recovery answers and a parameter dialog's presets
+
+- craft-ui-patterns: `AppearanceGroup::keys` names the group's rows under a prefix: `<key>.applyTo`, `<key>.sameAsAll`,
+  `<key>.mode`, `<key>.theme`, `<key>.import`, `<key>.size`, `<key>.textSize`, `<key>.contrast` and `<key>.motion`.
+- craft-ui-patterns: the preset row of a parameter dialog is keyed `<dialog key>.preset` and
+  `<dialog key>.presets.<button>`.
+- craft-ui-panels: the answers of `RecoveryDialog` are keyed `recovery.discard`, `recovery.later` and `recovery.recover`.
+- craft-theme-store: the favourite star of a keyed `ThemeChip` is keyed `<chip key>.favorite`.
 
 ### craft-draw, craft-behavior: a reference point placed by hand picks no grid cell
 
