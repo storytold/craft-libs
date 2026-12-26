@@ -3,6 +3,8 @@
 //! right, at one height with one text size.
 //!
 //! [`ZoomBar`]: crate::slider::ZoomBar
+//!
+//! design: allow[api/non-exhaustive, contract/access, contract/allocate, contract/entry, contract/layers, literal-size/corner-radius, literal-size/stroke, literal-size/vec2, style-mutation, test/cfg-test, test/literal-size, tooltip/stock](StatusBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated)
 
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 

@@ -21,6 +21,8 @@
 //!
 //! Dimensions are logical points. Non-finite, negative or oversized measurements count as
 //! unmeasured, so hostile input cannot panic, and every width returned is finite.
+//!
+//! design: allow[api/non-exhaustive](the ribbon fitting model is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated)
 
 use egui::{Rect, pos2, vec2};
 

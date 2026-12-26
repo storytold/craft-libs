@@ -5,6 +5,8 @@
 //! fixes the frame, the group geometry, captions, separators and toggle buttons, so every app's
 //! ribbon has the same rhythm. [`fit`] holds the bands and the fitting rules: a tab whose groups no
 //! longer fit folds them to one row instead of drawing past the card's edge.
+//!
+//! design: allow[api/non-exhaustive, contract/access, contract/allocate, contract/containers, contract/entry, contract/layers, contract/memory, contract/platform, contract/pointer, literal-size/corner-radius, literal-size/font-id, literal-size/stroke, literal-size/vec2, style-mutation, style/states-field, test/cfg-test, tooltip/stock](Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated)
 
 use egui::{Align, Align2, Color32, CornerRadius, FontId, InnerResponse, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 

@@ -1,0 +1,204 @@
+config_version = 1
+
+[[exception]]
+name = "widgets-slider-mod-api-non-exhaustive"
+kind = "marker"
+rule = "api/non-exhaustive"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-contract-access"
+kind = "marker"
+rule = "contract/access"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-contract-allocate"
+kind = "marker"
+rule = "contract/allocate"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-contract-egui-import"
+kind = "marker"
+rule = "contract/egui-import"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-contract-egui-widget"
+kind = "marker"
+rule = "contract/egui-widget"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-contract-entry"
+kind = "marker"
+rule = "contract/entry"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-contract-keys"
+kind = "marker"
+rule = "contract/keys"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-contract-layers"
+kind = "marker"
+rule = "contract/layers"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-contract-memory"
+kind = "marker"
+rule = "contract/memory"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-contract-pointer"
+kind = "marker"
+rule = "contract/pointer"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-literal-size-corner-radius"
+kind = "marker"
+rule = "literal-size/corner-radius"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-literal-size-stroke"
+kind = "marker"
+rule = "literal-size/stroke"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-literal-size-vec2"
+kind = "marker"
+rule = "literal-size/vec2"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-raw-colour-const"
+kind = "marker"
+rule = "raw-colour/const"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-test-cfg-test"
+kind = "marker"
+rule = "test/cfg-test"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-mod-tooltip-stock"
+kind = "marker"
+rule = "tooltip/stock"
+path = "crates/ui-widgets/src/slider/mod.rs"
+reason = "Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-zoom-api-non-exhaustive"
+kind = "marker"
+rule = "api/non-exhaustive"
+path = "crates/ui-widgets/src/slider/zoom.rs"
+reason = "ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-zoom-contract-access"
+kind = "marker"
+rule = "contract/access"
+path = "crates/ui-widgets/src/slider/zoom.rs"
+reason = "ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-zoom-contract-allocate"
+kind = "marker"
+rule = "contract/allocate"
+path = "crates/ui-widgets/src/slider/zoom.rs"
+reason = "ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-zoom-contract-entry"
+kind = "marker"
+rule = "contract/entry"
+path = "crates/ui-widgets/src/slider/zoom.rs"
+reason = "ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-zoom-contract-layers"
+kind = "marker"
+rule = "contract/layers"
+path = "crates/ui-widgets/src/slider/zoom.rs"
+reason = "ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-zoom-contract-pointer"
+kind = "marker"
+rule = "contract/pointer"
+path = "crates/ui-widgets/src/slider/zoom.rs"
+reason = "ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-zoom-literal-size-add-space"
+kind = "marker"
+rule = "literal-size/add-space"
+path = "crates/ui-widgets/src/slider/zoom.rs"
+reason = "ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-zoom-literal-size-corner-radius"
+kind = "marker"
+rule = "literal-size/corner-radius"
+path = "crates/ui-widgets/src/slider/zoom.rs"
+reason = "ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-zoom-literal-size-stroke"
+kind = "marker"
+rule = "literal-size/stroke"
+path = "crates/ui-widgets/src/slider/zoom.rs"
+reason = "ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-zoom-literal-size-vec2"
+kind = "marker"
+rule = "literal-size/vec2"
+path = "crates/ui-widgets/src/slider/zoom.rs"
+reason = "ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-zoom-raw-colour-const"
+kind = "marker"
+rule = "raw-colour/const"
+path = "crates/ui-widgets/src/slider/zoom.rs"
+reason = "ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-zoom-style-mutation"
+kind = "marker"
+rule = "style-mutation"
+path = "crates/ui-widgets/src/slider/zoom.rs"
+reason = "ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-slider-zoom-tooltip-stock"
+kind = "marker"
+rule = "tooltip/stock"
+path = "crates/ui-widgets/src/slider/zoom.rs"
+reason = "ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"

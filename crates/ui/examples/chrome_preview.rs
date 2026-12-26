@@ -6,6 +6,8 @@
 //!
 //! The title bar, tabs, icons and document area here are a mock drawn in this file only; the
 //! ribbon frame and groups, the font box, the toggles and the status bar are the real components.
+//!
+//! design: allow[contract/allocate, contract/no-global-state, contract/pointer, literal-size/add-space, literal-size/corner-radius, literal-size/font-id, literal-size/stroke, literal-size/vec2, raw-colour/const, style-mutation, test/kit](the chrome preview example is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated)
 
 use std::path::{Path, PathBuf};
 

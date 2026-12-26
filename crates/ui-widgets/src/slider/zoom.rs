@@ -1,6 +1,8 @@
 //! The status bar zoom control of the Office-style Craft apps: `−`, a logarithmic [`Slider`], `+`
 //! and the percentage, laid out as one fixed-size block so nothing moves when the number gains a
 //! digit, whatever direction the surrounding layout runs.
+//!
+//! design: allow[api/non-exhaustive, contract/access, contract/allocate, contract/entry, contract/layers, contract/pointer, literal-size/add-space, literal-size/corner-radius, literal-size/stroke, literal-size/vec2, raw-colour/const, style-mutation, tooltip/stock](ZoomBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated)
 
 use egui::{Align2, Color32, CornerRadius, FontId, Layout, Response, Sense, Stroke, Ui, pos2, vec2};
 

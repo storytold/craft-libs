@@ -14,6 +14,8 @@
 //!
 //! [`ZoomBar`] combines a logarithmic slider with `−`/`+` buttons and a fixed-width percentage, the
 //! status bar zoom control of the Office-style apps.
+//!
+//! design: allow[api/non-exhaustive, contract/access, contract/allocate, contract/egui-import, contract/egui-widget, contract/entry, contract/keys, contract/layers, contract/memory, contract/pointer, literal-size/corner-radius, literal-size/stroke, literal-size/vec2, raw-colour/const, test/cfg-test, tooltip/stock](Slider is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated)
 
 use std::ops::RangeInclusive;
 
