@@ -155,6 +155,8 @@ fn a_held_host_mark_leaves_the_keyboard_selection_on_the_active_glyph() {
     mark.set(GlyphCell::Char('Ą'));
     fx.frame(Vec::new()).settle();
     assert!(selected(&fx, 'Ą'), "a new host mark selects its glyph");
+    fx.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(activated.get(), Some(GlyphCell::Char('Ą')), "and Enter takes it");
 }
 
 /// storytold/photocraft#30282.
@@ -542,12 +544,17 @@ fn enter_takes_no_other_glyph_after_the_font_or_the_category_changed() {
     assert_eq!(inserted.borrow().len(), before, "the cell in the same place of another category was not selected");
 }
 
-/// `Plain` whose cells start two characters later in the font `Two`, and past all of these in `None`.
+/// `Plain` whose cells start at another character in the category `Extra`, two characters later in the font `Two`, and past all of these in `None`.
 struct Shifted;
 
 impl GlyphSource for Shifted {
-    fn cells(&self, family: &str, _: &str, _: &str) -> Vec<GlyphCell> {
+    fn categories(&self, family: &str, _: &str) -> Vec<(String, String)> {
+        if family == "One" { vec![("Extra".to_owned(), "Extra".to_owned())] } else { Vec::new() }
+    }
+
+    fn cells(&self, family: &str, _: &str, category: &str) -> Vec<GlyphCell> {
         let first = match family {
+            _ if category == "Extra" => 0x104,
             "Two" => 0x102,
             "None" => 0x400,
             _ => 0x100,
@@ -597,10 +604,24 @@ fn one_glyph_is_selected_and_stays_so_in_another_font() {
         *family.borrow_mut() = font.to_owned();
         fx.frame(Vec::new()).settle();
         assert_eq!(selected(&fx, 'ą'), has_it, "the selection stays on its character in {font}");
-        mark.set(None);
     }
+    // `Extra` is a category of the font `One` only.
+    (*family.borrow_mut(), settings.borrow_mut().category) = ("One".to_owned(), "Extra".to_owned());
+    fx.frame(Vec::new()).settle();
+    let cell = fx.by_label(&name('ą')).expect("a cell of the category");
+    fx.advance(1.0);
+    fx.click(&cell).settle();
+    *family.borrow_mut() = "Two".to_owned();
+    fx.frame(Vec::new()).settle();
+    assert!(selected(&fx, 'ą'), "the selection goes along from a category the new font has not");
     fx.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(*inserted.borrow(), [(GlyphCell::Char('ą'), GlyphFont::new("Two", "Regular"))], "Enter takes the selected character");
+
+    let arrow = fx.by_label(&name('→')).expect("a recent glyph");
+    fx.click(&arrow).settle();
+    mark.set(Some(GlyphCell::Char('Ĉ')));
+    fx.frame(Vec::new()).settle();
+    assert!(selected(&fx, 'Ĉ') && !selected(&fx, '→'), "a new mark takes the selection, from the row too");
 }
 
 #[trial]
@@ -668,6 +689,7 @@ fn a_host_mark_leaves_the_selection_on_the_recent_glyph_in_its_font() {
     };
     let mut settings = GlyphsPanelSettings::default();
     settings.recent = ["One", "Two"].map(|family| RecentGlyph::new('€', GlyphFont::new(family, "Regular"))).to_vec();
+    settings.recent.push(RecentGlyph::new('→', GlyphFont::new("Three", "Regular")));
     settings.category = "Recently Used".to_owned();
     let family = Rc::new(RefCell::new("One".to_owned()));
     let mark = Rc::new(Cell::new(None));
@@ -693,6 +715,14 @@ fn a_host_mark_leaves_the_selection_on_the_recent_glyph_in_its_font() {
     *family.borrow_mut() = "Plain".to_owned();
     fx.frame(Vec::new()).settle();
     assert!(is_selected(&fx, &two), "and so does another panel font");
+
+    let three = format!("{}, Three Regular", name('→'));
+    let named = |target: &craft_ui::testing::Target| fx.tree().name_of(target.node) == Some(three.as_str());
+    let arrow = fx.by_role(role).into_iter().rfind(named).expect("the grid's cell");
+    fx.click(&arrow).settle();
+    *family.borrow_mut() = "Two".to_owned();
+    fx.frame(Vec::new()).settle();
+    assert!(is_selected(&fx, &three), "the unchanged mark, now in the panel's font, does not take the selection");
 }
 
 /// storytold/photocraft#30333: the recently used row stood under the pickers with smaller cells, and the grid jumped down

@@ -412,12 +412,12 @@ struct CellsCache {
 #[derive(Clone, Copy, Default)]
 struct RecentToStart(bool);
 
-/// The tile selections of the main grid and the recently used row, and the host's last mark in the shown cells.
+/// The tile selections of the main grid and the recently used row, and the host's last mark.
 #[derive(Clone, Default)]
 struct Marked {
     selection: Selection<usize>,
     recent: Selection<usize>,
-    host: Option<(GlyphCell, usize)>,
+    mark: Option<GlyphCell>,
     /// The cell the grid's selection is on, or was on before a list without it.
     on: Option<GlyphCell>,
     /// The font and source revision of the grid's list, and its cells.
@@ -426,7 +426,7 @@ struct Marked {
     /// Count up where the keyboard lead of the grid and of the row must start over, for `rows_stamp`.
     grid_turn: u64,
     row_turn: u64,
-    /// The category the grid's selection and the host's mark count in.
+    /// The category the grid's selection counts in.
     category: String,
     /// The recents the selections were made in, and the panel's face at that time.
     shown: Arc<Vec<(GlyphCell, GlyphFont)>>,
@@ -452,8 +452,6 @@ impl Marked {
             keep(&mut self.recent);
             if self.category == RECENT_CATEGORY {
                 keep(&mut self.selection);
-                // The host's mark moves with its glyph too, so that it does not take the selection back.
-                self.host = self.host.and_then(|(cell, at)| Some((cell, now(at)?)));
             }
         }
         if self.face.face() != face {
@@ -461,26 +459,32 @@ impl Marked {
         }
         if self.category != category {
             self.category = category.to_owned();
-            (self.selection, self.on, self.host) = (Selection::default(), None, None);
+            (self.selection, self.on) = (Selection::default(), None);
         }
     }
 
-    /// Keeps the grid's selection and the host's mark on their characters when another font, or another revision of it,
-    /// has other `cells`. An unencoded glyph is let go: its id names another glyph there.
+    /// Keeps the grid's selection on its character when it has other `cells`. In another font, or another revision of it, an
+    /// unencoded glyph is let go: its id names another glyph there.
     fn follow_cells(&mut self, cells: &Arc<Vec<GlyphCell>>, face: (&str, &str), revision: u64) {
-        let same_list = self.list.0.face() == face && self.list.1 == revision;
-        let old = std::mem::replace(&mut self.cells, Arc::clone(cells));
-        if same_list {
+        let same_font = self.list.0.face() == face && self.list.1 == revision;
+        if same_font && self.cells == *cells {
             return;
         }
+        let old = std::mem::replace(&mut self.cells, Arc::clone(cells));
         self.list = (GlyphFont::new(face.0, face.1), revision);
-        let find = |cell: GlyphCell| cells.iter().position(|c| *c == cell).filter(|_| matches!(cell, GlyphCell::Char(_)));
-        let selection = self.on.and_then(find).map(Selection::single).unwrap_or_default();
-        self.host = self.host.and_then(|(cell, _)| Some((cell, find(cell)?)));
-        if selection.lead != self.selection.lead || old != *cells {
-            self.selection = selection;
+        self.on = self.on.filter(|cell| same_font || matches!(cell, GlyphCell::Char(_)));
+        let at = self.on.and_then(|on| cells.iter().position(|cell| *cell == on));
+        if at != self.selection.lead || old != *cells {
+            self.selection = at.map(Selection::single).unwrap_or_default();
             self.grid_turn += 1;
         }
+    }
+
+    /// Selects the cell at `at`, which the host marked.
+    fn select_mark(&mut self, at: usize, ctx: &Context) {
+        self.selection = Selection::single(at);
+        self.grid_turn += 1;
+        self.clear_row(ctx);
     }
 
     /// Takes the selection from the grid: one glyph is selected in the panel, there or in the row.
@@ -942,25 +946,20 @@ impl<'a> GlyphsPanel<'a> {
                 let in_panel_font = (0..cells.len()).find(|&at| cells[at] == cell && face_at(at) == face);
                 in_panel_font.or_else(|| cells.iter().position(|c| *c == cell))
             };
-            // Among the recents an unchanged mark keeps its entry: another panel font only prefers another entry of the
-            // same character, which must not take the selection.
-            let held =
-                marked.host.filter(|&(cell, at)| shows_recent && reveal_cell.is_none() && marked_cell == Some(cell) && cells.get(at) == Some(&cell));
-            // A new mark on the character of the selected entry leaves the selection on it, whatever its font.
-            let on_mark = marked.selection.lead.filter(|&at| shows_recent && cells.get(at).copied() == marked_cell);
-            let held = held.or_else(|| marked_cell.zip(on_mark));
-            let host = held.or_else(|| marked_cell.and_then(|cell| index_of(cell).map(|at| (cell, at))));
-            // Nor does it take the selection from a glyph of the row.
+            // The mark takes the selection when it is new or revealed, or nothing is selected. A glyph selected already, here
+            // or in the row, stays selected in its own font: the mark names no font.
+            let in_grid = marked.selection.lead.filter(|&at| cells.get(at).copied() == marked_cell);
             let in_row = marked.recent.lead.and_then(|at| recent.get(at)).map(|(cell, _)| *cell);
-            if let Some((cell, at)) = host
-                && in_row != Some(cell)
-                && (marked.host != host || reveal_cell == marked_cell)
-                && marked.selection.lead != Some(at)
+            let marked_at = marked_cell.and_then(|cell| in_grid.or_else(|| index_of(cell)));
+            let is_free = marked.on.is_none() && in_row.is_none();
+            if let Some(at) = marked_at
+                && (marked.mark != marked_cell || reveal_cell == marked_cell || is_free)
+                && in_grid.is_none()
+                && in_row != marked_cell
             {
-                marked.selection = Selection::single(at);
-                marked.clear_row(&ctx);
+                marked.select_mark(at, &ctx);
             }
-            marked.host = host;
+            marked.mark = marked_cell;
             let selected = marked.selection.clone();
             match &empty {
                 Some(text) if cells.is_empty() => {
@@ -974,7 +973,7 @@ impl<'a> GlyphsPanel<'a> {
                         .select(SelectMode::Single)
                         .selection(Bind::bound(&mut marked.selection))
                         .rows_stamp(list_stamp(&state.category, &recent).wrapping_add(marked.grid_turn));
-                    let marked_at = host.filter(|_| reveal_cell == marked_cell).map(|(_, at)| at);
+                    let marked_at = marked_at.filter(|_| reveal_cell == marked_cell);
                     if let Some(at) = marked_at.or_else(|| reveal_cell.and_then(index_of)) {
                         grid = grid.reveal(at);
                     }
