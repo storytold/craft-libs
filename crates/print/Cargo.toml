@@ -19,6 +19,8 @@ harness = false
 [features]
 suite = ["screen-testing", "craft-ui/suite"]
 default = []
+# Linux XDG Print portal for sandboxed clients.
+portal = ["dep:async-io", "dep:futures-lite", "dep:zbus"]
 # The printer and job settings widgets (`craft_print::ui`).
 ui = ["dep:craft-behavior", "dep:craft-theme", "dep:craft-ui", "dep:egui"]
 # The stories and the integration binary of the print panel.
@@ -49,6 +51,13 @@ log = "0.4"
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Safe D-Bus transport and async waits without a separate runtime.
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io"], optional = true }
+futures-lite = { version = "2", optional = true }
+async-io = { version = "2", optional = true }
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 # The print-only copy of embedded fonts needs PDF object editing.

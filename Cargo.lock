@@ -4418,6 +4418,7 @@ dependencies = [
 name = "craft-print"
 version = "0.1.0"
 dependencies = [
+ "async-io",
  "craft-behavior",
  "craft-host",
  "craft-jpeg",
@@ -4428,6 +4429,7 @@ dependencies = [
  "craft-ui",
  "craft-winprint-gdi",
  "egui",
+ "futures-lite",
  "js-sys",
  "log",
  "miniz_oxide 0.9.1",
@@ -4441,6 +4443,7 @@ dependencies = [
  "web-sys",
  "winprint",
  "winsafe",
+ "zbus",
 ]
 
 [[package]]

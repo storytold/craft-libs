@@ -378,3 +378,10 @@ host submit callback and keep active work alive when closing a window. Queue-def
 represented by `None`, independently of explicit one-sided, long-edge or short-edge choices.
 Receipts and backend errors remain unmodified data for the app to display. These controls work
 on WASM too; browser PDF printing remains an app-owned service.
+
+
+On Linux, the optional `portal` feature exposes `craft_print::portal` for apps
+running in a Flatpak sandbox. The caller composes a PDF and submits it on a
+worker. The host dialog handles printer selection and physical printing.
+`Outcome::Accepted` confirms handoff to the host. A cancellation token lets the
+caller close an outstanding request when its window or session ends.
