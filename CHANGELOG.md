@@ -345,6 +345,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   or needs a port nothing listens on, no longer loses the number to another program. The craft-automation and
   craft-control tests use it.
 
+### craft-draw: Convert Point's handles snap to guides only
+
+- The handles `BezierTool::Convert` and `BezierTool::DirectConvert` pull out of an anchor, and a shown handle they drag,
+  no longer snap to layers, the document's bounds and centre or the selection. Guides and the grid still pull them
+  (photocraft#33382).
+
 ### craft-pdf: an ASCII85 string in a CMap may end over two lines
 
 - A CMap with a `<~ ~>` string whose `~` and `>` have a line end or other white space between them is read whole. The

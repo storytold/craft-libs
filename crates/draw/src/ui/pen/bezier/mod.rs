@@ -62,9 +62,9 @@ const ADD_ANCHOR_REACH: f32 = 5.0;
 /// the AccessKit tree either) (VectorCraft's `OVERLAY_MAX_ANCHORS`).
 pub const MAX_ANCHORS: usize = 100_000;
 
-/// What a Direct Selection anchor drag snaps to: guides and the grid, not layers, the document's bounds and centre or
-/// the selection.
-fn anchor_snap_kinds() -> SnapKinds {
+/// What a Direct Selection anchor drag and Convert Point's handle drags snap to: guides and the grid, not layers, the
+/// document's bounds and centre or the selection.
+fn guide_snap_kinds() -> SnapKinds {
     [SnapKind::Bounds, SnapKind::Center, SnapKind::LayerEdge, SnapKind::LayerCenter, SnapKind::Selection]
         .into_iter()
         .fold(SnapKinds::ALL, SnapKinds::without)
@@ -1133,13 +1133,20 @@ impl<'a> BezierOverlay<'a> {
         let delta = view.to_object(pointer) - view.to_object(origin);
         // ⇧ keeps an anchor move on the axis within the axis band and on the diagonal past it, as the Line tool does.
         let locked = |delta: Vec2| if mods.shift { axis_or_diagonal(Point::ZERO, Point::ZERO + delta).to_vec2() } else { delta };
-        let snapped = |p: Point| view.snapped(snap, p, mods);
+        // The handles Convert Point pulls out or drags snap to guides only (photocraft#33382), as Direct Selection's anchor
+        // drag does; Direct Selection's handles and the other tools snap to every kind.
+        let kinds = match target {
+            Target::Convert { .. } => guide_snap_kinds(),
+            Target::Handle { .. } if tool.converts_handles() => guide_snap_kinds(),
+            _ => SnapKinds::ALL,
+        };
+        let snapped = |p: Point| view.snapped(snap, p, mods, kinds);
         // Direct Selection's anchor drag snaps to guides only (photocraft#19821), not to layers, the document's bounds or
-        // the selection; the grid was not measured and stays. Handles and the other tools snap to every kind. The point
-        // snaps in the document and comes back in the object's coordinates, as `snapped` does.
+        // the selection; the grid was not measured and stays. The point snaps in the document and comes back in the
+        // object's coordinates, as `snapped` does.
         let anchor_snapped = |p: Point| match snap {
             Some(snap) if tool.direct() => {
-                view.document_to_object(snap.point(view.to_document(p), mods, GestureSnap::default().kinds(anchor_snap_kinds())).0)
+                view.document_to_object(snap.point(view.to_document(p), mods, GestureSnap::default().kinds(guide_snap_kinds())).0)
             }
             _ => snapped(p),
         };

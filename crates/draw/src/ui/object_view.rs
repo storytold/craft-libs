@@ -73,11 +73,11 @@ impl ObjectView {
         path_runs(&self.view, &(self.object * path.clone()))
     }
 
-    /// The object point `p` snapped as the canvas snaps the document point it shows.
-    pub(crate) fn snapped(&self, snap: Option<&Snap>, p: Point, mods: Mods) -> Point {
+    /// The object point `p` snapped to `kinds` as the canvas snaps the document point it shows.
+    pub(crate) fn snapped(&self, snap: Option<&Snap>, p: Point, mods: Mods, kinds: SnapKinds) -> Point {
         let Some(snap) = snap else { return p };
         let doc = self.object * p;
-        self.inverse * snap.apply_point(doc, mods, SnapKinds::ALL)
+        self.inverse * snap.apply_point(doc, mods, kinds)
     }
 }
 
