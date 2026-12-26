@@ -406,20 +406,18 @@ fn ticked_and_accepted<D: StackDialog>(dialog: D, tick: bool, accept: &[&str]) -
 #[trial]
 fn apply_to_all_shows_only_with_several_documents_and_rides_the_answer() {
     let save = ["Save"];
-    let unsaved = |remaining: usize, tick: bool| {
-        let (offered, result) = ticked_and_accepted(
-            HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.pdf").remaining(remaining)),
-            tick,
-            &save,
-        );
+    let unsaved = |remaining: usize, closes_several: bool, tick: bool| {
+        let question = UnsavedChangesDialog::new(CloseScope::Close, "poster.pdf").remaining(remaining).closes_several(closes_several);
+        let (offered, result) = ticked_and_accepted(HostedUnsavedChangesDialog::new(question), tick, &save);
         match result {
             Some(DialogResult::Ok(answer)) => (offered, answer.answer, answer.apply_to_all),
             other => panic!("the dialog answers Save: {other:?}"),
         }
     };
-    assert_eq!(unsaved(1, true), (false, CloseAnswer::Save, false), "one document: no box, and the answer applies to it alone");
-    assert_eq!(unsaved(3, true), (true, CloseAnswer::Save, true), "several documents: the ticked box rides the answer");
-    assert_eq!(unsaved(3, false), (true, CloseAnswer::Save, false), "an unticked box leaves the answer to this document");
+    assert_eq!(unsaved(1, false, true), (false, CloseAnswer::Save, false), "one document: no box, and the answer applies to it alone");
+    assert_eq!(unsaved(3, false, true), (true, CloseAnswer::Save, true), "several documents: the ticked box rides the answer");
+    assert_eq!(unsaved(3, false, false), (true, CloseAnswer::Save, false), "an unticked box leaves the answer to this document");
+    assert_eq!(unsaved(1, true, true), (true, CloseAnswer::Save, true), "the last document of a command that closes several: the box still shows");
     let recovery = |remaining: usize, tick: bool| {
         let document = RecoveredDocument::new("poster", "poster.pdf", Duration::from_secs(300));
         let (offered, result) = ticked_and_accepted(RecoveryDialog::new(document).remaining(remaining), tick, &["Recover"]);

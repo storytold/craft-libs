@@ -78,9 +78,9 @@ impl Outcome for UnsavedChangesOutput {
 }
 
 /// The question for one modified document: a prompt titled "Unsaved changes" with the document's name in the
-/// message, Save (the accepting answer), Don't Save and Cancel, and, while the guard has more documents, an "Apply to
-/// All" check box. Save has the focus first and Enter answers it, Escape answers Cancel, and Cmd+D (Ctrl+D off macOS)
-/// answers Don't Save; Don't Save is never the default.
+/// message, Save (the accepting answer), Don't Save and Cancel, and, while the guard has more documents or the app
+/// closes several, an "Apply to All" check box. Save has the focus first and Enter answers it, Escape answers Cancel,
+/// and Cmd+D (Ctrl+D off macOS) answers Don't Save; Don't Save is never the default.
 ///
 /// Reverting asks Cancel and Revert, Revert in the danger look; Revert answers `CloseAnswer::DontSave`. Cancel has the
 /// focus first, so Space answers Cancel, Escape answers Cancel, and Enter answers nothing whatever has the focus: only a
@@ -90,8 +90,8 @@ impl Outcome for UnsavedChangesOutput {
 /// The buttons' words, order and keys are the same on every platform and in every app, and cannot be restyled. The
 /// buttons stand Don't Save, Cancel, Save from the start edge (Cancel, Revert when reverting) on Windows, macOS and
 /// Linux alike, while other Craft dialogs follow the platform's order. Only the app's `title` and `message`, the save
-/// failure (`reason`), a blocked Save (`save_blocked`) and the documents still to ask about (`remaining`) change what
-/// it shows.
+/// failure (`reason`), a blocked Save (`save_blocked`), the documents still to ask about (`remaining`) and whether
+/// the command closes several (`closes_several`) change what it shows.
 ///
 /// The node has the alert-dialog role (`Role::ALERT_DIALOG`), described by the consequence message and any save
 /// failure reason.
@@ -179,6 +179,8 @@ struct Question {
     scope: CloseScope,
     name: String,
     remaining: usize,
+    /// The app closes several documents, so the last question offers "Apply to All" too.
+    closes_several: bool,
     apply_to_all: bool,
     /// What a programmatic OK answers; the accepting answer's when `None`.
     chosen: Option<CloseAnswer>,
@@ -202,6 +204,7 @@ impl UnsavedChangesDialog<'_> {
             scope,
             name: document_name.into(),
             remaining: 1,
+            closes_several: false,
             apply_to_all: false,
             chosen: None,
             reason: None,
@@ -265,9 +268,18 @@ impl UnsavedChangesDialog<'_> {
     }
 
     /// How many documents the guard still asks about, this one included; above one the "Apply to All" box shows.
+    /// [`closes_several`](Self::closes_several) shows it for the last one too.
     #[must_use]
     pub fn remaining(mut self, remaining: usize) -> Self {
         self.question.remaining = remaining;
+        self
+    }
+
+    /// While `on`, the "Apply to All" box shows also when this is the last document to ask about: the command closes
+    /// several documents, and the others are unchanged or already answered. A revert never shows the box.
+    #[must_use]
+    pub fn closes_several(mut self, on: bool) -> Self {
+        self.question.closes_several = on;
         self
     }
 
@@ -311,9 +323,10 @@ impl Question {
         self.chosen.unwrap_or(self.accepting())
     }
 
-    /// Whether the "Apply to All" box shows: the guard has more documents, and the question is not a revert.
+    /// Whether the "Apply to All" box shows: the guard has more documents or the command closes
+    /// several, and the question is not a revert.
     fn offers_apply_to_all(&self) -> bool {
-        self.remaining > 1 && self.scope != CloseScope::Revert
+        (self.remaining > 1 || self.closes_several) && self.scope != CloseScope::Revert
     }
 
     /// Whether Save stands blocked, so no Save answer comes.
@@ -367,7 +380,7 @@ impl Question {
     }
 
     fn answer(&self, answer: CloseAnswer) -> UnsavedAnswer {
-        UnsavedAnswer { answer, apply_to_all: self.apply_to_all && self.remaining > 1 }
+        UnsavedAnswer { answer, apply_to_all: self.apply_to_all && self.offers_apply_to_all() }
     }
 
     /// Shows the question with the open state `open`, else the prompt's own; `hosted` holds the "Apply to All" box in
@@ -419,14 +432,7 @@ impl Question {
         }
         let mut ticked = hosted && self.apply_to_all;
         if self.offers_apply_to_all() {
-            prompt = apply_to_all(
-                prompt,
-                words.unsaved_apply_to_all.clone(),
-                self.remaining,
-                hosted.then_some(&mut self.apply_to_all),
-                &mut ticked,
-                !waiting,
-            );
+            prompt = apply_to_all(prompt, words.unsaved_apply_to_all.clone(), hosted.then_some(&mut self.apply_to_all), &mut ticked, !waiting);
         }
         if let Some(open) = open {
             prompt = prompt.opened(open);
@@ -447,7 +453,8 @@ impl Question {
                 |ui| prompt.show(ui),
             ),
         };
-        let answer = shown.picked.and_then(|at| answers.get(at)).map(|&answer| UnsavedAnswer { answer, apply_to_all: ticked && self.remaining > 1 });
+        let answer =
+            shown.picked.and_then(|at| answers.get(at)).map(|&answer| UnsavedAnswer { answer, apply_to_all: ticked && self.offers_apply_to_all() });
         UnsavedChangesOutput { response: shown.response, closed: shown.closed, answer }
     }
 }
@@ -508,7 +515,7 @@ impl StackDialog for HostedUnsavedChangesDialog {
     }
 
     /// `choice` (`save`, `dontSave` or `cancel`), the answer a programmatic OK gives, and `applyToAll` while the
-    /// guard has more documents.
+    /// box shows.
     fn json_fields(&self) -> Option<Value> {
         let question = &self.question;
         let mut fields = json!({ "choice": answer_name(question.chosen()) });
