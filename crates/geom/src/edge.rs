@@ -85,10 +85,10 @@ fn two_diff(a: f64, b: f64) -> (f64, f64) {
     two_sum(a / sc, -b / sc)
 }
 
-/// The dot product of two vectors given as a high and a low part each, keeping the low-order
-/// bits of the products and of the sums: a cancellation that leaves a nonzero result in exact
-/// arithmetic is not lost.
-fn dot2(a: [f64; 2], al: [f64; 2], b: [f64; 2], bl: [f64; 2]) -> f64 {
+/// The dot product of two vectors given as a high and a low part each, as a high and a low part:
+/// the products and their low-order parts are summed with compensation, so the low part holds the
+/// bits the rounded sum drops.
+fn dot2_parts(a: [f64; 2], al: [f64; 2], b: [f64; 2], bl: [f64; 2]) -> (f64, f64) {
     let mut sum = 0.0;
     let mut err = 0.0;
     for i in 0..2 {
@@ -100,7 +100,29 @@ fn dot2(a: [f64; 2], al: [f64; 2], b: [f64; 2], bl: [f64; 2]) -> f64 {
             sum = s;
         }
     }
+    (sum, err)
+}
+
+/// The dot product of two vectors given as a high and a low part each, keeping the low-order
+/// bits of the products and of the sums: a cancellation that leaves a nonzero result in exact
+/// arithmetic is not lost. It is the sum of the two parts [`dot2_parts`] returns.
+fn dot2(a: [f64; 2], al: [f64; 2], b: [f64; 2], bl: [f64; 2]) -> f64 {
+    let (sum, err) = dot2_parts(a, al, b, bl);
     sum + err
+}
+
+/// The largest power of two not above `m`, for a positive `m`: a subnormal magnitude has no
+/// exponent bits, so its power of two is taken from its highest set bit.
+fn pow2_below(m: f64) -> f64 {
+    if m <= 0.0 || !m.is_finite() {
+        return 1.0;
+    }
+    let exp = (m.to_bits() >> 52) & 0x7ff;
+    if exp != 0 {
+        return f64::from_bits(exp << 52);
+    }
+    let frac = m.to_bits() & 0x000f_ffff_ffff_ffff;
+    f64::from_bits(1u64 << (63 - frac.leading_zeros()))
 }
 
 /// Whether `a - b` is exact in `f64`: it is when the low part of the difference is zero.
@@ -257,38 +279,26 @@ impl EdgeLine {
 
     /// The point of the infinite line nearest `p`.
     ///
-    /// A point beyond [`MAX_EDGE_COORD`] gives the nearer end of the edge, the closest point the
-    /// geometry can name.
+    /// A point beyond [`MAX_EDGE_COORD`] gives the nearer end of the edge, compared by Euclidean
+    /// distance: that is the closest point the geometry can name.
     pub fn project(&self, p: Point) -> Point {
         if !point_in_domain(p) {
             // Beyond the supported domain the projection is not representable: the nearer end of
-            // the edge is the closest point the geometry can name.
-            let to_from = (p.x - self.from.x).abs() + (p.y - self.from.y).abs();
-            let to_to = (p.x - self.to.x).abs() + (p.y - self.to.y).abs();
+            // the edge, compared by an overflow-safe Euclidean distance, is the closest point the
+            // geometry can name.
+            let to_from = f64::hypot(p.x - self.from.x, p.y - self.from.y);
+            let to_to = f64::hypot(p.x - self.to.x, p.y - self.to.y);
             return if to_from <= to_to { self.from } else { self.to };
         }
-        let (along, across) = self.frame(p);
-        let from = self.from.x.abs().max(self.from.y.abs());
-        // The reconstruction from the edge's start cancels when its start and the along offset
-        // are of a like magnitude: the perpendicular offset is then removed from the point
-        // itself, which keeps the along coordinate a small one.
-        let cancels = from > 0.0 && along.is_finite() && along.abs() > 0.0 && along.abs() <= 2.0 * from && from <= 2.0 * along.abs();
-        if across.is_finite() && cancels {
-            return p - self.normal * across;
-        }
-        if across.is_finite() && along.is_finite() {
-            // Far from the line: rebuild the point from the edge's start, whose cancellation is
-            // the smaller one.
-            return self.from + self.dir * along;
-        }
-        // The perpendicular offset or the along coordinate overflows: project in coordinates
-        // divided by a power of two at or above the largest magnitude, so the offset stays finite
-        // there.
-        let m = p.x.abs().max(p.y.abs()).max(self.from.x.abs()).max(self.from.y.abs());
-        let s = scale_for(m);
-        let (px, py, fx, fy) = (p.x / s, p.y / s, self.from.x / s, self.from.y / s);
-        let across = (self.normal.x * px + self.normal.y * py) - (self.normal.x * fx + self.normal.y * fy);
-        Point::new((px - self.normal.x * across) * s, (py - self.normal.y * across) * s)
+        // The offset along the edge, as a high and a low part: the difference keeps the low bits
+        // the rounded coordinates drop, so the reconstruction from the start stays on the line
+        // where `from + dir * along` alone would cancel the offset away.
+        let (px, px_low) = two_diff(p.x, self.from.x);
+        let (py, py_low) = two_diff(p.y, self.from.y);
+        let (along, along_low) = dot2_parts([self.dir.x, self.dir.y], [0.0, 0.0], [px, py], [px_low, py_low]);
+        let (sx, sx_err) = two_sum(self.from.x, self.dir.x * along);
+        let (sy, sy_err) = two_sum(self.from.y, self.dir.y * along);
+        Point::new(sx + (sx_err + self.dir.x * along_low), sy + (sy_err + self.dir.y * along_low))
     }
 }
 
@@ -387,8 +397,10 @@ fn along_order(e: &EdgeLine, p: (f64, f64), q: (f64, f64)) -> f64 {
     let value = dot2([dx, dy], [ex, ey], [px, py], [exx, eyy]);
     let scaled = || {
         // The products overflowed or underflowed: scale both by a power of two, which keeps the
-        // order.
-        let s = scale_for(dx.abs().max(dy.abs()).max(px.abs()).max(py.abs()));
+        // order. A subnormal magnitude has no exponent bits to scale by, so its own power of two
+        // is used and the products no longer underflow to zero.
+        let m = dx.abs().max(dy.abs()).max(px.abs()).max(py.abs());
+        let s = if m > 0.0 && m < 1.0 { pow2_below(m) } else { scale_for(m) };
         dot2([dx / s, dy / s], [ex / s, ey / s], [px / s, py / s], [exx / s, eyy / s])
     };
     if value.is_finite() && (value != 0.0 || (dx == 0.0 && dy == 0.0)) {
@@ -1102,6 +1114,15 @@ mod tests {
         let ext = measured.extrema(0).expect("finite samples");
         assert_eq!(ext.start.0, 1e16, "the first sample's along: {ext:?}");
         assert_eq!(ext.end.0, 1e16 + 6.0, "the second sample's along: {ext:?}");
+        // A point far off a short diagonal edge projects to its own foot, not to the noise of
+        // subtracting the whole offset from the point.
+        let e = EdgeLine::new(Point::new(1.0, 1.0), Point::new(2.0, 2.0)).expect("a diagonal edge");
+        let q = e.project(Point::new(1e16, -1e16));
+        assert!(q.x.abs() < 1e-9 && q.y.abs() < 1e-9, "the foot is the origin: {q:?}");
+        // A point far along the normal of a long edge projects onto the line through `from`,
+        // keeping the coordinate the along offset cancels.
+        let e = EdgeLine::new(Point::new(-1e16, 0.0), Point::new(0.0, 0.0)).expect("a 1e16 edge");
+        assert_eq!(e.project(Point::new(-1.0, 1e20)), Point::new(-1.0, 0.0));
     }
 
     /// A long difference, an exact difference of opposite signs, an overflowing perpendicular
@@ -1156,7 +1177,10 @@ mod tests {
         assert!(d.is_finite() && d == f64::MAX, "the distance is not representable: {d}");
         let d = edge.distance(far);
         assert!(d.is_finite() && d == f64::MAX, "nor the distance to the line: {d}");
-        // A projection beyond the ceiling is an end of the edge.
+        // A projection beyond the ceiling is the nearer end of the edge, compared by Euclidean
+        // distance: `from` is about 1.345e150 away and `to` about 1.5e150.
+        let slant = EdgeLine::new(Point::new(1e150, 9e149), Point::new(5e149, 0.0)).expect("a slanted edge");
+        assert_eq!(slant.project(Point::new(2e150, 0.0)), slant.from, "the nearer end is selected");
         let q = edge.project(far);
         assert!(q == edge.from || q == edge.to, "the projection is an end of the edge: {q:?}");
         // A stroke with a sample beyond the ceiling is invalid, like a non-finite sample.
@@ -1193,6 +1217,15 @@ mod tests {
         let measured = EdgeDistances::measure(&[(0.0, 0.0, 0.2), (1.0, 0.0, 0.8)], &[sub, sub]);
         let ext = measured.extrema(0).expect("finite samples");
         assert_eq!((ext.start.0, ext.end.0), (0.0, 1.0), "extrema advance along a subnormal edge: {ext:?}");
+        // Subnormal samples along a subnormal edge keep their order: their products underflow to
+        // zero in plain arithmetic, so the order is found with the operands scaled up.
+        let measured = EdgeDistances::measure(&[(0.0, 0.0, 0.2), (5e-324, 0.0, 0.8)], &[sub, sub]);
+        let ext = measured.extrema(0).expect("finite samples");
+        assert_eq!((ext.start.0, ext.end.0), (0.0, 5e-324), "subnormal samples keep their order: {ext:?}");
+        let tiny = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1e-310, 0.0)).expect("a tiny edge");
+        let measured = EdgeDistances::measure(&[(0.0, 0.0, 0.2), (1e-310, 0.0, 0.8)], &[tiny, tiny]);
+        let ext = measured.extrema(0).expect("finite samples");
+        assert_eq!((ext.start.0, ext.end.0), (0.0, 1e-310), "tiny samples keep their order: {ext:?}");
     }
 
     #[test]
