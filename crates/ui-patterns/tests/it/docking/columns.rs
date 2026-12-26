@@ -2010,8 +2010,8 @@ fn a_drag_and_back_above_a_shortened_last_group_leaves_an_unsized_group_unsized(
     assert_eq!(saved_height(&hosted, 0), None, "the group still shares the room");
 }
 
-/// In a column with room for all its groups, a move of the divider above the last group resizes the group above the
-/// divider alone. A group that was never resized takes no new share of the room, during the drag or at its end, so the
+/// In a column with room for all its groups, a move of the divider above the last group that leaves the group above the
+/// divider taller than its minimum moves no other group above it. A group that was never resized takes no new share of the room, during the drag or at its end, so the
 /// divider stays where the pointer or the key put it.
 #[trial]
 fn a_divider_in_a_column_that_fits_moves_no_other_group() {
@@ -2023,7 +2023,8 @@ fn a_divider_in_a_column_that_fits_moves_no_other_group() {
             let (unsized_group, above) = (view(10).height(), view(11).height());
             if keyed {
                 focus_last_divider(&mut fixture, &shown);
-                fixture.key(egui::Key::Home, Modifiers::NONE).settle();
+                // Home would go on to the divider's limit, where the group of panel 10 gives way too.
+                fixture.key(egui::Key::PageUp, Modifiers::NONE).settle();
                 assert!(view(11).height() < above - 1.0, "{middle:?}: the key moves the divider: {} for {above}", view(11).height());
             } else {
                 let (grip, up) = (last_grip(&shown), Vec2::new(0.0, -100.0));
