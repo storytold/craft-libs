@@ -60,11 +60,11 @@ impl Writer<'_> {
                 self.rev_close(w, props);
             }
             InlineObject::Field { instr, result, locked, dirty, form, .. } => {
-                self.field(w, FieldData { instr, result, locked: *locked, dirty: *dirty, form }, props)
+                self.field(w, FieldData { instr, result, locked: *locked, dirty: *dirty, form, payload: None }, props)
             }
-            InlineObject::FieldStart { instr, locked, dirty, form } => {
+            InlineObject::FieldStart { instr, locked, dirty, form, payload } => {
                 self.rev_open(w, props);
-                self.field_start(w, FieldData { instr, result: "", locked: *locked, dirty: *dirty, form }, props);
+                self.field_start(w, FieldData { instr, result: "", locked: *locked, dirty: *dirty, form, payload: payload.as_deref() }, props);
                 self.rev_close(w, props);
             }
             InlineObject::FieldEnd => {

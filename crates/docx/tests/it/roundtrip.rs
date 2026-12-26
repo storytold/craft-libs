@@ -1434,7 +1434,7 @@ fn range_toc_dirty_flag_round_trips() {
     let mut toc = Paragraph::new();
     toc.insert_object(
         0,
-        InlineObject::FieldStart { instr: r#"TOC \o "1-3" \h \z \u"#.into(), locked: false, dirty: false, form: String::new() },
+        InlineObject::FieldStart { instr: r#"TOC \o "1-3" \h \z \u"#.into(), locked: false, dirty: false, form: String::new(), payload: None },
         &CharProps::default(),
     )
     .unwrap();

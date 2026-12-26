@@ -604,7 +604,7 @@ fn notes_in_text_box_follow_nested_boxes_once() {
 }
 
 fn fs(instr: &str) -> InlineObject {
-    InlineObject::FieldStart { instr: instr.into(), locked: false, dirty: false, form: String::new() }
+    InlineObject::FieldStart { instr: instr.into(), locked: false, dirty: false, form: String::new(), payload: None }
 }
 
 #[test]
@@ -940,4 +940,25 @@ fn missing_pictures_are_capped_deduplicated_and_not_content() {
     assert!(d.same_content(&e));
     assert!(!serde_json::to_string(&d).unwrap().contains("p0"));
     assert_eq!(MissingPictureReason::ExternalTarget.label(), "external target");
+}
+
+/// A citation's data fields name revisions as runs do: another document's are renumbered after ours.
+#[test]
+fn adopting_a_document_renumbers_its_data_fields_revisions() {
+    use crate::para::{FieldPayload, NestedDataField};
+    let mut d = Document::from_text("ours");
+    d.revisions.push(Revision::new(RevisionKind::Insert, "Ours", ""));
+    let mut src = Document::from_text("x");
+    src.revisions.push(Revision::new(RevisionKind::Delete, "Theirs", ""));
+    let nested = vec![NestedDataField { instr: "ADDIN X.DATA".into(), del: Some(0), ..Default::default() }];
+    let mut start = fs("ADDIN X");
+    if let InlineObject::FieldStart { payload, .. } = &mut start {
+        *payload = Some(Arc::new(FieldPayload { nested, ..Default::default() }));
+    }
+    src.para_mut(StoryRef::Body, &Path::top(0)).unwrap().insert_object(0, start, &CharProps::default()).unwrap();
+    let copied = d.adopt(src);
+    let Block::Para(p) = &copied.blocks[0] else { panic!("a paragraph") };
+    let InlineObject::FieldStart { payload: Some(payload), .. } = &p.objects[0] else { panic!("{:?}", p.objects) };
+    let rev = payload.nested[0].del.and_then(|r| d.revisions.get(r as usize)).map(|r| r.author.as_str());
+    assert_eq!(rev, Some("Theirs"));
 }

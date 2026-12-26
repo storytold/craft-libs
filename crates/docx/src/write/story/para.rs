@@ -116,7 +116,7 @@ impl Writer<'_> {
             && let Some((instr, locked, dirty, form, props)) = self.toc_field.take()
         {
             self.rev_open(w, &props);
-            self.field_start(w, super::field::FieldData { instr: &instr, result: "", locked, dirty, form: &form }, &props);
+            self.field_start(w, super::field::FieldData { instr: &instr, result: "", locked, dirty, form: &form, payload: None }, &props);
             self.rev_close(w, &props);
         }
         let toc_end = std::mem::take(&mut self.toc_end_here);

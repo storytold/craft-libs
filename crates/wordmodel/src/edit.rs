@@ -240,7 +240,7 @@ fn block_cost(b: &Block) -> (usize, bool) {
 
 /// Rough heap bytes a clone of `o` copies beyond its own storage: its strings and lists, and its
 /// group members however deep. What it shares through `Arc` (pictures' embedded objects, charts,
-/// freeforms, wrap polygons, gradients) is not copied, so not counted.
+/// field payloads, freeforms, wrap polygons, gradients) is not copied, so not counted.
 fn object_cost(o: &InlineObject) -> usize {
     let float = |f: &crate::para::Float| f.alt.text.len().saturating_add(f.alt.title.len());
     let mut cost = 0usize;
@@ -509,6 +509,12 @@ impl Relink<'_> {
             InlineObject::NoteRef { id, .. } => map(self.notes, id),
             InlineObject::CommentStart { id } | InlineObject::CommentEnd { id } => map(self.comments, id),
             InlineObject::PermStart { id, .. } | InlineObject::PermEnd { id } => *id = id.saturating_add(self.perms),
+            InlineObject::FieldStart { payload: Some(payload), .. } if payload.nested.iter().any(|n| n.ins.or(n.del).is_some()) => {
+                for n in &mut Arc::make_mut(payload).nested {
+                    n.ins = n.ins.and_then(|r| self.rev_id(r));
+                    n.del = n.del.and_then(|r| self.rev_id(r));
+                }
+            }
             _ => {}
         }
         for story in o.text_box_slots() {

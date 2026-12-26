@@ -6,7 +6,7 @@ use craft_wordmodel::connector::{ConnEnd, ShapeExtra};
 use craft_wordmodel::control::{ContentControl, ControlWrap};
 use craft_wordmodel::effects::{Glow, Shadow, ShapeEffects};
 use craft_wordmodel::graphic::{Embedded, Graphic, GraphicItem, GraphicKind};
-use craft_wordmodel::para::{AltText, Anchor, Float, FloatAlign, NoteKind, PTabAlign, PTabBase, ShapeKind, Wrap, WrapText, cap_alt};
+use craft_wordmodel::para::{AltText, Anchor, FieldPayload, Float, FloatAlign, NoteKind, PTabAlign, PTabBase, ShapeKind, Wrap, WrapText, cap_alt};
 use craft_wordmodel::props::{CharProps, NumChange, PropChange, Rgb, TextColor};
 use craft_wordmodel::table::{Cell, MAX_COLS, MAX_ROWS, Row, Table};
 use craft_wordmodel::{Block, Blocks, InlineObject, Paragraph, PartKind, RevisionKind, Run, para_block};
@@ -41,6 +41,10 @@ const MAX_STORY_DEPTH: usize = 4;
 const MAX_VML_GROUP_DEPTH: usize = 8;
 /// Longest field code we keep (Zotero's citation codes embed item data as JSON).
 const MAX_INSTR: usize = 2 * 1024 * 1024;
+/// Longest field data (`w:fldData`) we keep: base64 of the same records as the code can hold.
+const MAX_FIELD_DATA: usize = MAX_INSTR;
+/// Most data fields kept in one field's code.
+const MAX_NESTED_DATA: usize = 16;
 /// Longest legacy form field definition (`w:ffData`) we keep.
 const MAX_FORM: usize = 64 * 1024;
 
@@ -85,6 +89,8 @@ struct FieldState {
     sizes: Vec<(usize, Option<f32>)>,
     /// A legacy form field's `w:ffData`, as raw XML.
     form: String,
+    /// The begin marker's `w:fldData` and the data fields nested in the code.
+    payload: FieldPayload,
 }
 
 /// The last paragraph of a block list: its last block, or inside a final table the last
