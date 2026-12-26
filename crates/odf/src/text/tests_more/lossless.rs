@@ -169,6 +169,22 @@ fn a_save_without_edits_loses_nothing() {
     }
 }
 
+/// Nor is anything written twice: opened again, the document has the text that was read, its pages start at the same
+/// paragraphs, and the file has no section more.
+#[test]
+fn a_save_without_edits_writes_nothing_twice() {
+    for s in SAMPLES {
+        let d = import(&package(&s)).unwrap();
+        let saved = export(&d).unwrap();
+        let again = import(&saved).unwrap();
+        let body = craft_wordmodel::StoryRef::Body;
+        assert_eq!(again.plain_text(body), d.plain_text(body), "{}", s.name);
+        assert_eq!(again.sections(), d.sections(), "{}", s.name);
+        let sections = |xml: &str| xml.matches("<text:section ").count();
+        assert_eq!(sections(&content_of(&saved)), sections(s.content), "{}", s.name);
+    }
+}
+
 /// The same gate after an edit: a save must lose nothing the edit didn't touch. Our loss checks
 /// once only saved without edits, and missed that one style change rewrote every definition.
 #[test]
@@ -346,8 +362,19 @@ const GROUPS: Sample = Sample {
     meta: "",
 };
 
+/// Sections that start inside what is kept whole: two pages in a list (with a comment from it to the paragraph after the
+/// next list), one at the title and one at an entry of a table of contents right after a table, with two columns and a
+/// named section after it, and two columns in an index at the end, which is in a named section. One more page starts
+/// between the two indexes, with two columns on it.
+const STARTS: Sample = Sample {
+    name: "starts",
+    content: r##"<office:automatic-styles><style:style style:name="P8" style:family="paragraph" style:master-page-name="Wide"/><style:style style:name="P9" style:family="paragraph" style:master-page-name="Standard"><style:paragraph-properties style:page-number="5"/></style:style><style:style style:name="Sect8" style:family="section"><style:section-properties text:dont-balance-text-columns="false"><style:columns fo:column-count="2" fo:column-gap="0.5in"/></style:section-properties></style:style><text:list-style style:name="L8"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="."/></text:list-style></office:automatic-styles><office:body><office:text><text:p>Pear jam.</text:p><text:list xml:id="list8" text:style-name="L8" wcx:kind="steps"><text:list-item><text:p>Peel</text:p></text:list-item><text:list-item><text:p text:style-name="P8">Slice</text:p></text:list-item><text:list-item><text:p>Simmer <office:annotation office:name="Heat"><dc:creator>Ada Lovelace</dc:creator><dc:date>2026-11-02T10:00:00</dc:date><text:p>Low heat.</text:p></office:annotation>gently</text:p></text:list-item><text:list-item><text:p text:style-name="P9">Fill</text:p></text:list-item></text:list><text:list xml:id="list9" text:style-name="L8"><text:list-item><text:p>Seal</text:p></text:list-item></text:list><text:p>Let it cool<office:annotation-end office:name="Heat"/>.</text:p><table:table table:name="Jars"><table:table-column/><table:table-row><table:table-cell office:value-type="string"><text:p>Six jars</text:p></table:table-cell></table:table-row></table:table><text:table-of-content text:name="Recipes" wcx:kind="main"><text:table-of-content-source text:outline-level="1"/><text:index-body><text:index-title text:name="Recipes_Head"><text:p text:style-name="P9">Recipes</text:p></text:index-title><text:p text:style-name="P8">Jam</text:p><text:section text:style-name="Sect8" text:name="Sour"><text:p>Chutney</text:p></text:section><text:section text:name="Cold"><text:p>Syrup</text:p></text:section></text:index-body></text:table-of-content><text:p>Eat soon.</text:p><text:p text:style-name="P8">Words used.</text:p><text:section text:style-name="Sect8" text:name="Note"><text:p>By letter.</text:p></text:section><text:section text:name="End"><text:p>All of them.</text:p><text:alphabetical-index text:name="Words" wcx:kind="last"><text:alphabetical-index-source/><text:index-body><text:p>A to Z</text:p><text:section text:style-name="Sect8" text:name="Letters"><text:p>apples</text:p><text:p>pears</text:p></text:section></text:index-body></text:alphabetical-index></text:section></office:text></office:body>"##,
+    styles: r##"<office:styles><style:style style:name="Standard" style:family="paragraph"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout><style:page-layout style:name="pm2"><style:page-layout-properties fo:page-width="11in" fo:page-height="8.5in" style:print-orientation="landscape"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="Wide" style:page-layout-name="pm2"/></office:master-styles>"##,
+    meta: "",
+};
+
 /// Every sample.
-const SAMPLES: [Sample; 18] = [
+const SAMPLES: [Sample; 19] = [
     TEXT,
     STYLES,
     META,
@@ -366,6 +393,7 @@ const SAMPLES: [Sample; 18] = [
     LISTS,
     MARKS,
     GROUPS,
+    STARTS,
 ];
 
 /// Whether `xml` is well-formed: every element closed, in order, once.
@@ -778,6 +806,102 @@ fn a_section_ending_in_a_list_closes_before_the_list_goes_on() {
         }
     }
     check(&e, false);
+}
+
+/// [`STARTS`] changed by `edit`, saved and opened again: with the same text, and its pages starting where they did. Also
+/// the `content.xml` saved.
+fn starts_after(edit: impl Fn(&mut craft_wordmodel::Document)) -> (craft_wordmodel::Document, String) {
+    let mut d = import(&package(&STARTS)).unwrap();
+    edit(&mut d);
+    let saved = export(&d).unwrap();
+    parts_well_formed(&saved).unwrap();
+    let back = import(&saved).unwrap();
+    let body = craft_wordmodel::StoryRef::Body;
+    assert_eq!(back.plain_text(body), d.plain_text(body));
+    let starts = |d: &craft_wordmodel::Document| {
+        d.sections().iter().map(|(end, s)| (*end, s.start, s.page_w, s.columns.count, s.page_num_start)).collect::<Vec<_>>()
+    };
+    assert_eq!(starts(&back), starts(&d), "{}", d.plain_text(body));
+    (back, content_of(&saved))
+}
+
+/// Where the paragraph holding `text` is in `d`.
+fn place_of(d: &craft_wordmodel::Document, text: &str) -> usize {
+    d.body.iter().position(|b| b.as_para().is_some_and(|p| p.text.contains(text))).unwrap()
+}
+
+fn type_before(d: &mut craft_wordmodel::Document, text: &str) {
+    let at = craft_wordmodel::Pos::body(place_of(d, text), 0);
+    d.insert_text(&at, "Edited ", &Default::default()).unwrap();
+}
+
+#[test]
+fn an_edit_in_or_beside_a_list_a_page_starts_in_leaves_the_rest_as_it_was() {
+    for text in ["Pear jam", "Peel", "Simmer", "Jam", "Words used", "apples"] {
+        starts_after(|d| type_before(d, text));
+    }
+}
+
+#[test]
+fn a_list_right_after_one_a_page_starts_in_keeps_its_own_numbers() {
+    // Edited, so it is written from the model, in the section that starts inside the list before.
+    let (d, _) = starts_after(|d| type_before(d, "Seal"));
+    let list = |text: &str| d.body[place_of(&d, text)].as_para().unwrap().props.numbering.unwrap().num;
+    assert_eq!(list("Peel"), list("Fill"));
+    assert_ne!(list("Fill"), list("Seal"));
+}
+
+#[test]
+fn a_list_right_after_an_index_a_page_starts_in_keeps_its_own_numbers() {
+    // The list in the index goes on over the start of the page. The edited one after the index goes on with none. (The
+    // page setup is changed too, so that the index is written from the model.)
+    let mut d = import(&package(&Sample {
+        name: "a list after an index",
+        content: r##"<office:automatic-styles><style:style style:name="P8" style:family="paragraph" style:master-page-name="Wide"/></office:automatic-styles><office:body><office:text><text:list><text:list-item><text:p>Peel</text:p></text:list-item></text:list><text:p>Words used.</text:p><text:alphabetical-index text:name="Words"><text:alphabetical-index-source/><text:index-body><text:list><text:list-item><text:p>apples</text:p></text:list-item><text:list-item><text:p text:style-name="P8">pears</text:p></text:list-item></text:list></text:index-body></text:alphabetical-index><text:list><text:list-item><text:p>Seal</text:p></text:list-item></text:list></office:text></office:body>"##,
+        ..STARTS
+    }))
+    .unwrap();
+    type_before(&mut d, "Seal");
+    d.last_section.margin_left += 9.0;
+    let back = import(&export(&d).unwrap()).unwrap();
+    let list = |text: &str| back.body[place_of(&back, text)].as_para().unwrap().props.numbering.unwrap().num;
+    assert_eq!(list("apples"), list("pears"));
+    assert!(list("Seal") != list("Peel") && list("Seal") != list("pears"));
+}
+
+#[test]
+fn a_comment_from_a_list_a_page_starts_in_keeps_its_end_when_that_is_edited() {
+    // It begins after the page does. With its end edited, the list isn't written as read.
+    let (d, _) = starts_after(|d| type_before(d, "Let it cool"));
+    let end = |o: &craft_wordmodel::InlineObject| matches!(o, craft_wordmodel::InlineObject::CommentEnd { .. });
+    assert_eq!(d.comments.len(), 1);
+    assert!(d.body[place_of(&d, "Let it cool")].as_para().unwrap().objects.iter().any(end));
+}
+
+#[test]
+fn a_change_of_the_columns_an_index_ends_in_is_saved_and_leaves_the_indexes_whole() {
+    // Both are written from the model then, with the sections that start in them and the file's own around entries.
+    let (d, c) = starts_after(|d| d.last_section.columns.count = 3);
+    assert_eq!(d.last_section.columns.count, 3);
+    let indexes: Vec<&str> = c.split("<text:index-body>").skip(1).map(|i| i.split("</text:index-body>").next().unwrap()).collect();
+    for (index, entries) in indexes.iter().zip([&["Recipes", "Jam", "Chutney", "Syrup"][..], &["A to Z", "apples", "pears"]]) {
+        assert!(entries.iter().all(|e| index.contains(e)) && !index.contains("Eat soon"), "{c}");
+    }
+    assert!(indexes.len() == 2 && indexes[0].contains(r#"<text:section text:name="Cold">"#), "{c}");
+}
+
+#[test]
+fn an_index_and_a_section_in_columns_that_overlap_leave_the_file_well_formed() {
+    // The section ending at the first goes on after the index then, and the index at the end begins in one that ends
+    // before it: that isn't in the columns of its page any more.
+    for text in ["Eat soon", "Words used"] {
+        starts_after(|d| {
+            let at = place_of(d, text);
+            if let Some(craft_wordmodel::Block::Para(p)) = d.body.get_mut(at).map(std::sync::Arc::make_mut) {
+                p.section.as_mut().unwrap().columns.count = 3;
+            }
+        });
+    }
 }
 
 #[test]
