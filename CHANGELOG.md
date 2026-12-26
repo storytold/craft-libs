@@ -980,6 +980,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
   PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
 
+### craft-cloud-local: a root on a Windows network share is listed and saved to
+
+- On Windows, a `LocalBackend` whose root is on a network share, also one with a drive letter, lists its folders, makes
+  new ones and saves over a file. These used a path relative to the current folder of the process, so a listing and a
+  save failed, and the save left its temporary file in the folder.
+- On Windows, a save of a file whose name ends with a dot or a space, such as `Plan.`, no longer replaces `Plan`, and a
+  new file or folder with such a name gets that name.
+
 ### craft-cloud-local: a new file on a volume without hard links appears whole
 
 - On a volume without hard links, such as a FAT drive, a `Job::Create` on Linux, macOS, iOS and Windows renames its
