@@ -150,6 +150,9 @@ fn a_held_folder_ends_with_its_scope_or_a_drop() {
     assert_eq!(hits_at(OWN, &function(&format!("let held = Folder::hold(folder)?;\n{{\nlet inner = held;\n}}\n{read}"))), []);
     assert_eq!(hits_at(OWN, &function(&format!("let held = Folder::hold(folder)?;\n{{\nlet inner = &held;\n}}\n{read}"))), [(HELD_FOLDER, 6)]);
     assert_eq!(hits_at(OWN, &function(&format!("let held = Folder::hold(folder)?;\n#[cfg(test)]\n{{\n{read}\n}}"))), []);
+    // Another name for a reference moves nothing.
+    let alias = "fn f(held: &Folder) {\n{\nlet alias = held;\n}\nstd::fs::read(held.path().join(\"a\"));\n}\n";
+    assert_eq!(hits_at(OWN, alias), [(HELD_FOLDER, 5)]);
     // The folder that `keep` gives back is the one that was held.
     let kept = "let mut held = Folder::hold(folder)?;\nheld = Commit::apply(held)?.keep();";
     assert_eq!(hits_at(OWN, &function(&format!("{kept}\n{read}"))), [(HELD_FOLDER, 4)]);
@@ -174,6 +177,16 @@ fn a_held_folder_is_followed_on_each_branch() {
     assert_eq!(hits(&format!("if let Folder::ByPath(_) = &held {{ {read} }}\n{read}")), [(HELD_FOLDER, 3)]);
     assert_eq!(hits(&format!("if matches!(held, Folder::ByPath(_)) {{ {read} }}")), []);
     assert_eq!(hits(&format!("match held {{\nFolder::ByPath(_) => {{ {read} }}\n_ => {{ {read} }}\n}}")), [(HELD_FOLDER, 4)]);
+    // A condition of `&&` holds for what comes after it.
+    let looks = "held.path().join(\"a\").exists()";
+    assert_eq!(hits(&format!("let link = matches!(held, Folder::ByPath(_)) && {looks};")), []);
+    assert_eq!(hits(&format!("if matches!(held, Folder::ByPath(_)) && {looks} {{ {read} }}")), []);
+    assert_eq!(hits(&format!("if {looks}\n&& matches!(held, Folder::ByPath(_)) {{\n{read}\n}}")), [(HELD_FOLDER, 2)]);
+    let shadowed = "let path = held.path().join(\"a\");\nif let Folder::ByPath(held) = &held && path.exists() { path.is_file(); }";
+    assert_eq!(hits(shadowed), []);
+    let other = "if matches!(held, Folder::ByPath(_)) && let Ok(held) = Folder::hold(&other) {";
+    assert_eq!(hits(&format!("{other}\n{read}\n}}")), [(HELD_FOLDER, 3)]);
+    assert_eq!(hits(&format!("let link = matches!(held, Folder::ByPath(_)) && ready();\n{read}")), [(HELD_FOLDER, 3)]);
     // Either folder can be the one held.
     let either =
         "let one = if first() { Folder::hold(&a)? } else { Folder::hold(&b)? };\nstd::fs::read(a.join(\"a\"))?;\nstd::fs::read(b.join(\"a\"))?;";
@@ -198,6 +211,36 @@ fn a_joined_name_can_have_several_parts() {
 }
 
 #[test]
+fn a_joined_local_stands_for_its_value() {
+    let hits = |then: &str| {
+        let body = format!("let mut name = first();\nlet held = Folder::hold(root.join(name))?;\n{then}");
+        hits_at(OWN, &format!("fn f(root: &Path) -> io::Result<()> {{\n{body}\n}}\n"))
+    };
+    assert_eq!(hits("std::fs::read(root.join(name).join(\"a\"))?;"), [(HELD_FOLDER, 4)]);
+    assert_eq!(hits("name = second();\nstd::fs::read(root.join(name).join(\"a\"))?;"), []);
+    assert_eq!(hits("for name in names() {\nstd::fs::read(root.join(name).join(\"a\"))?;\n}"), []);
+    assert_eq!(hits("let same = name;\nstd::fs::read(root.join(same).join(\"a\"))?;"), [(HELD_FOLDER, 5)]);
+    let extension = "let ext = third();\nlet stage = Folder::hold(root.with_extension(&ext))?;\n";
+    assert_eq!(hits(&format!("{extension}std::fs::read(root.with_extension(ext).join(\"a\"))?;")), [(HELD_FOLDER, 6)]);
+    assert_eq!(hits(&format!("{extension}std::fs::read(root.with_extension(\"old\").join(\"a\"))?;")), []);
+    // A path that doubles each time is not followed for long, and what comes after it is read.
+    let doubled = "let mut path = root.join(name);\n".to_owned() + &"path = path.join(&path);\n".repeat(64);
+    assert_eq!(hits(&format!("{doubled}std::fs::read(root.join(name).join(\"a\"))?;")), [(HELD_FOLDER, 69)]);
+}
+
+/// A function of the file is found by each form of its path, and `self` as an argument is not one of the paths.
+#[test]
+fn a_function_of_the_file_is_followed_from_each_form_of_call() {
+    let src = |call: &str| {
+        let functions = "fn size(path: &Path) { std::fs::metadata(path); }\nimpl FontStore {\nfn read(&self, path: &Path) { std::fs::read(path); }\n";
+        format!("{functions}fn f(&self, held: &Folder) {{\nlet path = held.path().join(\"a\");\n{call}\n}}\n}}\n")
+    };
+    for call in ["size(&path);", "self::size(&path);", "self.read(&path);", "Self::read(self, &path);"] {
+        assert_eq!(hits_at(OWN, &src(call)), [(HELD_FOLDER, 6)], "{call}");
+    }
+}
+
+#[test]
 fn a_file_opened_by_another_name_of_its_type_is_read() {
     let src = "use std::fs::File as StdFile;\nfn f(held: &Dir) {\n    StdFile::open(held.path().join(\"a\"));\n}\n";
     assert_eq!(hits_at(OWN, src), [(HELD_FOLDER, 3)]);
@@ -209,7 +252,14 @@ fn held_folder_names_with_two_meanings_pass() {
     let undo = "impl Commit {\n    fn undo(&self) {\n        std::fs::remove_file(self.folder.path().join(\"a\"));\n    }\n}\n";
     let commit = "struct Commit {\n    folder: Folder,\n}\n";
     assert_eq!(hits_at(OWN, &format!("{commit}{undo}")), [(HELD_FOLDER, 6)]);
+    let copied = undo.replace("self.folder.path()", "copies.join(self.folder.path())");
+    assert_eq!(hits_at(OWN, &format!("{commit}{copied}")), []);
     assert_eq!(hits_at(OWN, &format!("{commit}struct Entry {{\n    folder: DirEntry,\n}}\n{undo}")), []);
+    // Test code gives no name a second meaning.
+    let test_fields = "#[cfg(test)]\nstruct Entry {\n    folder: DirEntry,\n}\nstruct Hooks {\n    #[cfg(test)]\n    folder: DirEntry,\n}\n";
+    assert_eq!(hits_at(OWN, &format!("{commit}{undo}{test_fields}")), [(HELD_FOLDER, 6)]);
+    let read = "use std::fs;\nfn f(held: &Dir) {\n    fs::read(held.path().join(\"a\"));\n}\n";
+    assert_eq!(hits_at(OWN, &format!("{read}#[cfg(test)]\nuse testkit::fs;\n")), [(HELD_FOLDER, 3)]);
     let modules = "mod a {\n    use std::fs;\n}\nmod b {\n    use cap_primitives::fs;\n    fn f(held: &Dir) {\n        fs::open(&held.file, held.path().join(\"a\"));\n    }\n}\n";
     assert_eq!(hits_at(OWN, modules), []);
 }

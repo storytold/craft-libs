@@ -29,6 +29,8 @@ const PATH_READS: [&str; 10] =
 const LISTS: [&str; 2] = ["read_dir", "remove_dir_all"];
 /// The functions of `std::fs::File` that take a path.
 const FILE_OPENS: [&str; 4] = ["create", "create_buffered", "create_new", "open"];
+/// The most bytes of a path that the scan follows, as [`Scan::place`] writes it.
+const MAX_PLACE: usize = 4096;
 
 /// Whether the rule reads the file at `path`, from the workspace root: the font store's code, without the module that
 /// implements the held folder.
@@ -191,15 +193,37 @@ impl<'ast> Visit<'ast> for FileItems<'ast> {
         }
     }
 
+    fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) {
+        if !is_test_code(&s.attrs) {
+            visit::visit_item_struct(self, s);
+        }
+    }
+
+    fn visit_item_enum(&mut self, e: &'ast syn::ItemEnum) {
+        if !is_test_code(&e.attrs) {
+            visit::visit_item_enum(self, e);
+        }
+    }
+
+    fn visit_variant(&mut self, v: &'ast syn::Variant) {
+        if !is_test_code(&v.attrs) {
+            visit::visit_variant(self, v);
+        }
+    }
+
     fn visit_field(&mut self, field: &'ast syn::Field) {
-        if let Some(name) = &field.ident {
+        if let Some(name) = &field.ident
+            && !is_test_code(&field.attrs)
+        {
             let fields = if is_holder(&field.ty) { &mut self.holders } else { &mut self.other_fields };
             fields.insert(name.to_string());
         }
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        self.import(&item.tree, &[]);
+        if !is_test_code(&item.attrs) {
+            self.import(&item.tree, &[]);
+        }
     }
 }
 
@@ -301,11 +325,10 @@ fn matches_by_path(pat: &Pat) -> bool {
     matches!(unwrapped(pat), Pat::TupleStruct(p) if is_by_path(&p.path))
 }
 
-/// The value that a condition finds to be `Folder::ByPath`.
+/// The value that a condition without `&&` finds to be `Folder::ByPath`.
 fn found_by_path(cond: &Expr) -> Option<Expr> {
     match peel(cond) {
         Expr::Let(e) => matches_by_path(&e.pat).then(|| (*e.expr).clone()),
-        Expr::Binary(e) if matches!(e.op, BinOp::And(_)) => found_by_path(&e.left).or_else(|| found_by_path(&e.right)),
         Expr::Macro(e) if e.mac.path.is_ident("matches") => {
             let mut args = macro_args(&e.mac).into_iter();
             let (found, pat) = (args.next()?, args.next()?);
@@ -335,6 +358,8 @@ struct Held {
     by: String,
     /// The number of scopes around that local.
     depth: usize,
+    /// The local is a reference to what holds it, so moving the local does not move the holder.
+    borrowed: bool,
 }
 
 /// The locals and the folders held at the end of a branch.
@@ -394,7 +419,8 @@ impl<'a> Scan<'a> {
             pat => self.shadow(pat),
         }
         if is_holder(ty) {
-            self.hold(format!("{place}.path()"), &place);
+            let borrowed = matches!(ty, Type::Reference(_));
+            self.held.push(Held { place: format!("{place}.path()"), by: place.clone(), depth: self.scopes.len(), borrowed });
         }
         place
     }
@@ -411,7 +437,7 @@ impl<'a> Scan<'a> {
     }
 
     fn hold(&mut self, place: String, by: &str) {
-        self.held.push(Held { place, by: by.to_owned(), depth: self.scopes.len() });
+        self.held.push(Held { place, by: by.to_owned(), depth: self.scopes.len(), borrowed: false });
     }
 
     /// Runs a walk whose locals end with it.
@@ -498,7 +524,7 @@ impl<'a> Scan<'a> {
                 if let (Expr::Path(_), Made::Path(Some(place))) = (init, &made) {
                     // `let inner = held;` moves the holder, which now ends with the scope of `inner`.
                     let depth = self.scopes.len();
-                    for held in self.held.iter_mut().filter(|held| held.by == *place) {
+                    for held in self.held.iter_mut().filter(|held| held.by == *place && !held.borrowed) {
                         held.depth = depth;
                     }
                 }
@@ -556,9 +582,9 @@ impl<'a> Scan<'a> {
                 let from = self.place(&m.receiver)?;
                 let method = m.method.to_string();
                 match m.args.first() {
-                    Some(name) if method == "join" => joined(&from, name),
+                    Some(name) if method == "join" => self.joined(&from, name),
                     // Beside the path, so in the same folder.
-                    Some(_) if method == "with_extension" => Some(format!("{from}.with_extension()")),
+                    Some(extension) if method == "with_extension" => followed(format!("{from}.with_extension({})", self.argument(extension))),
                     None if method == "path" => Some(format!("{from}.path()")),
                     None if SAME_PATH.contains(&method.as_str()) => Some(from),
                     _ => None,
@@ -568,14 +594,50 @@ impl<'a> Scan<'a> {
         }
     }
 
+    /// The path of `name` in the folder at the path `from`; `None` for a name that starts at the root.
+    fn joined(&self, from: &str, name: &Expr) -> Option<String> {
+        let text = match peel(name) {
+            Expr::Lit(syn::ExprLit { lit: Lit::Str(text), .. }) => text.value(),
+            name => return followed(format!("{from}/{}", self.argument(name))),
+        };
+        if text.starts_with('/') {
+            return None;
+        }
+        let parts = text.split('/').filter(|part| !part.is_empty()).map(|part| format!("/{part:?}"));
+        followed(std::iter::once(from.to_owned()).chain(parts).collect())
+    }
+
+    /// What a method of a path takes, as text. A local stands for the value it has here, so that a name which was given
+    /// another value is another name.
+    fn argument(&self, e: &Expr) -> String {
+        self.place(e).unwrap_or_else(|| peel(e).to_token_stream().to_string())
+    }
+
     /// Whether `is` is true of the path of a folder held, by a local or by a field that `place` goes through.
     fn any_held(&self, place: &str, is: impl Fn(&str) -> bool) -> bool {
         let holds = |holder: &str| !self.by_path.iter().any(|by_path| by_path == holder);
         self.held.iter().any(|held| holds(&held.by) && is(&held.place))
             || self.file.holders.iter().any(|field| {
                 let path = format!(".{field}.path()");
-                place.find(&path).is_some_and(|at| holds(&place[..=at + field.len()]) && is(&place[..at + path.len()]))
+                // In a name joined to another path, the folder is not what the path starts from.
+                let start = place.split('/').next().unwrap_or(place);
+                start.find(&path).is_some_and(|at| holds(&place[..=at + field.len()]) && is(&place[..at + path.len()]))
             })
+    }
+
+    /// Reads a condition, and notes the holders that it finds to be `Folder::ByPath`, each once the part of the condition
+    /// that finds it is read. The caller takes them away where the condition ends to hold.
+    fn visit_condition(&mut self, cond: &Expr) {
+        if let Expr::Binary(e) = peel(cond)
+            && matches!(e.op, BinOp::And(_))
+        {
+            self.visit_condition(&e.left);
+            return self.visit_condition(&e.right);
+        }
+        // `let Folder::ByPath(held) = held` gives the holder's name to its path.
+        let by_path = found_by_path(cond).and_then(|holder| self.place(&holder));
+        self.visit_expr(cond);
+        self.by_path.extend(by_path);
     }
 
     /// Notes that `call` does `uses` with the path `path`.
@@ -620,14 +682,9 @@ enum Made {
     Holder(Vec<String>),
 }
 
-/// The path of `name` in the folder at the path `from`; `None` for a name that starts at the root.
-fn joined(from: &str, name: &Expr) -> Option<String> {
-    let text = match peel(name) {
-        Expr::Lit(syn::ExprLit { lit: Lit::Str(text), .. }) => text.value(),
-        name => return Some(format!("{from}/{}", name.to_token_stream())),
-    };
-    let parts = text.split('/').filter(|part| !part.is_empty()).map(|part| format!("/{part:?}"));
-    (!text.starts_with('/')).then(|| std::iter::once(from.to_owned()).chain(parts).collect())
+/// A path made from others, unless it is longer than [`MAX_PLACE`]: `path = path.join(&path)` doubles it each time.
+fn followed(place: String) -> Option<String> {
+    (place.len() <= MAX_PLACE).then_some(place)
 }
 
 fn is_in(place: &str, folder: &str) -> bool {
@@ -707,10 +764,20 @@ impl<'ast> Visit<'ast> for Scan<'_> {
         }
     }
 
+    fn visit_expr_binary(&mut self, e: &'ast syn::ExprBinary) {
+        if !matches!(e.op, BinOp::And(_)) {
+            return visit::visit_expr_binary(self, e);
+        }
+        // The right side runs only when the left one is true.
+        let known = self.by_path.len();
+        self.visit_condition(&e.left);
+        self.visit_expr(&e.right);
+        self.by_path.truncate(known);
+    }
+
     fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
-        let by_path = found_by_path(&e.cond).and_then(|holder| self.place(&holder));
-        let then = self.branch(by_path, |scan| {
-            scan.visit_expr(&e.cond);
+        let then = self.branch(None, |scan| {
+            scan.visit_condition(&e.cond);
             scan.visit_block(&e.then_branch);
         });
         let mut ends = Vec::new();
@@ -792,7 +859,12 @@ impl<'ast> Visit<'ast> for Scan<'_> {
             }
             // A local can hide the function of its name.
             [name] if !self.scopes.iter().any(|scope| scope.contains_key(name)) => self.called(false, name, e.args.iter(), p.span()),
-            ["Self", name] => self.called(true, name, e.args.iter(), p.span()),
+            ["self", name] => self.called(false, name, e.args.iter(), p.span()),
+            ["Self", name] => {
+                // The uses leave out `self`, which this form passes as the first argument.
+                let takes_self = self.file.functions.iter().any(|f| f.in_impl && f.sig.ident == name && f.sig.receiver().is_some());
+                self.called(true, name, e.args.iter().skip(usize::from(takes_self)), p.span());
+            }
             _ => {}
         }
     }
