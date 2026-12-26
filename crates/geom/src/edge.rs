@@ -14,20 +14,39 @@ use kurbo::{Point, Vec2};
 
 /// Distance from `p` to the finite segment `a`–`b`.
 pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
+    // An endpoint is on the segment itself: the rounded projection must not move it off it.
+    if p == a || p == b {
+        return 0.0;
+    }
+    let (v, d) = (b - a, p - a);
+    let s = v.x.abs().max(v.y.abs());
+    if s > 0.0 && s.is_finite() && d.x.is_finite() && d.y.is_finite() {
+        // Scale the direction before dotting, so a long segment's squared length or the
+        // sample's dot product cannot overflow to infinity and turn the projection into NaN.
+        // A short nonzero segment is a segment: only an exact zero length takes the fallback.
+        let u = v / s;
+        let t = (d.dot(u) / s / u.hypot2()).clamp(0.0, 1.0);
+        let r = a + v * t - p;
+        // `f64::hypot` rather than `Vec2::hypot`, which squares: a far sample's distance stays finite.
+        return f64::hypot(r.x, r.y);
+    }
+    // A zero-length segment, or a span or sample offset whose subtraction overflowed: measure in
+    // coordinates scaled by their largest magnitude, where every difference stays finite.
+    let m = a.x.abs().max(a.y.abs()).max(b.x.abs()).max(b.y.abs()).max(p.x.abs()).max(p.y.abs());
+    if !m.is_finite() || m <= 0.0 {
+        return f64::hypot(d.x, d.y);
+    }
+    let (a, b, p) = (Point::new(a.x / m, a.y / m), Point::new(b.x / m, b.y / m), Point::new(p.x / m, p.y / m));
     let v = b - a;
     let s = v.x.abs().max(v.y.abs());
-    if !(s > 0.0 && s.is_finite()) {
-        // A zero-length segment (or one whose span overflowed): measure from `a`.
-        return f64::hypot(p.x - a.x, p.y - a.y);
+    if s <= 0.0 {
+        // The ends coincide (or are indistinguishable after scaling): measure from `a`.
+        return f64::hypot(p.x - a.x, p.y - a.y) * m;
     }
-    // Scale the direction before dotting, so a long segment's squared length or the sample's
-    // dot product cannot overflow to infinity and turn the projection into NaN. A short
-    // nonzero segment is a segment: only an exact zero length takes the fallback above.
     let u = v / s;
     let t = ((p - a).dot(u) / s / u.hypot2()).clamp(0.0, 1.0);
-    let d = a + v * t - p;
-    // `f64::hypot` rather than `Vec2::hypot`, which squares: a far sample's distance stays finite.
-    f64::hypot(d.x, d.y)
+    let r = a + v * t - p;
+    f64::hypot(r.x, r.y) * m
 }
 
 /// One edge: a finite segment and its unit direction and normal.
@@ -684,11 +703,19 @@ mod tests {
         // is taken on a scaled direction, so the distance stays finite.
         let (a, b) = (Point::new(-1e200, 0.0), Point::new(1e200, 0.0));
         assert!((segment_distance(Point::new(0.0, 5.0), a, b) - 5.0).abs() < 1e-9);
+        // A segment whose span itself overflows the subtraction: every coordinate is finite, and
+        // the distance is still measured as a segment rather than from one end.
+        let (a, b) = (Point::new(-1e308, 0.0), Point::new(1e308, 0.0));
+        assert!((segment_distance(Point::new(0.0, 5.0), a, b) - 5.0).abs() < 1e-6, "an overflowed span is a segment");
+        // The endpoint of a long segment is at distance zero, not off by the projection's rounding.
+        let (a, b) = (Point::new(0.0, 0.0), Point::new(2e150, 7e150));
+        assert_eq!(segment_distance(b, a, b), 0.0, "the segment's own end is on it");
         // A far sample against a long diagonal edge: the dot product overflows in unreduced
         // arithmetic, and the distance must stay finite rather than become NaN.
-        let e = EdgeLine::new(Point::new(-1e150, -1e150), Point::new(1e150, 1e150)).expect("a long diagonal edge");
-        assert!(e.segment_distance(Point::new(1e200, -1e200)).is_finite(), "the far distance stays finite");
-        // A sample 5 pt off the same edge keeps its distance instead of losing it to NaN.
+        let diagonal = EdgeLine::new(Point::new(-1e150, -1e150), Point::new(1e150, 1e150)).expect("a long diagonal edge");
+        assert!(diagonal.segment_distance(Point::new(1e200, -1e200)).is_finite(), "the far distance stays finite");
+        // A sample 5 pt off a long horizontal edge keeps its distance instead of losing it to NaN.
+        let e = EdgeLine::new(Point::new(-1e150, 0.0), Point::new(1e150, 0.0)).expect("a long edge");
         let measured = EdgeDistances::measure(&[(0.0, 5.0, 0.5)], &[e, e]);
         assert!(measured.is_valid(), "the sample is finite");
         assert_eq!(measured.nearest(), Some((0, 5.0)), "the distance is kept, not lost to NaN");
