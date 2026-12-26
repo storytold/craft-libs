@@ -116,6 +116,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A cropped picture in a `.doc` file that an earlier `write` saved now opens at its uncropped size, which is the size
   that file gives.
 
+### craft-font-manager: a Glyphs panel source can offer its own category list in groups
+
+- `GlyphSource::category_groups` returns the category list in groups; the panel draws a separator between them. Without
+  it the list stays as it was: `CATEGORIES`, then the source's `categories`.
+- A category the face lacks shows the entire font and is kept for a face that offers it. The settings change only when a
+  category is picked, not while the keys or the wheel preview one.
+
 ### craft-font-manager: the date of a font list comes from craft-i18n instead of chrono
 
 - The fonts panel and the font sources work out the day a font list was issued with `craft_i18n::DateTime`, which uses
