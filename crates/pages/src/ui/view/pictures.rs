@@ -642,7 +642,7 @@ impl Detail {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use craft_ui::primitives::textures::CachedTexture;
     use craft_ui::testing::trial;
@@ -676,7 +676,7 @@ mod tests {
         assert!(near(target.min.x, rect.min.x) && near(target.min.y, rect.min.y) && near(target.max.x, rect.max.x) && near(target.max.y, rect.max.y));
         // A detail region (grow off) lands on exactly the base picture's mapping.
         assert_eq!(texel_aligned(rect, &ready, ppp, false), (target, ThumbFit::Cover));
-        let stand_in = TextureState::Loading { stand_in: Some(texture(220, 110)), waited: None };
+        let stand_in = TextureState::loading(Some(texture(220, 110)));
         assert_eq!(texel_aligned(rect, &stand_in, ppp, true), (target, ThumbFit::Cover));
         let other = TextureState::Ready(texture(110, 110));
         let (contained, fit) = texel_aligned(rect, &other, ppp, true);

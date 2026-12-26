@@ -242,6 +242,14 @@ pub enum TextureState {
     },
 }
 
+#[cfg(feature = "testing")]
+impl TextureState {
+    /// A loading state showing `stand_in`, for stories and tests.
+    pub fn loading(stand_in: Option<CachedTexture>) -> Self {
+        TextureState::Loading { stand_in, waited: None }
+    }
+}
+
 impl TextureState {
     /// The picture to draw now: the ready one, or the stand-in while loading.
     pub fn shown(&self) -> Option<CachedTexture> {
