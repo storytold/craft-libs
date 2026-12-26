@@ -2091,7 +2091,7 @@ mod anchored;
 mod lock;
 mod portal;
 
-pub use lock::WriteLock;
+pub use lock::{WriteLock, is_only_name, open_lock_file, open_lock_file_with};
 
 #[cfg(test)]
 mod tests;

@@ -519,12 +519,12 @@ impl NumberCodec {
         self
     }
 
-    /// The same codec with the typing rules of a whole-percent field: only digits, `-`, `%` and the reader's decimal
-    /// separator go in as typed keys, so a typed letter or the other separator never reaches the text ("a7b" types as
-    /// "7"; with a decimal comma "5.5" types as "55" and "5,5" as itself). A field that commits whole numbers (`commit_decimals(0)`)
-    /// rounds a typed fraction; one without it commits the fraction as typed. Pasted and composed text and reading are
-    /// unchanged ([`Codec::takes_key`]). With [`Self::leading_plus_absolute`] enabled, the absolute `+` sign is
-    /// admitted too.
+    /// The same codec with the typing rules of a whole-percent field: only digits, `-`, `%`, the reader's decimal
+    /// separator and the arithmetic signs `*`, `×`, `/`, `÷`, `(` and `)` go in as typed keys, so a typed letter or the
+    /// other separator never reaches the text ("a7b" types as "7"; with a decimal comma "5.5" types as "55" and "5,5" as
+    /// itself). A field that commits whole numbers (`commit_decimals(0)`) rounds a typed fraction; one without it commits
+    /// the fraction as typed. Pasted and composed text and reading are unchanged ([`Codec::takes_key`]). With
+    /// [`Self::leading_plus_absolute`] enabled, `+` is admitted too, as an absolute sign or a sum ("50+10").
     pub fn whole_percent_typing(mut self) -> Self {
         self.whole_percent = true;
         self
@@ -836,13 +836,14 @@ impl Codec for NumberCodec {
             || c == self.reader.decimal_separator()
     }
 
-    /// A whole-percent field takes typed digits of any script the reader reads, `-`, `%` and the reader's decimal
-    /// separator, of what [`filter`](Codec::filter) takes, and `+` only for the absolute-leading-plus reader opt-in. Pasted
-    /// or composed text keeps the other separator too and reads as on any field.
+    /// A whole-percent field takes typed digits of any script the reader reads, `-`, `%`, the reader's decimal
+    /// separator and `*`, `×`, `/`, `÷`, `(` and `)` for typed arithmetic, of what [`filter`](Codec::filter) takes, and
+    /// `+` only for the absolute-leading-plus reader opt-in. Pasted or composed text keeps the other separator too and
+    /// reads as on any field.
     fn key_rule(&self, c: char) -> bool {
         !self.whole_percent
             || crate::quantity::digit(c).is_some()
-            || matches!(c, '-' | '%')
+            || matches!(c, '-' | '%' | '*' | '×' | '/' | '÷' | '(' | ')')
             || c == self.reader.decimal_separator()
             || (c == '+' && self.reader.leading_plus_is_absolute())
     }
@@ -907,10 +908,10 @@ mod tests {
         assert!(NumberCodec::new(Reader::new().leading_plus_absolute(true), 2).whole_percent_typing().takes_key('+'));
         assert!(!absolute.clone().leading_plus_absolute(false).takes_key('+'), "turning the opt-in off restores the gate");
         assert!(!whole.clone().explicit_plus().takes_key('+'), "written signs are not the reader opt-in");
-        for c in ['7', '\u{0664}', '-', '%'] {
+        for c in ['7', '\u{0664}', '-', '%', '*', '×', '/', '÷', '(', ')'] {
             assert!(whole.takes_key(c) && absolute.takes_key(c), "existing admitted key {c:?}");
         }
-        for c in [',', '/', '*', 'x', 'a'] {
+        for c in [',', 'x', 'a'] {
             assert!(!whole.takes_key(c) && !absolute.takes_key(c), "existing refused key {c:?}");
         }
         assert!(NumberCodec::default().takes_key('+'), "unrestricted fields keep their relative-plus input");

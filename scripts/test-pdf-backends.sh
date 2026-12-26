@@ -37,7 +37,15 @@ test_backend() {
     echo "test-pdf-backends.sh: cargo metadata lists none of the vendored backends for $backend" >&2
     return 1
   fi
+  # gate-profiles: allow(a copy of a vendored crate, outside this workspace)
   cargo test --manifest-path "$test_root/$backend/Cargo.toml" "$@" "${used[@]}"
+}
+# Run `cargo test` for copy $1 with its own lock file; the other arguments follow.
+test_locked() {
+  local copy=$1
+  shift
+  # gate-profiles: allow(a copy of a vendored crate, outside this workspace)
+  cargo test --manifest-path "$test_root/$copy/Cargo.toml" --locked "$@"
 }
 for backend in hayro-syntax hayro-interpret hayro hayro-jbig2 hayro-cmap hayro-postscript; do
   test_backend "$backend" --lib
@@ -47,13 +55,13 @@ test_backend hayro-syntax --lib --features unsafe
 test_backend hayro-syntax --doc
 test_backend hayro-syntax --lib --no-default-features --features std
 cp -R "$root/vendor/linesweeper" "$test_root/linesweeper"
-cargo test --manifest-path "$test_root/linesweeper/Cargo.toml" --locked --lib --test regression
-cargo test --manifest-path "$test_root/linesweeper/Cargo.toml" --locked --lib --test regression --features slow-asserts
-cargo test --manifest-path "$test_root/linesweeper/Cargo.toml" --locked --test paperjs pixmap_distance_counts_coverage
-cargo test --manifest-path "$test_root/linesweeper/Cargo.toml" --locked --test paperjs load_errors_are_reported
-cargo test --manifest-path "$test_root/linesweeper/Cargo.toml" --locked --lib --features generators generators::
-cargo test --manifest-path "$test_root/linesweeper/Cargo.toml" --locked --doc
-cargo test --manifest-path "$test_root/kurbo/Cargo.toml" --locked --all-features
-cargo test --manifest-path "$test_root/linesweeper/Cargo.toml" --locked --example visualize_op
-cargo test --manifest-path "$test_root/linesweeper/Cargo.toml" --locked --example curve_metrics --features metrics
+test_locked linesweeper --lib --test regression
+test_locked linesweeper --lib --test regression --features slow-asserts
+test_locked linesweeper --test paperjs pixmap_distance_counts_coverage
+test_locked linesweeper --test paperjs load_errors_are_reported
+test_locked linesweeper --lib --features generators generators::
+test_locked linesweeper --doc
+test_locked kurbo --all-features
+test_locked linesweeper --example visualize_op
+test_locked linesweeper --example curve_metrics --features metrics
 cargo check --manifest-path "$test_root/linesweeper/Cargo.toml" --locked --all-targets --all-features

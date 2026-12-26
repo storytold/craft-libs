@@ -586,6 +586,35 @@ fn recovery_cleanup_locks_all_windows_ancestors_until_removal_finishes() {
     std::fs::remove_dir_all(store.dir()).unwrap();
 }
 
+/// Windows finds a folder whose name ends with a dot only by a path that starts with `\\?\`, as
+/// it does a network share by the path a handle gives.
+#[cfg(windows)]
+#[test]
+fn a_pack_is_removed_from_a_store_that_needs_its_whole_path() {
+    let (first, server, pin, _) = setup("remove-whole-path");
+    let parent = std::fs::canonicalize(first.dir()).unwrap();
+    let dir = parent.join("store.");
+    std::fs::create_dir(&dir).unwrap();
+    assert!(!parent.join("store").exists(), "the dot is part of the name");
+    let store = FontStore::new(dir, Caller::User).with_client(server.client());
+    store.enable_network().unwrap();
+    let index = store.fetch_pack_index_from(&IndexSource::Pinned(pin), &Cancel::new()).unwrap();
+    store.install_pack_from(false, &index, index.pack("nl").unwrap(), &Cancel::new(), &mut |_| {}).unwrap();
+
+    // A removal that can't be recorded puts the pack back.
+    let injected = InjectFailure::new(IoFailure::RecordWrite);
+    let failed = store.remove_language_pack("nl");
+    drop(injected);
+    assert!(failed.unwrap_err().to_string().contains("injected RecordWrite failure"));
+    assert!(store.language_packs_dir().join("nl/spelling.dic").is_file());
+
+    store.remove_language_pack("nl").unwrap();
+    assert!(store.installed_language_packs().is_empty());
+    assert!(!store.language_packs_dir().join("nl").exists());
+    assert_eq!(std::fs::read_dir(store.language_packs_dir().join(".removing")).unwrap().count(), 0);
+    std::fs::remove_dir_all(&parent).unwrap();
+}
+
 /// A malformed optional receipt must not discard valid receipts or installed-pack metadata.
 #[test]
 fn one_bad_receipt_preserves_valid_metadata_and_cleanup() {

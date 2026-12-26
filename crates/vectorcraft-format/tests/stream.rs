@@ -55,6 +55,40 @@ fn forwards_writer_errors() {
 }
 
 #[test]
+fn a_member_that_fails_to_write_is_not_written_again() {
+    /// Fails the first write that holds a `7` and accepts every other one.
+    #[derive(Default)]
+    struct FailsOnce {
+        failed: bool,
+        writes_after: usize,
+    }
+    impl Write for FailsOnce {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.failed {
+                self.writes_after += 1;
+            } else if buf.contains(&b'7') {
+                self.failed = true;
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    // A short value is written once it is complete, and a value longer than the buffer while it is
+    // being serialized.
+    for (when, numbers) in [("at the end", 1), ("while serializing", 100_000)] {
+        for pretty in [false, true] {
+            let mut out = FailsOnce::default();
+            assert!(Envelope::new(pretty).field(&mut out, "x", &vec![7; numbers]).is_err(), "{when}, pretty {pretty}");
+            assert!(out.failed, "{when}, pretty {pretty}: the write that failed is the member's");
+            assert_eq!(out.writes_after, 0, "{when}, pretty {pretty}: the failed write is the last one");
+        }
+    }
+}
+
+#[test]
 fn tail_calls_hook_in_order_and_propagates_errors() {
     use craft_vectorcraft_format::{BLOB_MAGIC, INLINE_MAX, Tail};
     let first = vec![1; INLINE_MAX];
