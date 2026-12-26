@@ -154,6 +154,7 @@ fn a_held_new_workspace_takes_ok_for_any_name_and_selects_a_refused_one() {
     assert_eq!(filed.name, "essentials");
     host.borrow_mut().get_mut::<Hosted>().unwrap().answer_ok(Err("taken".into()));
     fixture.idle(10);
+    assert!(shows(&fixture, "taken") && !shows(&fixture, "A built-in workspace has this name."), "the app's reason shows, not the dialog's");
     fixture.type_text("Mine 2").idle(4);
     let ok = fixture.by_label("OK").unwrap();
     fixture.click(&ok).idle(4);

@@ -147,7 +147,8 @@ pub struct WorkspaceSet<P> {
     #[serde(skip)]
     pub deletes: WorkspaceDeletes,
     /// Names the app keeps for itself beside the built-in workspaces' (a task workspace that is not in the list):
-    /// [`check_name`](Self::check_name) refuses them in any case. A workspace already saved under one still works.
+    /// [`check_name`](Self::check_name) refuses them in any case. A workspace already saved under one still loads,
+    /// selects and deletes. Not stored: the app supplies them again on every start.
     #[serde(skip)]
     pub reserved: Vec<String>,
     /// The layouts the user saved over built-in workspaces, by id; Reset falls back to them before the code layout.
@@ -365,7 +366,7 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
             return Err(WorkspaceError::EmptyName);
         }
         let same = |other: &str| other.to_lowercase() == name.to_lowercase();
-        if self.builtin.iter().any(|w| same(&w.name) || same(w.title()) || same(&w.id)) || self.reserved.iter().any(|name| same(name)) {
+        if self.builtin.iter().any(|w| same(&w.name) || same(w.title()) || same(&w.id)) || self.reserved.iter().any(|name| same(name.trim())) {
             return Err(WorkspaceError::NameTaken);
         }
         Ok((name, self.saved.iter().find(|w| same(&w.name)).map(|w| w.id.as_str())))
