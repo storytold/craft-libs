@@ -1021,3 +1021,38 @@ fn a_landscape_press_in_the_panes_layout_reaches_the_app() {
     fixture.idle(2);
     assert_eq!(on_print(&host, HostedPrint::take_turned), Some(Some(true)), "the press reaches the app");
 }
+
+/// A host's paper dimensions are a separate caption above the preview, not the effective image readout below it.
+#[trial]
+fn a_paper_caption_is_opt_in_and_sits_above_the_unchanged_sheet_preview() {
+    const CAPTION: &str = "21.00 cm × 29.70 cm";
+    const READOUT: &str = "Scale 100% · 6.00 cm × 4.00 cm";
+    for layout in [PrintLayout::Image, PrintLayout::Panes, PrintLayout::Document] {
+        let mut sizes = Vec::new();
+        for caption in [false, true] {
+            let mut settings = Settings::default();
+            let mut fields = DialogFields::default();
+            let printers = vec![Printer::new("Synthetic")];
+            let mut fixture = Fixture::new(move |ui| {
+                let sheet = PrintSheet::new(vec2(595.0, 842.0), Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), READOUT.into());
+                let sheet = if caption { sheet.paper_caption(CAPTION) } else { sheet };
+                let _ = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields))
+                    .layout(layout)
+                    .sheet(&sheet)
+                    .ready(true)
+                    .show(ui);
+            });
+            fixture.room(vec2(1600.0, 1200.0)).settle();
+            let preview = fixture.by_label("Print preview image").expect("the real preview");
+            let readout = fixture.texts().iter().find(|text| text.text == READOUT).expect("the effective image readout stays below");
+            assert!(readout.rect.top() >= preview.rect.bottom());
+            let shown = fixture.texts().iter().find(|text| text.text == CAPTION);
+            assert_eq!(shown.is_some(), caption, "legacy callers add no caption");
+            if let Some(shown) = shown {
+                assert!(shown.rect.bottom() <= preview.rect.top(), "caption above paper, image readout below");
+            }
+            sizes.push(preview.rect.size());
+        }
+        assert_eq!(sizes[0], sizes[1], "a caption changes neither preview scale nor paper aspect");
+    }
+}
