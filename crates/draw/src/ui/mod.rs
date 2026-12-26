@@ -83,7 +83,7 @@ pub use crop::{
 pub use crop::{
     CropPresetList, CropPresetListOutput, CropSizeTarget, PerspectiveCropBar, PerspectiveCropBarOutput, PerspectiveCropPass, PerspectiveInput,
 };
-pub use crop::{PerspectiveCropQuad, PerspectiveQuad};
+pub use crop::{PerspectiveCropQuad, PerspectiveCropZone, PerspectiveQuad};
 pub use gradient::{
     FocusOutline, GradientGroup, GradientItem, GradientLine, GradientMap, GradientMapEditor, GradientMapOutput, GradientOverlay, GradientPalette,
     GradientRef, GradientSwatch, GradientTile, LineGradient, LinePart, RampSampler,
@@ -110,7 +110,8 @@ pub use pen::{
 };
 pub use picture_fill::{PictureFill, PictureFillEditor, PictureFillOutput, PictureMode};
 pub use shape::{
-    Arrowheads, ArrowheadsOutput, ArrowheadsPopover, LINE_WEIGHT_RANGE, RADIUS_RANGE, StrokeCells, StrokeCellsOutput, VectorMode, VectorModeSelect,
+    Arrowheads, ArrowheadsOutput, ArrowheadsPopover, LINE_WEIGHT_RANGE, RADIUS_RANGE, STAR_POINTS_RANGE, StrokeCells, StrokeCellsOutput, VectorMode,
+    VectorModeSelect,
 };
 pub use shape::{BoxConstraintsOutput, BoxConstraintsPopover, STAR_PATH_OPTIONS_COLOR_KEY, StarGearOptions, StarGearOutput, StarGearPopover};
 pub use shape::{

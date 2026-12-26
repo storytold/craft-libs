@@ -515,6 +515,7 @@ pub struct ColorPanel<'a> {
     recent: Option<&'a [Srgba]>,
     recent_models: &'a [Option<ModelValues>],
     recent_labels: &'a [Option<Label>],
+    recent_drawn: &'a [Srgba],
     recent_room: usize,
     recent_setup: Option<RecentSetup>,
     gamut: Option<Gamut<'a>>,
@@ -542,6 +543,7 @@ struct Inputs<'a> {
     recent: Option<&'a [Srgba]>,
     recent_models: &'a [Option<ModelValues>],
     recent_labels: &'a [Option<Label>],
+    recent_drawn: &'a [Srgba],
     recent_room: usize,
     recent_setup: Option<&'a RecentSetup>,
 }
@@ -564,6 +566,7 @@ impl<'a> ColorPanel<'a> {
             recent: None,
             recent_models: &[],
             recent_labels: &[],
+            recent_drawn: &[],
             recent_room: 0,
             recent_setup: None,
             gamut: None,
@@ -661,6 +664,14 @@ impl<'a> ColorPanel<'a> {
         self
     }
 
+    /// The color each Recent Colors chip draws in place of its own, in the order of [`recent`](Self::recent), for a host
+    /// that previews how a color comes out (its nearest printable one). A chip past the end of `colors` draws its own.
+    /// Display only: a pick, the selected chip, the names and the accessible values keep the colors of `recent`.
+    pub fn recent_drawn(mut self, colors: &'a [Srgba]) -> Self {
+        self.recent_drawn = colors;
+        self
+    }
+
     /// The number of Recent Colors chips the panel keeps height for, the most the host's list holds: the panel stays as
     /// tall from an empty list to a full one, so a host sized by its content (a dock flyout) does not grow under the
     /// pointer while colors are picked. 0, the default, keeps none, and the panel grows by a row when the chips wrap.
@@ -705,6 +716,7 @@ impl<'a> ColorPanel<'a> {
             recent,
             recent_models,
             recent_labels,
+            recent_drawn,
             recent_room,
             recent_setup,
             gamut,
@@ -751,6 +763,7 @@ impl<'a> ColorPanel<'a> {
                     recent,
                     recent_models,
                     recent_labels,
+                    recent_drawn,
                     recent_room,
                     recent_setup: recent_setup.as_ref(),
                 },
@@ -1541,18 +1554,20 @@ impl Body<'_> {
     }
 
     /// The ramp; Alt picks for the colour not edited, Shift-click cycles the kind, a secondary click opens the ramp
-    /// menu. The last pick stays marked while its colour is still the one it set (photocraft#10508).
+    /// menu. The last pick stays marked while its colour is still the one it set (photocraft#10508). Only the CMYK
+    /// Spectrum goes through the CMYK gamut; the RGB Spectrum shows the full-strength hues (photocraft#24952).
     fn ramp(&mut self, ui: &mut Ui) {
-        let (gamut, revision) = self.ramp_gamut();
-        let ramp = ColorRamp::new(self.words.color_ramp.clone(), self.now.ramp.kind(), Bind::kept())
+        let mut ramp = ColorRamp::new(self.words.color_ramp.clone(), self.now.ramp.kind(), Bind::kept())
             .kind_name(self.now.ramp.label(self.words))
             .ends([self.colors[0], self.colors[1]])
             .marked([self.colors[self.target.index()], self.colors[self.target.other().index()]])
-            .gamut(gamut)
-            .gamut_revision(revision)
             .web_safe(self.now.web_safe_ramp)
-            .sizing(Sizing::Fill)
-            .show(ui);
+            .sizing(Sizing::Fill);
+        if self.now.ramp == ColorPanelRamp::CmykSpectrum {
+            let (gamut, revision) = self.ramp_gamut();
+            ramp = ramp.gamut(gamut).gamut_revision(revision);
+        }
+        let ramp = ramp.show(ui);
         self.ramp_events(ramp.edit.events);
         if ramp.cycle {
             self.now.ramp = self.now.ramp.next();

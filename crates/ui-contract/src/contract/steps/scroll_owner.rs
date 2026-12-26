@@ -11,8 +11,8 @@ use crate::runtime::egui::LayerId;
 
 /// What the component left untaken that a scroll region serves: page and end moves go to the innermost scroll
 /// owner around the component, and an AccessKit request to show the component, or one of its parts, reveals the
-/// component's rect, or the part's, there, as focus on it does. Both are applied at the owner's step 4 of the next
-/// pass.
+/// bounds of its strip row on axes where the row fits, and its own bounds elsewhere. The owner applies both
+/// kinds of request at step 4 of the next pass.
 pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     let scrolls = |mv: NavMove, _| matches!(mv, NavMove::PageUp | NavMove::PageDown | NavMove::Start | NavMove::End);
     let mut moves = Vec::new();
@@ -51,11 +51,22 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     let Some(owner) = core.env.scroll_owner().filter(|owner| !reset_in_pass(&core.ctx, *owner)) else { return };
     pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (owner, mv, mods, false))));
     if let Some(rect) = reveal {
-        pass_state::with::<Reveals, _>(&core.ctx, |reveals| {
-            reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: Some(core.response.layer_id) })
-        });
+        let (rect, layer) = strip_reveal_target(core, rect);
+        pass_state::with::<Reveals, _>(&core.ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: Some(layer) }));
     }
     repaint::request(&core.ctx);
+}
+
+/// Reveal the enclosing strip row even inside a nested layout room. When the row is too wide, use the requested
+/// horizontal bounds, so a control at its far end can still scroll into view.
+pub(super) fn strip_reveal_target(core: &CxCore<'_>, target: Rect) -> (Rect, LayerId) {
+    let from = core.response.layer_id;
+    let Some(crate::runtime::lazy::StripRow { rect: mut row, layer, fits_width, .. }) = core.strip_row else { return (target, from) };
+    if !fits_width {
+        let target = if from == layer { target } else { crate::runtime::egui::areas::between_layers(&core.ctx, from, layer, target) };
+        (row.min.x, row.max.x) = (target.min.x, target.max.x);
+    }
+    (row, layer)
 }
 
 /// A request to bring something into view, read by the scroll owner that step 4 of its next pass names.
@@ -89,6 +100,35 @@ pub(crate) fn take_reveal(ctx: &Context, owner: Id, into: Option<LayerId>) -> Op
     in_layer(ctx, reveal, into)
 }
 
+/// How many rect reveals are queued for `owner`. An owner that shows a body of its own reads it before the body runs,
+/// so that it can take the reveals the body's controls asked for (`take_rect_reveals_from`).
+pub(crate) fn rect_reveal_count(ctx: &Context, owner: Id) -> usize {
+    pass_state::with::<Reveals, _>(ctx, |reveals| {
+        reveals.0.iter().filter(|reveal| reveal.owner == owner && matches!(reveal.to, RevealTo::Rect(_))).count()
+    })
+}
+
+/// The rect reveals queued for `owner` past the first `from` of them, taken, in the order they came, as they were
+/// queued (in their own layer's points).
+pub(crate) fn take_rect_reveals_from(ctx: &Context, owner: Id, from: usize) -> Vec<Rect> {
+    pass_state::with::<Reveals, _>(ctx, |reveals| {
+        let (mut seen, mut taken) = (0, Vec::new());
+        reveals.0.retain(|reveal| {
+            let RevealTo::Rect(rect) = reveal.to else { return true };
+            if reveal.owner != owner {
+                return true;
+            }
+            seen += 1;
+            if seen <= from {
+                return true;
+            }
+            taken.push(rect);
+            false
+        });
+        taken
+    })
+}
+
 /// The rect of `reveal` in the points of the layer `into`: a rect from another layer goes through both layers'
 /// transforms, so a row in a zoomed body reveals where it shows, not where it was laid out.
 fn in_layer(ctx: &Context, reveal: Reveal, into: Option<LayerId>) -> Option<Rect> {
@@ -117,6 +157,15 @@ pub fn scroll_step(ctx: &Context, owner: Id, view: Rect, units: &[Rect], right: 
     true
 }
 
+/// Queues a native widget rect in the points of its own layer.
+pub(crate) fn queue_native_reveal(ctx: &Context, owner: Id, response: &egui::Response) {
+    if !reset_in_pass(ctx, owner) {
+        pass_state::with::<Reveals, _>(ctx, |reveals| {
+            reveals.0.push(Reveal { owner, to: RevealTo::Rect(response.rect), from: Some(response.layer_id) });
+        });
+    }
+}
+
 /// Queues a reveal request for `owner`.
 #[cfg(feature = "testing")]
 pub(crate) fn queue_reveal(ctx: &Context, owner: Id, rect: Rect) {
@@ -138,6 +187,11 @@ pub(crate) fn queue_child_reveal(ctx: &Context, owner: Id, child: Id) {
         reveals.0.push(Reveal { owner, to: RevealTo::Child(child), from: None });
     });
     repaint::request(ctx);
+}
+
+/// Whether a child reveal addressed to `owner` waits for its next pass.
+pub(crate) fn child_reveal_queued(ctx: &Context, owner: Id) -> bool {
+    pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.iter().any(|reveal| reveal.owner == owner && matches!(reveal.to, RevealTo::Child(_))))
 }
 
 /// The child reveal addressed to `owner`: taken, or left queued when `quiet`.

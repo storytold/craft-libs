@@ -11,12 +11,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
+# raw.pixls.us is the only publisher of these files. The waits between attempts add up to at least
+# 195 s (5, 10, 20, 40, 60 and 60).
+ATTEMPTS = 7
 MAX_BYTES = 16 * 1024 * 1024
 
 
@@ -33,20 +37,25 @@ urllib.request.install_opener(urllib.request.build_opener(_HttpsOnlyRedirectHand
 def fetch(url):
     if urllib.parse.urlsplit(url).scheme != "https":
         raise ValueError("refusing to fetch a non-HTTPS URL")
-    for attempt in range(3):
+    for attempt in range(ATTEMPTS):
+        failed = f"Attempt {attempt + 1} of {ATTEMPTS} for {url} failed"
         try:
             with urllib.request.urlopen(url, timeout=120) as response:
                 return response.read(MAX_BYTES + 1)
         except urllib.error.HTTPError as error:
+            print(f"{failed}: {error}", flush=True)
             if error.code not in (408, 429) and not 500 <= error.code <= 599:
                 raise
-            if attempt == 2:
+            if attempt == ATTEMPTS - 1:
                 raise
             error.close()
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
-            if attempt == 2:
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            print(f"{failed}: {error}", flush=True)
+            if attempt == ATTEMPTS - 1:
                 raise
-        time.sleep(attempt + 1)
+        delay = min(5 * 2**attempt, 60) + random.uniform(0, 1)
+        print(f"Trying again in {delay:.0f} s", flush=True)
+        time.sleep(delay)
     raise RuntimeError("sample download retries exhausted")
 
 

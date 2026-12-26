@@ -7,16 +7,33 @@ use super::tool::{Drag, Kind, PenEnd, PenEvent, PenStyle, paint_anchors, paint_c
 use crate::geometry::curvature::CURVATURE_T_RANGE;
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{BezPath, Point};
+use craft_keymap::Mods;
 use craft_ui::canvas::{ToolAction, ToolContext, ToolPointer};
 use craft_ui::primitives::{Dashes, Draw, StrokeWidth};
 use egui::Pos2;
 
 impl PenTool {
+    /// The closest Curvature draft anchor within the pointer's reach, shared by hover and press.
+    pub(super) fn curvature_anchor_at(draft: &EditSubpath, pointer: Pos2, view: &CanvasView, reach: f32) -> Option<usize> {
+        draft
+            .knots
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (i, view.to_screen(k.anchor).distance(pointer)))
+            .filter(|&(_, distance)| distance <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    /// Alt overrides the usual anchor actions only while drawing a fresh, open curve.
+    pub(super) fn alt_corner(&self, draft: &EditSubpath, mods: Mods) -> bool {
+        mods == Mods::ALT && self.kept == 0 && !draft.closed
+    }
     /// A press in Curvature mode against the draft now:
     ///
     /// - with no draft, on the end point of an open path ([`ends`](PenTool::ends)): [`PenEvent::Resumed`], as the Pen;
-    /// - on the first anchor of a draft with enough anchors to close: closes at once (`closed` set, `Commit`, `Finished`);
-    ///   the Pen closes on release instead;
+    /// - on the first anchor of a draft with enough anchors to close, unless Alt alone selects a corner edit: closes at
+    ///   once (`closed` set, `Commit`, `Finished`); the Pen closes on release instead;
     /// - on another anchor: grabs it; past the click slop it follows the pointer and the draft reflows on every
     ///   move. The first [`kept`](PenTool::kept) anchors are not grabbed: a press on one adds an anchor, and a double
     ///   click on one does nothing, except on the last of them, the end the draft carries on from;
@@ -29,25 +46,20 @@ impl PenTool {
     ///   [`kept`](PenTool::kept) knots' handles;
     /// - the second click of a double click on an anchor toggles it between smooth and corner and reflows; on empty
     ///   canvas the first click's anchor is under it, so a double click places a corner point.
+    /// - Alt alone toggles an existing anchor or puts a corner at the new or inserted anchor.
     pub(super) fn press_curve(&mut self, pointer: &ToolPointer, at: Point, view: &CanvasView, reach: f32) -> ToolAction {
         self.carry_on_selected(pointer.pos, view, reach);
         let mut draft = self.shown.clone();
+        let alt_corner = self.alt_corner(&draft, pointer.mods);
         let n = draft.knots.len();
-        let under = draft
-            .knots
-            .iter()
-            .enumerate()
-            .map(|(i, k)| (i, view.to_screen(k.anchor).distance(pointer.pos)))
-            .filter(|&(_, d)| d <= reach)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i);
+        let under = Self::curvature_anchor_at(&draft, pointer.pos, view, reach);
         if n == 0
             && let Some(&(path, knot, _)) = self.ends.iter().find(|(_, _, p)| view.to_screen(*p).distance(pointer.pos) <= reach)
         {
             self.events.push(PenEvent::Resumed(path, knot));
             return ToolAction::Done;
         }
-        if under == Some(0) && n >= self.close_count() && !draft.closed {
+        if !alt_corner && under == Some(0) && n >= self.pointer_close_count() && !draft.closed {
             draft.closed = true;
             draft.reflow_kept(self.kept);
             self.change(draft);
@@ -63,20 +75,15 @@ impl PenTool {
         let under = under.filter(|&i| i >= self.kept || (i + 1 == self.kept && pointer.clicks == 2));
         let index = match under {
             Some(i) => {
-                if pointer.clicks == 2 {
-                    let k = &mut draft.knots[i];
-                    k.smooth = !k.smooth;
-                    if !k.smooth {
-                        k.in_ctrl = k.anchor;
-                        k.out_ctrl = k.anchor;
-                    }
+                if pointer.clicks == 2 || alt_corner {
+                    toggle_corner(&mut draft.knots[i]);
                 }
                 i
             }
-            None => match self.insert_on_segment(&mut draft, pointer, view, reach) {
+            None => match self.insert_on_segment(&mut draft, pointer, view, reach, alt_corner) {
                 Some(inserted) => inserted,
                 None => {
-                    draft.knots.push(Knot { smooth: true, ..Knot::corner(at) });
+                    draft.knots.push(Knot { smooth: !alt_corner, ..Knot::corner(at) });
                     n
                 }
             },
@@ -95,21 +102,42 @@ impl PenTool {
     /// press then drags it. `None`, and nothing changed, when the press is off the curve, when `t` is not strictly
     /// inside the segment, and for the drafts and presses the ticket leaves unmeasured, which go on appending: a draft
     /// carried on from a selected end point (#10726, whose anchors are [`kept`](PenTool::kept)), a closed draft, a
-    /// draft of fewer than three anchors (its segments are still straight lines, not the curve), and a press with ⇧ or
-    /// ⌥ held (#12751 and #12700).
-    fn insert_on_segment(&self, draft: &mut EditSubpath, pointer: &ToolPointer, view: &CanvasView, reach: f32) -> Option<usize> {
-        if self.kept != 0 || draft.closed || draft.knots.len() < 3 || pointer.mods.shift || pointer.mods.alt {
+    /// draft of fewer than three anchors without Alt, or a press with Shift or an Alt combination. Alt alone can
+    /// also insert a corner on a straight segment of a fresh draft.
+    fn insert_on_segment(&self, draft: &mut EditSubpath, pointer: &ToolPointer, view: &CanvasView, reach: f32, alt_corner: bool) -> Option<usize> {
+        let min_knots = if alt_corner { 2 } else { 3 };
+        if self.kept != 0 || draft.closed || draft.knots.len() < min_knots || pointer.mods.shift || (pointer.mods.alt && !alt_corner) {
             return None;
         }
         let path = EditPath::new(0, vec![draft.clone()]);
         let found = BezierOverlay::hit_test(&[path], &PathSelection::default(), HandlesShown::Selected, view, pointer.pos, reach)?;
         let BezierHit::Segment { segment, t, .. } = found else { return None };
         let at = draft.insert_at(segment.knot, t.clamp(*CURVATURE_T_RANGE.start(), *CURVATURE_T_RANGE.end()))?;
-        // `insert_at` returns the index it put the new knot at, so `at` is in range here. As
-        // `PathEdit::InsertCurvature` does on a finished path, the Curvature Pen adds a smooth point, on a straight
-        // segment too, and the caller's reflow gives it its handles.
-        draft.knots[at].smooth = true;
+        let knot = &mut draft.knots[at];
+        if alt_corner {
+            *knot = Knot::corner(knot.anchor);
+        } else {
+            // Like insertion on a finished path, a plain press adds a smooth point even on a straight segment.
+            knot.smooth = true;
+        }
         Some(at)
+    }
+
+    /// The draft an Alt hover would produce if pressed here. It uses the same anchor-first, segment-second order as
+    /// [`press_curve`](Self::press_curve); an empty-canvas hover still uses the ordinary append preview.
+    fn alt_preview(&self, draft: &EditSubpath, pointer: &ToolPointer, view: &CanvasView, reach: f32) -> Option<EditSubpath> {
+        if !self.alt_corner(draft, pointer.mods) {
+            return None;
+        }
+        let mut preview = draft.clone();
+        if let Some(index) = Self::curvature_anchor_at(draft, pointer.pos, view, reach) {
+            toggle_corner(&mut preview.knots[index]);
+            preview.reflow_kept(self.kept);
+            return Some(preview);
+        }
+        self.insert_on_segment(&mut preview, pointer, view, reach, true)?;
+        preview.reflow_kept(self.kept);
+        Some(preview)
     }
 
     /// With no draft and the press not on an end point of an open path, the subpath [`carry_on`](PenTool::carry_on)
@@ -124,35 +152,89 @@ impl PenTool {
         self.events.push(PenEvent::Resumed(path, knot));
     }
 
+    /// Whether a single click at `pointer` only grabs an anchor of the draft, as [`press_curve`](Self::press_curve)
+    /// decides: the nearest anchor within `reach` that is not one of the [`kept`](PenTool::kept) ones. The first
+    /// anchor of a draft with enough anchors to close is left out: the click closes the path there.
+    fn grabs_anchor(&self, draft: &EditSubpath, pointer: Pos2, view: &CanvasView, reach: f32) -> bool {
+        let under = draft
+            .knots
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (i, view.to_screen(k.anchor).distance(pointer)))
+            .filter(|&(_, d)| d <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i);
+        match under {
+            Some(0) if draft.knots.len() >= self.close_count() => false,
+            Some(i) => i >= self.kept,
+            None => false,
+        }
+    }
+
     /// The draft line, the hover preview, the square anchors (the last filled) and the close cue.
     pub(super) fn paint_curve(&self, draw: &Draw<'_>, cx: &ToolContext<'_>, look: &PenStyle, view: &CanvasView) {
         let draft = &self.shown;
         paint_path(draw, look, view, draft);
-        let pointer = cx.pointer.filter(|_| self.sensing).map(|pointer| pointer.pos);
+        let pointer = cx.pointer.filter(|_| self.sensing);
+        let alt_corner = pointer.is_some_and(|pointer| self.alt_corner(draft, pointer.mods));
         if let Some(pointer) = pointer
             && self.drag.is_none()
             && !draft.closed
+            && self.rubber_band()
+            && (alt_corner || !self.grabs_anchor(draft, pointer.pos, view, super::tool::reach(cx)))
         {
-            let line = next_segment(draft, self.kept, view, pointer);
-            draw.dashed(&line, Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
+            if let Some(preview) = self.alt_preview(draft, &pointer, view, super::tool::reach(cx)) {
+                dashed_draft(draw, look, &preview, view);
+            } else {
+                let line = preview_curve(draft, self.kept, view, cx.snap(view.to_doc(pointer.pos)), !alt_corner);
+                draw.dashed(&line, Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
+            }
         }
         paint_anchors(draw, look, view, draft);
-        if let Some(pointer) = pointer
-            && self.closes_at(draft, pointer, view, super::tool::reach(cx))
+        if !alt_corner
+            && let Some(pointer) = pointer
+            && self.closes_at(draft, pointer.pos, view, super::tool::reach(cx))
         {
             paint_close_cue(draw, look, view, draft);
         }
     }
 }
 
-/// The screen line of the segment the next click would add: the curve through the anchors and the pointer, from the
-/// last anchor to the pointer.
-fn next_segment(draft: &EditSubpath, kept: usize, view: &CanvasView, pointer: Pos2) -> Vec<Pos2> {
+/// The Curvature Pen's Alt action toggles between a smooth anchor and a retracted-handle corner.
+fn toggle_corner(knot: &mut Knot) {
+    knot.smooth = !knot.smooth;
+    if !knot.smooth {
+        knot.in_ctrl = knot.anchor;
+        knot.out_ctrl = knot.anchor;
+    }
+}
+
+/// The full candidate path for an Alt edit, dashed over the unchanged draft so its changed geometry is visible.
+fn dashed_draft(draw: &Draw<'_>, look: &PenStyle, draft: &EditSubpath, view: &CanvasView) {
+    for pair in draft.knots.windows(2) {
+        let [a, b] = pair else { continue };
+        let mut segment = BezPath::new();
+        segment.move_to(a.anchor);
+        segment.curve_to(a.out_ctrl, b.in_ctrl, b.anchor);
+        for (run, _) in craft_ui::canvas_controls::path_runs(view, &segment) {
+            draw.dashed(&run, Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
+        }
+    }
+}
+
+/// The screen line of the curve the next click would draw: the draft with a smooth anchor at `at`, the document
+/// point the click puts it (snapped), and its handles reflowed, over every segment that click changes. The first
+/// `kept` anchors keep their handles, so the line starts at the last of them, where a resumed draft carries on from,
+/// and at the first anchor with none kept.
+fn preview_curve(draft: &EditSubpath, kept: usize, view: &CanvasView, at: Point, smooth: bool) -> Vec<Pos2> {
     let mut next = draft.clone();
-    next.knots.push(Knot { smooth: true, ..Knot::corner(view.to_doc(pointer)) });
+    next.knots.push(Knot { smooth, ..Knot::corner(at) });
     next.reflow_kept(kept);
+    // `kept` counts anchors of `draft`, and `next` has one more than `draft`, so the start is within range.
+    let from = kept.saturating_sub(1).min(next.knots.len() - 1);
     let mut line = Vec::new();
-    if let [.., a, b] = next.knots.as_slice() {
+    for pair in next.knots[from..].windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
         let mut segment = BezPath::new();
         segment.move_to(a.anchor);
         segment.curve_to(a.out_ctrl, b.in_ctrl, b.anchor);

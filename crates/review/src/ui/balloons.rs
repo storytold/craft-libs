@@ -105,7 +105,9 @@ pub enum BalloonPlace {
 ///   a page's foot push the next page's cards down instead of lying over them; a card with free room at its anchor
 ///   keeps its place, even beside pages set side by side.
 /// - A comment card's message is cut to ten rows, so a long body never pushes the next card out of view.
-/// - The selected card shows Reply, Resolve or Reopen, and Delete; a click on a card selects it. A card selected
+/// - The selected card shows Reply, Resolve or Reopen, and Delete; a click on a card selects it. With
+///   [`reply_to_resolved(false)`](Self::reply_to_resolved), a resolved card shows no Reply, reply field or Post,
+///   only Reopen and Delete. A card selected
 ///   again keeps its own edit draft (one the app could not write back), and an edit takes the keyboard in the pass
 ///   it opens, so one click on a balloon whose edit the app opens is enough to type.
 /// - A dashed leader runs on the page to the page's edge, a solid one on to the card.
@@ -120,18 +122,35 @@ pub struct CommentBalloons<'a> {
     width: Option<f32>,
     now: Option<i64>,
     read_only: bool,
+    reply_to_resolved: bool,
 }
 
 impl<'a> CommentBalloons<'a> {
     /// Balloons named `label` for `items` on `pages`, with the card state in `state`.
     pub fn new(label: impl Into<Label>, pages: &'a [PlacedPage], items: &'a [BalloonItem<'a>], state: &'a mut CommentsPanelState) -> Self {
-        CommentBalloons { label: label.into(), pages, items, state, place: BalloonPlace::Column, width: None, now: None, read_only: false }
+        CommentBalloons {
+            label: label.into(),
+            pages,
+            items,
+            state,
+            place: BalloonPlace::Column,
+            width: None,
+            now: None,
+            read_only: false,
+            reply_to_resolved: true,
+        }
     }
 
     /// Whether the comments are read only (off by default): every card shows as a locked thread's does, its text
     /// taking no typing, as the comments panel's rows do while comments cannot change.
     pub fn read_only(mut self, on: bool) -> Self {
         self.read_only = on;
+        self
+    }
+
+    /// Whether resolved threads still offer reply controls (on by default). Reopen, editing and deletion stay available.
+    pub fn reply_to_resolved(mut self, on: bool) -> Self {
+        self.reply_to_resolved = on;
         self
     }
 
@@ -158,7 +177,7 @@ impl<'a> CommentBalloons<'a> {
     /// Every card is measured and placed first, so the leaders can be shown beneath the cards; the cards' events
     /// are applied once all are shown.
     pub fn show(self, ui: &mut Ui) -> CommentBalloonsOutput {
-        let CommentBalloons { label, pages, items, state, place, width, now, read_only } = self;
+        let CommentBalloons { label, pages, items, state, place, width, now, read_only, reply_to_resolved } = self;
         let room = ui.available_rect_before_wrap();
         let env = Env::of(ui);
         let words = env.words::<CommentsWords>();
@@ -214,7 +233,7 @@ impl<'a> CommentBalloons<'a> {
                     Some((placed_page, bottom)) if placed_page == page.page => anchor.y.max(bottom + gap),
                     _ => anchor.y,
                 };
-                let (mut row, thread) = card(item, &words, &*state, now, read_only);
+                let (mut row, thread) = card(item, &words, &*state, now, read_only, reply_to_resolved);
                 let height = measure_item(ui, &mut row, SetPosition::new(at).of(count), Proposal::Width(width)).y;
                 while let Some(bottom) = placed
                     .iter()
@@ -277,6 +296,7 @@ fn card<'r, 't: 'r>(
     state: &'r CommentsPanelState,
     now: i64,
     read_only: bool,
+    reply_to_resolved: bool,
 ) -> (CommentRow<'r>, Option<&'t CommentThread>) {
     match item {
         BalloonItem::Thread { thread, .. } => {
@@ -288,6 +308,7 @@ fn card<'r, 't: 'r>(
                 .actions(CardActions::Buttons)
                 .body_rows(BODY_ROWS)
                 .state(selected, !read_only && !thread.locked, now)
+                .can_reply(reply_to_resolved || !thread.resolved)
                 .lead(selected)
                 .drafts(editing, if selected { state.reply.as_str() } else { "" });
             (row, Some(thread))

@@ -259,7 +259,8 @@ impl RecoveryDialog {
                 prompt = session_list(prompt, heading, rows, &mut picked);
             }
         } else {
-            prompt = apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked);
+            prompt =
+                apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked, true);
         }
         if hosted {
             prompt = prompt.opened(Bind::bound(&mut self.open));
@@ -365,5 +366,19 @@ impl StackDialog for RecoveryDialog {
             }
             _ => Err(FieldRefusal::Rejects(&value).message(field)),
         }
+    }
+
+    /// Sets the fields in turn, each over what the ones before it left. A refusal puts back the choice, the chosen
+    /// document and the Apply to All box as they were before the first: `choice` refuses `recover` while the document
+    /// the list chose cannot be recovered.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.chosen, self.choice, self.apply_to_all);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.chosen, self.choice, self.apply_to_all) = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
     }
 }

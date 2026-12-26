@@ -62,11 +62,11 @@ fn a_fixed_ratio_drag_with_alt_fits_the_box_mirrored_about_the_press() {
 
 #[test]
 fn shift_normal_and_fixed_size_drags_are_unchanged() {
-    // Normal follows the drag, Shift squares it on the longer side.
+    // Normal follows the drag, Shift squares it on the shorter side (photocraft#16790).
     let (a, b) = dragged(Constraint::Free, (100.0, 100.0), (200.0, 80.0), Mods::NONE);
     assert_eq!((a, b), (Point::new(100.0, 100.0), Point::new(300.0, 180.0)));
     let (a, b) = dragged(Constraint::Free, (100.0, 100.0), (200.0, 80.0), Mods::SHIFT);
-    assert!(near(b.x - a.x, 200.0) && near(b.y - a.y, 200.0), "{a:?}-{b:?}");
+    assert!(near(b.x - a.x, 80.0) && near(b.y - a.y, 80.0), "{a:?}-{b:?}");
     // Shift does not square a Fixed Ratio that is not 1 : 1.
     let (a, b) = dragged(Constraint::Ratio(2.0, 1.0), (100.0, 100.0), (200.0, 300.0), Mods::SHIFT);
     assert!(near((b.x - a.x) / (b.y - a.y), 2.0), "{a:?}-{b:?}");

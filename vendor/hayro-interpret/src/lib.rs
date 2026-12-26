@@ -47,6 +47,8 @@ mod path_tests;
 #[cfg(test)]
 mod self_draw_tests;
 mod soft_mask;
+#[cfg(all(test, feature = "embed-fonts"))]
+mod text_operator_tests;
 mod types;
 mod x_object;
 /// PdfCraft patch: exported for its regression test.
@@ -64,7 +66,7 @@ pub use cache::CacheKey;
 pub use cmyk_group::CmykGroup;
 pub use context::*;
 pub use device::*;
-pub use function::Function;
+pub use function::{Function, StitchingLimits};
 pub use hayro_cmap;
 pub use hayro_syntax;
 pub use interpret::*;

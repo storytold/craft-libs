@@ -1,6 +1,7 @@
 //! `UnsavedChangesDialog` (24.4): the Save, Don't Save and Cancel question for one document, a configuration of
 //! `Prompt`.
 
+use super::held::{HeldAnswer, HeldOk, HoldsOk};
 use super::host::{DialogResult, FieldRefusal, StackDialog};
 use super::prompt::{Prompt, PromptLook, Reply, apply_to_all, buttons};
 use super::stack::{DialogId, DialogStack, dialog_id};
@@ -109,18 +110,66 @@ pub struct UnsavedChangesDialog<'a> {
 /// An [`UnsavedChangesDialog`] on the [`DialogHost`](super::DialogHost). The result is `Ok(UnsavedAnswer)` for every
 /// answer, Cancel included, and `DialogResult::Cancel` only when the host closed the dialog from outside.
 ///
+/// Opened with [`held_ok`](HoldsOk::held_ok), the accepting answer (Save, or Revert when reverting) files itself for
+/// the app, which saves and answers it with [`answer_ok`](HoldsOk::answer_ok); meanwhile the question stays open with
+/// its answers and its "Apply to All" box disabled. Don't Save and Cancel answer at once, and Escape and the close
+/// action answer Cancel even while the answers are disabled, so the user can always leave the question.
+///
 /// ```ignore
 /// host.open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd")));
 /// ```
 pub struct HostedUnsavedChangesDialog {
     question: Question,
     open: bool,
+    /// Whether the accepting reply files its answer for the app instead of closing the dialog.
+    hold_ok: bool,
+    /// The answer a held reply filed, and where the app's judgement of it stands.
+    held: HeldAnswer<UnsavedAnswer>,
+    /// The app runs a save the dialog did not start: every reply is disabled.
+    busy: bool,
 }
 
 impl HostedUnsavedChangesDialog {
     /// `dialog` on the host; its own `opened` binding is not used.
     pub fn new(dialog: UnsavedChangesDialog<'_>) -> Self {
-        HostedUnsavedChangesDialog { question: dialog.question, open: true }
+        HostedUnsavedChangesDialog { question: dialog.question, open: true, hold_ok: false, held: HeldAnswer::new(), busy: false }
+    }
+
+    /// Takes back the held reply without a reason: the save was cancelled, refused or superseded, and every reply is
+    /// enabled again.
+    pub fn withdraw_ok(&mut self) {
+        self.held.withdraw();
+    }
+
+    /// While `on`, disables every reply because the app runs a save the dialog did not start; `false` enables them
+    /// again. Escape and the close action still answer Cancel.
+    pub fn hold(&mut self, on: bool) {
+        self.busy = on;
+    }
+
+    /// Whether the replies wait: a held answer waits for the app, or the app runs a save of its own.
+    fn waiting(&self) -> bool {
+        self.held.is_waiting() || self.busy
+    }
+}
+
+impl HoldsOk for HostedUnsavedChangesDialog {
+    type Answer = UnsavedAnswer;
+
+    /// The dialog with its accepting reply held: it files its answer, and the question stays open with its replies
+    /// disabled until the app answers.
+    fn held_ok(mut self) -> Self {
+        self.hold_ok = true;
+        self
+    }
+
+    fn take_ok(&mut self) -> Option<UnsavedAnswer> {
+        self.held.take()
+    }
+
+    /// `Err(reason)` shows the reason with the replies enabled again.
+    fn answer_ok(&mut self, answer: Result<(), Label>) {
+        self.held.answer(answer);
     }
 }
 
@@ -226,12 +275,12 @@ impl UnsavedChangesDialog<'_> {
     /// `opened` binding it is open in every pass it is shown.
     pub fn show(mut self, ui: &mut Ui) -> UnsavedChangesOutput {
         match self.open.take() {
-            Some(open) => self.question.present(ui, false, Some(open)),
+            Some(open) => self.question.present(ui, false, false, None, Some(open)),
             None => {
                 // Open while the app shows it: a slot of its own would stay closed after an answer, and the next
                 // question under the same id would not open.
                 let mut open = true;
-                self.question.present(ui, false, Some(Bind::bound(&mut open)))
+                self.question.present(ui, false, false, None, Some(Bind::bound(&mut open)))
             }
         }
     }
@@ -252,10 +301,14 @@ impl HostedUnsavedChangesDialog {
 }
 
 impl Question {
+    /// The accepting answer: Save, or Don't Save (Revert) when reverting. A held dialog holds this one.
+    fn accepting(&self) -> CloseAnswer {
+        if self.scope == CloseScope::Revert { CloseAnswer::DontSave } else { CloseAnswer::Save }
+    }
+
     /// What a programmatic OK answers.
     fn chosen(&self) -> CloseAnswer {
-        let accepting = if self.scope == CloseScope::Revert { CloseAnswer::DontSave } else { CloseAnswer::Save };
-        self.chosen.unwrap_or(accepting)
+        self.chosen.unwrap_or(self.accepting())
     }
 
     /// Whether the "Apply to All" box shows: the guard has more documents, and the question is not a revert.
@@ -318,8 +371,17 @@ impl Question {
     }
 
     /// Shows the question with the open state `open`, else the prompt's own; `hosted` holds the "Apply to All" box in
-    /// the question's own field, else in memory.
-    fn present<'p>(&'p mut self, ui: &mut Ui, hosted: bool, open: Option<Bind<'p, bool>>) -> UnsavedChangesOutput {
+    /// the question's own field, else in memory. While `waiting`, every answer and the box are disabled, so Enter, the
+    /// letters and the chords answer nothing; Escape and the close action still answer Cancel. `refusal`, the app's
+    /// reason for refusing a held answer, takes the place of the save failure under the message.
+    fn present<'p>(
+        &'p mut self,
+        ui: &mut Ui,
+        hosted: bool,
+        waiting: bool,
+        refusal: Option<Label>,
+        open: Option<Bind<'p, bool>>,
+    ) -> UnsavedChangesOutput {
         let env = Env::of(ui);
         let (words, common) = (env.words::<DialogWords>(), env.words::<CommonWords>());
         let template = match self.scope {
@@ -331,7 +393,8 @@ impl Question {
         let revert_look = env.get::<RevertAnswerLook>();
         let replies = self.replies(&words, common.cancel.clone(), revert_look);
         let answers: Vec<CloseAnswer> = replies.iter().map(|(answer, _)| *answer).collect();
-        let replies: Vec<Reply> = replies.into_iter().map(|(_, reply)| reply).collect();
+        // While the replies wait every one is disabled; otherwise each keeps its own state (a blocked Save).
+        let replies: Vec<Reply> = replies.into_iter().map(|(_, reply)| if waiting { reply.enabled(false, None) } else { reply }).collect();
         let title = self.title.clone().unwrap_or_else(|| words.unsaved_title.clone());
         let message = self.message.clone().unwrap_or_else(|| Label::from(message));
         // Each button stands at its fixed place and is keyed under the prompt's key by its answer (`<key>.save`,
@@ -351,12 +414,19 @@ impl Question {
         if let Some(width) = self.box_width {
             prompt = prompt.box_width(width);
         }
-        if let Some(reason) = &self.reason {
-            prompt = prompt.tone(Tone::Bad, reason.clone());
+        if let Some(reason) = refusal.or_else(|| self.reason.clone().map(Label::from)) {
+            prompt = prompt.tone(Tone::Bad, reason);
         }
         let mut ticked = hosted && self.apply_to_all;
         if self.offers_apply_to_all() {
-            prompt = apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked);
+            prompt = apply_to_all(
+                prompt,
+                words.unsaved_apply_to_all.clone(),
+                self.remaining,
+                hosted.then_some(&mut self.apply_to_all),
+                &mut ticked,
+                !waiting,
+            );
         }
         if let Some(open) = open {
             prompt = prompt.opened(open);
@@ -395,15 +465,46 @@ impl StackDialog for HostedUnsavedChangesDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<UnsavedAnswer>> {
-        self.question.present(ui, true, Some(Bind::bound(&mut self.open))).answer.map(DialogResult::Ok)
+        if self.held.is_accepted() {
+            return self.held.finish().map(DialogResult::Ok);
+        }
+        let waiting = self.waiting();
+        let refusal = self.held.refusal().map(|(reason, _)| reason.clone());
+        let answer = self.question.present(ui, true, waiting, refusal, Some(Bind::bound(&mut self.open))).answer?;
+        if self.hold_ok && answer.answer == self.question.accepting() {
+            self.held.file(answer);
+            // The prompt wrote its open state closed as it answered; a held answer keeps the question open.
+            self.open = true;
+            return None;
+        }
+        Some(DialogResult::Ok(answer))
+    }
+
+    fn held_state(&self) -> Option<HeldOk> {
+        self.held.state()
     }
 
     /// The answer set with `set_answer`; the accepting answer's (Save, or Don't Save when reverting) unless set.
-    /// None for an answer the question has no button for.
+    /// None for an answer the question has no button for, and while the replies wait. A held dialog files the
+    /// accepting answer for the app and returns `None`; once the app accepted it, it returns that answer.
     fn confirm(&mut self, _: &Context) -> Option<UnsavedAnswer> {
+        if self.held.is_accepted() {
+            return self.held.finish();
+        }
+        if self.waiting() {
+            return None;
+        }
         let question = &self.question;
         let chosen = question.chosen();
-        (question.offered().contains(&chosen) && !question.blocks(chosen)).then(|| question.answer(chosen))
+        if !question.offered().contains(&chosen) || question.blocks(chosen) {
+            return None;
+        }
+        let answer = question.answer(chosen);
+        if self.hold_ok && chosen == question.accepting() {
+            self.held.file(answer);
+            return None;
+        }
+        Some(answer)
     }
 
     /// `choice` (`save`, `dontSave` or `cancel`), the answer a programmatic OK gives, and `applyToAll` while the
@@ -424,6 +525,11 @@ impl StackDialog for HostedUnsavedChangesDialog {
     }
 
     fn set_json_field(&mut self, _: &Context, field: &str, value: Value) -> Result<(), String> {
+        // While a held answer or a busy app waits, every answer and the box are disabled, as `confirm` refuses: the
+        // choice filed stays the one `json_fields` reports.
+        if self.waiting() && matches!(field, "choice" | "applyToAll") {
+            return Err(FieldRefusal::Inactive.message(field));
+        }
         match field {
             "choice" => {
                 let answer = self.question.offered().iter().copied().find(|answer| value.as_str() == Some(answer_name(*answer)));

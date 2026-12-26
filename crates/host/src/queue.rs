@@ -25,9 +25,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
-use web_time::Instant;
 
+use crate::time::Instant;
 use crate::{Jobs, Wake};
+
+// Without a ticking clock, a timed wait could restart its full timeout on every wake.
+fn lane_timeout(timeout: Duration) -> Duration {
+    if cfg!(all(target_family = "wasm", target_os = "unknown", not(feature = "js"))) { Duration::ZERO } else { timeout }
+}
 
 /// How urgent a queued job is: higher runs first. Widgets ask with the three named values; an app
 /// may use any other (FilmCraft's frame requests at 50 sit between [`BACKGROUND`](Self::BACKGROUND)
@@ -229,8 +234,16 @@ struct Shared<K, R> {
     options: QueueOptions,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test runs on this thread before each time it takes a queue's lock.
+    pub(crate) static BEFORE_LOCK: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+}
+
 impl<K: Clone + Eq, R> Shared<K, R> {
     fn lock(&self) -> MutexGuard<'_, State<K, R>> {
+        #[cfg(test)]
+        BEFORE_LOCK.with_borrow_mut(|before| before.iter_mut().for_each(|before| before()));
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -516,20 +529,23 @@ impl<K: Clone + Eq + Hash + Send + 'static, R: Send + 'static> JobQueue<K, R> {
     /// nothing is left waiting or running; each result waits for [`try_recv`](Self::try_recv) as from a lane. For an
     /// owner that must show finished work at once (automation's "wait for the preview", tests). Never waits for a
     /// job running on the calling thread.
+    /// Without a ticking clock, runs inline work and returns false if another lane is busy.
     pub fn finish(&self, timeout: Duration) -> bool {
         let me = thread::current().id();
+        let timeout = lane_timeout(timeout);
         let deadline = Instant::now().checked_add(timeout);
         loop {
-            let ran = self.run_inline(usize::MAX);
-            let state = self.shared.lock();
-            let elsewhere = state.running.iter().any(|r| r.thread != me);
-            if !elsewhere {
-                // Nothing runs elsewhere: done, or the waiting jobs cannot start here (a stopped queue, or a key
-                // whose job runs on this thread).
-                if state.queued.is_empty() || ran == 0 {
-                    return state.queued.is_empty();
-                }
+            // The search for a job to start and the look at the running ones share one lock: a lane's job that ended
+            // between them would leave its key's next job waiting with nothing running.
+            let mut state = self.shared.lock();
+            if let Some(started) = state.start_best() {
+                drop(state);
+                self.shared.run(started, false);
                 continue;
+            }
+            if !state.running.iter().any(|r| r.thread != me) {
+                // Nothing runs elsewhere: done, or the waiting jobs' keys run on this thread.
+                return state.queued.is_empty();
             }
             let left = match deadline {
                 Some(deadline) => deadline.saturating_duration_since(Instant::now()),
@@ -577,9 +593,11 @@ impl<K: Clone + Eq + Hash + Send + 'static, R: Send + 'static> JobQueue<K, R> {
     /// has; one that hasn't is left to end on its own and its result is discarded. For owners about
     /// to end the process (`std::process::exit` never drops the queue). Never waits for a job
     /// running on the calling thread (a queue shut down by one of its own jobs).
+    /// Without a ticking clock, requests cancellation and returns without waiting for other lanes.
     // lightcraft: crates/preview/src/pool.rs:155 `shutdown` (storytold/lightcraft#620).
     pub fn shutdown(&self, timeout: Duration) -> bool {
         let me = thread::current().id();
+        let timeout = lane_timeout(timeout);
         let deadline = Instant::now().checked_add(timeout);
         let mut state = self.shared.lock();
         state.stop();

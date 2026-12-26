@@ -1,18 +1,24 @@
 //! `PaintBar`: which members each tool disables, the smoothing options, the Pencil's Angle, the gestures, the
-//! combinations list, what the load swatch shows, a click on its menu and the percents each field holds.
+//! combinations list, what the load swatch shows, a click on its menu, the percents each field holds, the Mixer
+//! Brush fields' ranges and tooltips, and the Mixer Brush bar's Airbrush, Smoothing, Angle and Pressure for Size.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use craft_behavior::{EditEvent, Mixed};
 use craft_draw::ui::{EraserMode, MIXER_COMBINATIONS, MixerLoad, PaintBar, PaintTool, PaintValues};
+use craft_host::AppInfo;
+use craft_i18n::Lang;
 use craft_theme::Srgba;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::choice::SwatchImage;
-use craft_ui::contract::{Entry, InsideLabel, ShowContainer as _};
+use craft_ui::contract::tooltip::DELAY;
+use craft_ui::contract::{Entry, InsideLabel, Role, ShowContainer as _};
+use craft_ui::runtime::env::UnitKind;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, wheel_lines};
-use craft_ui::testing::{Fixture, Room, trial};
+use craft_ui::testing::{Fixture, Room, Target, trial};
 use craft_ui::text::RangeAlert;
 use egui::{Color32, ColorImage, Event, ImeEvent, Key, Modifiers, Pos2, Shape, TextureId};
 
@@ -22,35 +28,74 @@ struct Host {
     edits: Vec<EditEvent<PaintValues<u32>>>,
     /// How many passes reported Clean Brush.
     cleans: u32,
-    /// The range alerts the passes reported.
+    /// The range alerts the passes reported, one per clamped commit.
     alerts: Vec<RangeAlert>,
     history_enabled: bool,
+    /// Whether a disabled Erase to History keeps showing the stored flag.
+    history_keeps_check: bool,
     /// The range alerts the passes reported while the text was still being typed, not committed.
     live: Vec<RangeAlert>,
+    /// The alerts for entered text a field does not take (the Angle's fractions and non-numbers).
+    invalid: Vec<RangeAlert>,
+}
+
+/// The bar's host, English whatever the machine's locale is: the trials type digits and read the digits the fields
+/// paint, so the number format has to be the one they write.
+fn english_host() -> Arc<craft_host::Host> {
+    region_host("en")
+}
+
+/// An English host whose number format is the region `tag`'s, whatever the machine's region is.
+fn region_host(tag: &str) -> Arc<craft_host::Host> {
+    let (i18n, _) = craft_i18n::I18n::from_owned(Vec::new(), &["en"]);
+    i18n.set_format(craft_i18n::Format::from_tag(tag));
+    Arc::new(craft_host::Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).lang(Lang::EN).i18n(Arc::new(i18n)).build())
 }
 
 fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintValues<u32>)) -> (Fixture, Rc<RefCell<Host>>) {
+    harness_with(tool, eraser, false, prepare)
+}
+
+/// [`harness`] with the percent fields stepping and scrubbing as an options bar's when `bar_fields`.
+fn harness_with(tool: PaintTool, eraser: EraserMode, bar_fields: bool, prepare: impl FnOnce(&mut PaintValues<u32>)) -> (Fixture, Rc<RefCell<Host>>) {
     let mut values = PaintValues::new(0u32);
     prepare(&mut values);
-    let host =
-        Rc::new(RefCell::new(Host { values, eraser, edits: Vec::new(), cleans: 0, alerts: Vec::new(), history_enabled: true, live: Vec::new() }));
+    let host = Rc::new(RefCell::new(Host {
+        values,
+        eraser,
+        edits: Vec::new(),
+        cleans: 0,
+        alerts: Vec::new(),
+        history_enabled: true,
+        history_keeps_check: false,
+        live: Vec::new(),
+        invalid: Vec::new(),
+    }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Host { values, eraser, edits, cleans, alerts, history_enabled, live } = &mut *host;
+        let Host { values, eraser, edits, cleans, alerts, history_enabled, history_keeps_check, live, invalid } = &mut *host;
         let modes = [Entry::new(0u32, "Normal"), Entry::new(1u32, "Multiply")];
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
-            let mut bar = PaintBar::new(tool, &mut *values).modes(&modes).erase_to_history_enabled(*history_enabled);
+            let mut bar = PaintBar::new(tool, &mut *values)
+                .modes(&modes)
+                .erase_to_history_enabled(*history_enabled)
+                .erase_to_history_keeps_check(*history_keeps_check);
             if tool == PaintTool::Eraser {
                 bar = bar.eraser_mode(&mut *eraser);
+            }
+            if bar_fields {
+                bar = bar.bar_fields();
             }
             let out = bar.show(ui);
             edits.extend(out.edits);
             *cleans += u32::from(out.mixer_clean);
             alerts.extend(out.out_of_range);
             live.extend(out.live_out_of_range);
+            invalid.extend(out.invalid_entry);
         });
     });
+    fixture.host(english_host());
     // The options bar spans an application window; its members still run past it, and the bar scrolls.
     fixture.in_room(Room::Window).settle();
     (fixture, host)
@@ -59,6 +104,13 @@ fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintV
 /// `number` with the system's decimal mark, which the fields read.
 fn local(number: &str) -> String {
     let mark = craft_i18n::Region::system().decimal.filter(|c| *c == ',').unwrap_or('.');
+    number.replace('.', &mark.to_string())
+}
+
+/// `number` with the decimal mark of [`english_host`]'s format, which the fields of [`harness`] read whatever the
+/// system's mark is.
+fn host_local(number: &str) -> String {
+    let (mark, _) = craft_i18n::Format::from_tag("en").separators();
     number.replace('.', &mark.to_string())
 }
 
@@ -102,6 +154,29 @@ fn unavailable_history_is_unchecked_without_losing_the_hosts_choice() {
     let checkbox = fixture.by_label("Erase to History").expect("the restored checkbox");
     assert!(!disabled(&fixture, "Erase to History"));
     assert_eq!(fixture.tree().toggled_of(checkbox.node), Some(Mixed::Same(true)));
+}
+
+/// photocraft#17692: a host can grey Erase to History with its stored check mark still shown; a click on it changes
+/// nothing, and an unchecked stored flag still reads unchecked.
+#[trial]
+fn unavailable_history_can_keep_the_stored_check_mark() {
+    for stored in [true, false] {
+        let (mut fixture, host) = harness(PaintTool::Eraser, EraserMode::Brush, |values| values.erase_to_history = stored);
+        {
+            let mut host = host.borrow_mut();
+            host.history_enabled = false;
+            host.history_keeps_check = true;
+        }
+        fixture.idle(3);
+        page_to_end(&mut fixture);
+        let checkbox = fixture.by_label("Erase to History").expect("the history checkbox");
+        assert!(disabled(&fixture, "Erase to History"));
+        assert_eq!(fixture.tree().toggled_of(checkbox.node), Some(Mixed::Same(stored)), "stored={stored}");
+        fixture.click(&checkbox);
+        fixture.idle(3);
+        assert_eq!(host.borrow().values.erase_to_history, stored);
+        assert!(host.borrow().edits.is_empty(), "a disabled checkbox does not edit the host");
+    }
 }
 
 /// A keystroke that leaves a percent field's range while the text is still being typed is reported apart from the
@@ -215,6 +290,41 @@ fn an_expression_draft_untouched_by_a_step_reports_nothing() {
     assert!(host.alerts.is_empty(), "and it commits nothing: {:?}", host.alerts);
 }
 
+/// photocraft#13163: Pulled String Mode never catches up, so while it is on the two catch-up options are disabled with
+/// their check marks kept, and a click on them changes nothing; turning it off enables them again.
+#[trial]
+fn pulled_string_mode_disables_the_catch_up_options() {
+    let catch_up = [("Stroke Catch-up", true), ("Catch-up on Stroke End", false)];
+    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| {
+        v.smoothing.amount = 0.5;
+        v.smoothing.catch_up = true;
+    });
+    page_to_end(&mut fixture);
+    let gear = fixture.by_label("Smoothing options").expect("the bar shows the smoothing gear");
+    fixture.click(&gear);
+    fixture.idle(3);
+    for pulled in [true, false] {
+        let mode = fixture.by_label("Pulled String Mode").expect("the popover shows Pulled String Mode");
+        fixture.click(&mode);
+        fixture.idle(3);
+        assert_eq!(host.borrow().values.smoothing.pulled_string, pulled);
+        for (label, checked) in catch_up {
+            assert_eq!(disabled(&fixture, label), pulled, "pulled string {pulled}: {label}");
+            let option = fixture.by_label(label).expect("the popover keeps the option");
+            assert_eq!(fixture.tree().toggled_of(option.node), Some(Mixed::Same(checked)), "pulled string {pulled}: {label}");
+            if pulled {
+                fixture.click(&option);
+                fixture.idle(3);
+            }
+        }
+        for label in ["Pulled String Mode", "Adjust for Zoom"] {
+            assert!(!disabled(&fixture, label), "pulled string {pulled}: {label} stays enabled");
+        }
+        let smoothing = host.borrow().values.smoothing;
+        assert_eq!((smoothing.catch_up, smoothing.catch_up_on_end), (true, false), "the options keep their values");
+    }
+}
+
 /// The members each tool disables, the smoothing options that wait for an amount, one terminating event per field
 /// gesture, and one `Set` for a combinations pick.
 #[trial]
@@ -240,7 +350,7 @@ fn paint_bar_rules() {
     for (amount, expect_disabled) in [(0.0, true), (0.1, false)] {
         let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| {
             v.smoothing.amount = amount;
-            v.smoothing.pulled_string = true;
+            v.smoothing.catch_up = true;
             v.smoothing.adjust_for_zoom = true;
         });
         page_to_end(&mut fixture);
@@ -251,7 +361,7 @@ fn paint_bar_rules() {
             assert_eq!(disabled(&fixture, label), expect_disabled, "amount {amount}: {label}");
         }
         let host = host.borrow();
-        assert!(host.values.smoothing.pulled_string && host.values.smoothing.adjust_for_zoom, "the options keep their values");
+        assert!(host.values.smoothing.catch_up && host.values.smoothing.adjust_for_zoom, "the options keep their values");
         assert!(host.edits.is_empty());
     }
 
@@ -346,16 +456,274 @@ fn the_load_swatch_shows_each_mixer_load() {
     }
 }
 
+/// The bar's percent control named `label`, by its spin button node: the field keeps that node while the bar disables
+/// it, so a trial reads the control and not its caption.
+fn control(fixture: &Fixture, label: &str) -> Target {
+    fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|field| fixture.tree().name_of(field.node) == Some(label))
+        .unwrap_or_else(|| panic!("the bar shows the {label} field"))
+}
+
+/// Whether the bar's percent control named `label` paints digits inside its own bounds.
+fn shows_digits(fixture: &Fixture, label: &str) -> bool {
+    let field = control(fixture, label);
+    fixture.texts().iter().any(|run| field.rect.intersects(run.rect) && run.text.chars().any(|c| c.is_ascii_digit()))
+}
+
+/// The number the bar's percent control named `label` reports to assistive technology, in shown percent; `None` when
+/// the field has no number to read.
+fn shown_number(fixture: &Fixture, label: &str) -> Option<f64> {
+    fixture.tree().numeric_of(control(fixture, label).node).and_then(|numeric| numeric.value)
+}
+
+/// The middle of the bar's painted caption named `label`: the scrub handle a drag starts on.
+fn handle_of(fixture: &Fixture, label: &str) -> Pos2 {
+    let caption = fixture.texts().iter().find(|painted| painted.text == label).unwrap_or_else(|| panic!("the bar shows the {label} caption"));
+    caption.rect.center()
+}
+
+/// Types `text` into the bar's number field named `label` and commits it with Enter; empty `text` clears the field.
+/// The field is found by its spin button node where it has one, so a trial reaches the control and not its caption.
 fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
-    let field = fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"));
-    fixture.click(&field);
+    let spin = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some(label));
+    let target = spin.or_else(|| fixture.by_label(label)).unwrap_or_else(|| panic!("the bar shows {label}"));
+    let field = fixture.visible(&target).expect("the field is on screen");
+    fixture.click(&field).settle();
     fixture.key(Key::A, Modifiers::COMMAND);
     if text.is_empty() {
         fixture.key(Key::Backspace, Modifiers::NONE);
     }
     fixture.type_text(text);
-    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+}
+
+/// What the bar adds while the pointer rests on the control named `label`, after the tooltip delay, as one line.
+fn hover_texts(fixture: &mut Fixture, label: &str) -> String {
+    let target = fixture.visible(&fixture.by_label(label).expect("the bar shows the control")).expect("the control is on screen");
+    let before: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    fixture.frame(vec![moved(target.center())]);
+    fixture.advance(DELAY);
     fixture.settle();
+    let added: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).filter(|text| !before.contains(text)).collect();
+    added.join(" ")
+}
+
+/// The value the bar's values hold for the field named `label`, of the Brush bar's fields.
+fn value_of(values: &PaintValues<u32>, label: &str) -> f64 {
+    match label {
+        "Opacity" => values.opacity,
+        "Flow" => values.flow,
+        "Smoothing" => values.smoothing.amount,
+        other => panic!("{other} is not one of the fields this trial types into"),
+    }
+}
+
+/// Measured on the reference application: the Mixer Brush's Load and Flow refuse a value below 1 % and keep the
+/// nearest one, the clamp reported once with the range it belongs to; a 1 % entry itself commits without an alert.
+#[trial]
+fn a_mixer_load_or_flow_below_one_percent_keeps_one_percent_and_reports_the_clamp() {
+    let cases: [(&str, &str, f64, f64, usize); 4] =
+        [("Load", "0", 0.0, 0.01, 1), ("Flow", "0", 0.0, 0.01, 1), ("Load", "-8", -8.0, 0.01, 1), ("Load", "1", 1.0, 0.01, 0)];
+    for (label, typed, typed_number, kept, alerts) in cases {
+        let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| {
+            v.mixer.load = 0.5;
+            v.mixer.flow = 0.42;
+        });
+        page_to_end(&mut fixture);
+        type_into(&mut fixture, label, typed);
+        let host = host.borrow();
+        let stored = if label == "Load" { host.values.mixer.load } else { host.values.mixer.flow };
+        assert_eq!(stored, kept, "{label}: {typed} stores {kept}");
+        assert_eq!(host.alerts.len(), alerts, "{label}: {typed} reports {alerts} alerts: {:?}", host.alerts);
+        if let Some(alert) = host.alerts.first() {
+            assert_eq!(alert.typed, typed_number, "{label}: the alert names what was typed");
+            assert_eq!(alert.kept, 1.0, "{label}: the alert names the nearest value");
+            assert_eq!(alert.range, 1.0..=100.0, "{label}: the field holds 1 to 100 %");
+            assert!(alert.whole, "{label}: the field commits whole percents");
+            assert_eq!(alert.unit_kind, Some(UnitKind::Percent), "{label}: the range is worded in percent");
+        }
+    }
+
+    // A value above the range keeps the top end, with the same alert for the two fields.
+    for label in ["Load", "Flow"] {
+        let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| {
+            v.mixer.load = 0.5;
+            v.mixer.flow = 0.42;
+        });
+        page_to_end(&mut fixture);
+        type_into(&mut fixture, label, "150");
+        let host = host.borrow();
+        let stored = if label == "Load" { host.values.mixer.load } else { host.values.mixer.flow };
+        assert_eq!(stored, 1.0, "{label}: 150 stores 100 %");
+        assert_eq!(host.alerts.len(), 1, "{label}: the clamp is reported once");
+        assert_eq!(host.alerts[0].range, 1.0..=100.0, "{label}: the range ends at 100 %");
+    }
+}
+
+/// Measured: Wet and Mix keep 0 as their own value with no alert, and only a value past 0 or past 100 reports the
+/// clamp of a 0 to 100 % range.
+#[trial]
+fn the_mixer_wet_and_mix_fields_keep_zero_and_report_only_values_past_their_range() {
+    for label in ["Wet", "Mix"] {
+        for (typed, kept, alerts) in [("0", 0.0, 0), ("50", 0.5, 0), ("150", 1.0, 1), ("-5", 0.0, 1)] {
+            let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| {
+                v.mixer.wet = 0.2;
+                v.mixer.mix = 0.5;
+            });
+            page_to_end(&mut fixture);
+            type_into(&mut fixture, label, typed);
+            let host = host.borrow();
+            let stored = if label == "Wet" { host.values.mixer.wet } else { host.values.mixer.mix };
+            assert_eq!(stored, kept, "{label}: {typed} stores {kept}");
+            assert_eq!(host.alerts.len(), alerts, "{label}: {typed} reports {alerts} alerts: {:?}", host.alerts);
+            if let Some(alert) = host.alerts.first() {
+                assert_eq!(alert.range, 0.0..=100.0, "{label}: the field holds 0 to 100 %");
+                assert_eq!(alert.kept, kept * 100.0, "{label}: the alert names the nearest value");
+            }
+        }
+    }
+}
+
+/// Measured: while Wet is 0 the Mix field is greyed out and shows an empty field, and it comes back with the value it
+/// kept once Wet is above 0 again.
+#[trial]
+fn the_mixer_mix_field_blanks_and_closes_while_wet_is_zero_and_reopens_with_its_value() {
+    let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| {
+        v.mixer.wet = 0.0;
+        v.mixer.mix = 0.5;
+    });
+    page_to_end(&mut fixture);
+    assert!(shows_digits(&fixture, "Wet"), "the trial reads a field that shows its number");
+    assert!(fixture.tree().is_disabled_key(control(&fixture, "Mix").node), "Mix is greyed out while Wet is 0");
+    assert!(!shows_digits(&fixture, "Mix"), "and shows an empty field");
+    assert_eq!(shown_number(&fixture, "Mix"), None, "while closed the field reports no number to assistive technology");
+    assert_eq!(fixture.tree().value_of(control(&fixture, "Mix").node), Some(""), "and its text value is empty");
+    let held = host.borrow();
+    assert_eq!(held.values.mixer.mix, 0.5, "the closed field keeps its value");
+    assert!(held.edits.is_empty(), "showing a closed field edits nothing");
+    drop(held);
+
+    type_into(&mut fixture, "Wet", "40");
+    assert!(!fixture.tree().is_disabled_key(control(&fixture, "Mix").node), "Mix opens again while Wet is above 0");
+    assert!(shows_digits(&fixture, "Mix"), "and shows its number again");
+    assert_eq!(shown_number(&fixture, "Mix"), Some(50.0), "and reads 50 % out again");
+    let host = host.borrow();
+    assert_eq!((host.values.mixer.wet, host.values.mixer.mix), (0.4, 0.5), "Wet took the typed value, Mix kept its own");
+}
+
+/// The caption handle is the other path a percent value moves by, and a closed field takes it not at all: a drag on
+/// the Mixer Brush's Mix handle while Wet is 0 leaves the stored mix alone and reports nothing.
+#[trial]
+fn a_scrub_on_a_closed_mixer_fields_handle_scrubs_nothing() {
+    let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| {
+        v.mixer.wet = 0.0;
+        v.mixer.mix = 0.5;
+    });
+    page_to_end(&mut fixture);
+    fixture.drag_at(handle_of(&fixture, "Mix"), egui::Vec2::new(-120.0, 0.0)).settle();
+    fixture.idle(3);
+    let host = host.borrow();
+    assert_eq!(host.values.mixer.mix, 0.5, "a drag on the closed Mix handle changes nothing");
+    assert!(host.edits.is_empty(), "and asks for no edit: {} events", host.edits.len());
+    assert!(host.alerts.is_empty(), "nor reports a range: {:?}", host.alerts);
+}
+
+/// And the same handle on an open field keeps the range: a Load handle dragged down from 5 % stops at 1 %. A scrub
+/// stays inside the range without a range report, which only a typed entry past the end earns.
+#[trial]
+fn a_scrub_on_the_mixer_load_handle_stops_at_one_percent() {
+    let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| v.mixer.load = 0.05);
+    page_to_end(&mut fixture);
+    assert_eq!(shown_number(&fixture, "Load"), Some(5.0), "the field starts at 5 %");
+    fixture.drag_at(handle_of(&fixture, "Load"), egui::Vec2::new(-120.0, 0.0)).settle();
+    fixture.idle(3);
+    let host = host.borrow();
+    assert_eq!(host.values.mixer.load, 0.01, "a scrub down past 1 % stops at 1 %");
+    assert_eq!(shown_number(&fixture, "Load"), Some(1.0), "and the field reads 1 %");
+    assert!(host.alerts.is_empty(), "a scrub is not a typed entry past the range: {:?}", host.alerts);
+}
+
+/// Measured: the five Mixer Brush controls carry these tooltips, as the accessible description of the control and as
+/// the text hovering it shows.
+#[trial]
+fn the_mixer_bars_five_controls_carry_their_measured_tooltips() {
+    let cases: [(&str, &str); 5] = [
+        ("Wet", "Set the amount of paint picked up from the Canvas"),
+        ("Load", "Set the amount of paint on the brush"),
+        ("Mix", "Set the color mixing ratio for stroke"),
+        ("Flow", "Set flow rate for stroke"),
+        ("Sample All Layers", "Pick up wet paint from all layers"),
+    ];
+    for (label, tip) in cases {
+        let (mut fixture, _) = harness(PaintTool::MixerBrush, EraserMode::Brush, |_| {});
+        page_to_end(&mut fixture);
+        let node = fixture.by_label(label).expect("the bar shows the control").node;
+        assert_eq!(fixture.tree().description_of(node), Some(tip), "{label}: the tooltip is the control's description");
+        let shown = hover_texts(&mut fixture, label);
+        let one_line = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line.contains(tip), "{label}: resting the pointer shows {tip:?}, the bar shows {shown:?}");
+    }
+}
+
+/// The bar's other tools keep the ranges and the plain fields they have: Smoothing takes 0 with no alert, Opacity and
+/// Flow keep the 1 to 100 % they hold on every tool, each clamps past its ends with its own range, and none of them
+/// takes a Mixer Brush tooltip.
+#[trial]
+fn the_other_bars_percent_fields_keep_their_ranges_and_carry_no_mixer_tooltip() {
+    let fields = [
+        (PaintTool::Brush, "Opacity", 1.0),
+        (PaintTool::Brush, "Flow", 1.0),
+        (PaintTool::Brush, "Smoothing", 0.0),
+        (PaintTool::Pencil, "Opacity", 1.0),
+    ];
+    for (tool, label, low) in fields {
+        for typed in ["0", "-5"] {
+            let (mut fixture, host) = harness(tool, EraserMode::Brush, |_| {});
+            page_to_end(&mut fixture);
+            type_into(&mut fixture, label, typed);
+            let host = host.borrow();
+            let alerts = usize::from(typed.parse::<f64>().is_ok_and(|number| number < low));
+            assert_eq!(value_of(&host.values, label), low / 100.0, "{tool:?} {label}: {typed} stores {low} %");
+            assert_eq!(host.alerts.len(), alerts, "{tool:?} {label}: {typed} reports {alerts} alerts: {:?}", host.alerts);
+            if let Some(alert) = host.alerts.first() {
+                assert_eq!(alert.range, low..=100.0, "{tool:?} {label}: the field still holds {low} to 100 %");
+            }
+        }
+    }
+
+    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |_| {});
+    page_to_end(&mut fixture);
+    type_into(&mut fixture, "Opacity", "150");
+    let host = host.borrow();
+    assert_eq!(host.values.opacity, 1.0, "the Brush bar's Opacity still clamps at its top end");
+    assert_eq!(host.alerts.len(), 1, "and reports the clamp once");
+    assert_eq!(host.alerts[0].range, 1.0..=100.0, "the Brush bar's Opacity range starts at 1 %");
+    drop(host);
+
+    let (mut fixture, _) = harness(PaintTool::Brush, EraserMode::Brush, |_| {});
+    page_to_end(&mut fixture);
+    let shown = hover_texts(&mut fixture, "Flow");
+    for tip in ["Set flow rate for stroke", "Set the amount of paint on the brush", "Set the color mixing ratio for stroke"] {
+        assert!(!shown.contains(tip), "the Brush bar's Flow shows {tip:?}: {shown:?}");
+    }
+}
+
+/// A host that stored 0 in Load or Flow keeps seeing that 0 until it stores something else: the bar holds what the
+/// user types and steps, it does not rewrite the values it was given. Guard test, passes before and after.
+#[trial]
+fn a_mixer_load_the_host_stored_below_the_range_is_shown_as_it_was_stored() {
+    let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| {
+        v.mixer.load = 0.0;
+        v.mixer.flow = 0.0;
+    });
+    page_to_end(&mut fixture);
+    fixture.idle(3);
+    let host = host.borrow();
+    assert_eq!((host.values.mixer.load, host.values.mixer.flow), (0.0, 0.0), "showing the bar keeps the stored values");
+    assert!(host.edits.is_empty(), "and edits nothing: {} events", host.edits.len());
+    assert!(host.alerts.is_empty(), "nor reports a range alert");
 }
 
 /// Types `text` into the field labelled `label` and stops there: no Enter, no focus loss, so nothing commits.
@@ -399,6 +767,53 @@ fn opacity_and_flow_hold_one_to_a_hundred_percent_and_smoothing_still_takes_zero
     let host = host.borrow();
     assert_eq!(host.values.smoothing.amount, 0.0, "Smoothing takes 0");
     assert!(host.alerts.is_empty(), "and reports nothing: {:?}", host.alerts);
+}
+
+/// storytold/photocraft#28397: the Brush's Flow and Smoothing, emptied and committed, keep their value and report the
+/// field's range once. Its Opacity and the other tools' fields keep their value and report nothing.
+#[trial]
+fn an_emptied_brush_flow_or_smoothing_keeps_its_value_and_reports_the_range() {
+    let cases = [
+        (PaintTool::Brush, "Flow", Some(1.0..=100.0)),
+        (PaintTool::Brush, "Smoothing", Some(0.0..=100.0)),
+        (PaintTool::Brush, "Opacity", None),
+        (PaintTool::Eraser, "Flow", None),
+        (PaintTool::Pencil, "Smoothing", None),
+    ];
+    for (tool, label, range) in cases {
+        let (mut fixture, host) = harness(tool, EraserMode::Brush, |v| {
+            v.opacity = 0.5;
+            v.flow = 0.5;
+            v.smoothing.amount = 0.5;
+        });
+        type_into(&mut fixture, label, "");
+        let host = host.borrow();
+        assert_eq!(value_of(&host.values, label), 0.5, "{tool:?} {label}: keeps its value");
+        let reported: Vec<_> = host.alerts.iter().map(|alert| alert.range.clone()).collect();
+        assert_eq!(reported, Vec::from_iter(range), "{tool:?} {label}: what it reports");
+    }
+}
+
+/// storytold/photocraft#16807 and #16814: with `bar_fields` Opacity steps from 53 % by ten to 63 % on Shift+Up, takes
+/// no step from Page Up, and a drag on the field leaves it; without, Shift+Up goes to the next multiple of ten.
+#[trial]
+fn bar_fields_step_from_the_value_and_scrub_only_by_the_label() {
+    let shift_up = |bar_fields: bool, key: Key, modifiers: Modifiers| {
+        let (mut fixture, host) = harness_with(PaintTool::Brush, EraserMode::Brush, bar_fields, |v| v.opacity = 0.53);
+        let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+        fixture.click(&field).settle();
+        fixture.key(key, modifiers).settle();
+        let opacity = host.borrow().values.opacity;
+        (opacity * 100.0).round()
+    };
+    assert_eq!(shift_up(true, Key::ArrowUp, Modifiers::SHIFT), 63.0, "bar fields: 53, Shift+Up");
+    assert_eq!(shift_up(true, Key::PageUp, Modifiers::NONE), 53.0, "bar fields: Page Up steps nothing");
+    assert_eq!(shift_up(false, Key::ArrowUp, Modifiers::SHIFT), 60.0, "plain fields: 53, Shift+Up");
+
+    let (mut fixture, host) = harness_with(PaintTool::Brush, EraserMode::Brush, true, |v| v.opacity = 0.53);
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    fixture.drag_at(field.center(), egui::vec2(30.0, 0.0)).settle();
+    assert_eq!(host.borrow().values.opacity, 0.53, "a drag on a bar field's body leaves the value");
 }
 
 #[trial]
@@ -459,6 +874,38 @@ fn brush_opacity_and_flow_keep_a_clicked_caret_and_select_on_double_click_or_tab
     let focused = fixture.focused().expect("Tab focuses Flow");
     let (anchor, focus) = fixture.tree().text_selection(focused).expect("Tab brings a selection to Flow");
     assert!(anchor.1.abs_diff(focus.1) >= 3, "Tab still selects the number");
+}
+
+/// The Eraser's bar has the brush tip's Angle between the smoothing gear and Erase to History (photocraft#25423), read
+/// as the Brush's: a value past the range keeps the closest end, a fraction its whole part. The Pencil eraser keeps the
+/// field open; the Block eraser, which has no brush tip, closes and empties it and keeps the stored angle.
+#[trial]
+fn the_eraser_has_an_angle_field_before_erase_to_history() {
+    let (fixture, _) = harness(PaintTool::Eraser, EraserMode::Brush, |_| {});
+    let left = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the Eraser's bar shows {label}")).rect.left();
+    let order = ["Smoothing options", "Angle", "Erase to History", "Pressure controls size"].map(left);
+    assert!(order.is_sorted(), "the gear, the Angle, Erase to History, then Pressure for Size: {order:?}");
+
+    for mode in [EraserMode::Brush, EraserMode::Pencil] {
+        for (typed, kept, alerts, invalid) in [("400".to_owned(), 180.0, 1, 0), ("-45".to_owned(), -45.0, 0, 0), (host_local("45.5"), 45.0, 0, 1)] {
+            let (mut fixture, host) = harness(PaintTool::Eraser, mode, |v| v.angle = 30.0);
+            page_to_end(&mut fixture);
+            type_into(&mut fixture, "Angle", &typed);
+            let host = host.borrow();
+            assert_eq!(host.values.angle, kept, "{mode:?}: {typed} keeps {kept}");
+            assert_eq!((host.alerts.len(), host.invalid.len()), (alerts, invalid), "{mode:?}: {typed}");
+        }
+    }
+
+    let (mut fixture, host) = harness(PaintTool::Eraser, EraserMode::Block, |v| v.angle = 30.0);
+    page_to_end(&mut fixture);
+    assert!(disabled(&fixture, "Angle"), "the Block eraser closes the Angle");
+    // Painted text outside the clip is dropped, so the field has to be in view for the empty check to mean anything.
+    let angle = control(&fixture, "Angle");
+    assert_eq!(fixture.visible(&angle).map(|seen| seen.rect), Some(angle.rect), "the Angle is wholly in view");
+    assert!(!shows_digits(&fixture, "Angle"), "and shows no number");
+    let host = host.borrow();
+    assert!(host.values.angle == 30.0 && host.edits.is_empty(), "the stored angle stays");
 }
 
 /// The Angle's glyph occupies the leading scrub handle for the Brush and Pencil (photocraft#21520).
@@ -643,7 +1090,8 @@ fn absolute_plus_in_opacity_is_opt_in_and_does_not_change_flow() {
     }
 }
 
-/// The bar of `tool` over `opacity`, with Opacity and Flow taking only digits, `-` and `%` as typed when `whole` is set.
+/// The bar of `tool` over `opacity`, with Opacity and Flow taking only digits, `-`, `%` and the locale's decimal separator
+/// as typed when `whole` is set.
 fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture, Rc<RefCell<Host>>) {
     let mut values = PaintValues::new(0u32);
     values.opacity = opacity;
@@ -655,7 +1103,9 @@ fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture,
         cleans: 0,
         alerts: Vec::new(),
         history_enabled: true,
+        history_keeps_check: false,
         live: Vec::new(),
+        invalid: Vec::new(),
     }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
@@ -666,16 +1116,37 @@ fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture,
             alerts.extend(out.out_of_range);
         });
     });
+    fixture.host(english_host());
     fixture.in_room(Room::Window).settle();
     (fixture, host)
 }
 
-/// With whole-percent typing on (photocraft#17610), a letter or a decimal separator typed into Opacity or Flow never
-/// reaches the field, while digits, `-` and `%` still go in: "a7b" commits 7 and "5.5" commits 55, where the bar
-/// without it reads something else; "-1.5%" reads as -15 and reports the range alert, and "abc" leaves the text and
-/// the value as they were with no alert. A rejected key leaves focus free to move on with Tab.
+/// Whole-percent typing keeps the locale's own decimal separator and drops the other one (photocraft#28391): the own
+/// one rounds to a whole percent (5.5 to 6), the other never reaches the text (55), both without an alert.
 #[trial]
-fn whole_percent_typing_drops_letters_and_the_separator_from_opacity_and_flow() {
+fn whole_percent_typing_drops_only_the_separator_the_locale_does_not_use() {
+    for (region, own, other) in [("en", "5.5", "5,5"), ("de", "5,5", "5.5")] {
+        for label in ["Opacity", "Flow"] {
+            for (typed, kept) in [(own, 0.06), (other, 0.55)] {
+                let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, true, 0.5);
+                fixture.host(region_host(region));
+                fixture.settle();
+                type_into(&mut fixture, label, typed);
+                let host = host.borrow();
+                let value = if label == "Opacity" { host.values.opacity } else { host.values.flow };
+                assert!((value - kept).abs() < 1e-9, "{label} {typed}, region {region}: {value} != {kept}");
+                assert!(host.alerts.is_empty(), "{label} {typed}, region {region}: no alert");
+            }
+        }
+    }
+}
+
+/// With whole-percent typing on (photocraft#17610), a letter or the separator the locale does not use typed into Opacity
+/// or Flow never reaches the field, while digits, `-` and `%` still go in: "a7b" commits 7 and "5,5" commits 55; the
+/// bar without it reads the letters otherwise; "-1.5%" reads below the range and reports the range alert, and "abc" leaves
+/// the text and the value as they were with no alert. A rejected key leaves focus free to move on with Tab.
+#[trial]
+fn whole_percent_typing_drops_letters_and_the_other_separator_from_opacity_and_flow() {
     let typed_value = |label: &str, whole: bool, start: f64, typed: &str| {
         let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, whole, start);
         type_into(&mut fixture, label, typed);
@@ -685,7 +1156,7 @@ fn whole_percent_typing_drops_letters_and_the_separator_from_opacity_and_flow() 
     };
     for label in ["Opacity", "Flow"] {
         for (start, typed, kept, alerts, filter_matters) in
-            [(0.01, "a7b", 0.07, 0, true), (0.07, "5.5", 0.55, 0, true), (1.0, "-1.5%", 0.01, 1, false), (0.42, "abc", 0.42, 0, false)]
+            [(0.01, "a7b", 0.07, 0, true), (0.07, "5,5", 0.55, 0, true), (1.0, "-1.5%", 0.01, 1, false), (0.42, "abc", 0.42, 0, false)]
         {
             let (value, reported) = typed_value(label, true, start, typed);
             assert!((value - kept).abs() < 1e-9, "{label} {typed}: {value} != {kept}");
@@ -701,7 +1172,7 @@ fn whole_percent_typing_drops_letters_and_the_separator_from_opacity_and_flow() 
     let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
     fixture.click(&field);
     fixture.key(Key::A, Modifiers::COMMAND);
-    fixture.type_text("x.");
+    fixture.type_text("x,");
     fixture.settle();
     let typing = fixture.focused();
     let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
@@ -722,8 +1193,9 @@ fn whole_percent_typing_leaves_smoothing_as_it_was() {
     assert!(amount < 0.1, "Smoothing reads the separator: {amount}");
 }
 
-/// Whole-percent typing filters only typed keys (photocraft#17610 measured typing alone): a pasted or composed "5.5"
-/// in Opacity or Flow, over 42 %, keeps its separator and reads as the bar without the filter reads it, never as 55.
+/// Whole-percent typing filters only typed keys (photocraft#17610 measured typing alone): a pasted or composed "5,5"
+/// (the separator the English host does not use) in Opacity or Flow, over 42 %, reads as the bar without the filter
+/// reads it, never as 55, which the typed-key rule would make of it.
 #[trial]
 fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
     const START: f64 = 0.42;
@@ -736,51 +1208,71 @@ fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
             fixture.frame(frame);
         }
         fixture.settle();
+        // The draft before the commit: it must hold the text, so a path that discards the input cannot pass by
+        // leaving the starting value.
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"));
+        let draft = fixture.tree().value_of(field.node).map(|text| text.to_string()).unwrap_or_default();
         fixture.key(Key::Enter, Modifiers::NONE);
         fixture.settle();
         let host = host.borrow();
-        if label == "Opacity" { host.values.opacity } else { host.values.flow }
+        (if label == "Opacity" { host.values.opacity } else { host.values.flow }, draft)
     };
-    let paste = || vec![vec![Event::Paste("5.5".to_owned())]];
-    let compose = || {
-        vec![
-            vec![Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None })],
-            vec![Event::Ime(ImeEvent::Commit("5.5".to_owned()))],
-        ]
+    let paste_of = |text: &'static str| move || vec![vec![Event::Paste(text.to_owned())]];
+    let compose_of = |text: &'static str| {
+        move || {
+            vec![
+                vec![Event::Ime(ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None })],
+                vec![Event::Ime(ImeEvent::Commit(text.to_owned()))],
+            ]
+        }
     };
+    let paste = paste_of("5,5");
+    let compose = compose_of("5,5");
     for label in ["Opacity", "Flow"] {
         for (how, events) in [("paste", &paste as &dyn Fn() -> Vec<Vec<Event>>), ("composition", &compose)] {
-            let filtered = entered(label, true, events);
-            let unfiltered = entered(label, false, events);
-            assert!((filtered - START).abs() > 1e-9, "{label} {how} of 5.5 changed the value: {filtered}");
-            assert!(filtered < 0.1, "{label} {how} of 5.5 dropped the separator: {filtered}");
+            let (filtered, draft) = entered(label, true, events);
+            let (unfiltered, _) = entered(label, false, events);
+            assert!(draft.contains("5,5"), "{label} {how} of 5,5 never reached the field: {draft:?}");
+            assert!((filtered - 0.55).abs() > 1e-9, "{label} {how} of 5,5 was filtered as typed keys: {filtered}");
             assert!((filtered - unfiltered).abs() < 1e-9, "{label} {how}: {filtered} != {unfiltered} without the filter");
+        }
+        // A valid "5.5" must reach the field and change the committed value, so the cases above cannot pass on a
+        // path that discards everything.
+        let paste_valid = paste_of("5.5");
+        let compose_valid = compose_of("5.5");
+        for (how, events) in [("paste", &paste_valid as &dyn Fn() -> Vec<Vec<Event>>), ("composition", &compose_valid)] {
+            let (filtered, draft) = entered(label, true, events);
+            let (unfiltered, _) = entered(label, false, events);
+            assert!(draft.contains("5.5"), "{label} {how} of 5.5 never reached the field: {draft:?}");
+            assert!((filtered - START).abs() > 1e-9, "{label} {how} of 5.5 left the value at {START}: {filtered}");
+            assert!((filtered - unfiltered).abs() < 1e-9, "{label} {how} of 5.5: {filtered} != {unfiltered} without the filter");
         }
         // A host may deliver a composition's text as a typed text in the pass the composition ends (the web host can):
         // that text keeps its separator too and never reads as 55.
         let at_once = || {
             vec![vec![
-                Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None }),
-                Event::Text("5.5".to_owned()),
-                Event::Ime(ImeEvent::Commit("5.5".to_owned())),
+                Event::Ime(ImeEvent::Preedit { text: "5,5".to_owned(), active_range_chars: None }),
+                Event::Text("5,5".to_owned()),
+                Event::Ime(ImeEvent::Commit("5,5".to_owned())),
             ]]
         };
-        let filtered = entered(label, true, &at_once);
-        let unfiltered = entered(label, false, &at_once);
-        assert!((filtered - 0.55).abs() > 1e-9, "{label} one-pass composition of 5.5 never reads as 55: {filtered}");
+        let (filtered, draft) = entered(label, true, &at_once);
+        let (unfiltered, _) = entered(label, false, &at_once);
+        assert!(draft.contains("5,5"), "{label} one-pass composition of 5,5 never reached the field: {draft:?}");
+        assert!((filtered - 0.55).abs() > 1e-9, "{label} one-pass composition of 5,5 never reads as 55: {filtered}");
         assert!((filtered - unfiltered).abs() < 1e-9, "{label} one-pass composition: {filtered} != {unfiltered} without the filter");
         // The same with an empty end, so the typed text is the composition's only payload.
         let text_only = || {
             vec![vec![
-                Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None }),
-                Event::Text("5.5".to_owned()),
+                Event::Ime(ImeEvent::Preedit { text: "5,5".to_owned(), active_range_chars: None }),
+                Event::Text("5,5".to_owned()),
                 Event::Ime(ImeEvent::Commit(String::new())),
             ]]
         };
-        let filtered = entered(label, true, &text_only);
-        let unfiltered = entered(label, false, &text_only);
-        assert!((filtered - START).abs() > 1e-9, "{label} composed text alone changed the value: {filtered}");
-        assert!(filtered < 0.1, "{label} composed text alone kept its separator: {filtered}");
+        let (filtered, draft) = entered(label, true, &text_only);
+        let (unfiltered, _) = entered(label, false, &text_only);
+        assert!(draft.contains("5,5"), "{label} composed text alone never reached the field: {draft:?}");
+        assert!((filtered - 0.55).abs() > 1e-9, "{label} composed text alone was filtered as typed keys: {filtered}");
         assert!((filtered - unfiltered).abs() < 1e-9, "{label} composed text alone: {filtered} != {unfiltered} without the filter");
     }
 }
@@ -806,7 +1298,7 @@ fn whole_percent_typing_drops_letters_without_an_alert() {
 }
 
 /// An IME deletion alone is no composition (a mobile keyboard's backspace can arrive as one): typing that shares its
-/// pass is still filtered, so ".5" typed after "55" in the same pass drops the separator and reads 555, which the
+/// pass is still filtered, so "a5" typed after "55" in the same pass drops the letter and reads 555, which the
 /// field holds at 100 %.
 #[trial]
 fn whole_percent_typing_filters_text_typed_beside_an_ime_deletion() {
@@ -816,12 +1308,12 @@ fn whole_percent_typing_filters_text_typed_beside_an_ime_deletion() {
     fixture.key(Key::A, Modifiers::COMMAND);
     fixture.type_text("55");
     fixture.settle();
-    fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurrounding { before_chars: 0, after_chars: 0 }), Event::Text(".5".to_owned())]);
+    fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurrounding { before_chars: 0, after_chars: 0 }), Event::Text("a5".to_owned())]);
     fixture.settle();
     fixture.key(Key::Enter, Modifiers::NONE);
     fixture.settle();
     let opacity = host.borrow().values.opacity;
-    assert!((opacity - 1.0).abs() < 1e-9, "the separator typed beside a deletion is dropped (555 holds at 100 %): {opacity}");
+    assert!((opacity - 1.0).abs() < 1e-9, "the letter typed beside a deletion is dropped (555 holds at 100 %): {opacity}");
 }
 
 /// The Opacity field takes the document key the host gives it (photocraft#17611): asking for the keyboard there
@@ -909,5 +1401,127 @@ fn the_opacity_slider_sets_on_a_track_click_and_escape_restores_the_value_before
         } else {
             assert_eq!(after, 0.5, "Escape puts back the value from before the slider opened");
         }
+    }
+}
+
+/// Measured on the reference application (photocraft#11948): after Flow the Mixer Brush bar has Airbrush, Smoothing, the
+/// smoothing gear and the Angle, then Sample All Layers, and Pressure for Size closes the bar.
+#[trial]
+fn the_mixer_bar_has_airbrush_smoothing_angle_and_pressure_for_size_in_the_measured_order() {
+    let (mut fixture, _) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| v.smoothing.amount = 0.1);
+    page_to_end(&mut fixture);
+    let order = ["Flow", "Build-up", "Smoothing", "Smoothing options", "Angle", "Sample All Layers", "Pressure controls size"];
+    let lefts: Vec<f32> =
+        order.iter().map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("the Mixer Brush bar shows {label}")).rect.left()).collect();
+    for (pair, left) in order.windows(2).zip(lefts.windows(2)) {
+        assert!(left[0] < left[1], "{} comes before {}: {lefts:?}", pair[0], pair[1]);
+    }
+}
+
+/// Measured: the four controls carry these tooltips on the Mixer Brush bar, the Angle the one it has on the Brush's.
+#[trial]
+fn the_mixer_bars_brush_controls_carry_their_measured_tooltips() {
+    let cases: [(&str, &str); 5] = [
+        ("Build-up", "Enable airbrush-style build-up effects"),
+        ("Smoothing", "Set smoothing for stroke\nUse higher values to reduce the shakiness of brush strokes"),
+        ("Smoothing options", "Set additional smoothing options"),
+        ("Angle", "Set the brush angle"),
+        ("Pressure controls size", "Always use Pressure for Size. When off, Brush Preset controls pressure"),
+    ];
+    let (mut fixture, _) = harness(PaintTool::MixerBrush, EraserMode::Brush, |_| {});
+    page_to_end(&mut fixture);
+    for (label, tip) in cases {
+        let node = fixture.by_label(label).unwrap_or_else(|| panic!("the Mixer Brush bar shows {label}")).node;
+        assert_eq!(fixture.tree().description_of(node), Some(tip), "{label}: the tooltip is the control's description");
+    }
+}
+
+/// The two toggles edit the brush's own build-up and pressure-for-size flags, one `Set` a click, and the gear opens the
+/// four smoothing options.
+#[trial]
+fn the_mixer_bars_toggles_and_smoothing_gear_edit_the_brush() {
+    for (label, before) in [("Build-up", false), ("Pressure controls size", false), ("Pressure controls size", true)] {
+        let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| {
+            v.build_up = false;
+            v.pressure_size = before;
+        });
+        page_to_end(&mut fixture);
+        let toggle = fixture.by_label(label).expect("the Mixer Brush bar shows the toggle");
+        fixture.click(&toggle);
+        fixture.idle(3);
+        let host = host.borrow();
+        let now = if label == "Build-up" { host.values.build_up } else { host.values.pressure_size };
+        assert_eq!(now, !before, "{label}: a click flips it");
+        assert!(matches!(host.edits.as_slice(), [EditEvent::Set { .. }]), "{label}: one Set: {} events", host.edits.len());
+    }
+
+    let (mut fixture, _) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| v.smoothing.amount = 0.1);
+    page_to_end(&mut fixture);
+    let gear = fixture.by_label("Smoothing options").expect("the Mixer Brush bar shows the smoothing gear");
+    fixture.click(&gear);
+    fixture.idle(3);
+    for label in ["Pulled String Mode", "Stroke Catch-up", "Catch-up on Stroke End", "Adjust for Zoom"] {
+        assert!(!disabled(&fixture, label), "the gear opens {label}");
+    }
+}
+
+/// Measured: Smoothing holds 0 to 100 % (150 keeps 100, -3 keeps 0, each reported; 0 is taken as typed), and the Angle
+/// holds whole degrees from -180 to 180 as the Brush's does: 400 and -200 keep the closest end with the range alert,
+/// 45.5 keeps 45 and "abc" keeps the angle, each with the invalid-entry alert.
+#[trial]
+fn the_mixer_bars_smoothing_and_angle_keep_their_measured_ranges() {
+    for (typed, kept, alerts) in [("150", 1.0, 1), ("-3", 0.0, 1), ("0", 0.0, 0)] {
+        let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| v.smoothing.amount = 0.1);
+        page_to_end(&mut fixture);
+        type_into(&mut fixture, "Smoothing", typed);
+        let host = host.borrow();
+        assert_eq!(host.values.smoothing.amount, kept, "Smoothing: {typed} keeps {kept}");
+        assert_eq!(host.alerts.len(), alerts, "Smoothing: {typed}: {:?}", host.alerts);
+        if let Some(alert) = host.alerts.first() {
+            assert_eq!(alert.range, 0.0..=100.0, "Smoothing: the alert names 0 to 100 %");
+        }
+    }
+
+    // (typed, kept, range alerts, invalid-entry alerts)
+    let cases: [(String, f64, usize, usize); 4] =
+        [("400".into(), 180.0, 1, 0), ("-200".into(), -180.0, 1, 0), (host_local("45.5"), 45.0, 0, 1), ("abc".into(), 12.0, 0, 1)];
+    for (typed, kept, alerts, invalid) in cases {
+        let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| v.angle = 12.0);
+        page_to_end(&mut fixture);
+        type_into(&mut fixture, "Angle", &typed);
+        fixture.idle(3);
+        let host = host.borrow();
+        assert_eq!(host.values.angle, kept, "Angle: {typed:?} keeps {kept}");
+        assert_eq!((host.alerts.len(), host.invalid.len()), (alerts, invalid), "Angle: {typed:?}: {:?} {:?}", host.alerts, host.invalid);
+        for alert in host.alerts.iter().chain(&host.invalid) {
+            assert_eq!(alert.range, -180.0..=180.0, "Angle: {typed:?}: the alert names -180 to 180");
+        }
+    }
+}
+
+/// photocraft#27463: while the host's smoothing is off, the Smoothing field is greyed on every bar and neither typing
+/// nor a drag on its handle edits it; switched on again it holds the same amount. The options gear stays usable.
+#[trial]
+fn smoothing_switched_off_greys_only_its_field() {
+    for tool in [PaintTool::Brush, PaintTool::Pencil, PaintTool::Eraser, PaintTool::MixerBrush] {
+        let (mut fixture, host) = harness(tool, EraserMode::Brush, |v| {
+            v.smoothing.enabled = false;
+            v.smoothing.amount = 0.4;
+        });
+        if tool == PaintTool::MixerBrush {
+            page_to_end(&mut fixture);
+        }
+        assert!(disabled(&fixture, "Smoothing"), "{tool:?}: greyed while off");
+        assert!(!disabled(&fixture, "Smoothing options"), "{tool:?}: the gear stays usable");
+        type_into(&mut fixture, "Smoothing", "80");
+        fixture.drag_at(handle_of(&fixture, "Smoothing"), egui::Vec2::new(60.0, 0.0)).settle();
+        assert!(host.borrow().edits.is_empty(), "{tool:?}: a greyed field takes no input");
+
+        host.borrow_mut().values.smoothing.enabled = true;
+        fixture.idle(3);
+        assert!(!disabled(&fixture, "Smoothing"), "{tool:?}: usable again once on");
+        assert_eq!(host.borrow().values.smoothing.amount, 0.4, "{tool:?}: with the same amount");
+        type_into(&mut fixture, "Smoothing", "80");
+        assert!(host.borrow().values.smoothing.amount > 0.4, "{tool:?}: and it takes input");
     }
 }

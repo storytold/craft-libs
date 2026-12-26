@@ -65,6 +65,10 @@ pub struct HistoryRow {
     pub icon: Option<IconId>,
     /// The state is one that was undone and can be redone.
     pub redo: bool,
+    /// The row reads dimmed, as an undone state does: a step the history starts from ("Project opened").
+    pub dimmed: bool,
+    /// The row's hover text: what a click on it does ("Return to this step").
+    pub tip: Option<Label>,
     /// The name in italics, on top of whatever ink the row has.
     pub italic: bool,
     /// The row's script name, which the row's list row takes as its automation key; without one the row has no key.
@@ -73,7 +77,7 @@ pub struct HistoryRow {
 
 impl HistoryRow {
     fn new(key: HistoryKey, label: Label) -> Self {
-        HistoryRow { key, label, icon: None, redo: false, italic: false, automation_key: None }
+        HistoryRow { key, label, icon: None, redo: false, dimmed: false, tip: None, italic: false, automation_key: None }
     }
 
     /// Sets the row's script name, which its list row takes as its automation key.
@@ -104,6 +108,20 @@ impl HistoryRow {
     #[must_use]
     pub fn redo(mut self, redo: bool) -> Self {
         self.redo = redo;
+        self
+    }
+
+    /// Draws the row dimmed, as an undone state, without making it one: the step the history starts from.
+    #[must_use]
+    pub fn dimmed(mut self, dimmed: bool) -> Self {
+        self.dimmed = dimmed;
+        self
+    }
+
+    /// Shows `tip` when the pointer rests on the row: what a click on it does.
+    #[must_use]
+    pub fn tip(mut self, tip: impl Into<Label>) -> Self {
+        self.tip = Some(tip.into());
         self
     }
 
@@ -151,7 +169,8 @@ impl HistoryFooter {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum HistoryEvent {
-    /// The user picked a row: the document goes to it.
+    /// The user picked a row: the document goes to it. A click on the row that is already current is reported too,
+    /// so a host that left that state (by an edit the panel has not shown yet) goes back to it.
     Select(HistoryKey),
     /// The user set the row as the source of the history brush.
     SetSource(HistoryKey),
@@ -406,11 +425,15 @@ impl<'a> HistoryPanel<'a> {
                     // A step without an icon ('Open') keeps the icon column, so every step's name starts in one column.
                     item = item.lead_painter(|_, _| {});
                 }
-                if row.redo {
+                // A row drawn dimmed reads as an undone state does, in the redo steps' ink.
+                if row.redo || row.dimmed {
                     item = item.ink(redo_ink);
                 }
                 if row.italic {
                     item = item.italic(true);
+                }
+                if let Some(tip) = &row.tip {
+                    item = item.tooltip(tip.clone());
                 }
                 if has_source {
                     let on = ToggleState::of(source == Some(row.key));
@@ -436,6 +459,9 @@ impl<'a> HistoryPanel<'a> {
                             picked.push(HistoryEvent::Select(*key));
                         }
                     }
+                    // The list's selection is the current row, so a click on it changes no selection and only
+                    // `Picked` carries it; a click on any other row reports `Selection`, never both.
+                    CollectionEvent::Picked { key, .. } => picked.push(HistoryEvent::Select(key)),
                     CollectionEvent::Toggle(edit) => {
                         let ended = matches!(edit.phase(), Some(GesturePhase::Commit) | None);
                         if let (true, Some(cell)) = (ended, edit.value())

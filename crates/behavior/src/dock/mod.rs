@@ -39,7 +39,7 @@ pub use edit::{first_active, node_at, tree_panels};
 pub use groups::{Column, ColumnLocation, DockEdge, Group, GroupLocation, PanelPlace, PanelState, Target};
 pub use layout::Layout;
 pub use limits::{MAX_DEPTH, MAX_PANELS};
-pub use node::{Floating, Node, StackEntry};
+pub use node::{Floating, NativeReceipt, NativeSource, Node, StackEntry};
 pub use policy::{DockError, Permissions};
 pub use split::SplitSize;
 pub use zones::{SIDE_ZONE_DEPTH_SHARE, SIDE_ZONE_FRACTION, ZoneSize, zones};

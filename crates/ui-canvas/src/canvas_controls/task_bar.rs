@@ -65,7 +65,7 @@ impl TaskBarPlace {
 }
 
 /// The contextual task bar: a movable modeless layer hung on a side of the screen bounds of `anchor`, with a body of
-/// members and a More menu (Hide, Pin, Reset, then the host's rows). One place, pin and Hide setting for Crop and
+/// members and a More menu (Hide, Reset, Pin, then the host's rows). One place, pin and Hide setting for Crop and
 /// Frame.
 ///
 /// - Place: on `side` of the anchor's bounds on screen (below, centred, by default), a section gap away (or as far as
@@ -97,6 +97,10 @@ pub struct TaskBar<'a> {
     hang: Hang<'a>,
     place: Bind<'a, TaskBarPlace>,
     rows: Vec<PanelRow>,
+    /// Sets the host actions above a separator and Hide, Reset, Pin in the More menu, in the given order.
+    /// Selecting one reports its index through [`TaskBarOutput::leading_action_index`]. An empty list keeps the default menu.
+    #[prop]
+    leading_more_actions: Vec<Label>,
     /// Which bar this is: the task bar, a bar over a selection, or a fixed bar.
     #[prop]
     kind: TaskBarKind,
@@ -125,7 +129,7 @@ pub struct TaskBar<'a> {
     /// How far from its anchor's bounds a bar hung from document points hangs: a section gap by default.
     #[prop]
     hang_gap: TaskBarHang,
-    /// Whether the task bar has its More menu (Hide, Pin, Reset and the host's rows): on by default. Off, the bar has
+    /// Whether the task bar has its More menu (Hide, Reset, Pin and the host's rows): on by default. Off, the bar has
     /// no More button, `TaskBarCx::more_menu` places nothing, and Hide is the host's to offer elsewhere (Photoshop's
     /// Free Transform bar). The grip and the move stay. A selection or fixed bar never has the menu.
     #[prop]
@@ -201,6 +205,10 @@ pub struct TaskBarOutput {
     pub response: Response,
     /// Hide bar was picked from the More menu.
     pub hide: bool,
+    /// One of the host's leading actions was picked from the More menu.
+    pub leading_action: bool,
+    /// The zero-based index of the host's picked leading action, if any.
+    pub leading_action_index: Option<usize>,
     /// The bar's rect on screen.
     pub rect: Rect,
     /// The bar closed: an outside press, Escape or its anchor going. The caller stops showing it.
@@ -232,6 +240,7 @@ impl TaskBarCx<'_> {
 /// A row of the More menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuPick {
+    Leading(usize),
     Hide,
     Reset,
     Pin,
@@ -246,6 +255,7 @@ struct MoreMenu {
     pinned: bool,
     /// The host's rows, after the bar's own.
     rows: Vec<PanelRow>,
+    leading_actions: Vec<Label>,
     placed: bool,
     pick: Option<MenuPick>,
 }
@@ -261,11 +271,20 @@ impl MoreMenu {
         let mut pick = None;
         let rows = [
             (MenuPick::Hide, "eye_off", &words.task_bar_hide, false),
-            (MenuPick::Pin, "pin", &words.task_bar_pin, self.pinned),
             (MenuPick::Reset, "reset", &words.task_bar_reset, false),
+            (MenuPick::Pin, "pin", &words.task_bar_pin, self.pinned),
         ];
+        let leading = &self.leading_actions;
         let host = &self.rows;
         let _ = Menu::new(words.task_bar_more.clone()).opened_by(&more, Trigger::Click).align(Align::End).show(ui, |ui, _| {
+            for (index, label) in leading.iter().enumerate() {
+                if MenuItem::new(label.clone()).show(ui).ran {
+                    pick = Some(MenuPick::Leading(index));
+                }
+            }
+            if !leading.is_empty() {
+                Divider::horizontal().show(ui);
+            }
             for (row, icon, name, checked) in rows {
                 if MenuItem::new(name.clone()).icon(IconSpec::svg(IconId::new(icon))).check(checked).show(ui).ran {
                     pick = Some(row);
@@ -284,7 +303,7 @@ impl MoreMenu {
 fn offered(row: &PanelRow) -> bool {
     match row {
         PanelRow::Item(_) => false,
-        PanelRow::Submenu(_, rows) => rows.iter().all(offered),
+        PanelRow::Submenu(_, rows) | PanelRow::SubmenuEnabled(_, _, rows) => rows.iter().all(offered),
         _ => true,
     }
 }
@@ -297,6 +316,7 @@ impl<'a> TaskBar<'a> {
             hang: Hang::Points(anchor),
             place,
             rows: Vec::new(),
+            leading_more_actions: Vec::new(),
             kind: TaskBarKind::Task,
             side: None,
             align: Align::Center,
@@ -328,6 +348,7 @@ impl<'a> TaskBar<'a> {
             hang,
             place: Bind::given(Mixed::Same(TaskBarPlace::default())),
             rows: Vec::new(),
+            leading_more_actions: Vec::new(),
             kind,
             side: None,
             align: Align::Center,
@@ -348,13 +369,19 @@ impl<'a> TaskBar<'a> {
         TaskBar::anchored(label, Hang::Points(anchor), TaskBarKind::Selection)
     }
 
-    /// Adds `rows` to the More menu after Hide, Pin and Reset and a divider: command rows take their label, chord, check
+    /// Adds `rows` to the More menu after Hide, Reset and Pin and a divider: command rows take their label, chord, check
     /// and enabled state from the command, and submenus show as in panel menus. A dock row (`PanelRow::Item`) is not
     /// offered.
     pub fn more_rows(mut self, rows: Vec<PanelRow>) -> Self {
         debug_assert!(rows.iter().all(offered), "the task bar's More menu offers no dock rows");
         self.rows = rows;
         self
+    }
+
+    /// Puts a host action above a separator and Hide, Reset, Pin in the More menu.
+    /// Selecting it sets [`TaskBarOutput::leading_action`].
+    pub fn leading_more_action(self, label: impl Into<Label>) -> Self {
+        self.leading_more_actions(vec![label.into()])
     }
 
     /// Hangs the bar on `side` of the anchor's screen bounds, aligned by `align`, in place of the kind's side (below
@@ -372,6 +399,7 @@ impl<'a> TaskBar<'a> {
             hang,
             mut place,
             rows,
+            leading_more_actions,
             kind,
             side,
             align,
@@ -420,7 +448,15 @@ impl<'a> TaskBar<'a> {
             Some(Mixed::Same(held)) => held,
             _ => TaskBarPlace::default(),
         };
-        let mut menu = MoreMenu { words: Arc::clone(&words), offered: movable && more_menu, pinned: held.pinned, rows, placed: false, pick: None };
+        let mut menu = MoreMenu {
+            words: Arc::clone(&words),
+            offered: movable && more_menu,
+            pinned: held.pinned,
+            rows,
+            leading_actions: leading_more_actions,
+            placed: false,
+            pick: None,
+        };
         // Only the task bar moves, so only it starts with the grip.
         let grip = movable.then(|| words.task_bar_move.clone());
         let bar = || {
@@ -474,8 +510,18 @@ impl<'a> TaskBar<'a> {
                 let _ = shown.settle(|cx, _| place.reborrow().write(cx, &event));
             }
         }
-        let output =
-            TaskBarOutput { response: shown.output.response, hide: pick == Some(MenuPick::Hide), rect, closed: shown.output.closed.is_some() };
+        let leading_action_index = match pick {
+            Some(MenuPick::Leading(index)) => Some(index),
+            _ => None,
+        };
+        let output = TaskBarOutput {
+            response: shown.output.response,
+            hide: pick == Some(MenuPick::Hide),
+            leading_action: leading_action_index.is_some(),
+            leading_action_index,
+            rect,
+            closed: shown.output.closed.is_some(),
+        };
         match shown.inner {
             Some(bar) => Inner { output, inner: bar.inner, settle: bar.settle },
             None => Inner { output, inner: None, settle: None },
@@ -546,6 +592,8 @@ fn layer_overlay(held: &TaskBarPlace, hang: Option<&Hung>, area: Rect, movable: 
     // its members and slides over the anchor, inside the area, instead of showing an empty surface.
     let mut hung = Place::anchored(Anchor::Rect(hang.rect), hang.side, hang.align).flipping_across().covering_anchor();
     if movable {
+        // The offset, zero before a move, keeps the move here: the layer follows its anchor instead of staying where it
+        // was dropped.
         hung = hung.offset(held.offset_in().unwrap_or(Vec2::ZERO));
     }
     overlay.place(match hang.clear {

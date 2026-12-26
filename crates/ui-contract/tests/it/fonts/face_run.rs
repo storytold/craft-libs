@@ -83,7 +83,7 @@ fn font_of(shape: &TextShape) -> FontId {
 }
 
 /// Frames until the run is drawn in a family of its own, not the interface's.
-fn until_in_face(frames: &mut Frames, text: &'static str, size: f32, loads: &Arc<AtomicUsize>) -> TextShape {
+pub(super) fn until_in_face(frames: &mut Frames, text: &'static str, size: f32, loads: &Arc<AtomicUsize>) -> TextShape {
     for _ in 0..FRAMES_TO_FACE {
         let shape = frame(frames, text, size, loads);
         if font_of(&shape).family != FontFamily::Proportional {

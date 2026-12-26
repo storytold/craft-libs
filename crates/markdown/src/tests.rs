@@ -978,3 +978,107 @@ fn a_quoted_items_further_paragraph_keeps_the_list() {
     let html = craft_html::doc::export(&d);
     assert_eq!(html.matches("<ol").count(), 1, "one list: {html}");
 }
+
+/// A quoted list item's further paragraph after a sublist was joined to the sublist's last item.
+/// It is a paragraph of the item it is written in, and stays one when written and read again.
+#[test]
+fn a_quoted_items_paragraph_after_a_sublist_stays_in_its_item() {
+    let shape = |d: &Document| {
+        let paras = d.body.iter().filter_map(|b| b.as_para());
+        paras.map(|p| (p.text.clone(), p.props.numbering.map(|n| n.level), p.props.list_item, p.props.style.clone())).collect::<Vec<_>>()
+    };
+    let md = "> 1. Parent\n>     - Child\n>\n>       Its\n>\n>    More\\\n>    lines\n>\n>    Last\n>\n> 2. Next\n\nAfter\n";
+    let d = import(md);
+    let quote = |text: &str, level: Option<u8>, item: Option<u8>| (text.to_string(), level, item, Some("Quote".to_string()));
+    let expected = [
+        quote("Parent", Some(0), None),
+        quote("Child", Some(1), None),
+        quote("Its", None, Some(1)),
+        quote("More\nlines", None, Some(0)),
+        quote("Last", None, Some(0)),
+        quote("Next", Some(0), None),
+        ("After".to_string(), None, None, None),
+    ];
+    assert_eq!(shape(&d), expected);
+    let written = export(&d);
+    assert_eq!(written.trim_end(), md.trim_end());
+    assert_eq!(shape(&import(&written)), expected, "{written}");
+    let html = craft_html::doc::export(&d);
+    let quoted = "<blockquote><p>More<br>lines</p><p>Last</p></blockquote></li>\n<li>Next</li></ol>";
+    assert!(html.contains(&format!("<li>Child<blockquote><p>Its</p></blockquote></li></ul>{quoted}")), "{html}");
+}
+
+/// A quote in a list item was joined to the paragraph before it, a sublist's included. It stays a
+/// quote in its item, read and written, and the list goes on after it.
+#[test]
+fn a_quote_in_a_list_item_stays_a_quote_in_it() {
+    let md = "1. One\n\n   > a\\\n   > b\n   >\n   > more\n\n2. Two\n    - Sub\n\n   > c\n\n3. Three\n";
+    let d = import(md);
+    let quotes = |d: &Document| {
+        let quoted = d.body.iter().filter_map(|b| b.as_para()).filter(|p| p.props.style.as_deref() == Some("Quote"));
+        quoted.map(|p| (p.text.clone(), p.props.numbering.is_some(), p.props.list_item)).collect::<Vec<_>>()
+    };
+    let expected = ["a\nb", "more", "c"].map(|text| (text.to_string(), false, Some(0)));
+    assert_eq!(quotes(&d), expected);
+    let written = export(&d);
+    assert_eq!(written.trim_end(), md.trim_end());
+    assert_eq!(quotes(&import(&written)), expected, "{written}");
+    let html = craft_html::doc::export(&d);
+    assert!(html.contains("<li>One<blockquote><p>a<br>b</p><p>more</p></blockquote></li>\n<li>Two<ul>"), "{html}");
+    assert!(html.contains("</ul><blockquote><p>c</p></blockquote></li>\n<li>Three</li></ol>"), "{html}");
+    // Code or a heading after it isn't the quote's text.
+    for (after, text) in [("```\n   x\n   y\n   ```", "x\ny"), ("# x", "x"), ("# x\n\n   ```\n   y\n   z\n   ```", "x\ny\nz")] {
+        let d = import(&format!("1. One\n\n   > a\n\n   {after}\n\n2. Two\n"));
+        assert_eq!(quotes(&d), [("a".to_string(), false, Some(0))], "{after}");
+        let rest: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).skip(2).map(|p| (p.text.as_str(), p.props.list_item)).collect();
+        assert_eq!(rest, [(text, Some(0)), ("Two", None)], "{after}");
+        assert!(export(&d).contains("\n2. Two"), "{after}");
+    }
+}
+
+/// Whether a further paragraph's quote is around the list or in the item is for its own item to
+/// say, not for a sublist's item before it.
+#[test]
+fn a_quote_after_a_quoted_sublist_is_in_its_own_item() {
+    let para = |text: &str, kind: Kind, list: Option<u8>| {
+        let mut p = Para::new(kind);
+        p.push_text(text, &Fmt::default());
+        p.list = list.map(|level| ListInfo { ordered: level == 0, level, ..Default::default() });
+        if list.is_none() {
+            p.item = Some(0);
+            p.spacing.left = Some(36.0);
+        }
+        FBlock::Para(p)
+    };
+    let blocks = vec![para("One", Kind::Normal, Some(0)), para("Sub", Kind::Quote, Some(1)), para("More", Kind::Quote, None)];
+    let d = model::to_doc(&model::Flow { blocks, ..Default::default() });
+    let md = export(&d);
+    assert!(md.ends_with("- Sub\n\n   > More\n"), "{md}");
+    let html = craft_html::doc::export(&d);
+    assert!(html.contains("</ul><blockquote><p>More</p></blockquote></li></ol>"), "{html}");
+}
+
+/// Each unclosed `<!--` searched the rest of its paragraph for `-->` (wordcraft#5417):
+/// quadratic on a paragraph of openers, also after a comment that did close.
+#[test]
+fn a_paragraph_of_unclosed_comment_openers_parses_in_linear_time() {
+    let text_of = |out: Vec<Inline>| out.into_iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t) } else { None }).collect::<String>();
+    for before in ["", "a <!-- b --> c "] {
+        let work_for = |n: usize| {
+            let openers = "<!--".repeat(n);
+            let (out, work) = with_work(|| inl(&format!("{before}{openers}")));
+            assert_eq!(text_of(out), format!("{}{openers}", before.replace("<!-- b -->", "")), "unclosed openers stay text");
+            work
+        };
+        // Eight times the openers is about eight to eleven times the work (the tag scan's window
+        // is cut short near the end); a search of the rest of the text per opener makes it 40.
+        let (small, large) = (work_for(2_000), work_for(16_000));
+        assert!(large <= 16 * small, "{small} then {large} bytes read for 8x the openers, after {before:?}");
+    }
+    // A comment that closes still goes, before or after an unclosed opener, and the shortest
+    // forms read as before.
+    assert_eq!(text_of(inl("a <!-- b --> c <!-- d")), "a  c <!-- d");
+    assert_eq!(text_of(inl("a <!-- b <!-- c --> d")), "a  d");
+    assert_eq!(text_of(inl("a <!-->b--> c")), "a  c");
+    assert_eq!(text_of(inl("a <!---> c")), "a <!---> c");
+}

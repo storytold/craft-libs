@@ -19,6 +19,34 @@ fn toggled(fixture: &Fixture, label: &str) -> Option<Mixed<bool>> {
     fixture.tree().toggled_of(target.node)
 }
 
+/// The app's reason for refusing OK still shows after a refused list, which leaves the page; a taken list ends it.
+#[trial]
+fn a_refused_list_leaves_the_page_and_the_shown_refusal_of_ok() {
+    let dialog = Rc::new(RefCell::new(ParagraphDialog::new(ParagraphFormat::default()).word(true).held_ok()));
+    let shown = Rc::clone(&dialog);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(30);
+    let ctx = fixture.ctx().clone();
+    assert!(dialog.borrow_mut().confirm(&ctx).is_none(), "a held OK files its answer");
+    assert!(dialog.borrow_mut().take_ok().is_some());
+    dialog.borrow_mut().answer_ok(Err("Not allowed".into()));
+    fixture.idle(4);
+    assert!(fixture.by_label("Not allowed").is_some(), "the refusal is shown");
+    let before = dialog.borrow().json_fields();
+    let page = serde_json::to_value(ParagraphTab::LineAndPageBreaks).expect("a page's name");
+    let list = [("tab", page), ("noSuchField", serde_json::json!(1))].map(|(field, value)| (field.to_owned(), value));
+    let refused = dialog.borrow_mut().set_json_fields(&ctx, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    fixture.idle(4);
+    assert_eq!(dialog.borrow().json_fields(), before);
+    assert!(fixture.by_label("Not allowed").is_some(), "the refusal is still shown");
+    assert_eq!(dialog.borrow_mut().set_json_fields(&ctx, &list[..1]), Ok(()));
+    fixture.idle(4);
+    assert!(fixture.by_label("Not allowed").is_none(), "a taken list ends the refusal");
+}
+
 #[trial]
 fn word_paragraph_tabs_leave_mixed_boxes_unset_until_clicked() {
     let format = ParagraphFormat { breaks: Some(LineBreakOptions::default()), asian: Some(AsianTypography::default()), ..ParagraphFormat::default() };
@@ -134,9 +162,12 @@ fn paragraph_fields_stay_inside_the_controls_in_a_measured_container() {
     let group = fixture.by_label("Paragraph").expect("the controls' group is shown").rect;
     assert!(group.width() >= WIDTH - EDGE, "the controls span the {WIDTH} pt room: {group:?}");
     for label in ["Indent left margin", "Indent right margin", "Indent first line", "Add space before paragraph", "Add space after paragraph"] {
-        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
-        assert!(group.expand(EDGE).contains_rect(field), "{label} {field:?} is inside the controls {group:?}");
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        assert!(group.expand(EDGE).contains_rect(field.rect), "{label} {:?} is inside the controls {group:?}", field.rect);
+        let chevron = craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), field.node.into(), craft_behavior::PartKey::new("presets"));
+        assert!(chevron.is_none(), "{label} has no empty preset dropdown");
     }
+    assert!(fixture.by_label("Presets").is_none(), "the empty preset buttons are also absent from accessibility");
 }
 
 /// The host's rows between the alignment rows and the indents count in the controls' measured height: a container
@@ -206,5 +237,36 @@ fn changing_the_edit_target_drops_an_unfinished_value_in_every_paragraph_number_
 
         fixture.key(Key::A, Modifiers::COMMAND).type_text("3+1").key(Key::Enter, Modifiers::NONE).settle();
         assert_eq!(edits.borrow().iter().map(|(at, _)| *at).collect::<Vec<_>>(), [1], "{label}: a value typed for the new target commits to it");
+    }
+}
+
+/// storytold/photocraft#31462: the space fields take negative values and stop a typed value where the indents do.
+#[trial]
+fn the_space_fields_take_negative_values_down_to_the_indent_limit() {
+    use craft_text::ui::character::ParagraphChange;
+    use egui::{Key, Modifiers};
+
+    let values = ParagraphValues { start_indent: Some(0.0), space_before: Some(0.0), space_after: Some(0.0), ..ParagraphValues::default() };
+    let edits: Rc<RefCell<Vec<ParagraphChange>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&edits);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = ParagraphControls::new("Paragraph", &values).show(ui);
+        sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().copied()));
+    });
+    fixture.room(Vec2::new(402.0, 1200.0)).settle();
+    let mut typed = |label: &str, text: &str| {
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        edits.borrow_mut().clear();
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+        match edits.borrow().last() {
+            Some(ParagraphChange::StartIndent(points) | ParagraphChange::SpaceBefore(points) | ParagraphChange::SpaceAfter(points)) => *points,
+            other => panic!("{label} commits {text}: {other:?}"),
+        }
+    };
+    for label in ["Add space before paragraph", "Add space after paragraph"] {
+        assert_eq!(typed(label, "-10"), -10.0, "{label} keeps a negative value as typed");
+        for beyond in ["-5000", "5000"] {
+            assert_eq!(typed(label, beyond), typed("Indent left margin", beyond), "{label} stops {beyond} where the indent does");
+        }
     }
 }

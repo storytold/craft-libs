@@ -1,13 +1,12 @@
 //! `AlignBar`: the Align and Distribute controls of the Move tool's options bar. A pattern over `BarItems`: two
-//! sections of four buttons ([`AlignAction::BAR`]), then the six edge and centre distribute commands, which sit in
-//! the "More" menu only. The menu lists every item in item order with a rule between sections.
+//! sections of four buttons ([`AlignAction::BAR`]), then "More", which opens a panel of icons in two headed groups: the
+//! six align commands and the six edge and centre distribute commands.
 
-use super::items::{BarItem, BarItems, MoreMenu};
+use super::items::{BarItem, BarItems, PanelGroup};
 use super::words::BarWords;
 use crate::contract::{NoValue, Outcome, Props as _, Show as _};
-use crate::runtime::env::Env;
+use crate::runtime::env::{Env, Label};
 use crate::style::GlyphRole;
-use craft_behavior::fit::FitKeep;
 use egui::{Response, Ui};
 
 #[cfg(feature = "suite")]
@@ -92,6 +91,27 @@ impl AlignAction {
         AlignAction::DistributeHorizontally,
         AlignAction::DistributeVertically,
     ];
+
+    /// The action's button on the bar and in its panel: named, as its tooltip shows it, in sentence case.
+    fn button(self, words: &BarWords) -> BarItem {
+        let name: &Label = match self {
+            AlignAction::AlignLeftEdges => &words.align_left_edges,
+            AlignAction::AlignHorizontalCenters => &words.align_horizontal_centers,
+            AlignAction::AlignRightEdges => &words.align_right_edges,
+            AlignAction::AlignTopEdges => &words.align_top_edges,
+            AlignAction::AlignVerticalCenters => &words.align_vertical_centers,
+            AlignAction::AlignBottomEdges => &words.align_bottom_edges,
+            AlignAction::DistributeTopEdges => &words.distribute_top_edges,
+            AlignAction::DistributeVerticalCenters => &words.distribute_vertical_centers,
+            AlignAction::DistributeBottomEdges => &words.distribute_bottom_edges,
+            AlignAction::DistributeLeftEdges => &words.distribute_left_edges,
+            AlignAction::DistributeHorizontalCenters => &words.distribute_horizontal_centers,
+            AlignAction::DistributeRightEdges => &words.distribute_right_edges,
+            AlignAction::DistributeHorizontally => &words.distribute_horizontally,
+            AlignAction::DistributeVertically => &words.distribute_vertically,
+        };
+        BarItem::new(self).label(name.clone())
+    }
 }
 
 /// What the bar reports.
@@ -111,8 +131,8 @@ impl Outcome for AlignBarOutput {
 }
 
 /// The two sections of four align and distribute buttons, then the menu button, shown as children of a `Bar`. The
-/// remaining six distribute commands are in the menu only. The buttons show their icons at the tool size
-/// (`GlyphRole::Tool`).
+/// menu button opens a panel of icons: the six align commands, then the six edge and centre distribute commands.
+/// Each is named in sentence case. The buttons show their icons at the tool size (`GlyphRole::Tool`).
 #[derive(crate::contract::Pattern)]
 pub struct AlignBar {}
 
@@ -124,14 +144,17 @@ impl AlignBar {
 
     /// Shows the bar. Each command's enabled state is the app's command state.
     pub fn show(self, ui: &mut Ui) -> AlignBarOutput {
-        let name = Env::of(ui).words::<BarWords>().align_bar.clone();
-        // `BAR` already holds two of the eight distribute commands, so the menu-only tail is the first six.
+        let words = Env::of(ui).words::<BarWords>();
         let buttons = AlignAction::BAR
             .into_iter()
             .enumerate()
-            .flat_map(|(section, row)| row.into_iter().map(move |action| BarItem::new(action).section(section as _)));
-        let menu_only = AlignAction::DISTRIBUTE[..6].iter().copied().map(|action| BarItem::new(action).section(2).keep(FitKeep::Menu));
-        let response = BarItems::new(buttons.chain(menu_only).collect()).label(name).more(MoreMenu::Every).glyphs(GlyphRole::Tool).show(ui).response;
+            .flat_map(|(section, row)| row.map(|action| action.button(&words).section(section as _)))
+            .collect();
+        let group =
+            |heading: &Label, actions: &[AlignAction]| PanelGroup::new(heading.clone(), actions.iter().map(|action| action.button(&words)).collect());
+        // `BAR` holds the last two of the eight distribute commands; the panel has the other six.
+        let panel = vec![group(&words.align_group, &AlignAction::ALIGN), group(&words.distribute_group, &AlignAction::DISTRIBUTE[..6])];
+        let response = BarItems::new(buttons).label(words.align_bar.clone()).panel(panel).glyphs(GlyphRole::Tool).show(ui).response;
         AlignBarOutput { response }
     }
 }

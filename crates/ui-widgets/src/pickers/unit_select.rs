@@ -91,10 +91,16 @@ pub struct UnitSelect<'a> {
     /// The number field is one number cell wide at every sizing, and the select takes the room after it.
     #[prop]
     cell_number: bool,
+    /// The target of the number field's edit ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
     /// The number field takes no typed decimal separator ([`NumberField::refuse_typed_decimal`]); pasted text keeps its
     /// separator. Off by default.
     #[prop]
     refuse_typed_decimal: bool,
+    /// The number field refuses a typed or pasted letter that none of its unit spellings has
+    /// ([`NumberCodec::refuse_letters_but_units`]): "12 cm" still types, a `q` never reaches the text. Off by default.
+    #[prop]
+    refuse_letters: bool,
     /// The unit child's event of this pass, kept from `paint` to `finish`.
     unit_event: EditEvents<UnitKind>,
     /// The number child's range alert of this pass, kept from `paint` to `finish`.
@@ -113,15 +119,29 @@ impl<'a> UnitSelect<'a> {
             unit_label: None,
             number_enabled: None,
             cell_number: false,
+            edit_target: None,
             refuse_typed_decimal: false,
+            refuse_letters: false,
             unit_event: EditEvents::new(),
             out_of_range: None,
         }
         .label(label)
     }
 
+    /// Identifies the target of the number field's edit ([`NumberField::edit_target`]): changing the key discards a
+    /// value typed and not yet committed, with the field's editor Undo history.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
+    }
+
     fn number(&self, name: Label, value: Mixed<Option<f64>>, kind: Option<(UnitKind, &Units)>) -> NumberField<'static> {
         let field = NumberField::new(name, Bind::given(value));
+        let field = match self.edit_target {
+            Some(target) => field.edit_target(target),
+            None => field,
+        };
         let field = match self.number_enabled {
             Some(on) => field.enabled(on),
             None => field,
@@ -132,8 +152,12 @@ impl<'a> UnitSelect<'a> {
         };
         let field = if self.refuse_typed_decimal { field.refuse_typed_decimal(true) } else { field };
         match kind {
-            Some((kind, units)) => field.codec(NumberCodec::new(units.reader(Some(kind)), *kind.decimals().end())).step(kind.step()),
-            None => field,
+            Some((kind, units)) => {
+                let codec = NumberCodec::new(units.reader(Some(kind)), *kind.decimals().end());
+                let codec = if self.refuse_letters { codec.refuse_letters_but_units() } else { codec };
+                field.codec(codec).step(kind.step())
+            }
+            None => field.refuse_letters(self.refuse_letters),
         }
     }
 

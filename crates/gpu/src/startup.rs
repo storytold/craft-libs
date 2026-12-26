@@ -11,14 +11,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use egui_wgpu::wgpu;
 
 pub mod probe;
+#[cfg(any(test, all(windows, not(target_arch = "x86"))))]
+mod windows;
 
 /// One graphics start-up configuration.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
-    /// The platform's usual choice ([`crate::configure`]).
+    /// The platform's first choice.
     Default,
     /// DirectX 12 only.
     Dx12,
+    /// Hardware OpenGL, tested separately from DirectX to isolate driver crashes.
+    #[cfg(any(test, all(windows, not(target_arch = "x86"))))]
+    OpenGl,
     /// The low-power GPU.
     LowPower,
     /// A software rasterizer.
@@ -26,11 +31,13 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// The mode's name: `default`, `dx12`, `low-power` or `software`.
+    /// The mode's name in the saved state and on the command line.
     pub fn name(self) -> &'static str {
         match self {
             Self::Default => "default",
             Self::Dx12 => "dx12",
+            #[cfg(any(test, all(windows, not(target_arch = "x86"))))]
+            Self::OpenGl => "opengl",
             Self::LowPower => "low-power",
             Self::Software => "software",
         }
@@ -43,7 +50,10 @@ impl Mode {
 }
 
 /// The modes this platform steps through, from the first choice down.
-#[cfg(windows)]
+#[cfg(all(windows, not(target_arch = "x86")))]
+pub const LADDER: &[Mode] = &[Mode::Default, Mode::Dx12, Mode::OpenGl, Mode::Software];
+/// Keep the 32-bit GL default: DX12 pipeline creation fails there.
+#[cfg(all(windows, target_arch = "x86"))]
 pub const LADDER: &[Mode] = &[Mode::Default, Mode::Dx12, Mode::Software];
 /// The modes this platform steps through, from the first choice down.
 #[cfg(target_os = "macos")]
@@ -52,14 +62,20 @@ pub const LADDER: &[Mode] = &[Mode::Default];
 #[cfg(not(any(windows, target_os = "macos")))]
 pub const LADDER: &[Mode] = &[Mode::Default, Mode::LowPower, Mode::Software];
 
-/// Applies `mode` to `setup`: `Default` is [`crate::configure`]; the fallback modes restrict to their safe backends and
-/// run the same indirect-validation rule and DirectX 12 shader compiler.
+/// Apply the same policy to the test child and the window. On 64-bit Windows
+/// only the final automatic mode may use a software adapter.
 pub fn apply(setup: &mut egui_wgpu::WgpuSetupCreateNew, mode: Mode) {
     if mode != Mode::Default {
         crate::device::configure_indirect_validation(setup);
     }
     match mode {
+        #[cfg(all(windows, not(target_arch = "x86")))]
+        Mode::Default | Mode::Dx12 | Mode::OpenGl => windows::configure(setup, mode, wgpu::Backends::from_env()),
+        #[cfg(not(all(windows, not(target_arch = "x86"))))]
         Mode::Default => crate::device::configure(setup),
+        #[cfg(all(test, not(all(windows, not(target_arch = "x86")))))]
+        Mode::OpenGl => windows::configure(setup, mode, None),
+        #[cfg(not(all(windows, not(target_arch = "x86"))))]
         Mode::Dx12 => {
             crate::device::configure_dx12_compiler(setup);
             setup.instance_descriptor.backends = wgpu::Backends::DX12;
@@ -254,11 +270,20 @@ static NEXT_ATTEMPT: AtomicU32 = AtomicU32::new(0);
 /// This launch's graphics mode and its files in the data folder.
 #[derive(Debug)]
 pub struct Start {
+    /// A backend selected by the user must not change on a window creation error.
+    explicit_backend: bool,
+    /// Keep the launch profile for a later window-only failure after a successful probe.
+    #[cfg(all(windows, not(target_arch = "x86")))]
+    child_args: Option<Vec<OsString>>,
+    /// A saved or requested GL candidate is unsafe to expose before the probe succeeds.
+    #[cfg(all(windows, not(target_arch = "x86")))]
+    gl_verified: bool,
     /// [`STATE_FILE`]; `None` without a data folder or with `WGPU_BACKEND` set.
     state: Option<PathBuf>,
     /// This start's attempt file (with `state`).
     attempt: Option<PathBuf>,
-    mode: Mode,
+    /// Saved or requested mode. Use `mode()` for the window and its crash marker.
+    candidate: Mode,
     version: &'static str,
     /// [`Self::reset_to_default`] was used: a later [`Self::confirm`] must not save this mode over it.
     reset: Arc<AtomicBool>,
@@ -285,7 +310,19 @@ impl Start {
         let forced = forced.map(|m| if LADDER.contains(&m) { m } else { first });
         let reset = Arc::new(AtomicBool::new(false));
         let Some(dir) = data_dir.filter(|_| !explicit_backend) else {
-            return Self { state: None, attempt: None, mode: forced.unwrap_or(Mode::Default), reset, failed: Vec::new(), version };
+            return Self {
+                explicit_backend,
+                #[cfg(all(windows, not(target_arch = "x86")))]
+                child_args: None,
+                #[cfg(all(windows, not(target_arch = "x86")))]
+                gl_verified: false,
+                state: None,
+                attempt: None,
+                candidate: forced.unwrap_or(Mode::Default),
+                reset,
+                failed: Vec::new(),
+                version,
+            };
         };
         let state = dir.join(STATE_FILE);
         let attempts_dir = dir.join(ATTEMPTS_DIR);
@@ -326,7 +363,19 @@ impl Start {
         {
             log::warn!("can't write {file}: {e}");
         }
-        let start = Self { state: Some(state), attempt: None, mode: next.mode, reset, failed: Vec::new(), version };
+        let start = Self {
+            explicit_backend,
+            #[cfg(all(windows, not(target_arch = "x86")))]
+            child_args: None,
+            #[cfg(all(windows, not(target_arch = "x86")))]
+            gl_verified: false,
+            state: Some(state),
+            attempt: None,
+            candidate: next.mode,
+            reset,
+            failed: Vec::new(),
+            version,
+        };
         start.with_new_attempt(&attempts_dir, now, pid)
     }
 
@@ -334,16 +383,21 @@ impl Start {
     fn with_new_attempt(mut self, dir: &Path, now: u64, pid: u32) -> Self {
         let n = NEXT_ATTEMPT.fetch_add(1, Ordering::Relaxed);
         let path = dir.join(format!("{pid}-{n}.json"));
-        match write_atomic(&path, &attempt_json(self.mode, now)) {
+        match write_atomic(&path, &attempt_json(self.mode(), now)) {
             Ok(()) => self.attempt = Some(path),
             Err(e) => log::warn!("can't write {}: {e}", path.display()),
         }
         self
     }
 
-    /// The mode selected for this launch.
+    /// The mode safe to apply to the window. Until [`probe::choose`] verifies a
+    /// Windows GL candidate, callers that skip probing get software instead.
     pub fn mode(&self) -> Mode {
-        self.mode
+        #[cfg(all(windows, not(target_arch = "x86")))]
+        if self.candidate == Mode::OpenGl && !self.gl_verified && !self.explicit_backend {
+            return Mode::Software;
+        }
+        self.candidate
     }
 
     /// The modes this process tried that failed, each with its error ([`Self::step_down`]).
@@ -364,34 +418,76 @@ impl Start {
 
     /// Running in a fallback mode, i.e. not the platform default.
     pub fn degraded(&self) -> bool {
-        self.mode != Mode::Default
+        self.mode() != Mode::Default
     }
 
     /// Move on after the start-up error wgpu reported (`error`) to the next mode this process has
     /// not tried (`next_untried`); `false` when every mode has failed. The error is certain, so
     /// the next mode is saved at once.
     pub fn step_down(&mut self, error: &str) -> bool {
-        self.failed.push((self.mode, error.to_string()));
+        self.step_down_with(
+            error,
+            #[cfg(all(windows, not(target_arch = "x86")))]
+            probe::check_opengl,
+        )
+    }
+
+    fn step_down_with(
+        &mut self,
+        error: &str,
+        #[cfg(all(windows, not(target_arch = "x86")))] check_opengl: impl FnOnce(Option<&[OsString]>) -> Result<(), String>,
+    ) -> bool {
+        let current = self.mode();
+        self.failed.push((current, error.to_string()));
+        if cfg!(all(windows, not(target_arch = "x86"))) && self.explicit_backend {
+            return false;
+        }
         let tried: Vec<Mode> = self.failed.iter().map(|(m, _)| *m).collect();
-        let Some(next) = next_untried(LADDER, self.mode, &tried) else {
+        let Some(next) = next_untried(LADDER, current, &tried) else {
             return false;
         };
-        log::warn!("graphics mode {} failed to start; trying {}", self.mode.name(), next.name());
+        // The headless probe can pass and the real surface still fail. Don't
+        // load an untested OpenGL driver into the window process on retry.
+        #[cfg(all(windows, not(target_arch = "x86")))]
+        if next == Mode::OpenGl
+            && let Err(reason) = check_opengl(self.child_args.as_deref())
+        {
+            self.add_failure(next, &reason);
+            let Some(next) = next_untried(LADDER, next, &tried) else { return false };
+            self.switch_to(next);
+            return true;
+        }
+        log::warn!("graphics mode {} failed to start; trying {}", current.name(), next.name());
         self.switch_to(next);
+        #[cfg(all(windows, not(target_arch = "x86")))]
+        if next == Mode::OpenGl {
+            probe::accept_retry(self);
+        }
         true
     }
 
-    /// Start in `next` instead, and save it at once with a new attempt file.
+    /// Activate a mode after selection. Verifying a saved GL candidate changes
+    /// the window's attempt from software to GL without clearing past failures.
     pub(super) fn switch_to(&mut self, next: Mode) {
-        self.mode = next;
+        let changed = self.candidate != next;
+        if !changed && self.mode() == next {
+            return;
+        }
+        self.candidate = next;
+        #[cfg(all(windows, not(target_arch = "x86")))]
+        {
+            self.gl_verified = next == Mode::OpenGl;
+        }
         if let Some(state) = self.state.clone() {
-            self.save(&state, Saved { mode: next, failures: 0 });
+            if changed {
+                self.save(&state, Saved { mode: next, failures: 0 });
+            }
             if let Some(old) = self.attempt.take() {
                 remove_quietly(&old);
                 if let Some(dir) = old.parent() {
                     let n = NEXT_ATTEMPT.fetch_add(1, Ordering::Relaxed);
                     let path = dir.join(format!("{}-{n}.json", std::process::id()));
-                    let path = match write_atomic(&path, &attempt_json(self.mode, unix_now())) {
+                    let path = match write_atomic(&path, &attempt_json(self.mode(), unix_now())) {
                         Ok(()) => Some(path),
                         Err(e) => {
                             log::warn!("can't write {}: {e}", path.display());
@@ -414,7 +510,7 @@ impl Start {
         if self.reset.load(Ordering::Relaxed) {
             return;
         }
-        let ok = Saved { mode: self.mode, failures: 0 };
+        let ok = Saved { mode: self.mode(), failures: 0 };
         if read_small(state).and_then(|t| parse_state(&t)) != Some(ok) {
             self.save(state, ok);
         }
@@ -428,7 +524,7 @@ impl Start {
         }
         // Nor was it a hang.
         if let Some(dir) = self.folder() {
-            probe::close_record(dir, self.mode);
+            probe::close_record(dir, self.mode());
         }
     }
 
@@ -475,7 +571,7 @@ impl Start {
         let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).map(Ok).unwrap_or_else(std::env::current_exe);
         match exe.and_then(|exe| {
             before_spawn();
-            spawn(exe, relaunch_args(std::env::args_os().skip(1), self.mode))
+            spawn(exe, relaunch_args(std::env::args_os().skip(1), self.mode()))
         }) {
             Ok(status) => Some(status.code().unwrap_or(1)),
             Err(e) => {

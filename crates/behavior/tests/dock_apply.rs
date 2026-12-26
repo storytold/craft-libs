@@ -7,6 +7,7 @@ use craft_behavior::dock::{
     node_at,
 };
 use emath::{Rect, pos2, vec2};
+use std::sync::Arc;
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
@@ -169,6 +170,46 @@ fn only_a_replacement_changes_the_live_generation() {
     assert!(!live.layout().contains(&1), "the switch back shows the edited essentials");
     let loaded: Workspace<u32> = serde_json::from_str(&serde_json::to_string(&live).unwrap()).unwrap();
     assert_eq!(loaded, live, "the generation is not saved and not part of equality");
+}
+
+/// Restoring the sizes of resizes brings back each one, those the user never set included, and keeps the edits made
+/// beside them and the generation.
+#[test]
+fn restored_sizes_keep_the_other_edits() {
+    let accordion = Node::stack(vec![StackEntry::new(21), StackEntry::new(22)]);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.2), accordion, docked().root.unwrap());
+    let start = Workspace::new(Layout::new(Some(root), docked().floating));
+    let resizes = [
+        Action::resize_stack(21, Some(75.0)),
+        Action::resize_group(22, Some(85.0)),
+        Action::resize_group(2, Some(140.0)),
+        Action::resize_flyout_height(2, Some(210.0)),
+        Action::resize_flyout_width(2, Some(220.0)),
+        Action::move_flyout_top(2, Some(30.0)),
+        Action::resize_column(2, 250.0),
+        Action::resize_iconic(2, Some(60.0)),
+        Action::set_column_steps(5, 2),
+    ];
+    let mut kept = start.clone();
+    kept.apply_all([Action::activate(2), Action::resize_group(4, Some(90.0))], false, allow).unwrap();
+    for resize in &resizes {
+        let mut resized = kept.clone();
+        resized.apply(resize.clone(), false, allow).unwrap();
+        assert_ne!(resized, kept, "{resize:?} changes the workspace");
+        resized.restore_sizes(&start, std::slice::from_ref(resize));
+        assert_eq!(resized, kept, "{resize:?} goes back alone");
+    }
+    let mut resized = kept.clone();
+    resized.apply_all(resizes.clone(), false, allow).unwrap();
+    let generation = resized.generation();
+    resized.restore_sizes(&start, &resizes);
+    assert_eq!(resized, kept);
+    assert_eq!(resized.generation(), generation, "it is an edit");
+
+    let revision = resized.revision();
+    resized.restore_sizes(&start, &[Action::activate(3), Action::resize_group(99, None), Action::resize_column(6, 300.0)]);
+    assert_eq!(resized, kept, "other actions, missing panels and the width of a floating window are skipped");
+    assert_eq!(resized.revision(), revision, "nothing was written");
 }
 
 /// Under `UntilSaved` only the current workspace's edit is kept; Save Changes on a built-in saves an override that
@@ -767,6 +808,13 @@ fn every_workspace_mutator_moves_the_revision() {
         workspace.forget_hidden(|panel| *panel == 5);
         assert_ne!(workspace.revision(), revision, "`forget_hidden` moves the revision by itself");
     });
+    moves("restore_sizes", &|workspace| {
+        let (start, resize) = (workspace.clone(), Action::resize_group(2, Some(140.0)));
+        workspace.apply(resize.clone(), false, allow).unwrap();
+        let revision = workspace.revision();
+        workspace.restore_sizes(&start, &[resize]);
+        assert_ne!(workspace.revision(), revision, "`restore_sizes` moves the revision by itself");
+    });
     walked.sort_unstable();
     assert_eq!(walked, mutating_methods(include_str!("../src/dock/workspace.rs")), "every `&mut self` method of `Workspace` is walked");
 
@@ -986,4 +1034,109 @@ fn showing_a_panel_with_set_visible_still_leaves_a_collapsed_column_closed() {
     workspace.set_visible(2, true, None, false, allow).unwrap();
     assert!(column_of(workspace.layout(), 2).iconic, "the column stays collapsed");
     assert_eq!(front(workspace.layout(), 2), 2, "the tab is selected");
+}
+
+#[test]
+fn native_actions_record_restores_but_failed_transactions_keep_the_revision() {
+    use craft_behavior::placement::Placement;
+    let mut layout = Layout::new(None, vec![Floating::single(101, vec![1u32], 0, window())]);
+    let before = layout.clone();
+    let revision = layout.floating[0].native_revision();
+    let receipt = before.floating[0].native_source().watch(0);
+    layout.apply(Action::set_native(1, Some(Placement::new([300.0, 400.0], 1.0)))).unwrap();
+    assert!(!receipt.accepted(), "a layout action leaves reports outstanding until installation");
+    let mut live = Arc::new(Workspace::new(before.clone()));
+    Workspace::install(&mut live, Arc::new(Workspace::new(layout.clone())));
+    assert!(receipt.accepted(), "a snapshot observes the replacement when the workspace is installed");
+    layout.apply(Action::set_native(1, None)).unwrap();
+    assert_eq!(layout, before, "a restore preserves layout equality");
+    assert_ne!(layout.floating[0].native_revision(), revision, "actions remain distinguishable after a restore");
+    let snapshot = layout.clone();
+    let receipt = snapshot.floating[0].native_source().watch(0);
+    assert!(layout.apply_all([Action::set_native(1, None), Action::set_native(999, None)], |_| Permissions::ALL).is_err());
+    assert!(!receipt.accepted(), "a rejected layout batch leaves the snapshot untouched");
+    let mut workspace = Workspace::new(layout);
+    let revision = workspace.layout().floating[0].native_revision();
+    assert!(workspace.apply_all([Action::set_native(1, None), Action::set_native(999, None)], false, |_| Permissions::ALL).is_err());
+    assert_eq!(workspace.layout().floating[0].native_revision(), revision, "a failed batch acknowledges no actions");
+    assert!(!receipt.accepted(), "a rejected workspace batch leaves the snapshot untouched");
+    let saved = serde_json::to_string(&workspace).unwrap();
+    let loaded: Workspace<u32> = serde_json::from_str(&saved).unwrap();
+    assert_eq!(loaded, workspace, "the transient revision changes no saved layout");
+}
+
+#[test]
+fn reidentified_float_has_independent_native_report_receipts() {
+    let first = Floating::single(101, vec![1u32], 0, window());
+    let same = first.clone().with_id(first.id);
+    let mut second = first.clone().with_id(102);
+    second.column = Floating::single(102, vec![2], 0, window()).column;
+    let mut third = second.clone();
+    third.id = 103;
+    third.column = Floating::single(103, vec![3], 0, window()).column;
+    let first_receipt = first.native_source().watch(0);
+    let same_receipt = same.native_source().watch(0);
+    let second_receipt = second.native_source().watch(0);
+    let third_receipt = third.native_source().watch(0);
+    let mut live = Arc::new(Workspace::new(Layout::new(None, vec![first, second, third])));
+    let mut candidate = Arc::clone(&live);
+    assert!(Arc::make_mut(&mut candidate).apply(Action::set_native(999, None), false, allow).is_err());
+    Workspace::install(&mut live, candidate);
+    assert!(!first_receipt.accepted() && !second_receipt.accepted(), "a rejected edit supersedes neither window");
+
+    let mut candidate = Arc::clone(&live);
+    Arc::make_mut(&mut candidate).apply(Action::set_native(1, None), false, allow).unwrap();
+    Workspace::install(&mut live, candidate);
+    assert!(first_receipt.accepted() && same_receipt.accepted(), "same-window snapshots observe installation");
+    assert!(!second_receipt.accepted(), "the second window still has its own outstanding report");
+    let mut candidate = Arc::clone(&live);
+    Arc::make_mut(&mut candidate).apply(Action::set_native(2, None), false, allow).unwrap();
+    Workspace::install(&mut live, candidate);
+    assert!(second_receipt.accepted() && !third_receipt.accepted(), "writing an ID directly also separates the receipts");
+
+    let mut layout = live.layout().clone();
+    layout.floating[2].native = Some(craft_behavior::placement::Placement::new([300.0, 400.0], 1.0));
+    Workspace::install(&mut live, Arc::new(Workspace::new(layout)));
+    assert!(third_receipt.accepted(), "installing a direct placement edit acknowledges its window's report");
+}
+
+#[test]
+fn copies_of_a_workspace_in_two_dock_areas_keep_separate_native_report_receipts() {
+    use craft_behavior::placement::Placement;
+    let (first_dock, second_dock) = (11, 22);
+    let shared = Workspace::new(Layout::new(None, vec![Floating::single(101, vec![1u32], 0, window())]));
+    let (first, second) = (Arc::new(shared.clone()), Arc::new(shared));
+    let first_receipt = first.layout().floating[0].native_source().watch(first_dock);
+    let second_receipt = second.layout().floating[0].native_source().watch(second_dock);
+    let snapshot_receipt = Workspace::clone(&first).layout().floating[0].native_source().watch(first_dock);
+
+    let mut candidate = Arc::clone(&first);
+    assert!(Arc::make_mut(&mut candidate).apply(Action::set_native(999, None), false, allow).is_err());
+    first.acknowledge_native_changes(&candidate, Some(first_dock));
+    assert!(!first_receipt.accepted() && !second_receipt.accepted(), "an unchanged placement supersedes no report");
+
+    let mut candidate = Arc::clone(&first);
+    Arc::make_mut(&mut candidate).apply(Action::set_native(1, Some(Placement::new([300.0, 400.0], 1.0))), false, allow).unwrap();
+    first.acknowledge_native_changes(&candidate, Some(first_dock));
+    assert!(first_receipt.accepted(), "the installing area's report is acknowledged");
+    assert!(snapshot_receipt.accepted(), "a snapshot of the same area shares its receipt");
+    assert!(!second_receipt.accepted(), "the other area's report on its own copy stays outstanding");
+
+    let mut candidate = Arc::clone(&second);
+    Arc::make_mut(&mut candidate).apply(Action::set_native(1, Some(Placement::new([300.0, 400.0], 1.0))), false, allow).unwrap();
+    let mut live = Arc::clone(&second);
+    Workspace::install(&mut live, candidate);
+    assert!(second_receipt.accepted(), "an installation without an area acknowledges every area's report");
+}
+
+/// A panel floated to a rect with no size floats there: a window that fits its content takes only its place from the
+/// rect (`PanelSpec::float_fits_content`). An inverted rect is still refused.
+#[test]
+fn a_panel_floats_at_a_place_with_no_size_and_not_at_an_inverted_rect() {
+    let mut layout = docked();
+    layout.apply(Action::move_panel(4, Target::float(rect(200.0, 150.0, 0.0, 0.0)))).unwrap();
+    assert!(floats(&layout, 4), "the panel floats at the place");
+    layout.validate().unwrap();
+    let mut inverted = docked();
+    assert_eq!(inverted.apply(Action::move_panel(4, Target::float(rect(200.0, 150.0, -1.0, 10.0)))), Err(DockError::InvalidGeometry));
 }

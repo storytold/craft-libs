@@ -2,7 +2,7 @@ use crate::startup::*;
 use egui_wgpu::wgpu::{self, Backends};
 use std::path::{Path, PathBuf};
 
-const WINDOWS: &[Mode] = &[Mode::Default, Mode::Dx12, Mode::Software];
+const WINDOWS: &[Mode] = &[Mode::Default, Mode::Dx12, Mode::OpenGl, Mode::Software];
 const LINUX: &[Mode] = &[Mode::Default, Mode::LowPower, Mode::Software];
 const MACOS: &[Mode] = &[Mode::Default];
 
@@ -24,7 +24,8 @@ fn no_mode_validates_indirect_calls() {
 fn fallback_modes_leave_out_the_crashing_backends() {
     let mut dx = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     apply(&mut dx, Mode::Dx12);
-    assert!(!dx.instance_descriptor.backends.intersects(Backends::GL | Backends::VULKAN));
+    let expected = if cfg!(all(windows, not(target_arch = "x86"))) { Backends::from_env().unwrap_or(Backends::DX12) } else { Backends::DX12 };
+    assert_eq!(dx.instance_descriptor.backends, expected);
     let mut soft = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     apply(&mut soft, Mode::Software);
     if cfg!(windows) {
@@ -80,7 +81,8 @@ fn two_failed_starts_in_a_row_move_on_to_the_next_mode_and_keep_it() {
     assert_eq!(mode_after(None, &[dead(Mode::Default)], WINDOWS), (Mode::Default, 1, false));
     // the second in a row moves on: DX12, then software
     assert_eq!(mode_after(saved(Mode::Default, 1), &[dead(Mode::Default)], WINDOWS), (Mode::Dx12, 0, true));
-    assert_eq!(mode_after(saved(Mode::Dx12, 1), &[dead(Mode::Dx12)], WINDOWS), (Mode::Software, 0, true));
+    assert_eq!(mode_after(saved(Mode::Dx12, 1), &[dead(Mode::Dx12)], WINDOWS), (Mode::OpenGl, 0, true));
+    assert_eq!(mode_after(saved(Mode::OpenGl, 1), &[dead(Mode::OpenGl)], WINDOWS), (Mode::Software, 0, true));
     // on Linux the integrated GPU comes before software
     assert_eq!(mode_after(saved(Mode::Default, 1), &[dead(Mode::Default)], LINUX), (Mode::LowPower, 0, true));
     assert_eq!(mode_after(saved(Mode::LowPower, 1), &[dead(Mode::LowPower)], LINUX), (Mode::Software, 0, true));
@@ -331,7 +333,10 @@ fn an_explicit_backend_leaves_the_data_folder_alone() {
     let mut start = Start::begin_at(Some(&dir), true, None, NOW, 90, "test");
     assert_eq!(start.mode(), Mode::Default);
     start.confirm();
-    let _ = start.step_down("test failure");
+    let changed = start.step_down("test failure");
+    if cfg!(all(windows, not(target_arch = "x86"))) {
+        assert!(!changed, "a failed explicit backend must not fall through to another API");
+    }
     assert_eq!(start.reset_to_default(), Ok(()));
     assert_eq!(state_of(&dir), saved(last, 1));
     assert_eq!(attempt_files(&dir), 0);
@@ -344,11 +349,22 @@ fn an_explicit_backend_leaves_the_data_folder_alone() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(all(windows, not(target_arch = "x86")))]
+#[test]
+fn step_down_without_a_child_context_skips_untested_opengl() {
+    let mut start = Start::begin_at(None, false, Some(Mode::Dx12), NOW, ME, "test");
+    assert!(start.step_down("window creation failed"));
+    assert_eq!(start.mode(), Mode::Software);
+    assert_eq!(start.failed().iter().map(|(mode, _)| *mode).collect::<Vec<_>>(), [Mode::Dx12, Mode::OpenGl]);
+}
+
 #[test]
 fn step_down_walks_the_ladder_and_saves_each_mode_at_once() {
     let dir = temp_dir("step");
     let mut start = launch(&dir, ME, NOW);
-    for expected in LADDER.iter().skip(1) {
+    // Without probe::choose, only modes safe to try in the window process are eligible.
+    let available = LADDER.iter().filter(|mode| **mode != Mode::OpenGl);
+    for expected in available.skip(1) {
         assert!(start.step_down("test failure"));
         assert_eq!(start.mode(), *expected);
         assert_eq!(state_of(&dir), saved(*expected, 0));

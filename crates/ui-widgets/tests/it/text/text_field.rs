@@ -3,11 +3,13 @@
 //! the form around it, and a focused number field or range still takes it.
 
 use craft_behavior::PartKey;
+use craft_host::target::Os;
 use craft_ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::{NumberField, TextField};
-use egui::{Id, Key, Modifiers, Rect, Ui, Vec2};
+use craft_ui_contract::testing::input;
+use egui::{Event, Id, Key, Modifiers, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -51,6 +53,58 @@ fn a_reporting_field_takes_backspace_only_while_empty() {
     fixture.key(Key::Backspace, Modifiers::NONE).settle();
     assert_eq!(reports.get(), 1, "the ordinary field reports nothing");
     assert!(left.get(), "the ordinary field leaves the empty Backspace intent");
+}
+
+/// A value the host sets over typing starts the field's Undo history again at the host's text, whether the typing had
+/// rested or was still too fresh for the widget to have recorded it: Undo and Redo do not bring the typed text back.
+#[trial]
+fn an_ordinary_text_field_starts_a_new_undo_history_at_a_host_refresh() {
+    for rest in [2.0, 0.0] {
+        let text = Rc::new(RefCell::new("starting note".to_owned()));
+        let shown = text.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            TextField::new("Note", Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Note").expect("the note field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("typed note").advance(rest).settle();
+        assert_eq!(&*text.borrow(), "typed note");
+
+        *text.borrow_mut() = "host refresh".to_owned();
+        fixture.settle().advance(2.0).settle();
+        assert_eq!(&*text.borrow(), "host refresh", "the host's value shows");
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        assert_eq!(&*text.borrow(), "host refresh", "Undo does not bring the typed text back (rest {rest})");
+        fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+        assert_eq!(&*text.borrow(), "host refresh", "nor does Redo (rest {rest})");
+
+        // Typing after the refresh is the field's to undo, back to the host's text.
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("later note").advance(2.0).settle();
+        assert_eq!(&*text.borrow(), "later note");
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        assert_eq!(&*text.borrow(), "host refresh", "Undo steps back to the text the new history starts at (rest {rest})");
+    }
+}
+
+/// With nothing typed there is nothing of the field's to keep: Undo does not put the host's old value back.
+#[trial]
+fn a_host_refresh_of_an_untyped_text_field_leaves_nothing_to_undo() {
+    let text = Rc::new(RefCell::new("starting note".to_owned()));
+    let shown = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Note", Bind::bound(&mut *shown.borrow_mut())).show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Note").expect("the note field");
+    fixture.click(&field).advance(2.0).settle();
+    *text.borrow_mut() = "host refresh".to_owned();
+    fixture.advance(2.0).settle();
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(&*text.borrow(), "host refresh", "Undo does not put back the text the host replaced");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("later note").advance(2.0).settle();
+    assert_eq!(&*text.borrow(), "later note");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(&*text.borrow(), "host refresh", "Undo steps back through typing made after the refresh");
 }
 
 /// Half a point: rects compared across passes may round apart by that much.
@@ -732,7 +786,7 @@ fn a_bound_caret_moves_the_caret_and_follows_it() {
     let mut fixture = Fixture::new(move |ui| {
         let mut at = bound.get();
         let mut held = shown.borrow_mut();
-        let field = TextField::new("Notes", Bind::bound(&mut *held)).lines(2).max_lines(2).caret(Bind::bound(&mut at));
+        let field = TextField::new("Notes", Bind::bound(&mut *held)).lines(2).max_lines(2).tab_inserts(true).caret(Bind::bound(&mut at));
         seen.set(field.show(ui).response.rect);
         drop(held);
         bound.set(at);
@@ -768,6 +822,89 @@ fn a_bound_caret_moves_the_caret_and_follows_it() {
     fixture.key(Key::ArrowRight, Modifiers::NONE);
     fixture.idle(2);
     assert_eq!(caret.get(), 4, "the user's caret move past the two-byte \"é\" writes its byte offset back");
+
+    // Tab still inserts into a field that keeps the arrows.
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(*text.borrow(), "aXé\t\nb\nc\nd\ne\nf", "Tab inserts a tab at the caret and changes nothing else");
+    assert_eq!(caret.get(), 5, "the caret advances past the inserted tab");
+
+    // Page keys move the caret to the framework editor's ends and change no text.
+    let before = text.borrow().clone();
+    fixture.key(Key::PageDown, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(caret.get(), text.borrow().len(), "PageDown moves the caret to the end");
+    let field = rect.get();
+    let last = run_with(&fixture, "\nf");
+    assert!(last.bottom() <= field.bottom() + SNAP, "PageDown scrolls the last line into view: {last:?} in {field:?}");
+    fixture.key(Key::PageUp, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(caret.get(), 0, "PageUp moves the caret to the start");
+    let first = run_with(&fixture, "aX");
+    assert!(first.top() >= field.top() - SNAP, "PageUp scrolls the first line into view: {first:?} in {field:?}");
+    assert_eq!(*text.borrow(), before, "the Page keys change no text");
+
+    // A Page keeps its place among the pass's other caret keys: a caret move before it is erased by the
+    // Page, and the last Page in one pass wins.
+    fixture.frame(vec![input::key_press(Key::ArrowLeft, Modifiers::NONE), input::key_press(Key::PageDown, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(caret.get(), text.borrow().len(), "PageDown after ArrowLeft ends at the text end, not one character before");
+
+    fixture.frame(vec![input::key_press(Key::PageDown, Modifiers::NONE), input::key_press(Key::PageUp, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(caret.get(), 0, "the last Page in one pass wins");
+
+    fixture.frame(vec![input::key_press(Key::PageDown, Modifiers::NONE), input::key_press(Key::ArrowLeft, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(caret.get(), text.borrow().len() - 1, "an arrow after a Page continues from the Page's end");
+
+    fixture.frame(vec![input::key_press(Key::ArrowRight, Modifiers::NONE), input::key_press(Key::PageUp, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(caret.get(), 0, "PageUp after ArrowRight ends at the text start, not one character in");
+    assert_eq!(*text.borrow(), before, "the Page keys and arrows change no text");
+
+    // A modified Page belongs to the app or the framework, not to the field.
+    fixture.key(Key::PageDown, Modifiers::COMMAND);
+    fixture.idle(2);
+    assert_eq!(caret.get(), 0, "a modified PageDown leaves the caret alone");
+
+    // The modifier's release can follow the Page in the same pass, so the pass reports no modifier held while the
+    // Page's own event still carries one: that Page was modified, whatever the frame reports.
+    fixture.frame(vec![input::key_press(Key::PageDown, Modifiers::COMMAND), Event::ModifiersChanged(Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(caret.get(), 0, "a PageDown event carrying Cmd leaves the caret alone when the pass reports no modifier");
+
+    // The modifier can go down after the Page in the same pass: the Page's own event still carries none,
+    // so the field moves the caret even though the frame now reports Shift.
+    fixture.frame(vec![input::key_press(Key::PageDown, Modifiers::NONE), Event::ModifiersChanged(Modifiers::SHIFT)]);
+    fixture.idle(2);
+    assert_eq!(caret.get(), text.borrow().len(), "a plain PageDown moves to the end when Shift goes down after it");
+}
+
+#[trial]
+fn page_keys_reach_the_text_bounds_on_macos() {
+    let text = Rc::new(RefCell::new("a\nb\nc".to_owned()));
+    let caret = Rc::new(Cell::new(0usize));
+    let (shown, bound) = (text.clone(), caret.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut at = bound.get();
+        let mut held = shown.borrow_mut();
+        TextField::new("Notes", Bind::bound(&mut *held)).lines(2).caret(Bind::bound(&mut at)).show(ui);
+        drop(held);
+        bound.set(at);
+    });
+    fixture.os(Os::Mac);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+
+    fixture.key(Key::PageDown, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(caret.get(), text.borrow().len(), "PageDown reaches the end on macOS");
+
+    fixture.key(Key::PageUp, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(caret.get(), 0, "PageUp reaches the start on macOS");
 }
 
 /// The clear part empties the field in the pass that takes its click: the field's node reads empty after that one pass,
@@ -1146,6 +1283,25 @@ fn an_inline_field_paints_no_box_until_it_holds_focus() {
     assert!(boxed(FieldLook::Normal, false), "a normal field paints its box");
     assert!(!boxed(FieldLook::Inline, false), "an inline field paints no box at rest");
     assert!(boxed(FieldLook::Inline, true), "a focused inline field shows its edge");
+}
+
+/// Replacement spends only the selected UTF-16 units and leaves both suffix and caret intact.
+#[trial]
+fn utf16_budget_preserves_selected_replacement_and_caret() {
+    let text = Rc::new(RefCell::new("abTAIL".to_owned()));
+    let value = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Name", Bind::bound(&mut *value.borrow_mut())).max_utf16_units(6).show(ui);
+    });
+    fixture.settle().key(Key::Tab, Modifiers::NONE).key(Key::Home, Modifiers::NONE);
+    fixture.key(Key::ArrowRight, Modifiers::NONE).key(Key::ArrowRight, Modifiers::NONE);
+    fixture.key(Key::ArrowRight, Modifiers::SHIFT).key(Key::ArrowRight, Modifiers::SHIFT);
+    fixture.frame(vec![egui::Event::Paste("😀Z".to_owned())]);
+    assert_eq!(&*text.borrow(), "ab😀IL");
+    fixture.type_text("Q");
+    assert_eq!(&*text.borrow(), "ab😀IL");
+    fixture.key(Key::Backspace, Modifiers::NONE).type_text("x");
+    assert_eq!(&*text.borrow(), "abxIL");
 }
 
 /// Selected text in a field lies on the theme's selected-text fill, the one the editor, notes and tables read, and the

@@ -165,6 +165,8 @@ impl<'a> Body<'a> {
             let letter = words.grid_label.fill(&[("label", channel.label)]);
             let letter: &str = &letter;
             let rule = ChannelRule::in_scope(ui, model, channel);
+            let typed_decimals = rule.kept_decimals();
+            let whole = typed_decimals == Some(0);
             let value = f64::from(values.values[i]);
             let step = rule.step;
             // The unit is the field's kind (typed units, decimals) and its text stands after the field.
@@ -178,16 +180,28 @@ impl<'a> Body<'a> {
             // through the number fields' value column) start at one x, their units after them; the content-sized row
             // keeps the field from stretching to the cell, which the hex field spans.
             Row::new().show(ui, |ui, _| {
-                let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(Label::from(letter.to_owned()))));
+                let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(Label::from(letter.to_owned())))).scrub(true);
                 let edit = Field::new(name.clone()).side(side).sizing(Sizing::Content).show(ui, |ui, _| {
                     let field = NumberField::new(name.clone(), Bind::given(pass.shows(Some(value))))
+                        .scrub_by_label()
                         .range(rule.range.clone())
                         .round_trip_f32(rule.round_trip_f32)
                         .step(rule.step)
-                        .stepper(move |from: f64, notches: i32, scale: f64| from + f64::from(notches) * step * scale)
+                        .stepper(move |from: f64, notches: i32, scale: f64| {
+                            let size = if whole { (step * scale).max(1.0) } else { step * scale };
+                            let next = from + f64::from(notches) * size;
+                            if !whole || notches == 0 {
+                                next
+                            } else if notches > 0 {
+                                next.floor()
+                            } else {
+                                next.ceil()
+                            }
+                        })
                         .unit_placement(UnitPlacement::After)
                         .sizing(Sizing::Content);
-                    let field = match rule.kept_decimals() {
+                    let field = if whole { field.whole_scalar_values() } else { field };
+                    let field = match typed_decimals {
                         Some(decimals) => field.commit_typed(true).whole_steps().commit_decimals(decimals).max_decimals(decimals),
                         None => {
                             let decimals = usize::from(rule.decimals);
