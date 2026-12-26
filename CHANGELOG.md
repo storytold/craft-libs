@@ -290,6 +290,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Clock` has a new method `date` with a default, and `AccountConfig` has the new fields `generate_timeout` and
   `made_picture_timeout`.
 
+### craft-suite-account: a token refresh does not undo a sign-out that was cut short
+
+- `Store::discard` writes the account's tombstone to the list before it removes the token, and takes the row off the list
+  after that. When the app ended in between, or the list could not be written, a token refresh that was under way stored
+  its token and signed the account in again. It now gets `Error::StaleGeneration`. The next sign-in or `discard` clears
+  up the row that was left.
+- When the keychain refuses the sign-out, the list is put back, and the account and its refreshes go on as before.
+- `Accounts::locate` answers `Located::Tombstoned` for a row that has a tombstone at its generation or a later one. It
+  answered `Located::Active`.
+- `migrate::adopt` stores the token of the session file for such a row when its own is gone, and leaves the accounts in
+  use as they are.
+
 ### craft-suite-account: a portable folder and the installed apps keep separate sign-ins
 
 - A portable folder (`ArtCraftSuite`), and a folder `ARTCRAFT_SUITE_DIR` names, has its own keychain entries, which the

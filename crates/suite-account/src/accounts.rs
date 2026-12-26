@@ -73,10 +73,11 @@ pub struct Tombstone {
 /// Where [`Accounts::locate`] found (or didn't find) an id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Located<'a> {
-    /// A row is on the list.
+    /// A row is on the list, and no removal of it has started.
     Active(&'a Account),
-    /// No row, but a tombstone: the account was removed and holds this generation. A write against
-    /// it is stale, never [`crate::Error::Unknown`]; see [`crate::Store::update_token`].
+    /// A tombstone: the account was removed and holds this generation. Its row can still be on the
+    /// list when the removal was cut short. A write against it is stale, never
+    /// [`crate::Error::Unknown`]; see [`crate::Store::update_token`].
     Tombstoned(u32),
     /// Neither. This handle has never been on this list.
     Unknown,
@@ -104,7 +105,8 @@ pub struct Accounts {
     /// [`Accounts::current_for_service`] says what a service without an entry answers.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub active_by_service: BTreeMap<String, String>,
-    /// Removed accounts, holding the generation they reached. See [`Tombstone`].
+    /// Removed accounts, holding the generation they reached. See [`Tombstone`]. The row of a removal
+    /// that was cut short can still be in `accounts`; see [`Accounts::locate`].
     #[serde(default)]
     pub tombstones: Vec<Tombstone>,
 }
@@ -129,14 +131,35 @@ impl Accounts {
     /// [`crate::Store::update_token`] needs to answer a write with the right error: a stale
     /// generation against a row that is still there, a stale generation against one that was
     /// removed, or a handle that was never on this list at all.
+    ///
+    /// A row with a tombstone at its generation or past it is one whose removal was cut short, and
+    /// answers as removed. A sign-in drops the tombstone.
     pub fn locate(&self, id: &str) -> Located<'_> {
-        match self.get(id) {
-            Some(account) => Located::Active(account),
-            None => match self.tombstone_generation(id) {
-                Some(generation) => Located::Tombstoned(generation),
-                None => Located::Unknown,
-            },
+        match (self.get(id), self.tombstone_generation(id)) {
+            (Some(account), Some(removed)) if removed >= account.generation => Located::Tombstoned(removed),
+            (Some(account), _) => Located::Active(account),
+            (None, Some(removed)) => Located::Tombstoned(removed),
+            (None, None) => Located::Unknown,
         }
+    }
+
+    /// Whether the account's row is on the list with its removal started.
+    pub(crate) fn is_leaving(&self, id: &str) -> bool {
+        self.get(id).is_some() && matches!(self.locate(id), Located::Tombstoned(_))
+    }
+
+    /// The account's row, at the generation it had before a removal of it started.
+    ///
+    /// While a removal waits for the keychain, the row is at the generation of its tombstone. The list
+    /// is put back when the keychain refuses, and the next change then reaches that generation again.
+    /// A caller that is handed the account with its token therefore gets the earlier one. A refresh
+    /// made against it is stale unless the list is put back.
+    pub(crate) fn settled(&self, id: &str) -> Option<Account> {
+        let mut account = self.get(id)?.clone();
+        if self.is_leaving(id) {
+            account.generation = account.generation.saturating_sub(1);
+        }
+        Some(account)
     }
 
     /// The active account, when one is named and still on the list.
@@ -256,6 +279,13 @@ impl Accounts {
         self.choose(&id);
     }
 
+    /// Ends the removal of an account whose row is still on the list, with a new row in its place. The
+    /// accounts in use stay as they are, as in [`Accounts::refresh_in_place`].
+    pub(crate) fn put_back(&mut self, account: Account) {
+        self.tombstones.retain(|t| t.id != account.id);
+        self.refresh_in_place(&account.id.clone(), account);
+    }
+
     /// Replaces an active row's content without touching which account is current, overall or at
     /// its service.
     ///
@@ -292,7 +322,7 @@ impl Accounts {
     /// Wrapping past it would hand out a small number again. A stale caller's check against that
     /// small number would then pass. Monotonic generations exist to rule that out.
     pub fn remove_with_tombstone(&mut self, id: &str, generation: u32) -> Result<(), Error> {
-        let bumped = generation.checked_add(1).ok_or_else(|| Error::GenerationExhausted(id.to_owned()))?;
+        self.bury(id, generation)?;
         self.settle_services();
         let service = self.get(id).map(|a| a.service.clone());
         self.accounts.retain(|a| a.id != id);
@@ -300,6 +330,21 @@ impl Accounts {
         if self.active.as_deref() == Some(id) {
             let next = service.and_then(|service| self.current_for_service(&service)).map(|a| a.id.clone());
             self.active = next.or_else(|| self.active.take());
+        }
+        Ok(())
+    }
+
+    /// Leaves the tombstone of a removal that starts, with the row still on the list. Every refresh of
+    /// the account is stale from then on. See [`Accounts::locate`].
+    ///
+    /// The row moves to the tombstone's generation. A build that does not look at the tombstone of a
+    /// listed account then refuses a refresh from before the removal too.
+    ///
+    /// Refuses as [`Accounts::remove_with_tombstone`] does, and then changes nothing.
+    pub(crate) fn bury(&mut self, id: &str, generation: u32) -> Result<(), Error> {
+        let bumped = generation.checked_add(1).ok_or_else(|| Error::GenerationExhausted(id.to_owned()))?;
+        for account in self.accounts.iter_mut().filter(|a| a.id == id) {
+            account.generation = bumped;
         }
         match self.tombstones.iter_mut().find(|t| t.id == id) {
             Some(existing) => existing.generation = bumped,
@@ -471,7 +516,22 @@ pub fn write(path: &Path, accounts: &Accounts) -> Result<(), Error> {
 /// A caller that also changes the keychain calls this first and [`write_encoded`] after it. A list
 /// that is refused then leaves the keychain as it was.
 pub(crate) fn encode(path: &Path, accounts: &Accounts) -> Result<Vec<u8>, Error> {
-    let json = serde_json::to_vec_pretty(accounts).map_err(|e| Error::Malformed(e.to_string()))?;
+    capped(path, serde_json::to_vec_pretty(accounts))
+}
+
+/// [`encode`] for a list that [`Accounts::bury`] was called on for `id`, which holds more than the one
+/// that was read. When it is too large, the line breaks go, and then the tombstone. The row's new
+/// generation still makes a refresh from before the removal stale.
+pub(crate) fn encode_leaving(path: &Path, mut accounts: Accounts, id: &str) -> Result<Vec<u8>, Error> {
+    encode(path, &accounts).or_else(|_| capped(path, serde_json::to_vec(&accounts))).or_else(|_| {
+        accounts.tombstones.retain(|t| t.id != id);
+        capped(path, serde_json::to_vec(&accounts))
+    })
+}
+
+/// `json`, unless it is past `MAX_BYTES`.
+fn capped(path: &Path, json: serde_json::Result<Vec<u8>>) -> Result<Vec<u8>, Error> {
+    let json = json.map_err(|e| Error::Malformed(e.to_string()))?;
     if json.len() as u64 > MAX_BYTES {
         return Err(Error::Malformed(format!(
             "the account list would be {} bytes, too large to write; {} would reject it unread",

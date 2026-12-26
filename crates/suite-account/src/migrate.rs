@@ -161,9 +161,11 @@ pub fn adopt<S: TokenStore>(store: &Store<S>, path: &Path, now: i64) -> Result<A
     }
     let service = accounts::normalise(&legacy.service);
     let id = accounts::handle(&service, &legacy.user);
-    let listed = match store.accounts()?.get(&id).cloned() {
+    // The account's row, and whether its sign-out has started and not finished.
+    let row = || store.accounts().map(|list| (list.get(&id).cloned(), list.is_leaving(&id)));
+    let (listed, leaving) = match row()? {
         // A sign-in can have landed since the list was read, and its row is the one to look at.
-        None if store.has_token(&id)? => store.accounts()?.get(&id).cloned(),
+        (None, _) if store.has_token(&id)? => row()?,
         listed => listed,
     };
     // The store never hands out the token of a row that fails this check, so the file may hold the
@@ -174,7 +176,10 @@ pub fn adopt<S: TokenStore>(store: &Store<S>, path: &Path, now: i64) -> Result<A
     let existing = match listed {
         // `has_token` is also true for a token that is only in the entry of an earlier build, which
         // the installed applications can remove. `keeps_token` copies that one first.
-        Some(listed) if store.keeps_token(&listed)? => store.accounts()?.get(&id).cloned(),
+        Some(listed) if store.keeps_token(&listed)? => store.accounts()?.settled(&id),
+        // A sign-out that was cut short after it removed the token left the row, and a refresh of it
+        // is refused.
+        Some(listed) if leaving => Some(store.sign_in_again(&listed, &legacy.token, now)?),
         // A listed account whose entry is gone or is not a token gets the file's token. It is not a
         // sign-in: the accounts in use stay as the person chose them. The generation is from before
         // the keychain was read, so a sign-in that has landed since is not overwritten.

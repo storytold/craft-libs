@@ -97,10 +97,13 @@
 //!   entry rather than minting a new one. A concurrent [`Store::discard`] for the same handle runs
 //!   either before the lock is taken or after it is released, so the row this call reports `Ok`
 //!   for has its token in place the moment it lands.
-//! * [`Store::discard`] removes the keychain entry and writes the list's tombstone under the same
-//!   lock hold. A crash between them leaves a row on the list with no entry behind it; `shared()`
-//!   already reads that as nobody signed in, and the next sign-in for that account tidies the row
-//!   up.
+//! * [`Store::discard`] writes the list's tombstone, removes the keychain entry and then takes the row
+//!   off the list, under the same lock hold. A crash after the entry is removed, or a list write the
+//!   disk refuses there, leaves a row on the list with no entry behind it; `shared()` already reads
+//!   that as nobody signed in, and the next sign-in or discard for that account tidies the row up. The
+//!   tombstone beside the row makes a refresh that was in flight stale, so it does not store a token
+//!   for that row. A crash before the entry is removed leaves the session usable until its token
+//!   expires.
 //! * [`Store::update_token`] checks the account's generation once, unlocked, purely to reject an
 //!   already-stale caller cheaply before it ever takes the lock. The keychain write itself
 //!   happens only under the lock, in the generation re-check's own success arm, immediately
@@ -400,7 +403,7 @@ impl<S: TokenStore> Store<S> {
     /// own sign-in.
     pub fn shared(&self) -> Shared {
         match self.accounts() {
-            Ok(list) => self.offer(list.current()),
+            Ok(list) => self.offer(&list, list.current()),
             Err(Error::Isolated) => Shared::None,
             Err(e) => {
                 log::warn!("the suite account list could not be read: {e}");
@@ -418,12 +421,13 @@ impl<S: TokenStore> Store<S> {
     /// [`Error::InvalidAccount`]. An isolated store has nothing to offer.
     pub fn shared_for_service(&self, service: &str) -> Result<Shared, Error> {
         accounts::validate_service(service)?;
-        Ok(self.offer(self.accounts()?.current_for_service(service)))
+        let list = self.accounts()?;
+        Ok(self.offer(&list, list.current_for_service(service)))
     }
 
     /// The answer for one account on the list, with its token when this process may hand it back.
-    fn offer(&self, account: Option<&Account>) -> Shared {
-        let Some(account) = account.cloned() else { return Shared::None };
+    fn offer(&self, list: &Accounts, account: Option<&Account>) -> Shared {
+        let Some(account) = account.and_then(|account| list.settled(&account.id)) else { return Shared::None };
         // The row comes from a plain JSON file. Nothing in `accounts::read` checks the address or
         // that `id` still hashes from `service` and `user`. A caller that presents the token to
         // `account.service` would otherwise send it wherever that file names, including a plain
@@ -458,7 +462,7 @@ impl<S: TokenStore> Store<S> {
     /// with, whichever service that was before. [`Store::sign_in_for_service`] leaves an
     /// application that calls [`Store::shared`] at the service it was using.
     pub fn sign_in(&self, new: &NewAccount, token: &Secret, now: i64) -> Result<Account, Error> {
-        self.record_sign_in(new, token, now, Accounts::put)
+        self.record_sign_in(new, token, now, Accounts::put, None)
     }
 
     /// Records a sign-in for one service only: [`Store::sign_in`], with every other service left
@@ -476,11 +480,33 @@ impl<S: TokenStore> Store<S> {
         if new.user.trim().is_empty() {
             return Err(Error::InvalidAccount("the sign-in does not say whose account it is".to_owned()));
         }
-        self.record_sign_in(new, token, now, Accounts::put_for_service)
+        self.record_sign_in(new, token, now, Accounts::put_for_service, None)
     }
 
-    /// The shared part of the two sign-ins. `put` adds the row and picks what it becomes current for.
-    fn record_sign_in(&self, new: &NewAccount, token: &Secret, now: i64, put: fn(&mut Accounts, Account)) -> Result<Account, Error> {
+    /// Signs in again to the account whose row `left` a sign-out that was cut short left on the list.
+    /// The row's details and the accounts in use stay. Anything that has changed the account since
+    /// makes it [`Error::StaleGeneration`], and nothing is written.
+    pub(crate) fn sign_in_again(&self, left: &Account, token: &Secret, now: i64) -> Result<Account, Error> {
+        let new = NewAccount {
+            service: left.service.clone(),
+            user: left.user.clone(),
+            display: left.display.clone(),
+            email: left.email.clone(),
+            linked: left.linked,
+        };
+        self.record_sign_in(&new, token, now, Accounts::put_back, Some(left.generation))
+    }
+
+    /// The shared part of the sign-ins. `put` adds the row and picks what it becomes current for.
+    /// `left` is the generation the row must have, with its removal started ([`Store::sign_in_again`]).
+    fn record_sign_in(
+        &self,
+        new: &NewAccount,
+        token: &Secret,
+        now: i64,
+        put: fn(&mut Accounts, Account),
+        left: Option<u32>,
+    ) -> Result<Account, Error> {
         self.usable()?;
         let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
         let path = paths::file(dir);
@@ -506,14 +532,19 @@ impl<S: TokenStore> Store<S> {
             // A fresh generation, continuing past whatever this handle last reached, whether that
             // was an active row (a sign-in replacing it) or a tombstone (a removal, per RFC-0025
             // lifecycle guarantee 2: generations are monotonic across removal and re-add, never
-            // restarting at 0). Either way a write made against the generation this handle held a
-            // moment ago is now stale. See [`Account::generation`].
-            let generation = match &existing {
-                Some(account) => account.generation.checked_add(1).ok_or_else(|| Error::GenerationExhausted(id.clone()))?,
-                None => match list.tombstone_generation(&id) {
-                    Some(generation) => generation.checked_add(1).ok_or_else(|| Error::GenerationExhausted(id.clone()))?,
-                    None => 0,
-                },
+            // restarting at 0), or both after a sign-out that was cut short. Either way a write made
+            // against the generation this handle held a moment ago is now stale. See
+            // [`Account::generation`].
+            let row = existing.as_ref().map(|a| a.generation);
+            let last = row.max(list.tombstone_generation(&id));
+            if let Some(expected) = left
+                && !(row == left && list.is_leaving(&id))
+            {
+                return Err(Error::StaleGeneration { id: id.clone(), expected, current: last.unwrap_or(expected) });
+            }
+            let generation = match last {
+                Some(generation) => generation.checked_add(1).ok_or_else(|| Error::GenerationExhausted(id.clone()))?,
+                None => 0,
             };
             let account = Account {
                 id: id.clone(),
@@ -574,8 +605,12 @@ impl<S: TokenStore> Store<S> {
         let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
         let path = paths::file(dir);
 
-        match accounts::read(&path)?.locate(id) {
+        let list = accounts::read(&path)?;
+        match list.locate(id) {
             accounts::Located::Active(account) if account.generation == expected_generation => {}
+            // A sign-out that is under way, or was cut short. The account stays signed in when the
+            // keychain refuses it, so the check under the lock decides.
+            accounts::Located::Tombstoned(_) if list.is_leaving(id) => {}
             accounts::Located::Active(account) => {
                 return Err(Error::StaleGeneration { id: id.to_owned(), expected: expected_generation, current: account.generation });
             }
@@ -691,29 +726,54 @@ impl<S: TokenStore> Store<S> {
     /// A list that cannot be read or would be too large to write, and an account at the highest
     /// generation, refuse the call before the keychain is touched. The entry is never removed
     /// without the tombstone being ready to write. [`Store::forget`] still clears the entry then.
+    ///
+    /// The list is written twice: the tombstone before the keychain is touched, and the row goes after.
+    /// When the keychain refuses, the list is put back and the account stays signed in. When the
+    /// second write fails, the row stays with no token behind it. A refresh is then
+    /// [`Error::StaleGeneration`], and calling this again removes the row.
     pub fn discard(&self, id: &str) -> Result<(), Error> {
         let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
         let path = paths::file(dir);
         lock::with_lock(&path, || {
             let mut list = accounts::read(&path)?;
-            if let Some(account) = list.get(id).cloned() {
-                list.remove_with_tombstone(id, account.generation)?;
+            if let Some(generation) = list.settled(id).map(|account| account.generation) {
+                let before = accounts::read_capped(&path, "an account list")?.unwrap_or_default();
+                let mut leaving = list.clone();
+                leaving.bury(id, generation)?;
+                let leaving = accounts::encode_leaving(&path, leaving, id)?;
+                list.remove_with_tombstone(id, generation)?;
                 let json = accounts::encode(&path, &list)?;
-                match OwnEntries::read(dir)? {
+                let own = OwnEntries::read(dir)?;
+                // For a refusal that leaves the account its token: the account stays signed in, so its
+                // refreshes have to go on working.
+                let stays = |why: Error| {
+                    if let Err(e) = accounts::write_encoded(&path, &before) {
+                        log::warn!("an account that could not be signed out needs a new sign-in once its token expires: {e}");
+                    }
+                    why
+                };
+                // The tombstone is written before the keychain is touched. If the call ends before the
+                // row is gone, a refresh of the session that was signed out is then stale, and cannot
+                // store its token again.
+                accounts::write_encoded(&path, &leaving).map_err(stays)?;
+                match own {
                     Some(mut own) => {
                         let user = own.user(id);
                         if own.is_from_earlier_build(id) {
                             // First the note, or a sign-out cut short here would leave the earlier
                             // token to be copied again. A keychain that refuses it leaves the account
                             // signed in, here and on every other computer.
-                            self.tokens.put(&user, &own_entries::cleared()).map_err(Error::Keychain)?;
+                            self.tokens.put(&user, &own_entries::cleared()).map_err(|why| stays(Error::Keychain(why)))?;
                             own.signed_out(dir, id)?;
+                            // The token is gone, so a refusal here leaves the tombstone.
+                            self.tokens.remove(&user).map_err(Error::Keychain)?;
+                        } else {
+                            self.tokens.remove(&user).map_err(|why| stays(Error::Keychain(why)))?;
                         }
-                        self.tokens.remove(&user).map_err(Error::Keychain)?;
                     }
                     // The folder has no entry of its own yet, and the others' stays.
                     None if self.starts_own_entries => {}
-                    None => self.tokens.remove(id).map_err(Error::Keychain)?,
+                    None => self.tokens.remove(id).map_err(|why| stays(Error::Keychain(why)))?,
                 }
                 accounts::write_encoded(&path, &json)?;
             }
