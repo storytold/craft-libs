@@ -89,8 +89,19 @@ pub struct PageViewState {
     pub display: PageDisplay,
     /// Every page scrolls past; off shows one row (a page or a spread) at a time.
     pub continuous: bool,
-    /// Two-page spreads start with the first page alone.
+    /// Two-page spreads start with the first page alone. A new two-page view with no offset placed and
+    /// no go-to moves sideways just far enough to show the cover.
     pub cover: bool,
+    /// Right-to-left reading order ([`LayoutOptions::rtl`]): two-page spreads are the mirror image
+    /// of left to right, the earlier page of each pair on the right and the cover alone left of the
+    /// centre line, while a page alone at the end, or the only page without a cover, stays centred
+    /// (PdfCraft's #2339); a new view with `offset.0` left at 0 and no go-to starts at the right
+    /// edge of the row it shows, where reading begins; at a spread's edge plain Left turns forward
+    /// and Right back, while Cmd or Ctrl with them, Page Up and Down, Home, End, Up and Down keep
+    /// document order. Right-to-left columns turn with the arrows in document order and open at the
+    /// left edge. The view lays out with this value, not the `rtl` of the options it is given, as it
+    /// does for `display`, `cover` and `continuous`.
+    pub rtl: bool,
     /// Separate pages with a gap and shadow; off joins adjacent page edges.
     pub page_gaps: bool,
     /// [`Fit::Width`] or [`Fit::Page`] refit as the view resizes; [`Fit::None`] keeps `zoom`.
@@ -104,7 +115,7 @@ pub struct PageViewState {
     /// The view's rotation in degrees clockwise (0, 90, 180 or 270). The app applies it in [`PageSource::page_size`]
     /// and its renders; the view keeps it so views that follow each other ([`SyncedViews`](super::SyncedViews))
     /// agree on it. Each pass turns any other value into one of the four (`450` is `90`), so a caller may add `90`
-    /// to the value it reads. A pass that finds the rotation, `display`, `continuous`, `cover` or `fit` other than
+    /// to the value it reads. A pass that finds the rotation, `display`, `continuous`, `cover`, `rtl` or `fit` other than
     /// the layout it placed last keeps the current page in view, as a go-to to its top.
     pub rotation: u16,
     /// Where the next pass takes the view. A pass with no pointer zoom takes it and clears it; while a pointer zoom
@@ -115,6 +126,8 @@ pub struct PageViewState {
     /// A page or spread the next pass turns to: forward when `true`; that pass clears it.
     #[serde(skip)]
     pub turn: Option<bool>,
+    /// A view with pages placed `offset`, or a follower copied it from one, so a new view keeps it even at 0.
+    pub(crate) placed: bool,
 }
 
 /// Where the creative set's page view ([`ComponentSet::Creative`](craft_theme::ComponentSet::Creative)) takes its
@@ -207,6 +220,7 @@ impl PageViewState {
             display: defaults.display,
             continuous: defaults.continuous,
             cover: false,
+            rtl: false,
             page_gaps: defaults.page_gaps,
             fit: defaults.fit,
             zoom: defaults.zoom,
@@ -215,6 +229,7 @@ impl PageViewState {
             rotation: 0,
             go_to: None,
             turn: None,
+            placed: false,
         }
     }
 
@@ -1091,7 +1106,7 @@ fn run_pass(
     let (vw, vh) = (build.viewport.width, build.viewport.height);
     let count = build.sizes.len();
 
-    // A display, continuous, cover, fit or rotation other than the layout placed last keeps the current page in
+    // A display, continuous, cover, rtl order, fit or rotation other than the layout placed last keeps the current page in
     // view. Writing a field to the value it has changes nothing, and the first pass has no layout to differ from.
     let previous = mem.layout.take();
     let reposition = state.go_to.is_none() && previous.as_ref().is_some_and(|(key, _)| key.display_differs(&state));
@@ -1123,6 +1138,29 @@ fn run_pass(
     // destination for this paint, before the normal go-to processing commits it.
     if reposition && let Some(top) = state.go_to {
         state.offset = go_to_offset(top, &geo, state.continuous, state.offset, (vw, vh), &build.spacing, build.go_to_place);
+    }
+    // Left to right, a new view starts at x = 0, where reading begins, unless its current row does not show there: a
+    // cover sits right of the centre line of content at least two covers wide, so in a narrow view it can start past
+    // it. The view then moves just far enough to show the row, or to the row's left edge when it is wider than the
+    // view. Right to left, two-page spreads begin at their right edge, so a new view starts at the right edge of the
+    // current row; else a spread wider than the view would open on its later page and the first Left would turn past
+    // the earlier one unseen. The row's edge, not the content's: a cover sits left of the centre line, and a wider
+    // spread after it would put the content's right edge past it. Both apply to a view with no offset placed and no
+    // go-to.
+    if mem.offset.is_none() && !state.placed && state.go_to.is_none() && state.display == PageDisplay::TwoUp && state.offset.0 == 0.0 {
+        let (lo, hi) = offset_range(geo.doc.x0, geo.doc.x1, vw);
+        let side = build.spacing.side;
+        let row = row_rect(&geo, state.current, &build.layout_options(&state));
+        let x = match row {
+            Some(row) if state.rtl => row.x1 + side - vw,
+            None if state.rtl => hi,
+            Some(row) if row.width() + 2.0 * side <= vw => clamp_between(0.0, row.x1 + side - vw, row.x0 - side),
+            Some(row) => row.x0 - side,
+            None => 0.0,
+        };
+        if state.rtl || x != 0.0 {
+            state.offset.0 = clamp_between(x, lo, hi);
+        }
     }
     state.zoom = geo.scale / SCREEN_POINTS_PER_POINT;
 
@@ -1523,11 +1561,11 @@ impl Pending {
         }
         // Turned by Left or Right at an edge, a row wider than the view starts at the edge the reader comes from, so
         // the next key scrolls across it rather than turning again.
-        if let Some(forward) = keys.across.filter(|_| state.current != before_turn)
+        if let Some(right) = keys.across.filter(|_| state.current != before_turn)
             && let Some(row) = row_rect(&geo, state.current, &options)
             && row.width() + 2.0 * build.spacing.side > vw
         {
-            want.0 = if forward { row.x0 - build.spacing.side } else { row.x1 + build.spacing.side - vw };
+            want.0 = if right { row.x0 - build.spacing.side } else { row.x1 + build.spacing.side - vw };
         }
         if let Some(bar) = bar_want {
             want = bar.offset;
@@ -1544,11 +1582,18 @@ impl Pending {
 
         let (xs, ys) = (offset_range(geo.doc.x0, geo.doc.x1, vw), geo.y_range(vh));
         let offset = (want.0.clamp(xs.0, xs.1), want.1.clamp(ys.0, ys.1));
+        // A pass with no pages places nothing: the pages that arrive later still open where reading begins. A place the
+        // state already carries (a restored one) stays while the pass leaves the horizontal offset where it is.
+        if count > 0 {
+            state.placed = true;
+        } else if offset.0 != state.offset.0 {
+            state.placed = false;
+        }
         state.offset = offset;
         if state.continuous && count > 0 && !went && mem.offset.is_some_and(|last| last != offset) {
             state.current = shown_most(&geo.layout, state.current, offset.1, vh);
         }
-        mem.offset = Some(offset);
+        mem.offset = (count > 0).then_some(offset);
         mem.layout = build.cache.borrow().clone();
         seen.current_changed = state.current != started_on;
         seen.next = Some(Next { started, state, mem, edit });
@@ -1743,7 +1788,8 @@ struct KeyMoves {
     to_end: bool,
     /// Turn to the next (`true`) or previous row or spread.
     turn: Option<bool>,
-    /// The turn is Right's (`true`) or Left's at the row's edge: a wide row lands at the edge the reader comes from.
+    /// The turn is Right's (`true`) or Left's at the row's edge: a wide row lands at the edge the reader comes from,
+    /// its left edge after Right and its right edge after Left, whichever way the turn went.
     across: Option<bool>,
     /// Where to take the view.
     go_to: Option<GoTo>,
@@ -1757,9 +1803,10 @@ impl KeyMoves {
     /// Page Up and Down a screen less a key line (a row when not continuous, and with Cmd), Home and End the first
     /// and last page, Up and Down a key line (not continuous, a turn once the row is at its edge that way), Left and
     /// Right a key line sideways while the current page or spread has more to show that way, else a turn of a page or
-    /// spread; Cmd with Left or Right turns at once. Home and End with Shift or Cmd, and Page
-    /// Up, Page Down, Up and Down with Shift and Cmd together, go to the first or last page; Alt, and Shift alone with
-    /// the other keys, leave them to nothing.
+    /// spread (in right-to-left two-page view Left turns forward and Right back); Cmd with Left or Right turns at
+    /// once, Right forward in either order. Home and End with Shift or Cmd, and Page Up, Page Down, Up and Down with
+    /// Shift and Cmd together, go to the first or last page; Alt, and Shift alone with the other keys, leave them to
+    /// nothing.
     fn of(
         keys: BodyKeys,
         nudge: Option<(Vec2, Mods)>,
@@ -1805,14 +1852,16 @@ impl KeyMoves {
         if direction.y != 0.0 && !lead {
             moves.line_down(direction.y > 0.0, state, geo, rect, line);
         } else if direction.x != 0.0 {
-            let forward = direction.x > 0.0;
+            let right = direction.x > 0.0;
             if lead {
-                moves.turn = Some(forward);
-            } else if side_edge(geo, state, options, rect, forward) {
-                moves.turn = Some(forward);
-                moves.across = Some(forward);
+                // Next and previous page: document order, whichever way the spreads run.
+                moves.turn = Some(right);
+            } else if side_edge(geo, state, options, rect, right) {
+                // Right-to-left spreads run leftwards, so Left turns forward there.
+                moves.turn = Some(right != (options.rtl && options.display == PageDisplay::TwoUp));
+                moves.across = Some(right);
             } else {
-                moves.pan.0 += if forward { line } else { -line };
+                moves.pan.0 += if right { line } else { -line };
             }
         }
         moves
@@ -1938,12 +1987,13 @@ struct LayoutKey {
 }
 
 impl LayoutKey {
-    /// Whether `state` shows the pages otherwise than this layout: its display, continuous, cover, fit or rotation
+    /// Whether `state` shows the pages otherwise than this layout: its display, continuous, cover, rtl order, fit or rotation
     /// differ. The zoom and the page gaps are not among them: a new zoom keeps the point at the centre instead.
     fn display_differs(&self, state: &PageViewState) -> bool {
         self.options.display != state.display
             || self.options.continuous != state.continuous
             || self.options.cover != state.cover
+            || self.options.rtl != state.rtl
             || self.fit != state.fit
             || self.rotation != state.rotation
     }
@@ -1966,7 +2016,14 @@ struct Geometry<'a> {
 
 impl Geometry<'_> {
     fn layout_options(&self, state: &PageViewState) -> LayoutOptions {
-        LayoutOptions { display: state.display, cover: state.cover, continuous: state.continuous, page_gaps: state.page_gaps, ..self.options }
+        LayoutOptions {
+            display: state.display,
+            cover: state.cover,
+            rtl: state.rtl,
+            continuous: state.continuous,
+            page_gaps: state.page_gaps,
+            ..self.options
+        }
     }
 
     fn key(&self, state: &PageViewState) -> LayoutKey {

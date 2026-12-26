@@ -186,9 +186,9 @@ fn cut_band(rect: Rect, height: f32) -> (Rect, Rect) {
     (Rect::from_min_max(rect.min, pos2(rect.max.x, edge)), Rect::from_min_max(pos2(rect.min.x, edge), rect.max))
 }
 
-/// The follower takes the leader's zoom, layout and rotation, its scroll offset once the leader has moved since the
-/// last copy, and, when one page shows at a time, the leader's current page once it has changed (a continuous view's
-/// current page follows from the offset). Returns whether anything changed.
+/// The follower takes the leader's zoom, layout (its reading order too) and rotation, its scroll offset once the leader
+/// has moved since the last copy, and, when one page shows at a time, the leader's current page once it has changed (a
+/// continuous view's current page follows from the offset). Returns whether anything changed.
 // pdfcraft: crates/ui-egui/src/workflows/compare_ui.rs:362 `compare_area`.
 fn follow(leader: &PageViewState, follower: &mut PageViewState, last_offset: &mut Option<(f64, f64)>, last_current: &mut Option<usize>) -> bool {
     let before = follower.clone();
@@ -197,12 +197,17 @@ fn follow(leader: &PageViewState, follower: &mut PageViewState, last_offset: &mu
     follower.display = leader.display;
     follower.continuous = leader.continuous;
     follower.cover = leader.cover;
+    follower.rtl = leader.rtl;
     follower.page_gaps = leader.page_gaps;
     follower.hide_white_space = leader.hide_white_space;
     follower.rotation = leader.rotation;
     if *last_offset != Some(leader.offset) {
         follower.offset = leader.offset;
         *last_offset = Some(leader.offset);
+    }
+    // Every pass, not only on a copy: a follower that drew no pages placed nothing, and still shows the leader's place.
+    if follower.offset == leader.offset {
+        follower.placed = leader.placed;
     }
     if *last_current != Some(leader.current) {
         if !leader.continuous {

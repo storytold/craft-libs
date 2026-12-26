@@ -1,11 +1,13 @@
 //! The synced pair: the caption band over each half and the room left to its view.
 
 use craft_i18n::Direction;
+use craft_pages::layout::{Fit, PageDisplay};
 use craft_pages::ui::fixtures::{DemoPages, PAPER};
-use craft_pages::ui::{Lead, PageView, PageViewState, SyncedViews, SyncedViewsState};
+use craft_pages::ui::{Lead, PageSource, PageView, PageViewState, SyncedViews, SyncedViewsState};
+use craft_ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The view rects each half's closure got, left then right.
@@ -61,4 +63,127 @@ fn captions_sit_over_each_half_and_the_view_takes_the_rest() {
             );
         }
     }
+}
+
+/// The follower lays out its spreads in the leader's reading order, so the two halves of a compare view show the same
+/// spread order and their offsets line up.
+#[trial]
+fn the_follower_takes_the_leaders_right_to_left_spreads() {
+    let layouts: Rc<RefCell<[Vec<kurbo::Rect>; 2]>> = Rc::default();
+    let seen = Rc::clone(&layouts);
+    let pages = DemoPages::new(3);
+    let mut pair = SyncedViewsState::default();
+    let leader = PageViewState { display: PageDisplay::TwoUp, rtl: true, ..PageViewState::default() };
+    let (mut left, mut right) = (PageViewState::default(), leader);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut rects: [Vec<kurbo::Rect>; 2] = Default::default();
+        SyncedViews::new("Compare", &mut pair).halves(ui, (&mut left, &mut right), |ui, rect, state, half| {
+            let label = if half == Lead::Left { "Old pages" } else { "New pages" };
+            let out = PageView::new(label, &pages, state, PAPER).show_at(ui, rect, |_, _| ());
+            rects[usize::from(half == Lead::Right)] = out.layout.rects.clone();
+            Some(out)
+        });
+        *seen.borrow_mut() = rects;
+    });
+    fixture.room(vec2(900.0, 600.0)).settle();
+    let [follower, leader] = &*layouts.borrow();
+    assert!(leader[0].x0 >= leader[1].x1, "precondition: the leader's first page sits right of its second: {leader:?}");
+    assert!(follower[0].x0 >= follower[1].x1, "the follower's first page sits right of its second too: {follower:?}");
+}
+
+/// A follower that had no view yet opens where the leader is, also when the leader is at offset 0, where a new
+/// right-to-left view would not start by itself.
+#[trial]
+fn a_follower_drawn_later_keeps_the_offset_zero_of_a_right_to_left_leader() {
+    let offsets: Rc<RefCell<[f64; 2]>> = Rc::default();
+    let (seen, open) = (Rc::clone(&offsets), Rc::new(Cell::new(false)));
+    let opened = Rc::clone(&open);
+    let pan = Rc::new(Cell::new(false));
+    let panned = Rc::clone(&pan);
+    let pages = DemoPages::new(3);
+    let mut pair = SyncedViewsState::default();
+    let mut leader = PageViewState::default();
+    (leader.display, leader.rtl, leader.fit, leader.zoom) = (PageDisplay::TwoUp, true, Fit::None, 2.0);
+    let (mut left, mut right) = (PageViewState::default(), leader);
+    let mut fixture = Fixture::new(move |ui| {
+        if panned.replace(false) {
+            right.offset.0 = 0.0;
+        }
+        SyncedViews::new("Compare", &mut pair).halves(ui, (&mut left, &mut right), |ui, rect, state, half| {
+            if half == Lead::Left && !opened.get() {
+                return None;
+            }
+            let label = if half == Lead::Left { "Old pages" } else { "New pages" };
+            Some(PageView::new(label, &pages, state, PAPER).show_at(ui, rect, |_, _| ()))
+        });
+        *seen.borrow_mut() = [left.offset.0, right.offset.0];
+    });
+    fixture.room(vec2(900.0, 600.0)).settle();
+    assert!(offsets.borrow()[1] > 0.0, "precondition: the leader opens past offset 0: {offsets:?}");
+    pan.set(true);
+    fixture.settle();
+    open.set(true);
+    fixture.settle();
+    let [follower, leader] = *offsets.borrow();
+    assert!(follower <= leader, "the follower shows what the leader shows: {follower} and {leader}");
+}
+
+/// Demo pages that are not there until `0` is raised, as a document still loading.
+struct LaterPages(Rc<Cell<usize>>, DemoPages);
+
+impl ThumbSource<usize> for LaterPages {
+    fn revision(&self, key: &usize, request: &ThumbRequest) -> Revision {
+        self.1.revision(key, request)
+    }
+
+    fn render(&self, key: &usize, request: &ThumbRequest) -> ThumbRender {
+        self.1.render(key, request)
+    }
+}
+
+impl PageSource for LaterPages {
+    fn page_count(&self) -> usize {
+        self.0.get()
+    }
+
+    fn page_size(&self, page: usize) -> kurbo::Size {
+        self.1.page_size(page)
+    }
+}
+
+/// The same for a follower that drew a view with no pages while its document loaded.
+#[trial]
+fn a_follower_that_drew_no_pages_keeps_the_offset_zero_of_a_right_to_left_leader() {
+    let offsets: Rc<RefCell<[f64; 2]>> = Rc::default();
+    let seen = Rc::clone(&offsets);
+    let count = Rc::new(Cell::new(0));
+    let loaded = Rc::clone(&count);
+    let pan = Rc::new(Cell::new(false));
+    let panned = Rc::clone(&pan);
+    let (pages, later) = (DemoPages::new(3), LaterPages(count, DemoPages::new(3)));
+    let mut pair = SyncedViewsState::default();
+    let mut leader = PageViewState::default();
+    (leader.display, leader.rtl, leader.fit, leader.zoom) = (PageDisplay::TwoUp, true, Fit::None, 2.0);
+    let (mut left, mut right) = (PageViewState::default(), leader);
+    let mut fixture = Fixture::new(move |ui| {
+        if panned.replace(false) {
+            right.offset.0 = 0.0;
+        }
+        SyncedViews::new("Compare", &mut pair).halves(ui, (&mut left, &mut right), |ui, rect, state, half| {
+            Some(if half == Lead::Left {
+                PageView::new("Old pages", &later, state, PAPER).show_at(ui, rect, |_, _| ())
+            } else {
+                PageView::new("New pages", &pages, state, PAPER).show_at(ui, rect, |_, _| ())
+            })
+        });
+        *seen.borrow_mut() = [left.offset.0, right.offset.0];
+    });
+    fixture.room(vec2(900.0, 600.0)).settle();
+    assert!(offsets.borrow()[1] > 0.0, "precondition: the leader opens past offset 0: {offsets:?}");
+    pan.set(true);
+    fixture.settle();
+    loaded.set(3);
+    fixture.settle();
+    let [follower, leader] = *offsets.borrow();
+    assert!(follower <= leader, "the follower shows what the leader shows: {follower} and {leader}");
 }

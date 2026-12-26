@@ -1854,6 +1854,43 @@ fn reselecting_the_display_moves_nothing_and_a_change_keeps_the_current_page() {
 }
 
 #[trial]
+fn flipping_the_spread_order_keeps_the_current_page_like_the_cover() {
+    // The right-to-left order keeps the rows of a spread, so only the reposition brings the view to the current
+    // page's top: a view left mid-page shows that the flip was not taken as a change of display.
+    type Change = (&'static str, fn(&mut PageViewState));
+    let changes: [Change; 2] = [("cover", |s| s.cover = !s.cover), ("right-to-left order", |s| s.rtl = !s.rtl)];
+    for (what, change) in changes {
+        let mut view = rig(
+            8,
+            state_with(|s| {
+                s.display = PageDisplay::TwoUp;
+                s.fit = Fit::Width;
+            }),
+        );
+        let fifth = view.out.borrow().rects[4];
+        view.state.borrow_mut().offset.1 = fifth.y0 + 0.3 * fifth.height();
+        view.fixture.idle(2);
+        let current = view.state.borrow().current;
+
+        let mut reference = rig(8, view.state.borrow().clone());
+        {
+            let mut state = reference.state.borrow_mut();
+            change(&mut state);
+            state.go_to(current);
+        }
+        reference.fixture.idle(2);
+        change(&mut view.state.borrow_mut());
+        view.fixture.idle(2);
+        let (got, want) = (view.state.borrow().offset, reference.state.borrow().offset);
+        assert!(
+            (got.0 - want.0).abs() < 1.0 && (got.1 - want.1).abs() < 1.0,
+            "a new {what} keeps the current page in view, as a go-to to it: {got:?} against {want:?}"
+        );
+        assert_eq!(view.state.borrow().current, current, "a new {what} keeps the current page");
+    }
+}
+
+#[trial]
 fn a_go_to_rect_fits_and_centres_the_rect_and_a_written_zoom_is_brought_into_range() {
     let Rig { mut fixture, state, out, .. } = rig(5, PageViewState::default());
     let rect = kurbo::Rect::new(100.0, 200.0, 300.0, 300.0);
@@ -2231,6 +2268,183 @@ fn right_scrolls_a_page_wider_than_the_view_then_turns_at_its_edge() {
     let shown = out.borrow();
     let (left, view) = (shown.rects[1].x0 - shown.offset.0, f64::from(shown.view.width()));
     assert!(left >= 0.0 && shown.rects[1].x1 - shown.offset.0 > view, "the next page shows from its left edge: {left}");
+}
+
+/// In right-to-left two-page view the spreads run leftwards: plain Left turns forward and Right back, while Cmd or
+/// Ctrl with them are next and previous page in document order.
+#[trial]
+fn right_to_left_spreads_turn_forward_with_left_and_keep_document_order_with_command() {
+    let (mut fixture, state, _) = layout_rig(
+        6,
+        state_with(|s| {
+            s.fit = Fit::Page;
+            s.display = PageDisplay::TwoUp;
+            s.rtl = true;
+        }),
+    );
+    focus_canvas(&mut fixture);
+    let mut press = |key, modifiers| {
+        let before = state.borrow().current;
+        fixture.key(key, modifiers);
+        fixture.idle(2);
+        (before, state.borrow().current)
+    };
+    let (before, after) = press(Key::ArrowLeft, Modifiers::NONE);
+    assert!(after > before, "Left turns forward: {before} to {after}");
+    let (before, after) = press(Key::ArrowRight, Modifiers::NONE);
+    assert!(after < before, "Right turns back: {before} to {after}");
+    let (before, after) = press(Key::ArrowRight, Modifiers::COMMAND);
+    assert!(after > before, "Cmd+Right is the next page: {before} to {after}");
+    let (before, after) = press(Key::ArrowLeft, Modifiers::COMMAND);
+    assert!(after < before, "Cmd+Left is the previous page: {before} to {after}");
+}
+
+/// A right-to-left spread wider than the view, turned to by Left, shows from its right edge, so Left scrolls across
+/// to its left page before turning again; Right back shows the earlier spread from its left edge. No page is skipped.
+#[trial]
+fn a_wide_right_to_left_spread_is_entered_at_the_edge_the_reader_comes_from() {
+    let (mut fixture, state, out) = layout_rig(
+        6,
+        state_with(|s| {
+            s.continuous = false;
+            s.display = PageDisplay::TwoUp;
+            s.rtl = true;
+            s.fit = Fit::None;
+            s.zoom = 2.0;
+        }),
+    );
+    focus_canvas(&mut fixture);
+    // Presses of `key` until the current page changes, and how many it took.
+    let mut until_turn = |key| {
+        let before = state.borrow().current;
+        let mut presses = 0;
+        while state.borrow().current == before {
+            fixture.key(key, Modifiers::NONE);
+            fixture.idle(2);
+            presses += 1;
+            assert!(presses < 300, "{key:?} never turned from page {before}");
+        }
+        presses
+    };
+    let row = |out: &Out, pages: Range<usize>| pages.map(|page| out.rects[page]).reduce(|a, b| a.union(b)).expect("pages");
+
+    {
+        // A new view opens the first spread at its right edge, where a right-to-left reader starts: page 0 shows.
+        let shown = out.borrow();
+        let (first, view) = (shown.rects[0], f64::from(shown.view.width()));
+        assert!(row(&shown, 0..2).width() > view, "precondition: the first spread is wider than the view");
+        assert!(first.x0 < shown.offset.0 + view && first.x1 > shown.offset.0, "page 0 is on screen: {first:?} at {:?}", shown.offset);
+    }
+    let presses = until_turn(Key::ArrowLeft);
+    assert!(presses > 1, "Left scrolled across the first spread to page 1 before turning ({presses} presses)");
+    assert_eq!(state.borrow().current, 2, "Left turns forward to the next spread");
+    {
+        let shown = out.borrow();
+        let (spread, view) = (row(&shown, 2..4), f64::from(shown.view.width()));
+        assert!(spread.width() > view, "precondition: the spread is wider than the view");
+        assert!(spread.x1 - shown.offset.0 <= view && spread.x0 < shown.offset.0, "the spread shows from its right edge: {spread:?}");
+    }
+    let presses = until_turn(Key::ArrowLeft);
+    assert!(presses > 3, "Left scrolled across the spread to its left page before turning ({presses} presses)");
+    assert_eq!(state.borrow().current, 4, "the next Left turn goes on to the spread after");
+
+    until_turn(Key::ArrowRight);
+    assert_eq!(state.borrow().current, 2, "Right turns back");
+    let shown = out.borrow();
+    let (spread, view) = (row(&shown, 2..4), f64::from(shown.view.width()));
+    assert!(spread.x0 >= shown.offset.0 && spread.x1 - shown.offset.0 > view, "the earlier spread shows from its left edge: {spread:?}");
+}
+
+/// A new right-to-left two-page view with a cover opens on the cover from its right edge, not at the right edge of a
+/// later spread wider than the view, where the cover's row shows nothing.
+#[trial]
+fn a_right_to_left_view_with_a_cover_opens_on_the_cover() {
+    let (_fixture, _, out) = layout_rig(
+        3,
+        state_with(|s| {
+            s.continuous = false;
+            s.display = PageDisplay::TwoUp;
+            s.cover = true;
+            s.rtl = true;
+            s.fit = Fit::None;
+            s.zoom = 2.0;
+        }),
+    );
+    let shown = out.borrow();
+    let (cover, view) = (shown.rects[0], f64::from(shown.view.width()));
+    let spread = shown.rects[1].union(shown.rects[2]);
+    assert!(spread.width() > view, "precondition: the later spread is wider than the view");
+    assert!(spread.x1 > cover.x1 + view, "precondition: the spread's right edge is a view past the cover's");
+    assert!(
+        cover.x1 > shown.offset.0 && cover.x1 - shown.offset.0 <= view,
+        "the cover shows from its right edge: {cover:?} at {:?} in a view {view} wide",
+        shown.offset
+    );
+}
+
+/// Left to right, the content is at least two covers wide, so a lone cover past the view's width sits right of where a
+/// new view starts; the view opens with the cover's left edge showing.
+#[trial]
+fn a_left_to_right_view_with_a_cover_past_the_view_opens_on_the_cover() {
+    let (_fixture, _, out) = layout_rig(
+        1,
+        state_with(|s| {
+            s.continuous = false;
+            s.display = PageDisplay::TwoUp;
+            s.cover = true;
+            s.fit = Fit::None;
+            s.zoom = 2.0;
+        }),
+    );
+    let shown = out.borrow();
+    let (cover, view) = (shown.rects[0], f64::from(shown.view.width()));
+    assert!(cover.x0 >= view, "precondition: at x = 0 the cover {cover:?} is past a view {view} wide");
+    assert!(
+        cover.x0 >= shown.offset.0 && cover.x0 < shown.offset.0 + view,
+        "the cover shows from its left edge: {cover:?} at {:?} in a view {view} wide",
+        shown.offset
+    );
+}
+
+/// Demo pages that are not there until `0` is raised, as a document still loading.
+struct LaterPages(Rc<Cell<usize>>, DemoPages);
+
+impl ThumbSource<usize> for LaterPages {
+    fn revision(&self, key: &usize, request: &ThumbRequest) -> Revision {
+        self.1.revision(key, request)
+    }
+
+    fn render(&self, key: &usize, request: &ThumbRequest) -> ThumbRender {
+        self.1.render(key, request)
+    }
+}
+
+impl PageSource for LaterPages {
+    fn page_count(&self) -> usize {
+        self.0.get()
+    }
+
+    fn page_size(&self, page: usize) -> kurbo::Size {
+        self.1.page_size(page)
+    }
+}
+
+#[trial]
+fn right_to_left_pages_that_arrive_after_an_empty_pass_open_at_the_right_edge() {
+    let count = Rc::new(Cell::new(0));
+    let start = state_with(|s| {
+        s.display = PageDisplay::TwoUp;
+        s.rtl = true;
+        s.fit = Fit::None;
+        s.zoom = 2.0;
+    });
+    let Rig { mut fixture, out, .. } = rig_over(LaterPages(Rc::clone(&count), DemoPages::new(6)), start, NavigationOptions::default(), true);
+    count.set(6);
+    fixture.settle();
+    let shown = out.borrow();
+    let (first, view) = (shown.rects[0], f64::from(shown.view.width()));
+    assert!(first.x1 > view, "precondition: the first page {first:?} is past a view {view} wide at x = 0");
+    assert!(first.x1 > shown.offset.0 && first.x1 <= shown.offset.0 + view, "its right edge shows: {first:?} at {:?}", shown.offset);
 }
 
 /// In a continuous view the current page is the one that shows the most of itself, the topmost of a tie; the page
@@ -3237,4 +3451,45 @@ fn detail_textures_are_evicted_when_zoom_returns_to_normal() {
     state.borrow_mut().zoom = 1.0;
     fixture.settle();
     assert_eq!(resident.get(), 1, "returning to normal zoom evicts the unused detail texture");
+}
+
+/// An app that saves the view's state and restores it finds the view where it left it, also at offset 0.
+#[trial]
+fn a_restored_right_to_left_view_keeps_offset_zero() {
+    let start = state_with(|s| {
+        s.display = PageDisplay::TwoUp;
+        s.rtl = true;
+        s.fit = Fit::None;
+        s.zoom = 2.0;
+    });
+    let Rig { mut fixture, state, .. } = rig(6, start);
+    assert!(state.borrow().offset.0 > 0.0, "precondition: a new view starts past offset 0");
+    state.borrow_mut().offset.0 = 0.0;
+    fixture.settle();
+    let saved = serde_json::to_string(&*state.borrow()).expect("the state serialises");
+    let restored: PageViewState = serde_json::from_str(&saved).expect("the state restores");
+    let Rig { state, .. } = rig(6, restored);
+    assert!(state.borrow().offset.0 <= 0.0, "the restored view stays at the left edge: {:?}", state.borrow().offset);
+}
+
+/// A restored view keeps its place while its document loads: the passes with no pages do not make it a new view.
+#[trial]
+fn a_restored_right_to_left_view_keeps_offset_zero_while_its_pages_load() {
+    let start = state_with(|s| {
+        s.display = PageDisplay::TwoUp;
+        s.rtl = true;
+        s.fit = Fit::None;
+        s.zoom = 2.0;
+    });
+    let Rig { mut fixture, state, .. } = rig(6, start);
+    state.borrow_mut().offset = (0.0, 200.0);
+    fixture.settle();
+    assert!(state.borrow().offset.1 > 0.0, "precondition: the saved view is scrolled down");
+    let saved = serde_json::to_string(&*state.borrow()).expect("the state serialises");
+    let restored: PageViewState = serde_json::from_str(&saved).expect("the state restores");
+    let count = Rc::new(Cell::new(0));
+    let Rig { mut fixture, state, .. } = rig_over(LaterPages(Rc::clone(&count), DemoPages::new(6)), restored, NavigationOptions::default(), true);
+    count.set(6);
+    fixture.settle();
+    assert!(state.borrow().offset.0 <= 0.0, "the restored view stays at the left edge: {:?}", state.borrow().offset);
 }
