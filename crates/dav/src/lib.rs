@@ -147,7 +147,9 @@ pub fn parse_multistatus_with_limits(bytes: &[u8], limits: Limits) -> Result<El,
 /// elements other than `d:response`, and text between responses, such as a server's
 /// indentation (0.8 MB at its peak for an indented listing of 100,000 files).
 pub fn for_each_response<E: From<Error>>(bytes: &[u8], limits: Limits, mut each: impl FnMut(El) -> Result<(), E>) -> Result<(), E> {
-    let options = Options { split_depth: 1, ..reader(bytes, limits)? };
+    let mut options = Options { split_depth: 1, ..reader(bytes, limits)? };
+    // The reader counts the root and the open `d:response` as elements; `max_nodes` counts what is inside.
+    options.limits.max_elements = options.limits.max_elements.saturating_add(2);
     let root = options.parse_streaming(bytes, &["d:response"], |response| each(response).map_err(Stop::Each)).map_err(|stop| match stop {
         Stop::Xml(e) => E::from(Error::Xml(e)),
         Stop::Each(e) => e,

@@ -195,6 +195,16 @@ fn a_listing_streams_within_a_node_limit_its_tree_exceeds() {
 }
 
 #[test]
+fn a_streamed_response_reads_at_exactly_its_node_limit() {
+    // Two nodes inside the response: the root and the `d:response` itself are not counted.
+    let doc = b"<multistatus xmlns='DAV:'><response><href/><status/></response></multistatus>";
+    let exact = streamed(doc, Limits { max_nodes: 2, ..Limits::DEFAULT });
+    assert_eq!(exact.map(|out| out.len()), Ok(1));
+    let past = streamed(doc, Limits { max_nodes: 1, ..Limits::DEFAULT });
+    assert!(matches!(past, Err(Error::Xml(ref e)) if e.is_limit()), "{past:?}");
+}
+
+#[test]
 fn only_the_responses_under_the_root_are_streamed() {
     let doc = "<d:multistatus xmlns:d='DAV:'>
   <d:response><d:href>/a</d:href></d:response>
