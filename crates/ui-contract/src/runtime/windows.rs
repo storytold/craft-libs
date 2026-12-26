@@ -165,6 +165,11 @@ pub(crate) struct Shared {
     /// The windows [`show_viewport`] showed in this root frame: with the root's, the app's windows. [`follow_activity`]
     /// takes them at the end of the root pass, inside which every child window's pass ran.
     shown: Vec<ViewportId>,
+    /// The immediate viewports in this root pass and the viewports that showed them, in the order their first passes
+    /// began. A viewport that runs again drops the ones its previous run showed, and the ones opened from those; the
+    /// others stay. [`follow_activity`] takes the list at the end of the root pass. A deferred viewport runs its passes
+    /// outside the root's, and a change of its focus starts no root pass that would follow it.
+    immediate: Vec<(ViewportId, ViewportId)>,
     /// The open tool windows and their owners, in mount order.
     tool_windows: Vec<(ViewportId, ViewportId)>,
     /// Whether a document window showed in the last root frame: it is how a windowless root knows its last one went.
@@ -1314,6 +1319,22 @@ pub(crate) fn begin(ctx: &Context) {
             false => (on, now),
         });
     });
+    if viewport == ViewportId::ROOT {
+        shared(ctx, |shared| shared.immediate.clear());
+    } else if !viewports::runs_deferred(ctx) {
+        let opener = viewports::parent(ctx);
+        shared(ctx, |shared| {
+            let immediate = &mut shared.immediate;
+            match immediate.iter_mut().find(|(id, _)| *id == viewport) {
+                Some(shown) => shown.1 = opener,
+                None => immediate.push((viewport, opener)),
+            }
+            let mut again = vec![viewport];
+            while let Some(opener) = again.pop() {
+                again.extend(immediate.extract_if(.., |(_, by)| *by == opener).map(|(id, _)| id));
+            }
+        });
+    }
     if facts.focused {
         end_raises_under(ctx, viewport);
     }
@@ -1785,7 +1806,8 @@ fn mounted(ctx: &Context, viewport: ViewportId) -> bool {
     PerViewport::<Record>::with_existing(ctx, viewport, |record| record.kind.is_some()).unwrap_or(false)
 }
 
-/// Whether no window of the app has focus, as the last root frame's windows reported ([`follow_activity`]).
+/// Whether no window of the app has focus, as the last root frame's windows reported ([`follow_activity`]): the deferred
+/// viewports the app shows with egui itself do not count.
 pub(crate) fn app_away(ctx: &Context) -> bool {
     shared(ctx, |shared| shared.app.away)
 }
@@ -2252,8 +2274,9 @@ fn restacked(ctx: &Context, windows: &[ViewportId], focused: &[ViewportId], came
 /// has run, so each window's focus is the one its own pass reported after its input batch. The app's windows are the
 /// root's and those the mounts showed in this frame, a window opened in it included. The app is away when every one
 /// of them reports that it has no focus: the batch that took focus from one window gave it to no other. A window
-/// with no facts yet is unknown, and the app is not away while one is. The app is also away whenever the system
-/// reports it inactive ([`WindowSystem::app_active`]), whatever its windows reported.
+/// with no facts yet is unknown, and the app is not away while one is. Nor is it while an immediate viewport the app
+/// showed with egui itself in this frame reports the focus. The app is also away whenever the system reports it inactive
+/// ([`WindowSystem::app_active`]), whatever its windows reported.
 ///
 /// Each time a palette comes to stand lowered under an app-modal layer (the modal opens, the palette opens or shows
 /// again under it, the app gets the focus back), the modal's window is raised above it.
@@ -2267,11 +2290,12 @@ fn follow_activity(ctx: &Context) -> bool {
     let windows: Vec<ViewportId> = std::iter::once(ViewportId::ROOT).filter(|_| !root::windowless(ctx)).chain(shown).collect();
     let focus: Vec<Option<bool>> =
         windows.iter().map(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.map(|facts| facts.focused))).collect();
-    let unfocused = focus.iter().all(|focus| *focus == Some(false));
     let focused: Vec<ViewportId> = windows.iter().zip(&focus).filter(|(_, focus)| **focus == Some(true)).map(|(viewport, _)| *viewport).collect();
     // The root's input lists a window that opened in this frame, and leaves out one that closed in it, only from the
     // next frame on. The palettes follow a modal in such a window at once, in the frame the change asks for.
     let live: Vec<ViewportId> = viewports::reported(ctx).into_iter().map(|(viewport, _)| viewport).collect();
+    let immediate = shared(ctx, |shared| std::mem::take(&mut shared.immediate));
+    let followed = windows.iter().copied().chain(immediate.into_iter().map(|(viewport, _)| viewport).filter(|viewport| !mounted(ctx, *viewport)));
     let opened = windows.iter().copied().filter(|viewport| !live.contains(viewport));
     let open: Vec<ViewportId> =
         live.iter().copied().filter(|viewport| windows.contains(viewport) || !mounted(ctx, *viewport)).chain(opened).collect();
@@ -2298,11 +2322,11 @@ fn follow_activity(ctx: &Context) -> bool {
     // the wait of an opened popup window runs to its end. The OS can also give the focus of a closed popup window to a
     // third window before the opener gets it, so only the opener's report ends that wait.
     // A window whose platform has not said it is focused (a focus it reports as unknown) is still waiting for it.
-    let reported: Vec<ViewportId> = windows
-        .iter()
-        .copied()
-        .filter(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported)))
-        .collect();
+    let has_focus = |viewport: &ViewportId| {
+        PerViewport::<Record>::with_existing(ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported)).unwrap_or(false)
+    };
+    let reported: Vec<ViewportId> = followed.filter(has_focus).collect();
+    let unfocused = reported.is_empty() && focus.iter().all(|focus| *focus == Some(false));
     // A window that shows a layer above the palettes may take the focus as it appears or is pressed, and its owner takes
     // it back: the app is not away meanwhile either.
     let lifting = lift::focus_on_its_way(ctx, now);
@@ -2350,12 +2374,9 @@ fn follow_activity(ctx: &Context) -> bool {
         repaint::request_after(ctx, ViewportId::ROOT, ACTIVE_POLL_SECONDS);
     }
     let frame = pass::root_frame_nr(ctx);
-    // The windows the app opened with egui itself stand among the others, though the app's state does not follow them.
+    // The windows the app opened with egui itself stand among the others.
     let own = live.iter().copied().filter(|viewport| *viewport != ViewportId::ROOT && !mounted(ctx, *viewport));
     let stacked: Vec<ViewportId> = windows.iter().copied().chain(own.clone()).collect();
-    let has_focus = |viewport: &ViewportId| {
-        PerViewport::<Record>::with_existing(ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported)).unwrap_or(false)
-    };
     let in_front: Vec<ViewportId> = focused.iter().copied().chain(own.filter(has_focus)).collect();
     // A window that takes the focus comes in front of the ones raised before it, and so does the focused one when the user
     // presses, moves or resizes it: the app sees no press on a frame the system draws.
@@ -2411,7 +2432,7 @@ fn follow_activity(ctx: &Context) -> bool {
     if repaint {
         ctx.request_repaint();
     }
-    !focused.is_empty()
+    !(focused.is_empty() && reported.is_empty())
 }
 
 /// Gives the window of `modal`, the app's top modal, the OS focus when one of `windows` that it blocks still has it
