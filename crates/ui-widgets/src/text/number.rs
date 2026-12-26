@@ -2207,7 +2207,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
         let offset_precision = self.offset_precision;
         let scale = self.scale;
-        let whole_popup = self.whole_only && self.popup_slider.is_some();
+        let whole_only = self.whole_only;
+        let whole_popup = whole_only && self.popup_slider.is_some();
         let shown_rule = rule.clone();
         let clamp_display = self.clamp_display;
         let exact = self.round_trip_f32;
@@ -2223,7 +2224,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
             } else if let OffsetPrecision::Stored(places) = offset_precision {
                 let from = truncate.then_some(start);
-                if whole_popup {
+                let at_end = || {
+                    let (stored, ends) = (stored_rule.store_shown(number, scale), stored_rule.bounds());
+                    stored == *ends.start() || stored == *ends.end()
+                };
+                // A whole-only field scrubs by whole shown numbers at the stored precision too. Without a popup
+                // slider (whose range is cut to whole bounds) a scrub to a fractional range end still holds that end.
+                if whole_popup || (whole_only && !at_end()) {
                     let shown = if truncate { truncate_toward(start, number, 0) } else { round_to(number, 0) };
                     stored_rule.store_whole_offset(shown, scale, places, from)
                 } else {
