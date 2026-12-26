@@ -11,7 +11,7 @@ use crate::runtime::frame::{ChromeToggle, request_chrome_toggle};
 use crate::runtime::overlay;
 use crate::runtime::sampler;
 use craft_behavior::{EditCommand, OwnerClass};
-use craft_host::target::Os;
+use craft_host::target::{Os, Runtime};
 use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
 use egui::{Context, Event, Id, ViewportId};
 use std::sync::Arc;
@@ -1000,6 +1000,7 @@ pub(crate) fn input_hook(
         return (removed || trimmed, Vec::new(), None);
     }
     let os = crate::runtime::windows::os_of(ctx);
+    let cmd_hides_releases = os == Os::Mac && crate::runtime::windows::base_shell(ctx).runtime == Runtime::Web;
     let record = focus::record(ctx, viewport);
     let keys = record.keys;
     let menu_bar = record.menu_bar.is_some() && keys.is_none_or(|keys| !focus::takes_letters(&keys));
@@ -1187,7 +1188,6 @@ pub(crate) fn input_hook(
             {
                 batch.releases.push(Released { key, pointer, place: batch.place });
             }
-            let cmd_hides_releases = cfg!(target_arch = "wasm32") && os == Os::Mac;
             if repeats_held(&mut stage.down, &read, cmd_hides_releases) {
                 batch.repeats.push(batch.place);
             }
