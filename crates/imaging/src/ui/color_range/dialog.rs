@@ -278,7 +278,8 @@ impl<'a> ColorRangeDialog<'a> {
                 }
             }
 
-            Row::new().show(ui, |ui, _| {
+            // The dialog gives the row its width: the pane keeps its own, the column beside it takes the rest.
+            Row::new().fill_width().show(ui, |ui, _| {
                 let pane = PreviewPane::state(words.preview.clone(), state.clone(), &PreviewView::fixed()).aspect(1.0).click_centres(false).show(ui);
                 if c.sampling
                     && let Some(p) = pane.pressed

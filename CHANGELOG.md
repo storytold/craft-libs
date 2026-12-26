@@ -149,6 +149,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   sized from its content (`Row::new()` without `fill_width`) when the row is too short. It kept the width its content
   took in the whole room, and the control beside it ran past the room. A `Row` given its width shares it as before.
 
+### craft-imaging: Color Range keeps every control beside its preview
+
+- The Image choice was gone from the Color Range dialog, and a mode could not be picked under Selection Preview. The
+  controls beside the preview take the rest of the dialog's width again.
+
 ### craft-ui-patterns: a refused `ui.dialog.set` list leaves a properties dialog as it was
 
 - When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
