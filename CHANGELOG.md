@@ -14,6 +14,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
   The circle left after its half under a rectangle was erased had two anchors 0.007 pt apart there.
 
+### craft-behavior: a number field over a range of large numbers holds their fractions
+
+- `NumberCodec::range_numbers`, and `range_samples` and `widest` with it, give a number with a fraction beside a range end
+  that is too large to hold one place of the last decimal. A content-sized field over 100000 to 200000 at twelve decimals
+  was sized for whole numbers only and cut 123456.125. Codecs with `round_trip_f32` had the same fault from 32768 at three
+  decimals. No call changes.
+
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
 - The columns of a `TileGrid` with `ColumnRule::Exactly` or `ColumnRule::FillRow` share the width the scroll bar leaves
