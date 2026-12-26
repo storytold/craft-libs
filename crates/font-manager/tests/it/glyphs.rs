@@ -473,7 +473,7 @@ fn a_recent_glyph_keeps_the_font_it_was_picked_from() {
     let row = fx.by_label("€, U+20AC, One Bold").expect("the recent row's cell");
     let role = fx.tree().role_of(row.node).expect("its role");
     let named = |target: &craft_ui::testing::Target| fx.tree().name_of(target.node) == Some("€, U+20AC, One Bold");
-    let in_grid = fx.by_role(role).into_iter().filter(named).last().expect("the grid's cell");
+    let in_grid = fx.by_role(role).into_iter().rfind(named).expect("the grid's cell");
     assert!(in_grid.rect.top() > row.rect.bottom(), "the grid's cell is not the row's");
     fx.click(&in_grid).click(&in_grid).settle();
     assert_eq!(inserted.borrow().last(), Some(&(GlyphCell::Char('€'), GlyphFont::new("One", "Bold"))));
