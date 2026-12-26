@@ -898,6 +898,8 @@ impl FieldKeys {
     fn follow(&mut self, ctx: &egui::Context, fields: &[FieldPass]) {
         if fields.iter().any(|pass| pass.ended && self.owns(pass)) {
             self.taken = Some(ctx.cumulative_frame_nr());
+            // The footer was configured before a same-pass edit could claim Enter.
+            keys::take_submit(ctx);
         }
         let focused = fields.iter().find(|pass| focus::has(ctx, pass.id));
         match focused {

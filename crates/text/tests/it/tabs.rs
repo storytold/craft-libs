@@ -314,16 +314,24 @@ fn a_tiny_default_interval_still_finds_a_next_step() {
 /// The field still has focus after Set, but OK has become the default again.
 #[trial]
 fn typing_another_position_and_enter_together_sets_the_second_stop() {
-    use craft_ui::testing::input::{key_press, text};
+    use craft_ui::testing::{
+        focus::key_release,
+        input::{key_press, text},
+    };
 
-    let (mut fixture, dialog, result) = shown(TabStopsDialog::new(Vec::new(), 36.0).bare(true));
-    press(&mut fixture, "Tab stop position:");
-    fixture.key(Key::A, Modifiers::COMMAND).type_text("50 pt").key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(dialog.borrow().ok_is_default());
-    assert_eq!(focused(&fixture, &["Tab stop position:"]), Some("Tab stop position:"));
-    fixture.frame(vec![key_press(Key::A, Modifiers::COMMAND), text("100"), key_press(Key::Enter, Modifiers::NONE)]).idle(2);
-    assert!(result.borrow().is_none(), "editing again takes Enter away from OK");
-    assert_eq!(dialog.borrow_mut().result().stops, [stop(50.0, TabAlign::Left, TabLeader::None), stop(100.0, TabAlign::Left, TabLeader::None)]);
+    for bare in [true, false] {
+        let (mut fixture, dialog, result) = shown(TabStopsDialog::new(Vec::new(), 36.0).bare(bare));
+        press(&mut fixture, "Tab stop position:");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("50 pt").key(Key::Enter, Modifiers::NONE).idle(4);
+        assert!(dialog.borrow().ok_is_default());
+        assert_eq!(focused(&fixture, &["Tab stop position:"]), Some("Tab stop position:"));
+        fixture.frame(vec![key_press(Key::A, Modifiers::COMMAND), text("100"), key_press(Key::Enter, Modifiers::NONE)]);
+        fixture.frame(vec![key_release(Key::A, Modifiers::COMMAND), key_release(Key::Enter, Modifiers::NONE)]).idle(3);
+        assert!(result.borrow().is_none(), "Enter belongs to the edit");
+        assert_eq!(dialog.borrow_mut().result().stops, [stop(50.0, TabAlign::Left, TabLeader::None), stop(100.0, TabAlign::Left, TabLeader::None)]);
+        fixture.key(Key::Enter, Modifiers::NONE).idle(3);
+        assert!(result.borrow().is_some(), "a fresh Enter presses OK");
+    }
 }
 
 /// A fresh edit and Enter can arrive together before the field has held the keys for a pass.
