@@ -10,6 +10,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   form label lost its alef, and wrapped captions lost the edge of a letter. Such a line now starts a pixel or two further
   left, inside the edge, and shows both ends wherever the pixels of its column hold them. A line without right-to-left
   letters moves only as far as its own first letter allows. The measured size stays the same. Apps change nothing.
+### craft-pathops: a merged face has one anchor where a curve is cut at its top
+
+- `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
+  The circle left after its half under a rectangle was erased had two anchors 0.007 pt apart there.
 
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
@@ -21,6 +25,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `layout_settled` tells the collection that its rows are placed by it. A collection that does not implement them is laid
   out as before.
 - Rows that run past a collection's view by half a point or less, as rounding can make them, show no scroll bar.
+
+### craft-dxf: application-defined groups are left out of what a record says
+
+- The typed readers of `craft_dxf::model` and `acis::text_data` leave out application-defined groups (`102 {` to
+  `102 }`). A code in one could be read as an entity's layer, color or handle, a vertex, a text, a block's name or a
+  dictionary entry. `text::map_text_groups` leaves the text in them as it is.
+- The methods of `Groups` leave them out too. An app that reads its own group through `Groups` has to pass the tags inside
+  the group; an XRECORD, whose 102 groups are its data, has to be read from the tags.
+- After a `102 {` that nothing closes, `outside_app` leaves out only the handles right after it (330 and 360). It left out
+  the rest of the record.
+- `Layout::block_record` and `DimAssoc::dimension` are no longer the record's owner. A record without a subclass marker
+  gave its first group 330, and a LAYOUT with a marker but no 330 after it gave its dictionary; that one now gives `None`.
 
 ### craft-dxf: a table style keeps its true colors
 
@@ -92,6 +108,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   is longer than 0.000001 and 1/10,000 of the gap length searched for, as they did before outlines that touch got a
   shared anchor. They left out every such gap up to 0.000014 long.
 
+### craft-doc-binary: a cropped inline picture keeps its size
+
+- `read` shows a cropped inline picture at the size its file gives. The `mx` and `my` of [MS-DOC] `PICMID` are the ratio
+  of the final size to the uncropped one, so they count the crop already. The crop was taken off a second time, and a
+  picture with half its width cropped came out at half the width it should have.
+- `read` takes an `mx` or `my` under 1 % as it stands, for every inline picture. It was raised to 1 %. The least size
+  `read` and `write` give an inline picture is the 15 twips of the format in place of one point.
+- `write` stores that ratio for a cropped picture. It stored 100 %, which tells other apps to stretch what is left after
+  the crop over the uncropped size. A crop whose uncropped picture is larger than 22 inches no longer shrinks the
+  picture.
+- A crop that leaves less than 1 % of a side counts as it stands in `read` and `write`.
+- A cropped picture in a `.doc` file that an earlier `write` saved now opens at its uncropped size, which is the size
+  that file gives.
+
 ### craft-font-manager: the date of a font list comes from craft-i18n instead of chrono
 
 - The fonts panel and the font sources work out the day a font list was issued with `craft_i18n::DateTime`, which uses
@@ -102,6 +132,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `iso8601` writes a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It returns the same text as
   before for every value, and the public API is the same.
+
+### craft-update: release times are read with jiff instead of chrono
+
+- `parse_rfc3339` reads a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It accepts the same texts
+  and returns the same seconds as before, and the public API is the same.
+
 ### craft-cms: black point compensation fits the shadows of version 2 perceptual and saturation tables
 
 - With compensation on, a perceptual or saturation conversion into a version 2 gray, RGB or CMYK profile that has a
@@ -164,6 +200,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   accessible name still starts with the caption.
 - With `MixedMark::QuestionOnWhite`, the caption and the global, spot and inverted marks of the white well are dark in every
   theme. In a dark theme they were white on white.
+
+### craft-ui-widgets: the command search finds short Chinese, Japanese and Korean words of a description
+
+- A search finds a word of one or two characters in `HelpEntry::with_words` when it has Han, kana or Hangul letters, and
+  finds such a word inside a run without spaces. One kana or Hangul letter is found only where a word starts. A Latin
+  word of one or two letters is still not searched there. A command found this way ranks below one found by its label,
+  path or id, as before.
 
 ### craft-ui-widgets: large document tabs are only taller
 
@@ -234,6 +277,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - What the list asked of the app is dropped with it: a chosen printer, a preset to apply, a contour to edit, a new
   spelling search. A shown refusal of OK stays in Hyperlink and Paragraph.
 
+### craft-behavior: a copy of an `EditHistory` shares the values of its steps
+
+- Cloning an `EditHistory` copies none of the values it keeps for undo and redo. Before, each `ui.dialog.set` list sent to
+  a full-window workspace copied every kept session, up to 100 undo steps with all their strokes, also when the list was
+  taken.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
@@ -279,6 +328,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and `tree` refuse a file that declares one with `TooDeep`.
 - `guard::entities_expand_past` and `guard::entity_holds_markup` also count the entities a file declares as parameter
   entities.
+
+### craft-svg, craft-pdf: embedded SVGs share the attribute, node and entity limits
+
+- With `ImageResolver`, `image_resolver` and `ValidatedImageResolver`, the SVG documents embedded in a drawing's `<image>`
+  data URLs may together come to `Limits::attribute_work` and `Limits::xml_nodes`, as they already did for
+  `Limits::entity_bytes`. Each document had as much for itself. The drawing around them keeps its own.
+- `ImageUsage` counts an embedded SVG that needs more than the ones before it left in `svg_limit_images` and
+  `svg_resource_limit_images`. One that is over a limit on its own still counts in `invalid_svg_images`, except that a
+  document with more nodes than are left counts with the first two, however many it has.
+- `tree::EmbeddedAllowance` is new, for a caller that resolves data URLs itself. Its `check_text` checks an embedded
+  document as `tree::check_text` does and takes what it costs from an allowance for all of them.
+- The embedded SVGs of a drawing that craft-pdf's `write::svg` writes share the entity, attribute and node limits too. All of
+  them together may hold `write::svg::Limits::xml_nodes` nodes, 100,000 by default, and one past that is left out. An
+  app whose drawings embed larger SVGs has to raise it. `write::svg::Document::omitted_svgs` is new: how many embedded
+  SVGs a drawing leaves out, for a limit or because they are malformed. An image whose data URL can't be decoded isn't
+  counted.
+- craft-pdf's `write::svg` holds an SVG in a `text/plain` data URL to the limits also when its root element comes after the
+  first 4 KiB. Such a document was read without them, and without the caller's style sheet, which the other embedded SVGs
+  get.
 
 ### craft-svg: the entity limit counts the names a reader compares, and embedded SVGs share it
 
@@ -436,6 +504,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New crate, `craft`'s `barcode` feature. `code128` gives the dark bars of an ASCII text and `qr` the dark modules of a
   QR Code, both on a grid of modules with the quiet zone included, so an app draws them as its own shapes at any size.
   Text a symbol cannot carry is an error that says why.
+
+### craft-artcraft-account: an app can erase the picture records of an account
+
+- `Records::erase` deletes an account's records of pictures, with their descriptions, while no other window can change
+  one and write it back. It returns how many records stay: those of pictures that are not done yet or that a window
+  works on, and damaged ones. An app that deleted the files in the records folder itself calls this instead.
+- A window that could not save its last change of a finished picture's record no longer writes that record back after
+  another window deleted it.
+- `Records::erase` and `Records::open` also delete the staging files that a crash left in the records folder. Such a
+  file could keep a description for good. `Records::open` leaves them, without an error, while another window changes
+  a record or when they cannot be deleted.
 
 ### craft-artcraft-account: making a picture from a description
 
@@ -1438,6 +1517,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   window's first focus gain.
 - For tests, `craft_ui::testing::style::report_os_caret_blink` and `SystemReader::report_caret_blink` report a setting,
   and `os_activation_count` and `SystemReader::activation_count` count the activations.
+
+### craft-platform: a text caret on Cinnamon follows the desktop's blink setting
+
+- On Cinnamon `Watcher::caret_blink()` and `SystemReader::caret_blink()` read `cursor-blink` and `cursor-blink-time` of
+  `org.cinnamon.desktop.interface`, through the settings portal and, for a key it has no value for, `gsettings` (on the
+  host from a Flatpak). Before, they read only the user's GTK `settings.ini` files, which do not hold the desktop's
+  setting.
 
 ### craft-automation: the agent link reads and writes its files off the UI thread
 
