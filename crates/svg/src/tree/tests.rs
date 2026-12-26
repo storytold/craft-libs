@@ -467,10 +467,19 @@ mod resource_limit_usage {
         // Selector tests past the limit would make it invalid, and none are made once the styles are used up.
         assert_counts(&format!("{}{}{plain}", quarter.repeat(4), tested(11)), (5, 1, 1, 0), "refused before its style sheet is read");
         // Elements that nest too deep, whatever the style sheet says, are left out for that alone: seven here,
-        // in a drawing that is five deep.
-        let deep = embed(&styled("a{b:c}", &format!("{}{}", "<g>".repeat(6), "</g>".repeat(6))));
-        let (_, usage) = resolved(&svg(&format!("{}{deep}{plain}", quarter.repeat(4))), Limits { tree_depth: 10, ..shallow() }, 5);
-        assert_eq!(counts(usage), (5, 1, 0, 0), "too deep, and no styles left");
+        // in a drawing that is five deep, and then six, of which the deepest holds nothing. With five the styles
+        // decide, and so they do where references alone go deeper: a style sheet can turn those into a loop.
+        let uses: String = (0..10).map(|n| format!("<use id='u{n}' href='#u{}'/>", n + 1)).collect();
+        for (body, expected, what) in [
+            (format!("{}{}", "<g>".repeat(6), "</g>".repeat(6)), (5, 1, 0, 0), "too deep"),
+            (groups(4), (5, 1, 0, 0), "too deep by an element that holds nothing"),
+            (groups(3), (5, 1, 1, 0), "as deep as may be"),
+            (uses, (5, 1, 1, 0), "too deep by its references"),
+        ] {
+            let deep = embed(&styled("a{b:c}", &body));
+            let (_, usage) = resolved(&svg(&format!("{}{deep}{plain}", quarter.repeat(4))), Limits { tree_depth: 10, ..shallow() }, 5);
+            assert_eq!(counts(usage), expected, "{what}, and no styles left");
+        }
         // A style sheet can take these references away, so without it the depth is not known.
         let clips: String = (0..300).map(|n| format!("<clipPath id='c{n}'><path d='M0 0h1v1z' clip-path='url(#c{})'/></clipPath>", n + 1)).collect();
         let shallow_if_read = embed(&styled("path{clip-path:none}", &clips));

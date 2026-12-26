@@ -1411,13 +1411,14 @@ impl CompoundSelector {
 
 impl SimpleSelector {
     /// Whether `node` matches. Each compound tested on a parent, ancestor or sibling during the walk
-    /// adds one to `checks`; past `MAX_CSS_SELECTOR_CHECKS` the walk stops (the caller then refuses the
-    /// document), so a flat run of siblings under `a ~ b` cannot cost one walk per element unbounded.
-    fn matches(&self, node: roxmltree::Node<'_, '_>, checks: &mut usize) -> bool {
+    /// adds one to `checks`; past `MAX_CSS_SELECTOR_CHECKS` the walk stops and later calls make none (the
+    /// caller then refuses the document), so a flat run of siblings under `a ~ b` cannot cost one walk per
+    /// element or selector unbounded.
+    fn matches<'a, 'input>(&self, node: roxmltree::Node<'a, 'input>, checks: &mut usize) -> bool {
         let Some(last) = self.compounds.last() else {
             return false;
         };
-        if !last.matches(node) {
+        if *checks > MAX_CSS_SELECTOR_CHECKS || !last.matches(node) {
             return false;
         }
         let mut current = node;
@@ -1427,30 +1428,25 @@ impl SimpleSelector {
             };
             // shortcut: descendant and later-sibling steps take the nearest match without
             // backtracking, which misses a few long selector chains; fine for SVG styling.
-            let mut step = |n: &roxmltree::Node<'_, '_>| {
+            let next = |n: roxmltree::Node<'a, 'input>| if matches!(combinator, '>' | ' ') { n.parent_element() } else { n.prev_sibling_element() };
+            let mut candidate = next(current);
+            loop {
+                let Some(n) = candidate else {
+                    return false;
+                };
                 *checks = checks.saturating_add(1);
-                *checks <= MAX_CSS_SELECTOR_CHECKS && previous.matches(*n)
-            };
-            let found = match combinator {
-                '>' => current.parent_element().filter(&mut step),
-                '+' => current.prev_sibling_element().filter(&mut step),
-                ' ' => current.ancestors().skip(1).find(|n| n.is_element() && step(n)),
-                '~' => {
-                    let mut sibling = current.prev_sibling_element();
-                    while let Some(candidate) = sibling {
-                        if step(&candidate) {
-                            break;
-                        }
-                        sibling = candidate.prev_sibling_element();
-                    }
-                    sibling
+                if *checks > MAX_CSS_SELECTOR_CHECKS {
+                    return false;
                 }
-                _ => None,
-            };
-            let Some(next) = found else {
-                return false;
-            };
-            current = next;
+                if previous.matches(n) {
+                    current = n;
+                    break;
+                }
+                if matches!(combinator, '>' | '+') {
+                    return false;
+                }
+                candidate = next(n);
+            }
         }
         true
     }
@@ -2852,6 +2848,27 @@ mod tests {
         // A short run of siblings still matches.
         let got = read(r#"<svg><style>a ~ path{data-kind:engrave}</style><a/><path d="M0 0L1 1"/></svg>"#);
         assert_eq!(got.shapes[0].kind, Tag::Engrave);
+    }
+
+    /// The walk past the budget makes the one test that crosses it, and the selectors after it none. The caller
+    /// refuses the document only once the element's style is worked out.
+    #[test]
+    fn a_walk_past_the_selector_budget_ends_there_for_every_selector_of_the_element() {
+        // The path has twenty siblings before it and twenty ancestors, none of them a `q`.
+        let text = format!("{}{}<path/>{}", "<g>".repeat(20), "<a/>".repeat(20), "</g>".repeat(20));
+        let xml = roxmltree::Document::parse(&text).unwrap();
+        let path = xml.descendants().find(|n| n.has_tag_name("path")).unwrap();
+        for css in ["q ~ path, q ~ path{fill:red}", "q path, q path{fill:red}", "q ~ path{fill:red} q path{fill:red}"] {
+            let text = format!("<svg><style>{css}</style></svg>");
+            let sheet = roxmltree::Document::parse(&text).unwrap();
+            let rules = parse_stylesheets(sheet.root_element(), &[], "", &mut Vec::new()).unwrap();
+            let most = MAX_CSS_SELECTOR_CHECKS;
+            for (before, after) in [(0, 40), (most - 40, most), (most - 5, most + 1)] {
+                let mut checks = before;
+                computed_style(path, &StyleMap::new(), &rules, &[], &mut checks);
+                assert_eq!(checks, after, "{css} from {before}");
+            }
+        }
     }
 
     #[test]

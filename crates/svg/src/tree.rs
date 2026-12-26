@@ -485,8 +485,10 @@ fn preflight_within<'s>(svg: &'s str, limits: &Limits, left: &mut Allowance) -> 
     })?;
     // With no rules and declarations left, `check_styles` refuses a document whose style sheets may declare
     // something. They are not read for its height either: its elements nest this deep whatever they say.
+    // References are not followed, `href` included: which of them close a loop, and so how deep the others
+    // go, can depend on those the style sheets add or take away.
     let height = if left.styles.kept == 0 && style_texts(&xml).any(may_declare) {
-        Some(depth).filter(|depth| *depth <= limits.tree_depth)
+        Some(element_depth(&xml)).filter(|depth| *depth <= limits.tree_depth)
     } else {
         height_within(&xml, limits.tree_depth, &mut left.styles)?
     };
@@ -500,6 +502,23 @@ fn preflight_within<'s>(svg: &'s str, limits: &Limits, left: &mut Allowance) -> 
         depth,
         height,
     })
+}
+
+/// How deep the elements of `xml` nest (the root alone is 1), one that holds nothing included and no
+/// reference followed. Without recursion.
+fn element_depth(xml: &roxmltree::Document<'_>) -> usize {
+    // The children still to visit of each element the walk is inside of.
+    let mut open = vec![xml.root_element().children()];
+    let mut deepest = open.len();
+    while let Some(children) = open.last_mut() {
+        if let Some(child) = children.find(|child| child.is_element()) {
+            open.push(child.children());
+            deepest = deepest.max(open.len());
+        } else {
+            open.pop();
+        }
+    }
+    deepest
 }
 
 /// Dimensions of an SVG viewport in SVG user units.
@@ -745,6 +764,9 @@ pub struct ImageUsage {
     /// over [`Limits::xml_nodes`], or takes too many selector tests, on its own.
     /// XML/tree-depth omissions and invalid or corrupt data do not set this counter. Consumers
     /// can reject resource overruns while still allowing an optional, over-deep child to be omitted.
+    /// Once no styles are left, the style sheets of a document are not read, and it is an over-deep
+    /// one only when its elements alone nest too deep: one whose references make it too deep counts
+    /// here.
     pub svg_resource_limit_images: usize,
 }
 
