@@ -1255,7 +1255,7 @@ impl<'p> Pass<'p> {
                 slider = slider.unit(text.clone());
             }
             if layout == SliderFieldLayout::Stacked {
-                slider = slider.id_salt(line.key).enabled(line.enabled);
+                slider = slider.id_salt(line.key).enabled(line.enabled).reset_dot(option.resettable());
                 if let Some(tip) = line.param.tooltip_text() {
                     slider = slider.tooltip(tip.clone());
                 }
