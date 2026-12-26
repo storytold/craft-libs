@@ -982,6 +982,11 @@ fn split_at<O: Copy + PartialEq>(
         // gesture by position and keeps it while it runs.
         takers.iter().find(|taker| taker.owner == owner && open(taker) && !(taker.field && !taker.directional && focused == Some(taker.owner)))
     });
+    // Alt + the vertical wheel zooms the view under the pointer (FilmCraft's timeline): a clip's own region and a
+    // pane's are smaller than the view that holds them, so they took that gesture and scrolled instead, and only the
+    // gaps between the tracks reached the view. The zoom taker under the pointer reads it wherever the pointer is.
+    let alt_zoom: Option<O> =
+        (wheel.mods.alt && wheel.scroll.y != 0.0).then(|| under.iter().find(|taker| taker.zoom && open(taker)).map(|taker| taker.owner)).flatten();
     // Who takes a scroll axis by position: any open taker for a new gesture; during a running one no value control,
     // so a control the pointer passes over does not take the scroll over.
     let free = |taker: &WheelTaker<O>| open(taker) && (latch.is_none() || !taker.value);
@@ -1025,7 +1030,8 @@ fn split_at<O: Copy + PartialEq>(
     };
     let vertical = (wheel.scroll.y != 0.0)
         .then(|| {
-            zone_view
+            alt_zoom
+                .or(zone_view)
                 .or(held_vertical.map(|t| t.owner))
                 .or(sideways)
                 .or_else(|| under.iter().find(|t| t.vertical && free(t) && t.has_room(true, wheel.scroll.y)).map(|t| t.owner))
@@ -1230,6 +1236,26 @@ mod tests {
         assert_eq!(shares.iter().map(|(o, w)| (*o, w.zooms)).collect::<Vec<_>>(), [(1, false)], "no zoom taker: the zone is passed over");
         let shares = split(&[region, view, zone], at, wheel(4.0, 0.0), WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
         assert_eq!(shares.iter().map(|(o, w)| (*o, w.zooms)).collect::<Vec<_>>(), [(2, false)], "the horizontal share passes the zone");
+    }
+
+    #[test]
+    fn alt_vertical_wheel_over_a_clip_zooms_the_view_that_holds_it() {
+        let view = WheelTaker::new(1u8, rect(300.0)).horizontal(true).zoom(true);
+        let clip = WheelTaker::new(2u8, rect(60.0)).vertical(true);
+        let at = pos2(10.0, 10.0);
+        let owners = |wheel: Wheel| {
+            split(&[view, clip], at, wheel, WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0)
+                .iter()
+                .map(|(o, _)| *o)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(owners(wheel(0.0, 5.0)), [2], "a plain vertical wheel scrolls the clip's region");
+        assert_eq!(owners(Wheel { mods: Mods::ALT, ..wheel(0.0, 5.0) }), [1], "Alt + wheel zooms the view that holds it");
+        let sideways =
+            split(&[view, clip], at, Wheel { mods: Mods::ALT, ..wheel(5.0, 0.0) }, WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
+        assert_eq!(sideways.len(), 1);
+        assert_eq!(sideways[0].0, 1, "a sideways swipe still goes to the view");
+        assert_eq!(sideways[0].1.zoom, 1.0, "and scrolls it rather than zooming");
     }
 
     #[test]
