@@ -10,7 +10,7 @@ use craft_ui::contract::{Bind, FormControls, Outcome as _, Props as _, Role, Sav
 use craft_ui::dialog::{DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormButtons, FormDialog, HostRequests, HostedParamDialog, HostedReport, NumberUnit, PagerStep, PanePager, Param,
-    ParamDialog, ParamKind, ParamLayout, ParamResult, ParamRows, ParamTab, PreviewState,
+    ParamDialog, ParamKind, ParamLayout, ParamResult, ParamRows, ParamTab, PreviewState, set_param_field,
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::runtime::env::{Label, UnitKind};
@@ -20,6 +20,7 @@ use craft_ui::runtime::requests::PathKind;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::value_drag::SliderScale;
 use egui::load::SizedTexture;
 use egui::{Key, Modifiers, TextureId, Vec2, vec2};
 use serde_json::json;
@@ -1305,6 +1306,9 @@ fn host_requests_name_a_field_set_to_its_value() {
 
     requests.set_field(&params, &mut fields, "radius", json!(30)).expect("the radius row takes a number");
     assert_eq!(requests.take_edited(), Vec::<String>::new(), "the same value is no edit");
+    fields.set("radius", FieldValue::Int(30));
+    requests.set_field(&params, &mut fields, "radius", json!(30.0)).expect("the radius row takes a number");
+    assert_eq!(requests.take_edited(), Vec::<String>::new(), "a whole number written as a number over the same int is no edit");
     let mut other = HostRequests::new();
     other.set_field(&params, &mut fields, "smooth", json!(true)).expect("the smooth row takes a bool");
     other.request_named(["radius".to_owned()]);
@@ -1410,6 +1414,157 @@ fn a_remembered_value_its_row_refuses_opens_as_the_default() {
     assert_eq!(fields.text("method"), Some("spin"), "an option no longer offered opens as the default");
     assert_eq!(fields.text("edge"), Some("wrap"), "a disabled option opens as the default");
     assert_eq!(fields.text("pattern"), Some("dots"), "a pattern no longer offered opens as the default");
+}
+
+fn radius_rows(whole: bool) -> Vec<Param> {
+    let range = |key: &str, label: &'static str, low: f64, high: f64| Param::new(key, label, ParamKind::range(low, high, 1.0, SliderScale::Linear));
+    let rows = [
+        range("radius", "Radius", 1.0, 2000.0),
+        range("amount", "Amount", 0.0, 100.0),
+        range("detail", "Detail", 1.0, 500.0),
+        range("edge", "Edge", 0.5, 10.5),
+    ];
+    if !whole {
+        return rows.into();
+    }
+    let [radius, amount, detail, edge] = rows;
+    vec![
+        radius.decimals(0).unit(UnitKind::Pixels),
+        amount.decimals(2),
+        detail.decimals(0).truncated_range_display(0),
+        edge.decimals(0).arrow_step(1.0),
+    ]
+}
+
+fn radius_dialog(fields: &mut DialogFields, whole: bool) -> ParamDialog<'_> {
+    ParamDialog::new("radius", "Radius", radius_rows(whole)).values(Bind::bound(fields)).remember(SaveKey::new("trial.radius"))
+}
+
+// A number remembered before its row took fewer decimals opens as the row shows it, so OK sends what the user saw.
+// A truncated readout and an exact arrow-step endpoint keep their remembered values.
+#[trial]
+fn a_remembered_number_opens_at_its_rows_decimals() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let sent = Rc::new(RefCell::new(None::<DialogFields>));
+    let (shown, answered) = (Rc::clone(&host), Rc::clone(&sent));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        host.run(ui);
+        if let Some(DialogResult::Ok(result)) = host.take_keyed::<HostedParamDialog>().map(|(result, _)| result) {
+            result.remember(ui.ctx());
+            *answered.borrow_mut() = Some(result.fields.clone());
+        }
+    });
+    fixture.room(Vec2::new(1200.0, 900.0));
+    let ctx = fixture.ctx().clone();
+    for radius in [6.687, 6.5] {
+        host.borrow_mut().open(HostedParamDialog::new(&ctx, "radius", DialogFields::new(), |fields| radius_dialog(fields, false)));
+        fixture.idle(4);
+        let older = [("radius", json!(radius)), ("amount", json!(12.3456)), ("detail", json!(7.68)), ("edge", json!(10.5))];
+        for (field, value) in older {
+            host.borrow_mut().set_json_field(&ctx, dialog_id("radius"), field, value).expect("the older rows take fractions");
+        }
+        assert!(host.borrow_mut().confirm::<HostedParamDialog>(&ctx), "OK answers");
+        fixture.idle(2);
+
+        host.borrow_mut().open(HostedParamDialog::new(&ctx, "radius", DialogFields::new(), |fields| radius_dialog(fields, true)));
+        fixture.idle(4);
+        let shown_radius = spin_text(&fixture, "Radius");
+        let shown_radius = shown_radius.trim_end_matches(" px");
+        assert!(host.borrow_mut().confirm::<HostedParamDialog>(&ctx), "OK answers");
+        fixture.idle(2);
+        let sent = sent.borrow().clone().expect("OK sent the fields");
+        assert_eq!(sent.number("radius").map(|radius| radius.to_string()).as_deref(), Some(shown_radius), "{radius}: OK sends the shown radius");
+        assert_eq!(sent.number("amount"), Some(12.35), "{radius}: two decimals open rounded to two");
+        assert_eq!(sent.number("detail"), Some(7.68), "{radius}: a truncated readout keeps the remembered value");
+        assert_eq!(sent.number("edge"), Some(10.5), "{radius}: an arrow-step endpoint stays exact");
+    }
+}
+
+// Automation writes a number as an edit of the row stores it, and a value the row refuses is still refused.
+#[trial]
+fn automation_stores_a_number_at_its_rows_decimals() {
+    let params = radius_rows(true);
+    let mut fields = DialogFields::new();
+    for (field, value, stored) in [("radius", 6.687, 7.0), ("amount", 12.3456, 12.35), ("detail", 7.68, 7.68), ("edge", 10.5, 10.5)] {
+        set_param_field(&params, &mut fields, field, json!(value)).expect("the row takes the number");
+        assert_eq!(fields.number(field), Some(stored), "{field}");
+    }
+    assert!(set_param_field(&params, &mut fields, "radius", json!(2000.4)).is_err(), "a number past the range is refused, not rounded in");
+    assert_eq!(fields.number("radius"), Some(7.0), "a refused write leaves the value");
+
+    // Setting the number a row already holds is no change, so the rows it resets keep their values.
+    let params: Vec<Param> = radius_rows(true).into_iter().map(|row| if row.key == "radius" { row.resets(["amount"]) } else { row }).collect();
+    let mut fields = DialogFields::from_pairs([("radius", 7.0), ("amount", 42.0)]);
+    set_param_field(&params, &mut fields, "radius", json!(7.0)).expect("the row takes its own number");
+    assert_eq!(fields.get("radius"), Some(&FieldValue::Number(7.0)), "a whole number keeps its stored form");
+    assert_eq!(fields.number("amount"), Some(42.0), "an unchanged radius resets nothing");
+
+    // A whole row's edit stores an int; the same number read back and written is no change either.
+    fields.set("radius", FieldValue::Int(7));
+    set_param_field(&params, &mut fields, "radius", json!(7)).expect("the row takes its own number");
+    assert_eq!(fields.number("amount"), Some(42.0), "a radius written back as it reads resets nothing");
+
+    // A number that already fits the decimals is kept, never rescaled into a float error.
+    let params = [Param::new("span", "Span", ParamKind::range(0.0, 200_000_000.0, 1.0, SliderScale::Linear)).decimals(12)];
+    for value in [100_000_002.0, 100_000_001.5] {
+        set_param_field(&params, &mut fields, "span", json!(value)).expect("the row takes the number");
+        assert_eq!(fields.number("span"), Some(value), "{value}");
+    }
+}
+
+// Proposes a name when the destination changes, as a dialog that remembers what it last proposed for does.
+fn destination_dialog<'a>(fields: &'a mut DialogFields, proposed_for: &Cell<&'static str>) -> ParamDialog<'a> {
+    let destination = if fields.text("destination") == Some("new") { "new" } else { "same" };
+    if proposed_for.replace(destination) != destination {
+        fields.set("name", FieldValue::Text(format!("copy for {destination}")));
+    }
+    let destinations = vec![("same".into(), "Same".into()), ("new".into(), "New".into())];
+    let rows = vec![
+        Param::new("destination", "Destination", ParamKind::choice(destinations, Some("same".into()))),
+        Param::new("name", "Name", ParamKind::text("")),
+        Param::new("title", "Title", ParamKind::text("")),
+    ];
+    ParamDialog::new("destination", "Destination", rows).values(Bind::bound(fields))
+}
+
+// Automation keeps what the dialog's build writes while it sets the next field, as a pass keeps it, also before the
+// dialog's first pass.
+#[trial]
+fn automation_keeps_what_the_build_writes_between_fields() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let ctx = fixture.ctx().clone();
+    let proposed_for = Cell::new("same");
+    let dialog = HostedParamDialog::new(&ctx, "destination", DialogFields::new(), move |fields| destination_dialog(fields, &proposed_for));
+    let id = host.borrow_mut().open(dialog);
+    host.borrow_mut().set_json_field(&ctx, id, "destination", json!("new")).expect("the choice takes New");
+    host.borrow_mut().set_json_field(&ctx, id, "title", json!("Card")).expect("the text row takes a title");
+    fixture.settle();
+    let host = host.borrow();
+    let fields = host.get_by_id::<HostedParamDialog>(id).expect("open").fields();
+    assert_eq!(fields.text("name"), Some("copy for new"));
+    assert_eq!(fields.text("title"), Some("Card"));
+}
+
+// Reading the fields, the current preset with them, leaves what the next pass's build writes to that pass.
+#[trial]
+fn reading_the_current_preset_leaves_the_build_to_the_pass() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let ctx = fixture.ctx().clone();
+    let proposed_for = Cell::new("same");
+    let dialog = HostedParamDialog::new(&ctx, "destination", DialogFields::new(), move |fields| destination_dialog(fields, &proposed_for));
+    let id = host.borrow_mut().open(dialog);
+    let rows = vec![PresetRow::item("titled".to_owned(), "Titled", 0)];
+    on_dialog(&host, |dialog| dialog.set_presets(rows, vec![("titled".to_owned(), DialogFields::from_pairs([("title", "Card")]))], Vec::new()));
+    host.borrow_mut().set_json_field(&ctx, id, "destination", json!("new")).expect("the choice takes New");
+    let read = host.borrow().open_dialogs().into_iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.fields);
+    assert_eq!(read.map(|fields| fields["preset"].clone()), Some(json!(null)));
+    fixture.settle();
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().text("name").map(str::to_owned)).flatten().as_deref(), Some("copy for new"));
 }
 
 // With Cancel focused, Enter cancels: the footer's Enter goes to the focused button, not to OK.
@@ -2202,6 +2357,62 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
     assert_eq!((opacity_of(&answered), alerts.get()), (Some(20.5), 0), "a row that is not whole-only answers the fraction");
 }
 
+// An inline range row (a slider and its field) takes `whole_only_inline_range` and `explicit_plus`: a positive value
+// shows its plus sign (in a popup slider row's field too) and zero or a negative value none; a typed fraction raises
+// the range alert and the next Enter answers it rounded. Without the options the row shows no sign and raises no alert
+// for a fraction.
+#[trial]
+fn an_inline_range_row_rounds_a_typed_fraction_with_the_alert_and_signs_a_positive_value() {
+    let row = |value: f64, whole: bool, plus: bool| {
+        let row = Param::new("hue", "Hue", ParamKind::range(-180.0, 180.0, value, Default::default())).decimals(0).step(1.0);
+        let row = if whole { row.whole_only_inline_range() } else { row };
+        if plus { row.explicit_plus() } else { row }
+    };
+    let field_of = |fixture: &Fixture| {
+        fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Hue")).expect("the Hue field")
+    };
+    let shown = |value: f64, plus: bool| {
+        let (mut fixture, _, _) = opacity_row(row(value, false, plus), "en");
+        fixture.settle();
+        let field = field_of(&fixture);
+        fixture.tree().value_of(field.node).unwrap_or_default().to_owned()
+    };
+    assert!(shown(12.0, true).starts_with('+'), "a positive value shows its plus sign: {}", shown(12.0, true));
+    assert!(!shown(12.0, false).starts_with('+'), "a row without the option shows none: {}", shown(12.0, false));
+    for value in [0.0, -5.0] {
+        assert!(!shown(value, true).starts_with('+'), "{value} shows no plus sign: {}", shown(value, true));
+    }
+    let popup_shown = |plus: bool| {
+        let (mut fixture, _, _) = opacity_row(row(12.0, false, plus).popup_slider(), "en");
+        fixture.settle();
+        let field = field_of(&fixture);
+        fixture.tree().value_of(field.node).unwrap_or_default().to_owned()
+    };
+    assert!(popup_shown(true).starts_with('+'), "a popup slider row's field shows the plus sign too: {}", popup_shown(true));
+    assert!(!popup_shown(false).starts_with('+'), "and none without the option: {}", popup_shown(false));
+
+    let typed_enter = |fixture: &mut Fixture, text: &str| {
+        let field = field_of(&*fixture);
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+    };
+    let hue_of = |answered: &Answered| answered.borrow().as_ref().and_then(|fields| fields.number("hue"));
+    let (mut fixture, answered, alerts) = opacity_row(row(0.0, true, true), "en");
+    fixture.settle();
+    typed_enter(&mut fixture, "12.5");
+    assert_eq!(alerts.get(), 1, "the fraction raises the range alert");
+    assert!(answered.borrow().is_none(), "the Enter that raised it answers nothing");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(hue_of(&answered), Some(13.0), "the next Enter answers the value rounded half away from zero");
+    assert_eq!(alerts.get(), 1, "and raises no second alert");
+
+    let (mut fixture, _, alerts) = opacity_row(row(0.0, false, false), "en");
+    fixture.settle();
+    typed_enter(&mut fixture, "12.5");
+    assert_eq!(alerts.get(), 0, "a row that is not whole-only raises no alert for a fraction");
+}
+
 // A whole-only popup slider row with no step of its own (a short range would default to a hundredth) still moves by
 // whole units from the arrow keys; a popup row that is not whole-only keeps its fine default step.
 #[trial]
@@ -2271,6 +2482,21 @@ fn a_whole_only_row_that_refuses_a_typed_decimal_ignores_it_and_rounds_a_paste()
     assert_eq!((alerts.get(), answered.borrow().is_none()), (1, true), "a pasted fraction raises the alert");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(opacity_of(&answered), Some(21.0), "and the next Enter answers it rounded");
+}
+
+// An inline range row takes no typed "." when it refuses one: 1.5 is 15. Without the option it rounds to 2.
+#[trial]
+fn an_inline_range_row_refuses_a_typed_decimal() {
+    let row = || Param::new("bend", "Bend", ParamKind::range(-100.0, 100.0, 50.0, Default::default())).decimals(0).step(1.0);
+    for (row, expected) in [(row().refuse_typed_decimal(), 15.0), (row(), 2.0)] {
+        let (mut fixture, answered, _) = opacity_row(row, "en");
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("1.5");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(answered.borrow().as_ref().and_then(|fields| fields.number("bend")), Some(expected));
+    }
 }
 
 // Shift+Enter in a row's field confirms the dialog with the typed value.
@@ -2587,6 +2813,102 @@ fn a_preset_row_fills_the_values_and_names_new_presets() {
     fixture.idle(4);
     assert_eq!(preset(&host), Some(json!(null)), "after an edit the values are no preset's");
     assert!(on_dialog(&host, HostedParamDialog::take_preset_events).is_some_and(|events| events.is_empty()), "a pick reports no edit of the presets");
+}
+
+// A preset saved before its rows took fewer decimals applies as the rows show it, from the picker or by automation,
+// and the values still count as that preset's.
+#[trial]
+fn a_preset_number_applies_at_its_rows_decimals() {
+    for picked in [true, false] {
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "radius", DialogFields::new(), |fields| radius_dialog(fields, true)));
+        let older = DialogFields::from_pairs([("radius", 6.687), ("amount", 12.3456), ("detail", 7.68)]);
+        let rows = vec![PresetRow::item("older".to_owned(), "Older", 0)];
+        on_dialog(&host, |dialog| dialog.set_presets(rows, vec![("older".to_owned(), older)], Vec::new()));
+        fixture.idle(6);
+        if picked {
+            let picker = fixture.by_label("Preset").expect("the dialog has a presets row");
+            fixture.click(&picker).idle(4);
+            let older = fixture.by_label("Older").expect("the picker lists the preset");
+            fixture.click(&older).idle(6);
+        } else {
+            assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!("older")), Ok(()));
+            fixture.idle(4);
+        }
+        let fields = on_dialog(&host, |dialog| dialog.fields().clone()).expect("the dialog is open");
+        assert_eq!(fields.number("radius"), Some(7.0), "picked: {picked}");
+        assert_eq!(fields.number("amount"), Some(12.35), "picked: {picked}");
+        assert_eq!(fields.number("detail"), Some(7.68), "picked: {picked}: a truncated readout keeps the preset's value");
+        let preset =
+            host.borrow().open_dialogs().into_iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.fields).map(|f| f["preset"].clone());
+        assert_eq!(preset, Some(json!("older")), "picked: {picked}: the values are the preset's");
+    }
+}
+
+// The current preset is the one whose saved values the dialog holds, else one it holds once applied at the rows'
+// decimals. A value the app binds is held as bound, so it is no preset's that only rounds to it.
+#[trial]
+fn the_current_preset_follows_the_rows_decimals() {
+    let current = |host: &Rc<RefCell<DialogHost>>, id| {
+        host.borrow().open_dialogs().into_iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.fields).map(|f| f["preset"].clone())
+    };
+    let presets = |radii: &[(&str, f64)]| {
+        let rows = radii.iter().map(|(name, _)| PresetRow::item((*name).to_owned(), *name, 0)).collect::<Vec<_>>();
+        let values = radii.iter().map(|(name, radius)| ((*name).to_owned(), DialogFields::from_pairs([("radius", *radius)]))).collect();
+        (rows, values)
+    };
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let ctx = fixture.ctx().clone();
+    let bound = DialogFields::from_pairs([("radius", 7.0)]);
+    let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "radius", bound, |fields| radius_dialog(fields, true)));
+    let (rows, values) = presets(&[("near", 6.6), ("seven", 7.0)]);
+    on_dialog(&host, |dialog| dialog.set_presets(rows, values, Vec::new()));
+    fixture.idle(6);
+    assert_eq!(current(&host, id), Some(json!("seven")), "the bound 7 is the saved values of seven");
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!("near")), Ok(()));
+    fixture.idle(4);
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("radius")).flatten(), Some(7.0), "near applies as the row shows it");
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!("seven")), Ok(()));
+    fixture.idle(4);
+    assert_eq!(current(&host, id), Some(json!("seven")));
+
+    host.borrow_mut().close_by_id(id);
+    fixture.idle(2);
+    let bound = DialogFields::from_pairs([("radius", 6.6)]);
+    let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "radius", bound, |fields| radius_dialog(fields, true)));
+    let (rows, values) = presets(&[("near", 6.8)]);
+    on_dialog(&host, |dialog| dialog.set_presets(rows, values, Vec::new()));
+    fixture.idle(6);
+    assert_eq!(current(&host, id), Some(json!(null)), "a bound 6.6 is not a 6.8 preset, though both show as 7");
+}
+
+// A remembered number stored at its row's decimals is read as a preset's before the dialog's first pass.
+#[trial]
+fn a_remembered_number_matches_its_preset_before_the_first_pass() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        host.run(ui);
+        if let Some(DialogResult::Ok(result)) = host.take_keyed::<HostedParamDialog>().map(|(result, _)| result) {
+            result.remember(ui.ctx());
+        }
+    });
+    let ctx = fixture.ctx().clone();
+    host.borrow_mut().open(HostedParamDialog::new(&ctx, "radius", DialogFields::new(), |fields| radius_dialog(fields, false)));
+    fixture.idle(4);
+    host.borrow_mut().set_json_field(&ctx, dialog_id("radius"), "radius", json!(6.687)).expect("the older row takes a fraction");
+    assert!(host.borrow_mut().confirm::<HostedParamDialog>(&ctx), "OK answers");
+    fixture.idle(2);
+
+    let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "radius", DialogFields::new(), |fields| radius_dialog(fields, true)));
+    let rows = vec![PresetRow::item("older".to_owned(), "Older", 0)];
+    on_dialog(&host, |dialog| dialog.set_presets(rows, vec![("older".to_owned(), DialogFields::from_pairs([("radius", 6.687)]))], Vec::new()));
+    let read = host.borrow().open_dialogs().into_iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.fields);
+    assert_eq!(read.map(|fields| fields["preset"].clone()), Some(json!("older")));
 }
 
 /// A Blur dialog that keeps its values for the run.

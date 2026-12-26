@@ -43,6 +43,22 @@ pub enum FieldValue {
     Json(serde_json::Value),
 }
 
+impl FieldValue {
+    /// Whether `self` and `other` are the same value: a whole number reads the same as an int or a number.
+    pub(crate) fn same_as(&self, other: &FieldValue) -> bool {
+        match (self, other) {
+            (FieldValue::Int(int), FieldValue::Number(number)) | (FieldValue::Number(number), FieldValue::Int(int)) => int_is_number(*int, *number),
+            _ => self == other,
+        }
+    }
+}
+
+/// Whether `number` is exactly `int`, with no rounding of a large int to the nearest float.
+fn int_is_number(int: i64, number: f64) -> bool {
+    let in_range = number >= i64::MIN as f64 && number < i64::MAX as f64;
+    number.fract() == 0.0 && in_range && number as i64 == int
+}
+
 impl From<bool> for FieldValue {
     fn from(value: bool) -> Self {
         FieldValue::Bool(value)
