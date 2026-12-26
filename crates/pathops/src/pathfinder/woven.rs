@@ -43,21 +43,32 @@ pub enum WovenSplit {
 struct Woven<'a> {
     shapes: usize,
     weaves: &'a [Weave],
-    /// Each area that can be swept: its weave and its index in [`Weave::raised`].
+    /// The weave and area indices of sweepable areas that overlap their parts' bounds, in order.
     areas: Vec<(usize, usize)>,
 }
 
 impl<'a> Woven<'a> {
     /// `None` when no part is raised in an area.
-    fn new(shapes: usize, weaves: &'a [Weave]) -> Option<Self> {
+    fn new(shapes: &[Shape], weaves: &'a [Weave]) -> Option<Self> {
         let finite = |a: &PathData| a.subpaths.iter().flat_map(|sp| &sp.anchors).all(|a| [a.p, a.h_in, a.h_out].iter().all(|p| p.is_finite()));
-        let raises = |w: &Weave, r: &Raised| w.parts.len() > 1 && w.parts.get(r.part).is_some_and(|p| !p.is_empty()) && !r.area.is_empty();
-        let areas: Vec<(usize, usize)> = weaves
-            .iter()
-            .enumerate()
-            .flat_map(|(i, w)| w.raised.iter().enumerate().filter(move |(_, r)| raises(w, r) && finite(&r.area)).map(move |(k, _)| (i, k)))
-            .collect();
-        (!areas.is_empty()).then_some(Self { shapes, weaves, areas })
+        let mut areas = vec![];
+        for (i, w) in weaves.iter().enumerate().filter(|(_, w)| w.parts.len() > 1 && !w.raised.is_empty()) {
+            let bounds: Vec<_> = w
+                .parts
+                .iter()
+                .map(|p| shapes.get(p.start..p.end.min(shapes.len()))?.iter().filter_map(|s| s.path.control_bounds()).reduce(|a, b| a.union(b)))
+                .collect();
+            for (k, r) in w.raised.iter().enumerate() {
+                if let Some(&Some(b)) = bounds.get(r.part)
+                    && !r.area.is_empty()
+                    && finite(&r.area)
+                    && r.area.control_bounds().is_some_and(|a| overlap(a, b))
+                {
+                    areas.push((i, k));
+                }
+            }
+        }
+        (!areas.is_empty()).then_some(Self { shapes: shapes.len(), weaves, areas })
     }
 
     fn raised(&self, area: usize) -> Option<&'a Raised> {
@@ -152,7 +163,10 @@ pub fn pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], pr
         op,
         PathfinderOp::Divide | PathfinderOp::Trim | PathfinderOp::Merge | PathfinderOp::Crop | PathfinderOp::HardMix | PathfinderOp::SoftMix
     );
-    let Some(woven) = Woven::new(shapes.len(), weaves).filter(|_| by_front) else { return plain() };
+    if !by_front {
+        return plain();
+    }
+    let Some(woven) = Woven::new(shapes, weaves) else { return plain() };
     if op == PathfinderOp::Divide && crate::has_open_path(shapes) {
         return divide_with_open_paths(&woven, shapes, precision);
     }
@@ -178,7 +192,7 @@ pub fn pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], pr
 /// together are more than one sweep takes, the shapes keep their order in the stack.
 pub fn regions_woven(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Vec<Region> {
     let precision = positive(precision);
-    let found = Woven::new(shapes.len(), weaves).and_then(|w| Some(regions_of(&w, &w.arrangement(shapes, precision)?, split)));
+    let found = Woven::new(shapes, weaves).and_then(|w| Some(regions_of(&w, &w.arrangement(shapes, precision)?, split)));
     found.unwrap_or_else(|| regions_with(shapes, precision))
 }
 
@@ -276,6 +290,10 @@ fn segments(p: &PathData) -> usize {
     p.subpaths.iter().map(|sp| sp.segment_count()).sum()
 }
 
+fn overlap(a: Rect, b: Rect) -> bool {
+    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+}
+
 /// Divide of `shapes` with open paths among them: the pieces that the paths cut, each split where
 /// another shape is in front. They are the pieces of the plain Divide when the paths are too many to
 /// cut with, or [`split_by_areas`] gives none.
@@ -288,7 +306,6 @@ fn divide_with_open_paths(woven: &Woven, shapes: &[Shape], precision: f64) -> Ve
 /// `pieces` of `shapes`, each split where another shape is in front. `None` when that is too much to
 /// go through, or a piece can't be split.
 fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision: f64) -> Option<Vec<Shape>> {
-    let overlap = |a: Rect, b: Rect| a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
     let areas: Vec<Option<(Rect, usize)>> = (0..woven.areas.len())
         .map(|a| {
             let r = woven.raised(a)?;
@@ -328,15 +345,17 @@ fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision:
         let classes = Classes::new(&arr, |inputs| {
             let (&0, over) = inputs.split_first()? else { return None };
             let areas = over.iter().filter_map(|i| near.get(i - 1)).map(|a| woven.shapes + a);
-            woven.order(&cover.iter().copied().chain(areas).collect::<Vec<_>>()).last().copied()
+            let order = woven.order(&cover.iter().copied().chain(areas).collect::<Vec<_>>());
+            cover.binary_search(order.last()?).ok()
         });
         each_classified_face(
             &arr,
-            shapes.len(),
+            cover.len(),
             |w| classes.of(&arr, w),
             |i, c, group| {
                 let path = contours_to_path(c, group.iter().copied(), &arr.tidy);
-                out.extend(shapes.get(i).filter(|_| !path.is_empty()).map(|s| Shape::new(path, FillRule::NonZero, s.key)));
+                let front = cover.get(i).and_then(|&i| shapes.get(i));
+                out.extend(front.filter(|_| !path.is_empty()).map(|s| Shape::new(path, FillRule::NonZero, s.key)));
             },
         );
     }

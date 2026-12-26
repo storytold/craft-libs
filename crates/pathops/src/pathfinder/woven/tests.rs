@@ -207,9 +207,32 @@ fn divide_counts_the_areas_that_miss_every_piece() {
         let near = raised(0, rect(x(i) - 1.0, -1.0, x(i) + 11.0, 11.0));
         let alone = pathfinder_woven(Op::Divide, &shapes, &[weave(0, 2, vec![near.clone()])], 0.01);
         assert_eq!(alone.iter().filter(|s| s.key == 1).count(), 1, "piece {i}");
-        let far = (1..AREAS).map(|_| raised(0, rect(0.0, 5000.0, 10.0, 5010.0)));
-        let weaves = [weave(0, 2, std::iter::once(near).chain(far).collect())];
+        let gaps = (1..AREAS).map(|_| raised(0, rect(12.0, 0.0, 18.0, 10.0)));
+        let weaves = [weave(0, 2, std::iter::once(near).chain(gaps).collect())];
         assert_eq!(pathfinder_woven(Op::Divide, &shapes, &weaves, 0.01), plain, "piece {i}");
+    }
+}
+
+/// A distant raised area leaves Divide, Trim, Merge, and regions unchanged and preserves a thin shape.
+#[test]
+fn a_distant_area_preserves_a_thin_shape() {
+    let shapes = [shape(rect(0.0, 0.0, 10.0, 0.005), 1), shape(rect(2.0, -1.0, 8.0, 1.0), 2), shape(rect(4.0, -2.0, 12.0, 2.0), 3)];
+    let near = raised(0, rect(1.0, -0.5, 6.0, 0.5));
+    let far = raised(0, rect(1e12, 0.0, 1e12 + 10.0, 10.0));
+    let local = [weave(0, 3, vec![near.clone()])];
+    let both = [weave(0, 3, vec![near, far])];
+    let precision = 0.0001;
+    let point = Point::new(5.0, 0.0025);
+    for op in [Op::Divide, Op::Trim, Op::Merge] {
+        let result = pathfinder_woven(op, &shapes, &both, precision);
+        assert_eq!(result, pathfinder_woven(op, &shapes, &local, precision), "{op:?}");
+        assert_eq!(mislabeled(&keys(result), &[(point, Some(1))]), None, "{op:?}");
+    }
+    for split in [WovenSplit::Front, WovenSplit::Order] {
+        let result = regions_woven(&shapes, &both, precision, split);
+        assert_eq!(result, regions_woven(&shapes, &local, precision, split), "{split:?}");
+        let labeled: Vec<_> = result.into_iter().map(|r| (r.path, r.sources)).collect();
+        assert_eq!(mislabeled(&labeled, &[(point, Some(vec![1, 2, 0]))]), None, "{split:?}");
     }
 }
 
