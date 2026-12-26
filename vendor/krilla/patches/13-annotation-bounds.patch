@@ -40,10 +40,15 @@ index a19ebf6..7158052 100644
              KrillaError::Validation(errors) => {
                  let count = errors.len();
 diff --git a/src/interactive/annotation.rs b/src/interactive/annotation.rs
-index 91c4cff..f2121f1 100644
+index 91c4cff..538b5a8 100644
 --- a/src/interactive/annotation.rs
 +++ b/src/interactive/annotation.rs
-@@ -14,7 +14,7 @@ use pdf_writer::{Finish, Name, Ref, TextStr};
+@@ -9,4 +9,2 @@
+-use core::f32;
+-
+ use pdf_writer::types::AnnotationFlags;
+ use pdf_writer::{Finish, Name, Ref, TextStr};
+@@ -14,7 +12,7 @@ use pdf_writer::{Finish, Name, Ref, TextStr};
  use crate::chunk_container::ChunkContainer;
  use crate::color::Color;
  use crate::configure::{PdfVersion, ValidationError};
@@ -52,7 +57,7 @@ index 91c4cff..f2121f1 100644
  use crate::geom::{Quadrilateral, Rect};
  use crate::interactive::action::Action;
  use crate::interactive::destination::Destination;
-@@ -70,15 +70,20 @@ impl Annotation {
+@@ -70,15 +68,20 @@ impl Annotation {
          root_ref: Ref,
          page_height: f32,
      ) -> KrillaResult<()> {
@@ -75,7 +80,7 @@ index 91c4cff..f2121f1 100644
          // Only set the print flag when really necessary (only PDF/A). Don't
          // set it by default, so annotations with color borders will be shown
          // on a screen but not printed.
-@@ -124,9 +129,10 @@ impl AnnotationType {
+@@ -124,9 +127,10 @@ impl AnnotationType {
          sc: &mut SerializeContext,
          annotation: &mut pdf_writer::writers::Annotation,
          page_height: f32,
@@ -87,7 +92,7 @@ index 91c4cff..f2121f1 100644
          }
      }
  }
-@@ -157,7 +163,8 @@ impl LinkBorder {
+@@ -157,7 +161,8 @@ impl LinkBorder {
  
  /// A link annotation.
  pub struct LinkAnnotation {
@@ -97,7 +102,7 @@ index 91c4cff..f2121f1 100644
      pub(crate) quad_points: Option<Vec<Quadrilateral>>,
      pub(crate) target: Target,
      pub(crate) border: Option<LinkBorder>,
-@@ -170,7 +177,7 @@ impl LinkAnnotation {
+@@ -170,7 +175,7 @@ impl LinkAnnotation {
      /// `target`: The target of the link annotation.
      pub fn new(rect: Rect, target: Target) -> Self {
          Self {
@@ -106,7 +111,7 @@ index 91c4cff..f2121f1 100644
              quad_points: None,
              target,
              border: None,
-@@ -183,8 +190,16 @@ impl LinkAnnotation {
+@@ -183,8 +188,16 @@ impl LinkAnnotation {
      /// `quad_points`: An array of quadrilaterals that define where the link
      /// annotation should be activated. This is useful if you for example have
      /// a link annotation that is broken to one or multiple lines.
@@ -124,7 +129,7 @@ index 91c4cff..f2121f1 100644
  
          let mut min_x = f32::INFINITY;
          let mut min_y = f32::INFINITY;
-@@ -202,13 +217,16 @@ impl LinkAnnotation {
+@@ -202,13 +215,16 @@ impl LinkAnnotation {
          // that sometimes prevents the quadpoints from being used if the quad
          // points lie exactly on the bounding rectangle.
          const EPSILON: f32 = 0.001;
@@ -148,7 +153,7 @@ index 91c4cff..f2121f1 100644
  
          Self {
              rect,
-@@ -227,19 +245,23 @@ impl LinkAnnotation {
+@@ -227,19 +243,23 @@ impl LinkAnnotation {
          }
      }
  
