@@ -43,6 +43,15 @@ pub enum FieldKind {
         /// The unit the slider shows.
         unit: FieldUnit,
     },
+    /// A whole-number field over `min..=max` in `unit`, without a slider.
+    Number {
+        /// Lowest value, in `unit`.
+        min: f64,
+        /// Highest value, in `unit`.
+        max: f64,
+        /// The unit the field shows.
+        unit: FieldUnit,
+    },
     /// A colour swatch; a click asks the app for a colour (`ColorRequest`).
     Color,
     /// A blend-mode select over the host's blend modes.
@@ -454,7 +463,7 @@ impl EffectSpec {
                     field("soften", "Soften", slider(0.0, 16.0, Pixels)),
                     field("angle", "Angle", FieldKind::Angle),
                     field("useGlobalLight", "Use Global Light", FieldKind::Check),
-                    field("altitude", "Altitude", slider(0.0, 90.0, Degrees)),
+                    field("altitude", "Altitude", FieldKind::Number { min: 0.0, max: 90.0, unit: Degrees }),
                     field("glossContour", "Gloss Contour", contour("glossAntiAlias")),
                     field("highlightBlend", "Highlight Mode", FieldKind::Blend),
                     field("highlightColor", "Highlight Color", FieldKind::Color),
@@ -535,7 +544,7 @@ impl EffectSpec {
 
     /// Whether the row `field` shows for an instance with `params`: every rule for it holds. A rule
     /// reads the instance's value, else the default, else the value the page shows for a missing
-    /// one (a Choice row's first option, an unchecked Check, a Slider's minimum). A Pattern row with
+    /// one (a Choice row's first option, an unchecked Check, a Slider or Number's minimum). A Pattern row with
     /// no value and no default never matches: what it shows depends on the host's patterns.
     pub fn shows(&self, field: &str, params: &StyleParams) -> bool {
         self.show_when.iter().filter(|rule| rule.field == field).all(|rule| {
@@ -552,7 +561,7 @@ impl EffectSpec {
             return self.fields.iter().any(anti_alias).then_some(StyleValue::Bool(false));
         };
         match &field.kind {
-            FieldKind::Slider { min, .. } => Some(num(*min)),
+            FieldKind::Slider { min, .. } | FieldKind::Number { min, .. } => Some(num(*min)),
             FieldKind::Angle | FieldKind::AngleRange { .. } | FieldKind::GradientAngle { .. } => Some(num(0.0)),
             FieldKind::Check => Some(StyleValue::Bool(false)),
             FieldKind::Color => Some(StyleValue::Color(Srgba::BLACK)),

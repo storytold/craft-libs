@@ -292,6 +292,36 @@ fn a_list_click_commits_the_typing_of_the_page_it_leaves() {
     assert_eq!(host.borrow().draft.page, LayerStylePage::Effect(EffectId(2)), "the chosen page shows once the host applied it");
 }
 
+/// Original synthetic state: the field must keep a stored altitude, edit its two endpoints as
+/// numeric style parameters, and emit one committed style edit per typed value, without a track.
+#[trial]
+fn bevel_altitude_is_a_number_field_that_commits_the_endpoints_without_a_slider() {
+    let mut bevel = instance(1, EffectKind::BevelEmboss, true);
+    bevel.params.set("altitude", StyleValue::Number(37.0));
+    bevel.params.set("useGlobalLight", StyleValue::Bool(false));
+    let untouched = bevel.params.clone();
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![bevel], ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(EffectKind::BevelEmboss)]));
+    assert!(named(&fixture, Role::SLIDER, "Altitude").is_empty(), "Altitude has no slider track");
+    assert!(!named(&fixture, Role::SLIDER, "Depth").is_empty(), "other fields retain their slider presentation");
+    assert_eq!(
+        host.borrow().draft.style.effect(EffectId(1)).unwrap().params.number("altitude"),
+        Some(37.0),
+        "opening preserves the stored numeric value"
+    );
+    for value in [0, 90] {
+        let before = host.borrow().edits.iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. })).count();
+        let field = one(&fixture, Role::SPIN_BUTTON, "Altitude");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&value.to_string()).key(Key::Tab, Modifiers::NONE).idle(3);
+        let host = host.borrow();
+        let mut expected = untouched.clone();
+        expected.set("altitude", StyleValue::Number(f64::from(value)));
+        assert_eq!(host.draft.style.effect(EffectId(1)).unwrap().params, expected, "only the numeric altitude parameter changes");
+        assert_eq!(host.edits.iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. })).count(), before + 1);
+    }
+}
+
 #[trial]
 fn a_fast_effect_sweep_applies_each_crossed_checkbox_and_ends_on_release() {
     let kinds = [EffectKind::DropShadow, EffectKind::Satin, EffectKind::OuterGlow, EffectKind::InnerGlow];
@@ -504,6 +534,26 @@ fn a_fill_type_choice_shows_only_the_rows_of_the_chosen_type() {
     assert!(!named(&fixture, Role::GROUP, "Gradient").is_empty(), "the Gradient row shows once Gradient is picked");
     assert!(fixture.by_label("Color").is_none(), "the Color row goes");
     assert!(fixture.by_label("Size").is_some());
+}
+
+/// A rule on a missing numeric parameter reads the same minimum the dialog displays.
+#[trial]
+fn a_missing_number_field_shows_its_minimum_to_conditional_rows() {
+    let mut spec = spec(EffectKind::BevelEmboss);
+    spec.fields = vec![
+        EffectField { key: "altitude".into(), label: "Altitude".into(), kind: FieldKind::Number { min: 10.0, max: 90.0, unit: FieldUnit::Degrees } },
+        EffectField { key: "dependent".into(), label: "Dependent".into(), kind: FieldKind::Check },
+    ];
+    let spec = spec.show_when("dependent", "altitude", vec![StyleValue::Number(10.0)]);
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![instance(1, EffectKind::BevelEmboss, true)], ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    let (mut fixture, host) = rig_of(host(draft, vec![spec]));
+    assert!(fixture.by_label("Dependent").is_some(), "the conditional row sees the number field's displayed minimum");
+    assert!(host.borrow().edits.is_empty(), "showing a missing value must not write it");
+    let field = one(&fixture, Role::SPIN_BUTTON, "Altitude");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("11").key(Key::Tab, Modifiers::NONE).idle(3);
+    assert!(fixture.by_label("Dependent").is_none(), "the row hides when the number changes");
+    assert_eq!(host.borrow().draft.style.effect(EffectId(1)).unwrap().params.number("altitude"), Some(11.0));
 }
 
 /// A page shows the spec's defaults for keys the instance lacks without writing them; editing one field writes only
