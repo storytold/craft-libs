@@ -601,6 +601,17 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `Clock` has a new method `date` with a default, and `AccountConfig` has the new fields `generate_timeout` and
   `made_picture_timeout`.
 
+### craft-artcraft-account: unfinished pictures without a session, and a cancel while the connection opens
+
+- `Records::unfinished` lists the pictures with work left without a session, also those whose row the person removed. An
+  app that decided from `Records::jobs` at its start whether to go on with a picture calls this instead, since `jobs`
+  leaves the removed rows out.
+- `Records::open` no longer deletes the record of a row that was removed 30 days ago while that picture has work left,
+  such as one that was paid and not downloaded.
+- `Generator::submit` looks at the cancel, the age of the approval and the permission once more when the connection for
+  the paid request is open. A cancel that came while the connection was opened did not stop the request before.
+- The crate needs `ureq` 3.5 or later.
+
 ### craft-suite-account: a token refresh does not undo a sign-out that was cut short
 
 - `Store::discard` writes the account's tombstone to the list before it removes the token, and takes the row off the list

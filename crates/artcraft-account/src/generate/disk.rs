@@ -28,7 +28,7 @@ const READ_TRIES: u32 = 50;
 const ALL_TRIES: u32 = 2 * READ_TRIES;
 /// A larger file is not read, and a larger record is not written.
 const MAX_RECORD: u64 = 256 * 1024;
-/// How long the record of a removed row is kept after its last change.
+/// How long the record of a removed row is kept after its last change. One with work left stays longer.
 const REMOVED_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub(super) type FileSystem = Arc<dyn AtomicFs + Send + Sync>;
@@ -755,12 +755,12 @@ impl Disk {
         self.fs.remove(file).or_else(|error| if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) })
     }
 
-    /// Deletes the records of rows that were removed long ago. The pictures stay.
+    /// Deletes the records of rows that were removed long ago and have no work left. The pictures stay.
     pub fn delete_old(&self) {
         let is_old = |record: &Record| {
             let changed = fs::metadata(self.record_file(&record.id)).and_then(|file| file.modified());
             record.removed
-                && !record.may_be_seen()
+                && !record.has_work()
                 && changed.is_ok_and(|changed| SystemTime::now().duration_since(changed).is_ok_and(|age| age > REMOVED_KEPT))
         };
         let Ok(listed) = self.records() else {
