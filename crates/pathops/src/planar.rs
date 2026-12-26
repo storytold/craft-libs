@@ -32,6 +32,7 @@ mod index;
 mod live_paint;
 mod map;
 mod shape_builder;
+mod touch;
 
 pub use adjacency::{Adjacency, MapEdge, MapFace, MapOutline, adjacency};
 pub(crate) use graph::{find, pin_ends};
@@ -50,6 +51,7 @@ pub use shape_builder::{
     try_shape_builder_with_gap_report, try_shape_builder_with_mixed_lines,
 };
 pub(crate) use shape_builder::{builder_capped, gap_inputs, inputs_with_gaps};
+pub(crate) use touch::outlines_touch;
 
 #[cfg(test)]
 mod tests;

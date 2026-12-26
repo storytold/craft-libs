@@ -30,6 +30,8 @@ pub struct Activation {
     /// The modifiers held at the activation: those of the click's release, latched ones included, for a pointer
     /// activation; those held in the pass for a key or AccessKit one.
     pub mods: craft_keymap::Mods,
+    /// By an auto-repeat of a held key, not by its press.
+    pub(crate) repeat: bool,
 }
 
 /// The text part's result of a pass as the core holds it: `Cx::text` reads the typed outcome, the response reads

@@ -23,6 +23,7 @@ use crate::runtime::inputs::{Input, Inputs};
 use crate::runtime::pass_state;
 use crate::runtime::reads::BindKey;
 use crate::runtime::shift::Shift;
+use crate::runtime::toggle_sweep::SweptToggle;
 use egui::emath::TSTransform;
 use egui::{Context, IdSet, RecordShift, Rect};
 use std::any::{Any, TypeId};
@@ -214,8 +215,8 @@ pub(crate) struct Facts {
     pub(crate) sensors: IdSet,
     /// The screen rects the run's content follows the pointer in (`pointer::follows_pointer`).
     pub(crate) follows: Vec<Rect>,
-    /// The groups of the standalone toggles the run held: a drag that sweeps one of them runs it.
-    pub(crate) sweep_groups: IdSet,
+    /// The standalone toggles the run showed: a drag that sweeps one of them runs it (`toggle_sweep::reaches`).
+    pub(crate) swept_toggles: Vec<SweptToggle>,
     /// The rects inside the run, in its layer's space, that show content the run left to a run after it (`hole`): a dock's
     /// host view shown apart from its tree. The run painted nothing and placed nothing there, so a press held, or a tap,
     /// that lies in one is not the run's (`lazy::settled`). Each goes on to as many records open around the run as also
@@ -404,7 +405,7 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             outer.facts.layers.extend(open.facts.layers.iter().copied());
             outer.facts.sensors.extend(open.facts.sensors.iter().copied());
             outer.facts.follows.extend(open.facts.follows.iter().copied());
-            outer.facts.sweep_groups.extend(open.facts.sweep_groups.iter().copied());
+            outer.facts.swept_toggles.extend(open.facts.swept_toggles.iter().copied());
             // A hole is the outer record's too while that record also closes before the content shown in it runs.
             outer.facts.holes.extend(open.facts.holes.iter().filter_map(Hole::outward_one));
             outer.facts.takers.extend(open.facts.takers.iter().copied());
@@ -598,7 +599,7 @@ pub(crate) fn replay(ctx: &Context, record: &Record, shift: &RecordShift) {
         facts.read_app_values(&record.facts.app_values);
         facts.wake = min_wake(facts.wake, record.facts.wake);
         facts.opens_bar |= record.facts.opens_bar;
-        facts.sweep_groups.extend(record.facts.sweep_groups.iter().copied());
+        facts.swept_toggles.extend(record.facts.swept_toggles.iter().map(|toggle| SweptToggle { rect: shift.rect(toggle.rect), ..*toggle }));
         // The replayed record's holes reach the record around the replay as a close of its run would have passed them.
         facts.holes.extend(record.facts.holes.iter().filter_map(Hole::outward_one).map(|hole| Hole { rect: shift.rect(hole.rect), ..hole }));
     });
@@ -710,11 +711,9 @@ pub(crate) fn note_read(ctx: &Context, key: BindKey) {
     }
 }
 
-/// Notes that the running code showed a standalone toggle that takes the sweeps of `group`.
-pub(crate) fn note_sweep_group(ctx: &Context, group: egui::Id) {
-    with_open(ctx, |facts| {
-        facts.sweep_groups.insert(group);
-    });
+/// Notes that the running code showed the standalone toggle `toggle`, which takes the sweeps of its group.
+pub(crate) fn note_swept_toggle(ctx: &Context, toggle: SweptToggle) {
+    with_open(ctx, |facts| facts.swept_toggles.push(toggle));
 }
 
 /// Notes that the running code read the framework input `input`.

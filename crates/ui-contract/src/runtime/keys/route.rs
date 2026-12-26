@@ -274,8 +274,9 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let (menu, menu_bar) = (record.menu, record.menu_bar);
     // The web sends a chord's key press and its clipboard event: the command reaches the component once, in the
     // press's place among the frame's events, so an editor reads a paste in order with the keys and texts around it.
+    // Undo and Redo have no clipboard event: each of theirs is a press of its own and takes its own step.
     let mut clips = batch.clips.clone();
-    clips.dedup_by_key(|(command, _)| *command);
+    clips.dedup_by(|(command, _), (before, _)| command == before && !matches!(command, EditCommand::Undo | EditCommand::Redo));
     for (command, place) in clips {
         let source = Some(Source { place, shift: false, mods: Mods::NONE, keypad_enter: false });
         routed.entry(focused).or_default().items.push(Item {
@@ -395,6 +396,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.escape_places = batch.escapes.iter().filter(|escape| !escape.repeat).map(|escape| escape.place).collect();
         stage.events = batch.events;
         stage.key_plain = batch.presses.iter().map(|press| (press.place, !press.mods.alt && !press.mods.ctrl && !press.mods.cmd)).collect();
+        stage.repeats = batch.repeats;
         stage.claimed = claimed;
         stage.activated = activated;
         stage.menu = batch.menu;

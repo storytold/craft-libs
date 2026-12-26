@@ -7,7 +7,7 @@ pub use crate::runtime::drag::DragEnd;
 use crate::runtime::drag::{self, DragPreview, DropTarget, DropZone, Typed, WindowDropTarget};
 use crate::runtime::egui::areas;
 use crate::runtime::{cursor, frame, pointer, wheel};
-use craft_behavior::{Cursor, CursorPriority, MultiTap, PartKey, PartRef, PressCancel, PressState, Wheel, WheelPhase};
+use craft_behavior::{Cursor, CursorPriority, MultiTap, PartKey, PartRef, PointerButton, PressCancel, PressState, Sense, Wheel, WheelPhase};
 use egui::{Id, Pos2, Vec2};
 use std::any::{Any, TypeId};
 use std::ops::Range;
@@ -161,8 +161,9 @@ impl Pointer for CxCore<'_> {
 
     fn take_wheel(&mut self) -> Option<Wheel> {
         let mut wheel = wheel::take(&self.ctx, self.id)?;
-        if let (Some(at), Some(map)) = (wheel.at, areas::layer_map(&self.ctx, self.response.layer_id)) {
-            wheel.at = Some(map.to_layer(at));
+        if let Some(map) = areas::layer_map(&self.ctx, self.response.layer_id) {
+            wheel.at = wheel.at.map(|at| map.to_layer(at));
+            wheel.touch_center = wheel.touch_center.map(|center| map.to_layer(center));
         }
         if !self.wheel_blocked() {
             return Some(wheel);
@@ -407,6 +408,31 @@ impl<C: Component> Pointer for Cx<'_, C> {
 }
 
 impl<C: Component> Cx<'_, C> {
+    /// Whether the primary press that goes down on one of this component's parts in this pass (`press` reads
+    /// `PressPhase::Down`) is the component's alone: no other component wins its click or its drag, and egui gives it
+    /// to no widget of the app's own. A part under controls that others show asks this, as a press whose drag a control
+    /// on top wins still gives the part its click. For a component on a layer with no transform; it resolves the press
+    /// among last pass's shapes, so a later pass of the press may answer otherwise.
+    #[doc(hidden)]
+    pub fn press_is_own(&self, press: &PressState) -> bool {
+        let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return false };
+        let targets = pointer::pass_pointer(&self.ctx).press_targets;
+        let under = pointer::under_at(&self.ctx, start.origin, targets).press;
+        [under.click, under.drag].into_iter().flatten().all(|(winner, _)| winner.owner == self.id)
+            && ![targets.click, targets.drag].into_iter().flatten().any(|widget| pointer::foreign_target(&self.ctx, widget))
+    }
+
+    /// Whether another component's shape that hovers and takes no press lies on top where `press` went down: a disabled
+    /// or loading control, a disabled segment, a label with a tooltip. Read in the pass and on the layers
+    /// [`press_is_own`](Self::press_is_own) names. A layout container that only places children is no such shape.
+    #[doc(hidden)]
+    pub fn press_under_hover(&self, press: &PressState) -> bool {
+        let Some(start) = press.phase.start() else { return false };
+        let targets = pointer::pass_pointer(&self.ctx).press_targets;
+        let top = pointer::under_at(&self.ctx, start.origin, targets).hover_top;
+        top.is_some_and(|(winner, _)| winner.owner != self.id && winner.sense.contains(Sense::HOVER))
+    }
+
     /// The value a primary-button sweep sets on this toggle. Only the toggles of its group participate: those in the
     /// same layout, where a labeled row counts as the toggle it shows, or all those under a container with
     /// `ContainerProps::toggle_sweep`. A control that uses this must sense both clicks and drags.
@@ -416,10 +442,12 @@ impl<C: Component> Cx<'_, C> {
     /// outside the control and leaves the value as it was.
     pub fn swept_toggle(&self, on: Option<bool>) -> Option<bool> {
         let group = self.pointer_group?;
-        crate::runtime::replay::note_sweep_group(&self.ctx, group);
+        let (id, layer) = (self.id, self.response.layer_id);
+        let rect = self.rect.expand(C::paint_outset(&self.env.shared_tokens()));
+        crate::runtime::replay::note_swept_toggle(&self.ctx, crate::runtime::toggle_sweep::SweptToggle { id, group, layer, rect });
         let target = crate::runtime::toggle_sweep::ToggleTarget {
-            id: self.id,
-            layer: self.response.layer_id,
+            id,
+            layer,
             visible: self.visible,
             enabled: self.resolved.enabled && !self.resolved.read_only,
             press: self.press().phase,

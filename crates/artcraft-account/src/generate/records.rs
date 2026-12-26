@@ -19,7 +19,7 @@ use std::{
 };
 
 /// What the person allowed, and the day of the last notice about low credits.
-const ACCOUNT_FILE: &str = "account.json";
+pub(super) const ACCOUNT_FILE: &str = "account.json";
 const ACCOUNT_VERSION: u64 = 1;
 /// How many digits of an account's key stand in the name of its pictures folder.
 const SHORT_KEY: usize = 8;
@@ -92,7 +92,10 @@ impl fmt::Debug for Records {
 }
 
 impl Records {
-    /// Opens the records of `account`, and deletes those of rows that were removed 30 days ago.
+    /// Opens the records of `account`, and deletes those of rows that were removed 30 days ago. It also
+    /// deletes the parts of files that a crash left in the middle of a write, which can hold a description.
+    /// When another window changes a record at this moment, or a file cannot be deleted, those parts stay
+    /// until the next call.
     ///
     /// # Errors
     /// [`ErrorKind::Storage`] when the folder cannot be read. A folder that is not there yet is empty.
@@ -107,6 +110,7 @@ impl Records {
         let disk = Disk::open(&folders.records.join(key), &account.id, fs);
         disk.records()?;
         disk.delete_old();
+        disk.delete_stopped_writes();
         Ok(Self { disk, pictures: folders.pictures.join(pictures_folder(&account.username, key)) })
     }
 
@@ -139,13 +143,38 @@ impl Records {
     /// can go, since the person has read that.
     pub fn remove(&self, id: &JobId) -> Result<(), Error> {
         let changed = self.disk.change(id, |record| {
-            if matches!(record.stage, Stage::Sending | Stage::Started) || record.may_be_seen() {
+            if record.has_to_stay() {
                 return Err(Error::new(ErrorKind::InvalidRequest, "this picture is not done yet, so its row stays"));
             }
             record.removed = true;
             Ok(())
         });
         changed.map(drop)
+    }
+
+    /// Deletes the account's records with their descriptions, also those of removed rows and of questions
+    /// that were closed, and the parts of files that a crash left in the middle of a write. The pictures and
+    /// the saved permission stay. No other window changes a record while files are deleted. One that still has
+    /// an unsaved change of a deleted record writes it back only when the picture is not done by that change.
+    /// A picture that is started during this call gets its record all the same, and that one stays.
+    ///
+    /// Without its record a picture that could not be saved cannot be downloaded again, one with
+    /// [`super::Privacy::Failed`] cannot be marked private again, and one that ArtCraft did not find is not
+    /// looked for again. [`crate::generate::Generator::unfinished`] lists such jobs, so an app
+    /// can tell the person before this call. A press that was stopped here is not listed, also when another
+    /// window found its picture.
+    ///
+    /// Returns how many pictures were left out: those for which [`Self::remove`] is refused, those that a
+    /// [`crate::generate::Generator`] of any window starts or works on at this moment, and records that
+    /// cannot be used, as [`JobList::unreadable`] counts them. With 0 no file here holds a
+    /// description from before the call. Another window can still write one back with an unsaved change, as above.
+    ///
+    /// # Errors
+    /// [`ErrorKind::Storage`] when another window holds the records up, and then nothing is deleted. Also
+    /// when a file cannot be read or deleted. The others are then deleted all the same, and another call
+    /// tries the rest again.
+    pub fn erase(&self) -> Result<usize, Error> {
+        self.disk.erase()
     }
 
     /// The person no longer waits for this picture, so another one can start. It is still made, saved

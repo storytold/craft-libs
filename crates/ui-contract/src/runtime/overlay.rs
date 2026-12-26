@@ -1798,14 +1798,9 @@ pub(crate) fn popup_under_modal(ctx: &Context, layer: Id) -> bool {
         })
 }
 
-/// The live viewports with a modal open, each with its place in the modal stack: a modal layer as of their last
+/// The viewports among `open` with a modal open, each with its place in the modal stack: a modal layer as of their last
 /// finished pass (`Persist::modal`), or the app's own egui modal (`FrameInput::app_modal`), which blocks the app's other
 /// windows as a modal layer does. With both, the one that opened later is the window's top modal.
-fn modal_viewports(ctx: &Context) -> impl Iterator<Item = (ViewportId, u64)> + '_ {
-    modals_among(ctx, pass::live_viewports(ctx))
-}
-
-/// [`modal_viewports`] among the viewports `open` instead of the live ones.
 fn modals_among(ctx: &Context, open: Vec<ViewportId>) -> impl Iterator<Item = (ViewportId, u64)> + '_ {
     let app_modal = crate::runtime::frame::app_modal(ctx);
     open.into_iter().filter_map(move |viewport| {
@@ -1818,9 +1813,14 @@ fn modals_among(ctx: &Context, open: Vec<ViewportId>) -> impl Iterator<Item = (V
 /// The window a blocked press raises: the viewport outside `viewport`'s modal family with the latest modal, if it
 /// opened in a later frame than every modal in the family.
 pub(crate) fn modal_viewport(ctx: &Context, viewport: ViewportId) -> Option<ViewportId> {
+    modal_viewport_among(ctx, viewport, &pass::live_viewports(ctx))
+}
+
+/// [`modal_viewport`] among the viewports `open`, for the end of a root pass ([`app_modal_among`]).
+pub(crate) fn modal_viewport_among(ctx: &Context, viewport: ViewportId, open: &[ViewportId]) -> Option<ViewportId> {
     let family = crate::runtime::windows::modal_family(ctx, viewport);
-    let own = modal_viewports(ctx).filter(|(shown, _)| family.contains(shown)).map(|(_, opened)| opened).max();
-    modal_viewports(ctx)
+    let own = modals_among(ctx, open.to_vec()).filter(|(shown, _)| family.contains(shown)).map(|(_, opened)| opened).max();
+    modals_among(ctx, open.to_vec())
         .filter(|(other, opened)| !family.contains(other) && own.is_none_or(|own| *opened > own))
         .max_by_key(|(_, opened)| *opened)
         .map(|(other, _)| other)

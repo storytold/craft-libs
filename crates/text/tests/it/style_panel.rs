@@ -537,7 +537,8 @@ fn a_kept_selection_picks_one_row() {
 }
 
 /// The keyboard picks several rows too: Cmd+arrow moves without picking, Ctrl+Space adds the row. On macOS those are two
-/// keys, so Command is up before Control+Space.
+/// keys, so Command is up before Control+Space. The list takes the toggle only while Control or Command is held, so Control
+/// goes down a frame before Space, as on a keyboard.
 #[trial]
 fn picking_several_works_from_the_keyboard() {
     use craft_host::target::Os;
@@ -548,7 +549,8 @@ fn picking_several_works_from_the_keyboard() {
         assert_eq!(picked(&state), [2], "{os:?}");
         fixture.key(Key::ArrowDown, Modifiers::COMMAND).idle(2);
         assert_eq!(picked(&state), [2], "the arrow picked nothing, {os:?}");
-        fixture.chord(craft_behavior::keys::COLLECTION_TOGGLE_CHORD).idle(2);
+        let (space, control) = craft_behavior::keys::COLLECTION_TOGGLE_CHORD.to_egui_input(craft_keymap::egui::platform(fixture.ctx()));
+        fixture.hold(control).idle(1).key(space, control).hold(Modifiers::NONE).idle(2);
         assert_eq!(picked(&state), [2, 3], "{os:?}");
         assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![], "and applied nothing, {os:?}");
         fixture.key(Key::Delete, Modifiers::NONE).idle(4);

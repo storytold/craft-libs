@@ -597,7 +597,8 @@ impl<'a> PageView<'a> {
         self
     }
 
-    /// The user's navigation options: how the wheel and a pinch move the view.
+    /// The user's navigation options: how the wheel and a pinch move the view. The pages never turn, whatever
+    /// `trackpad_rotate` says.
     #[must_use]
     pub fn navigation(mut self, navigation: NavigationOptions) -> Self {
         self.navigation = navigation;
@@ -786,6 +787,8 @@ impl<'a> PageView<'a> {
         // The canvas keeps the view inside the shown row, as the pass does, so a wheel share that cannot pan a row at its
         // edge leaves the gesture unmoved and a page turn can follow it.
         navigation.overscroll = false;
+        // The pages stay upright, and a turn about the pointer also moves the view's centre, which would scroll them.
+        navigation.trackpad_rotate = false;
         // The app's page geometry, in page points, placed where its page shows in this pass's layout.
         let regions: Vec<ToolRegion> = tool_regions.iter().filter_map(|region| placed_region(region, &geo, &frame)).collect();
         let mut canvas = Canvas::new(label.clone())

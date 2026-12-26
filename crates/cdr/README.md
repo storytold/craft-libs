@@ -28,7 +28,7 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Two-color pattern, color bitmap and texture fills of shapes from version 6 | tiles: the pattern's 1-bit picture with its two colors, or the `bmp ` bitmap, and the matrix that places the first tile, from the bottom left corner of the shape's box in the drawing. A picture that several shapes use is read once |
 | The fill's winding flag | the nonzero fill rule, or even-odd |
 | Outlines: width, caps, joins, dashes, the no-outline and behind-the-fill flags, and from version 13 a library color named in their property list | outlines |
-| The arrowheads that outlines name, from version 6 | arrowheads at the ends of the shape's open subpaths: each head's shape in outline widths, with the end of the line at the origin, and how far from its end the line stops. A head that several shapes use is read once. Shapes without an open subpath, bitmaps and text take none |
+| The arrowheads that outlines name, from version 3 | arrowheads at the ends of the shape's open subpaths: each head's shape in outline widths, with the end of the line at the origin, and how far from its end the line stops. A head that several shapes use is read once. Shapes without an open subpath, bitmaps and text take none |
 | Uniform transparency (version 7 on) and its merge mode | the shape's opacity and blend mode |
 | Styles (`LIST stlt`, versions 7 to 15) that objects name | the fill and outline of an object that has none of its own |
 | Bitmaps from version 6 (object type 5 and the `bmp ` chunk it names): RGB, CMYK, grayscale, 1-bit, indexed and L\*a\*b\* pixels, and the transparency mask | images: the pixels from the top row down (1-bit pixels as stored, one bit each), the mask as alpha, the box the object places them in, its transform, and the object's fill and outline; on a 1-bit bitmap the outline's color shows the black pixels and the fill the white ones. A bitmap that several objects show is read once |
@@ -61,14 +61,16 @@ refuses a drawing with arrowheads, and the `.cmx` writer leaves them out and rep
 
 Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
 linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, fountain,
-vector pattern and PostScript fills, pattern and texture fills before version 6, outline
-arrowheads before version 6, lenses, transparency other than uniform transparency of version 7 and
-later, merge modes without a VectorCraft blend mode, and groups that a bitmap or a text object
-would clip are not read; the drawing's `warnings` name each kind it held.
+vector pattern and PostScript fills, pattern and texture fills before version 6, lenses,
+transparency other than uniform transparency of version 7 and later, merge modes without a
+VectorCraft blend mode, and groups that a bitmap or a text object would clip are not read; the
+drawing's `warnings` name each kind it held.
 Its `left_out` counts the text, bitmaps, linked groups without objects and objects of other types
 left out, and the clipping containers, bitmaps and text objects that lost what they clip: a bitmap
 or text object counts there when it names a group to clip that holds objects, whether the object
-itself is read or left out. Drawings of versions after 27 are refused, and so are packages
+itself is read or left out. A group to clip that lost lists to damage or a limit counts as one that
+held objects. A container that lost objects counts even when it keeps text without characters or
+1-bit bitmaps whose pixels are all clear. Drawings of versions after 27 are refused, and so are packages
 that are encrypted, ZIP64 archives or split across files.
 
 VectorCraft reads a uniform transparency's stored value as the transparency in percent (0 opaque,
@@ -79,13 +81,13 @@ readings: no public source states either direction.
 
 Public specifications cover only parts of these versions, such as the version 3 fill and page
 settings. For the rest, the reader follows the layouts of public sample files that
-`PROVENANCE.md` lists (rows R31 to R44), and its tests read the synthetic files that
+`PROVENANCE.md` lists (rows R31 to R44 and R105), and its tests read the synthetic files that
 `src/synth.rs` builds from those rows.
 
 | Version | Read | Left out or refused |
 |---|---|---|
 | 1 and 2 (`WL` files) | the page size; rectangles with one corner radius, whole ellipses and curves, each with its matrix; uniform fills and outlines with their width and color, in CMYK percent and the inks black and white. The objects come in on one page and one layer, front to back | text and objects of other types, and ellipses whose two angles differ (arcs and pies), with the unsupported-objects warning; fills of other types, with the unsupported-fills warning; inks of a numbered library, which read as spot colors without a look; groups and layers, whose records are passed over; dashes, caps, joins and arrowheads, which the reader does not look for; the records after a drawn object of another type, with the unsupported-objects warning |
-| 3 (RIFF, form type `CDR `) | the page size from the page's corners; pages, layers and groups; rectangles, ellipses, arcs and curves with the matrices of the object and of the groups around it; uniform fills; outlines with their width, color, caps, joins and dashes | text and bitmaps; envelopes, with the envelopes warning (the objects and groups under one keep their outlines and matrices); fountain, pattern and texture fills; arrowheads |
+| 3 (RIFF, form type `CDR `) | the page size from the page's corners; pages, layers and groups; rectangles, ellipses, arcs and curves with the matrices of the object and of the groups around it; uniform fills; outlines with their width, color, caps, joins, dashes and arrowheads | text and bitmaps; envelopes, with the envelopes warning (the objects and groups under one keep their outlines and matrices); fountain, pattern and texture fills |
 | 4 (RIFF, form type `CDR4`) | as version 5, with the colors and the fixed-point transforms of version 4 | as version 5 |
 
 A file is taken for version 1 or 2 by its content only when, after `WL`, its marker byte is one of
@@ -114,7 +116,7 @@ still encoded, so the caller decodes them within its own image limits.
 
 ## `.cmx` files
 
-`read_cmx` reads `.cmx` exchange files with 32-bit coordinates (rows R53 to R63) into the same
+`read_cmx` reads `.cmx` exchange files with 32-bit coordinates (rows R53 to R63 and R106) into the same
 drawing model, with a version of 0. It reads the color, pen, line type, dash, outline and
 arrowhead tables, then each page's instructions in drawing order:
 
@@ -126,9 +128,10 @@ arrowhead tables, then each page's instructions in drawing order:
 | Curves (moves, lines and cubic curves, as `.cdr` point lists) | paths |
 | Uniform fills: CMYK in percent or 0 to 255, CMY, RGB, gray, and library colors with their names | colors, spot colors |
 | Outlines: width, color, caps, joins, dashes, the no-outline, behind-the-fill and scaled-with flags | outlines |
+| The arrowheads that outlines name | arrowheads at the ends of a curve's open subpaths, as for a `.cdr` drawing |
 
-Text, images, rectangles, ellipses, clipping paths, fills other than uniform ones, outline
-arrowheads and lenses are not read; the drawing's `warnings` name each kind it held. A clipping
+Text, images, rectangles, ellipses, clipping paths, fills other than uniform ones and lenses are
+not read; the drawing's `warnings` name each kind it held. A clipping
 path is left out and the objects it clips are read without it. Files in big-endian byte order and
 files with 16-bit coordinates are refused.
 
@@ -240,9 +243,12 @@ The test inputs are synthetic drawings built by `src/synth.rs` and `src/synth_cm
 `Limits` bounds the input size, the bytes inflated from compressed lists and package members, the
 size of one package member, the number of members, the nesting depth, the chunk count, the
 objects, the coordinates, the outline dashes, the bytes that one bitmap decodes to, the bytes
-that all bitmaps of one read decode to, masks included, and the paragraphs, characters and character styles of text of one read. A bitmap's sizes are checked against its record's
-bytes and these limits before its pixels are decoded. Past a limit the reader stops with an
-error or leaves the rest out with a warning; it does not recurse and does not panic. Each record
+that all bitmap objects' bitmaps of one read decode to, masks included, the bytes that the pictures
+of its tile fills decode to, and the paragraphs, characters and character styles of text of one
+read. Pictures decoded for tile fills are counted apart from the bitmap objects' bitmaps, but may take
+no more bytes than `bitmap_bytes` allows those. A bitmap's sizes are checked against its record's
+bytes and these limits before its pixels are decoded. Past a limit the reader stops with an error or
+leaves the rest out with a warning; it does not recurse and does not panic. Each record
 of a version 1 or 2 file counts toward the chunk count, and the transform entries of a version 3
 object are held to the arguments one record may have. A package's
 data stream is read once however many lines of `content/dataFileList.dat` name it. A redirected

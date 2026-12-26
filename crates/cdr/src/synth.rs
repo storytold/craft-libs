@@ -367,10 +367,10 @@ impl V {
     }
 
     /// The [`V::outline`] record of `dashes` dashes with `ids` as its start and end arrowheads
-    /// (R12), from version 6.
+    /// (R12), from version 4.
     pub fn arrowed(self, mut outline: Vec<u8>, dashes: usize, [start, end]: [u32; 2]) -> Vec<u8> {
         let first_dash = outline.len() - 32 - 2 * dashes;
-        let at = first_dash + if self.0 >= 1300 { 20 } else { 22 };
+        let at = first_dash + if (600..1300).contains(&self.0) { 22 } else { 20 };
         outline[at..at + 4].copy_from_slice(&start.to_le_bytes());
         outline[at + 4..at + 8].copy_from_slice(&end.to_le_bytes());
         outline
@@ -385,6 +385,23 @@ pub fn arrow(id: u32, later: bool, stop: f64, points: &[(f64, f64, u8)], gap: us
     let mut out = id.to_le_bytes().to_vec();
     out.extend(units(stop).to_le_bytes());
     out.extend(vec![0; if later { 260 } else { 0 }]);
+    out.extend((points.len() as u16).to_le_bytes());
+    out.extend(((6 + points.len() + gap) as u16).to_le_bytes());
+    out.extend([0; 2]);
+    out.extend(points.iter().map(|p| p.2));
+    out.extend(vec![0; gap]);
+    for (x, y, _) in points {
+        out.extend(units(*x).to_le_bytes());
+        out.extend(units(*y).to_le_bytes());
+    }
+    out
+}
+
+/// The `arrw` record of versions 3 to 5 (R105), of the values [`arrow`] takes.
+pub fn arrow_short(id: u32, stop: f64, points: &[(f64, f64, u8)], gap: usize) -> Vec<u8> {
+    let units = |v: f64| (v * 500.0).round() as i16;
+    let mut out = id.to_le_bytes().to_vec();
+    out.extend(units(stop).to_le_bytes());
     out.extend((points.len() as u16).to_le_bytes());
     out.extend(((6 + points.len() + gap) as u16).to_le_bytes());
     out.extend([0; 2]);
@@ -512,6 +529,14 @@ pub fn outline3(pen: Pen, color: [u8; 5], dashes: &[u8]) -> Vec<u8> {
     out.extend(pen.cap.to_le_bytes());
     out.extend([0; 8]);
     out
+}
+
+/// The [`outline3`] argument with `ids` as its start and end arrowheads.
+pub fn arrowed3(mut outline: Vec<u8>, [start, end]: [u32; 2]) -> Vec<u8> {
+    outline.truncate(outline.len() - 8);
+    outline.extend(start.to_le_bytes());
+    outline.extend(end.to_le_bytes());
+    outline
 }
 
 /// A version 3 group (R33): its own `lobj` with the transforms that place `objects`, then the

@@ -545,6 +545,46 @@ fn section_renaming_is_opt_in_and_cancellation_allows_a_fresh_request() {
     assert_ne!(begins[0], begins[1], "the fresh editor owns its own gesture");
 }
 
+/// A disabled collection opens no rename asked for from outside, then or once it is enabled again, and disabling a
+/// collection ends the rename it has open.
+#[trial]
+fn a_disabled_collection_neither_opens_nor_keeps_a_rename() {
+    let (log, typing, enabled) = (Log::new(), Typing::new(), Cell::new(false));
+    let words = Words::flat(&["a", "b", "c"]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).id_salt("list").typing("b", &typing).enabled(enabled.get());
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    let renames = || {
+        let kind = |event: &CollectionEvent<usize, Dismissed>| match event {
+            CollectionEvent::Rename(EditEvent::Begin { .. }) => Some(None),
+            CollectionEvent::Rename(EditEvent::Cancel { reason, .. }) => Some(Some(*reason)),
+            _ => None,
+        };
+        log.events.borrow().iter().filter_map(kind).collect::<Vec<_>>()
+    };
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    enabled.set(true);
+    frames.idle(3, &mut show);
+    assert!(renames().is_empty(), "the request to the disabled collection is dropped: {:?}", renames());
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    let shown = typing.shown.get();
+    assert!(shown > 0, "premise: the enabled collection opens the rename");
+    enabled.set(false);
+    frames.idle(3, &mut show);
+    assert_eq!(typing.shown.get(), shown, "the disabled collection shows no rename field");
+    enabled.set(true);
+    frames.idle(3, &mut show);
+    assert_eq!(typing.shown.get(), shown, "the rename does not come back");
+    assert_eq!(renames(), [None, Some(CancelReason::HostChanged)], "one rename began, and disabling ended it");
+}
+
 /// A collection that fits its rows to the room must receive height changes before deciding its extent and scroll range.
 #[trial]
 fn collection_layout_receives_the_current_room_before_scrolling() {

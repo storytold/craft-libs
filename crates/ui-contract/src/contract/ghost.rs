@@ -141,6 +141,10 @@ pub fn painter(ctx: &Context) -> egui::Painter {
 /// mark on that canvas: the whole outline goes to the window only while it lies inside the region with no layer above
 /// the region's over it. Otherwise its ring paints on the region's layer clipped to the region, under the panels,
 /// menus and dialogs above it, and the window takes its marks as a too large tip's.
+///
+/// With [`cursor::BrushTipMarks::WithRing`] the window takes no marks: both cases paint the whole tip in one place, with
+/// the marks it asks for. Only a pointer that has itself left the region (a drag onto a panel) still gives the window the
+/// marks, since the region would clip them away.
 fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
     use craft_behavior::{Cursor, PaintedCursor};
     let Some(at) = areas::pointer_pos(ctx) else { return };
@@ -172,16 +176,20 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
             None => art.paint(painter, at),
         }
     };
+    let with_ring = tip
+        && env.get::<cursor::BrushTipMarks>() == cursor::BrushTipMarks::WithRing
+        && confined.as_ref().is_none_or(|region| shows_at(ctx, region, Rect::from_min_max(at, at)));
     if let Some(target) = target {
         if confined.is_none() && cursor::show_image(ctx, &whole, target) {
             return;
         }
-        if tip && cursor::show_image(ctx, &pointer_art(env, &cursor, closed, true), target) {
+        if tip && !with_ring && cursor::show_image(ctx, &pointer_art(env, &cursor, closed, true), target) {
             ring(painter);
             return;
         }
     }
     match confined {
+        Some(region) if with_ring => paint_in_region(ctx, region, &whole, at),
         Some(_) => {
             ring(painter);
             pointer_art(env, &cursor, closed, true).paint(painter, at);
@@ -208,6 +216,11 @@ fn pixel_center(at: Pos2, pixels_per_point: f32) -> Pos2 {
 /// Whether `art` at the pointer `at` lies inside `region` with no layer above the region's layer over it.
 fn shows_whole(ctx: &Context, region: &cursor::CursorRegion, art: &Art, at: Pos2) -> bool {
     let Some(bounds) = art.bounds().map(|bounds| bounds.translate(at.to_vec2())) else { return true };
+    shows_at(ctx, region, bounds)
+}
+
+/// Whether `bounds` lies inside `region` with no layer above the region's layer over it.
+fn shows_at(ctx: &Context, region: &cursor::CursorRegion, bounds: Rect) -> bool {
     region.clip.contains_rect(bounds) && !areas::rects_over(ctx, region.layer, &[]).iter().any(|over| over.intersects(bounds))
 }
 

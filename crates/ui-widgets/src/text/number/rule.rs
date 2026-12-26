@@ -73,6 +73,7 @@ pub(crate) fn walk_notches<V: NumberValue>(from: V, count: f64, mut notch: impl 
     let mut at = from;
     let mut proposal = None;
     let mut left = count.min(MOST_WHEEL_NOTCHES);
+    #[expect(clippy::while_float, reason = "counts down by 1 from MOST_WHEEL_NOTCHES at most")]
     while left >= 1.0 {
         match notch(at.clone(), left < 2.0) {
             Some((raw, checked)) if raw != at && !raw.number().is_some_and(f64::is_nan) => {

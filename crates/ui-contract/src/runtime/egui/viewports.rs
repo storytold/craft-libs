@@ -266,6 +266,11 @@ pub(crate) fn builder_of_running(ctx: &Context) -> ViewportBuilder {
     ctx.viewport(|viewport| viewport.builder.clone())
 }
 
+/// Whether the running viewport is a deferred one, whose passes run outside its opener's.
+pub(crate) fn runs_deferred(ctx: &Context) -> bool {
+    ctx.viewport(|viewport| viewport.viewport_ui_cb.is_some())
+}
+
 /// The facts of every viewport the last root input reported, from outside a pass.
 pub(crate) fn reported(ctx: &Context) -> Vec<(ViewportId, Facts)> {
     ctx.input(|input| input.raw.viewports.iter().map(|(id, info)| (*id, facts_of(info))).collect())

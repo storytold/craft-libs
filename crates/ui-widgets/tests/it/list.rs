@@ -2812,6 +2812,69 @@ fn a_disabled_row_paints_its_text_in_the_disabled_ink() {
     assert_eq!(option, disabled, "an option row and a list row share the disabled ink");
 }
 
+/// A disabled table shows its rows and its column headers, the sorted one too, in the ink of a row that is disabled
+/// itself; an enabled table shows only that row in it.
+#[trial]
+fn a_disabled_table_paints_its_rows_and_headers_in_the_disabled_ink() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSort, ColumnSpec};
+    use craft_ui::table::Table;
+
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const SIZE: ColumnKey = ColumnKey::new("size");
+    for enabled in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let columns =
+                vec![ColumnSpec::new(NAME, "Name", ColumnWidth::Controls(6.0)), ColumnSpec::new(SIZE, "Size", ColumnWidth::Controls(4.0)).sortable()];
+            let source = keyed(&[0_usize, 1], |key: &usize| *key);
+            let table = Table::new("Files", columns).sort(Some(ColumnSort::ascending(SIZE))).enabled(enabled);
+            let _ = table.show_items(ui, &source, &mut |key, icx| ListRow::new(NAMES[*key]).cells(icx.cells()).enabled(*key == 0));
+        });
+        fixture.room(Vec2::new(400.0, 200.0)).settle();
+        let shapes = fixture.frame_shapes();
+        let off = ink_of(&shapes, NAMES[1]);
+        for text in [NAMES[0], "Name", "Size"] {
+            assert_eq!(ink_of(&shapes, text) == off, !enabled, "{text} in a table that is enabled: {enabled}");
+        }
+        let header = fixture.by_label("Size").expect("the sorted header is exposed").rect;
+        let arrow = shapes.iter().find_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if header.contains(mesh.calc_bounds().center()) => mesh.vertices.first().map(|vertex| vertex.color),
+            _ => None,
+        });
+        assert_eq!(arrow, Some(ink_of(&shapes, "Size")), "the sort arrow is in its label's ink in a table that is enabled: {enabled}");
+    }
+}
+
+/// A row's own button reports no press while its list is disabled.
+#[trial]
+fn a_row_button_of_a_disabled_list_takes_no_press() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use std::cell::Cell;
+    let enabled = Rc::new(Cell::new(true));
+    let gate = enabled.clone();
+    let seen: Events = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        let out = List::new("Artboards").enabled(gate.get()).show_items(ui, &source, &mut |key, _| {
+            let face = TrailingFace::Icon(craft_ui::primitives::IconSpec::svg(craft_behavior::IconId::new("settings")));
+            ListRow::new(NAMES[*key]).trailing_part(TrailingPart::new(0), face, "Options")
+        });
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(320.0, 200.0)).settle();
+    for (on, presses) in [(true, 1), (false, 0)] {
+        enabled.set(on);
+        fixture.settle();
+        let button = fixture.by_label("Options").expect("the row's button is exposed");
+        assert_eq!(fixture.tree().is_disabled_key(button.node), !on, "the button's node in a list that is enabled: {on}");
+        seen.borrow_mut().clear();
+        fixture.click(&button).settle();
+        let pressed = seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))).count();
+        assert_eq!(pressed, presses, "a click on the button of a list that is enabled: {on}");
+    }
+}
+
 /// A right-click on the empty space below the rows asks for the list's own menu, not a row's, and leaves the selection
 /// alone.
 #[trial]
