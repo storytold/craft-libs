@@ -29,6 +29,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use craft_atomic::{AtomicFs, RealFs, RenameRetry, WriteOptions};
 use sha2::{Digest, Sha256};
 use tar::EntryType;
 use unicode_normalization::UnicodeNormalization;
@@ -254,7 +255,7 @@ pub fn fetch_pinned_with(dest: &Path, pins: &[Pin<'_>], transport: &dyn Transpor
         if cached(&target, item)? {
             summary.reused += 1;
         } else {
-            download_file(&target, item, transport)?;
+            download_file(&RealFs, &target, item, transport)?;
             summary.downloaded += 1;
         }
     }
@@ -294,8 +295,13 @@ pub fn fetch_archive_with(dest: &Path, archive: &Pin<'_>, options: &ExtractOptio
 /// written one at a time, so a write error after the checks leaves the files written before it in
 /// place. The link checks run before the writes, not as part of them, so no folder on the way to a
 /// written file (`dest`, the folders above it and the folders under it) may be writable by another
-/// user.
+/// user. A file that is in place counts as written: when only its folder cannot be flushed, a warning
+/// is printed and the extraction goes on.
 pub fn extract(dest: &Path, name: &str, bytes: &[u8], options: &ExtractOptions) -> Result<Vec<String>, FetchError> {
+    extract_with(&RealFs, dest, name, bytes, options)
+}
+
+fn extract_with(fs: &dyn AtomicFs, dest: &Path, name: &str, bytes: &[u8], options: &ExtractOptions) -> Result<Vec<String>, FetchError> {
     let items = read_tar(name, bytes, options)?;
     prepare(dest)?;
     for item in &items {
@@ -306,7 +312,8 @@ pub fn extract(dest: &Path, name: &str, bytes: &[u8], options: &ExtractOptions) 
         let path = walk(dest, &item.parts, true)?;
         match &item.data {
             Some(data) => {
-                craft_atomic::atomic_write(&path, data).map_err(|source| FetchError::Io { path: path.clone(), source })?;
+                let put = craft_atomic::atomic_write_custom(fs, RenameRetry::platform(), &path, data);
+                crate::accept_unflushed(put).map_err(|source| FetchError::Io { path: path.clone(), source })?;
                 written.push(item.parts.join("/"));
             }
             None => {
@@ -623,9 +630,9 @@ fn hash_file(path: &Path, max_bytes: u64) -> Result<Option<String>, FetchError> 
     Ok((hashed <= max_bytes).then(|| hex(&hasher.finalize())))
 }
 
-fn download_file(target: &Path, item: &Checked<'_>, transport: &dyn Transport) -> Result<(), FetchError> {
+fn download_file(fs: &dyn AtomicFs, target: &Path, item: &Checked<'_>, transport: &dyn Transport) -> Result<(), FetchError> {
     let mut failure = None;
-    let written = craft_atomic::atomic_write_with(target, |file| {
+    let written = WriteOptions::default().atomic_write_with_custom(fs, RenameRetry::platform(), target, |file| {
         let mut sink = Sink::new(file, item.pin.max_bytes);
         let got = transport.download(item.pin.url, item.pin.max_bytes, &mut sink);
         match finish(item.pin.name, &item.sha256, sink, got) {
@@ -637,7 +644,7 @@ fn download_file(target: &Path, item: &Checked<'_>, transport: &dyn Transport) -
             }
         }
     });
-    match (failure, written) {
+    match (failure, crate::accept_unflushed(written)) {
         (Some(e), _) => Err(e),
         (None, Ok(())) => Ok(()),
         (None, Err(e)) => Err(io_error(target, e)),
@@ -908,6 +915,38 @@ mod tests {
     fn sha256_hex_matches_the_fips_180_example() {
         // FIPS 180-4 example "abc".
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn an_archive_is_extracted_past_folders_that_cannot_be_flushed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut builder = tar::Builder::new(Vec::new());
+        for name in ["a.txt", "b.txt"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(1);
+            builder.append_data(&mut header, name, &b"x"[..]).unwrap();
+        }
+        let archive = builder.into_inner().unwrap();
+        let written = extract_with(&crate::NoDirSync, dir.path(), "t.tar", &archive, &ExtractOptions::default()).unwrap();
+        assert_eq!(written, ["a.txt", "b.txt"]);
+        assert_eq!(fs::read(dir.path().join("b.txt")).unwrap(), b"x");
+    }
+
+    #[test]
+    fn a_download_into_a_folder_that_cannot_be_flushed_is_kept() {
+        struct Body;
+        impl Transport for Body {
+            fn download(&self, _: &str, _: u64, out: &mut dyn Write) -> io::Result<()> {
+                out.write_all(b"abc")
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let sha256 = sha256_hex(b"abc");
+        let pins = [Pin { name: "a.txt", url: "https://example.com/a.txt", sha256: &sha256, max_bytes: 3 }];
+        let checked = check_pins(&pins).unwrap();
+        let target = dir.path().join("a.txt");
+        download_file(&crate::NoDirSync, &target, &checked[0], &Body).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"abc");
     }
 
     #[test]

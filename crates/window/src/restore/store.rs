@@ -19,7 +19,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 #[cfg(not(target_arch = "wasm32"))]
-use craft_atomic::{NewFilePermissions, WriteOptions};
+use craft_atomic::{AtomicFs, NewFilePermissions, RealFs, RenameRetry, WriteOptions};
 #[cfg(not(target_arch = "wasm32"))]
 use craft_settings::paths::{self, Location, Portable, Probe};
 #[cfg(not(target_arch = "wasm32"))]
@@ -57,11 +57,24 @@ pub struct Pending {
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Writes `pending` atomically and privately, creating the folder. Needs no access to the store.
+/// A file that is in place counts as written. When only its folder could not be flushed, the log says so.
 pub fn write_pending(pending: &Pending) -> io::Result<()> {
+    write_pending_with(&RealFs, pending)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_pending_with(fs: &dyn AtomicFs, pending: &Pending) -> io::Result<()> {
     if let Some(dir) = pending.path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private).atomic_write(&pending.path, &pending.bytes)
+    let options = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private);
+    match options.atomic_write_custom(fs, RenameRetry::platform(), &pending.path, &pending.bytes) {
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => {
+            log::warn!("{e}");
+            Ok(())
+        }
+        written => written,
+    }
 }
 
 /// The saved placements of an app's windows.
@@ -429,5 +442,46 @@ mod tests {
         assert_eq!(v["note"], json!({"a": 1}));
         assert_eq!(v["windows"]["odd"], json!({"unexpected": true}));
         assert_eq!(Store::at(&path).get(MAIN), Some(sample(2)));
+    }
+
+    /// The real file system with every folder flush failing.
+    struct NoDirSync;
+
+    impl AtomicFs for NoDirSync {
+        fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<std::fs::File> {
+            RealFs.create_new(path, permissions)
+        }
+        fn sync(&self, file: &std::fs::File) -> io::Result<()> {
+            RealFs.sync(file)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            RealFs.rename(from, to)
+        }
+        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+            RealFs.hard_link(from, to)
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            RealFs.remove(path)
+        }
+        fn sync_dir(&self, _: &Path) -> io::Result<()> {
+            Err(io::Error::other("folder flush failed"))
+        }
+        fn set_permissions(&self, file: &std::fs::File, perms: std::fs::Permissions) -> io::Result<()> {
+            RealFs.set_permissions(file, perms)
+        }
+        #[cfg(unix)]
+        fn set_group(&self, file: &std::fs::File, gid: u32) -> io::Result<()> {
+            RealFs.set_group(file, gid)
+        }
+    }
+
+    #[test]
+    fn placements_in_a_folder_that_cannot_be_flushed_are_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let mut s = Store::at(&path);
+        s.set(MAIN, &sample(3));
+        write_pending_with(&NoDirSync, &s.take_pending().unwrap()).unwrap();
+        assert_eq!(Store::at(&path).get(MAIN), Some(sample(3)));
     }
 }

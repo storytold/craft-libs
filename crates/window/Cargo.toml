@@ -24,6 +24,7 @@ craft-atomic = { workspace = true }
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-settings = { workspace = true }
+log = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

@@ -51,17 +51,27 @@
 //!   Tab or Escape, clicks, or calls a function of another file that can move the focus. A wheel with Alt, Control or Command
 //!   passes, also while `Fixture::hold` holds one, and so do an event kept in a local and a file that sets
 //!   `pointer_scoped_field_wheel(..)` to anything but `false`. The rule follows one fixture at a time, and takes any later
-//!   mention of the focused field, on any branch, as a read.
+//!   mention of the focused field, on any branch, as a read;
+//! - `atomic/unflushed`: a call of an atomic write of `craft_atomic` outside test code, in a function that names neither
+//!   `written_but_not_flushed` nor a helper with `unflushed` or `not_flushed` in its name. Such a write also fails when the
+//!   file is in place and only its folder could not be flushed, so its caller reports a failed save. `let _ = ..` passes,
+//!   and so do a write that is passed on as a value and the code of `craft_atomic` itself. A method named `write_new`
+//!   counts only when its receiver names `WriteOptions`, since other types have one too. A function that considers the
+//!   flush for one of its writes passes for all of them, and an import outside test code counts in the whole
+//!   file.
 //!
-//! The last five rules go by names, so a helper, a closure or a rect can hide a finding on another one of the same name.
+//! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
+//! finding on another one of the same name.
 //!
 //! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code.
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
 //! the findings of that rule on its line, or on the next code line when it stands alone. Alone above a function in test
-//! code, it covers the whole function. `test/marker` reports a marker that has no reason or covers nothing.
+//! code, or above one with an `atomic/unflushed` finding, it covers the whole function. `test/marker` reports a marker
+//! that has no reason or covers nothing.
 
 mod ui_rules;
+mod unflushed;
 mod wheel_focus;
 mod window_os;
 
@@ -81,6 +91,7 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Member, Pat, Signature, Token, Type, UseTree, Visibility};
 
+use self::unflushed::AtomicWrites;
 use self::wheel_focus::WheelFocus;
 use crate::report::{Finding, Report};
 use crate::rules::{PARSE, is_test_attr};
@@ -112,13 +123,15 @@ pub const VISIBLE_CENTER: &str = "test/visible-center";
 pub const WINDOW_OS: &str = "test/window-os";
 /// Rule id of a wheel over a number field while another one has the focus and takes it.
 pub const WHEEL_FOCUS: &str = "test/wheel-focus";
-/// Rule id of a `// test/..: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
+/// Rule id of an atomic write whose caller takes a failed folder flush for a failed write.
+pub const UNFLUSHED: &str = "atomic/unflushed";
+/// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 11] = [
+const FORMS: [MarkerForm; 12] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -130,14 +143,28 @@ const FORMS: [MarkerForm; 11] = [
     MarkerForm { prefix: "test/visible-center: allow", rule: TEST_MARKER, covers: "test/visible-center finding" },
     MarkerForm { prefix: "test/window-os: allow", rule: TEST_MARKER, covers: "test/window-os finding" },
     MarkerForm { prefix: "test/wheel-focus: allow", rule: TEST_MARKER, covers: "test/wheel-focus finding" },
+    MarkerForm { prefix: "atomic/unflushed: allow", rule: TEST_MARKER, covers: "atomic/unflushed finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 11] =
-    [TEMP_PATH_TEXT, COMMITTED_TEXT, THREAD_JOBS, CONTROL_CLICK, NO_ASSERTION, SLEEP, SAVE_KEY, NAME_COUNT, VISIBLE_CENTER, WINDOW_OS, WHEEL_FOCUS];
+const RULES: [&str; 12] = [
+    TEMP_PATH_TEXT,
+    COMMITTED_TEXT,
+    THREAD_JOBS,
+    CONTROL_CLICK,
+    NO_ASSERTION,
+    SLEEP,
+    SAVE_KEY,
+    NAME_COUNT,
+    VISIBLE_CENTER,
+    WINDOW_OS,
+    WHEEL_FOCUS,
+    UNFLUSHED,
+];
 
 const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
-      tests under <root>/crates that pass on one system or by luck of timing, or check nothing. Fails when a file has
+      tests under <root>/crates that pass on one system or by luck of timing, or check nothing, and atomic writes that
+      report a file in place as a failed save. Fails when a file has
       more findings of a rule than its entry in the baseline (default <root>/design/test-lint.toml; none when that
       file is missing). --write-baseline records the current counts; --all lists every site and does not fail.";
 
@@ -316,7 +343,7 @@ struct FileScan {
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
-    markers: [Vec<Marker>; 11],
+    markers: [Vec<Marker>; 12],
     functions: Vec<FunctionLines>,
     /// The functions and macros of test code, by name.
     bodies: Vec<(String, Body)>,
@@ -329,12 +356,15 @@ impl FileScan {
         let mut facts = FileFacts::of(tree, src.contains("texture_id"));
         // Both rules follow locals, so they read only the files that can hold a finding.
         facts.ui_rules = ["name_of", "label", "center"].iter().any(|name| src.contains(name)).then(|| ui_rules::name_counters(tree));
+        let own = crate_of(path) == Path::new("crates/atomic");
+        facts.atomic_writes = (!own && src.contains("craft_atomic")).then(|| AtomicWrites::of(src, tree));
         let save_keys = if src.contains("SaveKey") { ui_rules::save_keys(tree) } else { Vec::new() };
         let cx = Cx { path, converts };
         let mut walk = Walk {
             cx: &cx,
             facts: &facts,
             test,
+            test_trait: false,
             system: usize::from(tree.attrs.iter().any(cfg_names_a_system)),
             owner: None,
             findings: save_keys,
@@ -391,6 +421,8 @@ struct FileFacts {
     /// The functions that count an access tree's nodes by name; `None` when the file can break neither
     /// `test/name-count` nor `test/visible-center`.
     ui_rules: Option<HashSet<String>>,
+    /// `None` when the file cannot break `atomic/unflushed`.
+    atomic_writes: Option<AtomicWrites>,
 }
 
 impl FileFacts {
@@ -460,6 +492,7 @@ impl FileFacts {
             with_jobs,
             sets_jobs,
             ui_rules: None,
+            atomic_writes: None,
         }
     }
 }
@@ -940,6 +973,8 @@ struct Walk<'a> {
     facts: &'a FileFacts,
     /// Test contexts around the current node; 0 outside test code.
     test: usize,
+    /// Whether the trait around the current node is only for tests.
+    test_trait: bool,
     /// Items around the current node that a `cfg` limits to some systems.
     system: usize,
     /// The type whose `impl` block the current node is directly in.
@@ -989,6 +1024,20 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         visit::visit_impl_item_fn(self, f);
     }
 
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        let outer = std::mem::replace(&mut self.test_trait, item.attrs.iter().any(is_test_attr));
+        visit::visit_item_trait(self, item);
+        self.test_trait = outer;
+    }
+
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        // The rules for tests do not read the default methods of a trait.
+        if let Some(block) = f.default.as_ref().filter(|_| self.test == 0 && !self.test_trait) {
+            self.function(&f.attrs, &Visibility::Inherited, &f.sig, f.span(), block);
+        }
+        visit::visit_trait_item_fn(self, f);
+    }
+
     fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
         if let Some(name) = &m.ident {
             let mut body = Body::default();
@@ -1021,6 +1070,11 @@ impl Walk<'_> {
     fn function(&mut self, attrs: &[Attribute], vis: &Visibility, sig: &Signature, span: Span, block: &Block) {
         let is_test = is_test_fn(attrs);
         if self.test == 0 && !is_test && !attrs.iter().any(is_test_attr) {
+            let unflushed = self.facts.atomic_writes.as_ref().map(|writes| writes.check(block)).unwrap_or_default();
+            if !unflushed.is_empty() {
+                self.functions.push(function_lines(attrs, vis, sig, span));
+                self.findings.extend(unflushed);
+            }
             return;
         }
         self.functions.push(function_lines(attrs, vis, sig, span));

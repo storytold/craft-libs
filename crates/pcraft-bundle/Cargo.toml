@@ -14,6 +14,7 @@ workspace = true
 craft-pcraft-format = { workspace = true }
 craft-atomic = { workspace = true }
 craft-zip = { workspace = true }
+log = { workspace = true }
 thiserror = { workspace = true }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
