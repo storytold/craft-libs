@@ -284,7 +284,7 @@ impl Reader {
                 // Either `\yr\mo\dy\hr\min` words (read as they came) or a packed date-time number.
                 if let Some(parts) = self.atn_parts.take() {
                     self.atn_date = iso_date(parts);
-                } else if let Some(n) = text.parse::<u32>().ok().filter(|n| *n != 0) {
+                } else if let Some(n) = text.parse::<u32>().ok().or_else(|| text.parse::<i32>().ok().map(|n| n as u32)).filter(|n| *n != 0) {
                     self.atn_date = iso_date((1900 + ((n >> 20) & 0x1FF), (n >> 16) & 0xF, (n >> 11) & 0x1F, (n >> 6) & 0x1F, n & 0x3F));
                 }
             }
