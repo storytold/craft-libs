@@ -68,6 +68,49 @@ fn a_windowless_root_closes_when_its_last_document_window_goes() {
     assert!(!root_closed(&out), "the close is asked once");
 }
 
+/// A document window that only a discarded pass leaves out is still open: the app does not end. One that the pass in its
+/// place leaves out too has closed.
+#[trial]
+fn a_document_window_left_out_of_only_a_discarded_pass_does_not_end_the_app() {
+    let windows = windowless();
+    for _ in 0..3 {
+        frame(&windows, &["a"], nothing);
+    }
+    for closes in [false, true] {
+        let mut passes = 0;
+        let out = windows.frame(vec![], vec![], |ui| {
+            passes += 1;
+            if passes == 1 {
+                ui.ctx().request_discard("the trial leaves the document out of this pass");
+            } else if !closes {
+                let _ = DocumentWindow::new("a".to_owned()).id_salt("a").show(ui, |_, _| {});
+            }
+        });
+        assert_eq!(passes, 2, "the frame runs its pass again");
+        assert_eq!(root_closed(&out), closes, "the document is left out of both passes: {closes}");
+    }
+}
+
+/// The first document window, left out of the second of three passes, does not end the app as it opens.
+#[trial]
+fn a_first_document_window_left_out_of_a_second_discarded_pass_does_not_end_the_app() {
+    let windows = windowless();
+    windows.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(3).unwrap());
+    frame(&windows, &[], nothing);
+    let mut passes = 0;
+    let out = windows.frame(vec![], vec![], |ui| {
+        passes += 1;
+        if passes < 3 {
+            ui.ctx().request_discard("the trial runs three passes");
+        }
+        if passes != 2 {
+            let _ = DocumentWindow::new("a".to_owned()).id_salt("a").show(ui, |_, _| {});
+        }
+    });
+    assert_eq!(passes, 3, "the frame runs three passes");
+    assert!(!root_closed(&out), "the last pass shows the document");
+}
+
 /// A modal layer in another window holds the root's close: the app ends once the modal is gone, not before.
 #[trial]
 fn a_windowless_root_waits_for_a_modal_before_it_ends_the_app() {

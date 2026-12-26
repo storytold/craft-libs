@@ -1908,6 +1908,42 @@ fn a_blocked_deferred_window_hands_focus_to_the_modal_on_the_next_root_pass() {
     out.drop_without_applying_deltas();
 }
 
+/// A modal's window that is left out of a discarded pass in the frame its focus is due, whose commands egui drops with it,
+/// gets the focus in the pass that shows it: in its own mount's window and in one opened with egui itself.
+#[trial]
+fn a_modals_window_left_out_of_a_discarded_pass_still_takes_the_keyboard() {
+    for mounted in [true, false] {
+        // The frames in which the modal's window got a focus request, with it left out of the first pass of frame `left_out`.
+        let requests = |left_out: Option<usize>| -> Vec<usize> {
+            let windows = on_x11();
+            windows.root_info(focus(true));
+            windows.child_info(focus(false));
+            (0..PAST_THE_WAIT)
+                .flat_map(|at| {
+                    let leaves_out = Cell::new(left_out == Some(at));
+                    let out = windows.frame(vec![], vec![], |ui| {
+                        if leaves_out.take() {
+                            craft_ui::runtime::frame::discard_pass(ui.ctx(), "the trial leaves the modal out of this pass only");
+                        } else if mounted {
+                            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+                            Modal { common: Common::new(), props }.label("modal").id_salt("modal").show(ui, |_, _| {});
+                        } else {
+                            ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default().with_title("modal"), |ui, _| {
+                                let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                                Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+                            });
+                        }
+                    });
+                    vec![at; focus_requests(&out, builder_titled(&out, "modal").0)]
+                })
+                .collect()
+        };
+        let sent = requests(None);
+        let &[due] = sent.as_slice() else { panic!("mounted {mounted}: the modal's window takes the keyboard once: {sent:?}") };
+        assert_eq!(requests(Some(due)), sent, "mounted {mounted}: the frame whose first pass left the modal out");
+    }
+}
+
 /// A menu's layer hung from a place near its window's corner: opened in a palette it shows in a popup window.
 fn menu_layer() -> ContainerProps {
     use craft_behavior::overlay::{Align, Side};
@@ -6494,6 +6530,63 @@ fn a_focused_child_left_out_of_a_repeated_pass_no_longer_keeps_the_app_active() 
     assert_eq!(level(&after_frames(4, frame)), Some(egui::WindowLevel::AlwaysOnTop), "the nested window has the focus");
     repeats.set(true);
     assert_eq!(level(&after_frames(2, frame)), Some(egui::WindowLevel::AlwaysOnBottom), "the frame after the nested window closed");
+}
+
+/// A focused window that only a discarded pass leaves out, opened by a mount or with egui itself, keeps the app active: in
+/// the pass that takes its place the palette keeps its level, and the system reader is not activated again.
+#[trial]
+fn a_focused_window_left_out_of_only_a_discarded_pass_keeps_the_app_active() {
+    for (os, mounted) in [(Os::Windows, true), (Os::Windows, false), (Os::Linux, true), (Os::Linux, false)] {
+        let windows = windows_on(os);
+        windows.root_info(focus(false));
+        windows.child_info(focus(false));
+        let leaves_out = Cell::new(false);
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                if leaves_out.take() {
+                    craft_ui::runtime::frame::discard_pass(ui.ctx(), "the trial leaves the window out of this pass only");
+                } else if mounted {
+                    Palette::new("window", Some(WindowSpec::document())).show(ui, |_, _| {});
+                } else {
+                    ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default().with_title("window"), |_, _| {});
+                }
+                // Unowned: Windows keeps an owned palette ordinary in every state.
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            })
+        };
+        let state = |out: &Out| (builder_titled(out, "tool").1.window_level, os_activation_count(&windows.ctx));
+        let active = (Some(egui::WindowLevel::AlwaysOnTop), 1);
+        windows.focus(builder_titled(&frame(), "window").0);
+        assert_eq!(state(&after_frames(4, frame)), active, "{os:?}, mounted {mounted}: the window has the focus");
+        leaves_out.set(true);
+        assert_eq!(state(&frame()), active, "{os:?}, mounted {mounted}: the frame whose first pass left the window out");
+        assert!(!leaves_out.get(), "{os:?}, mounted {mounted}: the pass that left the window out ran");
+        assert_eq!(state(&after_frames(4, frame)), active, "{os:?}, mounted {mounted}: the frames after it");
+    }
+}
+
+/// A modal's window that only a discarded pass leaves out still lowers the palettes in the pass that takes its place.
+#[trial]
+fn a_modals_window_left_out_of_only_a_discarded_pass_keeps_the_palettes_lowered() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(false));
+    let leaves_out = Cell::new(false);
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if leaves_out.take() {
+                craft_ui::runtime::frame::discard_pass(ui.ctx(), "the trial leaves the dialog out of this pass only");
+                return;
+            }
+            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+            Modal { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
+        })
+    };
+    let level = |out: &Out| builder_titled(out, "tool").1.window_level;
+    assert_eq!(level(&after_frames(10, frame)), Some(egui::WindowLevel::Normal), "the dialog lowers the palette");
+    leaves_out.set(true);
+    assert_eq!(level(&frame()), Some(egui::WindowLevel::Normal), "the frame whose first pass left the dialog out");
 }
 
 /// An egui window shown a second time in one pass closes only the windows its first run showed, and the ones opened from
