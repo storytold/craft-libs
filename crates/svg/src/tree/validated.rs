@@ -2,8 +2,8 @@
 //! Legacy ImageResolver entry points retain their existing behavior.
 use super::draw::{RasterValidationFailure, decode_raster, probe_raster_pixels};
 use super::{
-    ChildRefusal, Error, ImageUsage, Limits, Preflight, child_total_depth, declared_raster, embedded_text, image_href, preflight, preflight_child,
-    preflight_within, text_limits, usvg,
+    ChildRefusal, Error, ImageUsage, Limits, Preflight, check_styles, child_total_depth, declared_raster, embedded_text, image_href, preflight,
+    preflight_child, preflight_within, text_limits, usvg,
 };
 use crate::preflight::{Allowance, Refusal};
 use crate::svgz;
@@ -373,7 +373,7 @@ impl ValidatedImageResolver {
     /// allowance they all share, and that of the outer drawing is held to the limits of one document.
     fn convert_checked(&self, checked: Preflight<'_>, options: &usvg::Options<'_>, child: bool) -> Result<usvg::Tree, Refusal<Error>> {
         match image_href::normalize(&checked) {
-            Ok(std::borrow::Cow::Borrowed(_)) => Ok(checked.parse(options)?),
+            Ok(std::borrow::Cow::Borrowed(_)) => Ok(self.convert(checked, options, child)?),
             Ok(std::borrow::Cow::Owned(text)) => {
                 let limits = checked.limits;
                 drop(checked);
@@ -383,18 +383,33 @@ impl ValidatedImageResolver {
                 } else {
                     preflight(&text, &limits)?
                 };
-                Ok(repaired.parse(options)?)
+                Ok(self.convert(repaired, options, child)?)
             }
             Err(repair_error) => {
                 // Keep the original checked DOM if its URLs are safe to pass to
                 // usvg. Malformed optional URLs are dropped by its parser.
                 let omitted = image_href::unrepaired_image_omissions(&checked).ok_or(repair_error)?;
-                let tree = checked.parse(options)?;
+                let tree = self.convert(checked, options, child)?;
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 state.invalid_raster = state.invalid_raster.saturating_add(omitted);
                 Ok(tree)
             }
         }
+    }
+
+    /// [`Preflight::parse`], with the styles of an embedded document (`child`) taken from the
+    /// allowance they all share.
+    fn convert(&self, checked: Preflight<'_>, options: &usvg::Options<'_>, child: bool) -> Result<usvg::Tree, Error> {
+        if !child {
+            return checked.parse(options);
+        }
+        // The state is unlocked again before the conversion, which can resolve nested images.
+        check_styles(
+            &checked.xml,
+            options.style_sheet.as_deref(),
+            Some(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner).allowance.styles),
+        )?;
+        checked.convert(options)
     }
 }
 

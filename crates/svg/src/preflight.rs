@@ -94,12 +94,20 @@ pub(crate) struct Allowance {
     entities: EntityAllowance,
     attribute_work: usize,
     xml_nodes: u32,
+    #[cfg(feature = "tree-core")]
+    pub(crate) styles: crate::tree::StyleAllowance,
 }
 
 impl Allowance {
     /// As much as one document may cost under `limits`.
     pub(crate) fn new(limits: &Limits) -> Self {
-        Allowance { entities: EntityAllowance::new(limits.entity_bytes), attribute_work: limits.attribute_work, xml_nodes: limits.xml_nodes }
+        Allowance {
+            entities: EntityAllowance::new(limits.entity_bytes),
+            attribute_work: limits.attribute_work,
+            xml_nodes: limits.xml_nodes,
+            #[cfg(feature = "tree-core")]
+            styles: crate::tree::StyleAllowance::new(),
+        }
     }
 }
 
@@ -108,8 +116,9 @@ impl Allowance {
 pub(crate) enum Refusal<E> {
     /// It is over a limit on its own, or malformed.
     Own(E),
-    /// The documents before it left too little of the allowance. On its own it is within the limits,
-    /// except perhaps the one on nodes: the reader stops at those that are left.
+    /// The documents before it left too little of the allowance. On its own it is within the limits
+    /// checked so far, except perhaps those on nodes and on selector tests: reading stops at what is
+    /// left of them.
     Shared(E),
 }
 
