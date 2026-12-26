@@ -36,7 +36,7 @@ use super::view::{
     LibraryAction, LibraryFolders, LibraryPicture, LibraryPictureId, LibraryPlacing, LibraryShown, LibraryStage, LibraryView, PlaceProblem,
 };
 use super::words::LibraryWords;
-use crate::account::{Account, AccountAction, SignedIn, short};
+use crate::account::{Account, AccountAction, SignedIn, short, text_in_own_direction};
 use crate::by_person;
 use crate::look::{busy, card, with_flat_cards};
 use crate::notices::{AccountNotices, NoticePress};
@@ -245,7 +245,7 @@ impl SignedInPanel<'_> {
         Stack::new().fill_width().gap(Gap::Stack).id_salt("strip").show(ui, |ui, _| {
             Row::new().fill_width().align(RowAlign::SpaceBetween).id_salt("whose").show(ui, |ui, _| {
                 let whose = words.whose.fill(&[("name", self.signed_in.name.as_str())]);
-                Text::new(whose).role(TypeRole::BodyStrong).elide(Elide::End).show(ui);
+                text_in_own_direction(&Env::of(ui), whose).role(TypeRole::BodyStrong).elide(Elide::End).show(ui);
                 let mut refresh = IconButton::new(IconId::new("refresh"))
                     .label(self.words.shared.refresh.clone())
                     .shape(IconButtonShape::Glyph)

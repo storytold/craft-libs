@@ -1,11 +1,14 @@
 //! Step 16's fill of the nodes step 8 created, and of the sub-nodes below them (12.2).
 
+use std::borrow::Cow;
+
 use super::{Access, GridPlace, Name, Numeric, PopupKind, Role, RunDirection, SetPosition, SubNode, scope};
 use crate::runtime::egui::access::{self as adapter, NodeAction, NodeRole, NodeSpec, Toggle, write_node};
 use crate::runtime::env::Label;
 use crate::runtime::inspect::{self, Finding};
 use crate::runtime::{keys, memory::sub};
 use craft_behavior::{PartRef, RoleRule, is_checkable, is_selectable, role_violations};
+use craft_i18n::strip_isolates;
 use craft_theme::Flags;
 use egui::{Context, Id, Rect};
 
@@ -149,6 +152,11 @@ fn one_line(text: String) -> String {
         return text;
     }
     text.split('\n').map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Returns text without isolate marks, borrowing when possible.
+fn without_isolates(text: &str) -> Cow<'_, str> {
+    if text.contains(|c| matches!(c, '\u{2066}'..='\u{2069}')) { Cow::Owned(strip_isolates(text)) } else { Cow::Borrowed(text) }
 }
 
 /// The expanded state of a node: an explicit value, else open when `OPEN` or `EXPANDED` is shown this pass. A
@@ -318,10 +326,10 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     // A cut text the name and the description do not already read (a select's picked entry, cut on its face) is read
     // in full after the description, or is the description where there is none, as the tooltip a sighted user sees
     // shows it (`contract::tooltip`).
-    let cut = own
-        .elided
-        .map(str::trim)
-        .filter(|cut| !cut.is_empty() && ![name.text.as_deref(), described].into_iter().flatten().any(|read| read.contains(cut)));
+    let cut = own.elided.map(str::trim).filter(|cut| !cut.is_empty()).filter(|cut| {
+        let plain = without_isolates(cut);
+        ![name.text.as_deref(), described].into_iter().flatten().any(|read| without_isolates(read).contains(&*plain))
+    });
     let description = match (described, cut) {
         // A description that ends its own sentence is not given a second full stop.
         (Some(described), Some(cut)) => {
@@ -331,6 +339,8 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         }
         (described, cut) => described.or(cut).map(str::to_owned),
     };
+    // Isolate marks place text on the screen and say nothing in speech.
+    let description = description.map(|text| without_isolates(&text).into_owned());
     let popup = own.popups.first();
     let expanded = expanded_of(own.flags, access.expanded.or_else(|| popup.filter(|_| !own.popups_by_part).map(|popup| popup.open)));
     let mut relations = access.relations.clone();
