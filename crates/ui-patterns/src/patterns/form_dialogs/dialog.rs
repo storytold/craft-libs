@@ -1122,7 +1122,38 @@ struct PresetMemory {
 /// The preset the user or automation applied last: its name and saved values. Several presets can round to the same
 /// values, so the values alone don't say which one Rename and Delete are for.
 #[derive(Clone, Default)]
-pub(crate) struct AppliedPreset(Option<(String, DialogFields)>);
+pub(crate) struct AppliedPreset {
+    /// The name and saved values of the preset applied last.
+    applied: Option<(String, DialogFields)>,
+    /// The names the catalog held when Save as New asked the host for a new preset. The applied preset stays current
+    /// until the catalog holds another name, since the host may refuse the save and leave the catalog as it was.
+    saving: Option<Vec<String>>,
+}
+
+impl AppliedPreset {
+    fn of(name: &str, saved: &DialogFields) -> Self {
+        Self { applied: Some((name.to_owned(), saved.clone())), saving: None }
+    }
+
+    /// Notes that the host was asked to store a new preset made of the held values.
+    fn save_asked(&mut self, presets: &[(String, DialogFields)]) {
+        if self.applied.is_some() {
+            self.saving = Some(presets.iter().map(|(name, _)| name.clone()).collect());
+        }
+    }
+
+    /// Whether the catalog holds a preset the host stored since the save was asked, which is made of the held values.
+    fn superseded(&self, presets: &[(String, DialogFields)]) -> bool {
+        self.saving.as_ref().is_some_and(|before| presets.iter().any(|(name, _)| !before.contains(name)))
+    }
+
+    /// Forgets the applied preset once the host has stored the new one.
+    fn settle(&mut self, presets: &[(String, DialogFields)]) {
+        if self.superseded(presets) {
+            *self = Self::default();
+        }
+    }
+}
 
 /// The presets row above the rows: a pick writes the preset's values over `values` as one edit, and the presets made,
 /// renamed or deleted come back in `events` for the host to store.
@@ -1136,6 +1167,7 @@ fn show_presets(
     memory: &mut PresetMemory,
 ) {
     let PresetMemory { rename_clash, applied } = memory;
+    applied.settle(presets.values);
     let current = current_preset(params, presets.values, values, applied).cloned();
     #[derive(crate::contract::MemoProps)]
     struct Listed<'a> {
@@ -1172,11 +1204,16 @@ fn show_presets(
                 }
             }
             event @ NamedPresetEvent::Create { .. } => {
-                // The new preset is made of these values, so the one applied before is no longer the current one.
-                *applied = AppliedPreset::default();
+                // The new preset is made of these values, so the one applied before stops being the current one once
+                // the host has stored it; a refused save leaves it current.
+                applied.save_asked(presets.values);
                 events.push(event);
             }
-            event @ (NamedPresetEvent::Rename { .. } | NamedPresetEvent::Delete(_)) => events.push(event),
+            event @ (NamedPresetEvent::Rename { .. } | NamedPresetEvent::Delete(_)) => {
+                // A catalog change after this is the host's rename or delete, not a stored new preset.
+                applied.saving = None;
+                events.push(event);
+            }
             _ => {}
         }
     }
@@ -1208,12 +1245,14 @@ fn show_presets(
 /// The current preset of `values`. While they hold the `applied` one as it applies, it is that one, under a new name
 /// too; once it is gone, only a preset whose saved values they hold. Else it is one whose saved values they hold, else
 /// the one they hold once its numbers are stored at their rows' decimals, as applying it stores them; none when presets
-/// with different saved values all do.
+/// with different saved values all do. A Save as New does not end the applied one: it does once the catalog holds a new
+/// preset, as the host may refuse the save.
 fn current_preset<'v>(params: &[Param], presets: &'v [(String, DialogFields)], values: &DialogFields, applied: &AppliedPreset) -> Option<&'v String> {
     let as_saved = |preset: &DialogFields| holds_every(values, preset.iter().map(|(key, value)| (key, value.clone())));
     let as_applied = |preset: &DialogFields| holds_every(values, preset_values(params, preset));
     let exact = || presets.iter().find(|(_, preset)| as_saved(preset));
-    if let Some((name, saved)) = applied.0.as_ref().filter(|(_, saved)| as_applied(saved)) {
+    let held = applied.applied.as_ref().filter(|_| !applied.superseded(presets));
+    if let Some((name, saved)) = held.filter(|(_, saved)| as_applied(saved)) {
         let named = presets.iter().find(|(preset, held)| preset == name && as_applied(held));
         let found = named.or_else(|| presets.iter().find(|(_, preset)| preset == saved)).or_else(exact);
         return found.map(|(name, _)| name);
@@ -1236,7 +1275,7 @@ fn apply_preset(params: &[Param], name: &str, preset: &DialogFields, values: &mu
     for (key, value) in preset_values(params, preset) {
         values.set(key, value);
     }
-    AppliedPreset(Some((name.to_owned(), preset.clone())))
+    AppliedPreset::of(name, preset)
 }
 
 /// The values of `preset` as `params` store them: a number saved before its row took fewer decimals is rounded.

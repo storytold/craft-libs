@@ -12,7 +12,7 @@ use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormButtons, FormDialog, HostRequests, HostedParamDialog, HostedReport, NumberUnit, PagerStep, PanePager, Param,
     ParamDialog, ParamKind, ParamLayout, ParamResult, ParamRows, ParamTab, PreviewState, set_param_field,
 };
-use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
+use craft_ui::patterns::presets::{NamedPresetEvent, PresetFns, PresetRow, PresetSource};
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::memory::{Lifetime, saved_value};
 use craft_ui::runtime::overlay::CloseReason;
@@ -2937,6 +2937,46 @@ fn presets_that_round_alike_are_told_apart_by_the_one_applied() {
         fixture.idle(4);
         assert_eq!(current(&host), Some(json!(null)), "picked: {picked}: the applied preset is deleted");
     }
+}
+
+// A Save as New the host does not store leaves the preset applied last current, though other presets round to the
+// values held; once the host stores the new preset it is made of the held values and takes its place.
+#[trial]
+fn a_refused_save_as_new_keeps_the_applied_preset_current() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let ctx = fixture.ctx().clone();
+    let bound = DialogFields::from_pairs([("radius", 7.0)]);
+    let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "radius", bound, |fields| radius_dialog(fields, true)));
+    let current = |host: &Rc<RefCell<DialogHost>>| {
+        host.borrow().open_dialogs().into_iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.fields).map(|f| f["preset"].clone())
+    };
+    let set = |presets: &[(&str, f64)]| {
+        let rows = presets.iter().map(|(name, _)| PresetRow::item((*name).to_owned(), *name, 0)).collect::<Vec<_>>();
+        let values = presets.iter().map(|(name, radius)| ((*name).to_owned(), DialogFields::from_pairs([("radius", *radius)]))).collect();
+        on_dialog(&host, |dialog| dialog.set_presets(rows, values, Vec::new()));
+    };
+    set(&[("First", 6.8), ("Second", 7.2)]);
+    fixture.idle(6);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!("First")), Ok(()));
+    fixture.idle(4);
+    assert_eq!(current(&host), Some(json!("First")));
+
+    let new = fixture.by_label("New…").expect("the presets row's New…");
+    fixture.click(&new).idle(4);
+    fixture.type_text("Mine").idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+    let events = on_dialog(&host, |dialog| dialog.take_preset_events()).expect("the dialog is open");
+    assert!(matches!(events.as_slice(), [NamedPresetEvent::Create { name, .. }] if name == "Mine"), "{events:?}");
+    fixture.idle(4);
+    assert_eq!(current(&host), Some(json!("First")), "the host stored nothing, so the applied preset is still current");
+
+    set(&[("First", 6.8), ("Second", 7.2), ("Mine", 7.0)]);
+    fixture.idle(4);
+    assert_eq!(current(&host), Some(json!("Mine")), "the stored preset is made of the held values");
+    set(&[("First", 6.8), ("Second", 7.2)]);
+    fixture.idle(4);
+    assert_eq!(current(&host), Some(json!(null)), "the applied preset is not current again once the new one is gone");
 }
 
 // A remembered number stored at its row's decimals is read as a preset's before the dialog's first pass.

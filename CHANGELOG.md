@@ -2584,6 +2584,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   after a rename; once it is deleted, only one whose saved values the dialog holds is current. Else it is the one whose
   saved values the dialog holds, else one it holds once applied at the rows' decimals; when presets with different saved
   values all round to what it holds, none is current. A hosted dialog reads it this way before its first pass too.
+  Save as New ends the applied preset only once the catalog holds a new preset; a save the host refuses leaves it
+  current.
 - Writing back a whole number a row holds, as an int or a number, is no change, so the rows it resets keep their values.
 
 ### craft-ui-patterns: which New Document presets take the app's resolutions
