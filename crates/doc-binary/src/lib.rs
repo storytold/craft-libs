@@ -1121,13 +1121,15 @@ struct FieldResult {
     /// longer appears whole in `marks`, so later classifications consult this
     /// set to keep holding the end.
     held_ends: std::collections::HashSet<String>,
-    /// How many of the leading `marks` are permanently held for the field
+    /// How many of the leading `marks` are held for the field
     /// object: an earlier flush already classified them as enclosing the
     /// cached text, and that verdict cannot change — the cached text only
     /// grows, and a completed pair can gain no new object inside it (any
     /// later object is anchored at or after its end). Later flushes skip
     /// that prefix instead of reclassifying and re-moving every held
-    /// boundary at each object-bearing paragraph mark.
+    /// boundary at each object-bearing paragraph mark. (A held end whose
+    /// start already went out is still released at its own offset when a
+    /// flush reaches an object anchored there; see `release_parked_ends`.)
     parked: usize,
     /// The latest byte offset of each bookmark start already emitted into
     /// an earlier paragraph, indexed by name as the starts go out:
@@ -1219,12 +1221,50 @@ fn flush_field_at_paragraph_mark(pb: &mut ParaBuild, field: &mut FieldBuild, wor
     }
 }
 
+/// Split the parked marks into those that stay parked and any ends this
+/// flush releases: an end is released when its start is not parked with it
+/// — the start already went out with an earlier object — and one of the
+/// objects being flushed is anchored at or after the end's own offset, so
+/// holding the end past that object would stretch the bookmark's span over
+/// content its source range excludes. A parked pair whose start is parked
+/// with it moves as one and is never released: no flushed object can land
+/// inside its span while both boundaries stay buffered.
+fn release_parked_ends(
+    parked_marks: Vec<(usize, InlineObject)>,
+    objects: &[(usize, CharProps, InlineObject)],
+) -> (Vec<(usize, InlineObject)>, Vec<(usize, InlineObject)>) {
+    let parked_starts: std::collections::HashSet<String> = parked_marks
+        .iter()
+        .filter_map(|(_, obj)| match obj {
+            InlineObject::BookmarkStart { name } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut kept = Vec::new();
+    let mut released = Vec::new();
+    for (off, obj) in parked_marks {
+        let release = match &obj {
+            InlineObject::BookmarkEnd { name } => !parked_starts.contains(name.as_str()) && objects.iter().any(|(o, ..)| *o >= off),
+            _ => false,
+        };
+        if release {
+            released.push((off, obj));
+        } else {
+            kept.push((off, obj));
+        }
+    }
+    (kept, released)
+}
+
 /// Flush a field result's buffered objects into `pb` at a paragraph mark, before the
 /// paragraph is committed: the objects belong to the paragraph they were anchored in,
 /// not the one where the field ends. Their anchor offsets are recorded in
 /// `result.early`, so `finish_field` skips the anchors it no longer owns. A bookmark
 /// boundary at or before an object's anchor goes with it (one at the anchor's end
 /// closes over that object); later boundaries stay buffered with the result text.
+/// A parked end whose start already went out is the exception: when a flush
+/// reaches an object anchored at or after the end's own offset, the end is
+/// released and emitted ahead of that object (see `release_parked_ends`).
 fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
     // Nothing to flush: the classification below would only rescan the
     // cached text to decide boundaries that, with no object to carry them,
@@ -1233,7 +1273,7 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
         return;
     }
     let parked = result.parked;
-    let (cover, split_ends) = if result.marks.len() <= parked { (Vec::new(), Vec::new()) } else { marks_cover_cached_text(result) };
+    let (suffix_cover, split_ends) = if result.marks.len() <= parked { (Vec::new(), Vec::new()) } else { marks_cover_cached_text(result) };
     for name in split_ends {
         result.held_ends.insert(name);
     }
@@ -1241,7 +1281,16 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
     let objects = std::mem::take(&mut result.objects);
     let mut marks = std::mem::take(&mut result.marks);
     let parked_marks: Vec<(usize, InlineObject)> = marks.drain(..parked).collect();
-    let mut rest = marks.into_iter().enumerate();
+    // Released ends rejoin the stream ahead of the unparked suffix (their
+    // offsets precede every suffix offset) and are emitted at their own
+    // offsets like any unheld boundary, so the cover vector gains a
+    // `false` for each of them in front of the suffix's verdicts.
+    let (parked_marks, released) = release_parked_ends(parked_marks, &objects);
+    let mut stream: Vec<(usize, InlineObject)> = released;
+    let mut cover: Vec<bool> = vec![false; stream.len()];
+    stream.extend(marks);
+    cover.extend_from_slice(&suffix_cover);
+    let mut rest = stream.into_iter().enumerate();
     let mut pending = rest.next();
     let mut held: Vec<(usize, InlineObject)> = Vec::new();
     let take_up_to = |limit: usize,
@@ -1284,6 +1333,10 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
 /// cached text becomes, so it stays buffered until `finish_field` even when
 /// an object inside the pair is flushed into an earlier paragraph. A pair
 /// over only an object does not enclose cached text and goes with the object.
+/// An end is the exception: when the flush also carries an object anchored
+/// at or after the end's own offset, that object lies outside the pair's
+/// range, so the end is not held past it — it goes out in the flush, ahead
+/// of the object, and the field object is left outside the bookmark.
 fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
     // `cached` is maintained by `push` as the text grows: the non-anchor
     // offsets, already in order — no rescan of the accumulated text here.
@@ -1307,6 +1360,18 @@ fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
         match obj {
             InlineObject::BookmarkStart { name } => open.entry(name.clone()).or_default().push((i, *off)),
             InlineObject::BookmarkEnd { name } => {
+                // Holding an end for the field object carries it past every
+                // object flushed from now on, so it is only sound while the
+                // objects being flushed all precede the end: an object
+                // anchored at or after the end's own offset lies outside
+                // the pair's range, and holding the end past it would
+                // stretch the bookmark's span over that object. Such an end
+                // goes out in this flush, ahead of that object, and the
+                // field object is left outside the bookmark — a bookmark
+                // covers a field whole or not at all. (The one exception is
+                // a pair whose start is still buffered: the pair moves
+                // together, so no flushed object can land inside its span.)
+                let beyond = result.objects.partition_point(|(o, ..)| *o < *off) < result.objects.len();
                 if let Some((start_i, start_off)) = open.get_mut(name).and_then(Vec::pop) {
                     // `cached` is sorted: the first offset at or after the
                     // pair's start is the only candidate that can lie inside it.
@@ -1322,16 +1387,21 @@ fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
                         let first_obj = result.objects.partition_point(|(o, ..)| *o < start_off);
                         let covers_object = result.objects.get(first_obj).is_some_and(|(o, ..)| *o < *off);
                         if covers_object {
-                            split_ends.push(name.clone());
+                            if !beyond {
+                                split_ends.push(name.clone());
+                                cover[i] = true;
+                            }
                         } else {
                             cover[start_i] = true;
+                            cover[i] = true;
                         }
-                        cover[i] = true;
                     }
                 } else if result.held_ends.contains(name) {
                     // The start was emitted with an object in an earlier
                     // flush and this end was recorded as held for the field.
-                    cover[i] = true;
+                    if !beyond {
+                        cover[i] = true;
+                    }
                 } else if let Some(&start_off) = emitted.get(name.as_str()) {
                     // The start was emitted with an object in an earlier
                     // flush, but this end was not buffered yet at that
@@ -1339,7 +1409,7 @@ fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
                     // if the pair encloses cached text, the same judgement
                     // `finish_field` makes for an unpaired end.
                     let first = cached.partition_point(|&at| at < start_off);
-                    if cached.get(first).is_some_and(|&at| at < *off) {
+                    if cached.get(first).is_some_and(|&at| at < *off) && !beyond {
                         cover[i] = true;
                     }
                 }

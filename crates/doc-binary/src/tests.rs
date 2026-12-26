@@ -4298,13 +4298,16 @@ fn bookmark_over_text_and_picture_splits_across_a_paragraph_mark_in_a_plain_fiel
 }
 
 #[test]
-fn retained_bookmark_end_stays_with_the_field_across_a_second_paragraph_mark() {
+fn retained_bookmark_end_stops_at_its_source_boundary_at_a_second_paragraph_mark() {
     // A plain field whose result is `7 + picture + CR + picture + CR`, with a
     // bookmark covering the cached `7` and the first picture: the first flush
     // sends the start out with the first picture and retains the end for the
-    // field object. A second object-bearing flush must not emit that retained
-    // end ahead of the field — the bookmark still encloses the field object
-    // the cached `7` becomes.
+    // field object. The bookmark's source range ends at the second picture,
+    // so the second flush emits the retained end ahead of that picture
+    // instead of holding it past the picture for the field — held past it,
+    // the end would stretch the bookmark's span over a picture the range
+    // excludes. The field object is left outside the bookmark: a bookmark
+    // covers a field whole or not at all.
     let text = "\u{13}PAGE\u{14}7\u{1}\r\u{1}\r\u{15}\r";
     let ccp = text.chars().count() as u32;
     let cp_of = |needle: &str| -> u32 {
@@ -4324,21 +4327,23 @@ fn retained_bookmark_end_stays_with_the_field_across_a_second_paragraph_mark() {
     let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
     assert_eq!(paras.len(), 3, "paras: {:?}", paras.len());
     assert_eq!(object_tags(paras[0]), [">mix", "#"], "p0 objects: {:?}", paras[0].objects);
-    assert_eq!(object_tags(paras[1]), ["#"], "p1 objects: {:?}", paras[1].objects);
-    assert_eq!(object_tags(paras[2]), ["F", "<mix"], "p2 objects: {:?}", paras[2].objects);
+    assert_eq!(object_tags(paras[1]), ["<mix", "#"], "p1 objects: {:?}", paras[1].objects);
+    assert_eq!(object_tags(paras[2]), ["F"], "p2 objects: {:?}", paras[2].objects);
 }
 
 #[test]
-fn bookmark_end_arriving_in_a_later_paragraph_stays_with_the_field() {
+fn bookmark_end_arriving_in_a_later_paragraph_stops_at_its_source_boundary() {
     // A plain field whose result is `picture + 7`, then a paragraph mark,
     // then a second picture and another mark, with a bookmark that starts
     // before the first picture and ends at the second picture: the first
     // flush emits the start with the first picture (the end is not buffered
-    // yet, so it cannot be recorded as held), and when the end arrives in
-    // the second, object-bearing paragraph the classification must still
-    // hold it for the field object — the pair encloses the cached `7`.
-    // Emitting it ahead of the second picture would close the bookmark
-    // before the field object that carries the `7`.
+    // yet, so it cannot be recorded as held). The pair encloses the cached
+    // `7`, but the bookmark's source range ends at the second picture, so
+    // when the end arrives in the second, object-bearing paragraph it is
+    // emitted ahead of that picture rather than held for the field object:
+    // holding it would stretch the bookmark's span over a picture the range
+    // excludes. The field object is left outside the bookmark: a bookmark
+    // covers a field whole or not at all.
     let text = "\u{13}PAGE\u{14}\u{1}7\r\u{1}\r\u{15}\r";
     let ccp = text.chars().count() as u32;
     let cp_of = |needle: &str| -> u32 {
@@ -4358,8 +4363,60 @@ fn bookmark_end_arriving_in_a_later_paragraph_stays_with_the_field() {
     let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
     assert_eq!(paras.len(), 3, "paras: {:?}", paras.len());
     assert_eq!(object_tags(paras[0]), [">mix", "#"], "p0 objects: {:?}", paras[0].objects);
-    assert_eq!(object_tags(paras[1]), ["#"], "p1 objects: {:?}", paras[1].objects);
-    assert_eq!(object_tags(paras[2]), ["F", "<mix"], "p2 objects: {:?}", paras[2].objects);
+    assert_eq!(object_tags(paras[1]), ["<mix", "#"], "p1 objects: {:?}", paras[1].objects);
+    assert_eq!(object_tags(paras[2]), ["F"], "p2 objects: {:?}", paras[2].objects);
+}
+
+#[test]
+fn bookmark_end_before_a_second_picture_in_the_same_segment_stops_there() {
+    // A plain field whose result is `7 + picture + picture`, then a
+    // paragraph mark, with a bookmark covering the cached `7` and the first
+    // picture only: the one flush carries both pictures, and the end —
+    // whose source position is the second picture's anchor — is emitted
+    // between the two pictures instead of being retained for the field
+    // object, which would stretch the bookmark's span over the second
+    // picture. The field object is left outside the bookmark: a bookmark
+    // covers a field whole or not at all.
+    let text = "\u{13}PAGE\u{14}7\u{1}\u{1}\r\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let seven = cp_of("7\u{1}");
+    let pic = cp_of("\u{1}");
+    let spec = StructSpec {
+        text,
+        data_stream: pic_data_stream(),
+        chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],
+        extra_pairs: bookmark_pairs(&[("mix", seven, pic + 1)], ccp),
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 2, "paras: {:?}", paras.len());
+    assert_eq!(object_tags(paras[0]), [">mix", "#", "<mix", "#"], "p0 objects: {:?}", paras[0].objects);
+    assert_eq!(object_tags(paras[1]), ["F"], "p1 objects: {:?}", paras[1].objects);
+}
+
+#[test]
+fn bookmark_over_part_of_a_plain_fields_cached_text_collapses_after_the_field() {
+    // A plain field's cached result is atomic — it becomes one field
+    // object — so a bookmark covering only part of the cached text cannot
+    // wrap that part: the pair collapses to an empty bookmark after the
+    // field object. A bookmark covers a field whole or not at all.
+    let text = "\u{13}PAGE\u{14}abc\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let b = cp_of("abc") + 1;
+    let spec = StructSpec { text, extra_pairs: bookmark_pairs(&[("mid", b, b + 1)], ccp), ..structured_spec(text, ccp) };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 1, "paras: {:?}", paras.len());
+    assert_eq!(object_tags(paras[0]), ["F", ">mid", "<mid"], "p0 objects: {:?}", paras[0].objects);
 }
 
 #[test]
