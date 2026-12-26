@@ -405,6 +405,208 @@ fn a_user_id_certified_again_after_its_revocation_is_the_keys_again() {
     assert_eq!(ring_of(&key).keys()[0].addresses(), ["alice@example.org".to_string()]);
 }
 
+/// Two User IDs of one key with the same address: it is the key's while either's self-signature
+/// holds, whichever comes first.
+#[test]
+fn an_address_of_two_user_ids_holds_as_long_as_either() {
+    let alice = secret(ALICE, Make::default());
+    let t = made(&alice);
+    let whole = SignedPublicKey::from(alice.clone());
+    let user = |name: &str, expiry: Option<ExpirationDuration>| {
+        let id = pgp::packet::UserId::from_str(Default::default(), format!("{name} <both@example.org>")).unwrap();
+        let extra = expiry.map(SubpacketData::SignatureExpirationTime).into_iter().collect();
+        let sig = config(&alice.primary_key, SignatureType::CertPositive, t, extra)
+            .sign_certification(&alice.primary_key, &whole.primary_key, &Password::empty(), Tag::UserId, &id)
+            .unwrap();
+        SignedUser::new(id, vec![sig])
+    };
+    let (short, long, always) = (user("A", Some(seconds(50))), user("B", Some(seconds(100))), user("C", None));
+    let has = |users: [&SignedUser; 2], at: u32| {
+        let mut key = whole.clone();
+        // (The key's own User ID has the newest self-signature, without an expiry.)
+        recertified(&alice, &mut key, 0, t + 1, vec![]);
+        key.details.users.extend(users.map(SignedUser::clone));
+        let keys = ring_of(&key);
+        assert_eq!(keys.keys()[0].addresses(), ["alice@example.org".to_string(), "both@example.org".to_string()]);
+        keys.keys()[0].has_address_at("both@example.org", u64::from(t + at))
+    };
+    for users in [[&short, &long], [&long, &short]] {
+        assert!(has(users, 70), "the one that ends later still holds");
+        assert!(!has(users, 100), "both have ended");
+    }
+    for users in [[&short, &always], [&always, &short]] {
+        assert!(has(users, 100), "one never ends");
+    }
+}
+
+/// A revocation of version 3 or 2 (RFC 9580 §5.2.2) by the key itself counts, of the key, of a User
+/// ID and of a subkey.
+#[test]
+fn a_revocation_of_an_old_version_counts() {
+    use pgp::crypto::hash::HashAlgorithm;
+    use pgp::packet::{Signature, SignatureConfig};
+    use pgp::types::{KeyDetails, SigningKey};
+    let alice = secret(ALICE, Make { subkey: true, ..Make::default() });
+    let key = SignedPublicKey::from(alice.clone());
+    let primary = &alice.primary_key;
+    // What a signature over a key hashes of it: 0x99, its length in two octets, its packet's body.
+    let hashed = |body: Vec<u8>| [&[0x99][..], &(body.len() as u16).to_be_bytes(), &body].concat();
+    let whole = hashed(key.primary_key.to_bytes().unwrap());
+    let packets = |typ: SignatureType, over: &[u8]| {
+        let at = made(&alice) + 1;
+        let data = [over, &[u8::from(typ)], &at.to_be_bytes()].concat();
+        let digest = HashAlgorithm::Sha256.digest(&data).unwrap();
+        let config =
+            SignatureConfig::v3(typ, primary.algorithm(), HashAlgorithm::Sha256, pgp::types::Timestamp::from_secs(at), primary.legacy_key_id());
+        let made = primary.sign(&Password::empty(), HashAlgorithm::Sha256, &digest).unwrap();
+        let body = Signature::from_config(config, [digest[0], digest[1]], made).unwrap().to_bytes().unwrap();
+        // The version isn't signed: the same signature is one of version 2 as well.
+        [body.clone(), [&[2][..], &body[1..]].concat()].map(|body| crate::vector_tests::packet(2, &body))
+    };
+    let mut start = Vec::new();
+    pgp::packet::PacketTrait::to_writer_with_header(&key.primary_key, &mut start).unwrap();
+    let bytes = key.to_bytes().unwrap();
+    let message = signed_at(&alice, made(&alice) + 100);
+    let read = |bytes: &[u8]| -> KeyRing { PublicKey::parse(bytes).unwrap().into_iter().collect() };
+    for revocation in packets(SignatureType::KeyRevocation, &whole) {
+        let keys = read(&[&start[..], &revocation, &bytes[start.len()..]].concat());
+        assert!(keys.keys()[0].revoked());
+        assert!(PublicKey::parse(&keys.keys()[0].to_bytes()).unwrap()[0].revoked(), "kept and read back");
+    }
+    let subkey = hashed(key.public_subkeys[0].key.to_bytes().unwrap());
+    for revocation in packets(SignatureType::SubkeyRevocation, &[whole.clone(), subkey].concat()) {
+        assert!(revoked(&outcome(&message, ALICE, &read(&[&bytes[..], &revocation].concat()))));
+    }
+    // (Without the subkey, so that the User ID's signatures are the last ones.)
+    let bytes = SignedPublicKey { public_subkeys: Vec::new(), ..key.clone() }.to_bytes().unwrap();
+    for revocation in packets(SignatureType::CertRevocation, &[&whole[..], key.details.users[0].id.id()].concat()) {
+        assert!(read(&[&bytes[..], &revocation].concat()).keys()[0].addresses().is_empty());
+    }
+}
+
+/// `alice`'s public key with User IDs number `range`, each certified with 60 000 bytes more: in the
+/// unhashed area of the signature, or in the hashed one.
+fn large(alice: &SignedSecretKey, range: std::ops::Range<u32>, unhashed: bool) -> SignedPublicKey {
+    let mut key = SignedPublicKey::from(alice.clone());
+    let notation =
+        || SubpacketData::Notation(pgp::packet::Notation { readable: false, name: "large@example.org".into(), value: vec![7u8; 60_000].into() });
+    for n in range {
+        let id = pgp::packet::UserId::from_str(Default::default(), format!("Alice <a{n}@example.org>")).unwrap();
+        let hashed = if unhashed { vec![] } else { vec![notation()] };
+        let mut sig = config(&alice.primary_key, SignatureType::CertPositive, made(alice), hashed)
+            .sign_certification(&alice.primary_key, &key.primary_key, &Password::empty(), Tag::UserId, &id)
+            .unwrap();
+        if unhashed {
+            sig.unhashed_subpacket_push(pgp::packet::Subpacket::regular(notation()).unwrap()).unwrap();
+        }
+        key.details.users.push(SignedUser::new(id, vec![sig]));
+    }
+    key
+}
+
+/// The unhashed area of a signature isn't signed, so a copy of the key may have anything there:
+/// what doesn't name the issuer isn't kept, and two copies join into a key that is read back.
+#[test]
+fn what_anybody_can_add_to_a_signature_is_not_kept() {
+    let alice = secret(ALICE, Make { subkey: true, ..Make::default() });
+    let read = |key: &SignedPublicKey| PublicKey::parse(&key.to_bytes().unwrap()).unwrap().remove(0);
+    let mut keys: KeyRing = std::iter::once(read(&large(&alice, 0..10, true))).collect();
+    assert!(keys.insert(read(&large(&alice, 10..20, true))));
+    let joined = &keys.keys()[0];
+    let back = PublicKey::parse(&joined.to_bytes()).unwrap().remove(0);
+    assert_eq!(back.addresses().len(), 21);
+    assert_eq!(back.to_bytes(), joined.to_bytes());
+
+    // The key id that names the issuer stays, and another one doesn't; so in the subkey's signature
+    // back to the primary key, there or in the binding's unhashed area.
+    let mut key = SignedPublicKey::from(alice.clone());
+    let id = |id: pgp::types::KeyId| pgp::packet::Subpacket::regular(SubpacketData::IssuerKeyId(id)).unwrap();
+    let own = pgp::types::KeyDetails::legacy_key_id(&key.primary_key);
+    let other = pgp::types::KeyId::from([7; 8]);
+    let ids = |key: &PublicKey| -> Vec<pgp::types::KeyId> {
+        let config = key.inner().details.users[0].signatures[0].config().unwrap();
+        let id = |p: &pgp::packet::Subpacket| match p.data {
+            SubpacketData::IssuerKeyId(id) => id,
+            _ => panic!("{p:?}"),
+        };
+        config.unhashed_subpackets().map(id).collect()
+    };
+    let mut flags = pgp::packet::KeyFlags::default();
+    flags.set_sign(true);
+    let sub = &key.public_subkeys[0];
+    let mut back = sub.signatures[0].embedded_signature().unwrap().clone();
+    back.unhashed_subpacket_push(id(other)).unwrap();
+    let mut binding = config(&alice.primary_key, SignatureType::SubkeyBinding, made(&alice) + 1, vec![SubpacketData::KeyFlags(flags)])
+        .sign_subkey_binding(&alice.primary_key, &key.primary_key, &Password::empty(), &sub.key)
+        .unwrap();
+    binding.unhashed_subpacket_push(pgp::packet::Subpacket::regular(SubpacketData::EmbeddedSignature(Box::new(back))).unwrap()).unwrap();
+    key.public_subkeys[0].signatures = vec![binding];
+    recertified(&alice, &mut key, 0, made(&alice) + 1, vec![]);
+    let sig = key.details.users[0].signatures.last_mut().unwrap();
+    for id in [id(other), id(own), id(own)] {
+        sig.unhashed_subpacket_push(id).unwrap();
+    }
+    let kept = read(&key);
+    assert_eq!(ids(&kept), [own]);
+    let back = kept.inner().public_subkeys[0].signatures[0].embedded_signature().unwrap();
+    assert!(!back.issuer_key_id().contains(&&other));
+    let keys: KeyRing = std::iter::once(kept).collect();
+    assert!(matches!(outcome(&signed_at(&alice, made(&alice) + 10), ALICE, &keys), Outcome::Verified(_)));
+}
+
+/// Two copies the owner signed that are too large as one key: the ring keeps the one it holds, and
+/// takes the revocations from the other.
+#[test]
+fn copies_too_large_together_leave_the_key_readable_and_its_revocations_count() {
+    let alice = secret(ALICE, Make::default());
+    let read = |key: &SignedPublicKey| PublicKey::parse(&key.to_bytes().unwrap()).unwrap().remove(0);
+    let mut keys: KeyRing = std::iter::once(read(&large(&alice, 0..10, false))).collect();
+    let mut copy = large(&alice, 10..20, false);
+    assert!(!keys.insert(read(&copy)), "too large with it");
+    let own = copy.details.users[0].id.clone();
+    let of_user = config(&alice.primary_key, SignatureType::CertRevocation, made(&alice) + 1, vec![])
+        .sign_certification(&alice.primary_key, &copy.primary_key, &Password::empty(), Tag::UserId, &own)
+        .unwrap();
+    copy.details.users[0].signatures.push(of_user);
+    assert!(keys.keys()[0].has_address(ALICE));
+    assert!(keys.insert(read(&copy)));
+    assert!(!keys.keys()[0].has_address(ALICE), "its User ID is revoked");
+    recertified(&alice, &mut copy, 0, made(&alice) + 2, vec![]);
+    assert!(keys.insert(read(&copy)));
+    assert!(keys.keys()[0].has_address(ALICE));
+    let revocation = config(&alice.primary_key, SignatureType::KeyRevocation, made(&alice) + 1, vec![])
+        .sign_key(&alice.primary_key, &Password::empty(), &copy.primary_key)
+        .unwrap();
+    copy.details.revocation_signatures.push(revocation);
+    assert!(keys.insert(read(&copy)));
+    let back = PublicKey::parse(&keys.keys()[0].to_bytes()).unwrap().remove(0);
+    assert!(back.revoked());
+    assert!(back.has_address("a0@example.org") && !back.has_address("a10@example.org"));
+}
+
+#[test]
+fn oversized_recertifications_leave_the_ring_key_readable() {
+    let alice = secret(ALICE, Make::default());
+    let read = |key: &SignedPublicKey| PublicKey::parse(&key.to_bytes().unwrap()).unwrap().remove(0);
+    let mut keys: KeyRing = std::iter::once(read(&large(&alice, 0..10, false))).collect();
+    let mut copy = large(&alice, 10..20, false);
+    let value = vec![7u8; 60_000].into();
+    let notation = SubpacketData::Notation(pgp::packet::Notation { readable: false, name: "large@example.org".into(), value });
+    let at = made(&alice);
+    for user in 1..copy.details.users.len() {
+        let id = &copy.details.users[user].id;
+        let revocation = config(&alice.primary_key, SignatureType::CertRevocation, at + 1, vec![])
+            .sign_certification(&alice.primary_key, &copy.primary_key, &Password::empty(), Tag::UserId, id)
+            .unwrap();
+        copy.details.users[user].signatures = vec![revocation];
+        recertified(&alice, &mut copy, user, at + 2, vec![notation.clone()]);
+    }
+    assert!(keys.insert(read(&copy)));
+    let back = PublicKey::parse(&keys.keys()[0].to_bytes()).unwrap().remove(0);
+    assert!(back.has_address("a0@example.org"));
+    assert!(!back.has_address("a10@example.org"));
+}
+
 /// One key with the same User ID in it twice, its header written in either way: what the
 /// signatures on both copies say holds for it.
 #[test]

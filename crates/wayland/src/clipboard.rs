@@ -192,13 +192,21 @@ impl WaylandClipboard {
     /// Starts a client that observes the clipboard through data control over its own connection to `WAYLAND_DISPLAY`,
     /// for an app that gives no display handle. Data control needs no focused window.
     ///
-    /// Returns `Ok(None)` when `WAYLAND_DISPLAY` names no compositor that accepts a connection or the compositor has no
-    /// data-control protocol, or `Err` when `thread_name` contains a NUL byte, the compositor stops answering, or the
-    /// worker thread cannot spawn.
+    /// Returns `Ok(None)` when no compositor listens on `WAYLAND_DISPLAY` or the compositor has no data-control
+    /// protocol, or `Err` when `thread_name` contains a NUL byte, the compositor accepts no connection in time or stops
+    /// answering, or the worker thread cannot spawn.
     pub fn start_data_control(thread_name: &str) -> Result<Option<Self>, String> {
         check_thread_name(thread_name)?;
-        let connection = data_control::connect_display(Instant::now() + STARTUP_WAIT).map_err(|error| error.to_string())?;
-        connection.map_or(Ok(None), |connection| Self::start_data_control_over(thread_name, connection))
+        let reached = data_control::connect_display(Instant::now() + STARTUP_WAIT).map_err(|error| error.to_string())?;
+        Self::start_reached(thread_name, reached)
+    }
+
+    fn start_reached(thread_name: &str, reached: data_control::Reached) -> Result<Option<Self>, String> {
+        match reached {
+            data_control::Reached::Connected(connection) => Self::start_data_control_over(thread_name, connection),
+            data_control::Reached::Busy => Err("the Wayland compositor accepted no connection".to_owned()),
+            data_control::Reached::Absent => Ok(None),
+        }
     }
 
     fn start_data_control_over(thread_name: &str, connection: Connection) -> Result<Option<Self>, String> {
@@ -308,6 +316,10 @@ impl WaylandClipboard {
 
     /// Observes pending selection events and checks the receipt without fetching a payload.
     /// Use from a worker thread within the same deadline as the associated reads.
+    ///
+    /// An offer of the attached display can't be checked or read while the window has no keyboard focus. That is
+    /// [`ReadError::Failed`], here and in [`read_offer`](Self::read_offer), and the receipt holds again when the focus
+    /// returns with the same offer.
     pub fn validate_offer(&self, receipt: &OfferReceipt, end: Instant) -> Result<bool, ReadError> {
         if !Arc::ptr_eq(&self.published, &receipt.published) {
             return Ok(false);
@@ -562,6 +574,8 @@ struct State {
     dead: bool,
     published: Arc<Mutex<Option<Published>>>,
     published_identity: Option<(u32, ObjectId)>,
+    /// Whether the offer `published_identity` names can't be read or checked because its seat lost the keyboard focus.
+    out_of_focus: bool,
     generation: u64,
 }
 
@@ -583,6 +597,7 @@ impl State {
             dead: false,
             published: Arc::new(Mutex::new(None)),
             published_identity: None,
+            out_of_focus: false,
             generation: 0,
         }
     }
@@ -606,20 +621,38 @@ impl State {
         Some(((seat_id, selection.offer.id()), &selection.mimes))
     }
 
+    /// Whether the published offer is still its seat's selection, but the seat has no keyboard focus.
+    fn published_out_of_focus(&self) -> bool {
+        self.published_identity.as_ref().is_some_and(|(seat_id, offer)| {
+            self.seats.get(seat_id).is_some_and(|seat| {
+                seat.selection.as_ref().is_some_and(|selection| selection.offer.id() == *offer && (selection.expired || !seat.has_keyboard_focus))
+            })
+        })
+    }
+
+    /// Publishes the offer a receipt can name under a number of its own. The offer keeps its number while the window has
+    /// no keyboard focus, and is not published then.
     fn publish_offer(&mut self) {
-        let (identity, formats) = self.strict_offer().unzip();
-        if identity == self.published_identity {
+        let offer = self.strict_offer();
+        let out_of_focus = offer.is_none() && self.published_out_of_focus();
+        let (identity, formats) = offer.unzip();
+        let same = out_of_focus || identity == self.published_identity;
+        if same && out_of_focus == self.out_of_focus {
             return;
         }
-        let generation = self.generation.wrapping_add(1);
+        let generation = if same { self.generation } else { self.generation.wrapping_add(1) };
         let published = formats.map(|formats| Published { generation, formats: formats.into() });
         self.generation = generation;
+        self.out_of_focus = out_of_focus;
         *self.published.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = published;
-        self.published_identity = identity;
+        if !out_of_focus {
+            self.published_identity = identity;
+        }
     }
 
     fn invalidate_offer(&mut self) {
         self.published_identity = None;
+        self.out_of_focus = false;
         self.clear_published();
     }
 
@@ -902,7 +935,12 @@ fn validate_receipt(
         end.checked_duration_since(Instant::now()).ok_or_else(|| ReadError::Failed("timed out checking Wayland clipboard offer".to_owned()))?;
     sync_bounded(queue, state, display, wait, stop, None).map_err(ReadError::Failed)?;
     state.publish_offer();
-    Ok(state.generation == generation && state.published_identity.is_some())
+    let current = state.generation == generation && state.published_identity.is_some();
+    // Without the focus, the compositor doesn't tell whether another copy replaced the offer.
+    if current && state.out_of_focus {
+        return Err(ReadError::Failed("the window lost the keyboard focus, so its Wayland clipboard offer can't be checked".to_owned()));
+    }
+    Ok(current)
 }
 
 fn check_owns(
@@ -2368,6 +2406,45 @@ mod tests {
         assert!(matches!(listed_after_deadline, Err(ReadError::Failed(_))), "{listed_after_deadline:?}");
         assert_eq!(stale_read, Ok(OfferRead::Changed));
         assert_eq!(replacement_read, Some(Ok(OfferRead::Current(Some(replacement)))));
+    }
+
+    #[test]
+    fn an_offer_out_of_focus_is_not_a_changed_offer() {
+        use server::SelectionOnEnter;
+        for order in [SelectionOnEnter::None, SelectionOnEnter::Before, SelectionOnEnter::After] {
+            let (server_end, client_end) = UnixStream::pair().unwrap();
+            let mime = "text/plain;charset=utf-8";
+            let shared = server::Shared { selection_on_enter: order, ..Default::default() };
+            *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) = vec![(mime.to_owned(), b"copied".to_vec())];
+            let stop = Arc::new(AtomicBool::new(false));
+            let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+            let clip = WaylandClipboard::start("test-focus-receipt", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+            let receipt = clip.snapshot_offer().expect("focused external offer");
+            let check = || clip.validate_offer(&receipt, Instant::now() + READ_TIMEOUT);
+            // The server looks at the flag before it answers a check, except for one it was already answering.
+            let after = |flag: &AtomicBool| {
+                flag.store(true, Ordering::SeqCst);
+                let _ = check();
+                check()
+            };
+
+            let unfocused = after(&shared.send_leave);
+            let unfocused_read = clip.read_offer(&receipt, mime, 1024, Instant::now() + READ_TIMEOUT);
+            let unfocused_snapshot = clip.snapshot_offer().is_some();
+            let refocused = after(&shared.send_enter);
+            let refocused_read = clip.read_offer(&receipt, mime, 1024, Instant::now() + READ_TIMEOUT);
+            drop(clip);
+            stop.store(true, Ordering::SeqCst);
+            server_thread.join().unwrap();
+
+            assert!(matches!(unfocused, Err(ReadError::Failed(_))), "{order:?}: {unfocused:?}");
+            assert!(matches!(unfocused_read, Err(ReadError::Failed(_))), "{order:?}: {unfocused_read:?}");
+            assert!(!unfocused_snapshot, "{order:?}: an offer out of focus can't be captured");
+            let same = order == SelectionOnEnter::None;
+            assert_eq!(refocused, Ok(same), "{order:?}: a selection sent with the focus is a new offer");
+            let read = if same { OfferRead::Current(Some(b"copied".to_vec())) } else { OfferRead::Changed };
+            assert_eq!(refocused_read, Ok(read), "{order:?}");
+        }
     }
 
     #[test]
