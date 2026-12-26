@@ -55,6 +55,8 @@ pub enum WriteError {
     DataTooLarge(usize),
     #[error("cpio archive exceeded 32-bit inode counter")]
     InodeOverflow,
+    #[error("cpio writer was invalidated by an earlier write error")]
+    Failed,
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -63,12 +65,13 @@ pub enum WriteError {
 pub struct NewcWriter<W: Write> {
     out: W,
     next_inode: u32,
+    failed: bool,
 }
 
 impl<W: Write> NewcWriter<W> {
     /// Construct a new `newc` writer wrapping `out`.
     pub const fn new(out: W) -> Self {
-        Self { out, next_inode: 1 }
+        Self { out, next_inode: 1, failed: false }
     }
 
     fn write_entry(&mut self, inode: u32, options: EntryOptions, name: &str, data: &[u8]) -> Result<(), WriteError> {
@@ -81,6 +84,10 @@ impl<W: Write> NewcWriter<W> {
         for field in [inode, options.mode, options.uid, options.gid, 1, options.mtime, filesize, 0, 0, 0, 0, namesize, 0] {
             let _ = write!(header, "{field:08X}");
         }
+        self.write_entry_bytes(&header, name, namesize_usize, data).inspect_err(|_| self.failed = true)
+    }
+
+    fn write_entry_bytes(&mut self, header: &str, name: &str, namesize_usize: usize, data: &[u8]) -> Result<(), WriteError> {
         self.out.write_all(header.as_bytes())?;
         self.out.write_all(name.as_bytes())?;
         self.out.write_all(&[0])?;
@@ -101,6 +108,9 @@ impl<W: Write> NewcWriter<W> {
 
     /// Append a regular file or custom-mode entry to the archive.
     pub fn append_entry(&mut self, name: &str, data: &[u8], options: EntryOptions) -> Result<(), WriteError> {
+        if self.failed {
+            return Err(WriteError::Failed);
+        }
         if name.is_empty() {
             return Err(WriteError::EmptyName);
         }
@@ -117,8 +127,11 @@ impl<W: Write> NewcWriter<W> {
 
     /// Write the `TRAILER!!!` record, flush the underlying sink, and return it.
     pub fn finish(mut self) -> Result<W, WriteError> {
+        if self.failed {
+            return Err(WriteError::Failed);
+        }
         self.write_entry(0, EntryOptions { mode: 0, uid: 0, gid: 0, mtime: 0 }, TRAILER, &[])?;
-        self.out.flush()?;
+        self.out.flush().inspect_err(|_| self.failed = true)?;
         Ok(self.out)
     }
 }
@@ -218,5 +231,29 @@ mod tests {
         assert!(matches!(writer.append_entry("", b"", EntryOptions::default()), Err(WriteError::EmptyName)));
         assert!(matches!(writer.append_entry("a\0b", b"", EntryOptions::default()), Err(WriteError::InteriorNul)));
         assert!(matches!(writer.append_entry("TRAILER!!!", b"", EntryOptions::default()), Err(WriteError::ReservedName)));
+    }
+
+    #[test]
+    fn rejects_further_writes_after_partial_io_failure() {
+        struct FailAfter {
+            remaining: usize,
+        }
+        impl std::io::Write for FailAfter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if self.remaining == 0 {
+                    return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "boom"));
+                }
+                let n = buf.len().min(self.remaining);
+                self.remaining -= n;
+                Ok(n)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut writer = NewcWriter::new(FailAfter { remaining: 64 });
+        assert!(matches!(writer.append_entry("init", b"payload", EntryOptions::default()), Err(WriteError::Io(_))));
+        assert!(matches!(writer.append_entry("next", b"ok", EntryOptions::default()), Err(WriteError::Failed)));
+        assert!(matches!(writer.finish(), Err(WriteError::Failed)));
     }
 }

@@ -281,6 +281,8 @@ craft-artcraft-account = { workspace = true, optional = true }
 craft-artcraft-ui = { workspace = true, optional = true }
 craft-haptics = { workspace = true, optional = true }
 craft-barcode = { workspace = true, optional = true }
+craft-cpio = { workspace = true, optional = true }
+craft-iso9660 = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -472,6 +474,8 @@ control = ["dep:craft-control"]
 control-agents = ["control", "craft-control/agents"]
 
 control-protocol = ["dep:craft-control-protocol"]
+
+cpio = ["dep:craft-cpio"]
 
 crop-geom = ["dep:craft-crop-geom"]
 
@@ -723,6 +727,8 @@ insv = ["dep:craft-insv"]
 ipc = ["dep:craft-ipc"]
 
 ipp = ["dep:craft-ipp"]
+
+iso9660 = ["dep:craft-iso9660"]
 
 java-class = ["dep:craft-java-class"]
 

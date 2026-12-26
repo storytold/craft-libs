@@ -610,6 +610,7 @@ pub enum UstarWriteError {
     InvalidName,
     FileTooLarge { size: u64, limit: u64 },
     TruncatedInput { expected: u64, actual: u64 },
+    Failed,
     Io(std::io::Error),
 }
 
@@ -617,11 +618,12 @@ impl std::fmt::Display for UstarWriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EmptyName => f.write_str("ustar member name must not be empty"),
-            Self::InvalidName => f.write_str("ustar member name must be at most 100 bytes with no NUL bytes"),
+            Self::InvalidName => f.write_str("ustar regular-file name must be at most 100 bytes with no NUL bytes or trailing '/'"),
             Self::FileTooLarge { size, limit } => write!(f, "ustar member size ({size} bytes) exceeds {limit}-byte limit"),
             Self::TruncatedInput { expected, actual } => {
                 write!(f, "ustar member input ended after {actual} bytes (expected {expected})")
             }
+            Self::Failed => f.write_str("ustar writer was invalidated by an earlier write error"),
             Self::Io(err) => err.fmt(f),
         }
     }
@@ -647,20 +649,24 @@ impl From<std::io::Error> for UstarWriteError {
 /// Writes deterministic headers with zeroed uid/gid/mtime and no GNU or pax extensions.
 pub struct UstarWriter<W: std::io::Write> {
     out: W,
+    failed: bool,
 }
 
 impl<W: std::io::Write> UstarWriter<W> {
     /// Construct a new ustar archive writer wrapping `out`.
     pub const fn new(out: W) -> Self {
-        Self { out }
+        Self { out, failed: false }
     }
 
     /// Append one regular file whose exact byte count is `length`.
     pub fn append_file(&mut self, name: &str, mode: u32, content: impl std::io::Read, length: u64) -> Result<(), UstarWriteError> {
+        if self.failed {
+            return Err(UstarWriteError::Failed);
+        }
         if name.is_empty() {
             return Err(UstarWriteError::EmptyName);
         }
-        if name.len() > MAX_USTAR_NAME_LEN || name.as_bytes().contains(&0) {
+        if name.len() > MAX_USTAR_NAME_LEN || name.as_bytes().contains(&0) || name.ends_with('/') {
             return Err(UstarWriteError::InvalidName);
         }
         if length > MAX_USTAR_FILE_SIZE {
@@ -682,7 +688,11 @@ impl<W: std::io::Write> UstarWriter<W> {
         let checksum_str = format!("{sum:06o}\0 ");
         header[148..156].copy_from_slice(checksum_str.as_bytes());
 
-        self.out.write_all(&header)?;
+        self.write_entry_bytes(&header, content, length).inspect_err(|_| self.failed = true)
+    }
+
+    fn write_entry_bytes(&mut self, header: &[u8; BLOCK], content: impl std::io::Read, length: u64) -> Result<(), UstarWriteError> {
+        self.out.write_all(header)?;
         let copied = std::io::copy(&mut content.take(length), &mut self.out)?;
         if copied != length {
             return Err(UstarWriteError::TruncatedInput { expected: length, actual: copied });
@@ -696,8 +706,11 @@ impl<W: std::io::Write> UstarWriter<W> {
 
     /// Write the 1024-byte end-of-archive zero trailer, flush the underlying sink, and return it.
     pub fn finish(mut self) -> Result<W, UstarWriteError> {
-        self.out.write_all(&[0u8; BLOCK * 2])?;
-        self.out.flush()?;
+        if self.failed {
+            return Err(UstarWriteError::Failed);
+        }
+        self.out.write_all(&[0u8; BLOCK * 2]).inspect_err(|_| self.failed = true)?;
+        self.out.flush().inspect_err(|_| self.failed = true)?;
         Ok(self.out)
     }
 }
@@ -1055,12 +1068,16 @@ mod tests {
         let mut bad = UstarWriter::new(Vec::new());
         assert!(matches!(bad.append_file("", 0o600, &[][..], 0), Err(UstarWriteError::EmptyName)));
         assert!(matches!(bad.append_file("a\0b", 0o600, &[][..], 0), Err(UstarWriteError::InvalidName)));
+        assert!(matches!(bad.append_file("dir/", 0o600, b"abc".as_slice(), 3), Err(UstarWriteError::InvalidName)));
         assert!(matches!(bad.append_file(&"a".repeat(101), 0o600, &[][..], 0), Err(UstarWriteError::InvalidName)));
         assert!(matches!(bad.append_file("big.bin", 0o600, &[][..], MAX_USTAR_FILE_SIZE + 1), Err(UstarWriteError::FileTooLarge { .. })));
         assert!(matches!(
             bad.append_file("short.bin", 0o600, b"hi".as_slice(), 10),
             Err(UstarWriteError::TruncatedInput { expected: 10, actual: 2 })
         ));
+        // Once a partial entry write fails, further appends and finish are rejected.
+        assert!(matches!(bad.append_file("next.bin", 0o600, b"ok".as_slice(), 2), Err(UstarWriteError::Failed)));
+        assert!(matches!(bad.finish(), Err(UstarWriteError::Failed)));
         Ok(())
     }
 }
