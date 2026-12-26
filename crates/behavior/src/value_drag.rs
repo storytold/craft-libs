@@ -165,8 +165,9 @@ impl ValueDrag {
     fn segment(&self, start: f64, press: &PressState, rtl: bool, travel: f64, factor: f64, segments: &mut DragSegments) -> f64 {
         let segment = match segments.segment {
             Some(segment) if segment.factor == factor => segment,
-            // The factor changed since the last pass: the travel up to that pass keeps its factor.
-            Some(segment) => Segment { factor, travel: segments.last, value: segment.value_at(segments.last) },
+            // The factor changed since the last pass: the travel up to that pass keeps its factor, and an overshoot
+            // past the range is dropped so the new segment starts at the value on show.
+            Some(segment) => Segment { factor, travel: segments.last, value: self.fit(segment.value_at(segments.last)) },
             None => Segment::first(self, start, factor, rtl, press),
         };
         *segments = DragSegments { segment: Some(segment), last: travel };
@@ -385,6 +386,19 @@ mod tests {
         let alt = at(27.0, Mods::ALT);
         assert!((alt - shifted - 20.0 * fine).abs() < 1e-9, "Alt slows only the travel after it");
         assert_eq!(at(28.0, Mods::NONE) - alt, 1.0, "plain travel after Alt moves at the plain rate");
+    }
+
+    #[test]
+    fn a_modifier_pressed_after_overshooting_the_range_starts_from_the_end() {
+        let scrub = ValueDrag::relative(1.0, 0.0..=100.0).fine(0.1);
+        let mut segments = DragSegments::default();
+        let mut at = |x: f32, mods: Mods| {
+            scrub.value_segmented(0.0, &drag(pos2(0.0, 0.0), pos2(x, 0.0), mods), false, Vec2::ZERO, &mut segments).expect("a drag")
+        };
+        assert_eq!(at(400.0, Mods::NONE), 100.0, "the scrub went 300 past the end");
+        assert_eq!(at(400.0, Mods::ALT), 100.0, "pressing Alt without moving keeps the end");
+        let back = at(390.0, Mods::ALT);
+        assert!((back - 99.0).abs() < 1e-9, "10 px back at the fine rate leaves the end at once, not after 300 px: {back}");
     }
 
     #[test]
