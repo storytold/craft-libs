@@ -169,6 +169,7 @@ craft-font-subset = { path = "crates/font-subset" }
 harfbuzz-subset-sys = { git = "https://github.com/storytold/harfbuzz.git", rev = "cc507829e86aaddaefaf7087a6399dfe76204e77" }
 craft-host = { path = "crates/host" }
 craft-gpu = { path = "crates/gpu" }
+craft-gpu-filters = { path = "crates/gpu-filters" }
 craft-gpu-null = { path = "crates/gpu-null" }
 craft-gpu-providers = { path = "crates/gpu-providers" }
 craft-gpu-wgpu = { path = "crates/gpu-wgpu" }
