@@ -221,7 +221,8 @@ fn rows_bounds(rows: &[PlacedRow]) -> egui::Rect {
 /// is whole in a text `width` pixels wide. Glyphs are drawn on whole pixels, so a row can reach a pixel or two past the
 /// width its advances add up to. A row without right-to-left letters reads from the left, so it moves only into the room
 /// before it. The result does not depend on where the text is painted or on its clip, so the edge counts as the whole
-/// pixels of `width`. The rest of a pixel shows only at some places, and `Draw` moves the text back there.
+/// pixels of `width`. The rest of a pixel shows only at some places. There `Draw` moves text that now starts before its
+/// rect back into that pixel.
 fn pixels_past_edge(placed: &PlacedRow, start: f32, width: f32, pixels_per_point: f32) -> f32 {
     let glyphs = drawn(placed) * pixels_per_point;
     let past = (start + glyphs.max - (width + PIXEL_ERROR).floor() - PIXEL_ERROR).ceil().max(0.0);
