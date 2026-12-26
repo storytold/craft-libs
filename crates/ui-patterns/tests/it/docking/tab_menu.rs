@@ -396,3 +396,67 @@ fn the_auto_collapse_row_follows_the_setting_and_reports_the_event() {
     fixture.click(&auto).idle(3);
     assert_eq!(*events.borrow(), vec![DockEvent::ToggleAutoCollapse], "the row reports the host's event");
 }
+
+/// A floating window's title bar opens the menu of the window: Close closes every panel of its groups, Collapse to Icons
+/// and Expand Panels act on its column and not on the docked one. Close greys while a panel behind may not close. A
+/// window whose groups are all minimized and a dock without the option keep the panel's menu there
+/// (storytold/photocraft#27837).
+#[trial]
+fn a_window_s_title_bar_opens_the_menu_of_the_window() {
+    const WINDOW_TOP: f32 = 120.0;
+    let bed_with = |config: DockConfig, specs: Specs, iconic: bool, minimized: bool| {
+        let rect = Rect::from_min_size(Pos2::new(500.0, WINDOW_TOP), Vec2::new(320.0, 320.0));
+        let mut window = Floating::single(1, vec![3, 4], 0, rect);
+        window.column.groups.push(Group::new(vec![5], 0));
+        window.column.iconic = iconic;
+        for group in &mut window.column.groups {
+            group.minimized = minimized;
+        }
+        let docked = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![0, 1], 0)])]);
+        let root = Node::split(Axis::X, SplitSize::FixedFirst(EXPANDED_COLUMN), docked, Node::tabs(vec![2], 0));
+        bed_over(config, specs, Layout::new(Some(root), vec![window]), false)
+    };
+    let bed = |config, iconic, minimized| bed_with(config, Specs::default(), iconic, minimized);
+    let open_menu = |fixture: &mut Fixture| {
+        // The title bar runs over the window's first tab or icon, below the window's top edge.
+        let first = fixture.by_label("Panel 3").expect("the window's first tab or icon");
+        right_click(fixture, Pos2::new(first.rect.left() + 4.0, WINDOW_TOP + 6.0));
+        fixture.by_role(Role::MENU_ITEM).into_iter().filter_map(|row| fixture.tree().name_of(row.node).map(str::to_owned)).collect::<Vec<_>>()
+    };
+    // By its role: the title bar's own button is named Close too.
+    let close_row = |fixture: &Fixture| {
+        let rows = fixture.by_role(Role::MENU_ITEM);
+        rows.into_iter().find(|row| fixture.tree().name_of(row.node) == Some("Close")).expect("the menu's Close row")
+    };
+    for (iconic, toggle) in [(false, "Collapse to Icons"), (true, "Expand Panels")] {
+        let (mut fixture, workspace, ..) = bed(option_on(), iconic, false);
+        let names = ["Close", toggle, "Auto-Collapse Iconic Panels", HOST_ROW];
+        assert_eq!(open_menu(&mut fixture), names);
+        assert_top_to_bottom(&menu_order(&fixture, &names), &names);
+        let row = fixture.by_label(toggle).expect("the row that collapses or expands the window");
+        fixture.click(&row).idle(3);
+        {
+            let held = workspace.borrow();
+            assert_eq!(held.layout().floating[0].column.iconic, !iconic, "{toggle} acts on the window");
+            let place = held.layout().place(&0).expect("the docked panel stays");
+            assert!(!held.layout().column(&place).expect("in its column").iconic, "{toggle} leaves the docked column alone");
+        }
+
+        let (mut fixture, workspace, ..) = bed(option_on(), iconic, false);
+        open_menu(&mut fixture);
+        let close = close_row(&fixture);
+        fixture.click(&close).idle(3);
+        let mut panels: Vec<usize> = workspace.borrow().layout().panels().into_iter().copied().collect();
+        panels.sort_unstable();
+        assert_eq!(panels, vec![0, 1, 2], "Close closes the window with all its panels");
+    }
+    let (mut fixture, ..) = bed_with(option_on(), Specs { uncloseable: Some(4), ..Specs::default() }, false, false);
+    open_menu(&mut fixture);
+    let close = close_row(&fixture);
+    assert!(fixture.tree().is_disabled_key(close.node), "Close greys while a panel behind may not close");
+    for (config, minimized) in [(option_on(), true), (DockConfig::default(), false)] {
+        let (mut fixture, ..) = bed(config, false, minimized);
+        let rows = open_menu(&mut fixture);
+        assert!(rows.iter().any(|row| row == "Dock Panel"), "the title bar keeps the panel's menu: {rows:?}");
+    }
+}

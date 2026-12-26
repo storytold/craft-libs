@@ -735,6 +735,8 @@ struct Scene<'s, P> {
     host_style: &'s HostStyle,
     /// [`AreaMemory::column_runs`] as the pass began.
     column_runs: u64,
+    /// The workspace is locked (`DockArea::locked`).
+    locked: bool,
 }
 
 /// The spec of `panel` in `specs`, or `unnamed`.
@@ -1596,6 +1598,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         rail_footer,
         host_style,
         column_runs: memory.column_runs,
+        locked: model.locked,
     };
     let open = open_of(&mut flyout, body, &memory);
     let host: RefCell<&mut dyn DockPanels<P>> = RefCell::new(panels);
@@ -2093,6 +2096,31 @@ fn icon_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockP
     if panels.show_dock_menu_command(panel, DockCommands::CloseGroup) {
         rows.push(row(GroupItem::CloseGroup, words.panel_close_group.as_str(), group_closes && runs(DockCommands::CloseGroup)));
     }
+    rows
+}
+
+/// The rows of the menu of a floating window's title bar, with `DockConfig::tab_context_menu`: Close, which closes the
+/// window (`closes` greys it), a separator, Collapse to Icons or Expand Panels, Auto-Collapse Iconic Panels, and the
+/// host's `tab_rows` rows of `active`, the panel the rows run on. The window's command scope runs Close on that panel
+/// alone, so the dock's rows are item rows. Close shows as in the group menu: where the config and the host's
+/// `show_dock_menu_command` show it.
+fn window_menu_rows<P: Clone + Eq + Hash>(
+    scene: &Scene<'_, P>,
+    panels: &mut dyn DockPanels<P>,
+    words: &MenuWords,
+    active: &P,
+    (iconic, closes): (bool, bool),
+) -> Vec<PanelRow> {
+    let row = |item: GroupItem, label: &str, enabled: bool| PanelRow::Item(Entry::new(item, Label::from(label.to_owned())).enabled(enabled));
+    let mut rows = Vec::new();
+    if scene.config.close_menu_items && panels.show_dock_menu_command(active, DockCommands::ClosePanel) {
+        rows.push(row(GroupItem::ClosePanel, words.panel_close.as_str(), closes));
+        rows.push(PanelRow::Separator);
+    }
+    let toggle = if iconic { &words.panel_expand_panels } else { &words.panel_collapse_to_icons };
+    rows.push(row(GroupItem::CollapseToIcons, toggle.as_str(), panels.dock_command_enabled(active, DockCommands::CollapseToIcons)));
+    rows.push(auto_collapse_row(words, scene.auto_collapse, panels.dock_command_enabled(active, DockCommands::AutoCollapse)));
+    rows.extend(panels.tab_rows(active));
     rows
 }
 
@@ -3506,6 +3534,49 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         ColumnArrow::of(column, &scene.sizes, &spec, column.panels().all(|panel| scene.permissions(panel).collapses))
     }
 
+    /// Whether the title bar of a floating window holding `column` opens the window's own menu ([`window_menu_rows`])
+    /// with `DockConfig::tab_context_menu`: its double arrow collapses it to icons or expands it, it is collapsed or not
+    /// all its groups are minimized, and the workspace is not locked. A window with a panel that does not collapse, as a
+    /// toolbar's, keeps its panel's menu, and so does one that names its panel in the title bar ([`named_by_window`]):
+    /// it shows no tab or button of its own to open that menu.
+    fn has_window_menu(&self, column: &Column<P>) -> bool {
+        let minimized = !column.iconic && column.groups.iter().all(|group| group.minimized);
+        let config = self.scene.config;
+        config.tab_context_menu
+            && !self.scene.locked
+            && !minimized
+            && !named_by_window(config, column)
+            && self.arrow_of(column) == ColumnArrow::Collapse
+    }
+
+    /// Whether the Close row of the menu of the window that holds `anchor` runs: every panel of the window may close, the
+    /// panels the host hides included, as the workspace closes them all, and the host holds none of them.
+    fn window_closes(&self, anchor: &P) -> bool {
+        let closed = self.scene.unpruned.closed_by(&Action::close_window(anchor.clone()));
+        closed.is_ok_and(|closed| closed.iter().all(|panel| self.scene.permissions(panel).closable && !self.held(panel, DockCommands::ClosePanel)))
+    }
+
+    /// The rows the title bar of `window` opens: the window's own menu (`window_menu`), else the menu of its panel `active`.
+    /// `anchor` is the window's first panel.
+    fn title_menu_rows(&mut self, body: &BodyCx<'_>, window: &Floating<P>, (anchor, active): (&P, &P), window_menu: bool) -> Vec<PanelRow> {
+        if !window_menu {
+            return self.menu_rows(body, active).0;
+        }
+        let state = (window.column.iconic, self.window_closes(anchor));
+        window_menu_rows(self.scene, &mut **self.panels.borrow_mut(), &body.words::<MenuWords>(), active, state)
+    }
+
+    /// Runs a dock row picked in the title bar's menu: Close of the window's own menu (`window_menu`) closes the window
+    /// that holds `anchor`, any other row runs on the panel `active`. Whether the window closes is asked again: the host
+    /// may hold a panel since the menu opened.
+    fn pick_in_title(&mut self, anchor: &P, active: &P, item: GroupItem, window_menu: bool) {
+        if !(window_menu && matches!(item, GroupItem::ClosePanel)) {
+            self.pick(active, item);
+        } else if self.window_closes(anchor) {
+            self.report.actions.push(Action::close_window(anchor.clone()).into());
+        }
+    }
+
     /// The shape of a window's `column` kept to `edge`, with its double arrow: collapsed to its icons, as wide as its
     /// steps (`width`) and as tall as their `content`, its minimized groups' strips, or expanded.
     fn window_shape(&self, ui: &Ui, column: &Column<P>, edge: DockEdge, width: f32, content: Option<f32>) -> WindowColumn {
@@ -3859,7 +3930,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let mut moved = None;
         for window in &scene.layout.floating {
             let Some(anchor) = window.panels().next().cloned() else { continue };
-            // The window's menu acts on the shown panel of its top group.
+            // The window's menu acts on the shown panel of its top group; the Close row of its own menu on the window.
             let active = window.groups().first().and_then(Group::active_panel).cloned().unwrap_or_else(|| anchor.clone());
             let specs: Vec<PanelSpec> = window.panels().map(|panel| scene.spec(panel).clone()).collect();
             let rights: Vec<Permissions> = window.panels().map(|panel| scene.permissions(panel)).collect();
@@ -3885,7 +3956,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // The title row is the column's bar: its double arrow and Close; the menu opens from a context request on
             // its band.
             let mut actions = Vec::new();
-            let (rows, _) = self.menu_rows(body, &active);
+            let window_menu = self.has_window_menu(&window.column);
+            let rows = self.title_menu_rows(body, window, (&anchor, &active), window_menu);
             // A window that names its one panel shows that panel's menu button in its title row, where the panel's own
             // header showed it, keyed with the host's menu key.
             let asked = self.panels.borrow().panel_menu_button(&active);
@@ -3893,7 +3965,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 && !rows.is_empty()
                 && (asked || scene.config.panel_menu_always || !self.panels.borrow_mut().panel_rows(&active).is_empty());
             let menu_key = if menu_button { self.panels.borrow().menu_key(&active) } else { None };
-            // The menu's rows take the keys the panel's docked menu gives them, whether its button or a context request
+            // The rows of the panel's menu take the keys its docked menu gives them, whether its button or a context request
             // on the band opens it.
             let menu_rows_key = self.panels.borrow().menu_rows_key(&active);
             if menu_button {
@@ -4118,7 +4190,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.report.actions.push(Action::close_window(anchor.clone()).into());
             }
             if let Some(item) = picked.get() {
-                self.pick(&active, item);
+                self.pick_in_title(&anchor, &active, item, window_menu);
             }
             // The window's commands run from its body, below the title row.
             let body = opening.rect.size() - Vec2::new(0.0, chrome);

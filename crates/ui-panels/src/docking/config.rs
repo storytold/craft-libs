@@ -141,8 +141,12 @@ pub struct DockConfig {
     /// rows `close_menu_items` shows, the Minimize row `group_order_items` shows, a separator, and the column's
     /// Collapse to Icons and Auto-Collapse Iconic Panels rows, with the host's [`tab_rows`] rows after them.
     /// A tab group in a row under the canvas gets the same menu without Collapse to Icons.
-    /// The menu of a docked column's icon gets the host's `tab_rows` rows after its own too. The panel menu button keeps
-    /// the full menu either way; floating groups, accordion sections and iconic flyouts keep today's context menu.
+    /// The menu of a docked column's icon gets the host's `tab_rows` rows after its own too. The title bar of a
+    /// floating window that collapses to icons gets a menu of the window: the Close row `close_menu_items` shows, which
+    /// closes every panel in it, a separator, Collapse to Icons or Expand Panels, Auto-Collapse Iconic Panels and the
+    /// `tab_rows` rows of its shown panel. A title bar that names its panel (`titled_headers`), an expanded window with
+    /// every group minimized and a locked workspace keep the panel's menu there. The panel menu button keeps the full menu either way; the tabs of floating groups, accordion
+    /// sections and iconic flyouts keep today's context menu.
     ///
     /// [`tab_rows`]: crate::docking::DockPanels::tab_rows
     pub tab_context_menu: bool,

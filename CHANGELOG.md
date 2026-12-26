@@ -216,6 +216,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
   set whole after it.
 
+### craft-ui-patterns: a floating window's title bar has a menu of the window
+
+- With `DockConfig::tab_context_menu`, a right click on the title bar of a floating window that collapses to icons opens
+  Close, which closes the window with all its panels, then Collapse to Icons or Expand Panels, Auto-Collapse Iconic
+  Panels and the host's `DockPanels::tab_rows`. It opened the shown panel's menu, which the panel menu button and the
+  tabs keep. A title bar that names its panel, an expanded window with every group minimized, a window with a panel that
+  does not collapse (a toolbar's) and a locked workspace keep the panel's menu.
+
 ### craft-theme, craft-ui-contract, craft-ui-widgets, craft-color-ui, craft-layers: disabled controls stand apart at high contrast
 
 - At high contrast a disabled control has a broken outline in place of its solid edge, and no solid fill. That covers
