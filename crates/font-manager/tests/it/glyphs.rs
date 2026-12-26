@@ -414,6 +414,26 @@ fn the_font_style_and_category_pickers_fit_in_a_narrow_glyphs_panel() {
     assert_eq!(&*selected.borrow(), expected_family);
 }
 
+#[trial]
+fn held_font_lists_are_greyed_and_the_rest_of_the_panel_stays_live() {
+    let families = ["Plain".to_owned(), "Other".to_owned()];
+    let styles = ["Regular".to_owned(), "Bold".to_owned()];
+    let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+    let mut fx = Fixture::new(move |ui| {
+        GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
+            .families(&families)
+            .styles(&styles)
+            .font_lists_enabled(false)
+            .show(ui);
+    });
+    fx.room(egui::vec2(480.0, 520.0)).settle();
+    for (label, greyed) in [("Font", true), ("Style", true), ("Category", false)] {
+        let list = fx.by_label(label).unwrap_or_else(|| panic!("missing {label}"));
+        assert_eq!(fx.tree().is_disabled_key(list.node), greyed, "{label}");
+    }
+    assert!(visible(&fx, FIRST), "the grid stays");
+}
+
 /// `count` unencoded glyphs, counting how many tiles the panel builds: the grid describes a cell each time it builds
 /// its tile.
 struct Counted {
