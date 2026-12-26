@@ -14,7 +14,7 @@
 //! write" as a requirement the shared crate adopts; this is that adoption, ahead of the
 //! convergence PR itself.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -90,9 +90,13 @@ fn hold_mark(lock: &File) -> Option<HoldMark> {
     lock.metadata().ok().map(|m| (m.len(), m.modified().ok()))
 }
 
-/// Moves the held lock file's length to the next value in `1..=HOLDS`.
-fn mark_hold(lock: &File) {
-    // A failure here only costs waiters the restart of their timeout for this hold.
+/// Moves the length of `lock`, the held lock file beside `path`, to the next value in `1..=HOLDS`. A lock file with
+/// another name (a hard link) keeps its length, since the other name may lead to somebody's file.
+fn mark_hold(path: &Path, lock: &File) {
+    // A hold without a mark only costs waiters the restart of their timeout for this hold.
+    if !craft_atomic::is_only_name(&lock_path(path), lock) {
+        return;
+    }
     if let Some((n, _)) = hold_mark(lock) {
         let _ = lock.set_len(n % HOLDS + 1);
     }
@@ -103,11 +107,12 @@ fn lock_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{name}.lock"))
 }
 
+/// Opens the lock file beside `path`. A link in its place is an error, since [`mark_hold`] changes the file's length.
 fn open_lock_file(path: &Path) -> io::Result<File> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path(path))
+    craft_atomic::open_lock_file(&lock_path(path))
 }
 
 /// Runs `f` while holding an exclusive, OS-level lock on `path`'s sibling `.lock` file.
@@ -149,7 +154,7 @@ pub(crate) fn with_lock_or<T>(
             }
         }
     }
-    mark_hold(&lock);
+    mark_hold(path, &lock);
     let result = f();
     let _ = lock.unlock();
     result
@@ -212,7 +217,7 @@ mod tests {
         for _ in 0..HOLDS {
             let lock = open_lock_file(&path).unwrap();
             lock.lock().unwrap();
-            mark_hold(&lock);
+            mark_hold(&path, &lock);
         }
         let after = hold_mark(&open_lock_file(&path).unwrap()).unwrap();
         assert_eq!(before.0, after.0, "a full cycle of holds returns the lock file to the same length");
@@ -244,6 +249,37 @@ mod tests {
             seen.push(fs::metadata(lock_path(&path)).unwrap().len());
         }
         assert_eq!(seen, [1, 2, 3]);
+    }
+
+    /// A file far longer than any mark, so that a mark on it would cut it.
+    const NOTES: &[u8] = &[b'n'; 200];
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_link_in_place_of_the_lock_file_is_refused_and_its_file_keeps_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, notes) = (dir.path().join("accounts.json"), dir.path().join("notes.txt"));
+        fs::write(&notes, NOTES).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&notes, lock_path(&path)).unwrap();
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_file(&notes, lock_path(&path)) {
+            eprintln!("skipped: creating a symbolic link needs Developer Mode or administrator rights ({e})");
+            return;
+        }
+        assert!(matches!(with_lock(&path, || Ok(())), Err(Error::Io(_))));
+        assert_eq!(fs::read(&notes).unwrap(), NOTES);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_lock_file_with_another_name_locks_and_keeps_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, notes) = (dir.path().join("accounts.json"), dir.path().join("notes.txt"));
+        fs::write(&notes, NOTES).unwrap();
+        fs::hard_link(&notes, lock_path(&path)).unwrap();
+        assert!(with_lock(&path, || Ok(true)).unwrap());
+        assert_eq!(fs::read(&notes).unwrap(), NOTES);
     }
 
     #[test]

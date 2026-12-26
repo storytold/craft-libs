@@ -116,7 +116,7 @@ impl SettingsFiles for DiskFiles {
     fn lock(&self, path: &Path) -> Option<Box<dyn Any + Send>> {
         let name = path.file_name().map_or_else(|| "config.toml".into(), |n| n.to_string_lossy().into_owned());
         let lock = path.with_file_name(format!(".{name}.lock"));
-        let file = match open_disk_file(std::fs::OpenOptions::new().create(true).truncate(false).write(true), &lock) {
+        let file = match craft_atomic::open_lock_file(&lock) {
             Ok(file) => file,
             Err(e) => {
                 log::warn!("settings: cannot open {}, saving without it: {e}", lock.display());

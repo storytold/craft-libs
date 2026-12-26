@@ -3432,3 +3432,58 @@ fn a_dangling_link_and_the_file_it_names_share_a_lock() {
     drop(WriteLock::hold(&locks, &doc).unwrap());
     assert_eq!(std::fs::read_dir(&locks).unwrap().count(), 1, "the link and its file took different locks");
 }
+
+/// Puts a symbolic link to `target` at `link`; `false` where Windows does not let this user create one.
+#[cfg(any(unix, windows))]
+fn link_to(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_file(target, link) {
+        eprintln!("skipped: creating a symbolic link needs Developer Mode or administrator rights ({e})");
+        return false;
+    }
+    true
+}
+
+/// A lock file is opened under its own name only: a link there is refused, and the file it names is neither opened
+/// nor created.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_link_in_place_of_a_lock_file_is_refused() {
+    let d = TempDir::new("lock_file_link");
+    let (other, missing) = (d.0.join("other.txt"), d.0.join("missing.txt"));
+    std::fs::write(&other, ORIGINAL).unwrap();
+    for (name, target) in [("a.lock", &other), ("b.lock", &missing)] {
+        let lock = d.0.join(name);
+        if !link_to(target, &lock) {
+            return;
+        }
+        assert_eq!(open_lock_file(&lock).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{name}");
+        assert!(std::fs::symlink_metadata(&lock).unwrap().file_type().is_symlink(), "{name} stays a link");
+    }
+    assert_eq!(std::fs::read(&other).unwrap(), ORIGINAL);
+    assert!(!missing.exists(), "the open must not create the file a link names");
+}
+
+/// Opening a lock file that is there keeps its content, and a second name of it is seen.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_lock_file_keeps_its_content_and_shows_its_other_names() {
+    let d = TempDir::new("lock_file_names");
+    let lock = d.0.join("a.lock");
+    assert!(is_only_name(&lock, &open_lock_file(&lock).unwrap()));
+    std::fs::write(&lock, ORIGINAL).unwrap();
+    let other = d.0.join("other.txt");
+    std::fs::hard_link(&lock, &other).unwrap();
+    let file = open_lock_file(&lock).unwrap();
+    assert!(!is_only_name(&lock, &file));
+    assert_eq!(std::fs::read(&lock).unwrap(), ORIGINAL);
+    // The open file's one name is now the other one.
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&lock).unwrap();
+        assert!(!is_only_name(&lock, &file));
+        assert!(is_only_name(&other, &file));
+    }
+}

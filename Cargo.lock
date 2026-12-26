@@ -2097,6 +2097,7 @@ dependencies = [
  "candle-core",
  "candle-nn",
  "candle-transformers",
+ "craft-atomic",
  "dirs",
  "serde",
  "serde_json",
@@ -2195,6 +2196,7 @@ version = "0.1.0"
 dependencies = [
  "candle-core",
  "candle-nn",
+ "craft-atomic",
  "craft-testkit",
  "craft-time",
  "rayon",
@@ -3550,6 +3552,7 @@ dependencies = [
 name = "craft-ipc"
 version = "0.1.0"
 dependencies = [
+ "craft-atomic",
  "getrandom 0.2.17",
  "interprocess",
  "jiff",
@@ -3814,6 +3817,7 @@ name = "craft-media-catalog"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "craft-atomic",
  "craft-audio",
  "craft-media",
  "rusqlite",
@@ -4854,6 +4858,7 @@ dependencies = [
 name = "craft-suite-account"
 version = "0.1.0"
 dependencies = [
+ "craft-atomic",
  "craft-platform",
  "dirs",
  "keyring",

@@ -56,7 +56,7 @@ fn body_agent(remaining_bytes: u64) -> ureq::Agent {
 fn lock_entry(part_path: &Path) -> Result<File, AiError> {
     let mut lock_name = part_path.as_os_str().to_os_string();
     lock_name.push(".lock");
-    let lock = OpenOptions::new().write(true).create(true).truncate(false).open(PathBuf::from(lock_name))?;
+    let lock = craft_atomic::open_lock_file(&PathBuf::from(lock_name))?;
     match lock.try_lock() {
         Ok(()) => Ok(lock),
         Err(std::fs::TryLockError::WouldBlock) => Err(AiError::Busy),

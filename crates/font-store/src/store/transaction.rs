@@ -60,7 +60,7 @@ impl FontStore {
 
     /// Opens the lock file, making it but not the store's folder.
     fn open_lock(&self) -> std::io::Result<File> {
-        File::options().create(true).truncate(false).write(true).open(self.dir.join(LOCK))
+        craft_atomic::open_lock_file(&self.dir.join(LOCK))
     }
 
     fn wait_for_lock(&self, file: File, cancel: Option<&Cancel>) -> Result<File, Error> {
