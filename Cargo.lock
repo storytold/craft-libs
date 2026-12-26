@@ -3692,6 +3692,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-libvirt-xml"
+version = "0.1.0"
+dependencies = [
+ "craft-xml",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-lottie"
 version = "0.1.0"
 dependencies = [
@@ -4081,6 +4089,15 @@ dependencies = [
  "craft-zip",
  "thiserror 2.0.21",
  "zip",
+]
+
+[[package]]
+name = "craft-ovf"
+version = "0.1.0"
+dependencies = [
+ "craft-tar",
+ "craft-xml",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5479,6 +5496,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-vbox"
+version = "0.1.0"
+dependencies = [
+ "craft-xml",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-vcard"
 version = "0.1.0"
 dependencies = [
@@ -5517,6 +5542,15 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "rav1e",
  "rayon",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-vmx"
+version = "0.1.0"
+dependencies = [
+ "craft-testkit",
+ "proptest",
  "thiserror 2.0.21",
 ]
 
