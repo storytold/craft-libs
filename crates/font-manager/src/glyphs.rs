@@ -330,8 +330,8 @@ struct Marked {
     selection: Selection<usize>,
     glyph: Option<FaceCell>,
     host: Option<GlyphCell>,
-    /// Whether `host` has yet to take the highlight: it changed, and no list since had it. A pick in the grid ends
-    /// the wait.
+    /// Whether `host` has yet to take the highlight ([`hear`](Marked::hear)), as no list since had it. A pick of
+    /// another cell in the grid ends the wait.
     waiting: bool,
 }
 
@@ -363,13 +363,15 @@ impl Marked {
     }
 
     /// Notes the host's mark of the pass. One that changed is to take the highlight, and so is a highlighted glyph id
-    /// that the host marks in another face too.
-    fn hear(&mut self, mark: Option<GlyphCell>, face: (&str, &str), revision: u64) {
+    /// that the host still marks in another face or source revision. Returns whether an older mark still waits.
+    fn hear(&mut self, mark: Option<GlyphCell>, face: (&str, &str), revision: u64) -> bool {
         let lost = self.glyph.as_ref().is_some_and(|held| Some(held.cell) == mark && !held.same_glyph_in(face, revision));
         if self.host != mark || lost {
             self.host = mark;
             self.waiting = mark.is_some();
+            return false;
         }
+        self.waiting
     }
 
     fn lead_in(&self, cells: &[GlyphCell]) -> Option<GlyphCell> {
@@ -527,7 +529,8 @@ pub struct GlyphsPanel<'a> {
     #[prop]
     can_insert: bool,
     /// The host's cell (the selected character); a change selects it without overriding grid navigation. A change
-    /// the list lacks waits for a list that has it, until a cell is picked in the grid.
+    /// the list lacks waits for a list that has it, until another cell is picked in the grid. A selected glyph id that
+    /// is still marked is selected again in another font, style or source revision.
     #[prop]
     marked: Option<GlyphCell>,
     /// In this pass only, the grid moves its lead to that cell and scrolls it into view. The host passes it in the
@@ -723,12 +726,13 @@ impl<'a> GlyphsPanel<'a> {
             let index_of = |cell: GlyphCell| cells.iter().position(|c| *c == cell);
             let mut marked = cx.keep::<Marked>().clone();
             let mut moved = marked.follow(&cells, face, revision);
-            marked.hear(marked_cell, face, revision);
+            let waited = marked.hear(marked_cell, face, revision);
             if let Some(at) = marked_cell.filter(|_| marked.waiting || reveal_cell == marked_cell).and_then(index_of) {
                 marked.waiting = false;
                 if marked.selection.lead != Some(at) {
                     marked.selection = Selection::single(at);
-                    moved = None;
+                    // The pass the host passed `reveal` in is over for a mark that waited.
+                    moved = waited.then_some(at);
                 }
             }
             match &empty {
