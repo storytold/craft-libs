@@ -687,6 +687,19 @@ impl StackDialog for DivideSlicesDialog {
         Ok(())
     }
 
+    /// Sets the fields in turn, each over the axes the ones before it left. A refusal puts back both axes as they were
+    /// before the first, the count and size of an axis that is off included: the fields list null for it.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = self.axes;
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                self.axes = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }

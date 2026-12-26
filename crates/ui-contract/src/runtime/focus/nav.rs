@@ -55,6 +55,17 @@ fn tab_row(group: &super::Group, member: usize) -> Option<usize> {
 /// The last pass's bounds of the stops, by stop key (`pointer::stop_bounds`).
 type StopBounds = std::collections::HashMap<StopKey, egui::Rect>;
 
+/// The roving group that takes a move (`State::taker`).
+struct Taker {
+    group: super::Group,
+    /// The nested group the move passed out of, which is the member it starts from in `group`.
+    inner: Option<Id>,
+    /// The move in the group's reading direction.
+    mv: NavMove,
+    /// The grid `group` is a row of, when the move goes to the row above or below it (`Roving::grid`).
+    grid: Option<&'static str>,
+}
+
 /// A roving group's members as a flat outline of enabled positions, with each member's bounds for a spatial move.
 struct Members {
     len: usize,
@@ -802,21 +813,10 @@ impl State {
         }
     }
 
-    /// A roving move of the group of `from`: focus moves to the member the navigation core picks. A one-line text
-    /// stop in the body of a group that moves with Up and Down only, which it did not join, hands the group those
-    /// keys: they enter the group at its first or last member. A move a nested group does not take passes to its
-    /// parent, which steps from the nested group as one member and enters a nested group at its arrival member. A
-    /// spatial move also weighs the members of the children of a scroll area beside the one `from` is in that did not
-    /// run (`beside`), as that child's members stand moved to their place; one it picks runs and takes the focus at
-    /// that member's place (`awaited_child`).
-    fn roving_move(
-        &mut self,
-        from: StopKey,
-        (mv, mods, horizontal): (NavMove, MoveMods, bool),
-        bounds: &StopBounds,
-        beside: Option<&crate::runtime::lazy::Beside>,
-    ) -> Option<Vec<Act>> {
-        let current = self.find_stop(from)?;
+    /// The group that takes a move from `current`, `None` when no group does. A one-line text stop in the body of a
+    /// group that moves with Up and Down only, which it did not join, hands the group those keys. A move a nested group
+    /// does not take passes to its parent.
+    fn taker(&self, current: &StopRec, (mv, mods, horizontal): (NavMove, MoveMods, bool)) -> Option<Taker> {
         let (mut group, member) = match current.stop.group {
             Some(group) => (self.group(group)?, true),
             None => (self.group(current.stop.body?)?, false),
@@ -835,31 +835,47 @@ impl State {
             (true, NavMove::Forward) => NavMove::Back,
             (_, mv) => mv,
         };
-        // The nested group the move passed out of, which is the member it starts from in `group`.
         let mut inner = None;
-        for _ in 0..MAX_NESTING {
-            if group.roving.takes(along(&group), mods) {
-                break;
+        for _ in 0..=MAX_NESTING {
+            let taken = along(&group);
+            if group.roving.takes(taken, mods) {
+                return Some(Taker { group, inner, mv: taken, grid: None });
             }
             if let Some(grid) = group.roving.grid
                 && matches!(mv, NavMove::Up | NavMove::Down)
             {
-                return Some(self.grid_move(&group, grid, &current, mv == NavMove::Down));
+                return Some(Taker { group, inner, mv, grid: Some(grid) });
             }
             let parent = self.group(group.parent?)?;
             inner = Some(group.id);
             group = parent;
         }
-        let mv = along(&group);
-        if !group.roving.takes(mv, mods) {
-            return None;
+        None
+    }
+
+    /// A roving move from `current` in the group that takes it (`taker`): focus moves to the member the navigation core
+    /// picks. A text stop that hands its keys to the group enters it at its first or last member. A move that passed out
+    /// of a nested group steps from that group as one member, and enters a nested group at its arrival member. A
+    /// spatial move also weighs the members of the children of a scroll area beside the one `current` is in that did not
+    /// run (`beside`), as that child's members stand moved to their place; one it picks runs and takes the focus at
+    /// that member's place (`awaited_child`).
+    fn roving_move(
+        &mut self,
+        current: &StopRec,
+        Taker { group, inner, mv, grid }: Taker,
+        mods: MoveMods,
+        bounds: &StopBounds,
+        beside: Option<&crate::runtime::lazy::Beside>,
+    ) -> Option<Vec<Act>> {
+        if let Some(grid) = grid {
+            return Some(self.grid_move(&group, grid, current, mv == NavMove::Down));
         }
         let members = self.last().slots(group.id);
         let at = match inner {
             Some(inner) => members.iter().position(|slot| matches!(slot, Slot::Group(id) if *id == inner)),
             // A lead that names a component whose parts form a nested group (a menu's active row) is that group.
             None => {
-                let lead = group.lead.unwrap_or(from);
+                let lead = group.lead.unwrap_or(current.stop.key());
                 members.iter().position(|slot| match slot {
                     Slot::Stop(rec) => rec.stop.key() == lead,
                     Slot::Group(id) => self.last_stops.iter().any(|rec| rec.stop.group == Some(*id) && rec.stop.id == lead.0),
@@ -1455,13 +1471,18 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
 /// Applies a roving move of the group that `from` belongs to. `None` when `from` is no group member or the
 /// group does not take the move; the caller then routes the move to the component.
 pub(crate) fn roving_move(ctx: &Context, from: StopKey, mv: NavMove, mods: MoveMods, horizontal: bool) -> Option<()> {
+    let (current, taker) = super::with(ctx, |state| {
+        let current = state.find_stop(from)?;
+        let taker = state.taker(&current, (mv, mods, horizontal))?;
+        Some((current, taker))
+    })?;
     // Up and Down in a declared column can reveal a member beyond the viewport. Its hit area
-    // may be completely clipped, so navigate by the controls' layout before scrolling them in.
-    let column_move =
-        matches!(mv, NavMove::Up | NavMove::Down) && super::with(ctx, |state| state.find_stop(from).is_some_and(|rec| rec.stop.column.is_some()));
-    let bounds = crate::runtime::pointer::stop_bounds(ctx, column_move);
+    // may be completely clipped, so navigate by the controls' layout before scrolling them in. The
+    // same holds for a move that a group of placed rows takes, and not for one a group nested in it takes.
+    let in_column = matches!(mv, NavMove::Up | NavMove::Down) && current.stop.column.is_some();
+    let bounds = crate::runtime::pointer::stop_bounds(ctx, in_column || taker.group.roving.shape == NavShape::PlacedRows);
     let beside = crate::runtime::lazy::beside(ctx, from);
-    let acts = super::with(ctx, |state| state.roving_move(from, (mv, mods, horizontal), &bounds, beside.as_ref()))?;
+    let acts = super::with(ctx, |state| state.roving_move(&current, taker, mods, &bounds, beside.as_ref()))?;
     super::apply(ctx, acts);
     Some(())
 }

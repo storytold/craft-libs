@@ -1023,6 +1023,13 @@ impl Component for GraphEditor<'_> {
         }
     }
 
+    /// The bottom bar's buttons that stay pressed while on; the others set a mode or run an action.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.filter(|part| part.key == BAR)
+            .and_then(|part| Button::ALL.get(part.index? as usize).copied())
+            .is_some_and(|button| matches!(button, Button::SelectedOnly | Button::AutoZoom | Button::Reference | Button::Separate))
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
         let (plot, _) = self.split(cx.rect, cx.style);

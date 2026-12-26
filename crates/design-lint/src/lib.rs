@@ -59,7 +59,7 @@ use resolve::Parsed;
 pub use rules::{Analysis, RULES, analyze_source};
 pub use test_lint::{
     COMMITTED_TEXT, CONTROL_CLICK, NAME_COUNT, NO_ASSERTION, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS,
-    VISIBLE_CENTER, WINDOW_OS, analyze_tests, check_tests, run_test_lint,
+    VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests, run_test_lint,
 };
 pub use time_bounds::{
     TIME_BOUND, TIME_BOUND_MARKER, TIME_BOUNDS_BASELINE, analyze_time_bounds, check_time_bounds, is_test_source, render_check, run_time_bounds,

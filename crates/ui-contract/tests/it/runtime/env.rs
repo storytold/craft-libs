@@ -82,6 +82,22 @@ fn scopes_merge_by_the_table_and_follow_the_ui_tree() {
 }
 
 /// The pointer reach is the theme's hit target, read the same from a scope and from the context outside any `Ui`.
+/// A scope with a salt has other ids under another parent; one with a scope id has that id under every parent, with or
+/// without a salt beside it.
+#[trial]
+fn a_scope_id_holds_under_every_parent_and_wins_over_the_salt() {
+    let (salt, own) = (egui::Id::unique("salt"), egui::Id::unique("own"));
+    let shown = |ui: &mut egui::Ui, id_salt: Option<egui::Id>, scope_id: Option<egui::Id>| {
+        with_env(ui, |o| (o.id_salt, o.scope_id) = (id_salt, scope_id), |ui| ui.scope_id())
+    };
+    Frames::new().frame(vec![], |ui| {
+        let outer = shown(ui, Some(salt), None);
+        scoped(ui, |child| assert_ne!(shown(child, Some(salt), None), outer, "a salted id derives from the parent's"));
+        assert_eq!(shown(ui, None, Some(own)), own);
+        scoped(ui, |child| assert_eq!(shown(child, Some(salt), Some(own)), own, "the scope id wins over the salt"));
+    });
+}
+
 #[trial]
 fn the_hit_reach_is_one_read_in_a_scope_and_from_the_context() {
     let mut frames = Frames::new();

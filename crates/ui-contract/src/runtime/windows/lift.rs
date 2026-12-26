@@ -335,15 +335,24 @@ pub(super) fn drop_closed_owners(ctx: &Context) {
 
 /// Whether a lifted layer shown in this root frame has a topmost window.
 pub(super) fn has_topmost_window(ctx: &Context) -> bool {
+    any_shown(ctx, |record| !record.is_hidden() && record.stood_at == Some(egui::WindowLevel::AlwaysOnTop))
+}
+
+/// Whether the window of a lifted layer shown in this root frame still has to come in front, or has a focus that its
+/// owner has not been asked to take back.
+pub(super) fn waits(ctx: &Context) -> bool {
+    let owes_focus = |record: &Record| !record.lift_focused && record.facts.is_some_and(|facts| facts.focus_reported);
+    any_shown(ctx, |record| record.lift_restack_owed || owes_focus(record))
+}
+
+/// Whether `test` holds for the window of a lifted layer shown in this root frame.
+fn any_shown(ctx: &Context, test: impl Fn(&Record) -> bool) -> bool {
     let frame = pass::root_frame_nr(ctx);
     let shown: Vec<_> = shared(ctx, |shared| {
         let lifts = &shared.lifts;
         lifts.shown.iter().filter(|lift| lifts.stands(lift, frame)).map(|lift| lift.window).collect()
     });
-    shown.into_iter().any(|window| {
-        PerViewport::<Record>::with_existing(ctx, window, |record| !record.is_hidden() && record.stood_at == Some(egui::WindowLevel::AlwaysOnTop))
-            .unwrap_or(false)
-    })
+    shown.into_iter().any(|window| PerViewport::<Record>::with_existing(ctx, window, |record| test(record)).unwrap_or(false))
 }
 
 /// Whether any lifted-layer state belongs to `owner`.
@@ -727,12 +736,23 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     if open.opacity < 1.0 && on_screen {
         areas::clip_layer_out(ctx, open.layer, open.rect);
     }
+    // The system's report is of this frame, and `away` of the last root pass.
+    let waits = crate::runtime::frame::external_modal_open(ctx) || shared(ctx, |shared| shared.system_active == Some(false));
     // Coming in front of its own app's windows would put it in front of the active app's as well.
-    if covered && !away && !PerViewport::<Record>::with(ctx, window, |record| record.lowered) {
-        let level = PerViewport::<Record>::with(ctx, window, |record| {
-            record.in_front_since = Some(frame);
-            record.stood_at.unwrap_or(egui::WindowLevel::AlwaysOnTop)
-        });
+    let restack = PerViewport::<Record>::with(ctx, window, |record| {
+        if opens {
+            record.lift_restack_owed = false;
+        }
+        // `covered` lasts one frame, so a restack that has to wait is owed.
+        record.lift_restack_owed |= covered && waits;
+        if away || waits || record.lowered || !(covered || record.lift_restack_owed) {
+            return None;
+        }
+        record.lift_restack_owed = false;
+        record.in_front_since = Some(frame);
+        Some(record.stood_at.unwrap_or(egui::WindowLevel::AlwaysOnTop))
+    });
+    if let Some(level) = restack {
         viewports::restack(ctx, window, level);
         // A lift above this one whose body ran earlier in the pass comes in front of it in the next frame.
         raw_input::request_repaint_of(ctx, owner);
@@ -743,12 +763,16 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         shared(ctx, |shared| shared.lifts.focus_until = until);
     }
     // The keys belong to the owner. A press may give the window the focus, and macOS gives it to a window that appears:
-    // an owner that had the focus takes it back, in the same frame where the window appears in it.
+    // an owner that had the focus takes it back, in the same frame where the window appears in it. The focus would bring
+    // the owner over a native dialog or another app. A focus the window gets meanwhile goes back once the dialog is
+    // closed and the system no longer reports the app inactive.
     let (focused, before) = PerViewport::<Record>::with(ctx, window, |record| {
         let focused = record.facts.is_some_and(|facts| facts.focus_reported);
-        (focused, std::mem::replace(&mut record.lift_focused, focused))
+        let before = record.lift_focused;
+        record.lift_focused = focused && (before || !waits);
+        (focused, before)
     });
-    if !facts.minimized && ((focused && !before) || (opens && os_of(ctx) == Os::Mac && facts.focus_reported)) {
+    if !facts.minimized && !waits && ((focused && !before) || (opens && os_of(ctx) == Os::Mac && facts.focus_reported)) {
         act(ctx, owner, WindowAction::Focus);
     }
 }
@@ -847,7 +871,8 @@ pub(super) fn focus_on_its_way(ctx: &Context, now: f64) -> Option<f64> {
 /// The first step of the input hook, ahead of the input filter. The pointer events of a lifted window go to the window its layer is in, at the
 /// same place, and so do its keys while it has the focus. They join that window's next input, ahead of its own events,
 /// which came later. While a lifted window has the focus, its owner reads as focused: the two are one window to the
-/// user. Files hovering over a lifted window repeat in the owner's inputs until they leave; drops move once.
+/// user, and the owner is blurred when the focus leaves the lifted window for another application. Files hovering over
+/// a lifted window repeat in the owner's inputs until they leave; drops move once.
 pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) -> LiftedButtons {
     let viewport = input.viewport_id;
     let frame = pass::root_frame_nr(ctx);
@@ -922,7 +947,7 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) -> Li
     let palettes = palettes_beside(ctx, viewport);
     let place = PerViewport::<Record>::with(ctx, viewport, |record| record.facts)
         .and_then(|facts| facts.inner.map(|inner| (inner.min.to_vec2(), desktop_scale_of(ctx, &facts))));
-    let (windows, queued, buttons, needs_input) = shared(ctx, |shared| {
+    let (windows, mut queued, buttons, needs_input) = shared(ctx, |shared| {
         let lifts = &mut shared.lifts;
         let mut queued = if dropping {
             lifts.discard_input(viewport, &input.events);
@@ -985,10 +1010,14 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) -> Li
         // The next input ends a press or clears the pointer when its lifted window closed.
         raw_input::request_repaint_of(ctx, viewport);
     }
+    let has_focus = focused(viewport, input) || windows.iter().any(|window| focused(*window, input));
+    if has_focus {
+        // A lifted window that lost the focus to the owner or to another lifted window of it left it with the group.
+        queued.retain(|event| !matches!(event, Event::WindowFocused(false)));
+    }
     if !dropping {
         input.events.splice(0..0, queued);
     }
-    let has_focus = focused(viewport, input) || windows.iter().any(|window| focused(*window, input));
     if has_focus && !windows.is_empty() {
         // The focus that went to a lifted window, or came back from one since the last input, never left the owner.
         input.focused = true;
@@ -1175,6 +1204,20 @@ pub(crate) mod trials {
         assert!(lifts.shown[0].down.is_empty(), "a release during discarded input clears the native hold");
         assert_eq!(lifts.cancelled, [(owner, primary)], "only the delivered press needs cancellation");
         assert!(lifts.take_events(owner).is_empty(), "discarded input never replays");
+    }
+
+    /// The owner learns that the lifted window lost the focus even though that window had no keys to send, so a key held
+    /// down as the focus left both windows is let go (`RightAlt`).
+    #[trial]
+    fn a_lifted_window_losing_the_focus_reaches_its_owner() {
+        let owner = ViewportId::ROOT;
+        let lift = lift(owner, "menu");
+        let window = lift.window;
+        let mut lifts = Lifts { shown: vec![lift], ..Default::default() };
+        lifts.send(window, owner, Event::WindowFocused(true), false, None);
+        lifts.send(window, owner, Event::WindowFocused(false), false, None);
+        lifts.send(window, owner, crate::testing::input::text("a"), false, None);
+        assert_eq!(deliver(&mut lifts, owner), [Event::WindowFocused(false)], "only the loss of the focus goes without keys");
     }
 
     /// A release or new press in a neighboring lift updates only the same owner's hold of that button.
