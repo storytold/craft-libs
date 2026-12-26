@@ -2943,6 +2943,59 @@ fn a_range_row_shows_the_decimals_it_keeps_where_its_unit_shows_fewer() {
     }
 }
 
+/// A range row without a unit kind shows the decimals it keeps too, in a slider row and in a popup slider row, where a
+/// plain number field shows three: 0.12345 shows all five, at each number precision of the app. A typed number shows
+/// the decimals it is stored with, and a whole one shows none at the standard precision. Brief and Brief popup take two
+/// typed decimals and still show the five of their value. Edge and Edge popup take eight, so they show an endpoint of
+/// their number range past the five they keep.
+#[trial]
+fn a_unitless_range_row_shows_the_decimals_it_keeps() {
+    use craft_ui::text::NumberPrecision;
+    use craft_ui::value_drag::SliderScale;
+    for precision in [NumberPrecision::Standard, NumberPrecision::Measured, NumberPrecision::Hundredths, NumberPrecision::Stepped] {
+        let fields = Rc::new(RefCell::new(DialogFields::new()));
+        let shared = Rc::clone(&fields);
+        let mut fixture = Fixture::new(move |ui| {
+            let row = |key: &'static str, name: &'static str, value: f64| {
+                Param::new(key, name, ParamKind::range(0.0, 1.0, value, SliderScale::Linear)).decimals(5)
+            };
+            let rows = vec![
+                row("noise", "Noise", 0.12345),
+                row("popup", "Popup", 0.12345).popup_slider(),
+                row("whole", "Whole", 1.0),
+                row("brief", "Brief", 0.12345).typed_decimals(2),
+                row("brief_popup", "Brief popup", 0.12345).typed_decimals(2).popup_slider(),
+                Param::new("arrow", "Arrow", ParamKind::range(0.0, 1.0, 0.123, SliderScale::Linear))
+                    .arrow_step(0.001)
+                    .typed_decimals(2)
+                    .popup_slider(),
+                row("edge", "Edge", 1.12345678).typed_decimals(8).numeric_range(0.0..=1.12345678),
+                row("edge_popup", "Edge popup", 1.12345678).typed_decimals(8).numeric_range(0.0..=1.12345678).arrow_step(0.00001).popup_slider(),
+            ];
+            let mut held = shared.borrow_mut();
+            ParamDialog::new("amounts", "Amounts", rows).values(Bind::bound(&mut *held)).show(ui);
+        });
+        fixture.root_value(precision);
+        fixture.room(Vec2::new(1440.0, 900.0));
+        fixture.settle();
+        for (label, key) in [("Noise", "noise"), ("Popup", "popup")] {
+            assert_eq!(spin_text(&fixture, label), "0.12345", "{label} shows its five decimals at {precision:?}");
+            type_into(&mut fixture, label, "0.54321");
+            assert_eq!(fields.borrow().number(key), Some(0.54321), "{label} keeps the typed number at {precision:?}");
+            assert_eq!(spin_text(&fixture, label), "0.54321", "{label} shows the typed number at {precision:?}");
+        }
+        let whole = if precision == NumberPrecision::Stepped { "1.00000" } else { "1" };
+        assert_eq!(spin_text(&fixture, "Whole"), whole, "a whole number at {precision:?}");
+        for label in ["Brief", "Brief popup"] {
+            assert_eq!(spin_text(&fixture, label), "0.12345", "{label} shows more than the two decimals it takes at {precision:?}");
+        }
+        assert_eq!(spin_text(&fixture, "Arrow"), "0.123", "Arrow shows the decimals of its arrow step at {precision:?}");
+        for label in ["Edge", "Edge popup"] {
+            assert_eq!(spin_text(&fixture, label), "1.12345678", "{label} shows its endpoint whole at {precision:?}");
+        }
+    }
+}
+
 /// Degree rows over -180 to 180 that keep three decimals: Rotation and Popup (in a popup slider) with an arrow step of a
 /// tenth, Stepped with a set step of a tenth and Plain with neither; Coarse, which keeps one decimal with an arrow step
 /// of a hundredth; and unitless rows over 0 to 100 that keep five decimals with an arrow step of a tenth: Exact and

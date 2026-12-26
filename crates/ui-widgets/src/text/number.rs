@@ -1441,6 +1441,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             },
             truncate: self.truncate_typed,
             decimals: self.typed_places().filter(|_| !self.round_trip_f32 || self.whole_only),
+            shown_places: self.display_max_decimals,
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
             refuse_typed_letters: self.refuse_typed_letters,
@@ -2307,8 +2308,12 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             cx.focus_from_label_scrub();
         }
         let rule = self.rule();
-        let fine_shows = !self.whole_steps
-            && if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { self.decimals() >= decimals_for_step(rule.step / LARGE_STEPS) };
+        // `decimals_for_step` counts to twelve places, so a tenth under one unit of the last shown place, which rounding
+        // can lose, is told by its size. A stepper moves by amounts of its own, which the field's step does not tell.
+        let (tenth, decimals) = (rule.step / LARGE_STEPS, self.decimals());
+        let units = tenth * 10f64.powi(decimals as i32);
+        let tenth_shows = decimals >= decimals_for_step(tenth) && (units >= 1.0 - f64::from(f32::EPSILON) || self.stepper.is_some());
+        let fine_shows = !self.whole_steps && if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { tenth_shows };
         // A field that commits typed text applies its draft before any step (the text part does it in this pass); a
         // draft that does not parse stays, and no step source changes the value under it, as the keys do not.
         let refused = self.commit_typed && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);

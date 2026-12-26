@@ -344,6 +344,8 @@ pub(super) struct Ruled<V> {
     /// A typed number is cut toward zero to `decimals` instead of rounded.
     pub(super) truncate: bool,
     pub(super) decimals: Option<usize>,
+    /// The most decimals the field shows when the caller sets them apart from the typed ones (`display_max_decimals`).
+    pub(super) shown_places: Option<usize>,
     /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
     pub(super) whole_only: bool,
     /// A typed decimal separator never reaches the text (`NumberField::refuse_typed_decimal`).
@@ -386,6 +388,7 @@ impl<V> Clone for Ruled<V> {
             exact_ends: self.exact_ends,
             truncate: self.truncate,
             decimals: self.decimals,
+            shown_places: self.shown_places,
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
             refuse_typed_letters: self.refuse_typed_letters,
@@ -415,7 +418,8 @@ impl<V: NumberValue> Ruled<V> {
         let ranged = fit == super::NumberFit::Range && self.rule.low.is_finite() && self.rule.high.is_finite();
         let samples: Vec<String> = if current.named().is_none() && ranged {
             // Cap ordinary samples at the commit precision. A display override keeps its own precision.
-            let codec = self.decimals.map_or_else(|| self.inner.clone(), |places| self.inner.clone().at_most(places));
+            let cap = self.decimals.map(|places| places.max(self.shown_places.unwrap_or(0)));
+            let codec = cap.map_or_else(|| self.inner.clone(), |places| self.inner.clone().at_most(places));
             let range = self.rule.low..=self.rule.high;
             match format {
                 Some(format) => codec.range_numbers(&range).map(|number| format.text(number)).collect(),
