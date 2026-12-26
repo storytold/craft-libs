@@ -302,34 +302,34 @@ enum Amount<'a> {
     Number(f64),
     /// So many of one unit.
     Measure { number: f64, unit: &'a Unit },
-    /// An amount of the base unit to a `power`: 1 for a length, 2 for a length times a length. `None` for a sum of
-    /// different powers and for a power below 1, whose units never cancel.
-    Base { value: f64, power: Option<u32> },
+    /// An amount of the base unit to a `power`: 1 for a length, 2 for a length times a length, -1 for a number divided
+    /// by an area. `None` for a sum of different powers, whose units never cancel. `bare` says that the reader's bare
+    /// factor is still to be applied to `value`, once: a number with no unit was divided to give it.
+    Base { value: f64, power: Option<i32>, bare: bool },
 }
 
 impl Amount<'_> {
-    /// The amount in the base unit, where a number with no unit counts as `bare`.
-    fn base(self, bare: f64) -> f64 {
+    /// The value, the power of the base unit it is in, and whether the bare factor is still to be applied to it. A number
+    /// with no unit counts as a length in bare units.
+    fn parts(self) -> (f64, Option<i32>, bool) {
         match self {
-            Amount::Number(number) => number * bare,
-            Amount::Measure { number, unit } => number * unit.factor,
-            Amount::Base { value, .. } => value,
+            Amount::Number(number) => (number, Some(1), true),
+            Amount::Measure { number, unit } => (number * unit.factor, Some(1), false),
+            Amount::Base { value, power, bare } => (value, power, bare),
         }
     }
 
-    /// The power of the base unit that [`Amount::base`] is in.
-    fn power(self) -> Option<u32> {
-        match self {
-            Amount::Number(_) | Amount::Measure { .. } => Some(1),
-            Amount::Base { power, .. } => power,
-        }
+    /// The amount in the base unit, where a number with no unit counts as `bare`.
+    fn base(self, bare: f64) -> f64 {
+        let (value, _, bare_left) = self.parts();
+        if bare_left { value * bare } else { value }
     }
 
     fn negated(self) -> Self {
         match self {
             Amount::Number(number) => Amount::Number(-number),
             Amount::Measure { number, unit } => Amount::Measure { number: -number, unit },
-            Amount::Base { value, power } => Amount::Base { value: -value, power },
+            Amount::Base { value, power, bare } => Amount::Base { value: -value, power, bare },
         }
     }
 }
@@ -359,7 +359,7 @@ impl<'a> Parse<'a> {
 
     /// An expression whose left operand is `start`, written without it.
     fn expr_from(&mut self, start: f64) -> Result<Amount<'a>, NotAValue> {
-        let term = self.product(Amount::Base { value: start, power: Some(1) })?;
+        let term = self.product(Amount::Base { value: start, power: Some(1), bare: false })?;
         self.sum(term)
     }
 
@@ -374,13 +374,15 @@ impl<'a> Parse<'a> {
                 (Amount::Measure { number: left, unit }, Amount::Measure { number: right, unit: other }) if unit.is_same(other) => {
                     Amount::Measure { number: left + right, unit }
                 }
+                // A plain number counts as a length here, except that `+0` changes nothing.
+                (Amount::Number(number), other @ Amount::Base { .. }) | (other @ Amount::Base { .. }, Amount::Number(number)) if number == 0.0 => {
+                    other
+                }
                 (left, right) => {
-                    // A plain number counts as a length here, except that `+0` changes nothing.
-                    let power = match (left, right) {
-                        (Amount::Number(number), other) | (other, Amount::Number(number)) if number == 0.0 => other.power(),
-                        (left, right) => left.power().filter(|power| right.power() == Some(*power)),
-                    };
-                    Amount::Base { value: left.base(bare) + right.base(bare), power }
+                    let ((left_value, left_power, left_bare), (right_value, right_power, right_bare)) = (left.parts(), right.parts());
+                    let both_bare = left_bare && right_bare;
+                    let value = if both_bare { left_value + right_value } else { left.base(bare) + right.base(bare) };
+                    Amount::Base { value, power: left_power.filter(|_| left_power == right_power), bare: both_bare }
                 }
             };
         }
@@ -404,22 +406,33 @@ impl<'a> Parse<'a> {
                 (Amount::Number(left), Amount::Number(right)) => Amount::Number(apply(left, right)),
                 // A unit after the last of some plain numbers is the unit of their product or quotient.
                 (Amount::Number(left), Amount::Measure { number, unit }) => Amount::Measure { number: apply(left, number), unit },
-                (Amount::Number(left), Amount::Base { value, power }) if !divide => Amount::Base { value: left * value, power },
-                // The number counts as a length in bare units, and the bare factor is left for the quotient to take.
-                (Amount::Number(left), Amount::Base { value, power: Some(1) }) => Amount::Number(left / value),
+                (Amount::Number(left), Amount::Base { value, power, bare }) if !divide => Amount::Base { value: left * value, power, bare },
                 (Amount::Measure { number, unit }, Amount::Number(right)) => Amount::Measure { number: apply(number, right), unit },
-                (left, Amount::Number(right)) => Amount::Base { value: apply(left.base(bare), right), power: left.power() },
+                (Amount::Base { value, power, bare }, Amount::Number(right)) => Amount::Base { value: apply(value, right), power, bare },
+                // A number above the line counts as a length in bare units.
                 (left, right) => {
-                    let value = apply(left.base(bare), right.base(bare));
-                    let powers = left.power().zip(right.power());
+                    let under_line = matches!(left, Amount::Base { bare: true, .. });
+                    let ((left, left_power, left_bare), (right, right_power, right_bare)) = (left.parts(), right.parts());
+                    // The product or quotient leaves the bare factor to apply at most once. It takes the factor of `right`
+                    // now, unless only that one is left to apply (a product) or the two cancel (a quotient).
+                    let right = if right_bare && left_bare != divide { right * bare } else { right };
+                    let bare = if divide { left_bare && !right_bare } else { left_bare || right_bare };
+                    let value = apply(left, right);
+                    let powers = left_power.zip(right_power);
                     let power = powers.and_then(|(left, right)| if divide { left.checked_sub(right) } else { left.checked_add(right) });
-                    // The units cancel, so `12*(72pt/1in)` is `12*1` and takes the bare factor once.
-                    if power == Some(0) { Amount::Number(value) } else { Amount::Base { value, power } }
+                    // The units cancel, so `12*(72pt/1in)` is `12*1` and takes the bare factor once. A number that was
+                    // divided by an area stays a length while its product goes on: `1/(1pt*1pt)*2pt*3pt` is
+                    // `1/(1pt*1pt)*(2pt*3pt)`.
+                    if power == Some(0) && !under_line { Amount::Number(value) } else { Amount::Base { value, power, bare } }
                 }
             };
             if matches!(left, Amount::Number(_)) {
                 self.tag = None;
             }
+        }
+        if let Amount::Base { value, power: Some(0), .. } = left {
+            self.tag = None;
+            left = Amount::Number(value);
         }
         Ok(left)
     }
@@ -478,7 +491,7 @@ impl<'a> Parse<'a> {
                         if remainder == 0.0 {
                             Ok(Amount::Measure { number, unit })
                         } else {
-                            Ok(Amount::Base { value: number * unit.factor + rest * remainder, power: Some(1) })
+                            Ok(Amount::Base { value: number * unit.factor + rest * remainder, power: Some(1), bare: false })
                         }
                     }
                     _ => Ok(Amount::Measure { number, unit }),
@@ -880,7 +893,27 @@ mod tests {
         assert_eq!(halves.read("2in*3in/1in", None), Ok(432.0), "one of two inches cancels");
         assert_eq!(halves.read("+(1in/2pt)", Some(100.0)), Ok(118.0));
         assert_eq!(halves.read("*(1in/2pt)", Some(10.0)), Ok(360.0));
-        // Neither a sum of a length and an area nor a length below the line cancels.
+        // The order of the factors does not matter, also where more units stand below the line than above it for a while.
+        for (text, number) in [
+            ("1in*1in/(1in*1in)", "1"),
+            ("1in/(1in*1in)*1in", "1"),
+            ("1in/(1in*1in*1in)*1in*1in", "1"),
+            ("1in/(1in*1in)/(1pt/(1in*1pt))", "1"),
+            ("(1pt/(1pt*1pt)+1pt/(1pt*1pt))*1pt", "2"),
+            ("(1/(1pt*1pt)+1/(1pt*1pt))*1pt", "2"),
+            ("-(1/(1pt*1pt))*1pt*3", "-3"),
+            ("1/(1pt*1pt)/(1/(1pt*1pt))", "1"),
+        ] {
+            assert_eq!(halves.read(text, None), halves.read(number, None), "{text}");
+        }
+        // Grouping the last factors does not matter either.
+        assert_eq!(halves.read("1/(1pt*1pt)*2pt*3pt", None), Ok(3.0));
+        assert_eq!(halves.read("1/(1pt*1pt)*(2pt*3pt)", None), Ok(3.0));
+        // A number over an area is so many bare units over it: half a point here.
+        assert_eq!(halves.read("(1/(1pt*1pt)+1pt/(1pt*1pt))*1pt", None), halves.read("1.5", None));
+        assert_eq!(halves.read("1/(1pt*1pt)*(1/(1pt*1pt))*1pt*1pt", None), halves.read("0.5", None));
+        assert_eq!(halves.read("1pt/(1/(1pt*1pt))/1pt/1pt", None), halves.read("2", None));
+        // A sum of a length and an area cancels nothing.
         for text in ["(1pt+1pt*1pt)/(1pt*1pt)", "(1pt*1pt+2)/(1pt*1pt)", "(1pt*1pt+1pt*1pt*1pt)/1pt/1pt"] {
             assert_eq!(halves.read(text, None), Ok(2.0), "{text}");
         }
