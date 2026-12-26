@@ -2,8 +2,9 @@
 
 use craft_behavior::dock::{Workspace, WorkspaceChrome, WorkspaceKeeps, WorkspaceSet};
 use craft_host::target::Os;
-use craft_ui::contract::{Bind, Role};
+use craft_ui::contract::{Bind, Entry, Role, Show as _};
 use craft_ui::patterns::dock::DeleteWorkspaceDialog;
+use craft_ui::pickers::Select;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
 
@@ -54,4 +55,15 @@ fn f4_opens_the_focused_list_at_its_pick() {
         assert_ne!(selected("Alpha"), Some(true), "{os:?}: and no other");
     }
     assert!(!f4_opens(&mut dialog(Os::Mac), "Workspace"), "macOS has no such key");
+}
+
+// F4 is an app's Paste there.
+#[trial]
+fn f4_opens_no_list_outside_the_dialog() {
+    let mut fixture = Fixture::new(|ui| {
+        Select::new("Mode", Bind::given(1u8), &[Entry::new(1u8, "One"), Entry::new(2u8, "Two")]).show(ui);
+    });
+    fixture.os(Os::Windows);
+    fixture.idle(10);
+    assert!(!f4_opens(&mut fixture, "Mode"));
 }

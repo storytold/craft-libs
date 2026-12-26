@@ -42,7 +42,7 @@ pub(crate) mod stories;
 
 /// The part that shows the face over the whole field and opens the list on a click.
 const FACE: PartKey = PartKey::new("face");
-/// Opens the list where `opens_on_f4` says so.
+/// Opens the list on Windows and Linux where `opens_on_f4` says so.
 const OPEN_KEY: Chord = Chord::plain(Key::F4);
 
 /// The style of a select: the field well and focus edge, which the face is shown over, and the text and muted inks
@@ -592,17 +592,17 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             .sense(Sense::CLICK | Sense::HOVER | Sense::TAKE_FOCUS)
             .priority(HitPriority::new(HitLevel::Body, 0))
             .pointer_only(if self.enter_submits {
-                "Space and Alt+Down open the list; closed Enter belongs to the enclosing form"
+                "Space, Alt+Down and F4 where set open the list; closed Enter belongs to the enclosing form"
             } else {
-                "Enter, Space and Alt+Down open the list"
+                "Enter, Space, Alt+Down and F4 where set open the list"
             })
             .toggles("list");
     }
 
-    /// Enter and Space toggle the listbox, and F4 opens it where `opens_on_f4` says so; a press on the face toggles it
-    /// through the part. While it is closed, typed letters open it on the first entry they begin, the arrow keys, Home
-    /// and End step the pick through the stepped entries, and AccessKit sets it; the wheel steps it open or closed. A
-    /// proposal the list closed on without a pick is cancelled.
+    /// Enter and Space toggle the listbox, and F4 opens it on Windows and Linux where `opens_on_f4` says so; a press
+    /// on the face toggles it through the part. While it is closed, typed letters open it on the first entry they begin,
+    /// the arrow keys, Home and End step the pick through the stepped entries, and AccessKit sets it; the wheel steps it
+    /// open or closed. A proposal the list closed on without a pick is cancelled.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let list = cx.popup("list");
         toggle_on_key(cx, list);
