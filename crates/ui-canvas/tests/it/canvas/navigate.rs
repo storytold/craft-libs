@@ -644,6 +644,49 @@ fn ctrl_wheel_sideways_scrolls_whole_notches_sideways_and_a_trackpad_still_zooms
     }
 }
 
+#[trial]
+fn alt_wheel_sideways_pans_sideways_and_keeps_the_other_alt_gestures() {
+    let line = f64::from(NavigationOptions::default().wheel_line);
+    for os in [Platform::Mac, Platform::Windows, Platform::Linux] {
+        for scheme in [WheelScheme::Scroll, WheelScheme::Zoom, WheelScheme::Acrobat, WheelScheme::Document] {
+            let mut options = NavigationOptions::default();
+            options.wheel = scheme;
+            options.alt_wheel_sideways = true;
+            let (mut fixture, view, _, _) = wheel_rig(os, options);
+            let before = view.get();
+            wheel_line(&mut fixture, &view, -1.0, Modifiers::ALT);
+            let sideways = view.get();
+            assert_eq!(sideways.zoom, before.zoom, "{os:?} {scheme:?}: Alt + a wheel line does not zoom");
+            assert!(
+                (sideways.center.x - before.center.x - line).abs() < 1e-3 && sideways.center.y == before.center.y,
+                "{os:?} {scheme:?}: Alt + a vertical line scrolls one line sideways: {before:?} -> {sideways:?}"
+            );
+            // Ctrl/Cmd with Alt still zooms under the Photoshop scheme.
+            if scheme == WheelScheme::Scroll {
+                let at = view.get();
+                wheel_line(&mut fixture, &view, 1.0, Mods { alt: true, ..Mods::CTRL }.to_egui(os));
+                let zoomed = view.get();
+                assert!(
+                    (zoomed.zoom / at.zoom - WheelNavigation::NOTCH).abs() < 1e-3 && zoomed.center.x == at.center.x,
+                    "{os:?}: Ctrl + Alt still zooms: {at:?} -> {zoomed:?}"
+                );
+                let at = view.get();
+                wheel_line(&mut fixture, &view, 1.0, Mods { alt: true, ..Mods::SHIFT }.to_egui(os));
+                assert!(
+                    view.get().zoom != at.zoom && view.get().center.x == at.center.x,
+                    "{os:?}: Shift + Alt still steps the zoom ladder: {at:?} -> {:?}",
+                    view.get()
+                );
+            }
+        }
+        // With the option off Alt + wheel still zooms under the Photoshop scheme.
+        let (mut fixture, view, _, _) = wheel_rig(os, NavigationOptions::default());
+        let before = view.get();
+        wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+        assert!((view.get().zoom / before.zoom - WheelNavigation::NOTCH).abs() < 1e-3, "{os:?}: with the option off Alt still zooms");
+    }
+}
+
 type LatchRig = (Fixture, Rc<Cell<CanvasView>>, Rc<Cell<Option<egui::Id>>>);
 
 /// A canvas over a large document whose middle button latches a scroll: the fixture, the view it shows and the
