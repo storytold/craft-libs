@@ -521,7 +521,7 @@ impl Default for Session {
 impl Session {
     /// Highest session version this build reads. Newer files get `SessionError::Version`,
     /// not a parse error.
-    pub const FORMAT_VERSION: u32 = Self::GROUP_DEFAULTS_FORMAT_VERSION;
+    pub const FORMAT_VERSION: u32 = Self::MORE_INSERTS_FORMAT_VERSION;
 
     /// The version a session declares when nothing in it needs a newer reader.
     const BASE_FORMAT_VERSION: u32 = 1;
@@ -544,6 +544,10 @@ impl Session {
     /// taken by the basic folder track kind, so these take 5: a v4 reader refuses them by
     /// version as well.
     const GROUP_DEFAULTS_FORMAT_VERSION: u32 = 5;
+
+    /// A plugin in an insert slot past J. A reader through v5 trims every track to ten slots on
+    /// load, so it would drop that plugin when it saves.
+    const MORE_INSERTS_FORMAT_VERSION: u32 = 6;
 
     pub fn new(name: impl Into<String>, sample_rate: SampleRate) -> Self {
         let mut s = Session {
@@ -911,7 +915,8 @@ impl Session {
     /// v3 too: an older reader would read it, but saving from it would drop the link.
     /// A basic folder declares v4 so older readers reject the version before parsing its kind.
     /// A session with group default attributes or a group that follows them declares v5: an
-    /// older reader would drop the relationship when it saves.
+    /// older reader would drop the relationship when it saves. A plugin in an insert slot past J
+    /// declares v6: an older reader would trim it away on load.
     /// Identities and digests stay readable by older builds, which only lose them on save.
     fn saved_format_version(&self) -> u32 {
         let needs = |version: u32, used: bool| if used { version } else { Self::BASE_FORMAT_VERSION };
@@ -920,6 +925,12 @@ impl Session {
             .max(needs(Self::INSTRUMENT_ROUTE_VERSION, self.uses_instrument_routes()))
             .max(needs(Self::BASIC_FOLDER_FORMAT_VERSION, self.tracks.iter().any(|t| t.kind == TrackKind::BasicFolder)))
             .max(needs(Self::GROUP_DEFAULTS_FORMAT_VERSION, self.uses_group_attribute_defaults()))
+            .max(needs(Self::MORE_INSERTS_FORMAT_VERSION, self.uses_inserts_past_legacy_slots()))
+    }
+
+    /// A plugin in any track's insert slot past the ten a v5 reader keeps.
+    fn uses_inserts_past_legacy_slots(&self) -> bool {
+        self.tracks.iter().any(|t| t.mixer.inserts.iter().skip(crate::mixer::LEGACY_INSERT_SLOTS).any(Option::is_some))
     }
 
     fn uses_group_attribute_defaults(&self) -> bool {
@@ -1134,6 +1145,7 @@ fn distinct(kind: &str, ids: impl Iterator<Item = u64>) -> Result<(), SessionErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{INSERT_SLOTS, Insert};
 
     #[test]
     fn add_tracks_names_and_order() {
@@ -1574,6 +1586,35 @@ mod tests {
         mix_group(&mut later, &["mute"], false);
         mix_group(&mut later, &["volume"], true);
         assert_eq!(saved(&later), serde_json::json!(5), "a following group after a group of its own");
+
+        // Slot J is the last a v5 reader keeps; K is the first it would trim away.
+        let mut inserts = Session::default();
+        let track = inserts.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        inserts.track_mut(track).unwrap().mixer.inserts[9] = Some(Insert::new("eq7"));
+        assert_eq!(saved(&inserts), serde_json::json!(1), "an insert in slot J only");
+        inserts.track_mut(track).unwrap().mixer.inserts[10] = Some(Insert::new("comp"));
+        assert_eq!(saved(&inserts), serde_json::json!(6), "an insert in slot K");
+    }
+
+    /// A plugin past slot J survives a save and a load in its own slot, and a file from before
+    /// the slot count grew (ten slots per track) opens with every slot there.
+    #[test]
+    fn inserts_past_slot_j_round_trip_in_their_slots() {
+        let mut s = Session::default();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        let last = INSERT_SLOTS - 1;
+        s.track_mut(track).unwrap().mixer.inserts[last] = Some(Insert::new("comp"));
+        let back = Session::from_json(&s.to_json().unwrap()).unwrap();
+        let inserts = &back.track(track).unwrap().mixer.inserts;
+        assert_eq!(inserts[last].as_ref().map(|i| i.plugin.as_str()), Some("comp"));
+        assert!(inserts[..last].iter().all(Option::is_none), "no other slot gains a plugin");
+
+        let mut old = Session::default();
+        old.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        let mut v = serde_json::to_value(&old).unwrap();
+        v["tracks"][0]["mixer"]["inserts"] = serde_json::json!(vec![serde_json::Value::Null; 10]);
+        let opened = Session::from_json(&v.to_string()).unwrap();
+        assert_eq!(opened.tracks[0].mixer.inserts.len(), INSERT_SLOTS, "ten slots grow to the full count");
     }
 
     /// A following group is written with the session defaults as its attributes, whatever its
@@ -1640,12 +1681,12 @@ mod tests {
     /// The highest version this build reads is checked against literals, so raising the ceiling
     /// without a feature that needs it fails here.
     #[test]
-    fn this_build_reads_up_to_version_5_and_refuses_6() {
+    fn this_build_reads_up_to_version_6_and_refuses_7() {
         let mut v = serde_json::to_value(Session::default()).unwrap();
-        v["format_version"] = serde_json::json!(5);
-        assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(5));
         v["format_version"] = serde_json::json!(6);
-        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(6)));
+        assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(6));
+        v["format_version"] = serde_json::json!(7);
+        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(7)));
     }
 
     #[test]

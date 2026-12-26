@@ -3616,6 +3616,17 @@ Breaking (migrate as shown):
 - `CharacterValues::upright_roman` and `CharacterChange::UprightRoman` carry the Roman alignment: `true` stands the
   letters upright in vertical type.
 
+### craft-scraft-format: 25 insert slots per track
+
+- `INSERT_SLOTS` is 25 (slots A to Y), up from 10. A file from before keeps its ten slots and opens with all 25.
+- A session with a plugin in any insert slot past J declares `format_version` 6. A reader through v5 trims every
+  track to ten slots on load and would drop those plugins on its next save, so it refuses the file with
+  `SessionError::Version` instead. Sessions that use only A to J keep the version they declared before.
+- Breaking (by value, not by type): code that sized a fixed array or a bitmask from `INSERT_SLOTS`, or that printed
+  slots as `a..j`, needs to follow the new count. Affected app: SoundCraft. Its slot masks and texts already follow
+  the constant (storytold/soundcraft#2859), but its mixer draws A to J only, so it has to show K to Y before or
+  together with the repin (storytold/soundcraft#2858).
+
 ### Windows tool windows
 
 - Tool windows without a taskbar entry ask for the Windows tool-window style, using the tool-window hints that
