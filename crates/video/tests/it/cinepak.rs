@@ -395,12 +395,39 @@ fn test_hostile_inputs_never_panic() {
     // Interframe before keyframe (inter strip 0x1100)
     let inter_first = [0x01, 0, 0, 22, 0, 16, 0, 16, 0, 1, 0x11, 0x00, 0, 12, 0, 0, 0, 0, 0, 16, 0, 16];
     assert!(matches!(decoder.decode(&inter_first), Err(Error::MissingReference)));
+}
 
-    // Random garbage
-    for len in [10, 15, 25, 50, 100] {
-        let garbage = vec![0xEE; len];
-        let _ = decoder.decode(&garbage);
+/// Damage in every byte of a small picture, so the strips and chunks are read and not only the
+/// frame header: an intra frame with both strips' codebooks, and an inter frame after it.
+#[test]
+fn damaged_frames_reach_the_strip_decoder_and_never_panic() {
+    let red = ([72, 72, 72, 72], -37, 91);
+    let key = frame_of(0, 8, &[strip_with_codebook(0, 4, Some(red)), strip_with_codebook(4, 8, Some(red))]);
+    let mut inter = frame_of(1, 8, &[strip_with_codebook(0, 4, Some(red)), strip_with_codebook(4, 8, None)]);
+    inter[10..12].copy_from_slice(&0x1100u16.to_be_bytes());
+    let (mut decoded, mut bad_strips, mut bad_chunks) = (0, 0, 0);
+    let mut decode = |data: &[u8]| {
+        let mut decoder = Decoder::new();
+        decoder.decode(&key).expect("the undamaged key frame");
+        match decoder.decode(data) {
+            Ok(_) => decoded += 1,
+            Err(Error::InvalidStrip(_)) => bad_strips += 1,
+            Err(Error::InvalidChunk(_)) => bad_chunks += 1,
+            Err(_) => {}
+        }
+    };
+    for frame in [&key, &inter] {
+        for at in 0..frame.len() {
+            // Small sizes and counts, every chunk type, and values with the top bits set.
+            for value in (0..=0x33).chain([0x7F, 0x80, 0xEE, 0xFF]) {
+                let mut damaged = frame.clone();
+                damaged[at] = value;
+                decode(&damaged);
+            }
+            decode(&frame[..at]);
+        }
     }
+    assert!(decoded > 0 && bad_strips > 0 && bad_chunks > 0, "{decoded} decoded, {bad_strips} bad strips, {bad_chunks} bad chunks");
 }
 
 #[test]
@@ -506,6 +533,7 @@ fn test_ffmpeg_oracle_rgb24_and_gray() {
     let mp4 = craft_media::isobmff::open(&mov_bytes).expect("open isobmff mov");
     let (track_idx, track) = mp4.tracks.iter().enumerate().find(|(_, t)| t.kind == craft_media::isobmff::TrackKind::Video).expect("video track");
     assert_eq!(track.codec_params().codec, craft_media::CodecId::Cinepak);
+    assert_eq!(track.samples.len(), 2, "expected 2 MOV samples");
 
     let mut mov_decoder = Decoder::new();
     for sample_idx in 0..track.samples.len() {
@@ -793,33 +821,20 @@ fn test_decode_error_leaves_decoder_state_unchanged() {
     let px0 = frame0.pixel_rgb(0, 0).expect("pixel");
     assert!(px0[0] > 200);
 
-    // 2. Attempt to decode a corrupted frame that claims 2 strips but cuts off inside strip 1
-    let mut corrupt = Vec::new();
-    corrupt.push(0x01);
-    let total_len = 50u32;
-    corrupt.extend_from_slice(&total_len.to_be_bytes()[1..4]);
-    corrupt.extend_from_slice(&4u16.to_be_bytes());
-    corrupt.extend_from_slice(&4u16.to_be_bytes());
-    corrupt.extend_from_slice(&2u16.to_be_bytes()); // 2 strips
-    // Strip 0: valid 27 bytes (blue codebook)
-    corrupt.extend_from_slice(&0x1000u16.to_be_bytes());
-    corrupt.extend_from_slice(&27u16.to_be_bytes());
-    corrupt.extend_from_slice(&0u16.to_be_bytes());
-    corrupt.extend_from_slice(&0u16.to_be_bytes());
-    corrupt.extend_from_slice(&4u16.to_be_bytes());
-    corrupt.extend_from_slice(&4u16.to_be_bytes());
-    corrupt.push(0x22);
-    corrupt.extend_from_slice(&10u32.to_be_bytes()[1..4]);
-    corrupt.extend_from_slice(&[72, 72, 72, 72, 91u8, (-37i8) as u8]);
-    corrupt.push(0x32);
-    corrupt.extend_from_slice(&5u32.to_be_bytes()[1..4]);
-    corrupt.push(0);
-    // Strip 1: declared size 20, but we stop early
-    corrupt.extend_from_slice(&0x1000u16.to_be_bytes());
-    corrupt.extend_from_slice(&20u16.to_be_bytes());
+    // 2. An inter frame whose strip loads a blue codebook, paints with it and then has a chunk
+    // shorter than its own header, so decoding stops with both already changed.
+    let mut strip = strip_with_codebook(0, 4, Some(([72, 72, 72, 72], 91, -37)));
+    strip.extend_from_slice(&[0x32, 0, 0, 1]);
+    let strip_len = strip.len() as u16;
+    strip[..2].copy_from_slice(&0x1100u16.to_be_bytes());
+    strip[2..4].copy_from_slice(&strip_len.to_be_bytes());
+    assert!(matches!(decoder.decode(&frame_of(1, 4, &[strip])), Err(Error::InvalidChunk(_))));
 
-    let err = decoder.decode(&corrupt);
-    assert!(matches!(err, Err(Error::Truncated)));
+    // An inter frame that changes nothing shows the reference picture: still red.
+    let empty_strip = [0x11, 0x00, 0, 12, 0, 0, 0, 0, 0, 4, 0, 4].to_vec();
+    let mut unchanged = decoder.clone();
+    let kept = unchanged.decode(&frame_of(1, 4, &[empty_strip])).expect("empty inter frame");
+    assert_eq!(kept.pixel_rgb(0, 0).expect("pixel"), px0, "the failed frame must not reach the reference picture");
 
     // 3. Now decode an interframe referencing frame 0.
     // Strip 0 codebook should still be red (not blue from the aborted frame).
