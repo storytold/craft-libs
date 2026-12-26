@@ -1241,14 +1241,22 @@ pub(crate) mod memo_tests {
         });
     }
 
+    /// What each of `pieces`, cut from `full`, shows.
+    fn shown_pieces<'a>(full: &'a str, pieces: &[Piece]) -> Vec<&'a str> {
+        let shown = |piece: &Piece| match piece {
+            Piece::Keep(range) => &full[range.clone()],
+            Piece::Ellipsis => "\u{2026}",
+        };
+        pieces.iter().map(shown).collect()
+    }
+
     #[trial]
     fn start_elision_keeps_the_direction_marks_before_the_suffix() {
         for (full, expected) in [("WWWW \u{2066}@abc\u{2069}", "\u{2066}@abc\u{2069}"), ("\u{202E}AAAA\u{202C} file", "file")] {
             let kept = 0..full.len();
             let ends = shown_ends(full, kept.clone());
             let pieces = cut_pieces(full, &ends, kept, Wrap::ElideStart, 4);
-            let [Piece::Ellipsis, Piece::Keep(suffix)] = pieces.as_slice() else { panic!("expected an ellipsis and a suffix") };
-            assert_eq!(&full[suffix.clone()], expected);
+            assert_eq!(shown_pieces(full, &pieces), ["\u{2026}", expected]);
         }
     }
 
@@ -1261,8 +1269,7 @@ pub(crate) mod memo_tests {
             let kept = 0..full.len();
             let ends = shown_ends(full, kept.clone());
             let pieces = cut_pieces(full, &ends, kept, Wrap::Elide, count);
-            let [Piece::Keep(prefix), Piece::Ellipsis] = pieces.as_slice() else { panic!("expected a prefix and an ellipsis") };
-            assert_eq!(&full[prefix.clone()], expected);
+            assert_eq!(shown_pieces(full, &pieces), [expected, "\u{2026}"]);
         }
     }
 
