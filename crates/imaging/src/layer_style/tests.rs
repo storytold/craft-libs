@@ -377,12 +377,30 @@ fn a_style_over_the_limit_keeps_every_instance() {
     assert_eq!(drop_shadows(&draft), max + 2);
 }
 
+// photocraft#29106: Color Overlay adds stop at the limit, removing one lets one more in, and a style over the limit keeps all.
+#[trial]
+fn color_overlay_adds_stop_at_the_limit() {
+    let spec = EffectSpec::photoshop(EffectKind::ColorOverlay);
+    let max = spec.max_instances.expect("Color Overlay has a limit");
+    let overlays = |n: usize| LayerStyleDraft::new(style_with(&(1..=n as u32).map(|id| (id, EffectKind::ColorOverlay)).collect::<Vec<_>>()));
+    let mut draft = overlays(max);
+    assert!(!draft.can_add(&spec));
+    assert_eq!(draft.try_add_instance(&spec), None);
+    draft.remove_instance(EffectId(1));
+    assert!(draft.try_add_instance(&spec).is_some());
+    assert_eq!(draft.try_add_instance(&spec), None);
+    assert_eq!(draft.style.instances(EffectKind::ColorOverlay).count(), max);
+    let mut over = overlays(max + 2);
+    assert_eq!(over.try_add_instance(&spec), None);
+    assert_eq!(over.style.instances(EffectKind::ColorOverlay).count(), max + 2);
+}
+
 // The limit is the spec's: the other kinds that allow several take more than ten, and a spec without a limit adds a
 // Drop Shadow past ten.
 #[trial]
 fn kinds_without_a_limit_keep_adding() {
     let mut draft = drop_shadow_draft(10);
-    for kind in [EffectKind::InnerShadow, EffectKind::ColorOverlay, EffectKind::GradientOverlay] {
+    for kind in [EffectKind::InnerShadow, EffectKind::GradientOverlay] {
         let spec = EffectSpec::photoshop(kind);
         for _ in 0..12 {
             assert!(draft.try_add_instance(&spec).is_some(), "{kind:?} is not limited");
