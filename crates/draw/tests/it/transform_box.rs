@@ -973,6 +973,8 @@ fn a_rotate_only_reach_turns_the_box_from_beside_it() {
         config.zone = RotateZone::border(5.0);
     });
     let from = Point::new(RECT.x1 + 20.0, centre.y);
+    let (_, pointer) = hovered_cursor(&mut h, from);
+    assert!(turns(&pointer), "the pointer beyond a narrow rotate zone says the strip turns the box: {pointer:?}");
     drag(&mut h, from, Point::new(centre.x - (from.y - centre.y), centre.y + (from.x - centre.x)));
     assert_ne!(h.state().quad, start, "a press beyond a narrow rotate zone still turns the box");
     // Strips narrower than the pointer's hit target keep to their reach: a press just outside the frame turns the box,

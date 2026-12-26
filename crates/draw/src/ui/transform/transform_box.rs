@@ -1158,7 +1158,8 @@ impl<'a> TransformBox<'a> {
             }
             (BoxDrag::Rotate, BoxPart::Outside) if within_reach == Some(true) => turn(),
             (BoxDrag::Rotate, BoxPart::Outside) if within_reach == Some(false) => CursorIcon::Default.into(),
-            (BoxDrag::Rotate, BoxPart::Outside) if !dragging && !self.rotate_zone.rotates_at(&screen.quad, pointer) => CursorIcon::Default.into(),
+            // Where a press does nothing: past a border zone's reach, which a rotate-only reach's strips have none of.
+            (BoxDrag::Rotate, BoxPart::Outside) if !dragging && !self.outside_rotates_at(&screen.quad, pointer) => CursorIcon::Default.into(),
             (BoxDrag::Rotate, BoxPart::Outside) => {
                 if self.uses_control_bands() {
                     return PaintedCursor::turn(band_turn_direction(&screen.quad.map(pos), pointer)).into();
