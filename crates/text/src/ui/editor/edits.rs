@@ -257,6 +257,14 @@ impl Edits<'_> {
         true
     }
 
+    /// Lets the host take Alt+Backspace or Alt+Delete ([`TextEditorHost::alt_delete_keys`]).
+    pub fn host_alt_delete(&mut self, forward: bool) {
+        self.clamp_selection();
+        let selection = self.selection;
+        let changed = self.host_edit(|host| host.alt_delete_keys()?.alt_delete(selection, forward));
+        self.done.changed |= changed.unwrap_or(false);
+    }
+
     /// Runs an edit the host made itself and adopts the selection it left; whether the text changed, or `None` when
     /// the host made none. An edit ends a live composition first, so the host never edits around marked text.
     fn host_edit(&mut self, edit: impl FnOnce(&mut dyn TextEditorHost) -> Option<TextSelection>) -> Option<bool> {
