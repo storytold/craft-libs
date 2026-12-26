@@ -88,7 +88,9 @@ impl BalloonItem<'_> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BalloonPlace {
-    /// In a column beside the pages.
+    /// In a column beside the pages, beside each card's own page when pages are set side by side and the card would
+    /// cover no other page there; past all the pages otherwise. A view too narrow for that column pulls the card in
+    /// over the pages, so it stays whole inside the view.
     #[default]
     Column,
     /// Floating over the pages.
@@ -99,6 +101,11 @@ pub enum BalloonPlace {
 /// as the panel feeds it; the events the cards report go through the panel's `apply`, so the panel
 /// and the balloons share one draft model and one event mapping.
 ///
+/// - With [`BalloonPlace::Column`], a card sits in a column beside its own page, past the widest page stacked with
+///   it; pages set side by side each have their own column, after the page in the reading direction. When a card in
+///   that column would lie across another page (a gutter too narrow for a card, or a page below that straddles the
+///   row), it goes past all the pages instead, so the column is chosen to cover no page. Only when the view has too
+///   little room for that column is the card pulled in over the pages, so it stays whole inside the view.
 /// - Cards are sorted by page, then by anchor height, then by anchor x, and stacked down each page: a
 ///   card's top is its anchor's, or the bottom of the card before it plus a gap when that is lower.
 ///   A card that would lie over a card of an earlier page in the same column goes below it, so cards that run past
@@ -197,16 +204,31 @@ impl<'a> CommentBalloons<'a> {
             a.page().cmp(&b.page()).then(a.anchor().y.total_cmp(&b.anchor().y)).then(a.anchor().x.total_cmp(&b.anchor().x))
         });
 
-        let column = if rtl {
-            pages.iter().map(|page| page.rect.left()).fold(f32::INFINITY, f32::min) - gap - width
-        } else {
-            pages.iter().map(|page| page.rect.right()).fold(f32::NEG_INFINITY, f32::max) + gap
+        // A page's column is beside the pages stacked with it, the ones that share some of its width: past the widest
+        // of a stack, and beside each page's own stack when pages are set side by side, so a card never sits beyond a
+        // page that is not its own. When a card there would lie across a page outside the stack (a gutter too narrow
+        // for a card, or a stacked page that straddles a row), the card goes past all the pages instead, so the column
+        // covers no page; `x_of` below may still pull the card over the pages when the room is too narrow for it.
+        let shares = |a: &PlacedPage, b: &PlacedPage| a.rect.left() < b.rect.right() && b.rect.left() < a.rect.right();
+        // The x of a card past `page` and the pages stacked with it, or past every page with `all`.
+        let past = |page: &PlacedPage, all: bool| {
+            let beside = pages.iter().filter(|other| all || shares(page, other));
+            if rtl {
+                beside.map(|other| other.rect.left()).fold(page.rect.left(), f32::min) - gap - width
+            } else {
+                beside.map(|other| other.rect.right()).fold(page.rect.right(), f32::max) + gap
+            }
+        };
+        let column = |page: &PlacedPage| {
+            let x = past(page, false);
+            let covers = pages.iter().any(|other| !shares(page, other) && other.rect.left() < x + width && x < other.rect.right());
+            if covers { past(page, true) } else { x }
         };
         // A card always lies whole inside the room: without room beside the pages it floats over their edge, so
         // its text is never cut off by the room's clip.
         let x_of = |page: &PlacedPage| {
             let preferred = match place {
-                BalloonPlace::Column => column,
+                BalloonPlace::Column => column(page),
                 BalloonPlace::Floating if rtl => page.rect.left() - gap - width,
                 BalloonPlace::Floating => page.rect.right() + gap,
             };
