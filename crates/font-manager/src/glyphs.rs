@@ -149,7 +149,8 @@ pub struct CellInfo {
 /// cells a face has. Apps plug in their own.
 pub trait GlyphSource: Send + Sync {
     /// The cells of a category: characters in code point order, then unencoded glyphs. `"Entire Font"` is every
-    /// cell; any other id is one the source [offers](GlyphSource::category_groups).
+    /// cell; any other id is one the source [offers](GlyphSource::category_groups), except `"Recently Used"`, which the
+    /// panel answers from its recent glyphs.
     fn cells(&self, family: &str, style: &str, category: &str) -> Vec<GlyphCell>;
     /// The glyph of a character or glyph id in the face, `px` pixels tall, as an image for a texture; `None` when
     /// the face lacks it. The panel tints the image with the text colour, so a glyph is white with its coverage in
@@ -170,7 +171,9 @@ pub trait GlyphSource: Send + Sync {
         Vec::new()
     }
     /// The category list in groups of (id, shown name), with a separator between two groups. Read on every pass. It
-    /// always holds `"Entire Font"`, which the panel shows while the list lacks the chosen category.
+    /// always holds `"Entire Font"`, which the panel shows while the list lacks the chosen category. `"Recently Used"`
+    /// is the panel's own: it shows the recent glyphs and never asks [`cells`](GlyphSource::cells) for it, so a source
+    /// that lists it gets that meaning; a face-specific filter needs another id.
     /// One group unless the source overrides it: [`CATEGORIES`], then [`categories`](GlyphSource::categories).
     fn category_groups(&self, words: &GlyphsWords, family: &str, style: &str) -> Vec<Vec<(String, String)>> {
         let shared = CATEGORIES.iter().map(|id| ((*id).to_owned(), words.category_name(id).to_owned()));
