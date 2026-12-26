@@ -7,7 +7,7 @@ use crate::runtime::egui::{output, pass, viewports};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::windows;
 use craft_behavior::cursor::pick_index;
-use craft_behavior::{Cursor, CursorIcon, CursorPriority, PaintedCursor};
+use craft_behavior::{Cursor, CursorIcon, CursorPriority, IconId, PaintedCursor};
 use craft_host::target::{Caps, Os, Runtime};
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use std::any::Any;
@@ -76,6 +76,34 @@ pub enum WindowsTextCursor {
     System,
     /// The painted I-beam ([`PaintedCursor::IBeam`]).
     Painted,
+}
+
+/// The icons an app draws the hand with, open and closed, in place of the library's hand: every
+/// [`PaintedCursor::Hand`] and [`PaintedCursor::Grabbing`], a view tool's included, shows them as
+/// [`PaintedCursor::Drawn`] does. The default is the library's hand, which also shows
+/// for a missing icon, an invalid side or a hotspot outside the box. Set this in `RootEnv::values`.
+#[derive(Clone, Debug, Default, PartialEq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+pub struct HandPointers {
+    /// The open and the closed hand.
+    icons: Option<(IconId, IconId)>,
+    /// The side of the icons' box, in points.
+    side: f32,
+    /// The point of the box that sits on the pointer.
+    hotspot: Vec2,
+}
+
+impl HandPointers {
+    /// The hand `open` draws, and `closed` while it grabs, each in a box of `side` points whose point `hotspot`, in points
+    /// from its top left, is on the pointer.
+    pub fn new(open: IconId, closed: IconId, side: f32, hotspot: Vec2) -> Self {
+        HandPointers { icons: Some((open, closed)), side, hotspot }
+    }
+
+    /// The app's hand as a drawn pointer, the closed one when `closed`; `None` where the library draws it.
+    pub(crate) fn drawn(self, closed: bool) -> Option<PaintedCursor> {
+        let (open, fist) = self.icons?;
+        Some(PaintedCursor::drawn(if closed { fist } else { open }, self.side, self.hotspot))
+    }
 }
 
 /// How far the mouse pointer's picture reaches from its hot spot, so a tooltip opened by a hover stands clear of it. The

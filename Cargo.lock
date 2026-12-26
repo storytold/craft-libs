@@ -2982,6 +2982,7 @@ version = "0.1.0"
 dependencies = [
  "craft-atomic",
  "dirs",
+ "log",
  "tempfile",
  "toml_edit",
 ]
@@ -4147,6 +4148,7 @@ dependencies = [
  "craft-atomic",
  "craft-pcraft-format",
  "craft-zip",
+ "log",
  "ruzstd",
  "thiserror 2.0.21",
 ]
@@ -4836,6 +4838,7 @@ dependencies = [
  "craft-stencilcraft-format",
  "craft-svg",
  "kurbo",
+ "log",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -5596,6 +5599,7 @@ dependencies = [
  "craft-wayland",
  "craft-win32",
  "egui",
+ "log",
  "muda",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

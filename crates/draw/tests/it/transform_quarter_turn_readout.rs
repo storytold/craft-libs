@@ -234,3 +234,40 @@ fn grouped_quarter_turns_read_the_pair_and_undo_together_to_the_start() {
     h.fixture.settle();
     assert_eq!(readout(&h), [-100.0, -100.0, 0.0], "redo brings back the pair's readout");
 }
+/// A box leaned by a typed H skew still reads two quarter turns the same way as the pair.
+#[trial]
+fn two_quarter_turns_of_a_box_with_a_typed_skew_read_the_pair() {
+    let mut h = host(true);
+    type_into(&mut h, "Horizontal skew", "10");
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    assert_eq!(readout(&h), [-100.0, -100.0, 0.0]);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    let raw = h.session.borrow().state().parts(FRAME, 0.0);
+    assert!((value(&h, "Width") - raw.w * 100.0).abs() < 0.01, "a third turn ends the pair");
+}
+/// A typed skew after the pair keeps no half turn through a flip: the readout is the corners'.
+#[trial]
+fn a_flip_after_a_typed_skew_on_a_pair_reads_the_corners() {
+    let mut h = host(true);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    type_into(&mut h, "Horizontal skew", "10");
+    preset(&mut h, TransformPreset::FlipHorizontal);
+    let [w, height, angle] = readout(&h);
+    assert!((w - 100.0).abs() < 0.01 && (height + 100.0).abs() < 0.01 && angle.abs() < 0.01, "{w} {height} {angle}");
+}
+/// A negative size typed on a box turned past a quarter turn keeps its typed half-turn reading only with the opt-in:
+/// a default session reads the geometric decomposition, in the bar and in `parts`.
+#[trial]
+fn a_default_session_reads_a_mirrored_rectangle_geometrically() {
+    let mut h = host(false);
+    type_into(&mut h, "Angle", "120");
+    type_into(&mut h, "Width", "-50");
+    let raw = h.session.borrow().state().parts(FRAME, 0.0);
+    for (got, want) in readout(&h).into_iter().zip([raw.w * 100.0, raw.h * 100.0, raw.angle]) {
+        assert!((got - want).abs() < 0.01, "{got}/{want}");
+    }
+    let parts = h.session.borrow().parts();
+    assert!((parts.w - raw.w).abs() < 1e-9 && (parts.h - raw.h).abs() < 1e-9 && (parts.angle - raw.angle).abs() < 1e-9, "{parts:?}");
+}

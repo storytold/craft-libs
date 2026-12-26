@@ -71,6 +71,11 @@ impl<'a> EnvView<'a> {
         self.scoped.scroll_owner.map(|owner| owner.id)
     }
 
+    /// The scrolling body that takes the component's untaken page and end moves.
+    pub(crate) fn page_keys(&self) -> Option<Id> {
+        self.scroll_owner().or(self.scoped.page_keys)
+    }
+
     /// The enclosing strip row, for focus and accessibility reveals within its scroll owner.
     pub(crate) fn scroll_reveal_row(&self) -> Option<crate::runtime::lazy::StripRow> {
         self.scoped.scroll_reveal_row.filter(|row| Some(row.owner) == self.scroll_owner())
