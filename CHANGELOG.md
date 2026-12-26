@@ -1715,6 +1715,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Breaking, `craft-ui-contract`: `runtime::commands::HeldDown` gains the public field `viewport` (the window its key
   went down in), so a struct literal or an exhaustive pattern of it outside the crate no longer compiles.
 
+### craft-font-manager: a recently used glyph keeps its font
+
+- The Glyphs panel draws a recently used glyph in the font it was picked from. The same character from two fonts is two
+  entries. Settings saved with plain characters still load; those entries show in the panel's font until they are used.
+- `GlyphsPanelOutput::font` and `GlyphCellMenu::font` name the font of the picked cell. A host inserts the glyph in that
+  font; one that reads only `activated` inserts a recent glyph in another font than its cell shows.
+- Breaking: `GlyphsPanelSettings::recent` holds `RecentGlyph` (character and font) instead of `String`.
+  `RecentGlyph::from("…")` is an entry without a font. An older version can't read the new list.
+
 ### craft-font-manager: host sets grouped in a dropdown
 
 - `FamilySet::menu` lists a font picker's host set in a dropdown with the other sets of the same menu name, in both
