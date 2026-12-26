@@ -858,23 +858,19 @@ impl SelectMaskWorkspace {
         self.canvas_id.is_some_and(|id| ToolHost::in_gesture(ctx, id))
     }
 
-    /// Cancels the gesture the current tool holds (a brush stroke, an outline, a resize or a Zoom drag) through the
-    /// host, and the tool's own state if the host held none. Without a context (a request between passes) only the
-    /// tool's own state is dropped.
+    /// Cancels the gesture on the canvas (a brush stroke, an outline or a resize of the current tool, or a drag of the
+    /// Hand or Zoom, the momentary ones included) through the host, and the tool's own state if the host held none.
+    /// Without a context (a request between passes) only the tool's own state is dropped.
     fn cancel_gesture(&mut self, ctx: Option<&Context>, reason: CancelReason) {
         let tool = self.tool;
         let real_time = self.settings.real_time;
         if let (Some(ctx), Some(id)) = (ctx, self.canvas_id) {
-            match tool {
-                // These tools request no URLs, so the cancel response has nothing to open.
-                SelectMaskTool::Hand => {}
-                SelectMaskTool::Zoom => {
-                    let _ = ToolHost::new().cancel(ctx, id, &mut self.zoom_tool, reason);
-                }
-                _ => {
-                    let _ = ToolHost::new().cancel(ctx, id, &mut self.canvas.tool(tool, &mut self.options, real_time), reason);
-                }
-            }
+            // These tools request no URLs, so the cancel response has nothing to open.
+            let _ = match tool {
+                SelectMaskTool::Hand => FullWindowCanvas::cancel(ctx, id, None, reason),
+                SelectMaskTool::Zoom => FullWindowCanvas::cancel(ctx, id, Some(&mut self.zoom_tool), reason),
+                _ => FullWindowCanvas::cancel(ctx, id, Some(&mut self.canvas.tool(tool, &mut self.options, real_time)), reason),
+            };
         }
         if self.canvas.busy() && tool.edits() {
             self.canvas.tool(tool, &mut self.options, real_time).abandon(reason);

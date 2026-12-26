@@ -23,6 +23,8 @@ use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Vec2};
 
+use super::momentary_zoom::{self, has_marquee};
+
 /// The layer's size in document pixels.
 const LAYER: [u32; 2] = [800, 600];
 
@@ -194,7 +196,8 @@ fn open_hosted(
     limits: StampLimits,
     held: bool,
 ) -> (Fixture, Rc<RefCell<App>>) {
-    let mut workspace = VanishingPointWorkspace::new(VanishingPointOpen::new(LAYER, "Photo", limits).session(session));
+    let open = VanishingPointOpen::new(LAYER, "Photo", limits).session(session).navigation(momentary_zoom::navigation());
+    let mut workspace = VanishingPointWorkspace::new(open);
     workspace.tool(tool);
     let mut host = DialogHost::new();
     let renders = Arc::new(AtomicUsize::new(0));
@@ -495,6 +498,59 @@ fn a_refused_list_leaves_the_pending_corners_and_a_drag() {
     assert_eq!((seen.first().copied(), seen.last().copied()), (Some("planes begin"), Some("planes commit")), "{seen:?}");
     assert!(seen.iter().all(|phase| !["planes cancel", "planes set"].contains(phase)), "{seen:?}");
     assert!(session(&app).planes[0].corners[0][1] < drawn.planes[0].corners[0][1], "the edge moved up");
+}
+
+/// A tool set during a stamp stroke cancels the stroke as the strip does, and a list refused after it leaves the stroke
+/// canceled: the session is the one from before the press, and the app hears of one cancel.
+#[trial]
+fn a_tool_set_during_a_stroke_cancels_it() {
+    for refused in [false, true] {
+        let (mut fixture, app) = open(VanishingTool::CreatePlane);
+        let info = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
+        fixture.host(Arc::new(craft_host::Host::builder(info).jobs(Arc::new(craft_host::InlineJobs)).build()));
+        draw_plane(&mut fixture);
+        let source = session(&app).planes[0].corners[0];
+        assert_eq!(set_list(&fixture, &app, &[("tool", serde_json::json!("stamp")), ("source", serde_json::json!(source))]), Ok(()));
+        fixture.settle();
+        let before = session(&app);
+        app.borrow_mut().events.clear();
+
+        let from = at(&fixture, Vec2::ZERO);
+        let to = from + Vec2::new(HALF.x * 0.5, 0.0);
+        fixture.frame(vec![pointer::moved(from)]);
+        fixture.frame(vec![pointer::press(from)]);
+        fixture.frame(vec![pointer::moved(from + (to - from) * 0.5)]);
+        assert_eq!(session(&app).strokes.len(), 1, "the press starts a stroke");
+        let mut list = vec![("tool", serde_json::json!("edit"))];
+        if refused {
+            list.push(("noSuchField", serde_json::json!(1)));
+        }
+        assert_eq!(set_list(&fixture, &app, &list).is_err(), refused);
+        fixture.frame(vec![pointer::moved(to)]);
+        fixture.frame(vec![pointer::release(to)]);
+        fixture.idle(1);
+
+        assert_eq!(session(&app), before);
+        let cancels = |event: &VanishingPointEvent| matches!(event, VanishingPointEvent::Stamp(EditEvent::Cancel { .. }));
+        assert_eq!(app.borrow().events.iter().filter(|event| cancels(event)).count(), 1);
+        assert!(!phases(&app).contains(&"stamp commit"));
+        let tool = with_workspace(&app, |workspace| workspace.editor().tool());
+        assert_eq!(tool, if refused { VanishingTool::Stamp } else { VanishingTool::EditPlane });
+    }
+}
+
+/// A tool set while Cmd+Space drags a zoom rectangle ends that drag, though the canvas keeps the momentary Zoom.
+#[trial]
+fn a_tool_set_during_a_momentary_zoom_drag_removes_its_marquee() {
+    let (mut fixture, app) = open(VanishingTool::EditPlane);
+    // A click focuses the canvas; with no plane under it the editor records nothing.
+    let point = at(&fixture, Vec2::new(-40.0, -25.0));
+    click(&mut fixture, point);
+    fixture.settle();
+
+    let rect = momentary_zoom::drag(&mut fixture, point);
+    assert_eq!(set_list(&fixture, &app, &[("tool", serde_json::json!("create"))]), Ok(()));
+    assert!(!has_marquee(&fixture.frame_shapes(), rect), "the ended drag draws no marquee while its key is held");
 }
 
 #[trial]
