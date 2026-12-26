@@ -9,6 +9,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
   without comparing it each time. With a 15 MB font, the conversion used to stop with "the program runs too long" after
   about 13,000 new characters and sizes, or 5,000 on wasm32. No call changes.
+
+### craft-svg, craft-ui-contract: an icon's style rules match its own stroke widths
+
+- An icon of an app set or a pack with a stroke width of its own keeps the parts that its style sheet picks by
+  `stroke-width`, as in `path[stroke-width='2']`. The rules were matched against the widths scaled to the drawn size,
+  so they missed parts or took others. No call changes.
+- Such an icon draws up to the 1 MiB an icon may have. One just below it was refused when its scaled widths were
+  longer than the ones in the file. Scaled widths are no longer rounded to three decimals.
+- `Preflight::parse_with_scaled_strokes` in `craft_svg::tree` gives the tree of a drawing with its `stroke-width`
+  attributes multiplied by a factor.
+
 ### craft-pathops: a merged face has one anchor where a curve is cut at its top
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.

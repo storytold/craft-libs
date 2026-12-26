@@ -816,6 +816,80 @@ fn preflight_keeps_source_depth_and_parses_the_checked_tree() {
     assert!(matches!(preflight(&svg(&groups(30)), &shallow()), Err(Error::TooDeep(24))));
 }
 
+/// The stroke width of every path of `svg` in document order, its strokes scaled by `factor`.
+fn scaled_widths(svg: &str, factor: f32) -> Vec<f32> {
+    fn collect(group: &usvg::Group, out: &mut Vec<f32>) {
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(g) => collect(g, out),
+                usvg::Node::Path(path) => out.extend(path.stroke().map(|stroke| stroke.width().get())),
+                _ => {}
+            }
+        }
+    }
+    let tree = preflight(svg, &shallow()).unwrap().parse_with_scaled_strokes(&options(), factor).unwrap();
+    let mut widths = Vec::new();
+    collect(tree.root(), &mut widths);
+    widths
+}
+
+/// A stroked line with `attributes`.
+fn line(attributes: &str) -> String {
+    format!("<path d='M1 5 H9' stroke='red' {attributes}/>")
+}
+
+#[test]
+fn scaled_strokes_take_the_number_of_each_stroke_width_attribute() {
+    let double = line(r#"stroke-width="2""#);
+    let spaced = line("stroke-width = ' 4 '");
+    let inherited = format!("<g stroke-width='6'>{}</g>", line(""));
+    assert_eq!(scaled_widths(&svg(&[double.as_str(), &spaced, &inherited].concat()), 1.5), [3.0, 6.0, 9.0]);
+    // A thin line keeps its width instead of rounding to nothing.
+    assert_eq!(scaled_widths(&svg(&line("stroke-width='0.0004'")), 0.5), [0.0002]);
+
+    // Not the attribute, or not a plain number.
+    assert_eq!(scaled_widths(&svg(&line("data-stroke-width='8'")), 1.5), [1.0]);
+    assert_eq!(scaled_widths(&svg(&line("stroke-width='2px'")), 1.5), [2.0]);
+    assert_eq!(scaled_widths(&svg(&line(r#"data-note="stroke-width='8" stroke-width="2""#)), 1.5), [3.0]);
+    let text = "<!-- stroke-width='8 --><desc>stroke-width='8 <![CDATA[<path stroke-width='8]]></desc>";
+    assert_eq!(scaled_widths(&svg(&format!("{text}{}", line("stroke-width='2'"))), 1.5), [3.0]);
+}
+
+#[test]
+fn scaled_strokes_leave_what_the_style_sheets_match() {
+    let sheet = "<style>[stroke-width='2'] { stroke: none } [stroke-width='3'] { stroke-width: 7 }</style>";
+    // Scaled by 1.5, the line of 2 comes to the width of the second rule and the line of 4 to 6.
+    let lines = [line("stroke-width='2'"), line("stroke-width='4'"), line("stroke-width='3'")].concat();
+    assert_eq!(scaled_widths(&svg(&format!("{sheet}{lines}")), 1.5), [6.0, 7.0]);
+}
+
+#[test]
+fn scaled_strokes_keep_the_namespaces_of_the_source() {
+    let line = "<s:path d='M1 5 H9' stroke='red' source0:note='1' other:stroke-width='8' stroke-width='2'/>";
+    for uri in ["urn:craft:source1", "urn:craft:sourc&#101;1"] {
+        let text =
+            format!("<s:svg xmlns:s='http://www.w3.org/2000/svg' xmlns:source0='urn:a' xmlns:other='{uri}' width='10' height='10'>{line}</s:svg>");
+        assert_eq!(scaled_widths(&text, 1.5), [3.0], "{uri}");
+    }
+}
+
+#[test]
+fn scaled_strokes_hold_the_source_to_the_byte_limit() {
+    let text = svg(&line("stroke-width='1.5'"));
+    let limits = Limits { bytes: text.len(), ..shallow() };
+    let tree = preflight(&text, &limits).unwrap().parse_with_scaled_strokes(&options(), 1.1).unwrap();
+    assert_eq!(tree.root().children().len(), 1);
+    let small = Limits { bytes: text.len() - 1, ..shallow() };
+    assert_eq!(preflight(&text, &small).err(), Some(Error::Text(svgz::Error::TooLarge(text.len() - 1))));
+}
+
+#[test]
+fn scaled_strokes_reach_the_elements_of_an_entity() {
+    let shapes = "<path d='M1 5 H9' stroke='red' stroke-width='2'/>";
+    let text = format!(r#"<!DOCTYPE svg [<!ENTITY shape "{shapes}">]>{}"#, svg("&shape;&shape;"));
+    assert_eq!(scaled_widths(&text, 1.5), [3.0, 3.0]);
+}
+
 #[test]
 fn preflight_matches_parse_text_refusals() {
     for text in ["<svg", "<svg xmlns='http://www.w3.org/2000/svg'><g></svg>"] {
