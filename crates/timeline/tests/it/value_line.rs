@@ -783,6 +783,97 @@ fn a_line_tool_stroke_has_two_points_and_a_select_box_picks_the_keys_it_covers()
     assert!(!held.is_empty() && held.iter().all(|&index| index == 0), "the move names the key's place in the new selection: {:?}", seen.edits);
 }
 
+/// Regression: an audio clip edited on samples starts or ends between two frames, and a Pen click within half a frame of
+/// that end rounded the key to the frame outside the line, where the host hides it: the clip turned animated with no key
+/// to see or remove. The key lands on a frame inside the line, whether the click is on a clip's line, off it on the
+/// clip's body or name band, or in a track line's band. With a key on that frame already, the click adds nothing.
+#[trial]
+fn a_pen_click_near_a_line_end_between_frames_adds_its_key_on_the_line() {
+    let rate = FrameRate::FPS_24;
+    let frame = rate.tick_of(1);
+    // Both ends between frames: 0.4 of a frame and 6.6 frames after the clip's start.
+    let first = seconds(CLIP_START) + Tick(frame.0 * 2 / 5);
+    let last = seconds(CLIP_START) + Tick(frame.0 * 33 / 5);
+    // Zoomed in to tens of points a frame, so a click lands within a part of one.
+    let points_per_second = POINTS_PER_SECOND * 40.0;
+    // The first and last frames inside the line, where a case already holds its keys.
+    let taken = [seconds(CLIP_START) + frame, seconds(CLIP_START) + Tick(frame.0 * 6)];
+    for on_track in [false, true] {
+        for occupied in [false, true] {
+            let (mut fixture, model, seen) = panel();
+            seen.borrow_mut().tool = TimelineTool::Pen;
+            {
+                let mut model = model.borrow_mut();
+                model.on_track = on_track;
+                // tall enough for a name band above the line's band
+                model.height = Some(90.0);
+                model.view = TimeView::new(seconds(CLIP_START - 0.05), points_per_second);
+                model.keys = if occupied { taken.map(|at| ValueKey::new(at, LEVEL)).to_vec() } else { Vec::new() };
+                model.points = std::iter::once((first, LEVEL))
+                    .chain(model.keys.iter().map(|key| (key.at, key.position)))
+                    .chain(std::iter::once((last, LEVEL)))
+                    .collect();
+            }
+            // the zoom eases in: let it finish before the click is aimed
+            fixture.settle().advance(1.0).settle();
+            let clip = fixture.by_label("alpha").expect("the clip is in view").rect;
+            // where the line is drawn, from its first point to its last
+            let line = fixture.by_label(if on_track { "Track volume" } else { "Volume" }).expect("the line is shown").rect;
+            let line_y = line.center().y;
+            // on the line, above it on the body, and (a clip's line) on the clip's name band
+            let mut heights = vec![line_y, (clip.top() + line_y) / 2.0];
+            if !on_track {
+                heights.push(clip.top() + 2.0);
+            }
+            // A twentieth of a frame inside each end, where the nearest frame lies outside the line.
+            for inside in [first + Tick(frame.0 / 20), last - Tick(frame.0 / 20)] {
+                for &y in &heights {
+                    let points = model.borrow().points.clone();
+                    let keys = model.borrow().keys.clone();
+                    seen.borrow_mut().edits.clear();
+                    let share = ((inside - first).seconds() / (last - first).seconds()) as f32;
+                    // apart from the click before, so the two are no double click
+                    fixture.advance(1.0);
+                    fixture.click_at(pos2(line.left() + share * line.width(), y));
+                    let case = format!("track {on_track}, height {y}, click at {inside:?}");
+                    match sets(&seen.borrow()).as_slice() {
+                        [] if occupied => {}
+                        [ValueLineEdit::AddKey { at, position, .. }] if !occupied => {
+                            // above the line's band, so on the name band: the key is at the top
+                            if !on_track && y < clip.top() + 4.0 {
+                                assert!(*position >= 1.0, "{case}: a name band click adds at the top: {position}");
+                            }
+                            assert!(*at >= first && *at <= last, "{case}: the key is on the line, {first:?} to {last:?}: {at:?}");
+                            assert_eq!(rate.snap_nearest(*at), *at, "{case}: the key is on a frame: {at:?}");
+                        }
+                        other => panic!("{case}, occupied {occupied}: {other:?}"),
+                    }
+                    // the next click meets the same line
+                    let mut model = model.borrow_mut();
+                    model.points = points;
+                    model.keys = keys;
+                }
+            }
+        }
+    }
+}
+
+/// Regression: a track's line is hit a few points past its end, and a track takes keys there. A Pen click on the line's
+/// height just past the end adds its key past the end, as a click above it in the lane does, not on the end.
+#[trial]
+fn a_pen_click_just_past_a_track_lines_end_adds_its_key_past_the_end() {
+    let (mut fixture, model, seen) = panel();
+    model.borrow_mut().on_track = true;
+    seen.borrow_mut().tool = TimelineTool::Pen;
+    fixture.settle();
+    let line = fixture.by_label("Track volume").expect("the track's line is shown").rect;
+    fixture.click_at(pos2(line.right() + 3.0, line.center().y));
+    match sets(&seen.borrow()).as_slice() {
+        [ValueLineEdit::AddKey { at, .. }] => assert!(*at > seconds(CLIP_END), "the key is past the line's end: {at:?}"),
+        other => panic!("one click past the end adds one key: {other:?}"),
+    }
+}
+
 /// The painted shapes in order, one by one.
 fn painted(shapes: &[Shape]) -> Vec<Shape> {
     let each = |shape: &Shape| match shape {
