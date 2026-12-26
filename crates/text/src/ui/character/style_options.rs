@@ -282,7 +282,7 @@ fn shares_line(row: StyleAttribute, next: StyleAttribute) -> bool {
 /// the inherited value while not included, and take input; a value typed or picked there is reported after the change
 /// that includes the attribute. The [`StyleAttribute::OpenType`] row has no check either: its boxes, one per feature,
 /// always take input, whether or not [`StyleOptionValues::included`] holds the row, and never report
-/// [`StyleOptionsChange::Include`]. [`unchecked`](Self::unchecked) rows have no include check at all.
+/// [`StyleOptionsChange::Include`]. With [`unchecked`](Self::unchecked) no row has an include check.
 #[must_use = "show the editor with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct TextStyleOptions<'a> {
