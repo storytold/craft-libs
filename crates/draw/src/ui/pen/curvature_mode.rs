@@ -223,7 +223,7 @@ impl PenTool {
 
 /// The anchor the second press of a double click takes when the first one appended it with ⇧ (`shift_appended`): ⇧
 /// may have moved that anchor off the pointer, where the hit test misses it or finds a neighbour, so it is taken
-/// wherever the pointer and ⇧ are now, and by a third press as well (photocraft#12751).
+/// wherever the pointer is now, and by a third press as well (photocraft#12751).
 fn shift_double_clicked(draft: &EditSubpath, shift_appended: Option<usize>, pointer: &ToolPointer) -> Option<usize> {
     shift_appended.filter(|&i| pointer.clicks >= 2 && i + 1 == draft.knots.len())
 }
