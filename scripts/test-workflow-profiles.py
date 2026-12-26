@@ -13,6 +13,7 @@ comment with the reason on the line above it, which covers that one command:
     # gate-profiles: allow(<reason>)
 """
 import fnmatch
+import posixpath
 import re
 import shlex
 import tomllib
@@ -25,11 +26,21 @@ MARKER = re.compile(r"\s*#\s*gate-profiles:\s*(.*?)\s*$")
 ALLOW = re.compile(r"allow\((.*\S.*)\)")
 KEY = re.compile(r"(?P<lead>\s*(?:- +)*)(?P<key>[\w-]+): +(?:&[\w-]+ +)?(?P<value>\S.*)$")
 BLOCK = re.compile(r"(?P<style>[|>])[-+\d]*\s*(?:#.*)?$")
+# A quoted value, with the comment after it.
+QUOTED = re.compile(r"""(?P<text>"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?:\s+#.*)?""", re.S)
+# What comes before a mapping or list in braces or brackets that has no key on its line.
+FLOW = re.compile(r"\s*(?:- +)*(?=[\[{])")
+# A comment, or one value in such a mapping or list with its key.
+FLOW_VALUE = re.compile(r"""\s*(?:(?<!\S)\#[^\n]*
+                              |(?:(?P<quote>["']?)(?P<key>[\w-]+)(?P=quote)\s*:\s*)?(?:&[\w-]+\s+)?
+                               (?P<value>"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:(?!\s\#)[^,\[\]{}])+))""", re.S | re.X)
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}")
-# Stands for a workflow expression, whose value is known only when the job runs.
-UNKNOWN = "$EXPRESSION"
-# The options that can come before cargo's subcommand and take their value as the next word.
-VALUED = ("--config", "--color", "-Z", "-C")
+# Stand for a workflow expression or a command substitution, whose value is known only when the job runs. The shell splits
+# the first one into words, and the second one, in double quotes, is one word.
+UNKNOWN, VALUE = "$EXPRESSION", "$VALUE"
+# The options that can come before the subcommand of cargo or nextest and take their value as the next word.
+VALUED = ("--config", "--color", "-Z", "-C", "--manifest-path", "--config-file", "--tool-config-file", "--user-config-file",
+          "--profile", "-P")
 
 
 def listed_crates():
@@ -78,6 +89,26 @@ def shell_lines(lines, first):
         yield start, held
 
 
+def value_lines(value, block=False):
+    """The command lines of a YAML value that is plain, quoted or a folded `block`: one line up to a blank line or, between
+    double quotes, a `\\n`."""
+    value = "\n".join(part.strip() for part in value.strip().split("\n"))
+    value = re.sub(r"(?<!\n)\n(?!\n)", " ", value)
+    quoted = None if block else QUOTED.fullmatch(value)
+    if quoted:
+        value, escapes = quoted["text"][1:-1], {"n": "\n", "t": "\t"}
+        value = value.replace("''", "'") if quoted[0][0] == "'" else re.sub(r"\\(.)", lambda m: escapes.get(m[1], m[1]), value)
+    return [line for _, line in shell_lines(value.split("\n"), 0)]
+
+
+def flow_values(text, first):
+    """(line number, command line) of every value in a mapping or list in braces or brackets."""
+    for match in FLOW_VALUE.finditer(text):
+        if match["value"] is not None and match["key"] not in ("name", "description"):
+            number = first + text.count("\n", 0, match.start("value"))
+            yield from ((number, line) for line in value_lines(match["value"]))
+
+
 def workflow_lines(text):
     """(line number, command line) of every value in a workflow that could be a command."""
     lines = text.splitlines()
@@ -87,36 +118,101 @@ def workflow_lines(text):
         index += 1
         if line.lstrip().startswith("#"):
             continue
-        match = KEY.match(line)
-        if match is None:
+        match, bare = KEY.match(line), FLOW.match(line)
+        if match is None and bare is None:
             yield start + 1, line
             continue
-        # The value goes on in the lines indented further than its key.
-        column = len(match["lead"])
+        # The value goes on in the lines indented further than its key, and one without a key in those as far as it.
+        column = len(match["lead"]) if match else len(bare[0]) - 1
         while index < len(lines) and (not lines[index].strip() or len(lines[index]) - len(lines[index].lstrip()) > column):
             index += 1
+        if match and match["key"] in ("name", "description"):
+            continue
+        if match is None or match["value"][0] in "[{":
+            yield from flow_values("\n".join(lines[start:index]), start + 1)
+            continue
         body = lines[start + 1:index]
         block = BLOCK.match(match["value"])
-        if match["key"] in ("name", "description"):
-            continue
         if block is not None and block["style"] == "|":
             yield from shell_lines(body, start + 2)
             continue
-        # A folded, plain or quoted value is one line up to a blank line, which the shell reads.
-        value = "\n".join(([] if block else [match["value"].strip()])
-                          + [part.strip() for part in body if block or not part.lstrip().startswith("#")]).strip()
-        if value[:1] in ("'", '"') and value[-1:] == value[:1] and len(value) > 1:
-            value = value[1:-1].replace("''", "'") if value[0] == "'" else value[1:-1].replace('\\"', '"')
-        for part in re.split(r"\n{2,}", value):
-            yield start + 1, part.replace("\n", " ")
+        value = "\n".join(([] if block else [match["value"]]) + [part for part in body if block or not part.lstrip().startswith("#")])
+        yield from ((start + 1, line) for line in value_lines(value, block is not None))
+
+
+def closing(line, index, quote):
+    """Where the `$(` or backtick substitution that starts at `index` ends, or None when it goes on past the line. A
+    backtick before the end of the double quotes around it is PowerShell's escape."""
+    if line[index] == "`":
+        end = re.compile(r'(?:[^`\\"]|\\.)*`' if quote else r"(?:[^`\\]|\\.)*`").match(line, index + 1)
+        return end.end() - 1 if end else None
+    index, depth, quote = index + 2, 1, ""
+    while index < len(line):
+        char, expression = line[index], EXPRESSION.match(line, index)
+        if expression:
+            index = expression.end() - 1
+        elif char == "\\" and quote != "'":
+            index += 1
+        elif char in "'\"" and quote in ("", char):
+            quote = "" if quote else char
+        elif quote != "'" and (char == "`" or line.startswith("$(", index)):
+            close = closing(line, index, quote)
+            if close is not None:
+                index = close
+            elif char == "$":
+                return None
+        elif char in "()" and not quote:
+            depth += 1 if char == "(" else -1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
+def substituted(line):
+    """The line without its workflow expressions and command substitutions, and the commands in them. Each one outside
+    quotes becomes UNKNOWN. In double quotes a substitution becomes VALUE. The shell runs none in single quotes or in a
+    comment, and an expression in quotes stays, since a shell that takes the text as its script can split it."""
+    kept, commands, index, quote = "", [], 0, ""
+    while index < len(line):
+        char, end, expression = line[index], index + 1, EXPRESSION.match(line, index)
+        if expression:
+            end = expression.end()
+            if not quote:
+                commands += re.findall(r"'([^']*)'", expression[1])
+                kept, index = kept + UNKNOWN, end
+                continue
+            # The quotes in it are no quotes of the shell.
+            kept, index = kept + expression[0].replace("'", "\0"), end
+            continue
+        elif char == "\\" and quote != "'":
+            end += 1
+        elif char in "'\"" and quote in ("", char):
+            quote = "" if quote else char
+        elif char == "#" and not quote and line[:index][-1:] in " \t;&|()":
+            return kept + line[index:], commands
+        elif quote != "'" and (char == "`" or line.startswith("$(", index)):
+            close = closing(line, index, quote)
+            if close is not None or char == "$":
+                close = len(line) if close is None else close
+                commands.append(line[index + (2 if char == "$" else 1):close].replace("\\`", "`"))
+                kept, index = kept + (VALUE if quote else UNKNOWN), close + 1
+                continue
+            # In Bash double quotes can stand inside the backticks too. In PowerShell this text is no command.
+            close = closing(line, index, "")
+            if close is not None:
+                commands.append(line[index + 1:close].replace("\\`", "`"))
+            else:  # PowerShell's escape of the next character.
+                end += 1
+        kept, index = kept + line[index:end], end
+    return kept, commands
 
 
 def simple_commands(line):
     """The words of each command in one shell line."""
-    for expression in EXPRESSION.findall(line):
-        for text in re.findall(r"'([^']*)'", expression):
-            yield from simple_commands(text)
-    line = EXPRESSION.sub(UNKNOWN, line)
+    line, inner = substituted(line.replace("\0", "'"))
+    for text in inner:
+        yield from simple_commands(text)
     try:
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
         lexer.whitespace_split, lexer.commenters = True, ""
@@ -128,13 +224,29 @@ def simple_commands(line):
         if word.startswith("#"):
             break
         if set(word) <= set("();|&"):
-            yield command
+            yield from evaluated(command)
             command = []
             continue
         if index and re.fullmatch(r"-\w*c|-Command", words[index - 1]):
             yield from simple_commands(word)
         command.append(word)
-    yield command
+    yield from evaluated(command)
+
+
+def evaluated(command):
+    """The command, or the ones in the text that `eval` runs."""
+    if command[:1] == ["eval"]:
+        yield from simple_commands(" ".join(command[1:]))
+    else:
+        yield command
+
+
+def subcommand(words):
+    """The first word after the options in front of it, as a list, and the words after that one."""
+    index = 0
+    while index < len(words) and (words[index][:1] in "-+" or words[index] == UNKNOWN):
+        index += 2 if words[index] in VALUED else 1
+    return words[index:index + 1], words[index + 1:]
 
 
 def test_arguments(words):
@@ -149,30 +261,31 @@ def test_arguments(words):
     words = words[index + 1:]
     if "--" in words:
         words = words[:words.index("--")]
-    index = 0
-    while index < len(words) and words[index][:1] in "-+":
-        index += 2 if words[index] in VALUED else 1
-    subcommand, rest = words[index:index + 1], words[index + 1:]
-    if subcommand == ["nextest"]:
-        builds = any(word in ("run", "r", "archive") for word in rest)
-        from_archive = "archive" not in rest and option_values(rest, "--archive-file")
-        return words if builds and not from_archive else None
-    return words if subcommand in (["test"], ["t"]) else None
+    command, rest = subcommand(words)
+    if command == ["nextest"]:
+        command, rest = subcommand(rest)
+        from_archive = option_values(rest, "--archive-file")
+        return words if command == ["archive"] or command in (["run"], ["r"]) and not from_archive else None
+    return words if command in (["test"], ["t"]) else None
 
 
 def reached(words, listed):
     """The listed crates whose tests these arguments build."""
+    # Text that the shell splits into words can hold any option, such as `-p craft-audio`, also after `--features=`.
+    if any(UNKNOWN in word for word in words):
+        return set(listed)
     specs = option_values(words, "-p", "--package")
     manifests = option_values(words, "--manifest-path")
     workspace = "--workspace" in words or "--all" in words
     if manifests and not specs and not workspace:
         # A path in a variable's directory still names the crate by its place under crates/.
-        path = ROOT / re.sub(r"^.*?(?=crates/)", "", manifests[-1])
+        manifest = posixpath.normpath(manifests[-1])
+        path = ROOT / re.sub(r"^.*?(?=crates/)", "", manifest)
         if not path.is_file():
             # A copy in a folder of a variable's directory is outside this workspace. A path that is
             # one variable, `$GITHUB_WORKSPACE/Cargo.toml`, or relative to a directory not known here
             # may name any crate.
-            return set() if re.match(r"\$[^/]+/.+/", manifests[-1]) else set(listed)
+            return set() if re.match(r"\$[^/]+/.+/", manifest) else set(listed)
         package = tomllib.loads(path.read_text(encoding="utf-8")).get("package")
         if package is not None:
             return {package["name"]} & listed
@@ -276,6 +389,21 @@ class WorkflowProfiles(unittest.TestCase):
             "cargo test --manifest-path cms/Cargo.toml",
             'cargo test --manifest-path "$manifest"',
             'cargo test --manifest-path "$GITHUB_WORKSPACE/Cargo.toml"',
+            'cargo test --manifest-path "$GITHUB_WORKSPACE/./Cargo.toml"',
+            "cargo test -p craft-geom ${{ matrix.arguments }}",
+            "cargo test -p craft-geom --features=${{ matrix.arguments }}",
+            "bash -c 'cargo test -p craft-geom ${{ matrix.arguments }}'",
+            "cargo test -p craft-geom --locked $(cat arguments)",
+            'output="$(cargo test -p craft-audio 2>&1)"',
+            "output=`cargo test -p craft-audio`",
+            'output="`cargo test -p "craft-audio"`"',
+            "cargo test -p craft-audio '${{ matrix.filter || 'name --release suffix' }}'",
+            "cargo nextest --profile ci run -p craft-audio",
+            "cargo nextest ${{ matrix.options }} run -p craft-audio",
+            'Write-Output "`t"; cargo test -p craft-audio; Write-Output "`t"',
+            "eval 'cargo test -p craft-geom' --workspace",
+            "eval \"${{ matrix.full && 'cargo test -p craft-cms' || 'true' }}\"",
+            'echo "$(printf "%s" "$(cargo test -p craft-cms)")"',
             "cargo nextest run -p craft-audio --profile release",
             "cargo nextest --color always --verbose run -p craft-audio",
             "cargo nextest archive -p craft-audio --archive-file a.tar.zst",
@@ -302,6 +430,15 @@ class WorkflowProfiles(unittest.TestCase):
             "cargo test -p craft-cms --release -- --nocapture",
             "cargo nextest run -p craft-cms --cargo-profile release",
             "cargo nextest run --archive-file a.tar.zst --profile ci",
+            "cargo nextest run --archive-file a.tar.zst --extract-to archive",
+            "cargo nextest show-config test-groups --groups run",
+            'cargo test -p craft-geom --features "${{ matrix.features }}" -j "$(nproc)" --lib',
+            "cargo test -p craft-geom --features='${{ matrix.features }}' --lib",
+            "true;# see $(cargo test -p craft-audio)",
+            "echo '$(cargo test -p craft-audio)'",
+            "jq --arg eval 'cargo test -p craft-audio' -n '$eval'",
+            'Write-Output "Use `$(cargo test -p craft-audio) here"',
+            "true # see `cargo test -p craft-audio`",
             "cargo clippy -p craft-audio --all-targets",
             "cargo run -p craft-audio -- test",
             "echo 'then run cargo test -p craft-audio'",
@@ -311,6 +448,23 @@ class WorkflowProfiles(unittest.TestCase):
             with self.subTest(command):
                 self.assertEqual(self.lines(f"      - run: {command}\n"), [])
                 self.assertEqual(self.lines(command + "\n", workflow=False), [])
+
+    def test_steps_in_braces(self):
+        for step, line in (
+            ("      - { name: T, run: cargo test -p craft-audio{0}}\n", 1),
+            ("      - { run: cargo test -p craft-audio{0}, shell: bash } # cargo test, cargo test\n", 1),
+            ("      - { shell: bash, run : 'cargo test --features a,b -p craft-audio{0}' }\n", 1),
+            ('      - {"run":"cargo test -p craft-audio{0}"}\n', 1),
+            ('      - { run: "echo start\\ncargo test -p craft-audio{0}" }\n', 1),
+            ('      - run: "echo start\\ncargo test -p craft-audio{0}" # in quotes\n', 1),
+            ("    steps: [{ run: cargo test -p craft-audio{0} }]\n", 1),
+            ("      - {\n          name: cargo test -p craft-audio,\n          run: cargo test -p craft-audio{0}\n        }\n", 3),
+        ):
+            with self.subTest(step):
+                self.assertEqual(self.lines(step.replace("{0}", "")), [line])
+                self.assertEqual(self.lines(step.replace("{0}", " " + self.CONFIG)), [])
+        # The step after one in braces is a step of its own.
+        self.assertEqual(self.lines("      - { uses: a/b@c }\n      - run: |\n          cargo test -p craft-audio\n"), [3])
 
     def test_a_command_over_several_lines_is_one_command(self):
         for form in ("      - run: |\n          cargo test -p craft-audio \\\n            {0}\n",

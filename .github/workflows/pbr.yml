@@ -32,4 +32,5 @@ jobs:
       craft-fonts-ref: ''
       require-craft-fonts: false
       timeout-minutes: 30
+      # gate-profiles: allow(matrix.arguments only turns on a feature of craft-pbr)
       command: cargo test -p craft-pbr --locked ${{ matrix.arguments }}
