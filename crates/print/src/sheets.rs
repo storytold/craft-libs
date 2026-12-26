@@ -28,10 +28,12 @@ const MAX_OBJECT_NODES: usize = 32_000;
 const MAX_OBJECT_TOKENS: usize = 1 << 20;
 const MAX_SECTIONS: usize = 256;
 /// The most the page objects of repeated copies ([`Repeat`]) may take, in bytes.
+#[cfg(any(test, windows))]
 const MAX_REPEATED: usize = 64 << 20;
 /// A page without a MediaBox (invalid, but readers accept it) is US Letter.
 const DEFAULT_MEDIA: [f64; 4] = [0.0, 0.0, 612.0, 792.0];
 /// Sheet sizes this close, in points (0.18 mm), are the same size.
+#[cfg(any(test, windows))]
 pub(crate) const SAME: f64 = 0.5;
 
 fn unreadable(detail: &str) -> Error {
@@ -39,13 +41,18 @@ fn unreadable(detail: &str) -> Error {
 }
 
 mod object;
+#[cfg(any(test, windows))]
 mod plan;
 mod read;
+#[cfg(any(test, windows))]
 mod update;
 mod xref;
 
+#[cfg(any(test, windows))]
 pub(crate) use plan::{Edit, Fit, plan};
-pub(crate) use read::{Sheet, Sheets, read};
+pub(crate) use read::read;
+#[cfg(any(test, windows))]
+pub(crate) use read::{Sheet, Sheets};
 #[cfg(any(test, windows))]
 pub(crate) use update::Repeat;
 

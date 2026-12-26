@@ -25,6 +25,8 @@ ui = ["dep:craft-behavior", "dep:craft-theme", "dep:craft-ui", "dep:egui"]
 screen-testing = ["ui", "craft-ui/testing"]
 
 [dependencies]
+# Inflating the print-ready PDF's cross-reference and object streams (src/sheets.rs).
+miniz_oxide = "0.9"
 craft-behavior = { workspace = true, optional = true }
 craft-host = { workspace = true }
 # `Tone` for the dialog's refusal notice; craft-ui does not re-export it.
@@ -84,8 +86,6 @@ winsafe = { version = "0.0.29", default-features = false, features = ["winspool"
 tempfile = "3"
 # Reading the PrintTicket and PrintCapabilities the driver hands back.
 roxmltree = "0.21"
-# Inflating the print-ready PDF's cross-reference and object streams (src/sheets.rs).
-miniz_oxide = "0.9"
 
 [target.'cfg(unix)'.dependencies]
 # Structured CUPS ipptool output, including IPP media collections.

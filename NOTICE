@@ -844,3 +844,8 @@ ef8864bb42bf244f0295d1c5a403b27e3d139695 (colors/gruvbox.vim), under the MIT Lic
 Pavel Pertsev. The upstream repository ships no LICENSE file; its README ("MIT/X11") and package.json
 ("license": "MIT") declare the licence, and licenses/gruvbox/LICENSE.txt holds the standard MIT text
 with that author's name and no year, since upstream gives none.
+
+crates/print/src/record.rs (the print recording target in `craft-print`) adapts parts of pdfcer,
+https://github.com/KenM76/pdfcer at 0362afa0bd935a56d5963e635152d8787140ce31
+(crates/pdfcer-print/src/lib.rs and crates/pdfcer-print/src/ipp/send/tests.rs), under the MIT
+License: Copyright (c) 2026 Ken Mantle (KenM76). The permission notice is the one in LICENSE-MIT.

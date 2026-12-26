@@ -21,6 +21,19 @@ submits it one-sided, and asks the operator to reload. Track spooler replies wit
 `manual_duplex::Phase`: a known early back-pass failure offers the backs again. If any
 output may have been accepted, ask the operator to check the stack before another job.
 
+For **tests without a printer**, `record::Recorder` is a `spool::SpoolBackend`: give it to
+`Spool::with_backend` and each job is kept instead of sent, with its settings, its page sizes
+and its sheet plan (blank backs, collation). A recording is what the application submitted,
+not what a driver or printer did with it; it keeps no queue name, no job title and only page-layout option values, and it behaves
+the same on every platform. It lists one printer, `RECORDING_PRINTER`, so the print dialog has a
+destination that reaches it. `Recorder::save` writes each PDF and a `recording.json`, never replacing
+a file or writing through a link (a taken name moves on to `job-1 (2).pdf`); on browser wasm, which
+has no file system, it returns an I/O error and writes nothing. A job whose options put several pages
+on a side (`number-up`) or print only some pages (`page-ranges`, `page-set`) is recorded with an
+unknown sheet plan. A job past the recorder's room (256 jobs or 512 MiB) is refused before
+its PDF is copied or read; `recordings()` and `recording(id)` share the kept recordings rather
+than copying them.
+
 The [print acceptance matrix](docs/acceptance.md) has repeatable queue cases and checks for
 captured output.
 
