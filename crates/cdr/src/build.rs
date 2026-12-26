@@ -15,13 +15,13 @@ use crate::limits::Budget;
 use crate::linked::{Bounds, Linked};
 use crate::model::{
     Align, Arrowhead, Arrowheads, Blend, Color, Drawing, Flags, Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono, Object, Outline,
-    Page, Paragraph, Pixels, Pt, Raster, Run, Shape, Text, Tiles,
+    Page, Paragraph, Pixels, Pt, Raster, Run, Shape, Text, Tiles, VectorTiles,
 };
-use crate::records::{self, Fill, Loda, TileFill, TileSource};
+use crate::records::{self, Fill, Loda, TileFill, TileSize, TileSource, VectorFill};
 use crate::riff::{Chunk, Index, push};
 use crate::styles::{FontEntry, Styles};
 use crate::{Error, Warning};
-use crate::{text, tiles};
+use crate::{cmx, text, tiles};
 
 /// Object types (R6).
 const RECTANGLE: u32 = 1;
@@ -96,6 +96,7 @@ struct Ctx<'a, 'b> {
     pattern_list: std::vec::IntoIter<&'b Chunk>,
     pattern_chunks: HashMap<u32, &'b [u8]>,
     patterns: HashMap<u32, Result<Arc<Raster>, Fault>>,
+    vectors: Vectors<'b>,
     /// The styles objects name in argument 200 (R45): `Err` when the file's style table doesn't
     /// parse.
     styles: Result<Styles, ()>,
@@ -139,6 +140,28 @@ struct Ctx<'a, 'b> {
     font_ids: HashMap<u16, Arc<str>>,
     /// Whether two text outlines are equal, found once for each pair a read compares.
     outline_eq: OutlineEq,
+}
+
+/// The drawings of vector patterns (R107).
+#[derive(Default)]
+struct Vectors<'b> {
+    /// The `vpat` chunks not yet looked at, in file order, and those looked at by pattern id. As
+    /// with `bmp ` chunks, none is looked at past the last one a fill names.
+    list: std::vec::IntoIter<&'b Chunk>,
+    chunks: HashMap<u32, &'b [u8]>,
+    /// The drawings read, by pattern id.
+    read: HashMap<u32, VectorDrawing>,
+    /// The ids of those whose losses count in [`Ctx::left_out`], in the order they were counted.
+    counted: Vec<u32>,
+}
+
+/// The drawing of a vector pattern as it was read.
+struct VectorDrawing {
+    /// `None` for one that can't be read.
+    objects: Option<Arc<Vec<Object>>>,
+    /// The objects the drawing lost, and whether [`Ctx::left_out`] counts them.
+    left_out: LeftOut,
+    counted: bool,
 }
 
 /// Text outlines by value: each outline a read compares gets the number of the first equal
@@ -213,6 +236,8 @@ enum Own {
     Txsm,
     /// Its `bbox`, among its own chunks alone (R95).
     Bounds,
+    /// Its `ftil` (R107).
+    FillMatrix,
 }
 
 impl Own {
@@ -223,6 +248,7 @@ impl Own {
             Own::Trfd => &[b"trfd"],
             Own::Txsm => &[b"txsm"],
             Own::Bounds => &[b"bbox"],
+            Own::FillMatrix => &[b"ftil"],
         }
     }
 }
@@ -269,6 +295,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         pattern_list: std::mem::take(&mut found.patterns).into_iter(),
         pattern_chunks: HashMap::new(),
         patterns: HashMap::new(),
+        vectors: Vectors { list: std::mem::take(&mut found.vectors).into_iter(), ..Vectors::default() },
         styles,
         clips: HashMap::new(),
         clip_holds: HashMap::new(),
@@ -342,6 +369,7 @@ struct Found<'i> {
     heads: Vec<&'i Chunk>,
     bitmaps: Vec<&'i Chunk>,
     patterns: Vec<&'i Chunk>,
+    vectors: Vec<&'i Chunk>,
     mcfg: Option<&'i Chunk>,
     guid: Option<&'i Chunk>,
     stlt: Option<&'i Chunk>,
@@ -350,8 +378,8 @@ struct Found<'i> {
     fonts: Vec<&'i Chunk>,
 }
 
-/// Every fill, outline, arrowhead, bitmap, `bmpf` pattern, `font` record, `LIST clpt` and page in
-/// file order, and the first `mcfg`, `guid` and `LIST stlt`; pages are not looked into.
+/// Every fill, outline, arrowhead, bitmap, `bmpf` and `vpat` pattern, `font` record, `LIST clpt`
+/// and page in file order, and the first `mcfg`, `guid` and `LIST stlt`; pages are not looked into.
 fn collect<'i>(ix: &'i Index, root: &'i Chunk, found: &mut Found<'i>) {
     let mut stack: Vec<&Chunk> = ix.children(root).iter().rev().collect();
     while let Some(c) = stack.pop() {
@@ -361,6 +389,7 @@ fn collect<'i>(ix: &'i Index, root: &'i Chunk, found: &mut Found<'i>) {
             b"arrw" | b"arrx" => found.heads.push(c),
             b"bmp " => found.bitmaps.push(c),
             b"bmpf" => found.patterns.push(c),
+            b"vpat" => found.vectors.push(c),
             b"mcfg" => found.mcfg = found.mcfg.or(Some(c)),
             b"guid" => found.guid = found.guid.or(Some(c)),
             b"font" => found.fonts.push(c),
@@ -980,17 +1009,24 @@ impl<'a, 'b> Ctx<'a, 'b> {
             return text;
         };
         let (fill_id, outline_id) = self.paint_ids(&loda);
-        let (fill, tiles) = match fill_id.map(|id| self.fill_record(id)) {
-            Some(Fill::Uniform(c)) => (Some(c), None),
-            Some(Fill::Tiles(t)) => (None, self.tiles(t, &geometry, &matrix, around.linked)),
-            Some(Fill::None) | None => (None, None),
-        };
+        let (mut fill, mut tiles, mut vector_tiles) = (None, None, None);
+        match fill_id.map(|id| self.fill_record(id)) {
+            Some(Fill::Uniform(c)) => fill = Some(c),
+            Some(Fill::Tiles(t)) => tiles = self.tiles(t, &geometry, &matrix, around.linked),
+            Some(Fill::VectorTiles(t)) => vector_tiles = self.vector_tiles(t, list, &geometry, &matrix, around.linked),
+            Some(Fill::None) | None => {}
+        }
+        // Past the limit while looking for the fill's matrix, the group around this shape is left
+        // out. A group this shape clips would take the cut for its own.
+        if self.clip_cut {
+            return None;
+        }
         let outline = outline_id.and_then(|id| self.outline(id));
         let arrowheads = match outline_id {
             Some(id) if outline.is_some() && has_ends(&geometry) => self.arrowheads(id),
             _ => Arrowheads::default(),
         };
-        let shape = Box::new(Shape { geometry, matrix, fill, tiles, outline, arrowheads, nonzero, opacity, blend, flags });
+        let shape = Box::new(Shape { geometry, matrix, fill, tiles, vector_tiles, outline, arrowheads, nonzero, opacity, blend, flags });
         // A container clips the group its argument 8005 names (R46). An argument too short to name
         // one is damage, and the container has lost what it clips as one whose group is missing
         // has.
@@ -1013,16 +1049,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// one.
     fn tiles(&mut self, t: TileFill, geometry: &Geometry, matrix: &Matrix, linked: bool) -> Option<Tiles> {
         // Sized before its picture is decoded, which takes from the read's tile bytes.
-        let first = if linked {
-            // A flat shape shows no tiles wherever linked groups place it. One past what an f64
-            // holds, or flat only by rounding, may be brought back.
-            if tiles::without_extent(t.size, geometry, matrix) {
-                return None;
-            }
-            None
-        } else {
-            Some(tiles::start(t.size, t.transforms, geometry, matrix, self.warn)?)
-        };
+        let first = self.first_tile(t.size, t.transforms, geometry, matrix, linked)?;
         let (raster, mono) = match t.source {
             TileSource::Pattern { id, foreground, background } => {
                 (self.pattern(id).ok()?, Some(Mono { foreground: Some(foreground), background: Some(background) }))
@@ -1040,6 +1067,112 @@ impl<'a, 'b> Ctx<'a, 'b> {
         };
         let matrix = first.map_or(Matrix::IDENTITY, |tile| tiles::place(tile, &raster));
         Some(Tiles { matrix, raster, mono, size: t.size, transforms: t.transforms })
+    }
+
+    /// The first tile of a fill, as [`tiles::start`] gives it, or `Some(None)` in a linked group
+    /// (`linked`), where it has no place yet. `None` for a fill without tiles.
+    fn first_tile(&mut self, size: TileSize, transforms: bool, geometry: &Geometry, matrix: &Matrix, linked: bool) -> Option<Option<[f64; 4]>> {
+        if linked {
+            // A flat shape shows no tiles wherever linked groups place it. One past what an f64
+            // holds, or flat only by rounding, may be brought back.
+            return (!tiles::without_extent(size, geometry, matrix)).then_some(None);
+        }
+        tiles::start(size, transforms, geometry, matrix, self.warn).map(Some)
+    }
+
+    /// The tiles of vector pattern `t` on the shape of object `list` that `matrix` places `geometry`
+    /// as (R107), given a place and left out as [`Ctx::tiles`] says. A pattern whose drawing holds
+    /// nothing paints nothing. `None` too when the walk stops at the clipped chunk limit.
+    fn vector_tiles(&mut self, t: VectorFill, list: &'b Chunk, geometry: &Geometry, matrix: &Matrix, linked: bool) -> Option<VectorTiles> {
+        let first = self.first_tile(t.size, t.transforms, geometry, matrix, linked)?;
+        let found = t.drawings.iter().find_map(|&(id, part)| self.vector_chunk(id).map(|b| (id, b, part)));
+        let Some((id, b, part)) = found else {
+            push(self.warn, Warning::UnsupportedFills);
+            return None;
+        };
+        // A fill without a part to show or a place takes nothing from the limits.
+        let Some(part) = part else {
+            push(self.warn, Warning::UnsupportedFills);
+            return None;
+        };
+        let matrix = match first {
+            Some(tile) => tiles::fit(tile, part, self.warn)?,
+            None => Matrix::IDENTITY,
+        };
+        let objects = self.vector_drawing(id, b)?;
+        if objects.is_empty() {
+            return None;
+        }
+        // Where a matrix of the fill's own moves the tiles from is not known (R107): they stay as
+        // they are without it.
+        if self.own(list, Own::FillMatrix)?.is_some_and(|c| !records::is_plain_fill(self.ix.data(c))) {
+            push(self.warn, Warning::UnsupportedFills);
+        }
+        Some(VectorTiles { objects, part, matrix, size: t.size, transforms: t.transforms })
+    }
+
+    /// The first `vpat` chunk of pattern `id` (R107).
+    fn vector_chunk(&mut self, id: u32) -> Option<&'b [u8]> {
+        while !self.vectors.chunks.contains_key(&id) {
+            let b = self.ix.data(self.vectors.list.next()?);
+            if let Some(k) = Rd::new(b).u32() {
+                self.vectors.chunks.entry(k).or_insert(b);
+            }
+        }
+        self.vectors.chunks.get(&id).copied()
+    }
+
+    /// The objects of the drawing in `vpat` chunk `b` of pattern `id`: a `.cmx` file after the id
+    /// (R107), read once however many shapes it fills. Its chunks, objects and points count toward
+    /// the limits of this read, also those of one that stops at a limit, and the objects it lost
+    /// count once in [`Ctx::left_out`]. `None`, with a warning, for one that can't be read.
+    fn vector_drawing(&mut self, id: u32, b: &[u8]) -> Option<Arc<Vec<Object>>> {
+        let mut read = match self.vectors.read.remove(&id) {
+            Some(read) => read,
+            None => self.read_vector_drawing(b),
+        };
+        if !read.counted {
+            read.counted = true;
+            self.vectors.counted.push(id);
+            self.left_out.add(&read.left_out);
+        }
+        let objects = read.objects.clone();
+        self.vectors.read.insert(id, read);
+        objects
+    }
+
+    /// The drawing in `vpat` chunk `b`, as [`Ctx::vector_drawing`] says, its losses not counted yet.
+    fn read_vector_drawing(&mut self, b: &[u8]) -> VectorDrawing {
+        let mut left_out = LeftOut::default();
+        let objects = match cmx::pattern(b.get(4..).unwrap_or_default(), self.budget) {
+            Ok(d) => {
+                left_out = d.left_out;
+                for w in d.warnings {
+                    push(self.warn, w);
+                }
+                match d.pages.into_iter().next() {
+                    Some(page) => Some(Arc::new(page.layers.into_iter().flat_map(|l| l.objects).collect())),
+                    None => {
+                        push(self.warn, Warning::Damaged);
+                        None
+                    }
+                }
+            }
+            Err(e) => {
+                push(
+                    self.warn,
+                    match e {
+                        Error::Limit(_) => Warning::TooDeep,
+                        Error::Unsupported(_) => Warning::UnsupportedFills,
+                        _ => Warning::Damaged,
+                    },
+                );
+                None
+            }
+        };
+        // Points refused here are not those of the next shape.
+        self.budget.coordinates_refused();
+        VectorDrawing { objects, left_out, counted: false }
     }
 
     /// The picture of the two-color pattern `id`, decoded once however many shapes it fills; the
@@ -1328,12 +1461,20 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         self.open_clips.push(id);
         let (ix, mark, counted, dropped, misplaced) = (self.ix, guides.len(), self.left_out, self.dropped, self.misplaced);
+        let patterns = self.vectors.counted.len();
         let objects = self.objects(ix.children(group), guides, around);
         self.misplaced = misplaced;
         self.open_clips.pop();
         if std::mem::take(&mut self.clip_cut) {
             guides.truncate(mark);
             self.left_out = LeftOut { emptied_clips: counted.emptied_clips + 1, ..counted };
+            // The losses of the patterns first shown in the group count with the next shape that
+            // shows them.
+            for id in self.vectors.counted.split_off(patterns) {
+                if let Some(read) = self.vectors.read.get_mut(&id) {
+                    read.counted = false;
+                }
+            }
             return Object::Shape(container);
         }
         // The clipped group's own flags hide or lock the objects it holds; it and the container
@@ -1831,7 +1972,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         match self.fill_record(id) {
             Fill::None => None,
             Fill::Uniform(c) => Some(c),
-            Fill::Tiles(_) => {
+            Fill::Tiles(_) | Fill::VectorTiles(_) => {
                 push(self.warn, Warning::UnsupportedFills);
                 None
             }
@@ -2080,6 +2221,7 @@ mod tests {
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
+            vectors: Vectors::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2152,6 +2294,7 @@ mod tests {
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
+            vectors: Vectors::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2222,6 +2365,7 @@ mod tests {
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
+            vectors: Vectors::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2288,6 +2432,7 @@ mod tests {
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
+            vectors: Vectors::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2388,6 +2533,7 @@ mod tests {
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
+            vectors: Vectors::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2443,6 +2589,7 @@ mod tests {
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
+            vectors: Vectors::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2511,6 +2658,7 @@ mod tests {
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
+            vectors: Vectors::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2565,6 +2713,7 @@ mod tests {
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
+            vectors: Vectors::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2635,6 +2784,7 @@ mod tests {
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
+            vectors: Vectors::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2698,6 +2848,7 @@ mod tests {
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
+            vectors: Vectors::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2762,6 +2913,7 @@ mod tests {
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
+            vectors: Vectors::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2910,6 +3062,7 @@ mod tests {
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
+            vectors: Vectors::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),

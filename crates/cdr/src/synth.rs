@@ -285,14 +285,7 @@ impl V {
     pub fn tiles(self, id: u32, t: Tile, colors: Option<[[u8; 12]; 2]>) -> Vec<u8> {
         let tagged = self.0 >= 1300;
         let record = |body: Vec<u8>| [&1300u32.to_le_bytes()[..], &(body.len() as u32).to_le_bytes(), &body].concat();
-        let mut tile = Vec::new();
-        for v in t.size {
-            tile.extend(v.to_le_bytes());
-        }
-        for v in [t.start[0], t.start[1], t.stagger] {
-            tile.extend(v.to_le_bytes());
-        }
-        tile.push(t.flags);
+        let tile = t.bytes();
         let (kind, body) = match colors {
             Some(colors) => {
                 let mut body = t.picture.to_le_bytes().to_vec();
@@ -326,6 +319,31 @@ impl V {
         let body = [&kind.to_le_bytes()[..], &body].concat();
         let mut out = id.to_le_bytes().to_vec();
         out.extend(if tagged { record(body) } else { body });
+        out
+    }
+
+    /// A vector pattern's fill record (R107), of a version from 6: the tile `t`, whose picture is
+    /// the id of a `vpat` chunk, shows `part` of its drawing (left, top, right and bottom as the file
+    /// stores them). `late` is the layout with the part and the id 2 bytes later, of versions from
+    /// 13, which holds the tile's size alone.
+    pub fn vector_pattern(self, id: u32, t: Tile, part: [i32; 4], late: bool) -> Vec<u8> {
+        let part = part.map(i32::to_le_bytes).concat();
+        let picture = t.picture.to_le_bytes();
+        let kind = 10u16.to_le_bytes();
+        let mut out = id.to_le_bytes().to_vec();
+        if self.0 < 1300 {
+            out.extend([&kind[..], &[0; 2 + 4], &t.bytes(), &[0], &part, &[0; 4], &picture].concat());
+            return out;
+        }
+        let head = |tag: u32, len: u32| [tag.to_le_bytes(), len.to_le_bytes()].concat();
+        let body = if late {
+            let size = t.size.map(i32::to_le_bytes).concat();
+            [&kind[..], &head(1600, 16), &[0; 16], &head(1300, 36), &size, &[0; 8], &[4, 0], &part, &picture, &[0; 6]].concat()
+        } else {
+            [&kind[..], &head(1600, 16), &part, &head(1300, 36), &t.bytes(), &[0], &part, &picture].concat()
+        };
+        out.extend(head(1300, body.len() as u32));
+        out.extend(body);
         out
     }
 
@@ -423,6 +441,21 @@ pub struct Tile {
     pub start: [u16; 2],
     pub stagger: u16,
     pub flags: u8,
+}
+
+impl Tile {
+    /// The tile as a fill record stores it, without the id of its picture (R89).
+    fn bytes(self) -> Vec<u8> {
+        let mut out = self.size.map(i32::to_le_bytes).concat();
+        out.extend([self.start[0], self.start[1], self.stagger].map(u16::to_le_bytes).concat());
+        out.push(self.flags);
+        out
+    }
+}
+
+/// A `vpat` chunk (R107) holding the `.cmx` file `drawing` as pattern `id`.
+pub fn vpat(id: u32, drawing: &[u8]) -> Node {
+    chunk(b"vpat", [&id.to_le_bytes()[..], drawing].concat())
 }
 
 /// A `bmpf` chunk (R90) holding pattern `id`, `width` pixels wide, with `rows` of 1-bit pixels

@@ -26,6 +26,7 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Polygons and stars (a base side copied for each side) | paths |
 | Uniform fills: CMYK, CMY, RGB, gray, registration, library colors | colors, spot colors with their tints |
 | Two-color pattern, color bitmap and texture fills of shapes from version 6 | tiles: the pattern's 1-bit picture with its two colors, or the `bmp ` bitmap, and the matrix that places the first tile, from the bottom left corner of the shape's box in the drawing. A picture that several shapes use is read once |
+| Vector pattern fills of shapes from version 6, whose drawing is a `.cmx` file in a `vpat` chunk | vector tiles: the drawing's objects as `read_cmx` reads them, the part of the drawing that one tile shows, and the matrix that places it on the first tile. A drawing that several shapes use is read once |
 | The fill's winding flag | the nonzero fill rule, or even-odd |
 | Outlines: width, caps, joins, dashes, the no-outline and behind-the-fill flags, and from version 13 a library color named in their property list | outlines |
 | The arrowheads that outlines name, from version 3 | arrowheads at the ends of the shape's open subpaths: each head's shape in outline widths, with the end of the line at the origin, and how far from its end the line stops. A head that several shapes use is read once. Shapes without an open subpath, bitmaps and text take none |
@@ -49,9 +50,13 @@ warning.
 Tiles keep their size and stay upright on a shape that is turned or scaled. A fill whose tiles
 start elsewhere, whose next row or column is moved along, that is mirrored, or that is set to
 change with its shape on one that is turned or scaled, reads as plain tiles with the
-unsupported-fills warning. The matrix of a linked group places the shape, and the tiles then start
-at the corner of its box there. A texture whose bitmap the file does not hold, tiles on text or on
-a bitmap, and tiles whose place is past what a 64-bit float holds are left out with that warning.
+unsupported-fills warning. So does a vector pattern on a shape whose `ftil` chunk moves, turns or
+scales it. The matrix of a linked group places the shape, and the tiles then start
+at the corner of its box there. A texture whose bitmap or a vector pattern whose drawing the file
+does not hold, a vector pattern's drawing with 16-bit coordinates or in big-endian byte order, tiles
+on text or on a bitmap, and tiles whose place is past what a 64-bit float holds are left out with
+that warning. A vector pattern whose drawing is empty paints nothing. What `read_cmx` does not read
+in a pattern's drawing is missing from its tiles, with the warning that names it.
 The `.cdr` writer refuses a drawing with tiles, and the `.cmx` writer leaves them out and reports
 it.
 
@@ -60,8 +65,8 @@ does not hold it, the shape is read without it, with the arrowheads warning. The
 refuses a drawing with arrowheads, and the `.cmx` writer leaves them out and reports it.
 
 Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
-linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, fountain,
-vector pattern and PostScript fills, pattern and texture fills before version 6, lenses,
+linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, fountain
+and PostScript fills, pattern and texture fills before version 6, lenses,
 transparency other than uniform transparency of version 7 and later, merge modes without a
 VectorCraft blend mode, and groups that a bitmap or a text object would clip are not read; the
 drawing's `warnings` name each kind it held.
@@ -70,7 +75,8 @@ left out, and the clipping containers, bitmaps and text objects that lost what t
 or text object counts there when it names a group to clip that holds objects, whether the object
 itself is read or left out. A group to clip that lost lists to damage or a limit counts as one that
 held objects. A container that lost objects counts even when it keeps text without characters or
-1-bit bitmaps whose pixels are all clear. Drawings of versions after 27 are refused, and so are packages
+1-bit bitmaps whose pixels are all clear. The objects left out of a vector pattern's drawing count
+once, however many shapes it fills. Drawings of versions after 27 are refused, and so are packages
 that are encrypted, ZIP64 archives or split across files.
 
 VectorCraft reads a uniform transparency's stored value as the transparency in percent (0 opaque,
@@ -246,7 +252,8 @@ objects, the coordinates, the outline dashes, the bytes that one bitmap decodes 
 that all bitmap objects' bitmaps of one read decode to, masks included, the bytes that the pictures
 of its tile fills decode to, and the paragraphs, characters and character styles of text of one
 read. Pictures decoded for tile fills are counted apart from the bitmap objects' bitmaps, but may take
-no more bytes than `bitmap_bytes` allows those. A bitmap's sizes are checked against its record's
+no more bytes than `bitmap_bytes` allows those. The chunks, objects and coordinates of a vector
+pattern's drawing count toward the limits of the read, once however many shapes it fills. A bitmap's sizes are checked against its record's
 bytes and these limits before its pixels are decoded. Past a limit the reader stops with an error or
 leaves the rest out with a warning; it does not recurse and does not panic. Each record
 of a version 1 or 2 file counts toward the chunk count, and the transform entries of a version 3
