@@ -76,7 +76,7 @@ fn install_dir(app: &App) -> Option<PathBuf> {
 
 /// The app's exe: from `App Paths`, the install folder, or Program Files.
 fn exe_path(app: &App, location: Option<PathBuf>) -> Option<PathBuf> {
-    for stem in app.stems() {
+    for stem in app.programs() {
         let app_paths = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{stem}.exe");
         for flags in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
             if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(&app_paths, KEY_READ | flags)

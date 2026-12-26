@@ -145,7 +145,7 @@ pub(crate) mod windows {
             (HKEY_CURRENT_USER, 0, MsiScope::PerUser),
         ];
         let mut out: Vec<(MsiScope, PathBuf)> = Vec::new();
-        for stem in app.stems() {
+        for stem in app.programs() {
             let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{stem}.exe");
             for (hive, flags, scope) in hives {
                 let Ok(entry) = RegKey::predef(hive).open_subkey_with_flags(&key, KEY_READ | flags) else { continue };
