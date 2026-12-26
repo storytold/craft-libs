@@ -164,7 +164,7 @@ impl<'a> PinWarp<'a> {
 #[derive(Clone, Debug)]
 enum Kind {
     /// Moves these pins by the pointer's movement.
-    Move(Vec<usize>),
+    Move { pins: Vec<usize>, deselect_on_click: Option<usize> },
     /// Moves the placed pin, the last one; Escape restores the selection the press found.
     Place { before: Vec<usize> },
     /// Turns this pin about its position: its turn when pressed and the pointer's angle about it then, in degrees.
@@ -190,7 +190,7 @@ impl Drag {
         let mut pins = self.base.clone();
         let by = pointer - self.origin;
         match &self.kind {
-            Kind::Move(moved) => {
+            Kind::Move { pins: moved, .. } => {
                 for &i in moved {
                     if let Some(pin) = pins.get_mut(i) {
                         pin.at += by;
@@ -253,28 +253,17 @@ impl PinWarp<'_> {
             return;
         }
         let mut now = self.selection().to_vec();
-        let moved = if shift {
-            match now.iter().position(|&k| k == i) {
-                Some(at) => {
-                    now.remove(at);
-                    None
-                }
-                None => {
-                    now.push(i);
-                    Some(now.clone())
-                }
+        // Removing an already selected pin on press would leave nothing to drag.
+        let deselect_on_click = (shift && now.contains(&i)).then_some(i);
+        if !now.contains(&i) {
+            if !shift {
+                now.clear();
             }
-        } else if now.contains(&i) {
-            Some(now.clone())
-        } else {
-            now = vec![i];
-            Some(vec![i])
-        };
-        if now != self.selection() {
-            self.report.select = Some(now);
+            now.push(i);
+            self.report.select = Some(now.clone());
         }
-        *cx.press_slot::<Drag>() = moved.map(|moved| Drag {
-            kind: Kind::Move(moved),
+        *cx.press_slot::<Drag>() = Some(Drag {
+            kind: Kind::Move { pins: now, deselect_on_click },
             origin: space.view.to_doc(origin),
             base: pins.to_vec(),
             began: false,
@@ -334,6 +323,10 @@ impl PinWarp<'_> {
                 *cx.press_slot::<Drag>() = Some(drag);
             }
             PressPhase::Release { pos, .. } => {
+                if let Some(Drag { began: false, kind: Kind::Move { pins, deselect_on_click: Some(pin) }, .. }) = cx.press_slot::<Drag>() {
+                    pins.retain(|i| *i != *pin);
+                    self.report.select = Some(pins.clone());
+                }
                 Self::finish_drag(cx, Some(space.view.to_doc(pos)));
             }
             PressPhase::Cancel { .. } => {
