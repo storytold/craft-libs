@@ -1660,7 +1660,11 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
     // The fill's transparency as ODF's page-background opacity (`draw:opacity`, §19.202: 0%
     // transparent, 100% opaque): on `style:background-image` (§17.3, which the reference allows
     // it on) and on the layout's own draw fill beside the `draw:fill` attributes it carries.
-    let opacity = if transparency > 0.0 { format!(" draw:opacity=\"{:.0}%\"", (100.0 - transparency).clamp(0.0, 100.0)) } else { String::new() };
+    // Two decimals keep a fractional transparency (99.75% is 0.25% opaque, not 0%), with any
+    // trailing zeros dropped so whole percents stay integers.
+    let opacity_value = format!("{:.2}", (100.0 - transparency).clamp(0.0, 100.0));
+    let opacity_value = opacity_value.trim_end_matches('0').trim_end_matches('.');
+    let opacity = if transparency > 0.0 { format!(" draw:opacity=\"{opacity_value}%\"") } else { String::new() };
     let bg_el = format!(
         "<style:background-image xlink:href=\"{}\" xlink:type=\"simple\" xlink:actuate=\"onLoad\" style:position=\"center center\" style:repeat=\"{repeat}\"{opacity}/>",
         x(&name)

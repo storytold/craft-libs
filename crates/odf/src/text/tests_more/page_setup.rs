@@ -997,3 +997,23 @@ fn a_one_bit_pattern_tile_is_exported_with_the_patterns_colours() {
     assert_eq!(pixels, expected.as_slice(), "each row alternates fore and back from the leftmost pixel: {pixels:?}");
     assert!(!pixels.chunks_exact(3).any(|p| p == [0, 0, 0] || p == [255, 255, 255]), "no palette black or white is left: {pixels:?}");
 }
+
+/// A fractional page-background transparency keeps its decimals in `draw:opacity`: 99.75%
+/// transparent is 0.25% opaque, not 0%.
+#[test]
+fn a_fractional_page_background_opacity_keeps_its_decimals() {
+    use craft_wordmodel::PagePicture;
+    let png = {
+        let img = image::RgbImage::from_pixel(8, 4, image::Rgb([200, 30, 30]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let mut d = Document::new();
+    let media = d.add_media(png, "png");
+    d.settings.page_picture = Some(PagePicture { media, fill_type: "frame".into(), title: "PageBackground".into(), transparency: 99.75 });
+    let saved = export(&d).unwrap();
+    let styles = crate::text::tests::entry(&saved, "styles.xml");
+    assert_eq!(styles.matches(r#"draw:opacity="0.25%""#).count(), 2, "the fractional opacity is kept: {styles}");
+    assert!(!styles.contains(r#"draw:opacity="0%""#), "it must not round to 0%: {styles}");
+}

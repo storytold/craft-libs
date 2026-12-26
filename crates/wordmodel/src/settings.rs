@@ -302,8 +302,12 @@ impl PageFillExtra {
 
     /// Whether `name` is one a save may write back: a `v:`, `o:` or `w10:` name (or none), within
     /// [`MAX_FILL_EXTRA_NAME`], whose local name starts with a letter or `_` and otherwise holds
-    /// letters, digits, `-` and `_`.
+    /// letters, digits, `-` and `_`. A namespace declaration (`xmlns`, `xmlns:*`) is never one:
+    /// extension data must not change the namespace scope the writer emits.
     pub fn writable_name(name: &str) -> bool {
+        if name == "xmlns" || name.starts_with("xmlns:") {
+            return false;
+        }
         let local = match name.split_once(':') {
             Some((prefix, local)) => {
                 if !matches!(prefix, "v" | "o" | "w10") {
@@ -479,6 +483,10 @@ mod tests {
         assert!(!PageFillExtra::writable_name("-bad") && !PageFillExtra::writable_name("o:-bad"));
         assert!(PageFillExtra::writable_name("o:fill") && PageFillExtra::writable_name("_fill") && PageFillExtra::writable_name("v:ext"));
         assert!(!PageFillExtra::writable_name("x:fill"), "only the VML and Office namespaces are written");
+        assert!(
+            !PageFillExtra::writable_name("xmlns") && !PageFillExtra::writable_name("xmlns:v"),
+            "a namespace declaration must not change the writer's namespace scope"
+        );
         assert!(!PageFillExtra::writable_name("") && !PageFillExtra::writable_name("o:"));
         assert!(!PageFillExtra::writable_name(&format!("a{}", "b".repeat(MAX_FILL_EXTRA_NAME))), "a name longer than the limit");
     }

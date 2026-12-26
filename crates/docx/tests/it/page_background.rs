@@ -477,18 +477,23 @@ fn refused_child_elements_do_not_use_up_the_extras_limit() {
 
 /// A `PageFillExtra` built by hand gets the writer's relationship rule too: a relationship
 /// attribute names the package's relationships, which only the writer allocates, so it is not
-/// written — while the other attributes and the child are.
+/// written — while the other attributes and the child are. A namespace declaration on the fill or
+/// a retained child is refused as well: extension data does not change the writer's namespaces.
 #[test]
 fn a_hand_built_extra_writes_no_relationship_attribute() {
     use craft_wordmodel::{PageFillExtra, VmlElement};
     let mut d = Document::new();
     d.settings.page_color = Some(Rgb(0x12, 0x34, 0x56));
     d.settings.page_fill_extra = PageFillExtra {
-        attrs: vec![("id".into(), "rId7".into()), ("aspect".into(), "atmost".into())],
-        children: vec![VmlElement { name: "v:imagedata".into(), attrs: vec![("o:relid".into(), "rId7".into()), ("v:ext".into(), "view".into())] }],
+        attrs: vec![("id".into(), "rId7".into()), ("xmlns".into(), "urn:evil".into()), ("aspect".into(), "atmost".into())],
+        children: vec![VmlElement {
+            name: "v:imagedata".into(),
+            attrs: vec![("o:relid".into(), "rId7".into()), ("xmlns".into(), "urn:evil".into()), ("v:ext".into(), "view".into())],
+        }],
     };
     let xml = document_xml(&craft_docx::write(&d).expect("write"));
     assert!(!xml.contains("rId7"), "no relationship id a hand-built extra names is written: {xml}");
+    assert!(!xml.contains("urn:evil"), "no namespace declaration a hand-built extra names is written: {xml}");
     assert!(xml.contains(r#"aspect="atmost""#) && xml.contains(r#"v:ext="view""#), "the other extras are written: {xml}");
 }
 
