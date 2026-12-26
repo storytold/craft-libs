@@ -36,7 +36,7 @@ use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, Frames, trial};
 use craft_ui::value_drag::{Slider, SliderScale};
-use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Event, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -540,6 +540,180 @@ fn in_a_bar_scope_a_number_field_takes_the_wheel_only_focused_and_only_over_the_
     assert_eq!(top.get(), canvas_top, "and the canvas does not scroll");
     turn(empty, &mut frames, &mut show);
     assert_ne!(*number.borrow(), stepped, "the field kept its focus: back over the bar, the wheel steps it again");
+}
+
+/// In a `WheelScope::Free` scope a focused number field takes the wheel only under the pointer, as an unfocused one
+/// does; away from it the canvas scrolls. In a plain scope the focused field takes it from the canvas.
+#[trial]
+fn in_a_free_scope_a_focused_number_field_leaves_the_wheel_elsewhere_to_the_canvas() {
+    use craft_ui::contract::{ContainerProps, Scroll, ShowContainer as _};
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::{Block, in_region};
+    use craft_ui::text::NumberField;
+    use craft_ui_test_kit::body::Slab;
+    use std::cell::Cell;
+
+    let canvas = Rect::from_min_size(Pos2::new(10.0, 60.0), Vec2::new(500.0, 200.0));
+    for (scope, focused, canvas_scrolls) in
+        [(WheelScope::Free, true, true), (WheelScope::Free, false, true), (WheelScope::Plain, true, false), (WheelScope::Plain, false, true)]
+    {
+        let (number, top, field) = (Cell::new(START), Cell::new(0.0_f32), Cell::new(None));
+        let mut show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |set| set.wheel = Some(scope),
+                |ui| {
+                    let mut value = Some(number.get());
+                    let response = NumberField::new("Time", Bind::bound(&mut value)).show(ui).edit.response;
+                    number.set(value.unwrap_or(START));
+                    field.set(Some((response.id, response.rect)));
+                },
+            );
+            in_region(ui, canvas, |ui| {
+                Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("canvas").show(ui, |ui, _| {
+                    top.set(ui.next_widget_position().y);
+                    Block::new(Vec2::new(canvas.width(), 1000.0)).show(ui);
+                });
+            });
+        };
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        let (id, rect) = field.get().expect("the field showed");
+        if focused {
+            request(&frames.ctx, FocusTarget::Id(id));
+            frames.idle(2, &mut show);
+        }
+        let mut turn = |at: Pos2| {
+            let before = (number.get(), top.get());
+            frames.advance(1.0);
+            frames.frame(vec![pointer::moved(at)], &mut show);
+            frames.frame(vec![pointer::wheel(-40.0)], &mut show);
+            frames.idle(2, &mut show);
+            (number.get() != before.0, top.get() < before.1)
+        };
+        let case = format!("{scope:?}, focused {focused}");
+        assert_eq!(turn(canvas.center()), (!canvas_scrolls, canvas_scrolls), "{case}: over the canvas (stepped, scrolled)");
+        let steps = focused || scope == WheelScope::Free;
+        assert_eq!(turn(rect.center()), (steps, false), "{case}: over the field (stepped, scrolled)");
+        assert_eq!(turn(canvas.center()), (!canvas_scrolls, canvas_scrolls), "{case}: back over the canvas (stepped, scrolled)");
+    }
+}
+
+/// A swipe that scrolls a panel goes on scrolling it as momentum when it brings the focused field of a free scope under
+/// the pointer: the field does not step. The momentum of a swipe that began over the field stays with it.
+#[trial]
+fn the_momentum_of_a_panel_passes_over_the_focused_field_of_a_free_scope() {
+    use craft_ui::contract::{ContainerProps, Scroll, ShowContainer as _};
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::{Block, in_region};
+    use craft_ui::text::NumberField;
+    use craft_ui_test_kit::body::Slab;
+    use egui::{MouseWheelSource, TouchPhase};
+    use std::cell::Cell;
+
+    let panel = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 200.0));
+    let (number, top, field) = (Cell::new(START), Cell::new(0.0_f32), Cell::new(None));
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, panel, |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("panel").show(ui, |ui, _| {
+                top.set(ui.next_widget_position().y);
+                with_env(
+                    ui,
+                    |set| set.wheel = Some(WheelScope::Free),
+                    |ui| {
+                        let mut value = Some(number.get());
+                        let response = NumberField::new("Time", Bind::bound(&mut value)).show(ui).edit.response;
+                        number.set(value.unwrap_or(START));
+                        field.set(Some((response.id, response.rect)));
+                    },
+                );
+                Block::new(Vec2::new(panel.width(), 1000.0)).show(ui);
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let (id, rect) = field.get().expect("the field showed");
+    request(&frames.ctx, FocusTarget::Id(id));
+    frames.idle(2, &mut show);
+    let swipe = |dy, phase, source| Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, dy),
+        phase,
+        modifiers: egui::Modifiers::NONE,
+        source,
+    };
+    frames.frame(vec![pointer::moved(panel.center())], &mut show);
+    frames.frame(vec![swipe(-4.0, TouchPhase::Start, MouseWheelSource::Trackpad)], &mut show);
+    frames.frame(vec![swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad)], &mut show);
+    let before = top.get();
+    let over = rect.center() - Vec2::new(0.0, 4.0);
+    assert!(field.get().is_some_and(|(_, rect)| rect.contains(over)), "the field shows under the point {over:?}");
+    for _ in 0..2 {
+        frames.frame(vec![pointer::moved(over), swipe(-1.0, TouchPhase::Move, MouseWheelSource::Momentum)], &mut show);
+    }
+    frames.idle(1, &mut show);
+    assert_eq!(number.get(), START, "the field does not step");
+    assert!(top.get() < before, "the panel goes on: {before} to {}", top.get());
+    frames.idle(60, &mut show);
+    let over = field.get().map(|(_, rect)| rect.center()).expect("the field shows");
+    frames.frame(vec![pointer::moved(over), swipe(-60.0, TouchPhase::Start, MouseWheelSource::Trackpad)], &mut show);
+    frames.frame(vec![swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad)], &mut show);
+    let (stepped, rested) = (number.get(), top.get());
+    frames.frame(vec![swipe(-60.0, TouchPhase::Move, MouseWheelSource::Momentum)], &mut show);
+    frames.idle(1, &mut show);
+    assert_ne!(stepped, START, "a swipe over the field steps it");
+    assert_ne!(number.get(), stepped, "the momentum of the field's own swipe steps it on");
+    assert_eq!(top.get(), rested, "the panel rests");
+}
+
+/// A focused number field in a free scope, covered by a floating panel, leaves the wheel to the panel.
+#[trial]
+fn a_free_field_covered_by_a_floating_panel_leaves_it_the_wheel() {
+    use craft_behavior::overlay::{Align, Side};
+    use craft_ui::contract::overlay::{Anchor, Place};
+    use craft_ui::contract::{ContainerProps, Mount, Overlay, Scroll, ShowContainer as _};
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::Block;
+    use craft_ui::text::NumberField;
+    use craft_ui_test_kit::body::Slab;
+    use std::cell::Cell;
+
+    let (number, top, field) = (Cell::new(START), Cell::new(0.0_f32), Cell::new(None));
+    let mut show = |ui: &mut Ui| {
+        with_env(
+            ui,
+            |set| set.wheel = Some(WheelScope::Free),
+            |ui| {
+                let mut value = Some(number.get());
+                let response = NumberField::new("Time", Bind::bound(&mut value)).show(ui).edit.response;
+                number.set(value.unwrap_or(START));
+                field.set(Some((response.id, response.rect)));
+            },
+        );
+        let Some((_, rect)) = field.get() else { return };
+        let above = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 0.0));
+        let overlay = Overlay::floating().place(Place::anchored(Anchor::Rect(above), Side::Below, Align::Start));
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).scroll(Scroll::vertical());
+        Slab::new(props).id_salt("panel").show(ui, |ui, _| {
+            top.set(ui.next_widget_position().y);
+            Block::new(Vec2::new(rect.width(), 5000.0)).show(ui);
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let (id, rect) = field.get().expect("the field showed");
+    request(&frames.ctx, FocusTarget::Id(id));
+    frames.idle(2, &mut show);
+    let before = top.get();
+    frames.frame(vec![pointer::moved(rect.center())], &mut show);
+    frames.frame(vec![pointer::wheel(-40.0)], &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(number.get(), START, "the covered field does not step");
+    assert!(top.get() < before, "the panel scrolls: {before} to {}", top.get());
 }
 
 /// photocraft#19749: a focused number field in a `WheelScope::Bar` scope counts only whole wheel notches and steps

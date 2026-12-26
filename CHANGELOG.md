@@ -1860,6 +1860,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `LayersFooterState::style_enabled`, `true` in `LayersFooterState::new`, greys the footer's layer style (`fx`) button
   when `false`: the button reports disabled and opens no menu. An app that does not set it is unchanged.
 
+### craft-ui-contract, craft-behavior: a focused number field in a free scroll scope lets go of the wheel
+
+- With `WheelScope::Free`, a focused number field steps its value only while the pointer is over it. Elsewhere the wheel
+  goes to what is under the pointer, such as a canvas. `WheelTaker::pointer_scoped` says so to craft-behavior.
+
 ### craft-layers: the Name filter keeps the spaces around its text
 
 - `LayerFilter::shows` with the Name type matches the text as typed, ignoring case: `ink ` no longer lists a layer named

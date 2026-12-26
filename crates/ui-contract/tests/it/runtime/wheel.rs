@@ -402,6 +402,19 @@ fn a_folded_pinch_before_a_release_reads_no_alt_pressed_after_it() {
     assert_eq!((held[0].mods.alt, panel[0].mods.alt), (false, true), "Alt is down after the release: {held:?} and {panel:?}");
 }
 
+/// The end a value control hears when the pointer leaves it in a running gesture carries what the gesture gathered, and
+/// the view that goes on gathers only its own motion.
+#[trial]
+fn the_end_of_a_gesture_the_pointer_left_carries_its_total() {
+    let mut turns = HeldPress::new(true);
+    let (step, _) = turns.turn(vec![pointer::moved(HeldPress::ON), pointer::wheel(-30.0)]);
+    let (next, _) = turns.turn(vec![pointer::wheel(-10.0)]);
+    assert_eq!((step[0].gathered.y, next[0].gathered.y), (-30.0, -40.0), "CONTROL: the control gathers its gesture: {next:?}");
+    let (end, panel) = turns.turn(vec![pointer::moved(HeldPress::BESIDE), pointer::wheel(-5.0)]);
+    assert_eq!((end[0].phase, end[0].scroll.y, end[0].gathered.y), (WheelPhase::End, 0.0, -40.0), "{end:?}");
+    assert_eq!((panel[0].scroll.y, panel[0].gathered.y), (-5.0, -5.0), "the view beside gathers its own motion: {panel:?}");
+}
+
 /// A wheel that leaves a released value control begins a gesture of its own: it gathers only its own motion and holds
 /// only its own modifiers, and the control's end holds none pressed after the release.
 #[trial]
@@ -424,6 +437,7 @@ fn the_wheel_after_a_value_controls_release_begins_its_own_gesture() {
         press.marks.set(false);
         assert_eq!((scrolls(&held), scrolls(&panel)), (vec![-30.0, 0.0], vec![-10.0]), "one pass {one_pass}: a step, its end, and the panel's share");
         assert_eq!((held[1].phase, held[1].held.shift, held[1].held.alt), (WheelPhase::End, true, false), "one pass {one_pass}: {held:?}");
+        assert_eq!(held[1].gathered.y, -30.0, "one pass {one_pass}: the end carries the control's total: {held:?}");
         assert_eq!((panel[0].gathered.y, panel[0].held.shift, panel[0].held.alt), (-10.0, false, true), "one pass {one_pass}: {panel:?}");
         let (_, panel) = press.turn(vec![pointer::wheel(-1.0)]);
         assert_eq!((panel[0].gathered.y, panel[0].modal), (-11.0, false), "one pass {one_pass}: the control's mark stays with it: {panel:?}");

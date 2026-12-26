@@ -131,7 +131,8 @@ pub enum WheelScope {
     /// A value control takes the wheel only while focused or armed; every other taker whenever the pointer is over it.
     #[default]
     Plain,
-    /// A value control that senses the wheel takes it without focus: the sliders of an adjustment dialog.
+    /// A value control that senses the wheel takes it without focus: the sliders of an adjustment dialog. A focused text
+    /// field (a number field) takes it only with the pointer over it.
     Free,
     /// Every taker takes the wheel only while focused or armed: a card in a scrolling overview. Wins over a `Free` set
     /// inside it, so a scroll of the overview never stops on a story's slider.
