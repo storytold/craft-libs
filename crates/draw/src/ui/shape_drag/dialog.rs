@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
-use craft_behavior::Mixed;
+use craft_behavior::{Mixed, Reader};
 use craft_theme::variant::Tone;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, Props as _, Remember as _, Show as _, ShowContainer as _};
@@ -168,9 +168,11 @@ struct Memory {
 ///   storytold/photocraft#13355). Polygon and Star: Sides (3–100) and Star Ratio (1–100 %, default 100); the Polygon
 ///   drag keeps ratio 1. Then "From Center".
 /// - A width or height typed past [`CreateShapeOptions::SIZE`] keeps the nearest end and raises the range alert,
-///   which the app opens from [`take_range_alert`](Self::take_range_alert) (#13358). A size set out of range
-///   through automation shows [`CreateShapeWords::bad_size`] under the fields and disables OK; so does a click
-///   farther than 300,000 px from the origin ([`CreateShapeWords::bad_position`]).
+///   which the app opens from [`take_range_alert`](Self::take_range_alert) (#13358). A typed unit converts
+///   through the document (`3 cm` in a pixel field), and text that is no number brings the last size back and raises
+///   the invalid-entry alert the same way. A size set out of range through automation shows
+///   [`CreateShapeWords::bad_size`] under the fields and disables OK; so does a click farther than 300,000 px from
+///   the origin ([`CreateShapeWords::bad_position`]).
 /// - OK answers [`CreatedShape`] at the click (centred on it with From Center, unrounded) and
 ///   remembers width, height, From Center and the star ratio per kind; Cancel answers nothing and
 ///   remembers nothing.
@@ -184,8 +186,16 @@ pub struct CreateShapeDialog {
     open: bool,
     /// The title of the range alert; the dialog's own title when `None`.
     alert_title: Option<Label>,
-    /// The last range alert a size field raised, with the env it showed in (which words it), until the app takes it.
-    range_alert: Option<(RangeAlert, Env)>,
+    /// The last alert a size field raised, with the env it showed in (which words it), until the app takes it.
+    range_alert: Option<(SizeAlert, Env)>,
+}
+
+/// What a size field says about the text it was left with.
+enum SizeAlert {
+    /// A number past the range: the closest value is in.
+    Range(RangeAlert),
+    /// No number at all: the last valid value is back.
+    Invalid(RangeAlert),
 }
 
 /// The document a dialog without [`CreateShapeOptions::units`] measures in: pixels, with no percent.
@@ -322,12 +332,15 @@ impl CreateShapeDialog {
         self
     }
 
-    /// The range alert of a width or height typed past [`CreateShapeOptions::SIZE`], worded once; `None` until a
-    /// size field raises one, and after it was taken.
+    /// The alert of a width or height typed past [`CreateShapeOptions::SIZE`], or of text there that is no number,
+    /// worded once; `None` until a size field raises one, and after it was taken.
     pub fn take_range_alert(&mut self) -> Option<Alert<'static>> {
         let (alert, env) = self.range_alert.take()?;
         let title = self.alert_title.clone().unwrap_or_else(|| title_of(self.options.kind, &env.words::<CreateShapeWords>()));
-        Some(Alert::range(title, &alert, &env))
+        Some(match alert {
+            SizeAlert::Range(alert) => Alert::range(title, &alert, &env),
+            SizeAlert::Invalid(alert) => Alert::restored(title, &alert, &env),
+        })
     }
 
     /// Puts the kind's remembered values over the opening ones, once, before the first show, OK or set reads them:
@@ -352,32 +365,37 @@ impl CreateShapeDialog {
     }
 }
 
-/// Which size field: `axis` 0 is Width, 1 Height; `zero` where it also takes 0.
-#[derive(Clone, Copy)]
+/// Which size field: `axis` 0 is Width, 1 Height; `zero` where it also takes 0; `reader` reads typed units through
+/// the document, when there is one.
 struct SizeSide {
     axis: usize,
     zero: bool,
+    reader: Option<Reader>,
 }
 
-/// One size field (`axis` 0 is Width, 1 Height) in its unit; sets `size` when the number changed. The range alert
-/// of a typed number past [`CreateShapeOptions::SIZE`]. With `zero` the field also takes 0, and a size between 0 and
-/// 1 px becomes 1 px as below the range.
+/// One size field (`axis` 0 is Width, 1 Height) in its unit; sets `size` when the number changed. The alert of a
+/// typed number past [`CreateShapeOptions::SIZE`] or of text that is no number. With `zero` the field also takes 0,
+/// and a size between 0 and 1 px becomes 1 px as below the range.
 fn size_field(
     ui: &mut Ui,
-    SizeSide { axis, zero }: SizeSide,
+    SizeSide { axis, zero, reader }: SizeSide,
     caption: &Label,
     unit: &mut UnitKind,
     size: &mut (f64, f64),
     document: &GuideUnits,
     entries: &[Entry<UnitKind>],
-) -> Option<RangeAlert> {
+) -> Option<SizeAlert> {
     let extent = extent_of(document, axis);
     let shown = shown_size(document, axis, *unit, *size);
     let (low, high) = (
         document.from_pixels(if zero { 0.0 } else { *CreateShapeOptions::SIZE.start() }, *unit, extent),
         document.from_pixels(*CreateShapeOptions::SIZE.end(), *unit, extent),
     );
-    let mut field = UnitSelect::new(caption.clone(), Bind::given(Some(shown)), Bind::given(*unit), entries).id_salt(("size", axis));
+    let mut field =
+        UnitSelect::new(caption.clone(), Bind::given(Some(shown)), Bind::given(*unit), entries).invalid_entries(true).id_salt(("size", axis));
+    if let Some(reader) = reader {
+        field = field.reader(reader);
+    }
     if let (Some(low), Some(high)) = (low, high) {
         field = field.range(low.min(high)..=low.max(high));
     }
@@ -394,7 +412,7 @@ fn size_field(
             *side = *CreateShapeOptions::SIZE.start();
         }
     }
-    out.out_of_range
+    out.out_of_range.map(SizeAlert::Range).or(out.invalid_entry.map(SizeAlert::Invalid))
 }
 
 /// The pixels a percentage of size field `axis` is of: the document's width or height.
@@ -443,7 +461,7 @@ fn body(
     words: &CreateShapeWords,
     numbers: &Units,
     latest: &RefCell<Option<Memory>>,
-    typed: &mut Option<RangeAlert>,
+    typed: &mut Option<SizeAlert>,
 ) -> bool {
     let document = values.units.unwrap_or_else(pixels_only);
     let entries: Vec<Entry<UnitKind>> = length_units(values).map(|kind| Entry::new(kind, numbers.name(kind))).collect();
@@ -453,7 +471,9 @@ fn body(
         for (axis, caption) in [(0, &width), (1, &height)] {
             Field::new(caption.clone()).show(ui, |ui, _| {
                 let zero = axis == 0 && values.zero_width;
-                if let Some(alert) = size_field(ui, SizeSide { axis, zero }, caption, &mut units[axis], &mut values.size, &document, &entries) {
+                let reader = values.units.map(|d| numbers.document_reader(units[axis], extent_of(&d, axis), d.pixels_per_inch, d.points_per_inch));
+                let side = SizeSide { axis, zero, reader };
+                if let Some(alert) = size_field(ui, side, caption, &mut units[axis], &mut values.size, &document, &entries) {
                     *typed = Some(alert);
                 }
             });
@@ -523,8 +543,8 @@ fn body(
     match answer(values, words, numbers) {
         Ok(shape) => {
             *latest.borrow_mut() = Some(remembered(values, &shape));
-            // A size typed past its range and clamped in this pass keeps the dialog open with its range alert, as
-            // when the size was committed before OK (#4162).
+            // A size typed past its range and clamped in this pass, or text that is no number, keeps the dialog open
+            // with its alert, as when the size was committed before OK (#4162).
             typed.is_none()
         }
         Err(message) => {
@@ -638,7 +658,7 @@ impl StackDialog for CreateShapeDialog {
         let write_key = save_key(self.options.kind);
         let latest = Rc::new(RefCell::new(None::<Memory>));
         let write = Rc::clone(&latest);
-        let mut typed = None::<RangeAlert>;
+        let mut typed = None::<SizeAlert>;
         let CreateShapeDialog { options, units, open, range_alert, .. } = self;
         let shown = FormDialog::new(title, Bind::bound(options))
             .opened(Bind::bound(open))

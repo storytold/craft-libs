@@ -8,7 +8,7 @@ use crate::contract::{
 use crate::runtime::env::{Label, UnitKind, Units};
 use crate::style::{ComponentStyle, StyleCx};
 use crate::text::{NumberField, RangeAlert};
-use craft_behavior::{EditEvents, Flow, Metrics, Mixed, NumberCodec, Proposal, Sense};
+use craft_behavior::{EditEvents, Flow, Metrics, Mixed, NumberCodec, Proposal, Reader, Sense};
 use egui::{Rect, Response, Vec2, pos2};
 use std::ops::{Deref, RangeInclusive};
 
@@ -39,6 +39,10 @@ pub struct UnitSelectOutput {
     /// A typed number the field clamped to its range, in the pass it committed (the number field's own
     /// `out_of_range`): the app shows the range alert.
     pub out_of_range: Option<RangeAlert>,
+    /// Text that is no number, given up in this pass, from a unit select with
+    /// [`invalid_entries`](UnitSelect::invalid_entries) (the number field's own `invalid_entry`): the number is the
+    /// one from before the edit, and the app shows the alert that says so.
+    pub invalid_entry: Option<RangeAlert>,
 }
 
 impl Deref for UnitSelectOutput {
@@ -101,10 +105,20 @@ pub struct UnitSelect<'a> {
     /// ([`NumberCodec::refuse_letters_but_units`]): "12 cm" still types, a `q` never reaches the text. Off by default.
     #[prop]
     refuse_letters: bool,
+    /// The reader of typed text, its numbers in the shown unit, instead of the unit kind's own: for a unit that needs
+    /// the document to convert, as pixels do ("3 cm" in a pixel field, `Units::document_reader`).
+    #[prop]
+    reader: Option<Reader>,
+    /// Text that is no number is reported in [`UnitSelectOutput::invalid_entry`] when Enter or a lost focus gives it
+    /// up ([`NumberField::invalid_entries`]). Off by default.
+    #[prop]
+    invalid_entries: bool,
     /// The unit child's event of this pass, kept from `paint` to `finish`.
     unit_event: EditEvents<UnitKind>,
     /// The number child's range alert of this pass, kept from `paint` to `finish`.
     out_of_range: Option<RangeAlert>,
+    /// The number child's invalid entry of this pass, kept from `paint` to `finish`.
+    invalid_entry: Option<RangeAlert>,
 }
 
 impl<'a> UnitSelect<'a> {
@@ -122,8 +136,11 @@ impl<'a> UnitSelect<'a> {
             edit_target: None,
             refuse_typed_decimal: false,
             refuse_letters: false,
+            reader: None,
+            invalid_entries: false,
             unit_event: EditEvents::new(),
             out_of_range: None,
+            invalid_entry: None,
         }
         .label(label)
     }
@@ -151,9 +168,10 @@ impl<'a> UnitSelect<'a> {
             None => field,
         };
         let field = if self.refuse_typed_decimal { field.refuse_typed_decimal(true) } else { field };
+        let field = if self.invalid_entries { field.invalid_entries() } else { field };
         match kind {
             Some((kind, units)) => {
-                let codec = NumberCodec::new(units.reader(Some(kind)), *kind.decimals().end());
+                let codec = NumberCodec::new(self.reader.clone().unwrap_or_else(|| units.reader(Some(kind))), *kind.decimals().end());
                 let codec = if self.refuse_letters { codec.refuse_letters_but_units() } else { codec };
                 field.codec(codec).step(kind.step())
             }
@@ -219,12 +237,13 @@ impl Component for UnitSelect<'_> {
         let number = ui.child("number", place(number_rect), self.number(group.clone(), shown, kind.map(|kind| (kind, &units))));
         cx.adopt(&number, &start, |value, mine| *mine = *value);
         self.out_of_range = number.out_of_range;
+        self.invalid_entry = number.invalid_entry;
         let select = sized(Select::new(self.select_name(&group), self.unit.reborrowed(), self.units), cx.resolved);
         self.unit_event = ui.child("unit", place(select_rect), select).events;
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> UnitSelectOutput {
-        UnitSelectOutput { edit: cx.edit_response(), unit: self.unit_event, out_of_range: self.out_of_range }
+        UnitSelectOutput { edit: cx.edit_response(), unit: self.unit_event, out_of_range: self.out_of_range, invalid_entry: self.invalid_entry }
     }
 }
 
