@@ -166,6 +166,11 @@ impl Writer<'_> {
                 w.close("w:r");
                 self.rev_close(w, props);
             }
+            // The file the link names stays outside the package: only the link is written.
+            o if o.as_subdocument().is_some_and(|target| !target.is_empty()) => {
+                let id = rels.add(rt::SUB_DOCUMENT, o.as_subdocument().unwrap_or_default(), true);
+                w.empty("w:subDoc", &[("r:id", &id)]);
+            }
             InlineObject::Opaque { format, xml, text } => {
                 if format == "docx" && crate::xml::parse(xml.as_bytes()).is_ok() {
                     w.raw(xml);
