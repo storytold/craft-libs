@@ -59,7 +59,8 @@ stroke_drawings = [
     "stroke-align-inside", "stroke-align-outside", "stroke-cap-butt", "stroke-cap-round",
     "stroke-cap-square", "stroke-join-bevel", "stroke-join-miter", "stroke-join-round", "symmetry-diagonal",
     "symmetry-dual", "symmetry-horizontal", "symmetry-vertical", "sync-lock", "text-align-bottom",
-    "text-align-middle", "text-align-top", "track-lock-open", "track-mic", "track-sync-lock"
+    "text-align-middle", "text-align-top", "text-justify-all", "text-justify-center", "text-justify-left",
+    "text-justify-right", "track-lock-open", "track-mic", "track-sync-lock"
 ]
 
 [[set]]
@@ -2110,6 +2111,26 @@ phosphor = "text-align-middle"  # drawn in Phosphor's style: no match in any set
 name = "text_align_bottom"
 directional = false
 phosphor = "text-align-bottom"  # drawn in Phosphor's style: no match in any set
+
+[[icon]]
+name = "text_justify_left"
+directional = false
+phosphor = "text-justify-left"  # drawn in Phosphor's style: no match in any set
+
+[[icon]]
+name = "text_justify_center"
+directional = false
+phosphor = "text-justify-center"  # drawn in Phosphor's style: no match in any set
+
+[[icon]]
+name = "text_justify_right"
+directional = false
+phosphor = "text-justify-right"  # drawn in Phosphor's style: no match in any set
+
+[[icon]]
+name = "text_justify_all"
+directional = false
+phosphor = "text-justify-all"  # drawn in Phosphor's style: no match in any set
 
 [[icon]]
 name = "ligature"

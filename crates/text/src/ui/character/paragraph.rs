@@ -357,17 +357,17 @@ pub(crate) fn align_toggles(values: &ParagraphValues, words: &ParagraphWords, ve
         .collect()
 }
 
-/// The four justify toggles; in point text, which has no box to fill, they are disabled.
+/// The four justify toggles, whose icons differ in where the last line goes; in point text, which has no box to fill, they are disabled.
 pub(crate) fn justify_toggles(values: &ParagraphValues, words: &ParagraphWords, point_text: bool) -> Vec<Toggle<ParagraphChange>> {
     [
-        (TextAlign::JustifyLeft, &words.justify_left),
-        (TextAlign::JustifyCenter, &words.justify_center),
-        (TextAlign::JustifyRight, &words.justify_right),
-        (TextAlign::JustifyAll, &words.justify_all),
+        (TextAlign::JustifyLeft, "text_justify_left", &words.justify_left),
+        (TextAlign::JustifyCenter, "text_justify_center", &words.justify_center),
+        (TextAlign::JustifyRight, "text_justify_right", &words.justify_right),
+        (TextAlign::JustifyAll, "text_justify_all", &words.justify_all),
     ]
     .into_iter()
-    .map(|(align, name)| {
-        let toggle = Toggle::new(name, "align_justify", Some(values.align == Some(align)), Box::new(move |_| ParagraphChange::Align(align)));
+    .map(|(align, icon, name)| {
+        let toggle = Toggle::new(name, icon, Some(values.align == Some(align)), Box::new(move |_| ParagraphChange::Align(align)));
         if point_text && align.needs_box() { toggle.disabled(&words.justify_needs_box) } else { toggle }
     })
     .collect()
