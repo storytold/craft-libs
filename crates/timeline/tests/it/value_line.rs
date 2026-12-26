@@ -43,6 +43,8 @@ struct Model {
     next: Option<(f64, f64)>,
     /// The host's words for the clip line's level, when it gives them.
     text: Option<String>,
+    /// The curve the host draws in place of the straight segments; empty gives none.
+    trace: Vec<(Tick, f32)>,
 }
 
 impl Model {
@@ -112,6 +114,7 @@ impl TimelineModel for Model {
     fn clip_line(&self, clip: ClipId) -> Option<ValueLineInfo<'_>> {
         (clip == ALPHA && !self.on_track).then(|| {
             let line = ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume").bends(&self.bends);
+            let line = if self.trace.is_empty() { line } else { line.trace(&self.trace) };
             match self.text.as_deref() {
                 Some(text) => line.text(text),
                 None => line,
@@ -149,6 +152,7 @@ fn panel_at(view: TimeView) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) 
         over: None,
         next: None,
         text: None,
+        trace: Vec::new(),
     };
     model.redraw();
     let model = Rc::new(RefCell::new(model));
@@ -326,6 +330,16 @@ fn a_value_line_reads_the_hosts_words_for_its_level() {
     fixture.settle();
     let bent = read(&fixture);
     assert!(bent.value.is_none() && bent.text.is_none(), "a line at no one level reads neither a position nor words: {bent:?}");
+    // the host's trace is the curve drawn: it decides, whatever the control points hold
+    {
+        let mut model = model.borrow_mut();
+        model.keys[0].position = LEVEL;
+        model.redraw();
+        model.trace = vec![(seconds(CLIP_START), LEVEL), (seconds(4.0), LEVEL / 2.0), (seconds(CLIP_END), LEVEL)];
+    }
+    fixture.settle();
+    let curved = read(&fixture);
+    assert!(curved.value.is_none() && curved.text.is_none(), "level points under a curved trace read neither: {curved:?}");
 }
 
 /// A track's line takes a click anywhere in its band while keys are being added (the lane under the clips' name band,

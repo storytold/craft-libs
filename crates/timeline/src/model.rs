@@ -220,7 +220,8 @@ pub struct ValueLineInfo<'a> {
     /// The line's accessible name.
     pub name: Option<&'a str>,
     /// The line's level in the host's words ("-6.0 dB"), which assistive technology reads in place of its 0 to 1
-    /// position while the line stands at one level. `None` reads the position.
+    /// position while the curve drawn ([`ValueLineInfo::trace`], else the points) stands at one level. `None` reads the
+    /// position.
     pub text: Option<&'a str>,
     /// The line's automation key.
     pub key: &'a str,
@@ -295,7 +296,7 @@ impl<'a> ValueLineInfo<'a> {
         self
     }
 
-    /// The line's level in the host's words, read while the line stands at one level.
+    /// The line's level in the host's words, read while the curve drawn stands at one level.
     pub const fn text(mut self, text: &'a str) -> Self {
         self.text = Some(text);
         self

@@ -749,7 +749,8 @@ impl<'a> ValueLine<'a> {
         if let Some(part) = line {
             let node = access.node(part, Role::SLIDER);
             node.name = Name::Text(self.name().to_owned());
-            let mut values = self.info.points.iter().map(|(_, value)| *value);
+            // the curve drawn decides whether the line stands at one level: the host's trace, else the points
+            let mut values = self.info.trace.unwrap_or(self.info.points).iter().map(|(_, value)| *value);
             let first = values.next().filter(|value| value.is_finite());
             let level = first.filter(|first| values.all(|value| value == *first));
             node.numeric = Some(match level {
