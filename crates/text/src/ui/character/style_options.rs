@@ -305,7 +305,7 @@ pub struct TextStyleOptions<'a> {
     page: Option<Label>,
     /// The rows have no include check: every field shows its value and takes input, and an edit alone includes its
     /// attribute, which the app sets with the change. The scale and Language rows show their value too, and report no
-    /// inclusion before a change; a missing language reads as in the Character controls. Emptying the kerning sets
+    /// inclusion before a change; a missing language is a blank field. Emptying the kerning sets
     /// Metrics. The four switches are checkboxes with their names. For a style that always has a value to show, such as
     /// a paragraph style.
     #[prop(flag)]
@@ -723,9 +723,14 @@ impl<'a> TextStyleOptions<'a> {
                         unset_when_emptied(event, attribute, shown, &cw.horizontal_scale, CharacterChange::HorizontalScale)
                     }),
                     StyleAttribute::Language => unchecked_row(ui, columns, |ui| {
-                        let tag = c.language.clone().filter(|tag| shown && !tag.is_empty());
+                        // Without checks a missing language is what the text results in: a blank face, not a mix.
+                        let tag = if unchecked {
+                            Mixed::Same(c.language.clone().unwrap_or_default())
+                        } else {
+                            mixed(c.language.clone().filter(|tag| on && !tag.is_empty()))
+                        };
                         let side = text_side(&cw.language);
-                        let picked = dressed_select_row(ui, &cw.language, side, mixed(tag), &language_entries, CharacterChange::Language, |select| {
+                        let picked = dressed_select_row(ui, &cw.language, side, tag, &language_entries, CharacterChange::Language, |select| {
                             let select = select.sizing(Sizing::FillWidth);
                             // The word greys a row of its own into the list, for a style that leaves the language out.
                             if unchecked { select } else { select.mixed_label(words.no_language.clone()) }

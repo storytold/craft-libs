@@ -802,7 +802,7 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - `TextStyleOptions::unchecked` shows the rows without include checks: every field shows its value and takes input, and
   an edit alone includes its attribute (photocraft#29166).
-  Emptying the kerning there sets Metrics, and a missing language reads as in the Character controls.
+  Emptying the kerning there sets Metrics, and a missing language is a blank field.
 
 ### craft-draw: Space moves the anchor during a Convert Point drag
 
