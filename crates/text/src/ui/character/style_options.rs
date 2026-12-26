@@ -1,6 +1,6 @@
-//! `TextStyleOptions`: the body of the Character Style and Paragraph Style options dialogs, a name and one include
-//! check with a field per row. The exception is the scale and Language rows: they have no check and take input while
-//! the style does not define them.
+//! `TextStyleOptions`: the body of the Character Style and Paragraph Style options dialogs, a name and a field per row,
+//! with an include check on every row but the scale, Language and OpenType rows. Those have no check and take input
+//! while the style does not define them; the OpenType boxes never report [`StyleOptionsChange::Include`].
 
 use std::sync::Arc;
 
@@ -265,11 +265,13 @@ fn shares_line(row: StyleAttribute, next: StyleAttribute) -> bool {
     )
 }
 
-/// The options of a character or paragraph style: a name field, then one include check and field per row of `rows`.
-/// A row that is not included shows the inherited value and takes no input; every length row is in the type unit. The
-/// scale and Language rows are the exception: they have no include check, show a blank field (or "Multiple") instead of
-/// the inherited value while not included, and take input; a value typed or picked there is reported after the change
-/// that includes the attribute. [`unchecked`](Self::unchecked) rows have no include check at all.
+/// The options of a character or paragraph style: a name field, then one field per row of `rows`, with an include
+/// check on every row but the scale, Language and OpenType rows. A row with a check that is not included shows the
+/// inherited value and takes no input; every length row is in the type unit. The scale and Language rows show a blank
+/// field (or "Multiple") instead of the inherited value while not included, and take input; a value typed or picked
+/// there is reported after the change that includes the attribute. The [`StyleAttribute::OpenType`] row has a box per
+/// feature: they always take input, whether or not [`StyleOptionValues::included`] holds the row, and never report
+/// [`StyleOptionsChange::Include`]. [`unchecked`](Self::unchecked) rows have no include check at all.
 #[must_use = "show the editor with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct TextStyleOptions<'a> {
