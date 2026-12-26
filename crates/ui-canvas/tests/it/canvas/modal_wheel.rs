@@ -171,12 +171,13 @@ fn a_canvas_space_with_a_supplied_wheel_share_has_no_claim_token() {
     assert_eq!(read.get(), 1);
 }
 
-/// A canvas reports a rejected claim when a nested scroller owns the diagonal gesture.
+/// A nested scroller owns a diagonal gesture alone: the canvas around it gets no share of it and does not pan.
 #[trial]
-fn a_canvas_cannot_claim_the_horizontal_share_of_a_nested_scrollers_gesture() {
+fn a_canvas_gets_no_share_of_a_nested_scrollers_gesture() {
     let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
     let read = Rc::new(Cell::new(0_u32));
-    let (shown, reads) = (Rc::clone(&view), Rc::clone(&read));
+    let scrolled = Rc::new(Cell::new(0_u32));
+    let (shown, reads, scrolls) = (Rc::clone(&view), Rc::clone(&read), Rc::clone(&scrolled));
     let mut fixture = Fixture::new(move |ui| {
         let mut given = shown.get();
         given.rect = ui.available_rect_before_wrap();
@@ -184,13 +185,12 @@ fn a_canvas_cannot_claim_the_horizontal_share_of_a_nested_scrollers_gesture() {
             let scroller = egui::Id::unique("nested_wheel_scroller");
             let rect = egui::Rect::from_center_size(given.rect.center(), Vec2::splat(200.0));
             craft_ui::testing::wheel::register(ui.ctx(), craft_behavior::WheelTaker::new(scroller, rect).vertical(true).scrolls(true));
-            if let Some(space) = canvas_space(&body.env)
-                && let Some(wheel) = space.wheel()
-            {
-                assert!(wheel.scroll.x != 0.0 && wheel.scroll.y == 0.0, "the canvas receives only horizontal motion");
-                let vertical = craft_ui::testing::wheel::take_share(ui.ctx(), scroller).expect("the nested scroller receives vertical motion");
-                assert!(vertical.scroll.y != 0.0 && vertical.scroll.x == 0.0);
-                assert!(!space.claim_wheel(ui.ctx(), Vec2::ZERO), "the nested scroller owns the gesture");
+            if let Some(vertical) = craft_ui::testing::wheel::take_share(ui.ctx(), scroller) {
+                assert!(vertical.scroll.y != 0.0 && vertical.scroll.x == 0.0, "the nested scroller receives only vertical motion");
+                assert!(craft_ui::runtime::wheel::claim_token(ui.ctx(), scroller).is_some(), "the nested scroller owns the gesture");
+                scrolls.set(scrolls.get() + 1);
+            }
+            if canvas_space(&body.env).and_then(|space| space.wheel()).is_some() {
                 reads.set(reads.get() + 1);
             }
         });
@@ -198,6 +198,7 @@ fn a_canvas_cannot_claim_the_horizontal_share_of_a_nested_scrollers_gesture() {
     });
     fixture.settle();
     fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    let before = view.get();
     let diagonal = || egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: Vec2::new(-20.0, -30.0),
@@ -206,14 +207,15 @@ fn a_canvas_cannot_claim_the_horizontal_share_of_a_nested_scrollers_gesture() {
         source: egui::MouseWheelSource::Wheel,
     };
     fixture.frame(vec![diagonal()]);
-    let first = view.get();
     fixture.frame(vec![diagonal()]);
-    assert_eq!(read.get(), 2, "the canvas receives both horizontal shares");
-    assert!(view.get().center.x > first.center.x, "a rejected claim leaves later horizontal panning enabled");
+    assert_eq!(scrolled.get(), 2, "the nested scroller receives both vertical shares");
+    assert_eq!(read.get(), 0, "the canvas receives no share of the scroller's gesture");
+    assert!(view.get().center.x == before.center.x && view.get().center.y == before.center.y, "the canvas does not pan");
 }
 
+/// The canvas marks the rest of its own wheel gesture modal; a new gesture starts without the mark.
 #[trial]
-fn a_canvas_can_mark_the_horizontal_share_of_a_nested_scrollers_gesture_modal() {
+fn a_canvas_can_mark_its_wheel_gesture_modal() {
     let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
     let read = Rc::new(Cell::new(0_u32));
     let (shown, reads) = (Rc::clone(&view), Rc::clone(&read));
@@ -221,19 +223,10 @@ fn a_canvas_can_mark_the_horizontal_share_of_a_nested_scrollers_gesture_modal() 
         let mut given = shown.get();
         given.rect = ui.available_rect_before_wrap();
         let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |ui, body| {
-            let scroller = egui::Id::unique("modal_nested_wheel_scroller");
-            let rect = egui::Rect::from_center_size(given.rect.center(), Vec2::splat(200.0));
-            craft_ui::testing::wheel::register(ui.ctx(), craft_behavior::WheelTaker::new(scroller, rect).vertical(true).scrolls(true));
             if let Some(space) = canvas_space(&body.env)
                 && let Some(wheel) = space.wheel()
             {
-                let vertical = craft_ui::testing::wheel::take_share(ui.ctx(), scroller).expect("the nested scroller receives vertical motion");
-                assert!(wheel.scroll.x != 0.0 && wheel.scroll.y == 0.0);
-                assert!(vertical.scroll.y != 0.0 && vertical.scroll.x == 0.0);
                 assert_eq!(wheel.modal, reads.get() == 1, "only the rest of the marked gesture is modal");
-                assert_eq!(vertical.modal, wheel.modal, "both shares carry the gesture's modal mark");
-                assert!(!space.claim_wheel(ui.ctx(), Vec2::ZERO), "marking does not let the canvas claim the gesture");
-                assert!(craft_ui::runtime::wheel::claim_token(ui.ctx(), scroller).is_some(), "the nested scroller owns the gesture");
                 if reads.get() == 0 {
                     space.mark_wheel_modal(ui.ctx());
                 }
@@ -253,18 +246,20 @@ fn a_canvas_can_mark_the_horizontal_share_of_a_nested_scrollers_gesture_modal() 
     };
     fixture.frame(vec![diagonal()]);
     fixture.frame(vec![diagonal()]);
-    assert_eq!(read.get(), 2, "the canvas receives both horizontal shares");
+    assert_eq!(read.get(), 2, "the canvas receives both shares");
     fixture.advance(craft_behavior::GESTURE_GAP);
     fixture.frame(vec![diagonal()]);
     assert_eq!(read.get(), 3, "a new gesture starts without the modal mark");
 }
 
+/// A taker under the pointer that the gesture's owner shuts out gets no share, so it cannot mark the gesture modal;
+/// the owner can, during the pass that shared it or after.
 #[trial]
-fn a_non_owner_can_mark_a_gesture_modal_only_during_the_pass_that_shared_it() {
+fn only_the_owner_of_a_gesture_can_mark_it_modal() {
     for device_end in [false, true] {
         for during_pass in [false, true] {
             for mark_owner in [false, true] {
-                let horizontal = egui::Id::unique("horizontal modal recipient");
+                let horizontal = egui::Id::unique("horizontal taker without a share");
                 let scroller = egui::Id::unique("vertical modal owner");
                 let mark = if mark_owner { scroller } else { horizontal };
                 let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::splat(200.0));
@@ -273,13 +268,11 @@ fn a_non_owner_can_mark_a_gesture_modal_only_during_the_pass_that_shared_it() {
                 let mut show = |ui: &mut egui::Ui| {
                     craft_ui::testing::wheel::register(ui.ctx(), craft_behavior::WheelTaker::new(horizontal, rect).horizontal(true));
                     craft_ui::testing::wheel::register(ui.ctx(), craft_behavior::WheelTaker::new(scroller, rect).vertical(true).scrolls(true));
-                    if let Some(share) = craft_ui::testing::wheel::take_share(ui.ctx(), horizontal) {
-                        let vertical = craft_ui::testing::wheel::take_share(ui.ctx(), scroller).expect("the scroller receives vertical motion");
-                        assert!(share.scroll.x != 0.0 && share.scroll.y == 0.0);
+                    assert!(craft_ui::testing::wheel::take_share(ui.ctx(), horizontal).is_none(), "the shut-out taker gets no share");
+                    if let Some(vertical) = craft_ui::testing::wheel::take_share(ui.ctx(), scroller) {
                         assert!(vertical.scroll.y != 0.0 && vertical.scroll.x == 0.0);
-                        assert_eq!(share.modal, vertical.modal);
                         assert!(craft_ui::runtime::wheel::claim_token(ui.ctx(), scroller).is_some(), "the scroller owns the gesture");
-                        last.set(Some(share));
+                        last.set(Some(vertical));
                         if marking.get() {
                             craft_ui::runtime::wheel::mark_modal(ui.ctx(), mark);
                         }
@@ -296,7 +289,7 @@ fn a_non_owner_can_mark_a_gesture_modal_only_during_the_pass_that_shared_it() {
                 frames.still_clock();
                 frames.frame(Vec::new(), &mut show);
                 frames.frame(vec![pointer::moved(rect.center()), event(TouchPhase::Move, egui::MouseWheelSource::Trackpad)], &mut show);
-                assert!(!last.take().expect("the initial diagonal share").modal);
+                assert!(!last.take().expect("the initial share").modal);
                 marking.set(during_pass);
                 let phase = if device_end { TouchPhase::End } else { TouchPhase::Move };
                 frames.frame(vec![event(phase, egui::MouseWheelSource::Trackpad)], &mut show);
@@ -314,7 +307,7 @@ fn a_non_owner_can_mark_a_gesture_modal_only_during_the_pass_that_shared_it() {
                 frames.frame(vec![event(TouchPhase::Move, source)], &mut show);
                 assert_eq!(
                     last.get().expect("the next share of the gesture").modal,
-                    during_pass || mark_owner,
+                    mark_owner,
                     "device End {device_end}, during pass {during_pass}, owner {mark_owner}"
                 );
             }
