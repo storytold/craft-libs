@@ -2,8 +2,10 @@
 
 ## Scanner acquisition
 
-The scanner originates in [PdfCraft's network-scan crate](https://github.com/storytold/pdfcraft/tree/f5dd690224a26786bbde196d8f03739c4460efca/crates/network-scan)
-under MIT OR Apache-2.0.
+The scanner originates in [PdfCraft's network-scan crate](https://github.com/storytold/pdfcraft/tree/f5dd690224a26786bbde196d8f03739c4460efca/crates/network-scan),
+written by LevyBytes. The code is taken under MIT OR Apache-2.0, the same licence as this repository. Both licence texts are in [LICENSE-MIT](LICENSE-MIT) and
+[LICENSE-APACHE](LICENSE-APACHE), which apply to the moved code. [NOTICE](NOTICE) has no entry for
+this code yet.
 
 ## In-app agent window
 
