@@ -1,9 +1,10 @@
 //! Filter Gallery: the stack's session rules, the workspace's undo, and the columns and preview job shown in a
 //! full-window dialog.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use craft_behavior::PixelSize;
@@ -13,9 +14,10 @@ use craft_imaging::ui::filter_gallery::{
     FilterGallerySource, FilterGalleryWorkspace, FilterIndex, FilterTree, FilterTreeLayout, GalleryFilter, GalleryThumb, SessionField,
 };
 use craft_imaging::ui::wide_angle::PreviewDone;
+use craft_theme::Srgba;
 use craft_ui::canvas::{PixelRect, RasterSource};
 use craft_ui::contract::{Bind, Job};
-use craft_ui::dialog::{FullWindowWorkspace as _, WorkspaceCx};
+use craft_ui::dialog::{DrawnColors, FullWindowWorkspace as _, WorkspaceCx};
 use craft_ui::patterns::form_dialogs::{Param, ParamKind};
 use craft_ui::primitives::Revision;
 use craft_ui::primitives::textures::{FakeThumbSource, ThumbSource, ThumbnailOptions, Thumbnails};
@@ -108,6 +110,7 @@ struct Flat {
     catalog: Catalog,
     thumbs: FakeThumbSource<GalleryThumb>,
     done: bool,
+    renders: AtomicUsize,
 }
 
 impl RasterSource for Flat {
@@ -142,6 +145,7 @@ impl FilterGallerySource for Flat {
     }
 
     fn render(&self, _: &[EffectLayer], _: PixelRect, _: f64) -> Job<PreviewDone, String> {
+        self.renders.fetch_add(1, Ordering::Relaxed);
         if self.done {
             Job::new(|_, _| Ok(PreviewDone::new(Duration::from_millis(12))))
         } else {
@@ -158,6 +162,7 @@ struct Rig {
     fixture: Fixture,
     workspace: Rc<RefCell<FilterGalleryWorkspace>>,
     events: Rc<RefCell<Vec<FilterGalleryEvent>>>,
+    source: Arc<Flat>,
 }
 
 /// Shows the workspace through its trait `show`, as a host does, with the open state kept across passes.
@@ -165,16 +170,17 @@ fn rig(session: FilterGallerySession, done: bool) -> Rig {
     let workspace = Rc::new(RefCell::new(FilterGalleryWorkspace::new(FilterGalleryOpen::new(LAYER, "Layer 1", session))));
     let events = Rc::new(RefCell::new(Vec::new()));
     let (shown, sink) = (workspace.clone(), events.clone());
-    let source = Flat { catalog: Catalog, thumbs: FakeThumbSource::new(), done };
+    let source = Arc::new(Flat { catalog: Catalog, thumbs: FakeThumbSource::new(), done, renders: AtomicUsize::new(0) });
+    let shown_source = Arc::clone(&source);
     let mut open = true;
     let mut fixture = Fixture::new(move |ui| {
-        let source: &dyn FilterGallerySource = &source;
+        let source: &dyn FilterGallerySource = &*shown_source;
         let pass = shown.borrow_mut().show(ui, WorkspaceCx::new(source, Bind::bound(&mut open)));
         sink.borrow_mut().extend(pass.events);
     });
     fixture.host(Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).build()));
     fixture.room(WINDOW).settle();
-    Rig { fixture, workspace, events }
+    Rig { fixture, workspace, events, source }
 }
 
 impl Rig {
@@ -203,7 +209,109 @@ fn gallery_undo_by_key_clamps_the_selection_and_reports_select_once() {
     assert_eq!(rig.workspace.borrow().session().effects.len(), 1, "nothing left to undo");
 }
 
-// The app answers a color request by key and `Srgba`: the selected effect's field takes it as one undo step.
+/// A refused list leaves the stack, the selected layer, the zoom, the step Redo goes to and the queued event.
+#[trial]
+fn a_refused_list_leaves_the_stack_and_the_history() {
+    let mut rig = rig(FilterGallerySession::new("cutout", &Catalog), true);
+    let ctx = rig.fixture.ctx().clone();
+    let set = |rig: &Rig, list: &[(&str, serde_json::Value)]| {
+        let list: Vec<_> = list.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect();
+        rig.workspace.borrow_mut().set_json_fields(&ctx, &*rig.source, &list)
+    };
+    let yes = serde_json::json!(true);
+    assert_eq!(set(&rig, &[("add", yes.clone())]), Ok(()));
+    rig.fixture.settle();
+    rig.events.borrow_mut().clear();
+
+    // Equal layers can have different ids, so the ids are compared on their own.
+    let ids = |rig: &Rig| rig.workspace.borrow().session().effects.iter().map(|effect| effect.id).collect::<Vec<_>>();
+    let refuse = |rig: &Rig| {
+        let state = || (ids(rig), rig.workspace.borrow().session().clone(), rig.workspace.borrow().json_fields(&*rig.source));
+        let before = state();
+        let list = [
+            ("filter", serde_json::json!("chalk")),
+            ("add", yes.clone()),
+            ("select", serde_json::json!(0)),
+            ("zoom", serde_json::json!(3.0)),
+            ("noSuchField", yes.clone()),
+        ];
+        let refused = set(rig, &list);
+        assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+        assert_eq!(state(), before);
+    };
+    assert_eq!(set(&rig, &[("filter", serde_json::json!("sponge"))]), Ok(()));
+    let layers = ids(&rig);
+    refuse(&rig);
+    rig.fixture.settle();
+    assert_eq!(rig.events(), [FilterGalleryEvent::Stack(EffectChange::set_filter(1, "sponge"))]);
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(filters(rig.workspace.borrow().session()), ["cutout", "cutout"]);
+    rig.events.borrow_mut().clear();
+
+    let renders = rig.source.renders.load(Ordering::Relaxed);
+    refuse(&rig);
+    rig.fixture.settle();
+    assert_eq!(rig.events(), Vec::new(), "the app hears of no change");
+    assert_eq!(rig.source.renders.load(Ordering::Relaxed), renders, "the refused list requests no preview render");
+    rig.fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+    assert_eq!(filters(rig.workspace.borrow().session()), ["cutout", "sponge"], "Redo still brings back the undone filter");
+    assert_eq!(ids(&rig), layers, "Redo brings back the same layers");
+}
+
+// The app answers a color request by key and `Srgba`: the requesting effect's field takes it as one undo step.
+#[trial]
+fn a_color_reply_follows_its_layer_and_ignores_a_deleted_layer() {
+    let mut rig = rig(FilterGallerySession::new("neon", &Catalog), true);
+    let original = rig.workspace.borrow().session().effects[0].id;
+    let pick_color = |rig: &mut Rig| {
+        let swatch = rig.fixture.by_label("Glow Color").expect("the parameter's swatch");
+        rig.events.borrow_mut().clear();
+        rig.fixture.click(&swatch).settle();
+        let events = rig.events();
+        let requests: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                FilterGalleryEvent::PickColor(request) => Some(request.key.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(requests.len(), 1);
+        requests.into_iter().next().unwrap()
+    };
+    let colors = |rig: &Rig| rig.workspace.borrow().session().effects.iter().map(|effect| effect.fields.color("glowColor")).collect::<Vec<_>>();
+    let default = Some([1.0, 0.0, 0.5]);
+    let first_key = pick_color(&mut rig);
+    let add = rig.fixture.by_label("New effect layer").expect("the stack offers New");
+    rig.fixture.click(&add).settle();
+    let down = rig.fixture.by_label("Move effect layer down").expect("the stack offers Move Down");
+    rig.fixture.click(&down).settle();
+    assert_eq!(rig.workspace.borrow().selected(), 0);
+    assert_eq!(rig.workspace.borrow().session().position(original), Some(1));
+    let second_key = pick_color(&mut rig);
+    assert_ne!(first_key, second_key, "each layer's same parameter has an independent reply key");
+    let color = Srgba::from_rgb_array([0.2, 0.7, 0.9]);
+    let second_color = Srgba::from_rgb_array([0.3, 0.1, 0.6]);
+    rig.workspace.borrow_mut().set_color(&second_key, second_color);
+    rig.workspace.borrow_mut().set_color(&first_key, color);
+    rig.fixture.settle();
+    assert_eq!(colors(&rig), [Some(second_color.to_rgb_array()), Some(color.to_rgb_array())]);
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(colors(&rig), [Some(second_color.to_rgb_array()), default], "one undo restores the original layer's color");
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(colors(&rig), [default, default], "a second undo restores the other layer's color");
+
+    let deleted_key = pick_color(&mut rig);
+    let deleted = rig.workspace.borrow().session().effects[0].id;
+    let delete = rig.fixture.by_label("Delete effect layer").expect("the stack offers Delete");
+    rig.fixture.click(&delete).settle();
+    assert_eq!(rig.workspace.borrow().session().position(deleted), None);
+    assert_eq!(rig.workspace.borrow().session().position(original), Some(0));
+    rig.workspace.borrow_mut().set_color(&deleted_key, color);
+    rig.fixture.settle();
+    assert_eq!(colors(&rig), [default], "the deleted layer's answer must not recolor the survivor");
+    rig.workspace.borrow_mut().set_color("glowColor", color);
+    assert_eq!(colors(&rig), [Some(color.to_rgb_array())], "a plain parameter key still edits the selected layer");
+}
 
 fn host() -> Arc<Host> {
     Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).build())
@@ -227,6 +335,61 @@ fn a_browse_press_in_the_settings_is_reported_once() {
     assert_eq!(requests.borrow().iter().map(|request| request.key.as_str()).collect::<Vec<_>>(), ["texturePath"]);
     fixture.idle(3);
     assert_eq!(requests.borrow().len(), 1, "no later pass reports the press again");
+}
+
+fn paints(shapes: &[egui::Shape], color: Color32) -> bool {
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Rect(rect) => rect.fill == color,
+        egui::Shape::Vec(inner) => paints(inner, color),
+        _ => false,
+    })
+}
+
+// A host's drawn color shows in place of a color row's own while the host gives one, and drawing it reports no change.
+#[trial]
+fn a_drawn_color_shows_in_the_settings_without_changing_the_layer() {
+    let layer = FilterGallerySession::new("neon", &Catalog).effects[0].clone();
+    let stored = Srgba::rgb(1.0, 0.0, 0.5);
+    let printed = Srgba::rgb(0.0, 0.7, 0.3);
+    let drawn: DrawnColors = Arc::new(move |color| if color == stored { printed } else { color });
+    let mapped = Rc::new(Cell::new(true));
+    let show_mapping = Rc::clone(&mapped);
+    let mut fixture = Fixture::new(move |ui| {
+        let index = FilterIndex::of(&Catalog);
+        let parameters = EffectParameters::new(0, &layer, &index);
+        let parameters = if show_mapping.get() { parameters.drawn_colors(&drawn) } else { parameters };
+        assert!(parameters.show(ui).change.is_none(), "drawing a color changes no field");
+    });
+    fixture.host(host());
+    fixture.room(Vec2::new(400.0, 500.0)).settle();
+    assert!(paints(&fixture.frame_shapes(), printed.into()));
+    assert!(!paints(&fixture.frame_shapes(), stored.into()));
+
+    mapped.set(false);
+    fixture.idle(2);
+    assert!(paints(&fixture.frame_shapes(), stored.into()));
+    assert!(!paints(&fixture.frame_shapes(), printed.into()));
+}
+
+// The gallery workspace draws the mapped color in its settings until the host clears the mapping.
+#[trial]
+fn the_gallery_workspace_passes_drawn_colors_to_its_settings() {
+    let mut rig = rig(FilterGallerySession::new("neon", &Catalog), true);
+    let stored = Srgba::rgb(1.0, 0.0, 0.5);
+    let printed = Srgba::rgb(0.0, 0.7, 0.3);
+    let drawn: DrawnColors = Arc::new(move |color| if color == stored { printed } else { color });
+
+    rig.workspace.borrow_mut().drawn_colors(Some(drawn));
+    rig.fixture.idle(2);
+    let shapes = rig.fixture.frame_shapes();
+    assert!(paints(&shapes, printed.into()));
+    assert!(!paints(&shapes, stored.into()));
+
+    rig.workspace.borrow_mut().drawn_colors(None);
+    rig.fixture.idle(2);
+    let shapes = rig.fixture.frame_shapes();
+    assert!(paints(&shapes, stored.into()));
+    assert!(!paints(&shapes, printed.into()));
 }
 
 // Undo restores snapshots with their ids, and the session's counter does not go back with them, so an id is never issued

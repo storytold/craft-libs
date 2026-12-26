@@ -4,7 +4,10 @@
 //! nothing, so the scan reads the resource fork. The fork's layout is Apple's published resource
 //! file format (Inside Macintosh: More Macintosh Toolbox, "Resource Manager").
 
+use std::io;
 use std::path::Path;
+
+use crate::confined::Confinement;
 
 /// Caps on what a (possibly damaged) fork can make the scan read.
 const MAX_FORK: u64 = 256 << 20;
@@ -58,18 +61,25 @@ fn collect<'a>(fork: &'a [u8], fonts: &mut Vec<&'a [u8]>) -> Option<()> {
     Some(())
 }
 
-/// The fonts of the suitcase font at `path`, read from its resource fork; none for a file
-/// without one, and off macOS, the only place such a fork is a part of a file.
+/// The fonts of the suitcase font at `path` ([`check_suitcase`]), read from its resource fork; none off macOS,
+/// the only place such a fork is a part of a file.
 /// A fork past the cap gives the fonts of its first [`MAX_FORK`] bytes, as it always has.
-pub(crate) fn read_fonts(path: &Path) -> Vec<Vec<u8>> {
-    read_fork(path, MAX_FORK).map(|fork| fonts_of(&fork)).unwrap_or_default()
+/// An error when the fork can't be read now, is gone, or was opened outside `confinement`.
+pub(crate) fn read_fonts(path: &Path, confinement: Option<&Confinement>) -> io::Result<Vec<Vec<u8>>> {
+    Ok(scan_fonts(path, confinement)?.0)
+}
+
+/// [`read_fonts`], and the metadata of the opened resource fork: its size, and the times and number of the file it is in.
+pub(crate) fn scan_fonts(path: &Path, confinement: Option<&Confinement>) -> io::Result<(Vec<Vec<u8>>, Option<std::fs::Metadata>)> {
+    let (fork, opened) = read_fork(path, MAX_FORK, confinement)?;
+    Ok((fonts_of(&fork), opened))
 }
 
 /// [`read_fonts`], refusing a whole resource fork (whose size the catalog reports for each face) of more than `max`
 /// bytes, or of more than [`MAX_FORK`], in place of reading its prefix.
-pub(crate) fn read_fonts_within(path: &Path, max: u64) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
+pub(crate) fn read_fonts_within(path: &Path, max: u64, confinement: Option<&Confinement>) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
     let (max, limit) = fork_limits(max);
-    read_fork(path, limit).map_or(Ok(vec![]), |fork| fonts_within(&fork, max))
+    fonts_within(&read_fork(path, limit, confinement)?.0, max)
 }
 
 fn fonts_within(fork: &[u8], max: u64) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
@@ -89,11 +99,44 @@ fn fork_limits(requested: u64) -> (u64, u64) {
     (max, max + 1)
 }
 
+/// The bytes reading the file at `path` holds in memory at most: for a suitcase font its resource fork and the fonts
+/// copied out of it, at most [`MAX_FORK`] each; 0 for any other file, which is read in parts.
+pub(crate) fn read_cost(path: &Path) -> u64 {
+    if is_suitcase(path) { fork_len(path).min(MAX_FORK).saturating_mul(2) } else { 0 }
+}
+
 /// Whether the file at `path` is a suitcase font: nothing in its data fork and something in its
 /// resource fork.
 pub(crate) fn is_suitcase(path: &Path) -> bool {
-    // Off macOS no file has a fork: don't look at every font file twice.
-    cfg!(target_os = "macos") && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0) && fork_len(path) > 0
+    check_suitcase(path).unwrap_or(false)
+}
+
+/// [`is_suitcase`], with an error when the file's data is empty and its resource fork can't be looked at now.
+pub(crate) fn check_suitcase(path: &Path) -> io::Result<bool> {
+    // Off macOS no file has a fork (but in this crate's tests, see `fork_path`): don't look at every font file twice.
+    if !cfg!(any(target_os = "macos", test)) {
+        return Ok(false);
+    }
+    std::fs::metadata(path).map_or(Ok(false), |meta| check_suitcase_of(path, &meta))
+}
+
+/// [`check_suitcase`] of the file at `path` whose metadata is `meta`.
+pub(crate) fn check_suitcase_of(path: &Path, meta: &std::fs::Metadata) -> io::Result<bool> {
+    if meta.is_file() && meta.len() == 0 { has_fork(fork_size(path)) } else { Ok(false) }
+}
+
+/// Whether a file has something in its resource fork, from the fork's length: a file without a fork has nothing,
+/// and any other failure stays an error.
+fn has_fork(size: io::Result<u64>) -> io::Result<bool> {
+    match size {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        size => Ok(size? > 0),
+    }
+}
+
+/// The length of the file's resource fork; 0 when there is none or it can't be looked at.
+pub(crate) fn fork_len(path: &Path) -> u64 {
+    fork_size(path).unwrap_or(0)
 }
 
 #[cfg(target_os = "macos")]
@@ -101,32 +144,62 @@ fn fork_path(path: &Path) -> std::path::PathBuf {
     path.join("..namedfork/rsrc")
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn fork_len(path: &Path) -> u64 {
-    std::fs::metadata(fork_path(path)).map_or(0, |m| m.len())
+/// The tests keep a fork in a file of its own where files have none, so every system runs them.
+#[cfg(all(test, not(target_os = "macos")))]
+fn fork_path(path: &Path) -> std::path::PathBuf {
+    let mut fork = path.as_os_str().to_owned();
+    fork.push(".fork");
+    fork.into()
 }
 
-#[cfg(target_os = "macos")]
-fn read_fork(path: &Path, limit: u64) -> Option<Vec<u8>> {
+/// [`fork_len`], with an error when there is no resource fork or it can't be looked at.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn fork_size(path: &Path) -> io::Result<u64> {
+    std::fs::metadata(fork_path(path)).map(|m| m.len())
+}
+
+/// The first `limit` bytes of the file's resource fork, and the opened fork's metadata after they were read.
+#[cfg(any(target_os = "macos", test))]
+fn read_fork(path: &Path, limit: u64, confinement: Option<&Confinement>) -> io::Result<(Vec<u8>, Option<std::fs::Metadata>)> {
     use std::io::Read;
+    #[cfg(test)]
+    tests::FORK_OPENS.set(tests::FORK_OPENS.get() + 1);
+    let fork_path = fork_path(path);
+    let file = std::fs::File::open(&fork_path)?;
+    if let Some(confinement) = confinement {
+        confinement.check(&file, &fork_path)?;
+    }
     let mut fork = Vec::new();
-    std::fs::File::open(fork_path(path)).ok()?.take(limit).read_to_end(&mut fork).ok()?;
-    Some(fork)
+    (&file).take(limit).read_to_end(&mut fork)?;
+    Ok((fork, file.metadata().ok()))
 }
 
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn fork_len(_: &Path) -> u64 {
-    0
+#[cfg(not(any(target_os = "macos", test)))]
+pub(crate) fn fork_size(_: &Path) -> io::Result<u64> {
+    Ok(0)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn read_fork(_: &Path, _: u64) -> Option<Vec<u8>> {
-    None
+#[cfg(not(any(target_os = "macos", test)))]
+fn read_fork(_: &Path, _: u64, _: Option<&Confinement>) -> io::Result<(Vec<u8>, Option<std::fs::Metadata>)> {
+    Ok((Vec::new(), None))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// How many times this thread has opened a resource fork to read it.
+        pub(crate) static FORK_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Saves a suitcase font holding `fonts` at `path`, in a folder that exists, and gives the size of its resource fork.
+    pub(crate) fn write_suitcase(path: &Path, fonts: &[Vec<u8>]) -> u64 {
+        let fork = fork_of(fonts);
+        std::fs::write(path, b"").unwrap();
+        std::fs::write(fork_path(path), &fork).unwrap();
+        fork.len() as u64
+    }
 
     #[test]
     fn a_fork_read_keeps_the_sentinel_at_the_catalog_cap() {
@@ -137,7 +210,7 @@ mod tests {
 
     /// A resource fork holding `fonts` as `sfnt` resources and one other resource (a `vers`), as
     /// a font utility writes them.
-    fn fork_of(fonts: &[Vec<u8>]) -> Vec<u8> {
+    pub(crate) fn fork_of(fonts: &[Vec<u8>]) -> Vec<u8> {
         let mut data = Vec::new();
         let mut offsets = Vec::new();
         for body in fonts.iter().map(Vec::as_slice).chain([&b"1.0"[..]]) {
@@ -193,6 +266,16 @@ mod tests {
         assert!(matches!(fonts_within(&fork, size - 1), Err(crate::FontFileError::TooLarge { size: s, max }) if s == size && max == size - 1));
         // The legacy read keeps no size check: the fonts of whatever prefix it read.
         assert_eq!(fonts_of(&fork), [font]);
+    }
+
+    #[test]
+    fn a_fork_that_cannot_be_looked_at_is_an_error_and_a_missing_one_is_no_fork() {
+        for kind in [io::ErrorKind::TimedOut, io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
+            assert_eq!(has_fork(Err(kind.into())).unwrap_err().kind(), kind);
+        }
+        assert!(!has_fork(Err(io::ErrorKind::NotFound.into())).unwrap());
+        assert!(!has_fork(Ok(0)).unwrap());
+        assert!(has_fork(Ok(286)).unwrap());
     }
 
     #[test]

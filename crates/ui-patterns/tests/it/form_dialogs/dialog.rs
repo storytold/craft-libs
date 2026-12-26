@@ -5,11 +5,12 @@
 
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, FormControls, Outcome as _, Props as _, Role, SaveKey, Show as _, clicked};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormButtons, FormDialog, HostRequests, HostedParamDialog, HostedReport, NumberUnit, PagerStep, PanePager, Param,
-    ParamDialog, ParamKind, ParamLayout, ParamResult, ParamTab, PreviewState,
+    ParamDialog, ParamKind, ParamLayout, ParamResult, ParamRows, ParamTab, PreviewState,
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::runtime::env::{Label, UnitKind};
@@ -18,7 +19,7 @@ use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::requests::PathKind;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::relations::{above, left_of};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::load::SizedTexture;
 use egui::{Key, Modifiers, TextureId, Vec2, vec2};
 use serde_json::json;
@@ -61,6 +62,46 @@ fn keyed_form(fields: &mut DialogFields) -> ParamDialog<'_> {
         // An extra that stays open reports its action; a closing one accepts (`ParamDialogOutput::accepting_button`).
         .extra_buttons(vec![("extra".into(), FooterButton::new("Extra", DialogRole::Other).stays_open(true))])
         .values(Bind::bound(fields))
+}
+
+const ROW_HINT: &str = "Explains the row";
+const OK_HINT: &str = "Changes the notes";
+const CANCEL_HINT: &str = "Leaves the notes as they are";
+
+fn hinted_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    let options = vec![("up".into(), "Up".into()), ("down".into(), "Down".into())];
+    let rows = vec![
+        Param::new("amount", "Amount", ParamKind::number(Some(0.0), Some(9.0), 1.0, 1.0, 0)).tooltip(ROW_HINT),
+        Param::new("direction", "Direction", ParamKind::choice(options, Some("up".into()))).tooltip(ROW_HINT),
+        Param::new("mute", "Mute", ParamKind::bool(false)).tooltip(ROW_HINT),
+    ];
+    ParamDialog::new("hinted", "Hinted", rows).ok_hint(OK_HINT).cancel_hint(CANCEL_HINT).values(Bind::bound(fields))
+}
+
+/// A row's tooltip reaches the control inside its field, and OK and Cancel take hints of their own: each reports itself
+/// hinted to an agent and shows its text under the pointer.
+#[trial]
+fn a_forms_controls_and_its_buttons_show_their_hints() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "hinted", DialogFields::new(), hinted_form).modeless().held_ok());
+    fixture.idle(4);
+    for (key, hint) in [
+        ("hinted.amount", ROW_HINT),
+        ("hinted.direction", ROW_HINT),
+        ("hinted.mute", ROW_HINT),
+        ("hinted.ok", OK_HINT),
+        ("hinted.cancel", CANCEL_HINT),
+    ] {
+        let tree = fixture.tree();
+        let node = tree.keys().into_iter().find(|node| tree.key_of(*node) == Some(key)).unwrap_or_else(|| panic!("{key} is reported"));
+        assert!(tree.hinted(node), "{key} reports itself hinted");
+        let at = fixture.target(node).expect("the control has bounds").center();
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.advance(DELAY).settle();
+        assert!(fixture.texts().iter().any(|run| run.text == hint), "a rest on {key} shows {hint:?}");
+        fixture.frame(vec![pointer::gone()]).settle();
+    }
 }
 
 #[trial]
@@ -1640,11 +1681,18 @@ fn tint(fields: &mut DialogFields) -> ParamDialog<'_> {
 
 /// Whether any rectangle of `shapes` is filled with `color`.
 fn paints(shapes: &[egui::Shape], color: egui::Color32) -> bool {
-    shapes.iter().any(|shape| match shape {
-        egui::Shape::Rect(rect) => rect.fill == color,
-        egui::Shape::Vec(inner) => paints(inner, color),
-        _ => false,
-    })
+    paint_count(shapes, color) > 0
+}
+
+fn paint_count(shapes: &[egui::Shape], color: egui::Color32) -> usize {
+    shapes
+        .iter()
+        .map(|shape| match shape {
+            egui::Shape::Rect(rect) => usize::from(rect.fill == color),
+            egui::Shape::Vec(inner) => paint_count(inner, color),
+            _ => 0,
+        })
+        .sum()
 }
 
 // A colour the host previews (a child picker's live colour) shows in its row and leaves the dialog's values alone;
@@ -1672,6 +1720,141 @@ fn a_previewed_colour_shows_in_its_row_and_leaves_the_fields() {
     on_dialog(&host, |dialog| dialog.preview_color("tint", None));
     fixture.idle(4);
     assert!(paints(&fixture.frame_shapes(), blue.into()), "ending the preview shows the stored colour again");
+}
+
+// The host's drawn color stands in for a color row's stored and previewed colors, each mapped from the color it
+// stands for, and leaves the dialog's values alone; taking it away draws the stored color again.
+#[trial]
+fn a_color_row_draws_the_hosts_drawn_color() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let (red, blue) = (craft_theme::Srgba::new(1.0, 0.0, 0.0, 1.0), craft_theme::Srgba::new(0.0, 0.0, 1.0, 1.0));
+    let (cyan, yellow) = (craft_theme::Srgba::new(0.0, 1.0, 1.0, 1.0), craft_theme::Srgba::new(1.0, 1.0, 0.0, 1.0));
+    host.borrow_mut().open(HostedParamDialog::new(
+        fixture.ctx(),
+        "tint",
+        DialogFields::from_pairs([("tint", FieldValue::Color([0.0, 0.0, 1.0]))]),
+        tint,
+    ));
+    fixture.idle(10);
+    let before = on_dialog(&host, |dialog| dialog.fields().clone()).expect("the dialog is open");
+
+    host.borrow_mut().drawn_colors(dialog_id("tint"), Some(inverted()));
+    fixture.idle(4);
+    let shapes = fixture.frame_shapes();
+    assert!(paints(&shapes, yellow.into()), "the swatch draws the host's color for the stored blue");
+    assert!(!paints(&shapes, blue.into()), "the stored blue is not drawn");
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().clone()), Some(before.clone()), "the drawn color leaves the fields");
+
+    on_dialog(&host, |dialog| dialog.preview_color("tint", Some(red)));
+    fixture.idle(4);
+    assert!(paints(&fixture.frame_shapes(), cyan.into()), "a previewed red draws the host's color for red");
+
+    host.borrow_mut().drawn_colors(dialog_id("tint"), None);
+    fixture.idle(4);
+    assert!(paints(&fixture.frame_shapes(), red.into()), "without the host's color the previewed red draws as it is");
+
+    on_dialog(&host, |dialog| dialog.preview_color("tint", None));
+    fixture.idle(4);
+    assert!(paints(&fixture.frame_shapes(), blue.into()), "without the host's color the swatch draws the stored blue");
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().clone()), Some(before), "the fields stay as they opened");
+}
+
+// A custom row draws the host's color for each color it passes to `drawn_color`, keeping its opacity, and passes the
+// mapping on to its nested rows; a color it paints without `drawn_color` draws as stored.
+#[trial]
+fn a_custom_row_and_its_nested_rows_draw_the_hosts_drawn_color() {
+    use craft_theme::Srgba;
+
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let blue = Srgba::rgb(0.0, 0.0, 1.0);
+    let green = Srgba::new(0.0, 1.0, 0.0, 0.5);
+    let yellow = Srgba::rgb(1.0, 1.0, 0.0);
+    let magenta = Srgba::new(1.0, 0.0, 1.0, green.a);
+    let initial = DialogFields::from_pairs([
+        ("tint", FieldValue::Color([blue.r, blue.g, blue.b])),
+        ("green", FieldValue::Rgba([green.r, green.g, green.b, green.a])),
+    ]);
+    // Whether the custom row's context held a mapping in its last pass. It starts true, so the first assertion holds
+    // only once a pass without a mapping has run.
+    let mapped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let seen = mapped.clone();
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "custom-tint", initial, move |fields| {
+        let seen = seen.clone();
+        let custom = Param::custom("chips", "Chips", move |ui, fields, cx| {
+            seen.store(cx.drawn_colors().is_some(), std::sync::atomic::Ordering::Relaxed);
+            for key in ["tint", "green"] {
+                let color = Srgba::from_array(fields.rgba(key).expect("the chip has a stored color"));
+                let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::from(cx.drawn_color(color)));
+            }
+            // A chip painted without `drawn_color` keeps the stored color.
+            let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 0.0, egui::Color32::from(blue));
+            let params = [Param::new("tint", "Tint", ParamKind::color(None))];
+            let mut rows = ParamRows::new("Nested", &params, Bind::given(fields.clone()));
+            if let Some(drawn) = cx.drawn_colors() {
+                rows = rows.drawn_colors(drawn);
+            }
+            let shown = rows.show(ui);
+            assert!(shown.values.is_none(), "rendering the nested row leaves its input values unchanged");
+            assert!(!shown.changed && shown.events.is_empty(), "rendering the nested row records no edits");
+            shown.response
+        })
+        .companions(["tint", "green"])
+        .full_width();
+        ParamDialog::new("custom-tint", "Custom tint", vec![custom]).values(Bind::bound(fields))
+    }));
+    fixture.idle(10);
+    let before = on_dialog(&host, |dialog| dialog.fields().clone()).expect("the dialog is open");
+    let id = dialog_id("custom-tint");
+
+    assert!(!mapped.load(std::sync::atomic::Ordering::Relaxed), "the context holds no mapping before the host gives one");
+
+    host.borrow_mut().drawn_colors(id, Some(inverted()));
+    fixture.idle(4);
+    let shapes = fixture.frame_shapes();
+    assert!(mapped.load(std::sync::atomic::Ordering::Relaxed), "the context holds the host's mapping");
+    assert_eq!(paint_count(&shapes, yellow.into()), 2, "the chip and nested row both draw yellow");
+    assert_eq!(paint_count(&shapes, blue.into()), 1, "only the chip painted without drawn_color draws the stored blue");
+    assert!(paints(&shapes, magenta.into()), "the translucent chip keeps its opacity");
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().clone()), Some(before.clone()));
+
+    host.borrow_mut().drawn_colors(id, None);
+    fixture.idle(4);
+    let shapes = fixture.frame_shapes();
+    assert!(!mapped.load(std::sync::atomic::Ordering::Relaxed), "the context holds no mapping once the host clears it");
+    assert_eq!(paint_count(&shapes, blue.into()), 3, "both chips and the nested row draw blue again");
+    assert!(paints(&shapes, green.into()), "the translucent chip draws green again");
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().clone()), Some(before));
+}
+
+/// The drawn color of a test host: each color's inverse, so a drawn color differs from the color it stands for.
+fn inverted() -> craft_ui::dialog::DrawnColors {
+    std::sync::Arc::new(|c: craft_theme::Srgba| craft_theme::Srgba::new(1.0 - c.r, 1.0 - c.g, 1.0 - c.b, 1.0))
+}
+
+// A drawn color the dialog's own build gives shows until the host gives one; the host's `None` then draws the stored
+// color, over the build's.
+#[trial]
+fn the_hosts_drawn_color_replaces_the_builds_own() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let (blue, yellow) = (craft_theme::Srgba::new(0.0, 0.0, 1.0, 1.0), craft_theme::Srgba::new(1.0, 1.0, 0.0, 1.0));
+    host.borrow_mut().open(HostedParamDialog::new(
+        fixture.ctx(),
+        "tint",
+        DialogFields::from_pairs([("tint", FieldValue::Color([0.0, 0.0, 1.0]))]),
+        |fields| tint(fields).drawn_colors(Some(inverted())),
+    ));
+    fixture.idle(10);
+    assert!(paints(&fixture.frame_shapes(), yellow.into()), "the build's drawn color shows before the host gives one");
+
+    host.borrow_mut().drawn_colors(dialog_id("tint"), None);
+    fixture.idle(4);
+    let shapes = fixture.frame_shapes();
+    assert!(paints(&shapes, blue.into()) && !paints(&shapes, yellow.into()), "the host's None draws the stored blue");
 }
 
 // A field the host sets before the dialog's first pass is a change from the values the dialog opened with: Reset
@@ -2249,9 +2432,13 @@ fn a_footer_toggle_takes_input_only_while_all_its_conditions_hold() {
         let rows = vec![
             Param::new("custom", "Custom", ParamKind::bool(false)),
             Param::new("advanced", "Advanced", ParamKind::bool(false)),
+            Param::new("show-grid-control", "Show Grid Control", ParamKind::bool(true)),
+            Param::new("hidden-toggle", "Hidden Toggle", ParamKind::bool(false)).shown(false).in_footer("Still Hidden"),
             Param::new("grid", "Show Grid", ParamKind::bool(false))
                 .enabled_when("custom", true)
                 .and_enabled_when_in("advanced", [true])
+                .visible_when("show-grid-control", true)
+                .on_change(|fields| fields.set("grid-changed", true))
                 .in_footer("Hide Grid"),
         ];
         ParamDialog::new("conditional-grid", "Grid", rows).values(Bind::bound(fields))
@@ -2259,6 +2446,7 @@ fn a_footer_toggle_takes_input_only_while_all_its_conditions_hold() {
     let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "conditional-grid", DialogFields::new(), build));
     let grid = || on_dialog(&host, |dialog| dialog.fields().bool("grid")).flatten();
     fixture.idle(6);
+    assert!(fixture.by_label("Hidden Toggle").is_none());
     assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "custom", json!(true)), Ok(()));
     fixture.idle(6);
     let button = fixture.by_label("Show Grid").expect("the footer button stays visible");
@@ -2278,10 +2466,20 @@ fn a_footer_toggle_takes_input_only_while_all_its_conditions_hold() {
     assert_ne!(grid(), Some(true), "a queued flip is dropped once its condition no longer holds");
 
     assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "advanced", json!(true)), Ok(()));
+    fixture.settle();
+    let button = fixture.by_label("Show Grid").expect("the footer button is visible");
+    fixture.press(&button).release(&button);
+    assert_ne!(grid(), Some(true), "the flip waits for the next pass");
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "show-grid-control", json!(false)), Ok(()));
+    fixture.settle();
+    assert_ne!(grid(), Some(true), "a queued flip is dropped when its footer button becomes hidden");
+    assert!(fixture.by_label("Show Grid").is_none());
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "show-grid-control", json!(true)), Ok(()));
     fixture.idle(6);
     let button = fixture.by_label("Show Grid").expect("the footer button is enabled again");
     fixture.click(&button).idle(6);
     assert_eq!(grid(), Some(true));
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().bool("grid-changed")).flatten(), Some(true));
     assert!(fixture.by_label("Hide Grid").is_some());
 }
 

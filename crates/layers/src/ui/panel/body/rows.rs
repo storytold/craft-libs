@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::super::context::PanelContext;
 use super::super::events::LayerColumn;
-use super::super::row::{EYE, LOCK};
+use super::super::row::{EYE, LOCK, has_cells};
 use super::super::{EyeAlt, Groups, LayerRowLook, Session};
 use crate::ui::filter::LayerFilter;
 use crate::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree, SubRowGroup, sub_row_of};
@@ -190,11 +190,13 @@ impl<T: LayerTree> ItemSource<LayerRowKey<T::Id>> for LayerRows<'_, T> {
 
     fn toggle_enabled(&self, at: usize, column: &ColumnKey) -> bool {
         match &self.model.rows[at].key {
-            LayerRowKey::Layer(id) if *column == LOCK => {
+            LayerRowKey::Layer(id) => {
                 let info = self.tree.info(id);
-                !info.inherited_lock || info.locks.any()
+                // A row without cells has nothing to flip: the columns' keys reach it when it leads.
+                has_cells(&info) && (*column != LOCK || !info.inherited_lock || info.locks.any())
             }
-            _ => true,
+            // Effects and Smart Filter rows have an eye and no lock.
+            _ => *column != LOCK,
         }
     }
 
@@ -252,8 +254,8 @@ fn push_level<T: LayerTree>(walk: &mut Walk<'_, T>, children: Vec<T::Id>, level:
             }
             continue;
         }
-        let at = out.len();
         if shown {
+            // A group whose layers the filter leaves out keeps its disclosure arrow: it is not empty.
             let mut row = leaf(LayerRowKey::Layer(id.clone()), level);
             row.has_children = !below.is_empty();
             let row_has_children = row.has_children;
@@ -267,11 +269,6 @@ fn push_level<T: LayerTree>(walk: &mut Walk<'_, T>, children: Vec<T::Id>, level:
             let inner = Level { shown: level.shown + usize::from(shown), true_depth: level.true_depth + 1 };
             push_level(walk, below, inner, out);
             walk.promoted |= !shown && out.len() > after_sub_rows;
-        }
-        if shown && walk.open_all {
-            // A group with no match inside has nothing to open.
-            out[at].has_children = out.len() > after_sub_rows;
-            out[at].open = out[at].has_children;
         }
     }
 }

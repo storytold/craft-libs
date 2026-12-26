@@ -13,7 +13,7 @@ use craft_cms::convert::CmykConverter;
 use craft_keymap::Mods;
 use craft_theme::Srgba;
 use craft_ui::buttons::{Button, PopupMark};
-use craft_ui::choice::{ChoiceWords, RingWell, Segmented, Swatch, SwatchStyle, paint_ring, paint_ring_edges};
+use craft_ui::choice::{ChoiceWords, RingWell, Segmented, Swatch, SwatchStyle, paint_mixed_ring, paint_mixed_ring_in, paint_ring, paint_ring_edges};
 use craft_ui::contract::{
     Access, Activation, Bind, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Entry, Meta as _, Outcome, Overlay, OverlayUi,
     Overlays as _, Pages, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Validity,
@@ -364,7 +364,7 @@ pub(crate) struct WellLook {
 /// is filled with the surface the well sits on, and the band gets a solid ring's outlines. The No Color diagonal runs
 /// across the whole well, the ring's hole included.
 pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contract::ContentPainter>, well: Rect, paint: &Paint, style: &WellLook) {
-    let rest = StateSet::new(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, 0.0));
+    let rest = still(State::Rest);
     if let (true, Paint::Solid(color)) = (style.ring, paint) {
         paint_ring(&ui.draw(), well, *color, &style.swatch, &rest, style.radius);
         return;
@@ -425,6 +425,22 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
     }
 }
 
+/// The mixed well of `PaintChip` and `SwatchPair` with `ring(true)`: a neutral ring with `mark` in its open middle
+/// ([`paint_mixed_ring`]), or in the part of the middle in `room`, in `state`: `Disabled` for a component that is disabled
+/// and not faded as a whole.
+pub(crate) fn paint_mixed_ring_well(ui: &PaintUi<'_>, well: Rect, mark: MixedMark, room: Option<Rect>, style: &WellLook, state: State) {
+    let (draw, state) = (ui.draw(), still(state));
+    match room {
+        Some(room) => paint_mixed_ring_in(&draw, well, mark, room, &style.swatch, &state, style.radius),
+        None => paint_mixed_ring(&draw, well, mark, &style.swatch, &state, style.radius),
+    }
+}
+
+/// `state` with nothing animated, for a well's outlines: a well shows its paint the same whatever the pointer does.
+fn still(state: State) -> StateSet {
+    StateSet::new(state, Flags::empty(), StateMix::new(0.0, 0.0, 0.0))
+}
+
 /// A paint chip as large as its [`chip_size`](Self::chip_size) (by default a control high and 1.5 times as wide), with the
 /// room of its [`popup_mark`](Self::popup_mark) after it.
 ///
@@ -473,7 +489,8 @@ pub struct PaintChip<'a> {
     popover: bool,
     /// The chip only shows its paint; set with [`display_only`](Self::display_only).
     display_only: bool,
-    /// The chip draws as a stroke ring through the one ring painter.
+    /// The chip draws as a stroke ring through the one ring painter. A mixed paint is a neutral ring with its mark in the
+    /// open middle, so a mixed stroke chip is told apart from a mixed fill chip.
     #[prop]
     ring: bool,
     /// The mark after the well that tells the chip opens more than it shows: [`PopupMark::Menu`] draws the shared
@@ -921,11 +938,15 @@ impl Component for PaintChip<'_> {
             arrow.color = Some(cx.style.arrow_color);
             ui.draw().icon(Rect::from_center_size(mark.center(), vec2(cx.style.arrow, cx.style.arrow)), &arrow);
         }
+        let mut look = cx.style.well_look(self.ring);
         let Some(paint) = cx.value().cloned() else {
-            ui.face(WELL, Swatch::new(cx.resolved.label.to_owned(), Mixed::<Srgba>::Mixed).mixed_mark(self.mixed_mark));
+            if self.ring {
+                paint_mixed_ring_well(ui, well, self.mixed_mark, None, &look, State::Rest);
+            } else {
+                ui.face(WELL, Swatch::new(cx.resolved.label.to_owned(), Mixed::<Srgba>::Mixed).mixed_mark(self.mixed_mark));
+            }
             return;
         };
-        let mut look = cx.style.well_look(self.ring);
         if self.chip_size == PaintChipSize::Swatch {
             // A swatch chip grows with its row: the None diagonal's inset follows the well it is drawn in.
             look.height = well.height();

@@ -91,9 +91,12 @@ pub(crate) fn resample_open(p: &[Point], step: f64) -> Option<(Vec<Point>, f64)>
 fn kernel(sigma: f64) -> Vec<f64> {
     let s = sigma.max(0.3);
     let r = ((3.0 * s).ceil() as i64).max(1);
-    let k: Vec<f64> = (-r..=r).map(|i| (-0.5 * (i as f64 / s).powi(2)).exp()).collect();
+    let mut k: Vec<f64> = (-r..=r).map(|i| (-0.5 * (i as f64 / s).powi(2)).exp()).collect();
     let sum: f64 = k.iter().sum();
-    k.iter().map(|v| v / sum).collect()
+    for weight in &mut k {
+        *weight /= sum;
+    }
+    k
 }
 
 /// Gaussian smoothing of a closed polyline (σ in samples).
@@ -107,10 +110,14 @@ pub(crate) fn smooth_closed(p: &[Point], sigma: f64) -> Vec<Point> {
     (0..n)
         .map(|i| {
             let mut s = Vec2::ZERO;
-            for (j, w) in k.iter().enumerate() {
-                let idx = (i + j as i64 - r).rem_euclid(n) as usize;
+            let mut idx = (i - r).rem_euclid(n) as usize;
+            for w in &k {
                 if let Some(q) = p.get(idx) {
                     s += q.to_vec2() * *w;
+                }
+                idx += 1;
+                if idx == p.len() {
+                    idx = 0;
                 }
             }
             s.to_point()
@@ -170,21 +177,24 @@ pub(crate) fn smooth_pinned(p: &[Point], sigma: f64) -> Vec<Point> {
 }
 
 fn kernel_of_radius(sigma: f64, r: usize) -> Vec<f64> {
-    let k: Vec<f64> = (-(r as i64)..=r as i64).map(|i| (-0.5 * (i as f64 / sigma).powi(2)).exp()).collect();
+    let mut k: Vec<f64> = (-(r as i64)..=r as i64).map(|i| (-0.5 * (i as f64 / sigma).powi(2)).exp()).collect();
     let sum: f64 = k.iter().sum();
-    k.iter().map(|v| v / sum).collect()
+    for weight in &mut k {
+        *weight /= sum;
+    }
+    k
 }
 
 /// Turning angle (degrees) at each point of a closed polyline over a window of `w` samples.
 pub(crate) fn turning(p: &[Point], w: usize) -> Vec<f64> {
+    (0..p.len()).map(|i| turning_at(p, w, i)).collect()
+}
+
+fn turning_at(p: &[Point], w: usize, i: usize) -> f64 {
     let n = p.len();
-    (0..n)
-        .map(|i| {
-            let (Some(&c), Some(&a), Some(&b)) = (p.get(i), p.get((i + n - w % n) % n), p.get((i + w) % n)) else { return 0.0 };
-            let (v1, v2) = (c - a, b - c);
-            (v1.cross(v2)).atan2(v1.dot(v2)).abs().to_degrees()
-        })
-        .collect()
+    let (Some(&c), Some(&a), Some(&b)) = (p.get(i), p.get((i + n - w % n) % n), p.get((i + w) % n)) else { return 0.0 };
+    let (v1, v2) = (c - a, b - c);
+    (v1.cross(v2)).atan2(v1.dot(v2)).abs().to_degrees()
 }
 
 /// Local maxima of the turning angle above `thr` degrees, at least `w` samples apart.
@@ -193,14 +203,22 @@ pub(crate) fn find_corners(p: &[Point], w: usize, thr: f64) -> Vec<usize> {
     if n < 8 || w == 0 {
         return Vec::new();
     }
-    let ang = turning(p, w);
-    let at = |i: usize| ang.get(i % n).copied().unwrap_or(0.0);
+    let last = turning_at(p, w, n - 1);
+    let first = turning_at(p, w, 0);
+    let mut previous = last;
+    let mut current = first;
     let mut idx: Vec<usize> = Vec::new();
     for i in 0..n {
-        let a = at(i);
-        if a >= thr && a >= at(i + n - 1) && a > at(i + 1) && idx.last().is_none_or(|&l| i - l > w) {
+        let next = match i + 1 {
+            j if j == n - 1 => last,
+            j if j == n => first,
+            j => turning_at(p, w, j),
+        };
+        if current >= thr && current >= previous && current > next && idx.last().is_none_or(|&l| i - l > w) {
             idx.push(i);
         }
+        previous = current;
+        current = next;
     }
     if idx.len() > 1
         && let (Some(&f), Some(&l)) = (idx.first(), idx.last())
@@ -367,6 +385,28 @@ pub(crate) fn all_within(a: &[Point], b: &[Point], lim: f64) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn closed_smoothing_matches_wrapped_reference() {
+        for n in [3, 7, 100] {
+            let points: Vec<_> = (0..n).map(|i| Point::new(f64::from(i), f64::from((i * 7) % 11))).collect();
+            for sigma in [0.3, 1.7, 12.0] {
+                let weights = kernel(sigma);
+                let radius = (weights.len() as i64 - 1) / 2;
+                let expected: Vec<_> = (0..points.len())
+                    .map(|i| {
+                        let mut sum = Vec2::ZERO;
+                        for (j, w) in weights.iter().enumerate() {
+                            let index = (i as i64 + j as i64 - radius).rem_euclid(points.len() as i64) as usize;
+                            sum += points[index].to_vec2() * *w;
+                        }
+                        sum.to_point()
+                    })
+                    .collect();
+                assert_eq!(smooth_closed(&points, sigma), expected);
+            }
+        }
+    }
+
     fn circle_pts(n: usize, r: f64) -> Vec<Point> {
         (0..n)
             .map(|i| {
@@ -429,6 +469,51 @@ mod tests {
     #[test]
     fn a_circle_has_no_corners() {
         assert!(find_corners(&circle_pts(500, 20.0), 6, 40.0).is_empty());
+    }
+
+    #[test]
+    fn streamed_corners_match_buffered_peaks_around_the_seam() {
+        let mut points: Vec<_> = (0..48)
+            .map(|i| {
+                let angle = i as f64 * std::f64::consts::TAU / 48.0;
+                let radius = if i % 8 == 0 { 20.0 } else { 10.0 };
+                Point::new(radius * angle.cos(), radius * angle.sin())
+            })
+            .collect();
+        for _ in 0..8 {
+            for w in [1, 3, 8, 48, 51] {
+                let angles = turning(&points, w);
+                let n = angles.len();
+                let mut expected = Vec::new();
+                for i in 0..n {
+                    if angles[i] >= 25.0
+                        && angles[i] >= angles[(i + n - 1) % n]
+                        && angles[i] > angles[(i + 1) % n]
+                        && expected.last().is_none_or(|&previous| i - previous > w)
+                    {
+                        expected.push(i);
+                    }
+                }
+                if expected.len() > 1 && expected[0] + n - expected[expected.len() - 1] <= w {
+                    expected.pop();
+                }
+                assert_eq!(find_corners(&points, w, 25.0), expected);
+            }
+            points.rotate_left(1);
+        }
+    }
+
+    #[test]
+    fn corner_at_the_exact_seam_spacing_is_removed() {
+        let points: Vec<_> = (0..12)
+            .map(|i| {
+                let angle = i as f64 * std::f64::consts::TAU / 12.0;
+                let radius = if i % 5 == 0 { 20.0 } else { 10.0 };
+                Point::new(radius * angle.cos(), radius * angle.sin())
+            })
+            .collect();
+        // Peaks 0, 5 and 10 pass the linear spacing rule. Across the closed seam, 10 is exactly two samples from 0.
+        assert_eq!(find_corners(&points, 2, 25.0), vec![0, 5]);
     }
 
     #[test]

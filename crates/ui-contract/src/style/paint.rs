@@ -2,7 +2,7 @@
 //! read from tokens.
 
 use super::tokens::UiTokens;
-use craft_theme::{Rgba, Stateful};
+use craft_theme::{Rgba, Stateful, contrast_ratio, ensure_contrast, non_text_contrast_min, over, relative_luminance};
 use egui::Color32;
 
 use super::look::StyleColor;
@@ -244,19 +244,13 @@ pub(crate) fn scroll_bar_look(tokens: &UiTokens, rest: super::ScrollBarRest) -> 
     match rest {
         super::ScrollBarRest::Thin => look,
         super::ScrollBarRest::Solid => {
-            // A bar that always shows stays quiet as the docked bar's thumb does, on a tinted track.
-            ScrollBarLook {
-                track: solid_track(tokens),
-                thumb: scroll_bar_look_of(tokens, ScrollBarKind::Docked).thumb,
-                thumb_width: Stateful::new(look.thickness),
-                ..look
-            }
+            ScrollBarLook { track: solid_track(tokens), thumb: solid_thumb(tokens), thumb_width: Stateful::new(look.thickness), ..look }
         }
     }
 }
 
 /// A bar of `kind` at the app's `rest` and `size`: under [`ScrollBarRest::Solid`](super::ScrollBarRest) a docked bar (a
-/// timeline's zoom bar) lies on the same tinted track as a scroll area's bar, so the app's bars share one track.
+/// timeline's zoom bar) has the track and thumb colours of a scroll area's bar, so the app's bars look alike.
 pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: super::ScrollBarRest, size: super::ScrollBarSize) -> ScrollBarLook {
     let mut look = scroll_bar_look_of(tokens, kind);
     if (kind, size) == (ScrollBarKind::Docked, super::ScrollBarSize::Slim) {
@@ -264,7 +258,7 @@ pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: s
         look = ScrollBarLook { thickness, thumb_width: Stateful::new(thickness), ..look };
     }
     match (kind, rest) {
-        (ScrollBarKind::Docked, super::ScrollBarRest::Solid) => ScrollBarLook { track: solid_track(tokens), ..look },
+        (ScrollBarKind::Docked, super::ScrollBarRest::Solid) => ScrollBarLook { track: solid_track(tokens), thumb: solid_thumb(tokens), ..look },
         _ => look,
     }
 }
@@ -273,6 +267,31 @@ pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: s
 /// pointer only the thumb lights; the track stays at rest.
 fn solid_track(tokens: &UiTokens) -> Stateful<StyleColor> {
     Stateful::new(style_color(tokens.color.state.hover))
+}
+
+/// How much more a solid bar's thumb shows on its track under the pointer than at rest, and pressed than under the
+/// pointer, as a factor of its contrast.
+const THUMB_STEP: f64 = 1.2;
+
+/// The thumb on a [`solid_track`] over a panel. At rest it is `line.control_edge`, moved in lightness until it reaches
+/// the theme's non-text minimum: most themes have it close to the hover fill. Under the pointer it is `text.faint` and
+/// pressed `text.muted`, where that shows a [`THUMB_STEP`] more than the state before on the same side of the track;
+/// otherwise the state before, moved that far. In a theme with no room left on that side the move goes to the other
+/// side, or stops at black or white.
+fn solid_thumb(tokens: &UiTokens) -> Stateful<StyleColor> {
+    let c = &tokens.color;
+    let track = over(c.state.hover, c.surface.panel);
+    let shows = |ink: Rgba| contrast_ratio(ink, track);
+    let lighter = |ink: Rgba| relative_luminance(ink) > relative_luminance(track);
+    let stronger = |before: Rgba, ink: Rgba| {
+        let (ink, least) = (over(ink, track), shows(before) * THUMB_STEP);
+        if lighter(ink) == lighter(before) && shows(ink) >= least { ink } else { ensure_contrast(before, track, least) }
+    };
+    let rest = ensure_contrast(over(c.line.control_edge, track), track, non_text_contrast_min(tokens.contrast()));
+    let hover = stronger(rest, c.text.faint);
+    let pressed = stronger(hover, c.text.muted);
+    let rest = style_color(rest);
+    Stateful::new(rest).off(craft_theme::States::new(rest, style_color(hover), style_color(pressed), style_color(c.state.disabled_fill)))
 }
 
 pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> ScrollBarLook {

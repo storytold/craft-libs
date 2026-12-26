@@ -1,16 +1,21 @@
 //! `PropertiesDialog` and `HostedPropertiesDialog`: Reset Panel next to the form's own Reset, and the shown tab and the
 //! values as the fields automation reads and sets.
 
+use craft_host::target::Os;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CanvasGesture, Outcome as _, Show as _, clicked};
 use craft_ui::dialog::{DialogHost, DialogId};
-use craft_ui::patterns::form_dialogs::{DialogFields, HostedPropertiesDialog, Param, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow};
+use craft_ui::patterns::form_dialogs::{
+    DialogFields, FieldValue, HostedPropertiesDialog, Param, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow, SharedRows, TabLayout,
+};
 use craft_ui::runtime::sampler;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Modifiers, Vec2};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Two tabs: Character resets and holds a row without a default (`extra`), a check box and the row it enables;
 /// Paragraph does not reset.
@@ -76,6 +81,189 @@ fn reset_panel_puts_the_shown_tabs_keys_back_to_their_defaults() {
     assert_eq!(values.borrow().number("indent"), Some(0.0), "Alt-Reset puts the other tab's keys back to the opening values");
 }
 
+#[trial]
+fn properties_form_shows_shared_rows_and_reports_extra_button_actions() {
+    // The footer's button order is the platform's.
+    for (os, shared_rows) in
+        [Os::Linux, Os::Mac, Os::Windows].into_iter().flat_map(|os| [SharedRows::Above, SharedRows::Below].map(|shared_rows| (os, shared_rows)))
+    {
+        let fields = Rc::new(RefCell::new(DialogFields::new()));
+        let action = Rc::new(RefCell::new(None));
+        let invalid = Arc::new(AtomicBool::new(true));
+        let accepted = Rc::new(Cell::new(false));
+        let shown = Rc::clone(&fields);
+        let received = Rc::clone(&action);
+        let unparsed = Arc::clone(&invalid);
+        let confirmed = Rc::clone(&accepted);
+        let mut fixture = Fixture::new(move |ui| {
+            let unparsed = Arc::clone(&unparsed);
+            let shared_text = Param::custom("shared-text", "Shared Text", move |ui, _, cx| {
+                cx.unparsed(unparsed.load(Ordering::Relaxed));
+                ui.label("Shared value")
+            });
+            let shared_toggle = Param::new("shared-toggle", "Show Shared Options", ParamKind::bool(false))
+                .visible_when("allow-toggle", true)
+                .on_change(|values| values.set("shared-size", 8.0))
+                .in_footer("Hide Shared Options");
+            let out = PropertiesDialog::new("properties", "Properties", tabs(), Bind::bound(&mut *shown.borrow_mut()))
+                .tab_layout(TabLayout::List)
+                .shared(vec![
+                    PropertyRow::field(Param::number("shared-size", "Shared Size", 6.0, 1.0, 0)),
+                    PropertyRow::field(shared_text),
+                    PropertyRow::field(Param::new("allow-toggle", "Allow Toggle", ParamKind::bool(false))),
+                    PropertyRow::field(Param::new("hidden-toggle", "Hidden Toggle", ParamKind::bool(false)).shown(false).in_footer("Still Hidden")),
+                    PropertyRow::field(shared_toggle),
+                ])
+                .shared_rows(shared_rows)
+                .extra_buttons(vec![("ok".into(), "Refresh Items".into())])
+                .show(ui);
+            if let Some(action) = out.action {
+                received.replace(Some(action));
+            }
+            if out.result.is_some() {
+                confirmed.set(true);
+            }
+        });
+        fixture.os(os);
+        fixture.room(Vec2::new(900.0, 700.0));
+        fixture.settle();
+        assert_eq!(fields.borrow().number("shared-size"), Some(6.0));
+        assert!(fixture.by_label("Shared Size").is_some());
+        assert!(fixture.by_label("Hidden Toggle").is_none());
+        assert!(fixture.by_label("Show Shared Options").is_none());
+        fields.borrow_mut().set("allow-toggle", true);
+        fixture.settle();
+        assert!(fixture.by_label("Show Shared Options").is_some());
+        fields.borrow_mut().set("allow-toggle", false);
+        fixture.settle();
+        assert!(fixture.by_label("Show Shared Options").is_none());
+        fields.borrow_mut().set("allow-toggle", true);
+        fixture.settle();
+        let toggle = fixture.by_label("Show Shared Options").expect("the shared toggle is available in the footer");
+        fixture.click(&toggle).settle();
+        assert_eq!(fields.borrow().bool("shared-toggle"), Some(true));
+        assert_eq!(fields.borrow().number("shared-size"), Some(8.0));
+        assert!(fixture.by_label("Hide Shared Options").is_some());
+        let refresh = fixture.by_label("Refresh Items").expect("the form shows the extra button");
+        fixture.click(&refresh).settle();
+        assert_eq!(action.borrow().as_deref(), Some("ok"));
+        assert!(fixture.by_label("Shared Size").is_some(), "the extra button keeps the form open");
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        assert!(!accepted.get(), "Enter waits while a shared row contains invalid text");
+        invalid.store(false, Ordering::Relaxed);
+        fixture.settle();
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        assert!(accepted.get(), "Enter confirms after shared text parses");
+    }
+}
+
+#[trial]
+fn enter_closes_a_read_only_properties_form_with_extra_buttons() {
+    for ok_enabled in [true, false] {
+        let closed = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&closed);
+        let mut fixture = Fixture::new(move |ui| {
+            if !seen.get() {
+                let out = PropertiesDialog::new("properties", "Properties", tabs(), Bind::given(DialogFields::new()))
+                    .tab_layout(TabLayout::List)
+                    .read_only(true)
+                    .ok_enabled(ok_enabled)
+                    .extra_buttons(vec![("details".into(), "Details".into())])
+                    .show(ui);
+                seen.set(out.closed.is_some());
+            }
+        });
+        fixture.room(Vec2::new(900.0, 700.0));
+        fixture.settle();
+        assert!(fixture.by_label("Details").is_some());
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(closed.get(), ok_enabled, "Enter follows the form's confirmation setting");
+    }
+}
+
+#[trial]
+fn a_hosted_properties_form_reports_footer_actions_and_accepts_shared_fields() {
+    for (layout, hold_answer) in [(TabLayout::List, true), (TabLayout::Strip, false)] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let request_on_release = Arc::new(AtomicBool::new(false));
+        let request = Arc::clone(&request_on_release);
+        let invalid = Arc::new(AtomicBool::new(false));
+        let unparsed = Arc::clone(&invalid);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(Vec2::new(900.0, 700.0));
+        let dialog = HostedPropertiesDialog::new("properties", DialogFields::new(), move |fields| {
+            let row_action = Param::read_only_text("row-action", "Row Action", "Ready").action("run-row", "Run Row Action");
+            let request = Arc::clone(&request);
+            let unparsed = Arc::clone(&unparsed);
+            let shared_action = Param::custom("shared-action", "Shared Action", move |ui, _, cx| {
+                cx.unparsed(unparsed.load(Ordering::Relaxed));
+                if ui.input(|input| input.pointer.any_released()) && request.load(Ordering::Relaxed) {
+                    cx.request_action("refresh");
+                }
+                ui.label("Shared action")
+            });
+            let tabs = vec![
+                PropertiesTab::new("Character", Vec::new()),
+                PropertiesTab::new("Details", vec![PropertyRow::field(Param::number("fixed-size", "Fixed Size", 4.0, 1.0, 0))]).read_only(None),
+            ];
+            PropertiesDialog::new("properties", "Properties", tabs, fields)
+                .tab_layout(layout)
+                .shared(vec![
+                    PropertyRow::field(Param::number("shared-size", "Shared Size", 6.0, 1.0, 0)),
+                    PropertyRow::field(row_action),
+                    PropertyRow::field(shared_action),
+                ])
+                .extra_buttons(vec![("refresh".into(), "Refresh Items".into())])
+        });
+        let id = host.borrow_mut().open(if hold_answer { dialog.held_ok() } else { dialog });
+        fixture.settle();
+        host.borrow_mut().set_json_field(fixture.ctx(), id, "shared-size", json!(9.0)).unwrap();
+        assert_eq!(listed(&host, id)["shared-size"], json!(9.0));
+        assert!(host.borrow_mut().set_json_field(fixture.ctx(), id, "fixed-size", json!(14.0)).is_err());
+        assert_eq!(listed(&host, id)["fixed-size"], json!(4.0));
+        let refresh = fixture.by_label("Refresh Items").expect("the hosted dialog shows the extra button");
+        fixture.click(&refresh).settle();
+        assert_eq!(host.borrow_mut().take_actions(id), [json!("refresh")]);
+        assert!(host.borrow_mut().take_actions(id).is_empty());
+        let row_action = fixture.by_label("Run Row Action").expect("the hosted dialog shows the shared row action");
+        fixture.click(&row_action).settle();
+        assert_eq!(host.borrow_mut().take_actions(id), [json!("run-row")]);
+        request_on_release.store(true, Ordering::Relaxed);
+        fixture.click(&refresh).settle();
+        assert_eq!(host.borrow_mut().take_actions(id), [json!("refresh"), json!("refresh")]);
+        invalid.store(true, Ordering::Relaxed);
+        fixture.settle();
+        assert!(!host.borrow_mut().confirm_by_id(fixture.ctx(), id), "automation waits for valid shared text");
+        invalid.store(false, Ordering::Relaxed);
+        fixture.settle();
+        assert_eq!(host.borrow_mut().confirm_by_id(fixture.ctx(), id), !hold_answer);
+        if hold_answer {
+            let mut host = host.borrow_mut();
+            let dialog = host.get_mut_by_id::<HostedPropertiesDialog>(id).unwrap();
+            assert_eq!(dialog.take_ok().unwrap().number("shared-size"), Some(9.0));
+            host.set_json_field(fixture.ctx(), id, "shared-size", json!(12.0)).unwrap();
+            invalid.store(true, Ordering::Relaxed);
+            host.get_mut_by_id::<HostedPropertiesDialog>(id).unwrap().answer_ok(Ok(()));
+        }
+        fixture.settle();
+        let result = host.borrow_mut().take::<HostedPropertiesDialog>().and_then(|result| result.ok()).unwrap();
+        assert_eq!(result.number("shared-size"), Some(9.0));
+
+        let read_only = HostedPropertiesDialog::new("read-only", DialogFields::new(), move |fields| {
+            let tabs = vec![PropertiesTab::new("Character", Vec::new())];
+            PropertiesDialog::new("read-only", "Properties", tabs, fields)
+                .tab_layout(layout)
+                .read_only(true)
+                .shared(vec![PropertyRow::field(Param::number("shared-size", "Shared Size", 6.0, 1.0, 0))])
+        });
+        let id = host.borrow_mut().open(read_only);
+        fixture.settle();
+        assert!(host.borrow_mut().set_json_field(fixture.ctx(), id, "shared-size", json!(9.0)).is_err());
+        assert_eq!(listed(&host, id)["shared-size"], json!(6.0));
+    }
+}
+
 /// The fields of the open dialog `id`, as automation lists them.
 fn listed(host: &Rc<RefCell<DialogHost>>, id: DialogId) -> Value {
     host.borrow().open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields).unwrap_or(Value::Null)
@@ -115,6 +303,59 @@ fn the_shown_tab_and_the_values_are_json_fields() {
     let preview = fixture.by_label("Preview").expect("the dialog has the Preview check box");
     fixture.click(&preview).idle(4);
     assert_eq!(listed(&host, id).get("preview"), Some(&json!(true)), "the check box writes the field the host lists");
+}
+
+/// A batch whose last field is refused leaves a key without a value absent, a mixed key mixed, and a disabled row, the
+/// shown tab and the Preview check box as they were; the same batch without the refused field applies.
+#[trial]
+fn a_refused_batch_leaves_the_hosted_dialog_as_it_was() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(900.0, 700.0));
+    let ctx = fixture.ctx().clone();
+    let mut fields = DialogFields::new();
+    fields.set("note", "kept");
+    fields.set_mixed("title");
+    let dialog = HostedPropertiesDialog::new("properties", fields, |values| {
+        let mut tabs = tabs();
+        tabs[0].rows.push(PropertyRow::field(Param::new("note", "Note", ParamKind::text("")).enabled_when("locked", true)));
+        PropertiesDialog::new("properties", "Properties", tabs, values)
+    });
+    let id = host.borrow_mut().open(dialog.previews());
+    fixture.idle(10);
+    let marks = || {
+        let host = host.borrow();
+        let fields = host.get_by_id::<HostedPropertiesDialog>(id).expect("the dialog is open").fields();
+        (fields.contains("extra"), fields.is_mixed("title"))
+    };
+
+    let before = listed(&host, id);
+    assert_eq!(marks(), (false, true), "extra opens without a value and title opens mixed");
+    // `note` takes a value only while `locked` is checked, so it can't be set back once `locked` is off again.
+    let mut batch: Vec<(String, Value)> = [
+        ("extra", json!(5.0)),
+        ("title", json!("typed")),
+        ("locked", json!(true)),
+        ("note", json!("written")),
+        ("tab", json!("paragraph")),
+        ("preview", json!(false)),
+        ("noSuchField", json!(1)),
+    ]
+    .into_iter()
+    .map(|(field, value)| (field.to_owned(), value))
+    .collect();
+    assert!(host.borrow_mut().set_json_fields(&ctx, id, &batch).is_err(), "the unknown field refuses the batch");
+    assert_eq!(listed(&host, id), before, "the refused batch changes no listed field");
+    assert_eq!(marks(), (false, true), "extra has no value and title is mixed again");
+
+    batch.pop();
+    assert_eq!(host.borrow_mut().set_json_fields(&ctx, id, &batch), Ok(()), "every other field is taken");
+    let after = listed(&host, id);
+    for (field, value) in &batch {
+        assert_eq!(after.get(field), Some(value), "{field} takes the batch's value: {after}");
+    }
+    assert_eq!(marks(), (true, false), "extra has a value and title is no longer mixed");
 }
 
 #[trial]
@@ -204,4 +445,82 @@ fn a_dialog_over_a_canvas_keeps_it_open_as_a_form_and_as_a_parameter_dialog() {
             .previews()
     };
     assert_eq!(presses_under(covering), 0, "a dialog without a canvas leaves the canvas blocked");
+}
+
+/// Whether any rectangle of `shapes` is filled with `color`.
+fn paints(shapes: &[egui::Shape], color: egui::Color32) -> bool {
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Rect(rect) => rect.fill == color,
+        egui::Shape::Vec(inner) => paints(inner, color),
+        _ => false,
+    })
+}
+
+// The host's drawn color reaches a properties dialog's color rows, both as a form (Preview check box) and as a
+// tabbed parameter dialog, and leaves the values alone.
+#[trial]
+fn a_properties_color_row_draws_the_hosts_drawn_color() {
+    let (blue, yellow) = (craft_theme::Srgba::new(0.0, 0.0, 1.0, 1.0), craft_theme::Srgba::new(1.0, 1.0, 0.0, 1.0));
+    let inverted: craft_ui::dialog::DrawnColors =
+        std::sync::Arc::new(|c: craft_theme::Srgba| craft_theme::Srgba::new(1.0 - c.r, 1.0 - c.g, 1.0 - c.b, 1.0));
+    for previews in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(Vec2::new(900.0, 700.0));
+        let tabs = vec![PropertiesTab::new("Character", vec![PropertyRow::field(Param::new("tint", "Tint", ParamKind::color(None)))])];
+        let opened = DialogFields::from_pairs([("tint", FieldValue::Color([0.0, 0.0, 1.0]))]);
+        let dialog =
+            HostedPropertiesDialog::new("properties", opened, move |values| PropertiesDialog::new("properties", "Properties", tabs.clone(), values));
+        let id = host.borrow_mut().open(if previews { dialog.previews() } else { dialog });
+        fixture.idle(10);
+        assert!(paints(&fixture.frame_shapes(), blue.into()), "the row draws its own blue first (previews: {previews})");
+        let before = listed(&host, id).get("tint").cloned();
+
+        host.borrow_mut().drawn_colors(id, Some(std::sync::Arc::clone(&inverted)));
+        fixture.idle(4);
+        let shapes = fixture.frame_shapes();
+        assert!(paints(&shapes, yellow.into()) && !paints(&shapes, blue.into()), "the row draws the host's color (previews: {previews})");
+        assert_eq!(listed(&host, id).get("tint").cloned(), before, "the drawn color leaves the values (previews: {previews})");
+    }
+}
+
+#[trial]
+fn properties_forms_can_scroll_the_last_field_above_the_footer() {
+    for hold_ok in [false, true] {
+        let mut fields = DialogFields::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let rows = (0..24).map(|n| PropertyRow::field(Param::new(n.to_string(), format!("Option {n}"), ParamKind::bool(false)))).collect();
+            let tabs = vec![PropertiesTab::new("Settings", rows), PropertiesTab::new("Details", Vec::new())];
+            PropertiesDialog::new("options", "Options", tabs, Bind::bound(&mut fields)).collection_body(false).hold_ok(hold_ok).show(ui);
+        });
+        fixture.window(Vec2::new(800.0, 500.0)).idle(6);
+        let viewport = fixture.ctx().viewport_rect();
+        let initial_ok = fixture.by_label("OK").expect("footer button before scrolling");
+        let visible = fixture.platform_tree().bounds_of(initial_ok.node).expect("initial footer bounds");
+        assert!(
+            viewport.contains_rect(initial_ok.rect) && visible.is_positive() && visible.contains_rect(initial_ok.rect),
+            "held={hold_ok}: the footer starts fully visible inside {viewport:?}"
+        );
+        assert!(
+            fixture.by_label("Option 23").is_none_or(|last| {
+                fixture.platform_tree().bounds_of(last.node).is_none_or(|visible| !visible.is_positive() || !visible.contains_rect(last.rect))
+            }),
+            "held={hold_ok}: the last option must start outside the visible body"
+        );
+        let first = fixture.by_label("Option 0").expect("first option").rect;
+        fixture.frame(vec![craft_ui::testing::pointer::moved(first.center())]);
+        for _ in 0..12 {
+            fixture.frame(vec![craft_ui::testing::pointer::wheel(-120.0)]);
+        }
+        fixture.settle();
+        let last = fixture.by_label("Option 23").expect("last option");
+        let ok = fixture.by_label("OK").expect("footer button");
+        for target in [&last, &ok] {
+            let visible = fixture.platform_tree().bounds_of(target.node).expect("platform bounds");
+            assert!(visible.is_positive() && visible.contains_rect(target.rect), "held={hold_ok}: {target:?} must be fully visible: {visible:?}");
+        }
+        assert!(viewport.contains_rect(ok.rect), "held={hold_ok}: footer must stay inside {viewport:?}");
+        assert!(viewport.contains_rect(last.rect) && last.rect.bottom() <= ok.rect.top(), "held={hold_ok}: last option must be above the footer");
+    }
 }

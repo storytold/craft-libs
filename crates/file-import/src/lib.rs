@@ -3,6 +3,7 @@
 //! Applications own only the mapping from these generic results into their document models and
 //! product-specific placement options. Format detection, supported import capabilities, reader
 //! selection, unit normalization, and raster codec dispatch live here.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use kurbo::{Affine, BezPath, PathEl, Point};
 
@@ -177,6 +178,8 @@ pub struct RasterImage {
     pub height: u32,
     /// Straight-alpha RGBA pixels, row-major.
     pub rgba: Vec<u8>,
+    /// Embedded physical resolution in dots per inch `(x_dpi, y_dpi)`, when present.
+    pub dpi: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -507,7 +510,13 @@ pub fn render_pdf_page(bytes: &[u8], page: usize, dpi: f64, limits: Limits) -> R
         craft_pdf::raster::render(page, &craft_pdf::raster::RenderCache::new(), &craft_pdf::interpret::InterpreterSettings::default(), &options)
             .map_err(|error| Error::Decode(error.to_string()))?;
     // Opaque over the white background, so premultiplied and straight alpha agree.
-    Ok(RasterImage { format: ImportFormat::Pdf, width: raster.width, height: raster.height, rgba: raster.bytes().to_vec() })
+    Ok(RasterImage {
+        format: ImportFormat::Pdf,
+        width: raster.width,
+        height: raster.height,
+        rgba: raster.bytes().to_vec(),
+        dpi: Some((dpi as f32, dpi as f32)),
+    })
 }
 
 fn import_pdf(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<Imported, Error> {
@@ -566,7 +575,7 @@ fn import_eps(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<Impo
 }
 
 fn import_raster(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<Imported, Error> {
-    let rgba = craft_raster_codecs::common::decode_rgba(
+    let (rgba, dpi) = craft_raster_codecs::common::decode_rgba_with_dpi(
         bytes,
         craft_raster_codecs::common::DecodeLimits {
             max_file_bytes: limits.max_input_bytes,
@@ -578,7 +587,7 @@ fn import_raster(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<I
     )
     .map_err(|error| Error::Decode(error.to_string()))?;
     let (width, height) = rgba.dimensions();
-    Ok(Imported::Raster(RasterImage { format, width, height, rgba: rgba.into_raw() }))
+    Ok(Imported::Raster(RasterImage { format, width, height, rgba: rgba.into_raw(), dpi }))
 }
 
 fn path_is_finite(path: &BezPath) -> bool {
