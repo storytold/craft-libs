@@ -790,6 +790,10 @@ fn parse_timecode_with_negative_policy(
         let (sec, fr) = (sec.saturating_add(fr / base), fr % base);
         let (m, sec) = (m.saturating_add(sec / 60), sec % 60);
         let (h, m) = (h.saturating_add(m / 60), m % 60);
+        // A carry can land on a skipped label (`00;00;59;30` is `00;01;00;00`): the time typed is
+        // past the last frame before it, so it is the first frame after it, `00;01;00;02`.
+        let drop = df_params(rate).0;
+        let fr = if m % 10 != 0 && sec == 0 && fr < drop { drop } else { fr };
         fields_to_frames(h, m, sec, fr, rate, true)
     } else {
         h.saturating_mul(3600).saturating_add(m.saturating_mul(60)).saturating_add(sec).saturating_mul(base).saturating_add(fr)

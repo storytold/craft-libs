@@ -13,6 +13,14 @@ fn overflowing_drop_frame_fields_carry_before_counting() {
         let f = parse_timecode_relative(typed, df, true, 0).unwrap();
         assert_eq!((f, format_timecode_frames(f, df, true)), (parse_timecode_relative(label, df, true, 0).unwrap(), label.to_string()), "{typed}");
     }
+    // A carry onto a skipped label (`00;01;00;00`) reads as the first frame after it.
+    let cases = [("00;00;59;30", "00;01;00;02"), ("00;00;60;00", "00;01;00;02"), ("0059;30", "00;01;00;02"), ("01;00;59;31", "01;01;00;02")];
+    for (typed, label) in cases {
+        let f = parse_timecode_relative(typed, df, true, 0).unwrap();
+        assert_eq!((f, format_timecode_frames(f, df, true)), (parse_timecode_relative(label, df, true, 0).unwrap(), label.to_string()), "{typed}");
+    }
+    let f = parse_timecode_relative("00;00;59;60", FrameRate::FPS_59_94, true, 0).unwrap();
+    assert_eq!(format_timecode_frames(f, FrameRate::FPS_59_94, true), "00;01;00;04");
     assert_eq!(parse_timecode_relative("00:00:00:90", FrameRate::FPS_25, false, 0).unwrap(), 90);
     assert_eq!(parse_timecode_relative("00:00:00:90", df, false, 0).unwrap(), 90);
 }
