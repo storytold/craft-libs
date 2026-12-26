@@ -216,6 +216,10 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         self.sizing(comp.props(Internal::new())).fills_width()
     }
 
+    fn takes_given_width(&self, comp: &C, place: &Env) -> bool {
+        self.takes_given_width_in(comp.props(Internal::new()), place)
+    }
+
     fn fills_width_only(&self, comp: &C) -> bool {
         self.sizing(comp.props(Internal::new())) == Sizing::FillWidth
     }

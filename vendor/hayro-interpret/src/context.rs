@@ -287,6 +287,7 @@ pub(crate) struct TextClip {
 pub(crate) struct StreamState {
     floor: usize,
     text_clip: TextClip,
+    in_text_object: bool,
 }
 
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
@@ -294,6 +295,9 @@ pub struct Context<'a> {
     states: Vec<State<'a>>,
     /// Pending glyph outlines belong to a text object and are outside the `q/Q` state stack.
     pub(crate) text_clip: TextClip,
+    /// Craft patch (text operators): the current content has begun a text object that hasn't
+    /// ended.
+    pub(crate) in_text_object: bool,
     path: BezPath,
     sub_path_start: Point,
     last_point: Point,
@@ -396,6 +400,7 @@ impl<'a> Context<'a> {
             clip: None,
             bbox: vec![bbox],
             text_clip: TextClip::default(),
+            in_text_object: false,
             path: BezPath::new(),
             interpreter_cache: cache.clone(),
             ocg_state,
@@ -666,6 +671,7 @@ impl<'a> Context<'a> {
         StreamState {
             floor: std::mem::replace(&mut self.stream_floor, depth),
             text_clip: std::mem::take(&mut self.text_clip),
+            in_text_object: std::mem::take(&mut self.in_text_object),
         }
     }
 
@@ -673,6 +679,7 @@ impl<'a> Context<'a> {
     pub(crate) fn leave_stream(&mut self, outer: StreamState) {
         self.stream_floor = outer.floor;
         self.text_clip = outer.text_clip;
+        self.in_text_object = outer.in_text_object;
     }
 
     /// PdfCraft patch (68): every `q` of the current content stream has been matched, so a `Q`

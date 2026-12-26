@@ -75,7 +75,8 @@ impl HelpCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct HelpLink {
-    /// The command id the row runs (`help.discord`).
+    /// The command id the row runs (`help.discord`). It is none of the ids of [`HelpCommand::command_id`], whose rows
+    /// an app could not tell the link from.
     pub id: String,
     /// The row's label, translated by the app ("Join the ArtCraft Discord…").
     pub label: String,

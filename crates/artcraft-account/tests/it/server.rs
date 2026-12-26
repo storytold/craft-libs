@@ -1,6 +1,7 @@
 //! A small HTTP server on a free port of this computer. It records every request.
+use craft_testkit::port::ReservedPort;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -41,11 +42,14 @@ pub struct Server {
     requests: Arc<Mutex<Vec<Recorded>>>,
     listening: Arc<AtomicBool>,
     listener: Arc<Mutex<Option<JoinHandle<()>>>>,
+    /// Keeps the number of the port from other programs after the address is closed.
+    _port: ReservedPort,
 }
 
 impl Server {
     pub fn start(answer: impl Fn(&Recorded) -> Reply + Send + Sync + 'static) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = ReservedPort::new().unwrap();
+        let listener = port.listen().unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let (log, answer) = (Arc::clone(&requests), Arc::new(answer));
@@ -60,10 +64,11 @@ impl Server {
                 std::thread::spawn(move || serve(stream, &*answer, &log));
             }
         });
-        Self { url, requests, listening, listener: Arc::new(Mutex::new(Some(listener))) }
+        Self { url, requests, listening, listener: Arc::new(Mutex::new(Some(listener))), _port: port }
     }
 
-    /// Closes the address for new connections. An answer that is being given still arrives.
+    /// Closes the address for new connections, and nothing else listens on it while the server lives. An answer that is
+    /// being given still arrives.
     pub fn closer(&self) -> impl Fn() + Send + Sync + 'static {
         let host = self.url.trim_start_matches("http://").to_owned();
         let (listening, listener) = (Arc::clone(&self.listening), Arc::clone(&self.listener));
@@ -86,11 +91,11 @@ impl Server {
         self.requests.lock().unwrap().len()
     }
 
-    /// An address nothing listens on.
-    pub fn dead_url() -> String {
+    /// A closed server: nothing listens on its address while it lives.
+    pub fn closed() -> Self {
         let server = Self::start(|_| Reply::Raw(Vec::new()));
         server.closer()();
-        server.url
+        server
     }
 }
 

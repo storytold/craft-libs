@@ -16,7 +16,8 @@ use pgp::types::{KeyDetails, Password, S2kParams, SecretParams, StringToKey, Tag
 use crate::Error;
 use crate::armour::{self, Kind};
 use crate::keys::{
-    Budget, Fingerprint, MAX_CHECKS_PER_CALL, MAX_KEY_BYTES, MAX_REVOCATION_CHECKS, PublicKey, is_self, malformed, packet_tags, packets, usable,
+    Budget, Fingerprint, MARKER, MAX_CHECKS_PER_CALL, MAX_KEY_BYTES, MAX_REVOCATION_CHECKS, PADDING, PUBLIC_SUBKEY, PublicKey, SIGNATURE,
+    USER_ATTRIBUTE, USER_ID, is_self, malformed, packet_tags, packets, usable_revocation,
 };
 
 /// How many packets a secret key may be made of.
@@ -24,14 +25,8 @@ const MAX_PACKETS: usize = 4_096;
 /// The packet tags of a secret key and a secret subkey (RFC 9580 §5.5.1.3, §5.5.1.4).
 const SECRET_KEY: u8 = 5;
 const SECRET_SUBKEY: u8 = 7;
-/// The tags of the other packets of a key, and of those that are passed over in one (§5).
-const SIGNATURE: u8 = 2;
-const MARKER: u8 = 10;
+/// The tag of a trust packet (§5.10).
 const TRUST: u8 = 12;
-const USER_ID: u8 = 13;
-const PUBLIC_SUBKEY: u8 = 14;
-const USER_ATTRIBUTE: u8 = 17;
-const PADDING: u8 = 21;
 /// The most secret parts (the primary key and its subkeys) a key to import may have: each is
 /// tried with an empty passphrase, which costs a key derivation.
 pub const MAX_SECRET_PARTS: usize = 16;
@@ -95,7 +90,8 @@ impl SigningKind {
 /// [`Error::TooLarge`] past the size of any key or past [`MAX_SECRET_PARTS`];
 /// [`Error::SeveralKeys`] when the file holds more than one key (two armour blocks, two secret
 /// key packets, or anything after the key's packets): the whole file is what is kept, so the
-/// key checked must be all there is in it.
+/// key checked must be all there is in it. A revocation by another key, one the key names as its
+/// Revocation Key included, is passed over (see [`PublicKey`]).
 pub fn read(bytes: &[u8]) -> Result<SecretKeyInfo, Error> {
     if bytes.windows(15).filter(|w| *w == b"-----BEGIN PGP ").nth(1).is_some() {
         return Err(Error::SeveralKeys);
@@ -161,7 +157,7 @@ fn revocation_left_out(block: &[u8], signatures: usize, key: &SignedSecretKey) -
     fn count(sigs: &[Signature], typ: SignatureType, checks: impl Fn(&Signature) -> bool) -> usize {
         sigs.iter().filter(|s| s.typ() == Some(typ) && checks(s)).count()
     }
-    let own = |s: &Signature| is_self(s, primary) && usable(s);
+    let own = |s: &Signature| is_self(s, primary) && usable_revocation(s);
     let details = &key.details;
     let mut counted = count(&details.revocation_signatures, KeyRevocation, |s| own(s) && s.verify_key(primary).is_ok());
     // One after the primary key revokes a signature on the key alone (§5.2.1.15): it says nothing

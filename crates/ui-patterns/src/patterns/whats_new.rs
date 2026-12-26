@@ -32,24 +32,26 @@ use crate::buttons::{Button, IconButton, Link};
 use crate::choice::{Checkbox, Switch};
 use crate::contract::{Bind, CommandSet, Gap, LeastWidth, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use crate::dialog::Dialog;
-use crate::display::{Badge, Picture, PictureSize, Shade, Text};
+use crate::display::{Badge, EmptyFace, Picture, PictureSize, Text};
 use crate::layout_components::{Row, Stack};
 use crate::list::{ThumbAspect, ThumbSize};
+use crate::primitives::{ContentPainterCx, PaintShape, StrokeWidth};
 use crate::runtime::commands::CommandState;
 use crate::runtime::env::Env;
 use crate::runtime::memory::{SaveKey, key_salt, saved_value, set_saved_value};
 use crate::runtime::open::{OpenRequest, request_open};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
-use crate::sections::{DialogRole, FooterButton};
+use crate::sections::{DialogRole, FooterButton, HeaderStrength, Section};
 use crate::style::TypeRole;
 use craft_behavior::IconId;
 use craft_theme::Mode;
 use craft_theme::variant::{Emphasis, Tone, Variant};
-use egui::{ColorImage, Context, Ui, ViewportId};
+use egui::{Color32, ColorImage, Context, CornerRadius, Rangef, Ui, ViewportId};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fmt;
+use std::panic::RefUnwindSafe;
 use std::sync::Arc;
 
 craft_ui::words! {
@@ -93,15 +95,17 @@ fn dot_off_key() -> SaveKey {
     SaveKey::new("craft_ui.whats_new_dot_off")
 }
 
-/// Whether unread entries put a dot on the button: the user's setting, on until they turn it off. The dialog has a
-/// check box for it; an app can show it in its own settings too.
+/// Whether unread entries put a dot on the icon button: the user's setting, on until they turn it off. The dialog has a
+/// check box for it; an app can show it in its own settings too. The labelled button's count does not depend on it.
 pub fn dot_enabled(ctx: &Context) -> bool {
     !saved_value::<bool>(ctx, &dot_off_key())
 }
 
 /// Sets [`dot_enabled`]. It is stored with the app's settings. Call it from inside a frame: before the first one the
-/// settings are not loaded and nothing is stored. A change asks for a frame, for which the app publishes the command's
-/// state again.
+/// settings are not loaded, so a change holds for this run only and the stored value is not read. A call that repeats
+/// the value [`dot_enabled`] gives does nothing: turning the dot on before the first frame, when it is on by default,
+/// leaves the stored value to load with that frame. A change asks for a frame, for which the app publishes the
+/// command's state again.
 pub fn set_dot_enabled(ctx: &Context, on: bool) {
     if on == dot_enabled(ctx) {
         return;
@@ -122,6 +126,7 @@ pub struct WhatsNewPicture {
 enum Art {
     Svg(&'static [u8]),
     Image(Arc<ColorImage>),
+    Decoded(Arc<dyn Fn() -> Arc<ColorImage> + Send + Sync + RefUnwindSafe>),
 }
 
 impl WhatsNewPicture {
@@ -136,6 +141,13 @@ impl WhatsNewPicture {
         WhatsNewPicture { light: Art::Image(image), dark: None }
     }
 
+    /// The picture `decode` gives, for a long list: it is called when the entry scrolls into view, for the theme in use,
+    /// and again after the texture was dropped or for another size. As with [`image`](Self::image), an entry's picture
+    /// stays the same while the app runs.
+    pub fn decoded(decode: impl Fn() -> Arc<ColorImage> + Send + Sync + RefUnwindSafe + 'static) -> Self {
+        WhatsNewPicture { light: Art::Decoded(Arc::new(decode)), dark: None }
+    }
+
     /// The picture for dark themes, in place of this one.
     #[must_use]
     pub fn dark(mut self, dark: WhatsNewPicture) -> Self {
@@ -143,18 +155,73 @@ impl WhatsNewPicture {
         self
     }
 
-    fn show(&self, ui: &mut Ui, id: &str) {
+    /// Shows the picture of the entry `id`. One that is not `in_view` takes its room without asking for its image.
+    fn show(&self, ui: &mut Ui, id: &str, in_view: bool) {
         let dark = Env::of(ui).view().mode() == Mode::Dark;
         let (art, in_dark) = match &self.dark {
             Some(art) if dark => (art, true),
             _ => (&self.light, false),
         };
+        let key = key_salt(&("craft_ui.whats_new", id, in_dark));
         let picture = match art {
             Art::Svg(svg) => Picture::svg("", svg),
-            Art::Image(image) => Picture::new("", key_salt(&("craft_ui.whats_new", id, in_dark)), || ColorImage::clone(image)),
+            Art::Image(image) => Picture::sized("", key, |side| reduced(image, side)),
+            Art::Decoded(decode) => Picture::sized("", key, |side| reduced(&decode(), side)),
         };
-        picture.extent(PictureSize::Thumb(ThumbSize::Large)).aspect(ThumbAspect::new(3, 2)).show(ui);
+        let picture = if in_view { picture } else { picture.empty_face(EmptyFace::Waiting) };
+        // A picture of the interface can have the dialog's own background: the frame shows where it ends.
+        let frame = |cx: &ContentPainterCx, rect| {
+            cx.with_draw(|draw| {
+                let line = draw.role(|colors| colors.line.frame);
+                draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Thin, line);
+            });
+        };
+        picture.extent(PictureSize::Sample(ThumbSize::Large)).aspect(ThumbAspect::new(3, 2)).over(frame).show(ui);
     }
+}
+
+/// `image` reduced to the size it is drawn at in a 3:2 slot `side` pixels wide, each pixel the average of the area it
+/// covers: a texture has no mipmaps, so one drawn much smaller than it is would lose thin lines. An image that is not
+/// larger stays as it is.
+fn reduced(image: &ColorImage, side: usize) -> ColorImage {
+    let [width, height] = image.size;
+    let scale = (side as f32 / width as f32).min(side as f32 / 1.5 / height as f32);
+    if !(scale > 0.0 && scale < 1.0) || image.pixels.len() != width * height {
+        return image.clone();
+    }
+    let to = |length: usize| ((length as f32 * scale).round() as usize).max(1);
+    let (across, down) = (spans(width, to(width)), spans(height, to(height)));
+    let mut pixels = Vec::with_capacity(across.len() * down.len());
+    for rows in &down {
+        for columns in &across {
+            let (mut sum, mut area) = ([0.0_f32; 4], 0.0_f32);
+            for &(y, tall) in rows {
+                for &(x, wide) in columns {
+                    let part = tall * wide;
+                    for (total, channel) in sum.iter_mut().zip(image.pixels[y * width + x].to_array()) {
+                        *total += f32::from(channel) * part;
+                    }
+                    area += part;
+                }
+            }
+            // The channels are premultiplied, so a transparent pixel adds nothing to the color.
+            let [r, g, b, a] = sum.map(|total| (total / area).round() as u8);
+            pixels.push(Color32::from_rgba_premultiplied(r, g, b, a));
+        }
+    }
+    ColorImage::new([across.len(), down.len()], pixels)
+}
+
+/// For each of `to` equal parts of a line of `from` pixels, the pixels it covers and how much of each.
+fn spans(from: usize, to: usize) -> Vec<Vec<(usize, f32)>> {
+    let step = from as f32 / to as f32;
+    (0..to)
+        .map(|part| {
+            let (start, end) = (part as f32 * step, (part + 1) as f32 * step);
+            let covered = |at: &usize| end.min((at + 1) as f32) - start.max(*at as f32);
+            (start as usize..from.min(end.ceil() as usize)).map(|at| (at, covered(&at))).filter(|(_, share)| *share > 0.0).collect()
+        })
+        .collect()
 }
 
 impl fmt::Debug for WhatsNewPicture {
@@ -171,6 +238,7 @@ pub struct WhatsNewEntry {
     name: String,
     line: String,
     picture: WhatsNewPicture,
+    section: Option<String>,
 }
 
 impl WhatsNewEntry {
@@ -178,7 +246,15 @@ impl WhatsNewEntry {
     /// every release and language: the list keeps it to know the entry was seen, and the dialog's output names the entry
     /// by it.
     pub fn new(id: impl Into<Arc<str>>, name: impl Into<String>, line: impl Into<String>, picture: WhatsNewPicture) -> Self {
-        WhatsNewEntry { id: id.into(), name: name.into(), line: line.into(), picture }
+        WhatsNewEntry { id: id.into(), name: name.into(), line: line.into(), picture, section: None }
+    }
+
+    /// Puts the entry under the heading `title`, in the user's language. Entries with the same heading that follow one
+    /// another stand under one, so a long list keeps the entries of a section together.
+    #[must_use]
+    pub fn section(mut self, title: impl Into<String>) -> Self {
+        self.section = Some(title.into());
+        self
     }
 
     /// The entry's id.
@@ -268,8 +344,9 @@ impl WhatsNew {
     }
 
     /// Marks every entry seen. The dialog does this when it shows; an app calls it in a frame of its first run, when
-    /// every feature is new to the user and none is news. Before the first frame the settings are not loaded and
-    /// nothing is stored. A change asks for a frame, for which the app publishes the command's state again.
+    /// every feature is new to the user and none is news. Before the first frame the settings are not loaded, so a call
+    /// then holds for this run only: nothing is stored, and the stored ids are not read. A change asks for a frame, for
+    /// which the app publishes the command's state again.
     pub fn mark_seen(&self, ctx: &Context) {
         if self.unread(ctx) == 0 {
             return;
@@ -283,9 +360,9 @@ impl WhatsNew {
         ctx.request_repaint();
     }
 
-    /// The state of [`WhatsNewCommand::Open`] for the app to publish each frame: enabled while there are entries, and,
-    /// while some are unread and [`dot_enabled`] is on, marked with a dot whose description gives their number in the
-    /// language of the root scope.
+    /// The state of [`WhatsNewCommand::Open`] for the app to publish each frame: enabled while there are entries. While
+    /// some are unread, its description gives their number in the language of the root scope, and it is marked with a dot
+    /// when [`dot_enabled`] is on.
     ///
     /// Before the first frame the settings are not loaded, so the state has no dot, and it asks for a second frame, for
     /// which the app publishes the state again.
@@ -297,19 +374,18 @@ impl WhatsNew {
             }
             return state;
         }
-        match self.told(ctx) {
-            Some(unread) if dot_enabled(ctx) => state.marked(true).hint(unread),
-            _ => state,
+        match self.told(ctx, &Env::of_root(ctx)) {
+            // The hint stands with the dot off too: a memoized view that shows the labelled button's count runs again
+            // when the state of the button's command changes, and by nothing else the count changes with.
+            Some(unread) => state.marked(dot_enabled(ctx)).hint(unread),
+            None => state,
         }
     }
 
-    /// The number of unread entries in words, `None` while there are none.
-    fn told(&self, ctx: &Context) -> Option<String> {
+    /// The number of unread entries in the words of `env`, `None` while there are none.
+    fn told(&self, ctx: &Context, env: &Env) -> Option<String> {
         let unread = self.unread(ctx) as u64;
-        (unread > 0).then(|| {
-            let env = Env::of_root(ctx);
-            env.words::<WhatsNewWords>().unread.text(unread, &env.format().integer(unread))
-        })
+        (unread > 0).then(|| env.words::<WhatsNewWords>().unread.text(unread, &env.format().integer(unread)))
     }
 }
 
@@ -341,7 +417,7 @@ impl<'a> WhatsNewButton<'a> {
             IconButton::command(IconId::new("bell"), WhatsNewCommand::Open).show(ui);
             return;
         }
-        let unread = self.whats_new.told(ui.ctx());
+        let unread = self.whats_new.told(ui.ctx(), &Env::of(ui));
         Row::new().show(ui, |ui, _| {
             Button::command(WhatsNewCommand::Open).show(ui);
             if let Some(unread) = &unread {
@@ -372,8 +448,10 @@ pub struct WhatsNewOutput {
 type SettingFn<'a> = Box<dyn Fn(&str) -> Option<bool> + 'a>;
 
 /// The What's New list: for each entry its picture, its name (with a New badge the first time it is shown), its line
-/// and Show Me, and a Turn On switch for an entry with a setting. The list scrolls when it is taller than its room; the
-/// check box for the dot and the link to the release notes stay in the footer.
+/// and Show Me. An entry with a setting also has a badge that says whether the setting is on and a Turn On switch. The
+/// pictures have the shape 3:2 and the height of the theme's large sample (`size.thumb.sample.lg`). The list scrolls
+/// when it is taller than its room; the check box for the dot and the link to the release notes stay in the footer. A
+/// heading stands over the entries of a section ([`WhatsNewEntry::section`]).
 ///
 /// It leaves the app usable behind it. Showing it marks every entry seen; the badges stay until it closes. Without
 /// entries it does not show.
@@ -414,11 +492,12 @@ impl<'a> WhatsNewDialog<'a> {
         let mut dialog = Dialog::new(words.title.clone())
             .automation_key("whatsNew")
             .modeless()
-            .least_width(LeastWidth::ListDialog)
+            // The width a page of two columns needs: a picture, and a line of text of a comfortable length beside it.
+            .least_width(LeastWidth::Points(env.tokens.size.dialog.columns.round() as u16))
             .close_on_enter(true)
             .buttons([close])
             .footer(|ui, _| {
-                Row::new().fill_width().gap(Gap::Item).center_line().wrap(true).show(ui, |ui, _| {
+                Row::new().fill_width().gap(Gap::Section).center_line().wrap(true).show(ui, |ui, _| {
                     let before = dot_enabled(ui.ctx());
                     let mut dot = before;
                     Checkbox::new(Bind::bound(&mut dot)).label(words.show_dot.clone()).show(ui);
@@ -439,7 +518,7 @@ impl<'a> WhatsNewDialog<'a> {
         let shown = Cell::new(false);
         let out = RefCell::new(WhatsNewOutput::default());
         let result = dialog.show(ui, |ui, cx| {
-            // A sizing or measuring run keeps no memory, so the badges would be lost if it marked the entries seen.
+            // A sizing or measuring run shows the user nothing.
             if !ui.is_sizing_pass() && crate::runtime::measure::effect(ui.ctx(), "whats_new_seen") {
                 shown.set(true);
             }
@@ -451,10 +530,27 @@ impl<'a> WhatsNewDialog<'a> {
                 }
             }
             let fresh = fresh.0.clone();
+            let show_all = |ui: &mut Ui, entries: &[WhatsNewEntry]| {
+                Stack::new().gap(Gap::Section).fill_width().show(ui, |ui, _| {
+                    for entry in entries {
+                        let on = settings.as_ref().and_then(|setting| setting(&entry.id));
+                        show_entry(ui, entry, fresh.contains(&entry.id), on, &words, &out);
+                    }
+                });
+            };
             Stack::new().gap(Gap::Section).fill_width().show(ui, |ui, _| {
-                for entry in &whats_new.entries {
-                    let on = settings.as_ref().and_then(|setting| setting(&entry.id));
-                    show_entry(ui, entry, fresh.contains(&entry.id), on, &words, &out);
+                for (at, entries) in whats_new.entries.chunk_by(|a, b| a.section == b.section).enumerate() {
+                    let Some((first, title)) = entries.first().and_then(|first| Some((first, first.section.clone()?))) else {
+                        show_all(ui, entries);
+                        continue;
+                    };
+                    let mut section =
+                        Section::fixed(title).strength(HeaderStrength::Heading).header_gap(Gap::Section).id_salt(("section", &first.id));
+                    if at == 0 {
+                        // The dialog's own title row ends in a rule.
+                        section = section.quiet_header();
+                    }
+                    section.show(ui, |ui, _| show_all(ui, entries));
                 }
             });
             if out.borrow().show_me.is_some() {
@@ -470,19 +566,28 @@ impl<'a> WhatsNewDialog<'a> {
     }
 }
 
-/// One entry: the picture at the start edge, and beside it the name, the line and the controls.
+/// One entry: the picture at the start edge, and beside it the name with its badges, the line and the controls.
 fn show_entry(ui: &mut Ui, entry: &WhatsNewEntry, fresh: bool, setting: Option<bool>, words: &WhatsNewWords, out: &RefCell<WhatsNewOutput>) {
-    Row::new().gap(Gap::Item).fill_width().id_salt(&entry.id).label(entry.name.clone()).show(ui, |ui, _| {
-        entry.picture.show(ui, &entry.id);
+    // The picture starts where the row does. One out of view is not decoded; one a picture's height from it is, so it
+    // is there when it scrolls in.
+    let height = Env::of(ui).tokens.size.thumb.sample.lg;
+    let (top, view) = (ui.cursor().min.y, ui.clip_rect().y_range().expand(height));
+    let in_view = view.intersects(Rangef::new(top, top + height));
+    Row::new().gap(Gap::Section).fill_width().id_salt(&entry.id).label(entry.name.clone()).show(ui, |ui, _| {
+        entry.picture.show(ui, &entry.id, in_view);
         Stack::new().fill_width().show(ui, |ui, _| {
             Row::new().fill_width().wrap(true).show(ui, |ui, _| {
                 Text::new(entry.name.clone()).role(TypeRole::BodyStrong).show(ui);
                 if fresh {
                     new_badge(words.new.clone()).show(ui);
                 }
+                if let Some(on) = setting {
+                    let state = if on { words.on.clone() } else { words.off.clone() };
+                    Badge::new(state).variant(Variant::look(Emphasis::Soft, Tone::Neutral)).show(ui);
+                }
             });
             Text::new(entry.line.clone()).show(ui);
-            Row::new().fill_width().wrap(true).show(ui, |ui, _| {
+            Row::new().gap(Gap::Item).fill_width().wrap(true).show(ui, |ui, _| {
                 let name = words.show_me_name.fill(&[("name", &entry.name)]);
                 if clicked(&Button::new(name).painted(words.show_me.clone()).show(ui)) {
                     out.borrow_mut().show_me = Some(Arc::clone(&entry.id));
@@ -493,7 +598,6 @@ fn show_entry(ui: &mut Ui, entry: &WhatsNewEntry, fresh: bool, setting: Option<b
                     if on != before {
                         out.borrow_mut().set = Some((Arc::clone(&entry.id), on));
                     }
-                    Text::new(if before { words.on.clone() } else { words.off.clone() }).shade(Shade::Muted).show(ui);
                 }
             });
         });

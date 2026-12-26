@@ -326,7 +326,8 @@ fn a_computer_without_a_connection_has_not_failed_to_make_it_private() {
     studio.advance(&id).unwrap();
     let id = studio.write(json!({ "stage": "saved", "job": "needle_job", "media": "needle_media", "file": "/none.png", "id": id.as_str() }));
     // The account is known for a minute, and the connection is gone.
-    let mut config = AccountConfig::new(Server::dead_url());
+    let closed = Server::closed();
+    let mut config = AccountConfig::new(closed.url.as_str());
     config.clock = studio.clock.clone();
     let offline = ArtCraftAccount::new(config).unwrap().generator(&session(), &studio.records);
     let error = offline.make_private(&id, &CancelToken::new()).unwrap_err();

@@ -9,7 +9,8 @@ use crate::contract::{
 };
 use crate::primitives::{Draw, HAlign, PaintShape, PaintSlot, StrokeWidth, TextRun};
 use crate::style::{
-    ComponentStyle, Corners, DataColor, Flags, HandleLook, RuleKind, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TypeRole,
+    ComponentStyle, Corners, DataColor, Flags, HandleLook, RuleKind, State, StateMix, StateSet, Stateful, StyleColor, StyleCx, SurfaceKind,
+    SurfaceLook, TypeRole,
 };
 use craft_behavior::{CursorIcon, HitLevel, HitPriority, HitShape, Insets, Metrics, PartKey, PointerButton, PressPhase, PressState, Sense};
 use craft_theme::{Opacity, Rgba};
@@ -353,14 +354,15 @@ impl<E: 'static> Node<'_, E> {
     }
 
     /// Paints the edge of a failed node, one weight wider than a selected one's and winning over it, or the selected
-    /// edge, which is clear at rest.
+    /// edge, which is clear at rest. A disabled node keeps its selected edge.
     fn paint_mark(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>) {
         let (rect, style) = (cx.rect, cx.style);
         let edge = if self.dot { PaintShape::Circle(rect.center(), rect.width() / 2.0) } else { PaintShape::Rect(rect, style.surface.radius) };
         if self.failed {
             draw.stroke(&edge, StrokeWidth::Thick, style.dimmed.map_or(style.failed, |dimmed| dimmed.failed));
         } else {
-            draw.stroke(&edge, StrokeWidth::Medium, cx.resolve(&style.ring));
+            let ring = StateSet::new(State::Rest, cx.state().flags, StateMix::REST).resolve(&style.ring);
+            draw.stroke(&edge, StrokeWidth::Medium, ring);
         }
     }
 

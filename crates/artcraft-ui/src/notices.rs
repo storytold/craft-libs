@@ -2,7 +2,7 @@
 
 use craft_theme::variant::Tone;
 use craft_ui::contract::{Props as _, Show as _};
-use craft_ui::display::{Shade, Text};
+use craft_ui::display::Shade;
 use craft_ui::notices::NoticeAction;
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::env::{Env, Label, WordRows, WordSet as _, WordsOverride, with_env};
@@ -13,7 +13,9 @@ use craft_ui::runtime::overlay::covered_by_modal;
 use craft_ui::style::TypeRole;
 use egui::{Id, Ui};
 
-use crate::account::{Account, AccountAction, AccountName, Balance, SignedIn, SignedOut, WebPage, credits_text, last_balance_text, one_ending};
+use crate::account::{
+    Account, AccountAction, AccountName, Balance, SignedIn, SignedOut, WebPage, credits_text, last_balance_text, one_ending, text_in_own_direction,
+};
 use crate::generate::{CreditNews, CreditNewsKind, PanelMemory, Reach};
 use crate::look::{card, with_flat_cards};
 use crate::words::ArtCraftWords;
@@ -551,7 +553,7 @@ impl AccountNotices {
         // Credits go to the account the website is signed in to, so its name stands above the button that buys them.
         if let Some(signed_in) = account.signed_in().filter(|_| actions.contains(&BUY)) {
             let check = one_ending(&words.check_website_short.fill(&[("name", &signed_in.name.short())]));
-            notice = notice.content(Text::new(check).role(TypeRole::Label).shade(Shade::Muted), |_| ());
+            notice = notice.content(text_in_own_direction(&env, check).role(TypeRole::Label).shade(Shade::Muted), |_| ());
         }
         // While the app reads, the button that asks for a reading says so. It keeps its place and the focus, so nothing
         // moves under the pointer, and a press asks for no second reading.

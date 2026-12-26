@@ -3,20 +3,22 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use craft_host::{AppInfo, Host};
+use craft_theme::{Contrast, Mode};
 use craft_ui::buttons::IconButton;
-use craft_ui::contract::{Bind, Role};
+use craft_ui::contract::{Bind, MemoView, Role};
 use craft_ui::patterns::whats_new::{
     WhatsNew, WhatsNewButton, WhatsNewCommand, WhatsNewDialog, WhatsNewEntry, WhatsNewError, WhatsNewPicture, dot_enabled, set_dot_enabled,
 };
 use craft_ui::runtime::commands::{CommandState, resolve};
-use craft_ui::runtime::env::{Direction, Scale};
+use craft_ui::runtime::env::{Direction, Scale, Words, WordsOverride, with_env};
 use craft_ui::runtime::memory::{SaveKey, saved_value};
 use craft_ui::runtime::open::OpenRequest;
-use craft_ui::testing::{Fixture, Target, trial};
-use egui::{Context, Key, Modifiers, vec2};
+use craft_ui::style::StyleCx;
+use craft_ui::testing::{Fixture, Target, pointer, trial};
+use egui::{Color32, ColorImage, Context, ImageData, Key, Modifiers, Ui, vec2};
 
 const NOTES: &str = "https://example.org/notes";
 const PICTURE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3 2"><rect width="3" height="2" fill="#3b6fd8"/></svg>"##;
@@ -56,15 +58,22 @@ fn rig(whats_new: WhatsNew) -> Rig {
             on.set(to);
         }
     });
-    fixture.window(vec2(900.0, 800.0)).idle(30);
-    Rig { fixture, open, list, setting, shown }
+    fixture.window(vec2(900.0, 800.0));
+    let mut rig = Rig { fixture, open, list, setting, shown };
+    rig.settle();
+    rig
 }
 
 impl Rig {
+    /// Frames until the dialog's fade has ended and its layout stands.
+    fn settle(&mut self) {
+        self.fixture.idle(3).advance(1.0).idle(3);
+    }
+
     /// Opens or closes the dialog and waits for it.
     fn set_open(&mut self, on: bool) {
         self.open.set(on);
-        self.fixture.idle(30);
+        self.settle();
     }
 
     /// How many New badges show.
@@ -173,9 +182,9 @@ fn what_was_seen_and_the_dot_setting_are_stored() {
     assert!(!dot_enabled(last.ctx()) && !marked_state(last.ctx(), &later));
 }
 
-/// Whether the state `list` gives for the command under `ctx` has the dot.
+/// Whether the state `list`, with one entry unread, gives for the command under `ctx` has the dot.
 fn marked_state(ctx: &Context, list: &WhatsNew) -> bool {
-    list.command_state(ctx) != CommandState::new().enabled(true)
+    list.command_state(ctx) == CommandState::new().enabled(true).marked(true).hint("1 new feature")
 }
 
 #[trial]
@@ -197,6 +206,37 @@ fn the_labelled_button_counts_unread_entries_in_words() {
     assert!(fixture.by_label("1 new feature").is_none());
 }
 
+/// A memoized view replays what it showed until something it read changes. The count is read from the saved settings,
+/// which no view is run for, so it follows the state of the button's command, with the dot on or off.
+#[trial]
+fn a_memoized_view_drops_the_count_once_the_entries_are_seen() {
+    for dot in [true, false] {
+        let whats_new = list(&["a"]);
+        let mut fixture = Fixture::new(|ui| {
+            let _ = MemoView::new("start", (), |_: &mut (), ui: &mut Ui| WhatsNewButton::new(&list(&["a"])).labelled().show(ui)).show(ui);
+        });
+        fixture.room(vec2(400.0, 100.0)).idle(2);
+        set_dot_enabled(fixture.ctx(), dot);
+        assert_eq!(marked(&mut fixture, &whats_new), dot);
+        fixture.idle(4);
+        assert!(fixture.by_label("1 new feature").is_some(), "dot on: {dot}");
+        whats_new.mark_seen(fixture.ctx());
+        assert!(!marked(&mut fixture, &whats_new));
+        assert!(fixture.by_label("1 new feature").is_none(), "dot on: {dot}");
+    }
+}
+
+#[trial]
+fn the_count_is_in_the_words_of_the_scope_the_button_stands_in() {
+    let whats_new = list(&["a", "b"]);
+    let words = Arc::new(Words::english().with_plural(|_, n, _, other| (other == "{n} new features").then(|| format!("{n} neue Funktionen"))));
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(ui, |scope| scope.words = Some(WordsOverride::Replace(words.clone())), |ui| WhatsNewButton::new(&whats_new).labelled().show(ui));
+    });
+    fixture.room(vec2(400.0, 100.0)).idle(2);
+    assert!(fixture.by_label("2 neue Funktionen").is_some());
+}
+
 #[trial]
 fn an_app_without_entries_shows_nothing() {
     let mut rig = rig(WhatsNew::default());
@@ -215,7 +255,8 @@ fn an_app_without_entries_shows_nothing() {
 fn show_me_reports_its_entry_and_closes_the_list() {
     let mut rig = rig(list(&["a", "b"]));
     let show_me = rig.labelled("Show Me: Feature b");
-    rig.fixture.click(&show_me).idle(30);
+    rig.fixture.click(&show_me);
+    rig.settle();
     assert_eq!(*rig.shown.borrow(), [Arc::from("b")]);
     assert!(!rig.open.get(), "the list is out of the way of what it shows");
 }
@@ -231,7 +272,8 @@ fn the_keyboard_reaches_show_me() {
         rig.fixture.key(Key::Tab, Modifiers::NONE).idle(2);
     }
     assert_eq!(rig.fixture.tree().focused_key(), show_me, "Tab reaches the button");
-    rig.fixture.key(Key::Space, Modifiers::NONE).idle(30);
+    rig.fixture.key(Key::Space, Modifiers::NONE);
+    rig.settle();
     assert_eq!(*rig.shown.borrow(), [Arc::from("a")]);
 }
 
@@ -248,6 +290,128 @@ fn turn_on_says_the_setting_is_off_and_sets_it() {
     assert!(rig.setting.get(), "the app was told to turn it on");
     assert!(rig.fixture.by_label("On").is_some() && rig.fixture.by_label("Off").is_none());
     assert!(rig.open.get() && rig.shown.borrow().is_empty(), "the list stays open and shows nothing else");
+}
+
+/// The badge stands beside the name, so Show Me and Turn On keep their places when the setting changes.
+#[trial]
+fn turning_a_setting_on_moves_no_control() {
+    let mut rig = rig(list(&["a", "b"]));
+    let places = |rig: &Rig| ["Show Me: Feature a", "Show Me: Feature b", "Turn On"].map(|label| rig.labelled(label).rect);
+    let before = places(&rig);
+    let switch = rig.labelled("Turn On");
+    rig.fixture.click(&switch);
+    rig.settle();
+    assert!(rig.setting.get());
+    assert_eq!(places(&rig), before);
+    let (state, controls) = (rig.labelled("On").rect, before[2]);
+    assert!(state.max.y <= controls.min.y, "the state at {state:?} is above the controls at {controls:?}, on the name's line");
+}
+
+/// A texture has no mipmaps: a picture drawn from its full size would skip most of its pixels, and lines one pixel wide
+/// would come and go. The picture is averaged down to the pixels it covers, at each scale.
+#[trial]
+fn a_picture_is_reduced_to_the_size_it_is_drawn_at() {
+    let striped = |size: [usize; 2]| {
+        let pixels = (0..size[0] * size[1]).map(|at| if at % 2 == 0 { Color32::WHITE } else { Color32::BLACK }).collect();
+        WhatsNewPicture::image(Arc::new(ColorImage::new(size, pixels)))
+    };
+    let widths = [1.0, 1.5, 2.0].map(|scale| uploaded(striped([720, 480]), scale, [3, 2])[0]);
+    assert!(widths[0] < widths[1] && widths[1] < widths[2], "more pixels on a denser screen: {widths:?}");
+    // The slot is as high as a 3:2 picture, so an upright one is no higher than that.
+    let (wide, upright) = (uploaded(striped([720, 480]), 1.0, [3, 2]), uploaded(striped([480, 960]), 1.0, [1, 2]));
+    assert_eq!(wide[1], upright[1]);
+}
+
+/// The size `picture`, whose sides are as `shape`, is uploaded at for a screen of `scale`; each of its pixels must hold
+/// both a black and a white stripe.
+fn uploaded(picture: WhatsNewPicture, scale: f32, shape: [usize; 2]) -> [usize; 2] {
+    let whats_new = WhatsNew::new([WhatsNewEntry::new("a", "Feature a", "What a does.", picture)]).expect("one id");
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        WhatsNewDialog::new(&whats_new).opened(Bind::bound(&mut open)).show(ui);
+    });
+    fixture.window(vec2(900.0, 800.0)).pixels_per_point(scale).record_paint().idle(6);
+    let textures = std::mem::take(&mut fixture.take_paint().expect("the frames were recorded").textures_delta.set);
+    let images = textures.values().flatten().map(|delta| match &delta.image {
+        ImageData::Color(image) => image,
+    });
+    // The font atlas has another shape.
+    let image = images.filter(|image| image.size[0] * shape[1] == image.size[1] * shape[0]).last();
+    let image = image.unwrap_or_else(|| panic!("the picture is uploaded at {scale}x"));
+    // As large as its shape fits in the 3:2 slot, in device pixels.
+    let height = StyleCx::with_root(fixture.ctx(), |cx| cx.tokens.size.thumb.sample.lg) * scale;
+    let fit = (height * 1.5 / shape[0] as f32).min(height / shape[1] as f32);
+    let drawn = shape.map(|side| side as f32 * fit);
+    let near = |axis: usize| (image.size[axis] as f32 - drawn[axis]).abs() <= 1.0;
+    assert!(near(0) && near(1), "uploaded at {:?} and drawn at {drawn:?} at {scale}x", image.size);
+    for pixel in &image.pixels {
+        assert!((100..=155).contains(&pixel.r()), "a pixel holds both stripes, not one of them: {pixel:?} at {scale}x");
+    }
+    image.size
+}
+
+/// A long list decodes the pictures the user can see or is about to, and each of them once.
+#[trial]
+fn a_picture_is_decoded_when_its_entry_scrolls_into_view() {
+    const COUNT: usize = 16;
+    let decoded: Arc<Vec<AtomicUsize>> = Arc::new((0..COUNT).map(|_| AtomicUsize::new(0)).collect());
+    let entry = |at: usize| {
+        let log = decoded.clone();
+        let picture = WhatsNewPicture::decoded(move || {
+            log[at].fetch_add(1, Ordering::SeqCst);
+            Arc::new(ColorImage::filled([3, 2], Color32::RED))
+        });
+        WhatsNewEntry::new(format!("e{at}"), format!("Feature {at}"), "What it does.", picture)
+    };
+    let mut rig = rig(WhatsNew::new((0..COUNT).map(entry)).expect("distinct ids"));
+    let counts = || decoded.iter().map(|count| count.load(Ordering::SeqCst)).collect::<Vec<_>>();
+    let opened = counts();
+    assert_eq!(opened[0], 1, "the first picture shows: {opened:?}");
+    assert_eq!(opened[COUNT - 1], 0, "the last one is far below: {opened:?}");
+    let over = rig.labelled("Show Me: Feature 0").center();
+    // Every entry comes into view on the way down.
+    for _ in 0..8 {
+        rig.fixture.frame(vec![pointer::moved(over), pointer::wheel(-300.0)]).idle(1);
+        rig.settle();
+    }
+    let scrolled = counts();
+    assert_eq!(scrolled[COUNT - 1], 1, "the last picture was scrolled into view: {scrolled:?}");
+    assert!(scrolled.iter().all(|count| *count == 1), "each picture is decoded once: {scrolled:?}");
+}
+
+/// The theme in use decides which of an entry's two pictures is decoded.
+#[trial]
+fn only_the_picture_of_the_theme_in_use_is_decoded() {
+    for (mode, expected) in [(Mode::Light, [1, 0]), (Mode::Dark, [0, 1])] {
+        let asked = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let picture = |which: usize| {
+            let log = asked.clone();
+            WhatsNewPicture::decoded(move || {
+                log[which].fetch_add(1, Ordering::SeqCst);
+                Arc::new(ColorImage::filled([3, 2], Color32::RED))
+            })
+        };
+        let entry = WhatsNewEntry::new("a", "Feature a", "What a does.", picture(0).dark(picture(1)));
+        let mut rig = rig(WhatsNew::default());
+        rig.fixture.theme(mode, Contrast::Standard);
+        *rig.list.borrow_mut() = WhatsNew::new([entry]).expect("one id");
+        rig.settle();
+        let asked = [asked[0].load(Ordering::SeqCst), asked[1].load(Ordering::SeqCst)];
+        assert_eq!(asked, expected, "the light and the dark picture in {mode:?}");
+    }
+}
+
+#[trial]
+fn a_heading_stands_over_the_entries_of_its_section() {
+    let entries = [entry("a"), entry("b").section("Drawing"), entry("c").section("Drawing"), entry("d").section("Files")];
+    let rig = rig(WhatsNew::new(entries).expect("distinct ids"));
+    let tops = |text: &str| -> Vec<f32> { rig.fixture.texts().iter().filter(|run| run.text == text).map(|run| run.rect.min.y).collect() };
+    let order = ["Feature a", "Drawing", "Feature b", "Feature c", "Files", "Feature d"].map(|text| {
+        let found = tops(text);
+        assert_eq!(found.len(), 1, "{text} shows once");
+        found[0]
+    });
+    assert!(order.is_sorted_by(|above, below| above < below), "from top to bottom: {order:?}");
 }
 
 #[trial]
@@ -308,22 +472,19 @@ fn seen_ids_of_earlier_versions_are_kept_up_to_a_limit() {
 
 #[trial]
 fn the_list_mirrors_and_keeps_its_footer_in_a_small_window() {
-    let ids: Vec<String> = (0..12).map(|at| format!("e{at}")).collect();
-    let many = WhatsNew::new(ids.iter().map(|id| entry(id))).and_then(|list| list.release_notes(NOTES)).expect("distinct ids");
-    for scale in [1.0, 2.0] {
-        let window = vec2(700.0, 600.0) * scale;
-        let mut starts = Vec::new();
-        for direction in [Direction::Ltr, Direction::Rtl] {
-            let mut rig = rig(many.clone());
-            rig.fixture.window(window).scale(Scale::new(scale)).direction(direction).idle(30);
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, window);
-            for label in ["Close", "Release Notes", "Show a dot when there is something new"] {
-                let at = rig.labelled(label).rect;
-                assert!(screen.contains_rect(at), "{label} at {at:?} is in the {scale}x window {direction:?}");
-            }
-            let (name, notes) = (rig.labelled("Feature e0").rect, rig.labelled("Release Notes").rect);
-            starts.push(name.center().x < notes.center().x);
+    let many = list(&["a", "b", "c", "d", "e", "f"]).release_notes(NOTES).expect("an https address");
+    let mut rig = rig(many);
+    for (scale, direction) in [(1.0, Direction::Ltr), (2.0, Direction::Rtl)] {
+        let window = vec2(700.0, 400.0) * scale;
+        rig.fixture.window(window).scale(Scale::new(scale)).direction(direction);
+        rig.settle();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, window);
+        for label in ["Close", "Release Notes", "Show a dot when there is something new"] {
+            let at = rig.labelled(label).rect;
+            assert!(screen.contains_rect(at), "{label} at {at:?} is in the {scale}x window {direction:?}");
         }
-        assert_eq!(starts, [true, false], "the names stand at the reading start at {scale}x");
+        let (name, notes) = (rig.labelled("Feature a").rect, rig.labelled("Release Notes").rect);
+        let at_left = name.center().x < notes.center().x;
+        assert_eq!(at_left, direction == Direction::Ltr, "the names stand at the reading start at {scale}x");
     }
 }

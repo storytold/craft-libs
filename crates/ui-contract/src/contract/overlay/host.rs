@@ -73,6 +73,10 @@ pub(super) struct LayerMemory {
     pub(super) kept_on: Option<focus::StopKey>,
     /// Where a centered float opened; `None` before sizing or while anchored or explicitly placed.
     opened_at: Option<OpenedAt>,
+    /// The anchor beside which the body of a layer without a measured size filled its room and covered the rect the layer
+    /// avoids. The body is offered the room off that rect until the anchor moves or the layer hides, so one whose width
+    /// follows its height does not alternate between the two rooms.
+    pub(super) off_avoided: Option<Rect>,
 }
 
 /// The opening top edge a centered float returns to when its content fits below it.

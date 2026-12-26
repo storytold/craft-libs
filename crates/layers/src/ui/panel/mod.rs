@@ -290,6 +290,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     effects_parts: bool,
     eye_alt: EyeAlt,
     rename_on: RenameOn,
+    rename_max_utf16_units: Option<usize>,
     rename_tab_selects: bool,
     rename_ignores_down: bool,
     rename_plain_enter: bool,
@@ -398,6 +399,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts: true,
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
+            rename_max_utf16_units: None,
             rename_tab_selects: false,
             rename_ignores_down: false,
             rename_plain_enter: false,
@@ -639,6 +641,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// The name field takes text up to `units` UTF-16 units, cut at whole characters and without a message; no limit
+    /// without it. A name that is longer already opens and commits whole.
+    pub fn rename_max_utf16_units(mut self, units: usize) -> Self {
+        self.rename_max_utf16_units = Some(units);
+        self
+    }
+
     /// Tab and Shift+Tab in a layer's name field commit, select the next layer below or above and open its field. They
     /// pass hidden layers. The Background is selected without a field, and Shift+Tab on the top layer goes to it. Off,
     /// the default, they open the field of the next renamable row and keep the selection.
@@ -757,6 +766,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_max_utf16_units,
             rename_tab_selects,
             rename_ignores_down,
             rename_plain_enter,
@@ -802,6 +812,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_max_utf16_units,
             rename_tab_selects,
             rename_ignores_down,
             rename_plain_enter,

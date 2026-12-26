@@ -13,7 +13,7 @@ use std::sync::Arc;
 use craft_behavior::overlay::{Align, MinWidth, Side};
 use craft_behavior::{ColumnWidth, DisplayOrder, Flow, IconId, ItemSource, Metrics, Proposal, Selection, SelectionChange, SpanLayout};
 use craft_host::Host;
-use craft_i18n::{Folder, Format};
+use craft_i18n::{CalendarDate, DateTime, Folder, Format, TimeZone};
 use craft_theme::Contrast;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton, Link};
@@ -60,9 +60,19 @@ use parts::{ConsentAnswers, FiltersButton};
 /// The most source problems the panel spells out.
 const SOURCE_NOTICES: usize = 4;
 
-/// The day a font list was issued, `YYYY-MM-DD` in every language.
+/// The last year [`issued_date`] writes.
+const LAST_ISSUED_YEAR: i64 = 262_142;
+
+/// The UTC day a font list was issued, `YYYY-MM-DD` in every language. A year past 9999 has a `+` before it, and a day
+/// after [`LAST_ISSUED_YEAR`] is empty.
 pub(crate) fn issued_date(unix: u64) -> String {
-    i64::try_from(unix).ok().and_then(|s| chrono::DateTime::from_timestamp(s, 0)).map_or_else(String::new, |d| d.date_naive().to_string())
+    let Ok(unix) = i64::try_from(unix) else { return String::new() };
+    let CalendarDate { year, month, day } = DateTime::from_unix(unix, TimeZone::Utc).date;
+    match year {
+        ..=9999 => format!("{year:04}-{month:02}-{day:02}"),
+        10_000..=LAST_ISSUED_YEAR => format!("{year:+}-{month:02}-{day:02}"),
+        _ => String::new(),
+    }
 }
 /// How often a pass is asked for while the installed fonts are being read.
 pub(crate) const SCAN_POLL_SECONDS: f64 = 0.1;

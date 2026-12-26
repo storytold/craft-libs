@@ -293,7 +293,9 @@ pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
     #[prop]
     active_look: ActiveLook,
     /// The host's footer stands under the slots inside the scroll region, so in a rail too short for its rows and
-    /// footer it scrolls with the slots instead of staying in view.
+    /// footer it scrolls with the slots instead of staying in view. Its controls, unless they are counted
+    /// ([`footer_cells`](ToolRail::footer_cells)), join the buttons' roving group: Up and Down go to the nearest member
+    /// of the row above or below, whatever its width, and Left and Right step through them all.
     #[prop(flag)]
     footer_scrolls: bool,
     /// How many buttons of a rail button's size the host's footer lays out in the rail's columns; none unless set. The
@@ -427,7 +429,6 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
     /// draws from.
     fn prepare(&mut self, ui: &Ui, width: f32, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> Draw<'a, T> {
         self.columns = usize::from(self.grid(ui, self.cells()).steps_within(width));
-        self.props = std::mem::take(&mut self.props).roving(Roving::new(NavShape::wrapped_grid(self.columns)));
         // Where the divider of the rail's dock column lies over the rail's end padding, the bar stands beside it.
         if let Some(scroll) = &mut self.props.scroll {
             *scroll = scroll.clear(Env::of(ui).get::<EdgeReach>().0);
@@ -440,6 +441,10 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             (false, true) => FooterAt::Body,
             (false, false) => FooterAt::Region,
         };
+        // The controls of a footer in the body join the buttons' roving group, in lines the host lays out, so with more
+        // than one column Up and Down go by where the members stand.
+        let shape = if place == FooterAt::Body && self.columns > 1 { NavShape::PlacedRows } else { NavShape::wrapped_grid(self.columns) };
+        self.props = std::mem::take(&mut self.props).roving(Roving::new(shape));
         // A footer that stays in view is the rail's footer region. One of counted cells is that region wherever it
         // stands: its buttons keep their ids, so the focus, when the footer moves, and the arrow keys of the slots'
         // grid do not count them. Any other footer that scrolls stands in the body.
@@ -651,7 +656,8 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
             over_cells: self.counted && self.place != FooterAt::Row,
             sent: Outbox::new(events),
         };
-        MemoView::new("slots", props, grid::<T>).show(ui).unwrap_or_default()
+        // Under a scrolled footer the whole grid can be out of view: its buttons keep their places for the arrow keys.
+        MemoView::new("slots", props, grid::<T>).shown_out_of_view().show(ui).unwrap_or_default()
     }
 }
 

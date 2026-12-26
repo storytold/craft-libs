@@ -282,6 +282,19 @@ fn a_revocation_on_another_copy_of_a_subkey_counts() {
     assert_eq!(info.signing_kind, None);
 }
 
+/// A User ID may be in the file twice, and be revoked on one copy.
+#[test]
+fn a_revocation_on_another_copy_of_a_user_id_counts() {
+    let mut key = secret("Ada <ada@example.org>", Make::default());
+    let mut copy = key.details.users[0].clone();
+    let revocation = config(&key.primary_key, SignatureType::CertRevocation, made(&key) + 1, vec![])
+        .sign_certification(&key.primary_key, key.primary_key.public_key(), &Password::empty(), Tag::UserId, &copy.id)
+        .unwrap();
+    copy.signatures.push(revocation);
+    key.details.users.push(copy);
+    assert!(read(&key.to_bytes().unwrap()).unwrap().addresses.is_empty());
+}
+
 #[test]
 fn a_revoked_primary_key_cant_sign_with_its_subkey() {
     let mut key = secret("Ada <ada@example.org>", Make { subkey: true, ..Make::default() });
