@@ -440,32 +440,46 @@ fn a_group_s_grip_opens_the_menu_of_its_icon_column() {
         items.filter_map(|row| fixture.tree().name_of(row.node).map(str::to_owned)).collect::<Vec<_>>()
     };
     let bar = fixture.by_label("Move panel column").expect("the column's bar").center();
-    let mut grips: Vec<Pos2> = fixture
+    let mut grips: Vec<Rect> = fixture
         .by_role(Role::BUTTON)
         .into_iter()
         .filter(|part| fixture.tree().name_of(part.node) == Some("Move tab group"))
-        .map(|part| part.center())
+        .map(|part| part.rect)
         // The group beside the column has a grip too.
-        .filter(|grip| grip.x < ICONIC_COLUMN)
+        .filter(|grip| grip.center().x < ICONIC_COLUMN)
         .collect();
-    grips.sort_by(|a, b| a.y.total_cmp(&b.y));
+    grips.sort_by(|a, b| a.top().total_cmp(&b.top()));
     assert_eq!(grips.len(), 2, "every group has a grip");
     let upper = grips[0];
     right_click(&mut fixture, bar);
     let expected = rows(&fixture);
     assert!(expected.iter().any(|row| row == HOST_ROW), "the bar's menu is open: {expected:?}");
+    // The menu's first row lies right under the grip the menu was opened at.
+    let first_row = |fixture: &Fixture| fixture.by_label("Expand Panels").expect("the menu's first row").rect;
+    let hangs_from = |fixture: &Fixture, grip: Rect| {
+        let row = first_row(fixture);
+        let below = row.top() - grip.bottom();
+        assert!((0.0..row.height()).contains(&below) && row.x_range().intersects(grip.x_range()), "{row:?} hangs from {grip:?}");
+    };
     for grip in grips {
         fixture.key(Key::Escape, Modifiers::NONE).idle(3);
         assert!(rows(&fixture).is_empty(), "the menu closed");
-        right_click(&mut fixture, grip);
+        right_click(&mut fixture, grip.center());
         assert_eq!(rows(&fixture), expected);
+        hangs_from(&fixture, grip);
     }
-    // The menu hangs from the grip it was opened at, and a right click on another grip moves the open menu there.
-    let top = |fixture: &Fixture| fixture.by_label("Expand Panels").expect("the menu's first row").rect.top();
-    let lower = top(&fixture);
-    right_click(&mut fixture, upper);
+    // A right click on another grip moves the open menu there.
+    right_click(&mut fixture, upper.center());
     assert_eq!(rows(&fixture), expected);
-    assert!(top(&fixture) < lower, "the menu moved to the upper grip");
+    hangs_from(&fixture, upper);
+    // The bar's own menu is back at the bar afterwards, not at the last grip.
+    let at_grip = first_row(&fixture).top();
+    fixture.key(Key::Escape, Modifiers::NONE).idle(3);
+    right_click(&mut fixture, bar);
+    assert_eq!(rows(&fixture), expected);
+    assert!(first_row(&fixture).top() < at_grip, "the bar's menu opens at the bar");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(3);
+    right_click(&mut fixture, upper.center());
     let expand = fixture.by_label("Expand Panels").expect("the menu's first row");
     fixture.click(&expand).idle(3);
     let workspace = workspace.borrow();

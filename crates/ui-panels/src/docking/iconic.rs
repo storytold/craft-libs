@@ -415,7 +415,8 @@ pub struct IconicColumnStyle {
 /// it: the host's rows for the icon's panel ([`icon_menu`](IconicColumn::icon_menu)), then Expand Panels (Collapse to
 /// Icons beside a rail's expanded column) and Auto-Collapse Iconic Panels, and the host's rows after them
 /// ([`icon_menu_after`](IconicColumn::icon_menu_after)). The picked row comes back with the panel in
-/// [`IconicColumnOutput::icon_picked`].
+/// [`IconicColumnOutput::icon_picked`]. A right click on the grip of a group opens the menu of the column's bar under
+/// the grip; in a floating window, where the column has no bar of its own, it opens nothing.
 ///
 /// The open flyout is the bound `Option<P>` of [`new`](IconicColumn::new), owned by the host like the layout: a click
 /// on an icon, Escape and auto-collapse write it, and the host opens a panel (the Window menu) by writing it. The
@@ -954,7 +955,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
                 .stacking(u32::from(sizes.band > 0.0))
                 .cursor(CursorIcon::Grab)
                 .drag_cursor(CursorIcon::Grabbing)
-                .pointer_only("Move Panel To in the panel menu moves the group's panels; the icons' menu has the rows of the grip's menu");
+                .pointer_only("Move Panel To in the panel menu moves the group's panels; the Menu key on the column's bar opens the grip's menu");
         }
         if self.bar == ColumnBar::Own {
             divider::declare(cx, rect, EDGE, 0, &self.edge_divider(rect, &sizes.column));

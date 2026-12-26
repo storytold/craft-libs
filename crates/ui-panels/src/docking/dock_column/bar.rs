@@ -195,7 +195,10 @@ struct BarProps<'a, P> {
     auto_collapse: bool,
     arrow: ColumnArrow,
     /// The host's rows and their commands' states, built only while the column menu is open.
-    #[memo_props(covered_by = "unit", reason = "the rows show only in the open column menu, and the context request that opens it runs the view")]
+    #[memo_props(
+        covered_by = "unit",
+        reason = "the rows show only in the open column menu, and what opens it runs the view: a context request on the bar, or `asked`"
+    )]
     after: Option<HostRows<'a>>,
     /// Where the menu hangs when the container opened it.
     asked: Option<MenuAsk>,
