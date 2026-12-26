@@ -108,6 +108,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - On Windows, a window that an app opens with egui itself and gives an owner (`ViewportBuilder::with_owner`) counts as
   hidden while that owner is minimized: a closing popup does not give it the focus, and the palettes it owns hide.
 
+### craft-ui-contract: a right click on a panel's icon no longer toggles its flyout
+
+- A right click on an icon of a panel column collapsed to icons opens the icon's menu. It also opened or closed the
+  panel's flyout, as a click does. Only the primary button now toggles the popup of a part that declares
+  `PartBuilder::toggles` or `toggles_at`, so a middle press on the arrow of a `NumberField` opens no popup either. Apps
+  change nothing.
+
 ### craft-ui-contract: the app stays active while a window it opened with egui itself has the focus
 
 - While a window that an app opens with egui's `show_viewport_immediate` has the focus, the app's floating palettes keep
