@@ -118,6 +118,7 @@ impl<'a> PatternFillEditor<'a> {
                                         &rows,
                                         Bind::bound(&mut state),
                                     )
+                                    .keep_open()
                                     .show(ui);
                                     let snap = Button::new(words.snap_to_origin.clone()).id_salt("snap").show(ui);
                                     (picker.picked, clicked(&snap))
