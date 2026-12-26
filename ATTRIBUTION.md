@@ -55,6 +55,14 @@ crates.io `bzip2-rs` 0.1.2, by Paolo Barbolini, licensed MIT OR Apache-2.0.
 The source hashes, scope and local borrowed-slice adapter are recorded in
 `vendor/bzip2-rs/upstream-source.json` and `vendor/bzip2-rs/README.craft.md`.
 
+## Amiga HAM-E screen tests
+
+`crates/image-codecs/src/codecs/iff/tests/hame_tests.rs` generates original
+register and extended-mode screens from numeric ramps, palette permutations
+and command sequences. Craft contributors, MIT OR Apache-2.0. The format
+constants and verification method are documented in
+[HAME.md](crates/image-codecs/HAME.md). No third-party picture is included.
+
 ## Vendored bzip2 test inputs
 
 `vendor/bzip2-rs/tests/fixtures/` contains original deterministic text, periodic

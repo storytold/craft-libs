@@ -52,6 +52,8 @@ pub use crate::codecs::avif::{HDR_REFERENCE_WHITE_NITS, HdrTransfer, encode_avif
 #[cfg(feature = "exr")]
 pub use crate::codecs::exr_cryptomatte::{cryptomatte_id, cryptomatte_key, cryptomatte_preview_color};
 pub use crate::codecs::gif_frames::{AnimationFrame, MAX_GIF_FRAMES};
+#[cfg(feature = "iff")]
+pub use crate::codecs::iff::hame::is_iff_hame;
 pub use crate::codecs::jpeg::{jpeg_photoshop_resources, validate_jpeg_rgba8};
 pub use crate::codecs::png::{
     PngDecodeRows, PngExtras, PngHeader, PngPalette, PngRowSink, PngRows, SharedBytes, encode_indexed as encode_png_indexed,
@@ -227,6 +229,21 @@ pub fn decode_as_with(format: Format, bytes: &[u8], opts: &DecodeOptions) -> Res
         Format::Tga | Format::Ico | Format::Qoi | Format::Hdr => via_image::decode(format, bytes, l),
     }?;
     finish_format(format, bytes, img, opts)
+}
+
+/// Decode the stored IFF bitmap without interpreting a HAM-E marker.
+///
+/// Use this when ordinary ILBM pixels happen to match the entire trigger or
+/// to inspect the original screen, including its palette lines. The result
+/// contains the bitmap's displayed colors, not its raw indices. The usual
+/// IFF format restrictions and allocation limits still apply.
+#[cfg(feature = "iff")]
+pub fn decode_iff_bitmap(bytes: &[u8], opts: &DecodeOptions) -> Result<Image, CodecError> {
+    if WEB_LEAN {
+        return Err(left_out(Format::Iff));
+    }
+    let img = iff::decode_with_hame(bytes, &opts.limits, false)?;
+    finish_format(Format::Iff, bytes, img, opts)
 }
 
 /// Decode AVIF pixels and report their original AV1 bit depth (8, 10 or 12).

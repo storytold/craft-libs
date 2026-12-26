@@ -22,6 +22,40 @@ fn facade_refuses_conversions_the_generic_encoder_can_plan() {
 }
 
 #[test]
+fn iff_facades_preserve_the_bitmap_even_when_pixels_form_a_hame_trigger() {
+    // One 400-pixel ILBM row with all 16 signal colors and the register marker.
+    // There is no picture below it, so HAM-E recovery alone cannot open it.
+    let mut bytes = b"FORM\0\0\0\0ILBMBMHD\0\0\0\x14".to_vec();
+    bytes.extend_from_slice(&[1, 144, 0, 1, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 1, 1, 1, 144, 0, 1]);
+    bytes.extend_from_slice(b"CAMG\0\0\0\x04\0\0\x80\0CMAP\0\0\0\x30");
+    for i in 0u8..16 {
+        bytes.extend_from_slice(&[(i & 8) << 4, (i & 4) << 5, ((i & 2) << 6) | ((i & 1) << 4)]);
+    }
+    bytes.extend_from_slice(b"BODY\0\0\0\xc8");
+    let marker = 0xa2f5_84dc_6db0_7f14u64;
+    for plane in 0..4 {
+        let mut row = [0u8; 50];
+        for x in 0..16 {
+            let bit = (marker >> (4 * (15 - x) + plane)) & 1;
+            row[x / 8] |= (bit as u8) << (7 - x % 8);
+        }
+        bytes.extend_from_slice(&row);
+    }
+    let len = bytes.len() as u32 - 8;
+    bytes[4..8].copy_from_slice(&len.to_be_bytes());
+    assert!(craft_image_codecs::is_iff_hame(&bytes));
+    assert!(craft_image_codecs::decode(&bytes).is_err());
+    let rgb = iff::decode(&bytes, &Limits::default()).unwrap();
+    assert_eq!(rgb.dimensions(), (400, 1));
+    assert_eq!(&rgb.data()[..6], &[128, 0, 128, 0, 0, 128]);
+    let rgba = craft_raster_codecs::common::decode_rgba(&bytes, Default::default()).unwrap();
+    assert_eq!(rgba.dimensions(), (400, 1));
+    assert_eq!(&rgba.as_raw()[..8], &[128, 0, 128, 255, 0, 0, 128, 255]);
+    let tight = Limits { max_alloc: 1199, ..Limits::default() };
+    assert!(matches!(iff::decode(&bytes, &tight), Err(CodecError::LimitExceeded(_))));
+}
+
+#[test]
 fn fits_facade_keeps_metadata_samples_and_explicit_limits() {
     let mut image = Image::from_u16(2, 1, ChannelLayout::Gray, &[0, 65535]).unwrap();
     image.text.push(("OBJECT".into(), "shared codec".into()));

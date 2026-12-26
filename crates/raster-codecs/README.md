@@ -5,6 +5,13 @@ format readers and writers are implemented once in [`craft-image-codecs`](../ima
 these modules forward calls and adapt the older `Image` and `Limits` types. The `common` RGBA
 image facade also delegates to that crate.
 
+When restoring an Amiga disk, use `iff::decode` or `common::decode_rgba`
+to open the stored screen. A HAM-E video adapter read pairs of screen
+positions as color instructions. Even if the first line matches its
+marker, these older entry points keep the original bitmap dimensions.
+For the recovered color picture, use the shared
+[HAM-E reader](../image-codecs/HAME.md).
+
 ```toml
 craft-raster-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<commit>" }
 ```
