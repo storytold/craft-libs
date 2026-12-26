@@ -3,6 +3,10 @@
 //! the driver sees them; and the RGB and gray profiles installed on the system are listed for the
 //! user to choose from.
 //!
+//! A [`Proof`] makes the printer show a press condition (a hard proof): the colours go into the
+//! press profile first and from there onto the printer, optionally with the press's paper white and
+//! black ink.
+//!
 //! The converted pages should go to a driver whose own colour management is off for the job
 //! (`rgb` with application-managed colour, for example); otherwise the printer converts them a
 //! second time.
@@ -11,7 +15,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use craft_cms::Intent;
-use craft_cms::{Builtin, ColorSpace, Profile, TransformOptions};
+use craft_cms::{Builtin, ColorSpace, Profile, Transform, TransformOptions};
+
+mod proof;
+pub use proof::{PressProfile, Proof};
 
 /// The largest profile read from disk. Printer profiles with large tables are a few megabytes.
 pub const MAX_PROFILE_BYTES: u64 = 32 << 20;
@@ -52,34 +59,8 @@ impl PrinterProfile {
     /// [`PrinterProfile::read`], running `before_open` between the path check and the open:
     /// where a test swaps the file.
     fn read_checked(path: &Path, before_open: impl FnOnce()) -> Result<PrinterProfile, String> {
-        let at = |e: String| format!("{}: {e}", path.display());
-        let meta = std::fs::metadata(path).map_err(|e| at(e.to_string()))?;
-        if !meta.is_file() {
-            return Err(at("not a regular file".into()));
-        }
-        if meta.len() > MAX_PROFILE_BYTES {
-            return Err(at(too_large()));
-        }
-        // Nonblocking on Unix (O_NONBLOCK), so a FIFO swapped in after the check does not block
-        // the open; the handle is then checked again, so the bytes read are those of a regular file.
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.custom_flags(if cfg!(any(target_os = "linux", target_os = "android")) { 0o4000 } else { 0x4 });
-        }
-        before_open();
-        let file = options.open(path).map_err(|e| at(e.to_string()))?;
-        let meta = file.metadata().map_err(|e| at(e.to_string()))?;
-        if !meta.is_file() {
-            return Err(at("not a regular file".into()));
-        }
-        if meta.len() > MAX_PROFILE_BYTES {
-            return Err(at(too_large()));
-        }
-        let bytes = read_limited(file, MAX_PROFILE_BYTES).map_err(at)?;
-        PrinterProfile::from_bytes(&bytes).map_err(at)
+        let bytes = read_icc(path, before_open)?;
+        PrinterProfile::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// The profile's description (its `desc` tag), possibly empty.
@@ -96,6 +77,40 @@ impl PrinterProfile {
     pub fn is_gray(&self) -> bool {
         self.profile.color_space == ColorSpace::Gray
     }
+}
+
+/// The bytes of the ICC file at `path`, at most [`MAX_PROFILE_BYTES`] long, running `before_open`
+/// between the path check and the open. Anything but a regular file (links followed) is refused
+/// before it is opened, and again once opened: opening a FIFO or a device can wait forever. Errors
+/// name the path.
+fn read_icc(path: &Path, before_open: impl FnOnce()) -> Result<Vec<u8>, String> {
+    let at = |e: String| format!("{}: {e}", path.display());
+    let meta = std::fs::metadata(path).map_err(|e| at(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(at("not a regular file".into()));
+    }
+    if meta.len() > MAX_PROFILE_BYTES {
+        return Err(at(too_large()));
+    }
+    // Nonblocking on Unix (O_NONBLOCK), so a FIFO swapped in after the check does not block
+    // the open; the handle is then checked again, so the bytes read are those of a regular file.
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(if cfg!(any(target_os = "linux", target_os = "android")) { 0o4000 } else { 0x4 });
+    }
+    before_open();
+    let file = options.open(path).map_err(|e| at(e.to_string()))?;
+    let meta = file.metadata().map_err(|e| at(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(at("not a regular file".into()));
+    }
+    if meta.len() > MAX_PROFILE_BYTES {
+        return Err(at(too_large()));
+    }
+    read_limited(file, MAX_PROFILE_BYTES).map_err(at)
 }
 
 /// At most `limit` bytes of `source`: a file that grew after it was measured is refused, not read
@@ -121,17 +136,30 @@ pub struct ManagedColor {
     pub profile: PrinterProfile,
     /// The rendering intent of the conversion.
     pub intent: Intent,
-    /// Black point compensation: maps sRGB's black onto the printer's darkest black.
+    /// Black point compensation: maps sRGB's black onto the printer's darkest black (the
+    /// press's, with a proof).
     pub black_point: bool,
+    /// The press condition to simulate on the printer, if any.
+    pub proof: Option<Proof>,
 }
 
 impl ManagedColor {
     /// Converts sRGB pixels (RGBA, alpha kept) into the printer profile in place. A gray
     /// profile's value is written to all three channels.
     pub fn convert(&self, rgba: &mut [u8]) -> Result<(), String> {
-        let opts = TransformOptions { intent: self.intent, bpc: self.black_point, ..TransformOptions::default() };
         let failed = |e: craft_cms::CmsError| format!("can't convert into the printer profile: {e}");
-        let t = craft_cms::cached(Builtin::Srgb.profile(), &self.profile.profile, opts).map_err(failed)?;
+        let t = match &self.proof {
+            None => {
+                let opts = TransformOptions { intent: self.intent, bpc: self.black_point, ..TransformOptions::default() };
+                craft_cms::cached(Builtin::Srgb.profile(), &self.profile.profile, opts).map_err(failed)?
+            }
+            // Built for each conversion: `craft_cms::cached` has no key for a proof.
+            Some(p) => {
+                let (srgb, press, printer) = (Builtin::Srgb.profile(), &p.press.profile, &self.profile.profile);
+                let proof = Transform::proof(srgb, press, printer, self.intent, self.black_point, p.simulate_paper);
+                Arc::new(proof.map_err(|e| format!("can't simulate the press profile on the printer: {e}"))?)
+            }
+        };
         let source = rgba.to_vec();
         if self.profile.is_gray() {
             let mut gray = vec![0u8; source.len() / 4];

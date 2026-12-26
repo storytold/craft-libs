@@ -175,6 +175,12 @@ before and after a nonblocking open, so a FIFO or device named `.icc` can't hang
 The app chooses the profile and renders the pages; the driver's own colour management should be
 off for the job, or the pages are converted twice.
 
+A `Proof` on `ManagedColor` makes the printer show a press condition: the colours go into a
+`PressProfile` (an RGB, gray or CMYK profile that converts both ways; `PressProfile::builtins` lists
+the built-in CMYK conditions) with the print's rendering intent, and from there onto the printer.
+With `simulate_paper` the second step is absolute colorimetric, so the press's paper white and
+black ink print as they are.
+
 Windows shrink-to-fit refuses pages with annotations when their geometry needs fitting.
 Callers must flatten annotation appearances into page content first. Exact-size printing and
 rotation retain the annotations. This avoids losing printed comments, forms or other marks.

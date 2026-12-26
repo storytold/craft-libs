@@ -78,7 +78,8 @@ fn lifted_black_gray() -> Vec<u8> {
 }
 
 fn convert(profile: &[u8], bpc: bool, rgba: &[u8]) -> Vec<u8> {
-    let color = ManagedColor { profile: PrinterProfile::from_bytes(profile).unwrap(), intent: Intent::RelativeColorimetric, black_point: bpc };
+    let color =
+        ManagedColor { profile: PrinterProfile::from_bytes(profile).unwrap(), intent: Intent::RelativeColorimetric, black_point: bpc, proof: None };
     let mut out = rgba.to_vec();
     color.convert(&mut out).unwrap();
     out
@@ -164,4 +165,81 @@ fn a_profile_spelled_exactly_wins_over_one_that_folds_alike() {
     for (name, want) in [("ısı", "ısı"), ("ISI", "ISI"), ("baskı", "ısı"), ("BASKI.icc", "ISI")] {
         assert_eq!(found(name), Some(want), "{name}");
     }
+}
+
+fn press() -> PressProfile {
+    PressProfile::builtin_named("coated-cmyk").unwrap()
+}
+
+fn proofed(simulate_paper: bool, rgba: &[u8]) -> Vec<u8> {
+    let color = ManagedColor {
+        profile: PrinterProfile::from_bytes(&Builtin::Srgb.profile().to_bytes()).unwrap(),
+        intent: Intent::RelativeColorimetric,
+        black_point: true,
+        proof: Some(Proof { press: press(), simulate_paper }),
+    };
+    let mut out = rgba.to_vec();
+    color.convert(&mut out).unwrap();
+    out
+}
+
+/// A press proof prints the press's colours: sRGB's pure blue is outside a coated press's gamut,
+/// so on an sRGB printer it comes out duller than without the proof; alpha is kept.
+#[trial]
+fn a_press_proof_prints_the_press_colours_on_the_printer() {
+    let blue = [0u8, 0, 255, 200];
+    assert!(convert(&Builtin::Srgb.profile().to_bytes(), true, &blue).iter().zip(blue).all(|(a, b)| a.abs_diff(b) <= 1));
+    let out = proofed(false, &blue);
+    assert!(out[0] > 20 && out[2] < 240, "the press's blue: {out:?}");
+    assert_eq!(out[3], 200);
+}
+
+/// Without paper simulation the press's white and black map onto the printer's (black to within a
+/// few levels, through the press's ink); with it the paper prints as its own tint, darker than
+/// the printer's white, and the black ink as a clearly lifted black.
+#[trial]
+fn simulating_paper_prints_the_press_paper_and_black_ink() {
+    let (white, black) = ([255u8, 255, 255, 255], [0u8, 0, 0, 255]);
+    let plain = proofed(false, &[white, black].concat());
+    assert!(plain[..3].iter().all(|&v| v >= 254), "white stays the printer's white: {plain:?}");
+    assert!(plain[4..7].iter().all(|&v| v <= 8), "black stays the printer's black: {plain:?}");
+    let paper = proofed(true, &[white, black].concat());
+    assert!(paper[..3].iter().all(|&v| v < 253), "the paper's white: {paper:?}");
+    assert!(paper[4..7].iter().zip(&plain[4..7]).all(|(&v, &p)| v > p + 10), "the black ink's black: {paper:?} {plain:?}");
+}
+
+/// Press profiles are RGB, gray or CMYK ones that convert both ways; the built-in ones are the
+/// CMYK press conditions, found by id or description.
+#[trial]
+fn press_profiles_are_rgb_gray_or_cmyk_ones_that_convert_both_ways() {
+    assert!(PressProfile::from_bytes(&Builtin::CoatedCmyk.profile().to_bytes()).is_ok());
+    assert!(PressProfile::from_bytes(&Builtin::Srgb.profile().to_bytes()).is_ok());
+    assert!(PressProfile::from_bytes(&Builtin::GrayGamma22.profile().to_bytes()).is_ok());
+    assert!(PressProfile::from_bytes(&Builtin::LabD50.profile().to_bytes()).is_err(), "Lab is no press");
+    let mut into_only = Builtin::CoatedCmyk.profile().clone();
+    into_only.a2b = [None, None, None];
+    assert!(PressProfile::from_profile(into_only).unwrap_err().contains("both into and out of"));
+    let mut out_of_only = Builtin::CoatedCmyk.profile().clone();
+    out_of_only.b2a = [None, None, None];
+    assert!(PressProfile::from_profile(out_of_only).unwrap_err().contains("both into and out of"));
+    assert!(PressProfile::from_bytes(b"not a profile").is_err());
+    let ids: Vec<&str> = PressProfile::builtins().iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, ["coated-cmyk", "coated-fogra39"]);
+    assert!(PressProfile::builtin_named(&Builtin::CoatedFogra39.description().to_uppercase()).is_some());
+    assert!(PressProfile::builtin_named("srgb").is_none(), "only the press conditions");
+}
+
+/// A press profile file is read as a printer profile file is: a FIFO named like one is refused
+/// before it is opened, and a profile file is named by its description, else its file.
+#[trial]
+fn a_press_profile_file_is_read_like_a_printer_profile_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("press.icc");
+    std::fs::write(&path, Builtin::CoatedCmyk.profile().to_bytes().as_slice()).unwrap();
+    assert_eq!(PressProfile::read(&path).unwrap().name(), Builtin::CoatedCmyk.description());
+    let missing = PressProfile::read(&dir.path().join("none.icc")).unwrap_err();
+    assert!(missing.contains("none.icc"), "{missing}");
+    std::fs::write(&path, b"not a profile").unwrap();
+    assert!(PressProfile::read(&path).unwrap_err().contains("not a usable ICC profile"));
+    assert!(PressProfile::read(dir.path()).unwrap_err().contains("not a regular file"));
 }
