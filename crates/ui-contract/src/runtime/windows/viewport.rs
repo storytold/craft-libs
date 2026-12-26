@@ -187,7 +187,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     });
     let (window_state, recreated) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let owner_recreated = os == Os::Windows && record.owner_recreations.is_some_and(|previous| previous != owner_recreations);
-        let recreated = builder_recreated(&mut record.builder, &builder, os) || owner_recreated;
+        let recreated = record.patch_builder(&builder, os, owner_recreated);
         record.owner_recreations = owned.then_some(owner_recreations);
         if recreated {
             record.recreations += 1;
@@ -369,8 +369,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     // window system keeps it above, and a window that appears is not always put in front of the one it was opened
     // from: Windows left such a dialog hidden behind its opener. The end of the root pass raises it ([`raise_appeared`]).
     let raises_on_appearance = spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner);
-    PerViewport::<Record>::with(ctx, viewport, |record| {
-        let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
+    let stood_at = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let stood_at = record.stood_at.replace(standing.level);
+        let leveled = stood_at != Some(standing.level);
         if record.stood_away.is_some_and(|(stood, _)| stood != away) {
             record.stood_away = Some((away, Some(frame)));
         }
@@ -383,7 +384,13 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         };
         let appeared = before.is_none();
         record.pending_appearance_raise = record.in_front_since.is_some() && raises_on_appearance && (appeared || record.pending_appearance_raise);
+        stood_at
     });
+    if recreated {
+        shared(ctx, |shared| shared.sunk.retain(|(window, _)| *window != viewport));
+    } else if let Some(before) = stood_at {
+        super::note_levels(ctx, viewport, before, &[standing.level]);
+    }
     // After the visibility above, so a window that stays hidden is not looked for and one just shown is.
     super::native::own_on_x11(ctx, viewport);
 }

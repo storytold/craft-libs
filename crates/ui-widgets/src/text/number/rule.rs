@@ -95,6 +95,25 @@ pub(crate) fn walk_notches<V: NumberValue>(from: V, count: f64, mut notch: impl 
 /// the next multiple in the direction of the move.
 const F32_OFF_GRID: f64 = 0.01;
 
+/// The digits an f64 keeps of any decimal number: a value written with no more of them is told from a rounding.
+const F64_DIGITS: usize = 15;
+
+/// How far from a multiple of a step, in steps, `value` may lie and still count as on it: the f32 rounding of a value
+/// `at` steps from zero, up to `F32_OFF_GRID`. In a control that writes values with `places` decimals, a value that has
+/// no more than those is no f32 rounding (a typed 35.299999 is not 35.3), and has only the f64 rounding. One that an
+/// f32 shown as a percent gives (51202.001953125 for 512.02) keeps the f32 rounding.
+pub(crate) fn grid_tolerance(value: f64, at: f64, places: Option<usize>) -> f64 {
+    let at = at.abs();
+    let own = places.is_some_and(|places| {
+        let whole = (value.abs().max(1.0).log10() as usize).saturating_add(1);
+        let places = places.min(F64_DIGITS.saturating_sub(whole));
+        // A number with this many decimals that an f32, or a whole multiple of one, holds exactly has at most as many
+        // binary places.
+        round_to(value, places) == value && (value * (1_u64 << places) as f64).fract() != 0.0
+    });
+    if own { at.max(1.0) * 4.0 * f64::EPSILON } else { (at * f64::from(f32::EPSILON)).clamp(ON_GRID, F32_OFF_GRID) }
+}
+
 /// The range and step values are held to.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Rule {
@@ -175,14 +194,16 @@ impl Rule {
     /// The value `notches` steps of `scale` times the step from `from`: a value off the grid of that size first goes
     /// to the next multiple in the direction of the move (by 1, 5.1 goes up to 6 and down to 5). A value within an f32
     /// rounding of a multiple, up to `F32_OFF_GRID` of a step, is on it: a host that keeps 0.51 in an f32 and shows it
-    /// as a percent passes 50.99999904632568, which steps from 51.
-    pub(super) fn stepped(&self, from: f64, notches: i32, scale: f64) -> f64 {
+    /// as a percent passes 50.99999904632568, which steps from 51. A 35.299999 in a field that commits `places`
+    /// decimals, six or more, goes up to 35.3 ([`grid_tolerance`]). A value equal to a multiple rounded to the step's
+    /// decimals is on it too: 0.3 by a step of 0.1 widened from an f32.
+    pub(super) fn stepped(&self, from: f64, notches: i32, scale: f64, places: Option<usize>) -> f64 {
         let size = self.step * scale;
         let at = from / size;
         let nearest = at.round();
         let n = f64::from(notches);
-        let on_grid = (at.abs() * f64::from(f32::EPSILON)).clamp(ON_GRID, F32_OFF_GRID);
-        let multiple = if (at - nearest).abs() < on_grid {
+        let on_multiple = |multiple: f64| round_to(multiple * size, decimals_for_step(size)) == from;
+        let multiple = if (at - nearest).abs() < grid_tolerance(from, at, places) || on_multiple(nearest) {
             nearest + n
         } else if notches > 0 {
             at.ceil() + n - 1.0
@@ -259,7 +280,7 @@ pub(super) fn in_f32_range(value: f64, range: Option<&RangeInclusive<f64>>) -> O
 }
 
 /// `value` rounded to `decimals` decimal places.
-pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
+pub(crate) fn round_to(value: f64, decimals: usize) -> f64 {
     let Ok(decimals) = i32::try_from(decimals) else { return value };
     let scale = 10f64.powi(decimals);
     let scaled = value * scale;
@@ -344,7 +365,8 @@ pub(super) struct Ruled<V> {
     /// A typed number is cut toward zero to `decimals` instead of rounded.
     pub(super) truncate: bool,
     pub(super) decimals: Option<usize>,
-    /// The most decimals the field shows when the caller sets them apart from the typed ones (`display_max_decimals`).
+    /// The most decimals the field shows when the caller sets them apart from the typed ones
+    /// (`NumberField::display_max_decimals`, `NumberField::fixed_decimals`), so a value it holds can show more of them.
     pub(super) shown_places: Option<usize>,
     /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
     pub(super) whole_only: bool,

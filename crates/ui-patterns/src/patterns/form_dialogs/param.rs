@@ -1935,12 +1935,14 @@ impl Param {
     /// scrub add to the current value, keeping exact endpoints and rounding interior values when the row sets decimals.
     /// On a slider row Alt with an arrow key moves by a tenth of the step where the field shows it.
     /// On a [`popup_slider`](Param::popup_slider) row Alt with an arrow key opens
-    /// or closes the slider. Alt with the wheel uses a tenth of the step, rounded to any decimals the row sets.
+    /// or closes the slider. Alt with the wheel uses a tenth of the step, rounded to any decimals the row sets, or the
+    /// whole step when that tenth is less than the row's last decimal place.
     /// The slider's track still uses the step grid. Typed values commit when the field does, as they do on a row with
     /// a step. An arrow step replaces a step that [`step`](Param::step) set,
     /// and a later `step` replaces it. A step that is not finite and positive leaves the row as it was; other kinds are
-    /// unchanged. If the arrow step is smaller than the value of the row's last stored decimal place, the row uses
-    /// that decimal place as the step.
+    /// unchanged. An arrow step that needs more decimals than the row sets is rounded to them, and is at least the
+    /// row's last decimal place: 0.15 on a row that keeps one decimal moves by 0.2. On a `length` row it is not
+    /// rounded, only held to at least that place.
     #[must_use]
     pub fn arrow_step(mut self, step: f64) -> Self {
         if matches!(self.kind, ParamKind::Range { .. }) && step.is_finite() && step > 0.0 {
@@ -2480,10 +2482,13 @@ impl RowOptions {
     }
 
     /// The step a range row's slider and field use: the one [`Param::step`] or [`Param::arrow_step`] set (an arrow step
-    /// no finer than the row's last decimal), else the one its decimals imply, or `None` for the controls' own.
+    /// as [`stored_step`] gives it, or no finer than the last decimal on a length row), else the one its decimals
+    /// imply, or `None` for the controls' own.
     pub(crate) fn range_step(&self) -> Option<f64> {
         match (self.arrow_step, self.range_step, self.range_decimals) {
-            (true, Some(step), Some(places)) => Some(step.max(10f64.powf(-f64::from(places)))),
+            // A length row steps in its shown unit, where a whole step can need more decimals than the row stores.
+            (true, Some(step), Some(places)) if self.length().is_some() => Some(step.max(10f64.powf(-f64::from(places)))),
+            (true, Some(step), Some(places)) => Some(stored_step(step, places)),
             _ => self.range_step.or_else(|| {
                 let step = 10f64.powi(-i32::try_from(self.range_decimals?).unwrap_or(i32::MAX));
                 // Too many decimals leave no step to move by.
@@ -2697,6 +2702,15 @@ pub(crate) fn edited_rows(params: &[Param], before: &DialogFields, after: &Dialo
         })
         .map(|param| param.key.clone())
         .collect()
+}
+
+/// An arrow step of `step` on a row that stores `places` decimals: the nearest whole number of its last decimal, at
+/// least one. The multiples of any other step round to the row's decimals, and a move between two that round alike goes
+/// nowhere (a step of 0.15 at one decimal from 0.5 to 0.45).
+fn stored_step(step: f64, places: u32) -> f64 {
+    let scale = 10f64.powi(i32::try_from(places).unwrap_or(i32::MAX));
+    let steps = step * scale;
+    if steps.is_finite() { steps.round().max(1.0) / scale } else { step }
 }
 
 /// Replaces the decoration stored for the option `id`.

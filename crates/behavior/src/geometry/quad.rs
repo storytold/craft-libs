@@ -1095,7 +1095,8 @@ impl BoxState {
 
     /// The box with the options bar's fields set to `to`: W and H scale it along its own axes (a distorted box along the
     /// mean directions of its sides, see [`scaled_about_pivot`](Self::scaled_about_pivot)), the
-    /// angle turns it and the skews lean it, each about the reference point, which stays put.
+    /// angle turns it and the skews lean it, each about the reference point, which stays put. A W or H of the
+    /// other sign mirrors the box in place, whatever its angle.
     /// `skew_v` is the V skew the box reads with now ([`parts`](Self::parts)); fields equal to the
     /// current reading change nothing. Skews stop at ±[`SKEW_LIMIT`].
     pub fn with_parts(&self, rect: Rect, skew_v: f64, mut to: Parts) -> Self {
@@ -1115,9 +1116,8 @@ impl BoxState {
         }
         if to.w != now.w || to.h != now.h {
             s = s.scaled_about_pivot(ratio(to.w, now.w), ratio(to.h, now.h));
-            // The same where taking the half turn out left the angle the box reads with.
-            let same_sides = (to.w < 0.0) == (now.w < 0.0) && (to.h < 0.0) == (now.h < 0.0);
-            if distorted && same_sides && to.angle == now.angle && to.skew_h == now.skew_h && to.skew_v == skew_v {
+            // The same where taking the half turn out left the angle the box reads with, a flip included.
+            if distorted && to.angle == now.angle && to.skew_h == now.skew_h && to.skew_v == skew_v {
                 return s;
             }
         }
@@ -1125,7 +1125,14 @@ impl BoxState {
         // as an angle, so their turn is measured from the reading before the scale.
         let scaled = s.parts(rect, skew_v);
         let flat = lacks_length(rect.width()) || lacks_length(rect.height()) || scaled.w == 0.0 || s.frame_maps().is_none();
-        let angle = if flat { now.angle } else { scaled.angle };
+        // Beyond a quarter turn a mirrored side reads as the other one mirrored, half a turn on: the same box.
+        let other_mirrored = to.w * scaled.w < 0.0 && to.h * scaled.h < 0.0;
+        let angle = match (flat, other_mirrored) {
+            (true, _) => now.angle,
+            (false, true) if scaled.angle > 0.0 => scaled.angle - 180.0,
+            (false, true) => scaled.angle + 180.0,
+            (false, false) => scaled.angle,
+        };
         if to.angle != angle {
             s = s.turned_about_pivot((to.angle - angle).to_radians());
         }

@@ -626,11 +626,12 @@ impl WindowHost {
 
     /// The shown window under the desktop point `at`: where windows overlap, the one at the highest level (a palette or
     /// another window that stays on top), else the focused one, else the one focused last, else the smallest. A window
-    /// that [`WindowAction::Raise`] brought to the front counts as the focused one until a window takes the focus. On
-    /// Windows a palette comes to the front with the window that owns it and lies over it. On X11 a document window
-    /// marked as belonging to the main window ([`WindowSpec::owned`](super::WindowSpec::owned)) does the same. A root
-    /// over the desktop ([`set_root_over_desktop`](Self::set_root_over_desktop)) comes after every other window, also
-    /// where one of its bars shows: an app that drops on those asks its own shell first.
+    /// that [`WindowAction::Raise`] or a change of its level brought to the front counts as the focused one until a window
+    /// takes the focus, and one sent behind the others comes last at its level until it takes the focus or the user
+    /// presses or moves it. On Windows a palette comes to the front with the window that owns it and lies over it. On X11
+    /// a document window marked as belonging to the main window ([`WindowSpec::owned`](super::WindowSpec::owned)) does
+    /// the same. A root over the desktop ([`set_root_over_desktop`](Self::set_root_over_desktop)) comes after every other
+    /// window, also where one of its bars shows: an app that drops on those asks its own shell first.
     pub fn viewport_at(&self, at: Pos2) -> Option<ViewportId> {
         self.viewports_at(at).first().copied()
     }
@@ -671,8 +672,8 @@ impl WindowHost {
 
     /// The shown windows under `point`, the topmost first.
     fn stacked_at(&self, point: DesktopPoint) -> Vec<ViewportId> {
-        let (stacking, raised, had_focus) =
-            shared(&self.ctx, |shared| (shared.stacking.clone(), !shared.raised.is_empty(), shared.had_focus.clone()));
+        let (stacking, sunk, raised, had_focus) =
+            shared(&self.ctx, |shared| (shared.stacking.clone(), shared.sunk.clone(), !shared.raised.is_empty(), shared.had_focus.clone()));
         // A window can take the focus in a pass of its own, before the root's next pass drops the raises.
         let took_focus = |viewport: &ViewportId| {
             let focused = PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported));
@@ -712,11 +713,19 @@ impl WindowHost {
             egui::WindowLevel::AlwaysOnTop => 2,
         };
         // A window raised since the focus last moved lies over the focused one: the stacking order alone tells.
-        let focused = |viewport: &ViewportId| !raised_last && self.facts(*viewport).is_some_and(|facts| facts.focused);
+        // One sent behind the others keeps the focus there.
+        let sent_back = |viewport: &ViewportId| sunk.iter().position(|(window, _)| window == viewport);
+        let focused = |viewport: &ViewportId| {
+            let in_place = !raised_last && (sent_back(viewport).is_none() || took_focus(viewport));
+            in_place && self.facts(*viewport).is_some_and(|facts| facts.focused)
+        };
         let height = |viewport: &ViewportId| {
             let raised = stacking.iter().position(|stacked| stacked == viewport).map_or(0, |at| at + 1);
+            // The last window sent back lies behind the ones sent there before it.
+            let back = sent_back(viewport).map_or(0, |at| at + 1);
             let owners = owners(viewport);
-            (owners.iter().map(level).fold(level(viewport), u8::max), focused(viewport) || owners.iter().any(focused), raised)
+            let level = owners.iter().map(level).fold(level(viewport), u8::max);
+            (level, focused(viewport) || owners.iter().any(focused), raised, std::cmp::Reverse(back))
         };
         // A root over the desktop is see-through between its bars, so it gives way to every window there.
         let behind = |viewport: &ViewportId| super::lies_over_desktop(&self.ctx, *viewport);

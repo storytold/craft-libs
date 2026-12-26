@@ -627,6 +627,11 @@ pub(crate) fn in_pass(ctx: &Context) -> bool {
     pass_state::with::<FrameState, _>(ctx, |state| state.passes_open > 0)
 }
 
+/// Whether the running pass is nested in none: every pass before it has put its commands out.
+pub(crate) fn in_outermost_pass(ctx: &Context) -> bool {
+    pass_state::with::<FrameState, _>(ctx, |state| state.passes_open == 1)
+}
+
 /// Records that the running pass refused its input (the text part refusing a Tab); the next `take_output` reports it
 /// in `FrameOutput::refused`. Public so an app's own widget refuses through the same channel.
 pub fn refuse(ctx: &Context) {

@@ -531,6 +531,39 @@ fn arrows_step_a_percent_that_round_trips_through_f32() {
     assert_eq!(fraction.get(), 0.48, "down from 49%, stored a hair above it, goes to 48%");
 }
 
+/// A step of 0.1 widened from an f32 has its multiples at one decimal, so 0.3 is on one and up goes to 0.4.
+#[trial]
+fn arrows_step_by_a_step_widened_from_an_f32() {
+    let value = std::rc::Rc::new(Cell::new(Some(0.3)));
+    let held = std::rc::Rc::clone(&value);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Gain", Bind::bound(&mut now)).step(f64::from(0.1_f32)).commit_decimals(1).show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Gain").expect("the field");
+    fixture.click(&field).key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(0.4), "up from 0.3 goes to 0.4");
+}
+
+/// 512.02 kept in an f32 and shown as a percent is 51202.001953125, which a field that commits nine decimals could keep
+/// as typed, but is the f32 rounding of 51202: down moves a whole step from it.
+#[trial]
+fn arrows_step_a_percent_whose_f32_rounding_has_few_decimals() {
+    let value = std::rc::Rc::new(Cell::new(Some(f64::from(512.02_f32) * 100.0)));
+    let held = std::rc::Rc::clone(&value);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Zoom", Bind::bound(&mut now)).step(1.0).max_decimals(9).commit_decimals(9).show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Zoom").expect("the field");
+    fixture.click(&field).key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(51_201.0), "down from 51202.001953125 goes to 51201");
+}
+
 /// A large f64 value a quarter of a step off the grid still goes to the next multiple in the direction of the move.
 #[trial]
 fn arrows_step_a_large_value_off_the_grid_to_the_next_multiple() {
@@ -542,6 +575,55 @@ fn arrows_step_a_large_value_off_the_grid_to_the_next_multiple() {
     rig.focus();
     rig.key(Key::ArrowUp, Modifiers::NONE);
     assert_eq!(rig.value(), Some(10_000_000.0), "up from a quarter below a multiple goes to that multiple");
+}
+
+/// A typed value a millionth below a multiple of the step is off the grid: up goes to that multiple, not past it.
+#[trial]
+fn arrows_step_a_typed_value_next_to_a_multiple_to_it() {
+    let value = std::rc::Rc::new(Cell::new(Some(0.0)));
+    let held = std::rc::Rc::clone(&value);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Angle", Bind::bound(&mut now)).step(0.1).max_decimals(11).commit_decimals(11).show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Angle").expect("the field");
+    for (typed, key, expected) in [
+        ("35.299999", Key::ArrowUp, 35.3),
+        ("35.300001", Key::ArrowDown, 35.3),
+        // Eleven decimals, as many as the field commits.
+        ("35.29999999999", Key::ArrowUp, 35.3),
+        ("35.3", Key::ArrowUp, 35.4),
+    ] {
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(value.get(), typed.parse().ok(), "the field keeps the typed {typed}");
+        fixture.click(&field).key(key, Modifiers::NONE).settle();
+        let stepped = value.get().expect("a number");
+        assert!((stepped - expected).abs() < 1e-9, "{key:?} from {typed}: {stepped}, expected {expected}");
+    }
+}
+
+/// A field sized to its content over a range has room for every decimal it shows, also when it commits fewer.
+#[trial]
+fn a_content_sized_field_has_room_for_the_decimals_it_shows() {
+    use craft_ui::contract::Sizing;
+    use craft_ui::testing::Fixture;
+    let width = |fixed: bool, shown: usize, commit: usize| {
+        let mut fixture = Fixture::new(move |ui| {
+            let field = NumberField::new("Ratio", Bind::given(Some(0.264))).range(0.0..=1.0).sizing(Sizing::Content).commit_decimals(commit);
+            let field = if fixed { field.fixed_decimals(shown) } else { field.display_max_decimals(shown) };
+            field.show(ui);
+        });
+        fixture.settle();
+        fixture.by_label("Ratio").expect("the field").rect.width()
+    };
+    for fixed in [false, true] {
+        let room = width(fixed, 3, 3);
+        assert!(width(fixed, 1, 1) < room, "positive control: more decimals take more room, fixed={fixed}");
+        assert!((width(fixed, 3, 1) - room).abs() < 0.5, "a field that commits one decimal has room for the three it shows, fixed={fixed}");
+    }
 }
 
 /// A field whose steps keep the value's decimals adds or takes away exactly the step from the value as it is, Shift ten
@@ -1055,6 +1137,84 @@ fn a_restoring_popup_slider_keeps_its_value_on_enter_or_outside_and_escape_puts_
             SliderClose::Escape => assert_eq!(after, Some(50.0), "Escape puts back the value from before the slider opened"),
             SliderClose::Enter | SliderClose::Outside => assert_eq!(after, Some(set), "{close:?} keeps the slider's value"),
         }
+    }
+}
+
+/// A restoring popup slider's value is rounded to the commit decimals, so a key goes past a stop that they round back to
+/// the value: Left from 0.2 by 0.06 passes 0.18 and gives 0.12, which one decimal keeps as 0.1. A stop right where the
+/// rounding changes counts: ten steps of 0.03 from 0.2 begin at 0.25 and end at 0.52. From the start of a range at 0.22,
+/// 0.23 rounds to 0.2, which the range holds to 0.22, so Right goes on to a stop that gives 0.3. From a start at 0.23, ten
+/// steps begin at 0.25 and end at 0.34. A host that keeps one decimal of a value committed with two rounds twice: 0.345
+/// gives 0.35 and then 0.4, so ten steps from 0.3 begin there and end at 0.435, which gives 0.44 and then 0.4.
+#[trial]
+fn a_key_on_a_restoring_popup_slider_goes_past_a_stop_the_commit_decimals_round_back() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    for (start, low, step, twice, key, modifiers, expected) in [
+        (0.2, 0.0, 0.06, false, Key::ArrowLeft, Modifiers::NONE, 0.1),
+        (0.2, 0.04, 0.03, false, Key::ArrowRight, Modifiers::SHIFT, 0.5),
+        (0.22, 0.22, 0.01, false, Key::ArrowRight, Modifiers::NONE, 0.3),
+        (0.23, 0.23, 0.01, false, Key::ArrowRight, Modifiers::SHIFT, 0.3),
+        (0.3, 0.005, 0.01, true, Key::ArrowRight, Modifiers::SHIFT, 0.4),
+    ] {
+        let value = std::rc::Rc::new(std::cell::Cell::new(Some(start)));
+        let held = std::rc::Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::new("Offset", craft_ui::contract::Bind::bound(&mut now))
+                .range(low..=1.0)
+                .step(step)
+                .commit_decimals(if twice { 2 } else { 1 })
+                .popup_slider(low..=1.0)
+                .popup_slider_escape(PopupSliderEscape::Restore);
+            let field = if twice { field.stored_offsets(Some(1)) } else { field };
+            field.show(ui);
+            held.set(if twice { now.map(|now| (now * 10.0).round() / 10.0) } else { now });
+        });
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        fixture.click(&chevron).settle();
+        let slider = *fixture.by_role(Role::SLIDER).first().expect("the click opened the slider");
+        fixture.access(AccessActionKind::Focus, &slider).settle();
+        fixture.key(key, modifiers).settle();
+        assert_eq!(value.get(), Some(expected), "{key:?} with {modifiers:?} from {start} by {step}");
+    }
+}
+
+/// The commit decimals count the unit the field shows: Right from 0 pt by 0.3 in passes the stop that whole inches round
+/// back to 0 and gives one inch, 72 pt. A popup slider with a wider range than its field goes past a stop that the field
+/// holds back to its own start: Right from 0.22 passes 0.23 and gives 0.3.
+#[trial]
+fn a_key_on_a_restoring_popup_slider_goes_by_what_the_field_keeps() {
+    use craft_ui::contract::{Bind, Role};
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::focus::AccessActionKind;
+    for (length, start, expected) in [(true, 0.0, 72.0), (false, 0.22, 0.3)] {
+        let value = std::rc::Rc::new(Cell::new(Some(start)));
+        let held = std::rc::Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::new("Offset", Bind::bound(&mut now)).popup_slider_escape(PopupSliderEscape::Restore);
+            let field = if length {
+                let field = field.lengths(LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0)).step(0.3).commit_decimals(0);
+                field.range(0.0..=144.0).popup_slider(0.0..=144.0)
+            } else {
+                field.step(0.01).commit_decimals(1).range(0.22..=1.0).popup_slider(0.0..=1.0)
+            };
+            field.show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        fixture.click(&chevron).settle();
+        let slider = *fixture.by_role(Role::SLIDER).first().expect("the click opened the slider");
+        fixture.access(AccessActionKind::Focus, &slider).settle();
+        fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+        let stepped = value.get().expect("a number");
+        assert!((stepped - expected).abs() < 1e-9, "Right from {start}: {stepped}, expected {expected}");
     }
 }
 

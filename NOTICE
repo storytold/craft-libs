@@ -120,6 +120,18 @@ The optional PDF writer bundles four CC0 ICC profiles by Clinton Ingram. See ATT
 
 Source provenance
 
+crates/xcf/src/transport.rs (craft-xcf) adapts the outer wrapper reader from
+storytold/photocraft, crates/io/src/xcf/transport.rs at revision
+4b9913bb0d653882c8f37bf31f55b6f40afc890e.
+https://github.com/storytold/photocraft
+The replacement validator in crates/xcf/src/transport/xz.rs has a separate
+source record in crates/xcf/PROVENANCE.md.
+
+crates/xcf/src/samples.rs (craft-xcf) adapts the PhotoCraft precision visitor from
+crates/io/src/xcf/samples.rs at revision 4b9913bb0d653882c8f37bf31f55b6f40afc890e.
+https://github.com/storytold/photocraft
+See crates/xcf/PROVENANCE.md for the migration history and separate tile-framing record.
+
 crates/image-codecs (craft-image-codecs) is moved from PhotoCraft's standalone `photocraft-codecs`
 crate, including its bounded decoders, encoders, format registry, image model, metadata handling,
 orientation, fidelity warnings, and tests, from revision 5000240c6:
