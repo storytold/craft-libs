@@ -45,7 +45,7 @@ where a master or the presentation has none, and the program name for `docProps/
 
 Transitions (`p:transition`, with the PowerPoint 2010 and later effects) and animations
 (`p:timing`, flattened into `anim::Animation` on reading and built back into the timing tree on
-writing, with media volume and playback settings) are read and written.
+writing, with media volume and playback settings and each effect's sound) are read and written.
 
 Speaker notes (`p:notes`, text with its formatting) and comments are read and written. Comments
 go out twice, as PowerPoint writes them: the modern threaded part (`p188:`, with replies and the

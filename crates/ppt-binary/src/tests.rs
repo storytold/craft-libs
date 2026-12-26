@@ -78,6 +78,19 @@ pub(crate) fn build(streams: &[(&str, &[u8])]) -> Vec<u8> {
     craft_cfb::write_streams(craft_cfb::Version::V3, streams).unwrap()
 }
 
+/// A picture stream that can't be read costs the pictures and says so; the slides still read.
+#[test]
+fn an_unreadable_picture_stream_is_reported_lost() {
+    let (cu, doc, _) = streams(0xE391_C05F);
+    let mut w = craft_cfb::Writer::new(craft_cfb::Version::V3);
+    w.stream(craft_cfb::Writer::ROOT, "Current User", cu).unwrap();
+    w.stream(craft_cfb::Writer::ROOT, "PowerPoint Document", doc).unwrap();
+    w.storage(craft_cfb::Writer::ROOT, "Pictures", [0; 16]).unwrap();
+    let (p, lost) = import_checked(&w.finish()).unwrap();
+    assert_eq!(p.slides.len(), 1);
+    assert_eq!(lost, ["pictures"]);
+}
+
 /// With no default master of the caller's, a file's masters still read: the plain master has no
 /// placeholders for the file's to place, and the slides keep their own.
 #[test]
@@ -1359,4 +1372,401 @@ fn a_broken_chain_reads_the_newest_edits() {
     let cu = atom(rt::CURRENT_USER, 0, &le32(&[0x14, 0xE391_C05F, junk_at, 0, 0]));
     let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &stream), ("Pictures", &pics)])).unwrap();
     assert_eq!(p.slides[0].shapes[0].text.as_ref().unwrap().text(), "Newest");
+}
+
+/// Text typed into a PowerPoint title slide's empty subtitle is saved as the slide's second outline
+/// block, its header numbered 1 like the placeholder's reference (LibreOffice matches the two).
+#[test]
+fn an_empty_subtitle_filled_in_is_saved_in_its_outline_slot() {
+    let outline =
+        [atom(rt::TEXT_HEADER, 0, &0u32.to_le_bytes()), atom(rt::TEXT_CHARS, 0, &utf16("Title")), atom(rt::TEXT_HEADER, 1, &1u32.to_le_bytes())];
+    let reference = |n: u32| container(rt::CLIENT_TEXTBOX, 0, &[atom(rt::OUTLINE_TEXT_REF, 0, &n.to_le_bytes())]);
+    let ph = |spid: u32, kind: u8, top: i16, n: u32| {
+        container(rt::SP_CONTAINER, 0, &[fsp(1, spid, 0xA00), anchor(top, 500, 5260, top + 800), placeholder(kind), reference(n)])
+    };
+    // A title slide: centred title and subtitle slots.
+    let mut atom_body = 0u32.to_le_bytes().to_vec();
+    atom_body.extend_from_slice(&[0x0F, 0x10, 0, 0, 0, 0, 0, 0]);
+    atom_body.extend_from_slice(&le32(&[MASTER_ID, 0]));
+    atom_body.extend_from_slice(&[0x7, 0, 0, 0]);
+    let slide = container(rt::SLIDE, 0, &[atom(rt::SLIDE_ATOM, 0, &atom_body), drawing(None, &[ph(2049, 0x0F, 400, 0), ph(2050, 0x10, 1500, 1)])]);
+    let (cu, doc, pics) = streams_with_outline(0xE391_C05F, 1, slide, None, &outline);
+    let mut p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+    let s = std::sync::Arc::make_mut(&mut p.slides[0]);
+    let sub = s.shapes.iter_mut().find(|sh| sh.ph_type() == Some(PhType::SubTitle)).expect("a subtitle");
+    sub.text = Some(craft_pptx::text::TextBody::from_text("Typed in"));
+    let bytes = crate::export(&p).unwrap();
+    let file = craft_cfb::CompoundFile::open(&bytes).unwrap();
+    let user = file.read_path_capped("Current User", bytes.len() as u64).unwrap();
+    let stream = file.read_path_capped(crate::DOCUMENT_STREAM, bytes.len() as u64).unwrap();
+    let d = crate::doc::read(&user, &stream).unwrap();
+    let headers: Vec<u16> = d.slides[0].outline.iter().filter_map(|b| b.clone().next().map(|h| h.instance)).collect();
+    assert_eq!(headers, [0, 1]);
+    let back = import(&bytes).unwrap();
+    let sub = back.slides[0].shapes.iter().find(|sh| sh.ph_type() == Some(PhType::SubTitle)).expect("a subtitle");
+    assert_eq!(sub.text.as_ref().map(|t| t.text()).as_deref(), Some("Typed in"));
+}
+
+/// A group marked as a table holding `cells` (left, top, right, bottom in the group's units, text).
+fn table_group(cells: &[([u32; 4], &str)]) -> Vec<u8> {
+    let mut marked = vec![];
+    marked.extend_from_slice(&crate::table::TABLE_PROPERTIES.to_le_bytes());
+    marked.extend_from_slice(&crate::table::IS_TABLE.to_le_bytes());
+    let head = container(
+        rt::SP_CONTAINER,
+        0,
+        &[atom(rt::FSPGR, 1, &le32(&[0, 0, 1000, 1000])), fsp(0, 2051, 0x201), atom(rt::TERTIARY_FOPT, 1, &marked), anchor(0, 0, 1000, 1000)],
+    );
+    let mut kids = vec![head];
+    for (i, (rect, text)) in cells.iter().enumerate() {
+        kids.push(container(rt::SP_CONTAINER, 0, &[fsp(1, 2052 + i as u32, 0x2), atom(rt::CHILD_ANCHOR, 0, &le32(rect)), text_box(4, text, &[])]));
+    }
+    let group = container(rt::SPGR_CONTAINER, 0, &kids);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[group])]);
+    let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
+    build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])
+}
+
+#[test]
+fn a_group_marked_as_a_table_reads_as_one() {
+    let bytes = table_group(&[([0, 0, 300, 400], "A"), ([300, 0, 1000, 400], "B"), ([0, 400, 300, 1000], "C"), ([300, 400, 1000, 1000], "D")]);
+    let p = import(&bytes).unwrap();
+    let ShapeKind::Table(t) = &p.slides[0].shapes[0].kind else { panic!("{:?}", p.slides[0].shapes[0].kind) };
+    assert_eq!((t.n_rows(), t.n_cols()), (2, 2));
+    let texts: Vec<String> = t.rows.iter().flat_map(|r| r.cells.iter().map(|c| c.text.text())).collect();
+    assert_eq!(texts, ["A", "B", "C", "D"]);
+    // The grid's sizes are the anchors', in points (eight master units each).
+    let heights: Vec<f64> = t.rows.iter().map(|r| r.height).collect();
+    assert_eq!((t.cols.as_slice(), heights.as_slice()), ([37.5, 87.5].as_slice(), [50.0, 75.0].as_slice()));
+    // A grid cell no shape holds, or an empty shape across two merges: no clean grid.
+    let holes = [
+        table_group(&[([0, 0, 500, 500], "A"), ([500, 0, 1000, 500], "B"), ([0, 500, 500, 1000], "C")]),
+        table_group(&[([0, 0, 500, 1000], "A"), ([500, 0, 1000, 1000], "B"), ([0, 0, 1000, 500], "")]),
+    ];
+    for bytes in holes {
+        let p = import(&bytes).unwrap();
+        assert!(matches!(p.slides[0].shapes[0].kind, ShapeKind::Group { .. }), "{:?}", p.slides[0].shapes[0].kind);
+    }
+    // Overlapping cells are no grid: the group stays, with both shapes.
+    let bytes = table_group(&[([0, 0, 600, 1000], "A"), ([400, 0, 1000, 1000], "B")]);
+    let p = import(&bytes).unwrap();
+    let ShapeKind::Group { children, .. } = &p.slides[0].shapes[0].kind else { panic!("{:?}", p.slides[0].shapes[0].kind) };
+    assert_eq!(children.len(), 2);
+}
+
+/// A rectangle with a PowerPoint 97 animation: effect, direction, build type, order and whether
+/// it starts by itself after `delay` ms.
+fn animated(spid: u32, effect: u8, dir: u8, build: u8, order: i16, automatic: bool, delay: i32) -> Vec<u8> {
+    let mut body = vec![0u8; 28];
+    body[4] = if automatic { 0x4 } else { 0 };
+    body[12..16].copy_from_slice(&delay.to_le_bytes());
+    body[16..18].copy_from_slice(&order.to_le_bytes());
+    (body[20], body[21], body[22]) = (build, effect, dir);
+    let info = container(rt::ANIMATION_INFO, 0, &[atom(rt::ANIMATION_INFO_ATOM, 0, &body)]);
+    container(rt::SP_CONTAINER, 0, &[fsp(1, spid, 0xA00), anchor(400, 500, 1500, 1200), container(rt::CLIENT_DATA, 0, &[info])])
+}
+
+#[test]
+fn powerpoint_97_animations_read_in_build_order() {
+    // Flown in from the bottom by itself, second; wiped in from the left on a click, first; and a
+    // shape whose atom says it isn't built.
+    let shapes = [animated(2049, 12, 3, 1, 2, true, 500), animated(2050, 10, 2, 1, 1, false, 0), animated(2051, 12, 3, 0, 3, false, 0)];
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &shapes)]);
+    let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
+    let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+    let s = &p.slides[0];
+    let id_of = |i: usize| s.shapes[i].id;
+    let anims = &s.animations;
+    assert_eq!(anims.iter().map(|a| a.shape).collect::<Vec<_>>(), vec![id_of(1), id_of(0)]);
+    let (wipe, fly) = (&anims[0], &anims[1]);
+    assert_eq!((wipe.effect.as_str(), wipe.option.as_str(), wipe.start), ("wipe", "l", craft_pptx::AnimStart::OnClick));
+    assert_eq!((fly.effect.as_str(), fly.option.as_str(), fly.start), ("fly", "b", craft_pptx::AnimStart::AfterPrevious));
+    assert_eq!((fly.delay_ms, wipe.delay_ms), (500, 0));
+}
+
+#[test]
+fn a_deeper_paragraph_starts_with_its_owner_after_the_same_delay() {
+    let a = craft_pptx::Animation { start: craft_pptx::AnimStart::AfterPrevious, delay_ms: 500, ..Default::default() };
+    let para = |level: u8, text: &str| craft_pptx::Paragraph { level, runs: vec![craft_pptx::Run::new(text)], ..Default::default() };
+    let text = TextBody { paragraphs: vec![para(0, "One"), para(1, "Two"), para(2, "Deeper")], ..Default::default() };
+    let steps = super::anim97::split_levels(&a, 2, &text).expect("steps");
+    let deeper = steps.iter().find(|s| s.paragraph == Some(2)).unwrap();
+    assert_eq!((deeper.start, deeper.delay_ms), (craft_pptx::AnimStart::WithPrevious, 500));
+}
+
+/// Levels 0 and 2 built to depth 2: the level 2 paragraph joins the step before, which is what
+/// a plain by-paragraph build plays, so no split is needed.
+#[test]
+fn a_level_jump_past_the_build_depth_stays_a_plain_paragraph_build() {
+    use craft_pptx::anim::{BuildRole, paragraph_build_roles};
+    let a = craft_pptx::Animation { text_build: craft_pptx::anim::TextBuild::ByParagraph, ..Default::default() };
+    let para = |level: u8, text: &str| craft_pptx::Paragraph { level, runs: vec![craft_pptx::Run::new(text)], ..Default::default() };
+    let text = TextBody { paragraphs: vec![para(0, "One"), para(2, "Deeper"), para(0, "Two")], ..Default::default() };
+    assert!(super::anim97::split_levels(&a, 2, &text).is_none());
+    assert_eq!(paragraph_build_roles(&text), [BuildRole::Top, BuildRole::Member(0), BuildRole::Top]);
+}
+
+#[test]
+fn a_by_level_build_by_word_animates_each_paragraph_by_word() {
+    use craft_pptx::anim::TextBuild;
+    // Built by first-level paragraphs (0x02), wiping in (10), by word (sub-effect 1).
+    let mut body = vec![0u8; 28];
+    (body[20], body[21], body[24]) = (0x02, 10, 1);
+    let (_, a, depth) = super::anim97::read(&body, craft_pptx::ShapeId(5), &[craft_pptx::Rgba::BLACK; 8], None).unwrap();
+    assert_eq!((a.text_build, depth), (TextBuild::ByWord, 1));
+    let para = |level: u8, text: &str| craft_pptx::Paragraph { level, runs: vec![craft_pptx::Run::new(text)], ..Default::default() };
+    let text = TextBody { paragraphs: vec![para(0, "One two"), para(1, "Deeper"), para(0, "Three four")], ..Default::default() };
+    let steps = super::anim97::split_levels(&a, depth, &text).expect("steps");
+    let got: Vec<_> = steps.iter().map(|s| (s.paragraph, s.start, s.text_build)).collect();
+    let (click, with) = (craft_pptx::AnimStart::OnClick, craft_pptx::AnimStart::WithPrevious);
+    assert_eq!(got, [(Some(0), click, TextBuild::ByWord), (Some(1), with, TextBuild::ByWord), (Some(2), click, TextBuild::ByWord)]);
+}
+
+#[test]
+fn an_animation_following_the_master_comes_after_the_last_ordered_one() {
+    let shapes = [animated(2049, 10, 2, 1, -2, false, 0), animated(2050, 10, 2, 1, i16::MAX, false, 0)];
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &shapes)]);
+    let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
+    let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+    let s = &p.slides[0];
+    assert_eq!(s.animations.iter().map(|a| a.shape).collect::<Vec<_>>(), vec![s.shapes[1].id, s.shapes[0].id]);
+}
+
+/// A placeholder of `kind` with text and paragraph levels, built as `build` (no atom for `None`).
+fn built_placeholder(spid: u32, kind: u8, build: Option<u8>, paras: &[(&str, u16)]) -> Vec<u8> {
+    let mut data = vec![atom(rt::PLACEHOLDER_ATOM, 0, &[0, 0, 0, 0, kind, 0, 0, 0])];
+    if let Some(b) = build {
+        let mut body = vec![0u8; 28];
+        (body[20], body[21]) = (b, 10);
+        data.push(container(rt::ANIMATION_INFO, 0, &[atom(rt::ANIMATION_INFO_ATOM, 0, &body)]));
+    }
+    let text: String = paras.iter().map(|(t, _)| *t).collect::<Vec<_>>().join("\r");
+    let mut style = vec![];
+    for (i, (t, level)) in paras.iter().enumerate() {
+        let n = t.encode_utf16().count() as u32 + u32::from(i + 1 < paras.len()) + u32::from(i + 1 == paras.len());
+        style.extend_from_slice(&n.to_le_bytes());
+        style.extend_from_slice(&level.to_le_bytes());
+        style.extend_from_slice(&0u32.to_le_bytes());
+    }
+    style.extend_from_slice(&(text.encode_utf16().count() as u32 + 1).to_le_bytes());
+    style.extend_from_slice(&0u32.to_le_bytes());
+    container(
+        rt::SP_CONTAINER,
+        0,
+        &[
+            fsp(1, spid, 0xA00),
+            anchor(400, 500, 5260, 3000),
+            container(rt::CLIENT_DATA, 0, &data),
+            text_box(1, &text, &[atom(rt::STYLE_TEXT_PROP, 0, &style)]),
+        ],
+    )
+}
+
+/// A subtitle following a title master whose subtitle isn't built isn't built either, though the
+/// main master's body is.
+#[test]
+fn a_subtitle_follows_its_title_master_before_the_main_master() {
+    let master = master_with(&[built_placeholder(1031, 0x02, Some(0x03), &[("B", 0)])]);
+    let title_master = container(rt::SLIDE, 0, &[slide_atom(0, MASTER_ID, 0x7), drawing(None, &[built_placeholder(3002, 0x04, None, &[("S", 0)])])]);
+    let sub = built_placeholder(2050, 0x10, Some(super::anim97::FOLLOW_MASTER), &[("Sub", 0)]);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, TITLE_MASTER_ID, 0x7), drawing(None, &[sub])]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master, slide, Some(title_master), &[], &[]));
+    assert!(p.slides[0].shapes.iter().any(|sh| sh.ph_type() == Some(PhType::SubTitle)), "{:?}", p.slides[0].shapes);
+    assert_eq!(p.slides[0].animations, []);
+}
+
+/// A placeholder whose build follows the master builds as the master's placeholder does: not at
+/// all when that has no build, by second-level paragraphs when it builds them.
+#[test]
+fn placeholders_following_the_master_build_as_its_placeholders_do() {
+    let master = master_with(&[built_placeholder(1030, 0x01, None, &[("T", 0)]), built_placeholder(1031, 0x02, Some(0x03), &[("B", 0)])]);
+    let follow = Some(super::anim97::FOLLOW_MASTER);
+    let title = built_placeholder(2049, 0x0D, follow, &[("Title", 0)]);
+    let body = built_placeholder(2050, 0x0E, follow, &[("One", 0), ("Under one", 1), ("Deeper", 2), ("Two", 0)]);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[title, body])]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master, slide, None, &[], &[]));
+    let s = &p.slides[0];
+    let body = s.shapes.iter().find(|sh| sh.ph_type() == Some(PhType::Body)).expect("a body");
+    assert!(s.animations.iter().all(|a| a.shape == body.id), "the title isn't built: {:?}", s.animations);
+    // Levels one and two each take a click; the third-level paragraph comes with the one before.
+    let clicks: Vec<Option<u32>> = s.animations.iter().filter(|a| a.start == craft_pptx::AnimStart::OnClick).map(|a| a.paragraph).collect();
+    assert_eq!(clicks, [Some(0), Some(1), Some(3)]);
+    assert!(s.animations.iter().any(|a| a.paragraph == Some(2) && a.start == craft_pptx::AnimStart::WithPrevious));
+}
+
+/// A PowerPoint 2002 time node ([MS-PPT] `ExtTimeNodeContainer`): its type (None for parallel),
+/// duration, integer properties by id, then its other records.
+fn time_node(ty: Option<u32>, dur: Option<i32>, props: &[(u16, i32)], rest: &[Vec<u8>]) -> Vec<u8> {
+    let mut a = vec![0u8; 32];
+    let mut flags = 0u32;
+    if let Some(t) = ty {
+        a[8..12].copy_from_slice(&t.to_le_bytes());
+        flags |= 0x8;
+    }
+    if let Some(d) = dur {
+        a[24..28].copy_from_slice(&d.to_le_bytes());
+        flags |= 0x10;
+    }
+    a[28..32].copy_from_slice(&flags.to_le_bytes());
+    let mut kids = vec![atom(0xF127, 0, &a)];
+    if !props.is_empty() {
+        let vars: Vec<Vec<u8>> = props.iter().map(|&(id, v)| atom(0xF142, id, &[&[1u8][..], &v.to_le_bytes()].concat())).collect();
+        kids.push(container(0xF13D, 0, &vars));
+    }
+    kids.extend_from_slice(rest);
+    container(0xF144, 1, &kids)
+}
+
+/// A begin condition: after `delay` ms, or on a click (`None`).
+fn begin(delay: Option<i32>) -> Vec<u8> {
+    let mut c = vec![0u8; 16];
+    c[12..16].copy_from_slice(&delay.unwrap_or(-1).to_le_bytes());
+    container(0xF125, 1, &[atom(0xF128, 0, &c)])
+}
+
+/// A behaviour node of `kind` (its container and atom record types) on shape `spid`.
+fn behaviour(kind: (u16, u16), body: &[u8], spid: u32, dur: i32) -> Vec<u8> {
+    let mut target = vec![0u8; 20];
+    target[8..12].copy_from_slice(&spid.to_le_bytes());
+    let common = container(0xF12A, 0, &[atom(0xF133, 0, &[0u8; 16]), container(0xF13C, 0, &[atom(0x2AFB, 0, &target)])]);
+    time_node(Some(3), Some(dur), &[], &[container(kind.0, 0, &[atom(kind.1, 0, body), common])])
+}
+
+/// The spin-then-fade slide below, the click's effects `nest` parallel nodes further down.
+fn spin_and_fade(nest: usize) -> Presentation {
+    // A click spins the first shape a full turn, then the second fades out after it, 250 ms
+    // later (its node starts when the spin ends, as PowerPoint writes it); the first shape's
+    // PowerPoint 97 build (a wipe) is what older versions play instead.
+    let mut rot = vec![0u8; 20];
+    rot[0] = 0x1;
+    rot[4..8].copy_from_slice(&360f32.to_bits().to_le_bytes());
+    let spin = time_node(None, None, &[(0xB, 3), (0x9, 8), (0x14, 1), (0x13, 0)], &[begin(Some(0)), behaviour((0xF12F, 0xF138), &rot, 2049, 2000)]);
+    let fade =
+        time_node(None, None, &[(0xB, 2), (0x9, 10), (0x14, 3), (0x13, 1)], &[begin(Some(250)), behaviour((0xF12D, 0xF136), &[0u8; 12], 2050, 750)]);
+    let mut first = time_node(None, None, &[], &[begin(Some(0)), spin]);
+    let mut after = time_node(None, None, &[], &[begin(Some(2000)), fade]);
+    for _ in 0..nest {
+        first = time_node(None, None, &[], &[begin(Some(0)), first]);
+        after = time_node(None, None, &[], &[begin(Some(0)), after]);
+    }
+    let click = time_node(None, None, &[], &[begin(None), first, after]);
+    let main = time_node(Some(1), Some(-1), &[(0x14, 4)], &[click]);
+    let root = time_node(None, Some(-1), &[(0x14, 9)], &[main]);
+    let name: Vec<u8> = "___PPT10".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let tags = container(rt::PROG_TAGS, 0, &[container(rt::PROG_BINARY_TAG, 0, &[atom(rt::CSTRING, 0, &name), atom(rt::BINARY_TAG_DATA, 0, &root)])]);
+    let shapes = [animated(2049, 10, 2, 1, 1, false, 0), animated(2050, 10, 2, 0, 0, false, 0)];
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &shapes), tags]);
+    let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
+    import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap()
+}
+
+#[test]
+fn powerpoint_2002_animations_read_from_the_time_nodes() {
+    let p = spin_and_fade(0);
+    let s = &p.slides[0];
+    let anims = &s.animations;
+    assert_eq!(anims.iter().map(|a| a.shape).collect::<Vec<_>>(), vec![s.shapes[0].id, s.shapes[1].id]);
+    let (spin, fade) = (&anims[0], &anims[1]);
+    assert_eq!((spin.class, spin.effect.as_str(), spin.start), (craft_pptx::AnimClass::Emphasis, "spin", craft_pptx::AnimStart::OnClick));
+    // The full turn the behaviour gives, in degrees.
+    assert!(spin.amount.is_some_and(|a| (a - 360.0).abs() < 0.01), "{:?}", spin.amount);
+    assert_eq!((fade.class, fade.effect.as_str(), fade.start), (craft_pptx::AnimClass::Exit, "fadeOut", craft_pptx::AnimStart::AfterPrevious));
+    assert!(fade.delay_ms > spin.delay_ms);
+    assert!(fade.duration_ms < spin.duration_ms);
+}
+
+/// Effects many parallel nodes down still read: each node is three elements of the markup.
+#[test]
+fn effects_deep_in_the_time_node_tree_still_read() {
+    let shallow = spin_and_fade(0).slides[0].animations.clone();
+    let deep = spin_and_fade(40).slides[0].animations.clone();
+    assert_eq!(deep.len(), shallow.len());
+    assert_eq!(deep.iter().map(|a| (&a.effect, a.start)).collect::<Vec<_>>(), shallow.iter().map(|a| (&a.effect, a.start)).collect::<Vec<_>>());
+}
+
+/// A table whose first cell has a PowerPoint 97 build, beside a shape the PowerPoint 2002 timeline
+/// fades in (or with no timeline).
+fn table_with_a_built_cell(timeline: bool) -> Presentation {
+    let mut marked = vec![];
+    marked.extend_from_slice(&crate::table::TABLE_PROPERTIES.to_le_bytes());
+    marked.extend_from_slice(&crate::table::IS_TABLE.to_le_bytes());
+    let head = container(
+        rt::SP_CONTAINER,
+        0,
+        &[atom(rt::FSPGR, 1, &le32(&[0, 0, 1000, 1000])), fsp(0, 2051, 0x201), atom(rt::TERTIARY_FOPT, 1, &marked), anchor(0, 0, 1000, 1000)],
+    );
+    let mut body = vec![0u8; 28];
+    (body[20], body[21]) = (1, 10);
+    let info = container(rt::CLIENT_DATA, 0, &[container(rt::ANIMATION_INFO, 0, &[atom(rt::ANIMATION_INFO_ATOM, 0, &body)])]);
+    let cell = |spid: u32, rect: [u32; 4], text: &str, built: bool| {
+        let mut kids = vec![fsp(1, spid, 0x2), atom(rt::CHILD_ANCHOR, 0, &le32(&rect))];
+        if built {
+            kids.push(info.clone());
+        }
+        kids.push(text_box(4, text, &[]));
+        container(rt::SP_CONTAINER, 0, &kids)
+    };
+    let group = container(rt::SPGR_CONTAINER, 0, &[head, cell(2052, [0, 0, 500, 1000], "A", true), cell(2053, [500, 0, 1000, 1000], "B", false)]);
+    let other = animated(2060, 10, 2, 0, 0, false, 0);
+    let mut records = vec![slide_atom(1, MASTER_ID, 0x7), drawing(None, &[group, other])];
+    if timeline {
+        let fade = time_node(
+            None,
+            None,
+            &[(0xB, 1), (0x9, 10), (0x14, 1), (0x13, 0)],
+            &[begin(Some(0)), behaviour((0xF12D, 0xF136), &[0u8; 12], 2060, 500)],
+        );
+        let click = time_node(None, None, &[], &[begin(None), time_node(None, None, &[], &[begin(Some(0)), fade])]);
+        let root = time_node(None, Some(-1), &[(0x14, 9)], &[time_node(Some(1), Some(-1), &[(0x14, 4)], &[click])]);
+        let name: Vec<u8> = "___PPT10".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        records.push(container(
+            rt::PROG_TAGS,
+            0,
+            &[container(rt::PROG_BINARY_TAG, 0, &[atom(rt::CSTRING, 0, &name), atom(rt::BINARY_TAG_DATA, 0, &root)])],
+        ));
+    }
+    let (cu, doc, pics) = streams_of(0xE391_C05F, 1, container(rt::SLIDE, 0, &records), None);
+    import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap()
+}
+
+/// A cell's PowerPoint 97 build keeps its table a group only when the slide plays that build: a
+/// timeline animating something else supersedes it, so the table stays a table.
+#[test]
+fn a_superseded_cell_build_leaves_the_table_a_table() {
+    let with = table_with_a_built_cell(true);
+    assert!(matches!(with.slides[0].shapes[0].kind, ShapeKind::Table(_)), "{:?}", with.slides[0].shapes[0].kind);
+    assert_eq!(with.slides[0].animations.iter().map(|a| a.shape).collect::<Vec<_>>(), [with.slides[0].shapes[1].id]);
+    let without = table_with_a_built_cell(false);
+    assert!(matches!(without.slides[0].shapes[0].kind, ShapeKind::Group { .. }), "{:?}", without.slides[0].shapes[0].kind);
+}
+
+/// A text range counts a date or slide number field as the one character the file holds, so a
+/// range after a field-only paragraph names the paragraph it covers.
+#[test]
+fn text_ranges_count_a_field_as_one_character() {
+    use craft_pptx::text::{Paragraph, Run};
+    let field = |f: &str, t: &str| Run { kind: RunKind::Field { field: f.into() }, ..Run::new(t) };
+    let mut text = craft_pptx::TextBody::from_text("");
+    text.paragraphs = vec![
+        Paragraph { runs: vec![field("datetime1", "")], ..Default::default() },
+        Paragraph { runs: vec![field("slidenum", "‹#›")], ..Default::default() },
+        Paragraph { runs: vec![Run::new("A")], ..Default::default() },
+        Paragraph { runs: vec![Run::new("B")], ..Default::default() },
+    ];
+    let shape = Shape { id: ShapeId(7), text: Some(text), ..Default::default() };
+    // Paragraph 2 ("A") runs from character 4 to 6, its paragraph end included.
+    let mut target = vec![0u8; 20];
+    target[0] = 2;
+    target[8..12].copy_from_slice(&2049u32.to_le_bytes());
+    target[12..16].copy_from_slice(&4i32.to_le_bytes());
+    target[16..20].copy_from_slice(&6i32.to_le_bytes());
+    let common = container(0xF12A, 0, &[atom(0xF133, 0, &[0u8; 16]), container(0xF13C, 0, &[atom(0x2AFB, 0, &target)])]);
+    let effect = time_node(Some(3), Some(500), &[], &[container(0xF12D, 0, &[atom(0xF136, 0, &[0u8; 12]), common])]);
+    let root = time_node(None, Some(-1), &[(0x14, 9)], &[effect]);
+    let name: Vec<u8> = "___PPT10".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let tags = container(rt::PROG_TAGS, 0, &[container(rt::PROG_BINARY_TAG, 0, &[atom(rt::CSTRING, 0, &name), atom(rt::BINARY_TAG_DATA, 0, &root)])]);
+    let slide = container(rt::SLIDE, 0, &[tags]);
+    let lookup = |spid: u32| (spid == 2049).then_some(ShapeId(7));
+    let xml = crate::anim10::timing_xml(&crate::record::Rec::at(&slide, 0).unwrap(), &[shape], &lookup).unwrap();
+    assert!(xml.contains(r#"<p:pRg st="2" end="2"/>"#), "{xml}");
 }

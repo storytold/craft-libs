@@ -1,8 +1,8 @@
 # craft-ppt-binary
 
-Reader for the PowerPoint 97-2003 binary file format (`.ppt`, `.pot` and `.pps`) into the
-`craft-pptx` presentation model. It is DeckCraft's reader, on `craft-cfb` for the compound file.
-Import only: there is no `.ppt` writer.
+Reader for the PowerPoint 97-2003 binary file format (`.ppt`, `.pot` and `.pps`) and writer of
+`.ppt` presentations, to and from the `craft-pptx` presentation model. It is DeckCraft's reader,
+on `craft-cfb` for the compound file.
 
 | Document | Used for |
 |---|---|
@@ -17,13 +17,58 @@ assert!(craft_ppt_binary::import(b"not a .ppt", &craft_pptx::Plain).is_err());
 ```
 
 - `sniff(bytes)`, `import(bytes, &defaults)` and `import_checked(bytes, &defaults)`, which also
-  names the slides the file lists but whose objects are gone.
+  names the slides the file lists but whose objects are gone, and `pictures` when the picture
+  stream can't be read.
 - Main masters become masters, with their colour scheme, fonts, text styles, background and
   decorative shapes. Title masters become layouts of their main master.
-- Slides keep their shapes (preset and freeform geometry, groups, rotation and flips), fills,
-  lines, shadows, pictures (PNG, JPEG, DIB, TIFF, EMF and WMF), tables (as groups of shapes, the
-  way the file stores them), and text with the master's styles resolved into it, along with
-  fields, numbering, headers and footers, notes, and hidden slides.
+- Slides keep their shapes (preset and freeform geometry, groups, rotation and flips), fills, lines,
+  shadows, pictures (PNG, JPEG, DIB, TIFF, EMF and WMF), tables (with merged cells, borders,
+  diagonals and row heights), and text with the master's styles resolved into it, along with fields,
+  numbering, headers and footers (kept off title slides when the document says so), notes and the
+  notes master, comments, hidden slides, and their transitions (PowerPoint 97's effects, speed,
+  sound, advancing on a click or after a time; a plain cut reads as no transition, which looks the
+  same), and animations: the PowerPoint 2002 timeline when the slide has one with an effect in it
+  (entrance, emphasis, exit, motion path and media effects with their timing, triggers, sounds and
+  paragraph builds, read as a `.pptx` slide's timing is), else the PowerPoint 97 builds (each effect
+  as the nearest entrance effect, in build order, on a click or after the previous one, by paragraph
+  to the level the build names, word or letter, following the master's placeholder where the build
+  says so, with dimming or hiding afterwards). The presentation keeps its first slide number, its
+  slide show settings (looping, kiosk mode, pen colour, slide range, timings and narration) and its
+  custom shows.
+- `export(&presentation)` writes a `.ppt` file, and `export_report` also names what the file
+  couldn't keep (once each): transitions with no PowerPoint 97 effect, transition sounds that aren't
+  embedded WAV or AIFF, lengths other than the three speeds', waits before advancing past a day,
+  animation sounds that aren't embedded WAV or AIFF, animations of shapes the file leaves out or of
+  parts of a shape other than its text (such as a chart's), animations of paragraphs the text no
+  longer has, animations triggered by shapes the file leaves out, animations past a slide's 10,000
+  time nodes, turned or flipped tables (written upright), table styles, table rows and columns under
+  half a point (widened to just over half a point), table cells past the cell limit, charts, audio
+  and video, ink, links and click actions, freeform geometry (written as its box), preset shapes
+  with no PowerPoint 97 shape type (written as rectangles, named), adjustments of presets other than
+  a rounded rectangle, crops of picture fills, shapes on layouts, picture bullets, embedded objects
+  and 3-D models (kept as their picture when they have a preview or poster, reported when they
+  don't), shapes with no position, pictures in formats the file can't hold (GIF, WebP, SVG) or past
+  the 4,095 a file can hold, page sizes outside 1 to 56 inches, first slide numbers past 9,999,
+  comment replies at every level (written as comments of their own), comments past 10,000 on a
+  slide, resolved states and shape anchors of comments, custom shows past 1,000 and their slides
+  that aren't in the deck, strikethrough, gradient and pattern text fills (written in one colour),
+  font names past 31 characters (cut), Mongolian and right-to-left stacked text directions, the
+  laser pointer colour and media controls of the slide show, sections, the handout master, embedded
+  fonts and document properties. The file is written as one edit: masters with their colour scheme,
+  text styles, background and shapes; slides with their shapes, groups, rotation, flips and hidden
+  flags, fills (solid, gradients of any number of colours, picture), lines, shadows, theme
+  background styles, group fills, vertical text, paragraph direction, pictures (PNG, JPEG, TIFF,
+  BMP, EMF and WMF), tables (cells, borders and diagonals as a table group), placeholders, their
+  layout's background and colour map, comments, and text with its formatting and numbering written
+  out; the document's header and footer settings, notes pages and the notes master (its places,
+  scaled to the page, and its body's look and text style), hidden slides, transitions with their
+  sounds, animations (the PowerPoint 2002 timeline with the effects' sounds, with each shape whose
+  first effect is an entrance also given its nearest PowerPoint 97 build for older readers), the
+  first slide number, slide show settings and custom shows. A deck of more than 4,094 slides,
+  masters and notes pages together, counting the notes master when there are notes, or a file past 2
+  GB, is refused (`WriteError::TooLarge`). `writable_transition(kind, option)` and
+  `writable_preset(name)` tell an app beforehand whether a transition or a preset shape will be
+  kept.
 - Damaged files read as far as they can: a broken edit chain falls back to a scan of the edits,
   and unknown or damaged records are skipped. Sizes, counts, nesting and picture decoding are
   bounded, and a presentation's text makes at most 65,536 paragraphs and runs in all (text past
