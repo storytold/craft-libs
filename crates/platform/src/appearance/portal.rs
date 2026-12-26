@@ -169,7 +169,9 @@ struct GnomeCaret {
     portal: Cell<Caret>,
     /// Whether a valid change was received in the current portal session.
     saw_change: Cell<bool>,
-    /// Whether a first answer of the current session waits to be published with the other key's.
+    /// Whether the first answers of the current session, and what `gsettings` has for the keys they lack, are being read.
+    reading: Cell<bool>,
+    /// Whether a value of the current session waits to be published with the other key's.
     waiting: Cell<bool>,
     known: Cell<Caret>,
     /// The ticks the known switch and time date from. A `gsettings` value dates from the start of its read.
@@ -202,6 +204,15 @@ impl GnomeCaret {
             shared.publish_caret(from_gtk(caret.blink, caret.cycle));
         }
     }
+    /// Publishes the caret blink of a session that sent a change. A time alone waits while the switch is being read, since
+    /// it would blink a caret that may be steady.
+    fn publish_changed(&self, shared: &Shared) {
+        let waits = self.reading.get() && self.known.get().blink.is_none();
+        self.waiting.set(waits);
+        if !waits {
+            self.publish(shared);
+        }
+    }
     /// Takes the portal's first answer for a key in a session, unless a change of that key came before it.
     fn first(&self, shared: &Shared, answer: Caret) {
         let portal = self.portal.get();
@@ -209,7 +220,7 @@ impl GnomeCaret {
         self.portal.set(answer.or(portal));
         self.learn(answer, self.tick());
         if self.saw_change.get() {
-            self.publish(shared);
+            self.publish_changed(shared);
         } else {
             self.waiting.set(true);
         }
@@ -222,25 +233,27 @@ impl GnomeCaret {
             return;
         }
         self.saw_change.set(true);
-        self.waiting.set(false);
         self.portal.set(change.or(self.portal.get()));
         self.learn(change, self.tick());
-        self.publish(shared);
+        self.publish_changed(shared);
     }
     /// Replaces the portal answers and fills in missing keys.
     async fn answered(&self, shared: &Shared, caret: Caret, gsettings: impl AsyncFn() -> Caret) {
         self.asked.set(true);
-        self.waiting.set(false);
         self.portal.set(caret);
         self.learn(caret, self.tick());
-        self.fill(shared, gsettings).await;
+        self.ask_missing(gsettings).await;
+        self.reading.set(false);
+        self.waiting.set(false);
+        self.publish(shared);
     }
     /// Clears session answers and reads the fallback if the first attempt ends without answers. A fallback read still
-    /// running keeps counting, except for a key the session answered after that read began. A first answer that still
-    /// waited for the other key's is published.
+    /// running keeps counting, except for a key the session answered after that read began. A value that still waited for
+    /// the other key's is published.
     async fn ended(&self, shared: &Shared, gsettings: impl AsyncFn() -> Caret) {
         self.portal.set(Caret::default());
         self.saw_change.set(false);
+        self.reading.set(false);
         let waited = self.waiting.replace(false);
         if !self.asked.replace(true) {
             self.fill(shared, gsettings).await;
@@ -248,15 +261,19 @@ impl GnomeCaret {
             self.publish(shared);
         }
     }
-    /// Reads the fallback for missing keys after the first portal attempt. While a first answer waits for the other
-    /// key's, publishes only when that key cannot change the caret: both are known, or the caret is known to be steady.
-    async fn fill(&self, shared: &Shared, gsettings: impl AsyncFn() -> Caret) {
+    /// Reads the fallback for missing keys after the first portal attempt.
+    async fn ask_missing(&self, gsettings: impl AsyncFn() -> Caret) {
         let portal = self.portal.get();
         if self.asked.get() && (portal.blink.is_none() || portal.cycle.is_none()) {
             let started = self.tick();
             let answer = gsettings().await;
             self.learn(answer.missing_from(self.portal.get()), started);
         }
+    }
+    /// Fills in missing keys (`ask_missing`). While a value waits for the other key's, publishes only when that key cannot
+    /// change the caret: both are known, or the caret is known to be steady.
+    async fn fill(&self, shared: &Shared, gsettings: impl AsyncFn() -> Caret) {
+        self.ask_missing(gsettings).await;
         let known = self.known.get();
         if !self.waiting.get() || matches!((known.blink, known.cycle), (Some(false), _) | (Some(true), Some(_))) {
             self.publish(shared);
@@ -911,6 +928,7 @@ async fn read_caret(connection: &zbus::Connection, shared: &Shared, schema: Opti
     let Some(schema) = schema else {
         return Caret::default();
     };
+    gnome_caret.reading.set(true);
     let read = |key: &'static str| async move {
         let answer = read_with(connection, schema, key, |value, legacy| Caret::reply(key, value, legacy)).await;
         if let Some(answer) = answer {
@@ -1692,6 +1710,52 @@ mod tests {
         block_on(gnome_caret.fill(&shared, gsettings));
         assert_eq!(caret(&shared), Some(CaretBlink::STEADY), "no time can change a steady caret");
     }
+    // A changed time waits for the switch too, until the portal's answer, a change, `gsettings` or the session's end.
+    #[test]
+    fn a_changed_caret_time_waits_while_the_switch_is_being_read() {
+        use futures_lite::future::{block_on, poll_once};
+
+        let gsettings = async || Caret::default();
+        let waiting = || {
+            let shared = Shared::new(false, Box::new(|| {}));
+            let gnome_caret = GnomeCaret::default();
+            gnome_caret.reading.set(true);
+            gnome_caret.changed(&shared, CARET_TIME_KEY, &Value::I32(1800));
+            assert_eq!(caret(&shared), None, "the change publishes no time alone");
+            gnome_caret.first(&shared, Caret { blink: None, cycle: Some(1200) });
+            assert_eq!(caret(&shared), None, "nor does the older answer for the time");
+            block_on(gnome_caret.fill(&shared, gsettings));
+            assert_eq!(caret(&shared), None, "nor an activation");
+            (shared, gnome_caret)
+        };
+        let changed_time = CaretBlink::from_millis(900, 900);
+
+        let (shared, gnome_caret) = waiting();
+        gnome_caret.first(&shared, Caret { blink: Some(true), cycle: None });
+        assert_eq!(caret(&shared), changed_time, "the portal's answer for the switch");
+
+        let (shared, gnome_caret) = waiting();
+        gnome_caret.changed(&shared, CARET_KEY, &Value::Bool(true));
+        assert_eq!(caret(&shared), changed_time, "a change of the switch");
+
+        let (shared, gnome_caret) = waiting();
+        block_on(gnome_caret.ended(&shared, gsettings));
+        assert_eq!(caret(&shared), changed_time, "no switch can come any more");
+
+        // The portal has no switch, so `gsettings` is asked for it.
+        let (shared, gnome_caret) = waiting();
+        let (send, sent) = async_channel::bounded(1);
+        let mut answered =
+            std::pin::pin!(gnome_caret.answered(&shared, Caret { blink: None, cycle: Some(1800) }, async || sent.recv().await.unwrap()));
+        assert_eq!(block_on(poll_once(answered.as_mut())), None);
+        gnome_caret.changed(&shared, CARET_TIME_KEY, &Value::I32(1600));
+        assert_eq!(caret(&shared), None, "the fallback may say that the caret is steady");
+        assert!(send.try_send(Caret { blink: Some(false), cycle: None }).is_ok());
+        assert_eq!(block_on(poll_once(answered.as_mut())), Some(()));
+        assert_eq!(caret(&shared), Some(CaretBlink::STEADY));
+        gnome_caret.changed(&shared, CARET_KEY, &Value::Bool(true));
+        assert_eq!(caret(&shared), CaretBlink::from_millis(800, 800), "the last changed time stands");
+    }
     /// A settings portal at the other end of a socket, and what the watcher under test published from it.
     struct Portal {
         connection: zbus::Connection,
@@ -1735,6 +1799,15 @@ mod tests {
         /// Tells the watcher that the user changed `key` to `value`.
         async fn changes(&self, namespace: &str, key: &str, value: Value<'_>) -> zbus::Result<()> {
             self.connection.emit_signal(None::<&str>, super::PATH, super::IFACE, "SettingChanged", &(namespace, key, value)).await
+        }
+        /// Changes the theme to light, then to dark. A change sent before has reached the watcher with the first of them, and
+        /// has been taken with the second.
+        async fn themes_change(&self) -> zbus::Result<()> {
+            for (code, theme) in [(2, Theme::Light), (1, Theme::Dark)] {
+                self.changes(STANDARD, super::KEY, Value::U32(code)).await?;
+                self.until(|shared| shared.get() == Some(theme)).await;
+            }
+            Ok(())
         }
         /// Answers the calls held so far, and each later one as it comes.
         async fn release(&self) -> zbus::Result<()> {
@@ -1901,31 +1974,32 @@ mod tests {
         assert_eq!(early, None, "the theme comes while the caret's calls are unanswered");
         Ok(())
     }
-    // A theme and a caret changed while the caret's first calls are unanswered come at once, and the older answers don't
-    // undo the change. Changes that waited for the calls would not come, as the calls are answered only after them.
+    // A theme changed while the caret's first calls are unanswered comes at once: one that waited for the calls would not
+    // come, as they are answered only after it. A caret time changed then shows once the switch is known, and the older
+    // answer for the time does not undo it.
     #[test]
     fn changes_do_not_wait_for_the_carets_first_answers() -> Result<(), Box<dyn std::error::Error>> {
         let caret_keys = || vec![(GNOME, CARET_KEY, Value::Bool(false)), (GNOME, CARET_TIME_KEY, Value::I32(1846))];
         let mut with_scheme = caret_keys();
         with_scheme.push((STANDARD, super::KEY, Value::U32(1)));
         for (had, has) in [("a color scheme", with_scheme), ("no color scheme", caret_keys())] {
-            let (last, _) = with_portal(true, has, true, async |portal| {
+            let ((early, last), _) = with_portal(true, has, true, async |portal| {
                 portal.until(|_| !portal.held.borrow().is_empty()).await;
-                portal.changes(STANDARD, super::KEY, Value::U32(2)).await?;
-                portal.until(|shared| shared.get() == Some(Theme::Light)).await;
                 portal.changes(GNOME, CARET_TIME_KEY, Value::I32(1800)).await?;
-                portal.until(|shared| caret(shared) == CaretBlink::from_millis(900, 900)).await;
+                portal.themes_change().await?;
+                let early = caret(&portal.shared);
                 portal.release().await?;
                 portal.until(|shared| caret(shared) == Some(CaretBlink::STEADY)).await;
                 portal.changes(GNOME, CARET_KEY, Value::Bool(true)).await?;
                 portal.until(|shared| caret(shared) != Some(CaretBlink::STEADY)).await;
-                Ok(caret(&portal.shared))
+                Ok((early, caret(&portal.shared)))
             })?;
+            assert_eq!(early, None, "{had}: a time alone does not blink a caret whose switch is still being read");
             assert_eq!(last, CaretBlink::from_millis(900, 900), "{had}: the changed time stands, not the 1846 ms of the older answer");
         }
         Ok(())
     }
-    // Without learning the switch reply as it arrives, the timing change makes the disabled caret blink.
+    // Without learning the switch reply as it arrives, no caret is published and the test ends at its hang guard.
     #[test]
     fn a_timing_change_keeps_the_caret_steady_while_the_first_timing_read_waits() -> Result<(), Box<dyn std::error::Error>> {
         let has = vec![(STANDARD, super::KEY, Value::U32(1)), (GNOME, CARET_KEY, Value::Bool(false)), (GNOME, CARET_TIME_KEY, Value::I32(1846))];
@@ -1941,21 +2015,21 @@ mod tests {
         assert_eq!(blink, Some(CaretBlink::STEADY));
         Ok(())
     }
-    // Without the correction, the caret keeps blinking and the test ends at its hang guard.
+    // Without publishing at the switch reply, no caret comes and the test ends at its hang guard.
     #[test]
-    fn the_first_switch_reply_corrects_a_blink_while_the_timing_read_waits() -> Result<(), Box<dyn std::error::Error>> {
-        let has = vec![(STANDARD, super::KEY, Value::U32(1)), (GNOME, CARET_KEY, Value::Bool(false)), (GNOME, CARET_TIME_KEY, Value::I32(1846))];
+    fn the_first_switch_reply_shows_a_changed_time_while_the_timing_read_waits() -> Result<(), Box<dyn std::error::Error>> {
+        let has = vec![(STANDARD, super::KEY, Value::U32(1)), (GNOME, CARET_KEY, Value::Bool(true)), (GNOME, CARET_TIME_KEY, Value::I32(1846))];
         let (still_held, _) = with_portal(true, has, true, async |portal| {
             portal.until(|_| portal.held.borrow().len() == 2).await;
             portal.changes(GNOME, CARET_TIME_KEY, Value::I32(1800)).await?;
-            portal.until(|shared| caret(shared) == CaretBlink::from_millis(900, 900)).await;
+            portal.themes_change().await?;
             let switch = {
                 let mut held = portal.held.borrow_mut();
                 let index = held.iter().position(|call| call.body().deserialize::<(String, String)>().unwrap().1 == CARET_KEY).unwrap();
                 held.remove(index)
             };
             portal.answer(&switch).await?;
-            portal.until(|shared| caret(shared) == Some(CaretBlink::STEADY)).await;
+            portal.until(|shared| caret(shared) == CaretBlink::from_millis(900, 900)).await;
             Ok(portal.held.borrow().len())
         })?;
         assert_eq!(still_held, 1);
@@ -2129,10 +2203,7 @@ mod tests {
             portal.changes(GNOME, super::ICONS_KEY, Value::from("New")).await?;
             portal.until(|shared| text(&shared.icons).is_some()).await;
             portal.release().await?;
-            for (code, theme) in [(2, Theme::Light), (1, Theme::Dark)] {
-                portal.changes(STANDARD, super::KEY, Value::U32(code)).await?;
-                portal.until(|shared| shared.get() == Some(theme)).await;
-            }
+            portal.themes_change().await?;
             Ok(text(&portal.shared.icons))
         })?;
         assert_eq!(icons.as_deref(), Some("New"));
