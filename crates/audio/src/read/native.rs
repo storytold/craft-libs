@@ -13,7 +13,7 @@ use super::aiff;
 use super::id3v2_len;
 use super::source::{Src, io_error};
 use super::wav::{self, WavParse};
-use crate::track::{TrackDecoder, adts_format_of, adts_frame_count, adts_stream_header};
+use crate::track::{TrackDecoder, adts_format_of, adts_frame_count, adts_stream_header, intact_ac3_header};
 use crate::{AudioBuffer, AudioError, AudioInfo, CodecId, CodecParams, Container, PcmFormat, Result, aac, ac3, mpa};
 use craft_media::{isobmff, matroska, ogg};
 
@@ -863,10 +863,14 @@ fn open_ac3<'a>(src: &Src<'a>, at: u64) -> Option<Result<Native<'a>>> {
     };
     let frames = group_dependents(syncframes);
     let total = frames.iter().map(|&(_, _, f)| u64::from(f)).sum();
-    let lookahead = match raw_lookahead(src, &frames, 1) {
+    let lookahead = match raw_lookahead(src, &frames, crate::track::LOOKAHEAD_PACKETS) {
         Ok(lookahead) => lookahead,
         Err(e) => return Some(Err(e)),
     };
+    // Only its syncframes give a raw stream's format.
+    if intact_ac3_header(&lookahead.iter().map(Vec::as_slice).collect::<Vec<_>>()).is_none() {
+        return Some(Err(AudioError::Malformed("no intact AC-3 syncframe at the start of the stream".into())));
+    }
     native(Container::Ac3, Packets::Raw { frames, src: src.clone(), next: 0 }, &CodecParams::new(CodecId::Ac3), &lookahead, 0, None, Some(total))
         .map(Ok)
 }
@@ -890,6 +894,27 @@ fn group_dependents(syncframes: Vec<(u64, u32, (u32, bool))>) -> Vec<(u64, u32, 
         }
     }
     frames
+}
+
+/// The first packets of a container's track that can be read, and a decoder made from them; `None`
+/// when no native decoder takes the codec. An AC-3 packet that failed to read may hold the track's
+/// format, so when no other packet gives it the source's error is returned.
+fn track_lookahead(params: &CodecParams, reads: impl Iterator<Item = Result<Vec<u8>>>) -> Option<Result<(Vec<Vec<u8>>, TrackDecoder)>> {
+    let mut packets = Vec::new();
+    let mut unread = None;
+    for read in reads.take(crate::track::LOOKAHEAD_PACKETS) {
+        match read {
+            Ok(packet) => packets.push(packet),
+            Err(e @ AudioError::Io(_)) => unread = unread.or(Some(e)),
+            Err(_) => {}
+        }
+    }
+    let slices: Vec<&[u8]> = packets.iter().map(Vec::as_slice).collect();
+    if let Some(e) = unread.filter(|_| matches!(params.codec, CodecId::Ac3 | CodecId::Eac3) && intact_ac3_header(&slices).is_none()) {
+        return Some(Err(e));
+    }
+    let dec = TrackDecoder::new(params, &slices).ok()?;
+    Some(Ok((packets, dec)))
 }
 
 /// The `n`-th audio track (the first when `None`) among `kinds`, as an index into them.
@@ -994,11 +1019,13 @@ fn open_mp4<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
     if params.codec == CodecId::Flac {
         return None;
     }
-    let lookahead: Vec<Vec<u8>> =
-        (0..t.samples.len().min(crate::track::LOOKAHEAD_PACKETS)).filter_map(|i| file.read_sample(src, track, i).ok()).collect();
-    let timescale = t.timescale;
     // Probe the decoder for the output rate before the timing is worked out.
-    let probe = TrackDecoder::new(&params, &lookahead.iter().map(Vec::as_slice).collect::<Vec<_>>()).ok()?;
+    let reads = (0..t.samples.len()).map(|i| file.read_sample(src, track, i).map_err(mp4_error));
+    let (lookahead, probe) = match track_lookahead(&params, reads)? {
+        Ok(probed) => probed,
+        Err(e) => return Some(Err(e)),
+    };
+    let timescale = t.timescale;
     let rate = probe.sample_rate();
     // A leading media edit (AAC priming, Opus pre-skip) is skipped, and the edit's duration is the
     // presentation length. Empty edits and multi-segment lists play the media as it is.
@@ -1089,9 +1116,11 @@ fn open_mkv<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
     if matches!(params.codec, CodecId::Vorbis | CodecId::Flac) {
         return None;
     }
-    let lookahead: Vec<Vec<u8>> =
-        (0..t.samples.len().min(crate::track::LOOKAHEAD_PACKETS)).filter_map(|i| demux.read_sample(track, i).ok()).collect();
-    let probe = TrackDecoder::new(&params, &lookahead.iter().map(Vec::as_slice).collect::<Vec<_>>()).ok()?;
+    let reads = (0..t.samples.len()).map(|i| demux.read_sample(track, i).map_err(mkv_error));
+    let (lookahead, probe) = match track_lookahead(&params, reads)? {
+        Ok(probed) => probed,
+        Err(e) => return Some(Err(e)),
+    };
     let rate = probe.sample_rate();
     // Packet starts come from the packets where they can: block timestamps are rounded (to
     // milliseconds by default). ALAC packets are all its frame length except the last, so every
@@ -1784,6 +1813,9 @@ mod adts_tests {
     }
 }
 
+#[cfg(all(test, feature = "ac3-encode", feature = "eac3-encode"))]
+mod ac3_probe_tests;
+
 #[cfg(all(test, feature = "ac3-decode"))]
 mod ac3_tests {
     use crate::ac3::tests::single_block_eac3;
@@ -1974,6 +2006,19 @@ mod eac3_7_1_tests {
         assert_eq!((dec.info().channels, dec.info().layout), (8, ChannelLayout::SURROUND_7_1));
         assert_eq!(dec.info().frames, 1536 * packets.len() as u64);
         assert_eq!(read_all(&mut dec), reference(&packets));
+    }
+
+    /// A damaged rear pair in the first packet loses that packet's rears, not the track's.
+    #[test]
+    fn a_damaged_first_rear_pair_does_not_make_the_stream_5_1() {
+        let (_, mut packets) = seven_one();
+        *packets[0].data.last_mut().unwrap() ^= 1;
+        let file: Vec<u8> = packets.iter().flat_map(|p| p.data.iter().copied()).collect();
+        let mut dec = Decoder::open(file, Some("eac3"), &DecodeOptions::default()).unwrap();
+        assert_eq!(dec.info().layout, ChannelLayout::SURROUND_7_1);
+        let out = read_all(&mut dec);
+        let energy = |range: std::ops::Range<usize>| out[4][range].iter().map(|v| v * v).sum::<f32>();
+        assert!(energy(0..1536) == 0.0 && energy(3072..4608) > 1.0);
     }
 
     /// An MP4 with one E-AC-3 track holding `samples` (bytes and duration) and the encoder's `dec3`.
