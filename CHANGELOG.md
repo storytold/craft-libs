@@ -235,6 +235,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `secret::holds_secret` finds a binary secret key that comes after data of partial length, such as an encrypted
   message.
 
+### craft-openpgp: repeated User IDs and subkeys, and malformed signatures, in Public keys
+
+- When a key holds the same User ID more than once, a revocation on any copy counts, unless a newer certification on
+  any copy takes it back. Before, the address could stay in `PublicKey::addresses` and `KeyRing::for_address`.
+- A User ID or subkey that a key holds more than once is kept once, with the newest self-signature and the revocation
+  found on its copies. Before, the copies took up the room for User IDs and subkeys, and `KeyRing::insert` could leave
+  out a new subkey of the owner.
+- A signing subkey keeps working when its newest binding signature lacks the subkey's signature back to the primary key
+  and another of its binding signatures has it. The newest one still says when the subkey ends and whether it signs.
+  Before, `KeyRing::insert` could take a copy's binding for the newest one, and the subkey's signatures no longer
+  counted.
+- Of a subkey's binding signatures made in the same second, one that doesn't let it sign counts, then the one that ends
+  first, whatever order they come in. Before, it was the last one, and a copy of the key could change it.
+- A signing subkey whose signature back to the primary key uses MD5 no longer signs for the key.
+- `PublicKey::parse`, `parse_autocrypt` and `keys_in_message` leave out a key with a malformed revocation after a User ID
+  or a subkey, as they did for one after the primary key. One of version 2 or 3 is passed over, malformed or not, and so
+  is one after a user attribute or a subkey that can't be read.
+- A key is read, and told as revoked, when a revocation of the whole key checks and another one is malformed. A
+  malformed signature after the primary key that is no revocation is passed over. Before, both left out the key.
+- Each key of a binary block is read by itself. Before, a key could be left out because the one after it can't be read.
+- The documentation says that a revocation made by a Revocation Key (RFC 9580 §5.2.3.23, deprecated) is passed over.
+
 ### craft-svg: a drawing with many gradients opens in time that grows with their number
 
 - `vendor/usvg` is a copy of usvg 0.48.1 that lists the gradients, patterns, clip paths, masks and filters of a drawing
