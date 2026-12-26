@@ -463,6 +463,7 @@ fn prune_closed(ctx: &Context) {
     for prune in prunes {
         prune(ctx, &live);
     }
+    drag::end_closed(ctx, &live);
 }
 
 /// Drops the pass-stamped records of `viewport`, whose passes egui counts from zero again.
@@ -1095,7 +1096,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     // to the focus are counted first, before the IME and key stages take theirs.
     keys::count_sent(ctx, viewport, &events);
     keys::note_ime_presses(ctx, viewport, &events);
-    let taken = ime::input_hook(ctx, &mut events, viewport, waiting);
+    let taken = ime::input_hook(ctx, input, &mut events, waiting);
     let (stripped, mut later, split) = keys::input_hook(ctx, input, &mut events);
     if let Some(split) = split {
         ime::defer_after(ctx, viewport, split, taken, &events, &mut later);

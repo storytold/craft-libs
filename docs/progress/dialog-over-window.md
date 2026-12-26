@@ -1,0 +1,1 @@
+A dialog opened with `DialogHost::open_child` over a `Dialog` in an OS window of its own (`viewport`) shows in that window. It was drawn in the host's window under it, where it held the input while covered.

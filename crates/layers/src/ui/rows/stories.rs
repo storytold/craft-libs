@@ -45,9 +45,9 @@ fn apply(properties: &mut LayerProperties, events: &[LayerPropertyEdit]) {
     }
 }
 
-fn show(ui: &mut Ui, properties: &mut Option<LayerProperties>) -> StoryOutput {
+fn show(ui: &mut Ui, properties: &mut Option<LayerProperties>, background: bool) -> StoryOutput {
     let modes = modes(properties.as_ref().is_some_and(|properties| properties.group));
-    let out = BlendRows::new(properties.as_ref(), &modes).show(ui);
+    let out = BlendRows::new(properties.as_ref(), &modes).background(background).show(ui);
     if let Some(properties) = properties {
         apply(properties, &out.events);
     }
@@ -57,13 +57,13 @@ fn show(ui: &mut Ui, properties: &mut Option<LayerProperties>) -> StoryOutput {
 #[story(BlendRows<'static>, covers = [Default], drive = Drive::Never, group = "States", title = "Normal layer")]
 fn a_layer(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let properties = data.value("properties", Some(LayerProperties { opacity: OPACITY, ..LayerProperties::new("multiply") }));
-    show(ui, properties)
+    show(ui, properties, false)
 }
 
 #[story(BlendRows<'static>, covers = [], drive = Drive::Never, group = "States", title = "Background")]
 fn the_background(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let properties = data.value("properties", Some(LayerProperties { editable: false, ..LayerProperties::new("normal") }));
-    show(ui, properties)
+    show(ui, properties, true)
 }
 
 #[story(BlendRows<'static>, covers = [], drive = Drive::Never, group = "States", title = "Several layers selected")]
@@ -72,17 +72,17 @@ fn mixed_locks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     properties.locks.pixels = true;
     properties.locks.position = true;
     let properties = data.value("properties", Some(properties));
-    show(ui, properties)
+    show(ui, properties, false)
 }
 
 #[story(BlendRows<'static>, covers = [], drive = Drive::Never, group = "States", title = "No active layer")]
 fn no_layer(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let properties = data.value("properties", None::<LayerProperties>);
-    show(ui, properties)
+    show(ui, properties, false)
 }
 
 #[story(BlendRows<'static>, covers = [], drive = Drive::Never, title = "Group")]
 fn a_group(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let properties = data.value("properties", Some(LayerProperties { group: true, ..LayerProperties::new("passThrough") }));
-    show(ui, properties)
+    show(ui, properties, false)
 }

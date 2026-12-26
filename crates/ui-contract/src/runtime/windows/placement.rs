@@ -99,11 +99,31 @@ pub(super) fn observe_root_standard(ctx: &Context) {
     shared(ctx, |shared| shared.standard_restart.observe(fullscreen, normal));
 }
 
+/// Whether the root has a placement as a window: one in the store, or one seen in this run.
+pub(super) fn window_known(ctx: &Context) -> bool {
+    saved_placement(ctx, craft_window::restore::MAIN).is_some() || shared(ctx, |shared| shared.standard_restart.normal.is_some())
+}
+
+/// Records that the root is out of full screen while it lies over the desktop. Its size and place there are not a
+/// window's and are not recorded.
+pub(super) fn left_full_screen_for_desktop(ctx: &Context) {
+    let Some((false, ..)) = root_standard_facts(ctx) else { return };
+    shared(ctx, |shared| shared.standard_restart.observe(false, None));
+    if let Some(mut saved) = saved_placement(ctx, craft_window::restore::MAIN).filter(|saved| saved.fullscreen) {
+        saved.fullscreen = false;
+        save_placement(ctx, craft_window::restore::MAIN, &saved);
+        // The entry is no longer what was last recorded, so the same full screen is recorded again when it returns.
+        PerViewport::<Record>::with(ctx, ViewportId::ROOT, |record| record.placed = None);
+    }
+}
+
 /// Keeps the pre-transition geometry before the accepted root OS action is processed.
 pub(super) fn note_root_fullscreen_action(ctx: &Context, enter: bool) {
     // The exit hook is in place before there is a capture for it to make available.
     crate::runtime::egui::graceful_exit::ensure_plugin(ctx);
     let Some((fullscreen, maximized, normal)) = root_standard_facts(ctx) else { return };
+    let over_desktop = super::stands_over_desktop(ctx);
+    let normal = normal.filter(|_| !over_desktop);
     shared(ctx, |shared| {
         let restart = &mut shared.standard_restart;
         restart.observe(fullscreen, normal);
