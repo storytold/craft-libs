@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use craft_cdr::model::{Color, Image, LeftOut, Mono, Object, Pixels, Pt, Segment};
+use craft_cdr::model::{Color, Image, LeftOut, Mono, Object, Path, Pixels, Pt, Segment};
 use craft_cdr::synth::{self, Bitmap, V, chunk};
 use craft_cdr::{Limits, Warning, read};
 use proptest::prelude::*;
@@ -659,14 +659,53 @@ fn box_outline([x0, y0, x1, y1]: [f64; 4]) -> [(f64, f64, u8); 4] {
     [(x0, y0, 0x00), (x1, y0, 0x40), (x1, y1, 0x40), (x0, y1, 0x48)]
 }
 
+/// Only the points of a crop that is kept count toward those of the curves. The points of every crop
+/// that is read count toward a limit of their own.
+#[test]
+fn a_crop_that_is_not_kept_takes_no_points_from_the_curves() {
+    let v = V(1300);
+    let gray = bitmap(5, 8, vec![1, 2, 3], vec![4, 5, 6], vec![]);
+    let whole = [(30.0, 0.0, 0x00), (30.0, 10.0, 0x40), (0.0, 10.0, 0x40), (0.0, 0.0, 0x40), (30.0, 0.0, 0x48)];
+    let cases = [
+        (&whole[..], 5, false, vec![], 2),
+        (&CORNER_CROP[..], 7, true, vec![], 2),
+        (&CORNER_CROP[..], 6, true, vec![Warning::TooDeep], 1),
+        (&CORNER_CROP[..], 3, false, vec![Warning::TooDeep], 2),
+    ];
+    for (outline, coordinates, clipped, warnings, count) in cases {
+        let object = synth::cropped_bitmap(v, 1, (0.0, 10.0), (30.0, 0.0), None, outline);
+        let curve = synth::object(v, 3, &[(30, v.points(&[(0.0, 0.0, 0x00), (5.0, 0.0, 0x40), (5.0, 5.0, 0x40)]))], None);
+        let file = drawing(1300, vec![synth::bmp(v, 1, &gray, None)], vec![object, curve]);
+        let d = read(&file, Limits { coordinates, ..Limits::default() }).unwrap();
+        assert_eq!(images(&d)[0].clip.is_some(), clipped, "{coordinates}");
+        assert_eq!((d.pages[0].layers[0].objects.len(), d.warnings), (count, warnings), "{coordinates}");
+    }
+}
+
+/// A container left with only a bitmap that is cropped to nothing lost what it clips.
+#[test]
+fn a_container_left_with_only_a_bitmap_cropped_to_nothing_is_counted() {
+    let v = V(1300);
+    let gray = bitmap(5, 8, vec![1, 2, 3], vec![4, 5, 6], vec![]);
+    let inside = box_outline([1.0, 1.0, 9.0, 9.0]);
+    for (outline, emptied_clips) in [([inside, inside].concat(), 1), (inside.to_vec(), 0)] {
+        let kept = synth::cropped_bitmap(v, 1, (0.0, 10.0), (30.0, 0.0), None, &outline);
+        let unread = synth::object(v, 0x31, &[(30, vec![0; 8])], None);
+        let container = synth::object(v, 1, &[(30, v.rect(40.0, 40.0, 0.0)), synth::container(0x77)], None);
+        let doc = synth::list(b"doc ", vec![synth::clpt(vec![(0x77, vec![kept, unread])])]);
+        let d = read(&drawing(1300, vec![synth::bmp(v, 1, &gray, None), doc], vec![container]), Limits::default()).unwrap();
+        assert_eq!(d.left_out, LeftOut { other: 1, emptied_clips, ..LeftOut::default() });
+    }
+}
+
 /// Two outlines around the same box show nothing by the even-odd rule, so only the box beside them
-/// counts, and without one the crop is damage.
+/// counts, and without one the bitmap does not show.
 #[test]
 fn outlines_that_cancel_do_not_count_as_what_shows_of_a_bitmap() {
     let (twice, beside) = (box_outline([1.0, 1.0, 9.0, 9.0]), box_outline([20.0, 1.0, 28.0, 9.0]));
     let (image, warnings) = cropped(&[twice, twice].concat(), None);
-    assert!(image.clip.is_none(), "{:?}", image.clip);
-    assert_eq!(warnings, vec![Warning::Damaged]);
+    assert_eq!(image.clip, Some(Path { subpaths: vec![] }));
+    assert!(warnings.is_empty(), "{warnings:?}");
     let move_by_5 = [1.0, 0.0, 0.0, 1.0, 5.0, 0.0];
     let (kept, warnings) = cropped(&[twice, twice, beside].concat(), Some((move_by_5, [20.0, 9.0, 28.0, 1.0])));
     assert!(warnings.is_empty(), "{warnings:?}");
