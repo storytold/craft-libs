@@ -50,6 +50,8 @@ const FLYOUT: &str = "flyout";
 const ICON_MENU_AT: &str = "icon_menu_at";
 /// The panel and point of a context request on an icon in the last pass, which opens its icon menu.
 const ICON_MENU_ASKED: &str = "icon_menu_asked";
+/// Whether Show All Menu Items ran in the open icon menu.
+const ICON_MENU_SHOW_HIDDEN: &str = "icon_menu_show_hidden";
 /// Whether the column has shown since the host closed a flyout of it; gone once the column was hidden for half a second.
 const ENDED_SHOWN: &str = "ended_shown";
 
@@ -58,6 +60,9 @@ struct IconMenuAt(Option<(PanelKey, Pos2)>);
 
 #[derive(Clone, Copy, Default)]
 struct IconMenuAsked(Option<(PanelKey, Pos2)>);
+
+#[derive(Clone, Copy, Default)]
+struct IconMenuShowHidden(bool);
 
 #[derive(Clone, Copy, Default)]
 struct EndedShown(bool);
@@ -943,6 +948,8 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let icon_menu = cx.popup("icon_menu");
         if let Some(asked) = asked {
             cx.core.memory.shown::<IconMenuAt>(sub(cx.core.id, ICON_MENU_AT)).0 = Some(asked);
+            // A new request starts with the hidden rows left out, also over a menu still open.
+            cx.core.memory.shown::<IconMenuShowHidden>(sub(cx.core.id, ICON_MENU_SHOW_HIDDEN)).0 = false;
             icon_menu.open(cx);
         }
         let dragging =
@@ -1288,8 +1295,10 @@ impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
     fn show_icon_menu(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let popup = cx.popup("icon_menu");
         let at_id = sub(cx.core.id, ICON_MENU_AT);
+        let hidden_id = sub(cx.core.id, ICON_MENU_SHOW_HIDDEN);
         if !popup.is_open(cx) {
             cx.core.memory.shown::<IconMenuAt>(at_id).0 = None;
+            cx.core.memory.shown::<IconMenuShowHidden>(hidden_id).0 = false;
             return;
         }
         let shown = cx.core.memory.shown::<IconMenuAt>(at_id).0;
@@ -1301,11 +1310,18 @@ impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
         let rows = self.icon_menu_rows(&panel, &cx.words::<MenuWords>());
         let name = (self.spec)(&panel).label;
         let layer = crate::menu::layer(false).anchor(Anchor::Point(at));
-        let picked = ui.show(popup, layer, |ui, _| {
-            Menu::inline(name.clone()).show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show(ui).picked).inner.flatten()
-        });
-        if let Some(item) = picked.flatten() {
-            self.icon_picked = Some((panel, item));
+        let show_hidden = cx.core.memory.shown::<IconMenuShowHidden>(hidden_id).0;
+        if let Some(Some(shown)) = ui.show(popup, layer, |ui, _| {
+            Menu::inline(name.clone()).show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show_hidden(show_hidden).show(ui)).inner
+        }) {
+            if let Some(item) = shown.picked {
+                self.icon_picked = Some((panel, item));
+            }
+            if shown.show_all {
+                // The menu stays open and shows every row from the next pass, without Show All Menu Items.
+                cx.core.memory.shown::<IconMenuShowHidden>(hidden_id).0 = true;
+                cx.core.ctx.request_repaint();
+            }
         }
     }
 

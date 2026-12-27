@@ -481,7 +481,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// on the field opens the slider.
     #[prop(flag)]
     popup_slider_focus_stop: bool,
-    /// A typed value goes to the nearest multiple of the step when it commits.
+    /// A typed value goes to the nearest multiple of the step when it commits. A [`whole_only`](Self::whole_only)
+    /// field does so only when the step is a whole number.
     #[prop]
     snap_typed: bool,
     /// Keep typed numbers in the draft until the field commits. Scrubbing, sliders and steps still edit as they move.
@@ -558,7 +559,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
     /// reported like one past the range ([`NumberOutput::out_of_range`]): it commits rounded to the nearest whole
     /// number, half away from zero, then held to the whole numbers in the range (101 in 0 to 100.6 commits 100); a
-    /// range with no whole number in it holds it to its own ends. The Enter that commits a reported value stays with the
+    /// range with no whole number in it holds it to its own ends. Typed values do not snap to a fractional step
+    /// (`snap_typed`), which would round them a first time. The Enter that commits a reported value stays with the
     /// field, so an enclosing dialog's default button waits until the host has shown its alert.
     #[prop]
     whole_only: bool,
@@ -2246,7 +2248,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
         let offset_precision = self.offset_precision;
         let scale = self.scale;
-        let whole_popup = self.whole_only && self.popup_slider.is_some();
+        let whole_only = self.whole_only;
+        let whole_popup = whole_only && self.popup_slider.is_some();
         let shown_rule = rule.clone();
         let clamp_display = self.clamp_display;
         let exact = self.round_trip_f32;
@@ -2262,7 +2265,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
             } else if let OffsetPrecision::Stored(places) = offset_precision {
                 let from = truncate.then_some(start);
-                if whole_popup {
+                let at_end = || {
+                    let (stored, ends) = (stored_rule.store_shown(number, scale), stored_rule.bounds());
+                    stored == *ends.start() || stored == *ends.end()
+                };
+                // A whole-only field scrubs by whole shown numbers at the stored precision too. Without a popup
+                // slider (whose range is cut to whole bounds) a scrub to a fractional range end still holds that end.
+                if whole_popup || (whole_only && !at_end()) {
                     let shown = if truncate { truncate_toward(start, number, 0) } else { round_to(number, 0) };
                     stored_rule.store_whole_offset(shown, scale, places, from)
                 } else {
@@ -2511,8 +2520,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // An entry with a wrong decimal mark has one report, the invalid entry, whatever the range did to its number.
         // A strict field whose Enter over text that is no number lets it go (`cancel_rejected_submit`) reports that
         // entry too, with the number it went back to (not a number while it holds none: blank or mixed); focus that
-        // leaves such text lets it go silently, as before.
-        let refused = self.strict_decimal && self.options.cancel_rejected_submit && edit.rejected && !edit.text_lost_focus;
+        // leaves such text, with Tab or a press elsewhere, lets it go silently.
+        let refused = self.strict_decimal && text.is_some_and(|outcome| outcome.refused);
         // A field that reports every invalid entry also reports the focus that leaves text that is no number.
         let unreadable = self.invalid_entries && edit.rejected;
         let invalid_entry = committed

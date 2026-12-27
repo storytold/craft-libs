@@ -102,6 +102,7 @@ craft-color-ui = { path = "crates/color-ui" }
 craft-color-transform = { path = "crates/color-transform" }
 craft-frame = { path = "crates/frame" }
 craft-preview-policy = { path = "crates/preview-policy" }
+craft-cpio = { path = "crates/cpio" }
 craft-crs = { path = "crates/crs" }
 craft-crw = { path = "crates/crw" }
 craft-csv = { path = "crates/csv" }
@@ -178,6 +179,7 @@ craft-ipc = { path = "crates/ipc" }
 craft-idml = { path = "crates/idml" }
 craft-indd = { path = "crates/indd" }
 craft-insv = { path = "crates/insv" }
+craft-iso9660 = { path = "crates/iso9660" }
 craft-jmap = { path = "crates/jmap" }
 craft-ical = { path = "crates/ical" }
 craft-imaging = { path = "crates/imaging" }
@@ -193,6 +195,7 @@ craft-assuan = { path = "crates/assuan" }
 craft-kra = { path = "crates/kra" }
 craft-asr = { path = "crates/asr" }
 craft-layers = { path = "crates/layers" }
+craft-libvirt-xml = { path = "crates/libvirt-xml" }
 craft-audio = { path = "crates/audio" }
 craft-barcode = { path = "crates/barcode" }
 craft-latex = { path = "crates/latex" }
@@ -225,6 +228,7 @@ craft-offcrypto = { path = "crates/offcrypto" }
 craft-opc = { path = "crates/opc" }
 craft-openpgp = { path = "crates/openpgp" }
 craft-ora = { path = "crates/ora" }
+craft-ovf = { path = "crates/ovf" }
 craft-pptx = { path = "crates/pptx" }
 craft-ppt-binary = { path = "crates/ppt-binary" }
 craft-penpot = { path = "crates/penpot" }
@@ -291,6 +295,7 @@ craft-ui-test-kit = { path = "crates/ui-test-kit" }
 craft-ui-widgets = { path = "crates/ui-widgets" }
 craft-ui-macros = { path = "crates/ui-macros" }
 craft-update = { path = "crates/update" }
+craft-vbox = { path = "crates/vbox" }
 craft-vcard = { path = "crates/vcard" }
 craft-vectorcraft-format = { path = "crates/vectorcraft-format" }
 craft-vectordrawable = { path = "crates/vectordrawable" }
@@ -310,6 +315,7 @@ craft-mcp-server = { path = "crates/mcp-server" }
 craft-epub = { path = "crates/epub" }
 craft-ews = { path = "crates/ews" }
 craft-video = { path = "crates/video" }
+craft-vmx = { path = "crates/vmx" }
 craft-snappy = { path = "crates/snappy" }
 craft-web-api = { path = "crates/web-api" }
 craft-tablet = { path = "crates/tablet" }
@@ -338,7 +344,7 @@ proptest = "1.7"
 # Character sets of the WHATWG Encoding Standard (craft-mime). (Apache-2.0 OR MIT) AND BSD-3-Clause.
 encoding_rs = "0.8"
 # All date/time conversion goes through chrono (no hand-rolled calendar code beyond the 400-year range extension; AGENTS.md),
-# or jiff in craft-drawingml, craft-i18n, craft-ipc, craft-metadata, craft-pcap, craft-raw and craft-update.
+# or through jiff in the crates that depend on it.
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 # 1.1.1 is the first whose time zone lookup a logger can call again. Its default features bundle a time zone database.
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
