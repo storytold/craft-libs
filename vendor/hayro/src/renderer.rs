@@ -318,8 +318,25 @@ fn is_flat(transform: &Affine) -> bool {
     (ad - bc).abs() <= 16.0 * f64::EPSILON * (ad.abs() + bc.abs())
 }
 
+/// Craft patch (skipped images): vello_cpu's aliasing threshold for an image and for the clear
+/// under it in a knockout group: every pixel its rectangle touches is painted whole.
+const IMAGE_ALIASING_THRESHOLD: Option<u8> = Some(1);
+
+#[cfg(test)]
+thread_local! {
+    /// How many buffers `image_buffer` makes on this thread before it refuses one, if it is to.
+    pub(crate) static REFUSED_IMAGE_BUFFER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 /// PdfCraft patch: allocation failures in image conversion/resampling keep the renderer alive.
 fn image_buffer(len: usize) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    if let Some(before) = REFUSED_IMAGE_BUFFER.get() {
+        REFUSED_IMAGE_BUFFER.set(before.checked_sub(1));
+        if before == 0 {
+            return None;
+        }
+    }
     let mut out = Vec::new();
     out.try_reserve_exact(len).ok()?;
     Some(out)
@@ -990,6 +1007,9 @@ pub(crate) struct Renderer {
     /// call that follows it, `Some(None)` for an image that is left out. The draw takes it, so the
     /// clear and the draw agree on whether the image could be prepared.
     prepared_image: Option<Option<PreparedImage>>,
+    /// Craft patch (skipped images): one entry per group that is an element of a knockout group,
+    /// from its erase pass until it is drawn, innermost last.
+    erased_images: Vec<ErasedImages>,
     pub(crate) inside_pattern: bool,
     /// Soft masks drawn during this render. PdfCraft note: it belongs to one `Renderer` (one
     /// render, every nested renderer starting empty) and so to one `preview` setting: a mask
@@ -1168,6 +1188,25 @@ struct PreparedImage {
     mask: Option<Mask>,
 }
 
+/// Craft patch (skipped images): an image and the bits of its transform's coefficients.
+type ImagePlacement = (u128, [u64; 6]);
+
+fn image_placement(image: &hayro_interpret::RasterImage<'_>, transform: Affine) -> ImagePlacement {
+    (image.cache_key(), transform.as_coeffs().map(f64::to_bits))
+}
+
+/// Craft patch (skipped images): the unmasked images the erase pass of a group met. The group is
+/// drawn after its erase pass and prepares its images again. An image whose buffer could not be
+/// allocated for the erase pass is left out of the draw too, or it would be drawn over the artwork
+/// it should have replaced.
+struct ErasedImages {
+    /// The length of `Renderer::knockout` while the group is drawn.
+    depth: usize,
+    /// Whether the pass cleared what is under each image. An image drawn twice in one place has one
+    /// entry, true if either was cleared.
+    cleared: HashMap<ImagePlacement, bool>,
+}
+
 #[derive(Clone, Copy)]
 enum ImagePixelFormat {
     Luma,
@@ -1228,6 +1267,7 @@ impl Renderer {
             knockout_passes: Vec::new(),
             erase_groups: 0,
             prepared_image: None,
+            erased_images: Vec::new(),
             inside_pattern: false,
             soft_mask_cache: HashMap::default(),
             tiling_cells: TilingCells::default(),
@@ -1387,6 +1427,7 @@ impl Renderer {
                 knockout_passes: Vec::new(),
                 erase_groups: 0,
                 prepared_image: None,
+                erased_images: Vec::new(),
                 inside_pattern: false,
                 soft_mask_cache: HashMap::default(),
                 tiling_cells: TilingCells::default(),
@@ -1612,6 +1653,20 @@ impl Renderer {
             Some(size),
         );
         prepared
+    }
+
+    /// Craft patch (skipped images): whether the finished erase pass of a group being drawn left out
+    /// `image`, placed by `transform`, so nothing was cleared for it (see [`ErasedImages`]).
+    fn erase_left_out(&self, image: &hayro_interpret::RasterImage<'_>, transform: Affine) -> bool {
+        // The last entry is the pass that is running, in which a later draw of the image can
+        // succeed.
+        let finished = self.erased_images.len().saturating_sub(usize::from(self.erasing));
+        let finished = &self.erased_images[..finished];
+        if finished.iter().all(|erased| erased.cleared.is_empty()) {
+            return false;
+        }
+        let placement = image_placement(image, transform);
+        finished.iter().any(|erased| erased.cleared.get(&placement) == Some(&false))
     }
 
     /// Craft patch (skipped images): draws what `prepare_image` made. The limits and buffers are
@@ -1940,6 +1995,7 @@ impl Renderer {
             knockout_passes: Vec::new(),
             erase_groups: 0,
             prepared_image: None,
+            erased_images: Vec::new(),
             cur_mask: None,
             inside_pattern: true,
             soft_mask_cache: HashMap::default(),
@@ -2034,6 +2090,7 @@ impl Renderer {
             erase_groups: 0,
             knockout_passes: Vec::new(),
             prepared_image: None,
+            erased_images: Vec::new(),
         };
         renderer.ctx.set_aliasing_threshold(self.edges.threshold);
         // The pass draws inside a layer of its own. On the bare canvas, vello_cpu fills a tile
@@ -2595,7 +2652,7 @@ impl<'a> Device<'a> for Renderer {
             return;
         };
         self.ctx.set_paint_transform(Affine::IDENTITY);
-        self.ctx.set_aliasing_threshold(Some(1));
+        self.ctx.set_aliasing_threshold(IMAGE_ALIASING_THRESHOLD);
 
         match image {
             hayro_interpret::Image::Stencil(s) => {
@@ -2746,8 +2803,11 @@ impl<'a> Device<'a> for Renderer {
                 );
             }
             hayro_interpret::Image::Raster(r) => {
-                let prepared = knockout_prepared
-                    .unwrap_or_else(|| self.prepare_raster(&r, transform, (target_width, target_height)));
+                let prepared = match knockout_prepared {
+                    Some(prepared) => prepared,
+                    None if self.erase_left_out(&r, transform) => None,
+                    None => self.prepare_raster(&r, transform, (target_width, target_height)),
+                };
                 if let Some(prepared) = prepared {
                     self.draw_prepared_image(prepared);
                 }
@@ -2888,6 +2948,9 @@ impl<'a> Device<'a> for Renderer {
         }
         self.image_transparency_stack.pop();
         self.knockout.pop();
+        if self.erased_images.last().is_some_and(|erased| erased.depth > self.knockout.len()) {
+            self.erased_images.pop();
+        }
         self.ctx.pop_layer();
     }
 
@@ -2918,6 +2981,11 @@ impl<'a> Device<'a> for Renderer {
     fn begin_knockout_erase(&mut self) {
         self.erasing = true;
         self.erase_groups = 0;
+        // The interpreter pushes the group's layer right after the erase pass.
+        self.erased_images.push(ErasedImages {
+            depth: self.knockout.len() + 1,
+            cleared: HashMap::new(),
+        });
     }
 
     fn end_knockout_erase(&mut self) {
@@ -2967,10 +3035,31 @@ impl<'a> Device<'a> for Renderer {
         let Some(size) = self.image_draw_size(image.width(), image.height(), transform) else {
             return;
         };
-        let prepared = self.prepare_raster(image, transform, size);
-        if prepared.is_some() {
-            let rect = Rect::new(0.0, 0.0, f64::from(image.width()), f64::from(image.height()));
-            self.knockout_shape(&(transform * rect.to_path(0.1)));
+        let prepared = if self.erase_left_out(image, transform) {
+            None
+        } else {
+            self.prepare_raster(image, transform, size)
+        };
+        if let Some(prepared) = &prepared {
+            // The rectangle and edges the image is drawn with, so a pixel it doesn't paint, such as
+            // one it was snapped away from, isn't cleared. A glyph's image fades into a transparent
+            // frame instead: its frame isn't cleared, and its edges are cleared as a path's are.
+            let (frame, threshold) = if self.in_type3_glyph {
+                (f64::from(GLYPH_IMAGE_FRAME), self.edges.threshold)
+            } else {
+                (0.0, IMAGE_ALIASING_THRESHOLD)
+            };
+            let pixels = Rect::new(0.0, 0.0, f64::from(prepared.width), f64::from(prepared.height))
+                .inflate(-frame, -frame);
+            let shape = prepared.transform * pixels.to_path(0.1);
+            self.ctx.set_aliasing_threshold(threshold);
+            self.knockout_shape(&shape);
+            self.ctx.set_aliasing_threshold(self.edges.threshold);
+        }
+        if self.erasing
+            && let Some(erased) = self.erased_images.last_mut()
+        {
+            *erased.cleared.entry(image_placement(image, transform)).or_insert(false) |= prepared.is_some();
         }
         self.prepared_image = Some(prepared);
     }
@@ -3203,6 +3292,7 @@ fn soft_mask_renderer(
         knockout_passes: Vec::new(),
         erase_groups: 0,
         prepared_image: None,
+        erased_images: Vec::new(),
         inside_pattern: false,
         cur_mask: None,
         soft_mask_cache: HashMap::default(),
