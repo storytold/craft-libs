@@ -38,7 +38,7 @@ pub(crate) use board::take as take_for_instance;
 pub use board::{
     FollowHeld, HeldDown, HeldRuns, bound_around, follow_held, held_down, keymap_generation, note_held_runs, publish_around, take_around,
 };
-pub(crate) use board::{app_runs_now, binds_now, hold_runs_now, runs_now, typing_keeps};
+pub(crate) use board::{app_runs_now, binds_now, binds_on_canvas, hold_runs_now, runs_now, typing_keeps};
 pub(crate) use board::{
     begin, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,
@@ -1075,6 +1075,27 @@ pub fn fire_beneath(ctx: &Context, command: impl Into<CommandRef>, source: FireS
         }
         None => board::fire_from(ctx, &command.into(), source),
     }
+}
+
+/// `command` as [`resolve`] shows it, from the window as it is once the focused component has given up the key focus
+/// (`focus::release_keyboard_now`): the edit commands that component takes, and the instances around it that declare an
+/// edit command, do not decide whether the command is enabled; an edit command is the app's.
+/// For a surface that opens no layer and fires its command in the pass that gives up the focus (the command palette's
+/// docked face).
+#[doc(hidden)]
+pub fn resolve_windowed(ctx: &Context, command: impl Into<CommandRef>) -> Arc<ResolvedCommand> {
+    board::resolve_windowed(ctx, &command.into())
+}
+
+/// Fires `command` as [`fire`] does, judged as [`resolve_windowed`] shows it. The caller gives up the key focus first
+/// (`focus::release_keyboard_now`), so an edit command is offered to no component and no declaring instance, and reaches
+/// the window.
+#[doc(hidden)]
+pub fn fire_windowed(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -> bool {
+    if !crate::runtime::measure::effect(ctx, "commands::fire") {
+        return false;
+    }
+    board::fire_windowed(ctx, &command.into(), source)
 }
 
 /// Declares that a modal layer is open in some viewport, so `ModalRule::Blocked` commands do not fire outside it;

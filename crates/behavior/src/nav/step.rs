@@ -40,6 +40,10 @@ pub enum NavShape {
     Cell,
     /// Items with free positions; arrows go to the nearest item in that direction.
     Spatial,
+    /// Items placed in rows of any length and width: Back and Forward step through the order across the row ends, and
+    /// Up and Down go by position, to the nearest item of the nearest row above or below. A grid of buttons with wider
+    /// controls under it.
+    PlacedRows,
 }
 
 impl NavShape {
@@ -105,7 +109,7 @@ pub trait NavOutline {
         None
     }
 
-    /// `Spatial`: where the position sits, in any one coordinate space.
+    /// `Spatial` and `PlacedRows`: where the position sits, in any one coordinate space.
     fn rect(&self, _at: usize) -> Option<Rect> {
         None
     }
@@ -187,8 +191,8 @@ pub enum NavStep {
 }
 
 /// Steps the lead of a navigation of `shape` over `outline` by `mv`. `mods.extend` keeps the anchor at the
-/// old lead; any other move clears it. `RaggedGrid` reads `row_len`, `Cell` reads `columns` and `Spatial` reads
-/// `rect` from the outline.
+/// old lead; any other move clears it. `RaggedGrid` reads `row_len`, `Cell` reads `columns`, and `Spatial` and
+/// `PlacedRows` read `rect` from the outline.
 pub fn step(shape: NavShape, outline: &dyn NavOutline, state: &mut NavState, mv: NavMove, mods: MoveMods) -> NavStep {
     let len = outline.len();
     if len == 0 {
@@ -211,6 +215,7 @@ pub fn step(shape: NavShape, outline: &dyn NavOutline, state: &mut NavState, mv:
         NavShape::RaggedTree => ragged_tree(outline, state, lead, mv),
         NavShape::Cell => cell(outline, state, lead, mv, mods),
         NavShape::Spatial => spatial(outline, lead, mv),
+        NavShape::PlacedRows => placed_rows(outline, state, lead, mv),
     };
     if let NavStep::Column(_) = result {
         state.anchor = if mods.extend { state.anchor.or(Some(lead)) } else { None };
@@ -433,6 +438,108 @@ fn spatial(outline: &dyn NavOutline, lead: usize, mv: NavMove) -> NavStep {
         .filter(|(_, delta)| along(*delta) > 0.0)
         .min_by(|(_, a), (_, b)| (along(*a) + 2.0 * across(*a).abs()).total_cmp(&(along(*b) + 2.0 * across(*b).abs())));
     moved(nearest.map(|(at, _)| at))
+}
+
+/// Items in placed rows: Up and Down go a row by position and stop at the first and last rows, a page as many rows as
+/// it covers, and every other move steps through the order as a list does. An item with no place is reached and left by
+/// the order (`placed_beside`).
+fn placed_rows(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavMove) -> NavStep {
+    let rows = |down: bool, count: usize| {
+        let mut at = lead;
+        for _ in 0..count {
+            match placed_beside(outline, at, down) {
+                Some(next) => at = next,
+                None => break,
+            }
+        }
+        NavStep::Moved(at)
+    };
+    match mv {
+        NavMove::Up => rows(false, 1),
+        NavMove::Down => rows(true, 1),
+        NavMove::PageUp => rows(false, state.page),
+        NavMove::PageDown => rows(true, state.page),
+        _ => linear(outline, state, lead, mv),
+    }
+}
+
+/// The item of the row below `lead`, or above it, that is nearest across: one under it before one beside it, then the
+/// one whose middle is nearest, then the nearest in the direction of the move. An item is past another when its middle
+/// lies past the end of that one and it starts past the middle of that one, so a tall item is in no row past what stands
+/// beside it. A row is the nearest item past `lead` and every other such item that is not past that one, less those that
+/// stand past another of them in its column: of items stacked beside a tall one, only the nearest is in its row.
+///
+/// An item with no place (one out of view that did not run) counts as below every selectable placed item before it in the
+/// order, so a run of Down or of Up never comes back to an item it left. It is reached when that puts it past `lead` and,
+/// where an item is found by position, before that one; Up passes over one that comes before the found item in the
+/// order. Down leaves it to the next item in the order that also has no place or starts below all of those placed ones,
+/// and Up to the item before it. Where the order runs down one column and then the next, Down from an item with no place
+/// at the foot of a column does not go up to the head of the next one.
+fn placed_beside(outline: &dyn NavOutline, lead: usize, down: bool) -> Option<usize> {
+    let from = outline.rect(lead);
+    if from.is_none() {
+        let next = neighbour(outline, &NavState::at(lead), lead, down)?;
+        if !down || outline.rect(next).is_none() {
+            return Some(next);
+        }
+    }
+    let top = |at: usize| outline.rect(at).map(|rect| rect.min.y);
+    // The lowest top among the placed items before each position, of those a move goes to.
+    let above: Vec<f32> = (0..outline.len())
+        .scan(f32::NEG_INFINITY, |lowest, at| {
+            let before = *lowest;
+            *lowest = top(at).filter(|_| selectable(outline, at)).map_or(before, |top| before.max(top));
+            Some(before)
+        })
+        .collect();
+    let Some(from) = from else {
+        return (lead + 1..outline.len()).find(|&at| selectable(outline, at) && top(at).is_none_or(|top| top > above[lead]));
+    };
+    let found = next_placed(outline, lead, from, down);
+    let unplaced = |at: usize| selectable(outline, at) && top(at).is_none();
+    let between = if down {
+        (lead + 1..outline.len()).find(|&at| unplaced(at) && found.and_then(top).is_none_or(|found| above[at] < found))
+    } else {
+        (found.map_or(0, |at| at + 1)..lead).rev().find(|&at| unplaced(at) && above[at] < from.min.y)
+    };
+    between.or(found)
+}
+
+/// The placed item of the row past `lead`, which sits at `from` (`placed_beside`).
+fn next_placed(outline: &dyn NavOutline, lead: usize, from: Rect, down: bool) -> Option<usize> {
+    // Distances grow in the direction of the move.
+    let near = |rect: Rect| if down { rect.min.y } else { -rect.max.y };
+    let middle = |rect: Rect| if down { rect.center().y } else { -rect.center().y };
+    let far = |rect: Rect| if down { rect.max.y } else { -rect.min.y };
+    let is_past = |rect: Rect, other: Rect| middle(rect) > far(other) && near(rect) > middle(other);
+    let past: Vec<(usize, Rect)> = (0..outline.len())
+        .filter(|&at| at != lead && selectable(outline, at))
+        .filter_map(|at| outline.rect(at).map(|rect| (at, rect)))
+        .filter(|(_, rect)| is_past(*rect, from))
+        .collect();
+    // Of items that start together the tallest sets the row, whatever their order.
+    let nearest = past.iter().map(|(_, rect)| *rect).min_by(|a, b| near(*a).total_cmp(&near(*b)).then(far(*b).total_cmp(&far(*a))))?;
+    let row: Vec<(usize, Rect)> = past.into_iter().filter(|(_, rect)| !is_past(*rect, nearest)).collect();
+    let behind = |rect: Rect, other: Rect| is_past(rect, other) && rect.min.x < other.max.x && other.min.x < rect.max.x;
+    let mut left: Vec<(usize, Rect)> = row.iter().filter(|(_, rect)| !row.iter().any(|(_, other)| behind(*rect, *other))).copied().collect();
+    let apart = |rect: Rect| (rect.min.x - from.max.x).max(from.min.x - rect.max.x).max(0.0);
+    let off_middle = |rect: Rect| (rect.center().x - from.center().x).abs();
+    if left.iter().any(|(_, rect)| apart(*rect) <= 0.0) {
+        // An item under `lead` comes before one beside it, however near that one is.
+        left.retain(|(_, rect)| apart(*rect) <= 0.0);
+    } else {
+        keep_least(&mut left, apart);
+    }
+    keep_least(&mut left, off_middle);
+    keep_least(&mut left, near);
+    left.first().map(|(at, _)| *at)
+}
+
+/// Keeps the items whose `distance` is the least one or within a point of it: two buttons over the middle of a wide one
+/// are as near as each other, wherever a fractional scale places them.
+fn keep_least(items: &mut Vec<(usize, Rect)>, distance: impl Fn(Rect) -> f32) {
+    let least = items.iter().map(|(_, rect)| distance(*rect)).fold(f32::INFINITY, f32::min);
+    items.retain(|(_, rect)| distance(*rect) <= least + 1.0);
 }
 
 fn grid(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavMove, mods: MoveMods, columns: usize, wraps: bool) -> NavStep {

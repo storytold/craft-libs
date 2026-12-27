@@ -1,10 +1,10 @@
 //! Placing the objects of linked groups: contours, brush strokes and the like (R95).
 
 use crate::Warning;
-use crate::geometry::turns;
 use crate::limits::Budget;
-use crate::model::{Geometry, Guideline, Matrix, Object, Pt, Segment};
+use crate::model::{Geometry, Guideline, Matrix, Object, Pt};
 use crate::riff::push;
+use crate::tiles::reach;
 
 /// A linked group.
 pub(crate) struct Linked {
@@ -215,64 +215,11 @@ impl Bounds {
         }
     }
 
-    /// The ellipse around `center` with radii `rx` and `ry`, placed by `m`.
-    fn add_ellipse(&mut self, m: &Matrix, center: Pt, rx: f64, ry: f64) {
-        let Pt { x, y } = m.apply(center);
-        let [a, b, c, d, ..] = m.0;
-        let (dx, dy) = ((a * rx).hypot(c * ry), (b * rx).hypot(d * ry));
-        self.add(Pt { x: x - dx, y: y - dy });
-        self.add(Pt { x: x + dx, y: y + dy });
-    }
-
+    /// The box of `geometry` as `m` places it.
     fn add_geometry(&mut self, m: &Matrix, geometry: &Geometry) {
-        match geometry {
-            // The box of a rounded rectangle is the one around the ellipses that round its corners.
-            Geometry::Rect { w, h, radii } => {
-                let most = w.abs().min(h.abs()) / 2.0;
-                for (r, (x, y)) in radii.iter().zip([(*w, 0.0), (*w, *h), (0.0, *h), (0.0, 0.0)]) {
-                    let r = r.abs().min(most);
-                    let inward = |at: f64, side: f64| if at == 0.0 { r.copysign(side) } else { at - r.copysign(side) };
-                    self.add_ellipse(m, Pt { x: inward(x, *w), y: inward(y, *h) }, r, r);
-                }
-            }
-            Geometry::Ellipse { w, h } => {
-                let (rx, ry) = (w / 2.0, h / 2.0);
-                self.add_ellipse(m, Pt { x: rx, y: ry }, rx, ry);
-            }
-            Geometry::Path(path) => {
-                for sub in &path.subpaths {
-                    let mut from = m.apply(sub.start);
-                    self.add(from);
-                    for segment in &sub.segments {
-                        let to = match segment {
-                            Segment::Line(p) => m.apply(*p),
-                            Segment::Cubic(p, q, to) => {
-                                let (p, q, to) = (m.apply(*p), m.apply(*q), m.apply(*to));
-                                self.add_cubic([from, p, q, to]);
-                                to
-                            }
-                        };
-                        self.add(to);
-                        from = to;
-                    }
-                }
-            }
-        }
-    }
-
-    /// The points of a cubic curve where it turns back in x or in y.
-    fn add_cubic(&mut self, [p0, p1, p2, p3]: [Pt; 4]) {
-        for along in [[p0.x, p1.x, p2.x, p3.x], [p0.y, p1.y, p2.y, p3.y]] {
-            for t in turns(along) {
-                if t > 0.0 && t < 1.0 {
-                    let u = 1.0 - t;
-                    let at = |v: [f64; 4]| {
-                        let [v0, v1, v2, v3] = v;
-                        u * u * u * v0 + 3.0 * u * u * t * v1 + 3.0 * u * t * t * v2 + t * t * t * v3
-                    };
-                    self.add(Pt { x: at([p0.x, p1.x, p2.x, p3.x]), y: at([p0.y, p1.y, p2.y, p3.y]) });
-                }
-            }
+        if let Some([left, bottom, right, top]) = reach(geometry, m) {
+            self.add(Pt { x: left, y: bottom });
+            self.add(Pt { x: right, y: top });
         }
     }
 }
@@ -281,7 +228,7 @@ impl Bounds {
 mod tests {
     use super::*;
     use crate::Limits;
-    use crate::model::{Flags, Paragraph, Path, Shape, SubPath, Text};
+    use crate::model::{Flags, Paragraph, Path, Segment, Shape, SubPath, Text};
 
     fn by(x: f64) -> Matrix {
         Matrix([1.0, 0.0, 0.0, 1.0, x, 0.0])
@@ -342,13 +289,34 @@ mod tests {
     #[test]
     fn rectangles_are_measured_to_their_edges() {
         for (w, h) in [(30.0, 20.0), (-30.0, 20.0), (30.0, -20.0), (-30.0, -20.0)] {
-            for radii in [[0.0; 4], [4.0, 0.0, 10.0, 2.0], [99.0; 4]] {
+            for radii in [[0.0; 4], [4.0, 0.0, 10.0, 2.0], [99.0; 4], [99.0, 0.0, 0.0, 0.0]] {
                 let mut b = Bounds::NOTHING;
                 b.add_geometry(&Matrix::IDENTITY, &Geometry::Rect { w, h, radii });
                 let want = Bounds::between(Pt { x: 0.0, y: 0.0 }, Pt { x: w, y: h }).unwrap();
                 assert!(b.apart(&want) < 1e-9, "{w} {h} {radii:?}: {b:?}");
             }
         }
+    }
+
+    /// A corner may be rounded past half a side when its neighbors leave room, and a turned
+    /// rectangle with such a corner is measured to that arc. Held to half a side, the box reaches
+    /// over 10 too far right, and the group's matrix, which makes it narrower, seems to fit the stored
+    /// box better than no matrix.
+    #[test]
+    fn a_corner_rounded_past_half_a_side_is_measured_to_its_arc() {
+        let k = std::f64::consts::FRAC_1_SQRT_2;
+        // The rounded corner points right. Its arc is 75 from (25, 75), which lies at x = -50 k.
+        let turned = Matrix([k, k, -k, k, 0.0, 0.0]);
+        let round = || Geometry::Rect { w: 100.0, h: 100.0, radii: [75.0, 0.0, 0.0, 0.0] };
+        let (a, b) = ((-100.0 * k, 0.0), (75.0 - 50.0 * k, 200.0 * k));
+        let mut measured = Bounds::NOTHING;
+        measured.add_geometry(&turned, &round());
+        let want = Bounds::between(Pt { x: a.0, y: a.1 }, Pt { x: b.0, y: b.1 }).unwrap();
+        assert!(measured.apart(&want) < 1e-9, "{measured:?}");
+
+        // Narrower by a tenth, with the left edge where it is.
+        let narrower = Matrix([0.9, 0.0, 0.0, 1.0, -10.0 * k, 0.0]);
+        assert_eq!(placed(vec![shape(round(), turned)], narrower, a, b, Limits::default()), (turned, vec![]));
     }
 
     /// Text, whose size is not known, takes up part of the group's box: the shape beside it need
