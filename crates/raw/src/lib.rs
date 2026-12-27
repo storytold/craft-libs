@@ -562,7 +562,8 @@ pub(crate) struct ThumbnailShell {
 ///   its old Exif size has no such block).
 ///
 /// A multi-page TIFF is not caught (its pages are the IFD chain, not `SubIFDs`), nor a pyramid whose
-/// IFD0 is the full image.
+/// IFD0 is the full image. Where the biggest `SubIFDs` child is an ordinary picture
+/// ([`primary_rgb_sub_ifd`]), the declared picture must be that much larger than the child instead.
 fn thumbnail_shell(t: &Tiff, len: usize) -> Option<ThumbnailShell> {
     use craft_tiff::tags::{IMAGE_LENGTH, IMAGE_WIDTH, PIXEL_X_DIMENSION, PIXEL_Y_DIMENSION};
     let ifd0 = t.ifds.first()?;
@@ -570,7 +571,9 @@ fn thumbnail_shell(t: &Tiff, len: usize) -> Option<ThumbnailShell> {
     if w0 == 0 || h0 == 0 {
         return None;
     }
-    let much_bigger = |(w, h): (u32, u32)| u64::from(w) >= 4 * u64::from(w0) && u64::from(h) >= 4 * u64::from(h0);
+    // the biggest picture a TIFF reader can open
+    let (wp, hp) = primary_rgb_sub_ifd(ifd0).unwrap_or((w0, h0));
+    let much_bigger = |(w, h): (u32, u32)| u64::from(w) >= 4 * u64::from(wp) && u64::from(h) >= 4 * u64::from(hp);
     let shell = |full| Some(ThumbnailShell { thumb: (w0, h0), full });
     let mut best: Option<(u32, u32)> = None;
     for s in &ifd0.sub_ifds {
@@ -603,6 +606,40 @@ fn thumbnail_shell(t: &Tiff, len: usize) -> Option<ThumbnailShell> {
     let spare = (len as u64).saturating_sub(covered);
     (spare.saturating_mul(8) >= u64::from(full.0) * u64::from(full.1)).then_some(())?;
     shell(full)
+}
+
+/// The size of IFD0's biggest `SubIFDs` child that is no mask or reduced-resolution copy (the first of
+/// equals, the one `craft-image-codecs`' `TiffInfo::default_page` opens), when IFD0
+/// says it is a reduced-resolution copy (`NewSubfileType` bit 0) and that child says it is the primary
+/// image (`NewSubfileType` 0) and holds ordinary RGB: three samples of 8 or 16 bits (TIFF 6.0; the
+/// TIFF/EP layout of a thumbnail in IFD0). Film scanners write this (Nikon Scan's NEF,
+/// storytold/craft-libs#3134): a rendered picture any TIFF reader opens, not a raw image in a private
+/// block. A smaller RGB child beside a grey mosaic is only a preview, so it does not count, even where
+/// the mosaic is marked as a reduced copy and a TIFF reader would not open it.
+fn primary_rgb_sub_ifd(ifd0: &craft_tiff::Ifd) -> Option<(u32, u32)> {
+    use craft_tiff::tags::{BITS_PER_SAMPLE, IMAGE_LENGTH, IMAGE_WIDTH, NEW_SUBFILE_TYPE, PHOTOMETRIC, SAMPLES_PER_PIXEL, SUBFILE_TYPE, photometric};
+    if ifd0.u32(NEW_SUBFILE_TYPE)? & 1 == 0 {
+        return None;
+    }
+    let area = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
+    let (s, size) = ifd0
+        .sub_ifds
+        .iter()
+        .filter(|s| s.u32(NEW_SUBFILE_TYPE).unwrap_or(0) & 0b101 == 0 && s.u32(SUBFILE_TYPE) != Some(2))
+        .filter_map(|s| Some((s, (s.u32(IMAGE_WIDTH)?, s.u32(IMAGE_LENGTH)?))))
+        .filter(|(_, (w, h))| *w > 0 && *h > 0)
+        .rev() // `max_by_key` keeps the last of equals
+        .max_by_key(|(_, size)| area(*size))?;
+    let rgb = s.u32(NEW_SUBFILE_TYPE) == Some(0)
+        && s.u16(PHOTOMETRIC) == Some(photometric::RGB)
+        && s.u16(SAMPLES_PER_PIXEL) == Some(3)
+        && s.u64s(BITS_PER_SAMPLE).is_some_and(|b| b.len() == 3 && b.iter().all(|&v| v == b[0] && matches!(v, 8 | 16)));
+    let bigger_mosaic = ifd0.sub_ifds.iter().any(|s| {
+        s.u32(NEW_SUBFILE_TYPE).unwrap_or(0) & 0b100 == 0
+            && s.u16(SAMPLES_PER_PIXEL).unwrap_or(1) == 1
+            && s.u32(IMAGE_WIDTH).zip(s.u32(IMAGE_LENGTH)).is_some_and(|other| area(other) > area(size))
+    });
+    (rgb && !bigger_mosaic).then_some(size)
 }
 
 /// Why [`decode`] gives up on a file [`probe`] called [`RawFormat::OtherTiff`].
