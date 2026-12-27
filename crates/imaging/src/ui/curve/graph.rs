@@ -19,6 +19,7 @@ use craft_ui::style::{ComponentStyle, DataChannel, DataColor, FocusLook, Mix as 
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 use std::ops::Deref;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The plot of the graph: the area inside the border, where levels `0..=levels` map to.
 pub(super) const PLOT: PartKey = PartKey::new("plot");
@@ -600,6 +601,82 @@ impl<'a> CurveGraph<'a> {
             (false, None) => cx.format().number(f64::from(level), 0),
         }
     }
+
+    /// Formatting every point on every drag frame is expensive on dense curves.
+    /// Cache only the text. Roles, positions, actions and selection stay live.
+    fn point_labels(&self, cx: &Cx<'_, Self>, words: &Arc<CurveWords>, count: usize, name: impl Fn(usize) -> String) -> Option<PointLabels> {
+        // Small curves are cheap to format. Bound how much one editor can retain.
+        if !(64..=4096).contains(&count) {
+            return None;
+        }
+        let labels = LabelCache::take(&cx.response)?;
+        let format = cx.format().generation();
+        let scale = (self.levels.to_bits(), self.field_levels, self.percent);
+        if labels.points.len() == count
+            && labels.format == format
+            && labels.scale == scale
+            && labels.words.as_ref().is_some_and(|old| {
+                old.point == words.point
+                    && old.point_value == words.point_value
+                    && old.corner_value == words.corner_value
+                    && old.percent == words.percent
+            })
+        {
+            return Some(labels);
+        }
+        Some(PointLabels {
+            format,
+            scale,
+            words: Some(words.clone()),
+            points: (0..count).map(|i| PointLabel { name: name(i), value: None }).collect(),
+        })
+    }
+}
+
+/// Keep up to two visible dense editors independently. Drop unused entries at
+/// frame end. The caller takes a slot while building it, keeping work outside the context lock.
+#[derive(Default)]
+struct LabelCache(std::collections::HashMap<egui::Id, (bool, PointLabels)>);
+
+impl egui::cache::CacheTrait for LabelCache {
+    fn update(&mut self) {
+        self.0.retain(|_, (used, _)| std::mem::take(used));
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl LabelCache {
+    fn take(response: &Response) -> Option<PointLabels> {
+        response.ctx.memory_mut(|memory| {
+            let entries = &mut memory.caches.cache::<Self>().0;
+            if let Some((_, entry)) = entries.remove(&response.id) {
+                return Some(entry);
+            }
+            (entries.len() < 2).then(PointLabels::default)
+        })
+    }
+
+    fn keep(response: &Response, data: PointLabels) {
+        response.ctx.memory_mut(|memory| {
+            memory.caches.cache::<Self>().0.insert(response.id, (true, data));
+        });
+    }
+}
+
+#[derive(Default)]
+struct PointLabels {
+    words: Option<Arc<CurveWords>>,
+    format: u64,
+    scale: (u32, Option<u32>, bool),
+    points: Vec<PointLabel>,
+}
+
+struct PointLabel {
+    name: String,
+    value: Option<([u32; 2], bool, String)>,
 }
 
 /// The press this pass: the plot's, else the one on a point part. A press on a point's area outside the plot is
@@ -616,9 +693,9 @@ fn press_of(cx: &Cx<'_, CurveGraph<'_>>, points: usize) -> PressState {
 /// The pointer's effect on the points while a point is dragged: the curve after the pointer moved to `pos`, or `None`
 /// when nothing changed.
 fn follow(rules: &CurveRules, map: Map, reach: f32, curve: &Curve, drag: &mut Drag, pos: Pos2, selected: &mut Option<usize>) -> Option<Curve> {
-    let mut points = curve.points()?.to_vec();
+    let before = curve.points()?;
+    let mut points = before.to_vec();
     let mut flags = curve.corner_flags();
-    let before = points.clone();
     let outside = !map.area.expand(reach).contains(pos);
     let at = map.value_at(pos);
     let target = [at[0] + drag.offset[0], at[1] + drag.offset[1]];
@@ -641,7 +718,7 @@ fn follow(rules: &CurveRules, map: Map, reach: f32, curve: &Curve, drag: &mut Dr
         }
         None => false,
     };
-    follow_corners(&before, &points, &mut flags);
+    follow_corners(before, &points, &mut flags);
     if was.is_none()
         && let Some(i) = drag.index
         && drag.corner
@@ -872,14 +949,35 @@ impl Component for CurveGraph<'_> {
         access.value(value);
         let Some(points) = curve.and_then(Curve::points).filter(|_| !self.pencil) else { return };
         let count = cx.format().integer(n as u64);
+        let name = |i: usize| words.point.fill(&[("i", cx.format().integer(i as u64 + 1).as_str()), ("n", count.as_str())]);
+        let mut previous = self.point_labels(cx, &words, n, name);
         for (i, p) in points.iter().enumerate() {
-            let name = words.point.fill(&[("i", cx.format().integer(i as u64 + 1).as_str()), ("n", count.as_str())]);
-            let template = if curve.is_some_and(|curve| curve.is_corner(i)) { &words.corner_value } else { &words.point_value };
-            let value = template.fill(&[("x", self.level_text(cx, &words, p[0]).as_str()), ("y", self.level_text(cx, &words, p[1]).as_str())]);
+            let corner = curve.is_some_and(|curve| curve.is_corner(i));
+            let describe = || {
+                let template = if corner { &words.corner_value } else { &words.point_value };
+                template.fill(&[("x", self.level_text(cx, &words, p[0]).as_str()), ("y", self.level_text(cx, &words, p[1]).as_str())])
+            };
+            let (name, value) = if let Some(label) = previous.as_mut().and_then(|cache| cache.points.get_mut(i)) {
+                let xy = p.map(f32::to_bits);
+                let value = match &label.value {
+                    Some((old, was, value)) if *old == xy && *was == corner => value.clone(),
+                    _ => {
+                        let value = describe();
+                        label.value = Some((xy, corner, value.clone()));
+                        value
+                    }
+                };
+                (label.name.clone(), value)
+            } else {
+                (name(i), describe())
+            };
             let node = access.node(POINT.at(i as u64), Role::GRAPHICS_OBJECT);
             node.name = Name::Text(name);
             node.description = Some(value);
             node.current(self.selection == Some(i));
+        }
+        if let Some(last) = previous {
+            LabelCache::keep(&cx.response, last);
         }
     }
 
