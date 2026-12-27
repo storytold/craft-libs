@@ -17,6 +17,9 @@ pub struct GraphPortMetadata {
 
 impl GraphPortMetadata {
     /// Selecting a usage explicitly also distinguishes Any from an empty or unrecognized assignment.
+    ///
+    /// This changes only the metadata. A node's `usage` parameter takes precedence over it, so select the usage
+    /// of a node with [`Node::set_usage_bindings`], which updates both.
     pub fn set_first_usage(&mut self, index: u32) {
         let name = ComponentUsage::from_index(index).id.to_owned();
         if let Some(first) = self.usages.first_mut() {
@@ -91,5 +94,24 @@ impl Node {
             self.params.remove("usage_color_space");
         }
         std::sync::Arc::make_mut(self.port_metadata.get_or_insert_with(Default::default)).usages = rows;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_usage_is_selected_through_its_bindings() {
+        let normal = ComponentUsage::index("normal");
+        let mut metadata = GraphPortMetadata::default();
+        metadata.set_first_usage(normal);
+        assert_eq!(metadata.usages[0].name, "normal");
+
+        let mut node = Node::new(crate::NodeId(1), "output", [0.0; 2]);
+        assert_eq!(node.primary_usage_index(), ComponentUsage::ANY_INDEX);
+        node.set_usage_bindings(metadata.usages.clone());
+        assert_eq!(node.primary_usage_index(), normal);
+        assert_eq!(node.usage_bindings(), metadata.usages);
     }
 }

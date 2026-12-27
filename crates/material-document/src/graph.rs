@@ -217,10 +217,39 @@ impl Graph {
         if self.function.is_some() { GraphKind::Function } else { GraphKind::Material }
     }
 
+    /// Take the next id for a node, frame, comment or pin. A counter at its limit moves to unused ids.
     pub fn alloc_id(&mut self) -> u64 {
+        if self.next_id == u64::MAX {
+            self.next_id = self.widest_unused_run();
+        }
+
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         id
+    }
+
+    /// The first id of the longest run of unused ids. The run is so long that counting on from it meets no used id.
+    fn widest_unused_run(&self) -> u64 {
+        let used: BTreeSet<u64> = self
+            .nodes
+            .iter()
+            .map(|node| node.id.0)
+            .chain(self.frames.iter().map(|frame| frame.id))
+            .chain(self.comments.iter().map(|comment| comment.id))
+            .chain(self.pins.iter().map(|pin| pin.id))
+            .filter(|id| *id != 0)
+            .collect();
+
+        let (mut widest, mut width, mut start) = (1, 0, 1);
+        for end in used.into_iter().chain([u64::MAX]) {
+            let run = end.saturating_sub(start);
+            if run > width {
+                (widest, width) = (start, run);
+            }
+            start = end.saturating_add(1);
+        }
+
+        widest
     }
 
     pub fn node(&self, id: NodeId) -> Result<&Node> {
@@ -376,7 +405,9 @@ impl Graph {
 
         let (extent, underflow) = parent.unwrap_or_else(|| (self.parent_size_px(), [0; 2]));
         if size == [0; 2] {
-            return (extent, underflow, [false; 2]);
+            // The caller's size passes through, within the texture limits
+            let maximum = 1 << MAX_SIZE_LOG2;
+            return (extent.map(|side| side.clamp(1, maximum)), underflow, extent.map(|side| side > maximum));
         }
 
         crate::offset_dimensions_with_clipping(extent, underflow, size)
@@ -437,5 +468,30 @@ mod tests {
         assert_eq!(g.upstream(c), vec![a]);
         g.remove_nodes(&[a]);
         assert_eq!(g.connections.len(), 0);
+    }
+
+    #[test]
+    fn an_id_counter_at_its_limit_continues_with_unused_ids() {
+        let mut g = Graph::new("g");
+        let first = g.add_node("uniform", [0.0; 2]);
+        g.next_id = u64::MAX - 1;
+        let ids = [first, g.add_node("blur", [0.0; 2]), g.add_node("blur", [0.0; 2]), g.add_node("blur", [0.0; 2])];
+        assert_eq!(ids, [1, u64::MAX - 1, 2, 3].map(NodeId));
+
+        // Ids taken before their objects join the graph stay distinct
+        g.next_id = u64::MAX;
+        assert_eq!([g.alloc_id(), g.alloc_id()], [4, 5]);
+    }
+
+    #[test]
+    fn a_zero_offset_keeps_the_output_within_the_size_limits() {
+        let mut g = Graph::new("g");
+        assert_eq!(g.output_size_px([0, 16384]), [1, 8192]);
+        assert_eq!(g.output_size_px([300, 8192]), [300, 8192]);
+        let resolved = g.resolved_output_size_with_clipping(Some(([1, 16384], [-2, 0])), None);
+        assert_eq!(resolved, ([1, 8192], [-2, 0], [false, true]));
+
+        g.relative_output_size = Some(GraphSizeOffset::Parent([0, -1]));
+        assert_eq!(g.output_size_px([0, 16384]), [1, 8192]);
     }
 }

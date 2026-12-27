@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::CurvePoint;
 
+/// Anchors closer than this cannot supply a stable tangent, so the segment between them is a straight line.
+const MIN_SPAN: f32 = 1e-6;
+
 /// A tone curve through sorted control points. Points without handles get tangents that keep each segment
 /// monotone, so two such points make a straight line.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,6 +60,13 @@ impl Curve {
             return x;
         }
 
+        let width = end[0] - start[0];
+        if width < MIN_SPAN && !self.has_authored_handle(*index) {
+            // Every control point lies on the line, and rounding in the search below would exceed its width
+            let t = (x - start[0]) / width;
+            return start[1] * (1.0 - t) + end[1] * t;
+        }
+
         let bezier = |axis: usize, t: f32| {
             let inverse = 1.0 - t;
             inverse.powi(3) * start[axis]
@@ -83,10 +93,22 @@ impl Curve {
     pub fn segment(&self, index: usize) -> Option<[[f32; 2]; 4]> {
         let left = self.points.get(index)?;
         let right = self.points.get(index.checked_add(1)?)?;
+        let span = right.x - left.x;
+        let rises = if span < MIN_SPAN { [right.y - left.y; 2] } else { self.tangents(index, left, right, span).map(|slope| slope * span) };
 
-        // Nearly coincident anchors cannot supply a stable tangent
-        const MIN_SPAN: f32 = 1e-6;
-        let span = (right.x - left.x).max(MIN_SPAN);
+        let left_handle = if left.right_broken { [left.x, left.y] } else { left.right.unwrap_or([left.x + span / 3.0, left.y + rises[0] / 3.0]) };
+        let right_handle =
+            if right.left_broken { [right.x, right.y] } else { right.left.unwrap_or([right.x - span / 3.0, right.y - rises[1] / 3.0]) };
+        Some([[left.x, left.y], left_handle, right_handle, [right.x, right.y]])
+    }
+
+    fn has_authored_handle(&self, index: usize) -> bool {
+        self.points.get(index).is_some_and(|left| !left.right_broken && left.right.is_some())
+            || self.points.get(index + 1).is_some_and(|right| !right.left_broken && right.left.is_some())
+    }
+
+    /// The slopes at both ends of a segment at least [`MIN_SPAN`] wide, limited so that the segment stays monotone.
+    fn tangents(&self, index: usize, left: &CurvePoint, right: &CurvePoint, span: f32) -> [f32; 2] {
         let slope = |index: usize| {
             let left = self.points.get(index.saturating_sub(1));
             let right = self.points.get((index + 1).min(self.points.len().saturating_sub(1)));
@@ -115,11 +137,7 @@ impl Curve {
             }
         }
 
-        let left_handle =
-            if left.right_broken { [left.x, left.y] } else { left.right.unwrap_or([left.x + span / 3.0, left.y + slopes[0] * span / 3.0]) };
-        let right_handle =
-            if right.left_broken { [right.x, right.y] } else { right.left.unwrap_or([right.x - span / 3.0, right.y - slopes[1] * span / 3.0]) };
-        Some([[left.x, left.y], left_handle, right_handle, [right.x, right.y]])
+        slopes
     }
 }
 
@@ -136,5 +154,28 @@ mod tests {
         for position in [-0.1, 0.25, 0.5, 0.75, 1.1, 0.5, 0.25, 0.75] {
             assert_eq!(sample(position), curve.eval(position));
         }
+    }
+
+    #[test]
+    fn a_segment_between_nearly_coincident_points_is_a_straight_line() {
+        let curve = Curve { points: vec![CurvePoint::new(0.0, 0.0), CurvePoint::new(1e-7, 1.0)] };
+        let [start, left, right, end] = curve.segment(0).unwrap();
+        assert!(start[0] < left[0] && left[0] < right[0] && right[0] < end[0], "{left:?} {right:?}");
+        assert!((curve.eval(2.5e-8) - 0.25).abs() < 1e-5);
+        assert_eq!(curve.eval(1e-7), 1.0);
+
+        // Authored handles still shape the segment
+        let mut curve = curve;
+        curve.points[0].right = Some([0.0, 1.0]);
+        curve.points[1].left = Some([1e-7, 1.0]);
+        assert!((curve.eval(5e-8) - 0.875).abs() < 1e-3);
+
+        // Neighboring f32 positions reach the second value exactly
+        let next = 0.5f32.next_up();
+        let curve = Curve { points: vec![CurvePoint::new(0.5, 0.2), CurvePoint::new(next, 0.9)] };
+        assert_eq!(curve.eval(next), 0.9);
+
+        let coincident = Curve { points: vec![CurvePoint::new(0.5, 0.0), CurvePoint::new(0.5, 1.0)] };
+        assert!(coincident.segment(0).unwrap().iter().all(|point| point[0] == 0.5));
     }
 }

@@ -3,10 +3,8 @@ pub fn parse_color(j: &serde_json::Value) -> Option<[f32; 4]> {
     use serde_json::Value as J;
     match j {
         J::Array(a) if a.len() >= 3 => {
-            let v: Vec<f32> = a.iter().take(4).filter_map(|x| x.as_f64().map(|x| x as f32)).filter(|x| x.is_finite()).collect();
-            if v.len() < 3 {
-                return None;
-            }
+            // One invalid component rejects the color, so the others never change places
+            let v: Vec<f32> = a.iter().take(4).map(|x| x.as_f64().map(|x| x as f32).filter(|x| x.is_finite())).collect::<Option<_>>()?;
             Some([v[0], v[1], v[2], v.get(3).copied().unwrap_or(1.0)])
         }
         J::Number(n) => n.as_f64().map(|v| v as f32).filter(|v| v.is_finite()).map(|v| [v, v, v, 1.0]),

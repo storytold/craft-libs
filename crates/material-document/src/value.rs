@@ -100,9 +100,14 @@ impl Value {
         }
     }
 
-    /// Coerce a JSON value (from a command or MCP call) into the type of `self`
+    /// Coerce a JSON value (from a command or MCP call) into the type of `self`. A number anywhere in it that is
+    /// too large for an `f32` makes the whole value invalid.
     pub fn coerce_json(&self, j: &serde_json::Value) -> Option<Value> {
         use serde_json::Value as J;
+        if !numbers_fit_f32(j) {
+            return None;
+        }
+
         let f = |v: &J| v.as_f64().map(|x| x as f32).filter(|x| x.is_finite());
         let arr = |n: usize| -> Option<Vec<f32>> {
             match j {
@@ -143,19 +148,30 @@ impl Value {
             Value::Text(_) => Value::Text(j.as_str()?.to_string()),
             Value::Curve(_) => {
                 let pts: Vec<[f32; 2]> = serde_json::from_value(j.clone()).ok()?;
-                let mut points: Vec<CurvePoint> =
-                    pts.into_iter().filter(|p| p[0].is_finite() && p[1].is_finite()).map(|p| CurvePoint::new(p[0], p[1])).collect();
+                let mut points: Vec<CurvePoint> = pts.into_iter().map(|p| CurvePoint::new(p[0], p[1])).collect();
                 points.sort_by(|a, b| a.x.total_cmp(&b.x));
                 Value::Curve(Curve { points })
             }
             Value::Gradient(_) => {
                 let keys: Vec<(f32, serde_json::Value)> = serde_json::from_value(j.clone()).ok()?;
-                let mut g = Gradient { keys: keys.iter().filter_map(|(p, c)| Some(GradientKey::new(*p, parse_color(c)?))).collect() };
+                let keys = keys.iter().map(|(p, c)| Some(GradientKey::new(*p, parse_color(c)?))).collect::<Option<_>>()?;
+                let mut g = Gradient { keys };
                 g.sort();
                 Value::Gradient(g)
             }
             Value::Function(_) | Value::PatternGraph(_) => return None,
         })
+    }
+}
+
+/// Whether every number in `json` stays finite as an `f32`. Deserializing an `f32` turns a larger one into infinity.
+fn numbers_fit_f32(json: &serde_json::Value) -> bool {
+    use serde_json::Value as J;
+    match json {
+        J::Number(number) => number.as_f64().is_some_and(|value| (value as f32).is_finite()),
+        J::Array(items) => items.iter().all(numbers_fit_f32),
+        J::Object(fields) => fields.values().all(numbers_fit_f32),
+        J::Null | J::Bool(_) | J::String(_) => true,
     }
 }
 
