@@ -172,8 +172,7 @@ fn typed_inches_use_the_document_resolution_with_pixel_rulers() {
     let session = Rc::new(RefCell::new(TransformSession::<()>::new(Rect::new(0.0, 0.0, 300.0, 150.0))));
     let shown = Rc::clone(&session);
     let mut fixture = Fixture::new(move |ui| {
-        let mut settings = TransformSettings::default();
-        settings.size_unit = Some(UnitKind::Inches);
+        let settings = TransformSettings { size_unit: Some(UnitKind::Inches), ..Default::default() };
         let out = TransformBar::new("Transform", &shown.borrow(), Bind::given(settings)).pixels_per_inch(300.0).show(ui);
         for edit in out.edits {
             let _ = shown.borrow_mut().apply(edit, 0.0);
