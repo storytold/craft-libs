@@ -7,7 +7,7 @@ use super::{App, InstallSource, Installed, parse_cli_version, version};
 
 /// The copy of `app` in `/usr/local/bin`, if there is one.
 pub fn detect(app: &App) -> Option<Installed> {
-    let bin = Path::new("/usr/local/bin").join(app.id);
+    let bin = Path::new("/usr/local/bin").join(app.program());
     if !bin.exists() {
         return None;
     }

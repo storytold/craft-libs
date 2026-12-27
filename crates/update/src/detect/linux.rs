@@ -82,7 +82,7 @@ pub(crate) fn has_pacman_db() -> bool {
     pacman_db_present(Path::new(PACMAN_DB))
 }
 
-/// Where a package put the app's binary: on `PATH`, else `/usr/bin/<id>`.
+/// Where a package put the app's binary: on `PATH`, else `/usr/bin/<program>`.
 fn binary_on_path(id: &str) -> String {
     std::env::var_os("PATH")
         .and_then(|path| std::env::split_paths(&path).map(|d| d.join(id)).find(|p| p.is_file()))
@@ -153,7 +153,7 @@ pub fn detect(app: &App, snapshot: &Snapshot) -> Option<Installed> {
     }
     let order = [InstallSource::Deb, InstallSource::Rpm, InstallSource::Pacman, InstallSource::Flatpak];
     if let Some(p) = packages::find(app, &snapshot.packages, &order) {
-        let location = if p.manager == InstallSource::Flatpak { p.name.clone() } else { binary_on_path(app.id) };
+        let location = if p.manager == InstallSource::Flatpak { p.name.clone() } else { binary_on_path(app.program()) };
         let externally_managed = p.manager == InstallSource::Flatpak
             && p.origin.as_deref().is_none_or(|origin| {
                 if packages::is_flatpark_origin(origin) {
@@ -185,7 +185,7 @@ pub fn detect(app: &App, snapshot: &Snapshot) -> Option<Installed> {
 /// reported as a system binary: the launcher can open it but leaves updating and removing it
 /// to whatever installed it, since it can't tell which package manager that was.
 fn detect_system_install(app: &App) -> Option<Installed> {
-    let bin = find_binary(app.id)?;
+    let bin = find_binary(app.program())?;
     Some(Installed {
         version: binary_version(&bin, app),
         source: InstallSource::Binary,

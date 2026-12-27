@@ -583,7 +583,7 @@ fn unpack_tree(app: &App, file: &Path, staged: &Path, paths: &Paths) -> Result<P
     }
     // Validate the staged binary and set its mode *before* either swap: a rejected update
     // (e.g. a symlinked app binary) must never disturb the installed tree it replaces.
-    let staged_bin = tree.join("bin").join(app.id);
+    let staged_bin = tree.join("bin").join(app.program());
     make_runnable_within(&tree, &staged_bin)?;
     let root = paths.apps().join(app.id);
     std::fs::create_dir_all(&root).map_err(|e| format!("couldn't create {} ({e})", root.display()))?;
@@ -592,7 +592,7 @@ fn unpack_tree(app: &App, file: &Path, staged: &Path, paths: &Paths) -> Result<P
             swap_into_place(&tree.join(dir), &root.join(dir))?;
         }
     }
-    Ok(root.join("bin").join(app.id))
+    Ok(root.join("bin").join(app.program()))
 }
 
 /// Makes `bin` executable (0755) without ever following an archive-controlled symlink out of
