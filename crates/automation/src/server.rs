@@ -110,12 +110,24 @@ impl std::fmt::Debug for ServeOptions {
 }
 
 /// Serves a listener under the supplied caps ([`ServerLimits`], or [`ServeOptions`] with a clock and an ended-connection
-/// signal), waiting after failed accepts and bounding refused drains.
+/// signal), waiting after failed accepts and bounding refused drains. A connection for which no thread can start is
+/// refused with the reason, and the server goes on accepting.
 pub fn serve_with(
     listener: TcpListener,
     token: String,
     host: WindowHost,
     options: impl Into<ServeOptions>,
+) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
+    serve_on(listener, token, host, options, |work| std::thread::Builder::new().name("control connection".into()).spawn(work).map(drop))
+}
+
+/// [`serve_with`], with `start` to run each connection on a thread or to say why none can start.
+fn serve_on(
+    listener: TcpListener,
+    token: String,
+    host: WindowHost,
+    options: impl Into<ServeOptions>,
+    start: impl Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()> + Send + 'static,
 ) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
     let ServeOptions { limits, clock, ended } = options.into();
     let (tx, rx) = channel::<ControlRequest>();
@@ -128,34 +140,39 @@ pub fn serve_with(
         let limiter = ConnectionLimiter::new(MAX_CONNECTIONS);
         let refusals = Refusals::new();
         let token = Arc::new(token);
-        for mut stream in accepted(listener.incoming(), || std::thread::sleep(ACCEPT_RETRY)) {
+        let refuse = |mut stream: TcpStream, why: &str| {
+            if configure_stream(&stream).is_err()
+                || write_reply(&mut stream, &json!({"id": null, "ok": false, "error": why}), limits.max_response).is_err()
+                || stream.flush().is_err()
+            {
+                return;
+            }
+            discard_received(&stream);
+            if let Some(permit) = refusals.try_acquire() {
+                // A silent refused peer must not hold the accept thread through the linger.
+                // Spawn failure drops the closure, releasing its permit and socket.
+                let clock = Arc::clone(&clock);
+                let _ = std::thread::Builder::new().name("control-refused".into()).spawn(move || {
+                    let _permit = permit;
+                    close_after_reply(&stream, &*clock);
+                });
+            }
+        };
+        for stream in accepted(listener.incoming(), || std::thread::sleep(ACCEPT_RETRY)) {
             if stopped.load(Ordering::Acquire) {
                 break;
             }
-            let Some(permit) = limiter.try_acquire() else {
-                if configure_stream(&stream).is_err()
-                    || write_reply(&mut stream, &json!({"id": null, "ok": false, "error": "connection limit reached"}), limits.max_response).is_err()
-                    || stream.flush().is_err()
-                {
-                    continue;
-                }
-                if let Some(permit) = refusals.try_acquire() {
-                    // A silent refused peer must not hold the accept thread through the linger.
-                    // Spawn failure drops the closure, releasing its permit and socket.
-                    let clock = Arc::clone(&clock);
-                    let _ = std::thread::Builder::new().name("control-refused".into()).spawn(move || {
-                        let _permit = permit;
-                        close_after_reply(&stream, &*clock);
-                    });
-                }
+            if limiter.is_full() {
+                refuse(stream, "connection limit reached");
                 continue;
-            };
-            let tx = tx.clone();
-            let host = host.clone();
-            let token = Arc::clone(&token);
-            let clock = Arc::clone(&clock);
-            let ended = ended.clone();
-            std::thread::spawn(move || {
+            }
+            // The thread starts first and is then given the connection and its place. When it can't start, the
+            // connection is still here to refuse, and it took no place, so it never counts as the last live client.
+            let (give, given) = channel::<(TcpStream, ConnectionPermit)>();
+            let serving = (tx.clone(), host.clone(), Arc::clone(&token), Arc::clone(&clock), ended.clone());
+            let started = start(Box::new(move || {
+                let Ok((stream, permit)) = given.recv() else { return };
+                let (tx, host, token, clock, ended) = serving;
                 serve_connection(stream, &token, &tx, &host, limits, clock);
                 drop(tx);
                 // The last client's held input needs releasing; other live clients keep theirs.
@@ -165,10 +182,34 @@ pub fn serve_with(
                 if let Some(ended) = ended {
                     let _ = ended.send(());
                 }
-            });
+            }));
+            if started.is_err() {
+                refuse(stream, "no thread can start for this connection");
+                continue;
+            }
+            // Only this thread takes places, so the one that was free above still is.
+            if let Some(permit) = limiter.try_acquire() {
+                let _ = give.send((stream, permit));
+            }
         }
     })?;
     Ok((rx, Listening { addr, stop, accept: Some(accept) }))
+}
+
+/// Reads and drops what a refused peer has sent so far, at most 64 KiB, without waiting for more. Closing a socket with
+/// input left unread resets the connection, and the peer may then see the reset instead of the reply. This covers the
+/// input already sent when no thread can start to drain the rest ([`close_after_reply`]).
+fn discard_received(mut stream: &TcpStream) {
+    if stream.set_nonblocking(true).is_err() {
+        return;
+    }
+    let mut sink = [0; 1024];
+    for _ in 0..64 {
+        if !matches!(stream.read(&mut sink), Ok(1..)) {
+            break;
+        }
+    }
+    let _ = stream.set_nonblocking(false);
 }
 
 /// Binds `127.0.0.1:port` and serves it under the supplied limits.

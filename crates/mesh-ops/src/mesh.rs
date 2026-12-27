@@ -173,6 +173,34 @@ pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
     (sum, (a - a_part) + (b - b_part))
 }
 
+/// The cross product of the edges from corner `a` of the triangle `a, b, c` in `f64`, or
+/// [`face_cross`] when the triangle's smallest angle is so small that rounded edges may not give
+/// a direction: its sine is at most [`FAST_CROSS_MARGIN`], about `1e-9`. Edges to a far corner
+/// `a` can round to one direction, and their product is then zero although the triangle has area.
+/// The angle is measured, and [`face_cross`] is taken, on the corners sorted by position, because
+/// both depend on the corner order through rounding. The result of [`face_cross`] is negated for
+/// an odd reordering, so every corner order of a thin triangle gives the same bits up to the sign
+/// of the winding, and the triangle and its reverse cancel in a sum.
+pub(crate) fn corner_cross(a: Vec3, b: Vec3, c: Vec3) -> DVec3 {
+    let sorted = |p: Vec3, q: Vec3| if p.to_array() > q.to_array() { (q, p, true) } else { (p, q, false) };
+    let (p, q, first) = sorted(a, b);
+    let (q, r, second) = sorted(q, c);
+    let (p, q, third) = sorted(p, q);
+    let (p64, q64, r64) = (p.as_dvec3(), q.as_dvec3(), r.as_dvec3());
+    let (u, v) = (q64 - p64, r64 - p64);
+    let (u2, v2, w2) = (u.length_squared(), v.length_squared(), (r64 - q64).length_squared());
+    // The smallest angle lies between the two longest edges. The squares of `f32` edges and
+    // their products stay within the range of `f64`.
+    let longest_two = u2.max(v2) * u2.min(v2).max(w2);
+    let bound = FAST_CROSS_MARGIN * FAST_CROSS_MARGIN * longest_two;
+    if u.cross(v).length_squared() > bound {
+        let a64 = a.as_dvec3();
+        return (b.as_dvec3() - a64).cross(c.as_dvec3() - a64);
+    }
+    let cross = face_cross(p, q, r);
+    if first ^ second ^ third { -cross } else { cross }
+}
+
 /// The unit normal of the triangle `a, b, c`, on the side from which its corners run
 /// counterclockwise, or +Z when the triangle has no area. The cross product of its edges is
 /// taken in `f64` with [`face_cross`], where it neither overflows nor rounds to zero for finite
@@ -682,14 +710,15 @@ impl Mesh {
     }
 
     /// Area-weighted smooth normals over the index buffer. The face products are summed in `f64`,
-    /// where the cross product of any two `f32` edges neither overflows nor rounds to zero, so
-    /// very small and very large faces keep their normals.
+    /// where the cross product of two `f32` edges neither overflows nor underflows, so very small
+    /// and very large faces keep their normals. A face with one corner far from the other two
+    /// keeps its normal as well, whichever corner comes first.
     pub fn compute_normals(&mut self) {
         let mut normals = vec![DVec3::ZERO; self.positions.len()];
         for &[a, b, c] in self.indices.as_chunks::<3>().0 {
             let (a, b, c) = (a as usize, b as usize, c as usize);
             let (Some(pa), Some(pb), Some(pc)) = (self.positions.get(a), self.positions.get(b), self.positions.get(c)) else { continue };
-            let face = (pb.as_dvec3() - pa.as_dvec3()).cross(pc.as_dvec3() - pa.as_dvec3());
+            let face = corner_cross(*pa, *pb, *pc);
             for v in [a, b, c] {
                 if let Some(x) = normals.get_mut(v) {
                     *x += face;
@@ -3046,6 +3075,76 @@ mod tests {
             )
             .unwrap();
             assert_eq!(m.normals, vec![Vec3::X; 3], "edge {edge:e}");
+        }
+    }
+
+    #[test]
+    fn smooth_normals_keep_a_face_with_a_far_corner() {
+        // Edges from the far corner round to one direction in f64. In the second triangle the
+        // edges from every corner do.
+        let far = 2.0f32.powi(80);
+        for near in [[Vec3::ZERO, Vec3::X], [Vec3::Z * far.recip(), Vec3::new(1.0, 0.0, 1.0)]] {
+            let positions = vec![Vec3::new(far, 0.0, far), near[0], near[1]];
+            let normal = face_normal(positions[0], positions[1], positions[2]);
+            assert_eq!(normal, Vec3::NEG_Y, "{near:?}");
+            for indices in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+                let mut m = Mesh { positions: positions.clone(), indices: indices.to_vec(), ..Mesh::default() };
+                m.compute_normals();
+                assert_eq!(m.normals, vec![normal; 3], "{near:?} {indices:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn opposite_windings_of_a_thin_face_cancel() {
+        // The edges from the far corner are nearly parallel, those from the others are not.
+        let p = [Vec3::new(-(2.0f32.powi(40)), -1.0, -1.0), Vec3::new(0.0, 2.0f32.powi(-55), 0.0), Vec3::new(0.0, 1.0, 1.0)];
+        let front = corner_cross(p[0], p[1], p[2]);
+        assert_ne!(front, DVec3::ZERO);
+        for [a, b, c] in [[1, 0, 2], [0, 2, 1], [2, 1, 0]] {
+            assert_eq!(corner_cross(p[a], p[b], p[c]), -front, "{a} {b} {c}");
+        }
+    }
+
+    #[test]
+    fn a_thin_face_cancels_its_reverse_in_every_corner_order() {
+        let power = |n: i32| 2.0f32.powi(n);
+        // The two long edges have the same rounded length, so the longest one is a tie.
+        let tie = [Vec3::new(power(53), power(54), 3.0 * power(53)), Vec3::ZERO, Vec3::new(0.0, 2.0, 2.0)];
+        // The sine of the smallest angle is the cutoff itself, and the product of the edges
+        // rounds above it from the first corner only.
+        let cutoff = [Vec3::new(power(-81), power(-83), 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(-power(-30), power(-30), 0.0)];
+        for positions in [tie, cutoff] {
+            let product = |[a, b, c]: [usize; 3]| corner_cross(positions[a], positions[b], positions[c]);
+            let front = product([0, 1, 2]);
+            assert_ne!(front, DVec3::ZERO);
+            for forward in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+                assert_eq!(product(forward), front, "{positions:?} {forward:?}");
+                for reverse in [[0, 2, 1], [2, 1, 0], [1, 0, 2]] {
+                    assert_eq!(product(reverse), -front, "{positions:?} {reverse:?}");
+                    let indices = [forward, reverse].concat().into_iter().map(|v| v as u32).collect();
+                    let mut m = Mesh { positions: positions.to_vec(), indices, ..Mesh::default() };
+                    m.compute_normals();
+                    assert_eq!(m.normals, vec![Vec3::Y; 3], "{positions:?} {forward:?} {reverse:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_faces_keep_the_product_of_their_first_corner_bit_for_bit() {
+        use crate::primitives::{ShapeKind, ShapeParams, try_shape};
+        for kind in ShapeKind::ALL {
+            let m = try_shape(kind, &ShapeParams::default()).unwrap();
+            assert!(m.triangle_count() > 0, "{kind:?}");
+            for offset in [Vec3::ZERO, Vec3::new(1000.3, -20.7, 0.1)] {
+                for t in 0..m.triangle_count() {
+                    let [a, b, c] = m.tri(t).unwrap().map(|v| m.positions[v] + offset);
+                    let first = (b.as_dvec3() - a.as_dvec3()).cross(c.as_dvec3() - a.as_dvec3());
+                    let bits = |v: DVec3| v.to_array().map(f64::to_bits);
+                    assert_eq!(bits(corner_cross(a, b, c)), bits(first), "{kind:?} face {t} at {offset}");
+                }
+            }
         }
     }
 

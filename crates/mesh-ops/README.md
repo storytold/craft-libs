@@ -49,6 +49,7 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   overlapping charts would fit. Padding uses the
   requested resolution, with a minimum resolution of 16. A layout that cannot fit returns an
   error without changing the mesh. Missing normals use area-weighted `f64` accumulation and normalization.
+  A triangle with one corner far from the other two is projected along its own normal, whichever corner comes first.
 - **UV G-buffer.** `UvGBuffer` records, for each texel of one material's UV space, the triangle
   and barycentrics under the texel center; `surface_at` turns them into a position, normal and
   tangent frame. `UvGBuffer::new` returns an error for a side of 0 or above `MAX_SIDE` (16,384),
@@ -92,19 +93,26 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   output over `MAX_TRIANGLES` vertices or triangles return `GeomError::Invalid`.
 - **BVH.** `Bvh` is a binned SAH tree on all three axes with a median split when no split beats a
   leaf. It answers closest-hit, any-hit and filtered ray casts, nearest-point queries and box
-  queries. Ray and triangle tests run in double precision and sum a value exactly when it is too
-  close to zero for its rounding error, so the edge-function signs that decide whether the ray
+  queries. `Bvh::new` takes a `Mesh`, and `Bvh::try_from_triangles` takes loose triangles with the
+  index to report for each and returns `GeomError::OutOfMemory` when the tree cannot be reserved.
+  `closest_where` and `occluded_where` pass each candidate `WideHit` with its `f64` ray parameter
+  and barycentric weights to a test. They report each box they open, so a
+  caller can count and stop the search. `signed_volume` tells on which side of a triangle's plane a
+  point lies, with an exact sign. `plane_order` tells which of two triangles' planes a line meets
+  first, exactly. Ray and triangle tests run in double precision and sum a
+  value exactly when it is too close to zero for its rounding error, so the edge-function signs that decide whether the ray
   crosses the triangle are exact and a ray nearly along a triangle keeps its hit distance. Slab
   intervals include a floating-point rounding margin, and subnormal intervals are
   checked again in double precision. Nearest-point queries skip triangles with no area and find
-  nothing for a zero or negative cutoff distance or for a distance that rounds to infinity. They decide the
+  only points closer than the cutoff distance: a point exactly at the cutoff is left out, so a zero
+  or negative cutoff finds nothing. A distance that rounds to infinity finds nothing. They decide the
   nearest triangle exactly and round the distance and barycentrics once to `f32`, comparing at
   most `MAX_NEAREST_CONTENDERS` (64) triangles exactly per query. When more triangles than that
   lie within the double-precision rounding error of the nearest distance, the result is the
   triangle with the smallest double-precision squared distance whose exact distance is below
   the cutoff, and its distance and barycentrics are still the exact values rounded once to `f32`. That search checks at most `MAX_NEAREST_CONTENDERS` triangles with distinct
   corners exactly against the cutoff, plus one exact evaluation of the triangle it returns when that triangle was not among them, and then stops, so it can find nothing even when a triangle it did not check
-  lies within the cutoff.
+  is closer than the cutoff.
 - **Camera.** `OrbitCamera` and `Ray` give an orbit view and picking rays. `frame` fits a square
   viewport and returns nothing: whenever framing fails, it leaves the camera unchanged without
   reporting it. `frame_with_aspect` fits a width-to-height aspect greater than 0.0001 and returns

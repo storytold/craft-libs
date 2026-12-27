@@ -248,26 +248,77 @@ fn answer(mut s: TcpStream, routes: &Mutex<HashMap<String, Reply>>, log: &Mutex<
     let _ = s.write_all(&body);
 }
 
-/// A fetcher that panics, which ends the worker that called it.
+/// Panics for the preview of `sha(1)` and answers every other request with the fixture.
 struct PanickingFetch;
 
 impl Fetch for PanickingFetch {
-    fn get(&self, _: &str, _: u64, _: &Cancel) -> Result<Vec<u8>, FetchError> {
-        panic!("the fetch fails");
+    fn get(&self, url: &str, _: u64, _: &Cancel) -> Result<Vec<u8>, FetchError> {
+        assert!(!url.contains(&sha(1)), "the fetch fails");
+        Ok(WOFF2.to_vec())
     }
 }
 
 #[test]
-fn a_wait_fails_when_the_preview_worker_panics() {
+fn a_preview_whose_fetch_panics_fails_and_its_worker_loads_the_next() {
     let service = Service::start();
-    let dir = temp("worker-panic");
+    let dir = temp("fetch-panic");
     let store = Arc::new(FakeStore::new(&dir, HashMap::new()));
     store.set_preview_service(Some(&service.base)).unwrap();
     let previews = service.previews(&store).with_fetcher(Arc::new(PanickingFetch)).with_workers(1);
-    previews.request(PreviewKey::new(&sha(1), Instance::List, Subset::Ascii).unwrap(), 1);
+    let [panics, next] = [1, 2].map(|n| PreviewKey::new(&sha(n), Instance::List, Subset::Ascii).unwrap());
+    // The failed one is asked for twice: it does not stay with the requests being fetched.
+    for _ in 0..2 {
+        previews.request(panics.clone(), 1);
+        let got = service.wait_for(&previews, 1);
+        assert_eq!(got.iter().map(|p| (&p.key, p.font.clone())).collect::<Vec<_>>(), [(&panics, Err(PreviewError::Stopped))]);
+        assert_eq!(previews.pending(), 0);
+    }
+    previews.request(next.clone(), 1);
+    let got = service.wait_for(&previews, 1);
+    assert_eq!(got.iter().map(|p| (&p.key, p.font.is_ok())).collect::<Vec<_>>(), [(&next, true)]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_wake_that_panics_leaves_its_worker_loading() {
+    let service = Service::start();
+    let dir = temp("wake-panic");
+    // No service address, so each result comes without a request.
+    let store = Arc::new(FakeStore::new(&dir, HashMap::new()));
+    let reports = service.reports.clone();
+    let previews = service.previews(&store).with_workers(1).on_ready(move || {
+        reports.report();
+        panic!("the wake fails");
+    });
+    for n in [1, 2] {
+        let key = PreviewKey::new(&sha(n), Instance::List, Subset::Ascii).unwrap();
+        previews.request(key.clone(), 1);
+        assert_eq!(service.wait_for(&previews, 1).iter().map(|p| &p.key).collect::<Vec<_>>(), [&key]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_wait_fails_when_a_preview_worker_ends() {
+    let service = Service::start();
+    let dir = temp("worker-ends");
+    let store = Arc::new(FakeStore::new(&dir, HashMap::new()));
+    store.set_preview_service(Some(&service.base)).unwrap();
+    let [first, held] = [1, 2].map(|n| PreviewKey::new(&sha(n), Instance::List, Subset::Ascii).unwrap());
+    service.serve(&held, Reply::Held);
+    let ends = service.previews(&store).with_workers(1);
+    ends.request(first, 1);
+    service.wait_for(&ends, 1);
+    let previews = service.previews(&store).with_workers(1);
+    previews.request(held, 1);
+    service.wait_for_requests(&previews, 2);
+
+    // The worker of a dropped pool ends, while the other pool's request still waits for its answer.
+    drop(ends);
     let waited = catch_unwind(AssertUnwindSafe(|| service.wait_for(&previews, 1)));
     assert!(waited.is_err(), "the wait ended with the worker");
     assert_eq!(previews.pending(), 1, "the request got no result");
+    service.release();
     let _ = std::fs::remove_dir_all(dir);
 }
 

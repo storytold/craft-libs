@@ -101,12 +101,6 @@ fn harness_with(tool: PaintTool, eraser: EraserMode, bar_fields: bool, prepare: 
     (fixture, host)
 }
 
-/// `number` with the system's decimal mark, which the fields read.
-fn local(number: &str) -> String {
-    let mark = craft_i18n::Region::system().decimal.filter(|c| *c == ',').unwrap_or('.');
-    number.replace('.', &mark.to_string())
-}
-
 /// `number` with the decimal mark of [`english_host`]'s format, which the fields of [`harness`] read whatever the
 /// system's mark is.
 fn host_local(number: &str) -> String {
@@ -985,6 +979,7 @@ fn angle_harness(start: f64) -> (Fixture, Rc<RefCell<AngleHost>>) {
             invalid.extend(out.invalid_entry);
         });
     });
+    fixture.host(english_host());
     fixture.in_room(Room::Window).settle();
     (fixture, host)
 }
@@ -1013,9 +1008,9 @@ fn the_brush_has_an_angle_field_that_takes_whole_degrees() {
         (12.0, String::new(), 12.0, 1, 0),
         (12.0, "abc".into(), 12.0, 0, 1),
         (12.0, "a3b".into(), 12.0, 0, 1),
-        (45.0, local("45.5"), 45.0, 0, 1),
-        (45.0, local("12.5"), 12.0, 0, 1),
-        (45.0, local("-12.5"), -12.0, 0, 1),
+        (45.0, "45.5".to_owned(), 45.0, 0, 1),
+        (45.0, "12.5".to_owned(), 12.0, 0, 1),
+        (45.0, "-12.5".to_owned(), -12.0, 0, 1),
         (-180.0, "90".into(), 90.0, 0, 0),
     ];
     for (start, typed, kept, alerts, invalid) in cases {
@@ -1090,8 +1085,8 @@ fn absolute_plus_in_opacity_is_opt_in_and_does_not_change_flow() {
     }
 }
 
-/// The bar of `tool` over `opacity`, with Opacity and Flow taking only digits, `-`, `%` and the locale's decimal separator
-/// as typed when `whole` is set.
+/// The bar of `tool` over `opacity`, with Opacity, Flow and Smoothing taking only digits, `-`, `%`, the locale's decimal
+/// separator and the arithmetic signs as typed when `whole` is set.
 fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture, Rc<RefCell<Host>>) {
     let mut values = PaintValues::new(0u32);
     values.opacity = opacity;
@@ -1141,6 +1136,37 @@ fn whole_percent_typing_drops_only_the_separator_the_locale_does_not_use() {
     }
 }
 
+/// Whole-percent typing drops letters, not arithmetic (photocraft#28392): the operators and brackets reach Opacity, Flow
+/// and Smoothing and their result is the value, and a leading `+` is a sign, not a step from the old value.
+#[trial]
+fn whole_percent_typing_keeps_typed_arithmetic() {
+    for label in ["Opacity", "Flow", "Smoothing"] {
+        for (typed, kept) in [("50/2", 0.25), ("50+10", 0.6), ("30*2", 0.6), ("10-5", 0.05), ("(20)", 0.2), ("+5", 0.05)] {
+            let mut values = PaintValues::new(0u32);
+            (values.opacity, values.flow, values.smoothing.amount) = (0.5, 0.5, 0.5);
+            let model = Rc::new(RefCell::new(values));
+            let shown = Rc::clone(&model);
+            let mut fixture = Fixture::new(move |ui| {
+                Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+                    PaintBar::new(PaintTool::Brush, &mut shown.borrow_mut()).whole_percent_typing(true).opacity_leading_plus_absolute(true).show(ui);
+                });
+            });
+            fixture.in_room(Room::Window).settle();
+            if label == "Smoothing" {
+                page_to_end(&mut fixture);
+            }
+            type_into(&mut fixture, label, typed);
+            let model = model.borrow();
+            let value = match label {
+                "Opacity" => model.opacity,
+                "Flow" => model.flow,
+                _ => model.smoothing.amount,
+            };
+            assert!((value - kept).abs() < 1e-9, "{label} {typed}: {value} != {kept}");
+        }
+    }
+}
+
 /// With whole-percent typing on (photocraft#17610), a letter or the separator the locale does not use typed into Opacity
 /// or Flow never reaches the field, while digits, `-` and `%` still go in: "a7b" commits 7 and "5,5" commits 55; the
 /// bar without it reads the letters otherwise; "-1.5%" reads below the range and reports the range alert, and "abc" leaves
@@ -1182,15 +1208,30 @@ fn whole_percent_typing_drops_letters_and_the_other_separator_from_opacity_and_f
     assert_ne!(fixture.focused(), typing, "Tab still leaves the field");
 }
 
-/// Smoothing and the Mixer Brush's fields keep taking any text with whole-percent typing on: a typed "5.5" in
-/// Smoothing still reads as 5.5 %, rounded to the 6 % the bar commits, not 55 %.
+/// Whole-percent typing filters Smoothing as it does Opacity and Flow (photocraft#28392): letters and the separator the
+/// locale does not use never reach it, and its range still starts at 0 %. The Mixer Brush's Smoothing takes any text.
 #[trial]
-fn whole_percent_typing_leaves_smoothing_as_it_was() {
-    let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, true, 0.5);
-    page_to_end(&mut fixture);
-    type_into(&mut fixture, "Smoothing", "5.5");
-    let amount = host.borrow().values.smoothing.amount;
-    assert!(amount < 0.1, "Smoothing reads the separator: {amount}");
+fn whole_percent_typing_filters_smoothing_but_not_the_mixer_brushs() {
+    let typed_value = |tool: PaintTool, whole: bool, comma: bool, typed: &str| {
+        let (mut fixture, host) = whole_typing_harness(tool, whole, 0.5);
+        host.borrow_mut().values.smoothing.amount = 0.5;
+        fixture.host(region_host(if comma { "de" } else { "en" }));
+        fixture.settle();
+        page_to_end(&mut fixture);
+        type_into(&mut fixture, "Smoothing", typed);
+        let host = host.borrow();
+        (host.values.smoothing.amount, host.alerts.len())
+    };
+    for (comma, own, other, below) in [(false, "5.5", "5,5", "-1.5%"), (true, "5,5", "5.5", "-1,5%")] {
+        for (typed, kept, alerts) in [("a3", 0.03, 0), (own, 0.06, 0), (other, 0.55, 0), ("abc", 0.5, 0), (below, 0.0, 1)] {
+            let (value, reported) = typed_value(PaintTool::Brush, true, comma, typed);
+            assert!((value - kept).abs() < 1e-9, "{typed}, decimal comma {comma}: {value} != {kept}");
+            assert_eq!(reported, alerts, "{typed}, decimal comma {comma}: alerts");
+        }
+    }
+    let mixer = |whole| typed_value(PaintTool::MixerBrush, whole, false, "a3");
+    assert_eq!(mixer(true), mixer(false), "the Mixer Brush's Smoothing reads letters as without the filter");
+    assert!((mixer(true).0 - 0.03).abs() > 1e-9, "the letter reaches the Mixer Brush's Smoothing");
 }
 
 /// Whole-percent typing filters only typed keys (photocraft#17610 measured typing alone): a pasted or composed "5,5"

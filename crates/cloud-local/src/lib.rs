@@ -17,9 +17,12 @@
 //! capability this backend cannot honour would be the broken window the
 //! contract's own docs warn about.
 //!
-//! Every job answers on its own [`std::thread`]. [`CloudBackend::submit`]
-//! must return before the file is opened, let alone read, or a twenty
-//! megabyte document would freeze the window that called it.
+//! Every job that touches the folder runs on its own [`std::thread`].
+//! [`CloudBackend::submit`] must return before the file is opened, let alone
+//! read, or a twenty megabyte document would freeze the window that called it.
+//! When the system has no thread to give, the job is not run and its answer is
+//! a [`Fault`]. The other jobs have a fixed answer, which is sent at once,
+//! except [`Job::SignOut`], which has none.
 //!
 //! # The no-escape policy
 //!
@@ -49,9 +52,10 @@
 //!    symlink or a Windows junction anywhere under `root`, dangling or not,
 //!    cannot walk resolution above `root`: there is no separate "is this
 //!    still inside the root" check with a window for the directory tree to
-//!    change underneath it, because the one resolution *is* the open. The
-//!    rename that gives a new file its name on Windows takes paths; it gets
-//!    the path of the folder `cap_std` opened, read back from that handle.
+//!    change underneath it, because the one resolution *is* the open. On
+//!    Windows a listing and each call that creates, renames, links or removes
+//!    a name take paths. They get the path of the folder `cap_std` opened,
+//!    read back from that handle, on a network share too.
 //!
 //! A hard link is not a symlink and `cap_std` does not refuse one; the inode
 //! it names is an ordinary file from inside the sandbox. [`write`] protects
@@ -64,19 +68,28 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use cap_std::fs::{Dir, OpenOptions};
 use craft_atomic::{RenameRetry, retry_rename};
 use craft_cloud::{Capability, Entry, EntryKind};
 use craft_ui::cloud::{Account, CloudBackend, Event, Fault, Job, Post};
 
+mod names;
+
 /// Where "the cloud" lives for this backend: one directory on disk.
 pub struct LocalBackend {
     root: PathBuf,
     /// Shown in the account badge. Nothing else reads it.
     display: String,
+    /// Runs a job on a thread of its own, or gives the error when none can
+    /// start; the job is then dropped without having run.
+    start: fn(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+}
+
+fn start_thread(work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    std::thread::Builder::new().name("craft-cloud-local".to_owned()).spawn(work).map(drop)
 }
 
 impl LocalBackend {
@@ -87,7 +100,7 @@ impl LocalBackend {
     /// into existence itself, the same way a first Save As does not require
     /// the destination folder to already be there.
     pub fn new(root: PathBuf) -> LocalBackend {
-        LocalBackend { root, display: "Local disk".to_owned() }
+        LocalBackend { root, display: "Local disk".to_owned(), start: start_thread }
     }
 
     /// Name shown in the account badge, in place of the default "Local disk".
@@ -95,10 +108,23 @@ impl LocalBackend {
         self.display = display.into();
         self
     }
-}
 
-impl CloudBackend for LocalBackend {
-    fn submit(&self, job: Job, post: Post) {
+    /// Sends what `work` answers from a thread of its own, or `failed` with
+    /// the reason when no thread can start.
+    fn answer_from_thread(
+        &self,
+        send: impl Fn(Event) + Clone + Send + 'static,
+        work: impl FnOnce() -> Event + Send + 'static,
+        failed: impl FnOnce(Fault) -> Event,
+    ) {
+        let worker_send = send.clone();
+        if let Err(error) = (self.start)(Box::new(move || worker_send(work()))) {
+            send(failed(io_fault(&error)));
+        }
+    }
+
+    /// [`CloudBackend::submit`], with the answer given to `send`.
+    fn run(&self, job: Job, send: impl Fn(Event) + Clone + Send + 'static) {
         let root = self.root.clone();
         match job {
             // Nothing is saved between runs and nothing was ever signed into,
@@ -106,44 +132,56 @@ impl CloudBackend for LocalBackend {
             // this job; CloudFiles::sign_out clears its own state regardless
             // of whether anything ever arrives.
             Job::SignOut => {}
-            Job::Account | Job::SignIn => {
-                let display = self.display.clone();
-                std::thread::spawn(move || post.send(Event::Account(Ok(account(display)))));
-            }
+            Job::Account | Job::SignIn => send(Event::Account(Ok(account(self.display.clone())))),
             // There is no browser round trip: a local folder is already
             // "linked" the moment it exists. Reporting that immediately,
             // rather than inventing a URL nobody needs to visit, is what the
             // contract calls honest.
-            Job::LinkStart | Job::LinkPoll(_) => {
-                std::thread::spawn(move || post.send(Event::Linked(Ok(true))));
-            }
+            Job::LinkStart | Job::LinkPoll(_) => send(Event::Linked(Ok(true))),
             Job::List(path) => {
-                std::thread::spawn(move || post.send(Event::Listed { entries: list(&root, &path), path }));
+                let asked = path.clone();
+                self.answer_from_thread(
+                    send,
+                    move || Event::Listed { entries: list(&root, &path), path },
+                    |fault| Event::Listed { entries: Err(fault), path: asked },
+                );
             }
-            Job::SharedWithMe => {
-                std::thread::spawn(move || post.send(Event::Shared(Ok(Vec::new()))));
-            }
+            Job::SharedWithMe => send(Event::Shared(Ok(Vec::new()))),
             Job::Read { entry, into } => {
-                std::thread::spawn(move || match read(&root, &entry) {
-                    Ok((entry, bytes)) => post.send(Event::Read { entry, into, bytes: Ok(bytes) }),
-                    Err(fault) => post.send(Event::Read { entry, into, bytes: Err(fault) }),
-                });
+                let asked = entry.clone();
+                self.answer_from_thread(
+                    send,
+                    move || match read(&root, &entry) {
+                        Ok((entry, bytes)) => Event::Read { entry, into, bytes: Ok(bytes) },
+                        Err(fault) => Event::Read { entry, into, bytes: Err(fault) },
+                    },
+                    |fault| Event::Read { entry: asked, into, bytes: Err(fault) },
+                );
             }
-            Job::Write { uid, entry, bytes } => {
-                std::thread::spawn(move || post.send(Event::Saved { uid, entry: write(&root, &entry, &bytes) }));
-            }
-            Job::Create { uid, folder, name, bytes } => {
-                std::thread::spawn(move || post.send(Event::Saved { uid, entry: create(&root, &folder, &name, &bytes) }));
-            }
+            Job::Write { uid, entry, bytes } => self.answer_from_thread(
+                send,
+                move || Event::Saved { uid, entry: write(&root, &entry, &bytes) },
+                |fault| Event::Saved { uid, entry: Err(fault) },
+            ),
+            Job::Create { uid, folder, name, bytes } => self.answer_from_thread(
+                send,
+                move || Event::Saved { uid, entry: create(&root, &folder, &name, &bytes) },
+                |fault| Event::Saved { uid, entry: Err(fault) },
+            ),
             // No sharing, no accounts beyond this one, and so nowhere for a
             // conversation to live. A reference backend that invented one
             // would be lying about what a folder on disk can do.
             Job::Conversation(_) => {
-                std::thread::spawn(move || {
-                    post.send(Event::Conversation(Err(Fault::Refused("this reference backend has no shared workspace to converse in".to_owned()))))
-                });
+                send(Event::Conversation(Err(Fault::Refused("this reference backend has no shared workspace to converse in".to_owned()))));
             }
         }
+    }
+}
+
+impl CloudBackend for LocalBackend {
+    fn submit(&self, job: Job, post: Post) {
+        let post = Arc::new(post);
+        self.run(job, move |event| post.send(event));
     }
 }
 
@@ -274,8 +312,7 @@ fn io_fault(error: &std::io::Error) -> Fault {
 fn list(root: &Path, path: &str) -> Result<Vec<Entry>, Fault> {
     let rel = relative(path)?;
     let dir = open_root(root)?;
-    let read = if rel.as_os_str().is_empty() { dir.entries() } else { dir.read_dir(&rel) };
-    let read = read.map_err(|error| io_fault(&error))?;
+    let read = names::entries(&dir, &rel).map_err(|error| io_fault(&error))?;
     let mut entries = Vec::new();
     for item in read {
         let item = item.map_err(|error| io_fault(&error))?;
@@ -355,7 +392,7 @@ fn write(root: &Path, entry: &Entry, bytes: &[u8]) -> Result<Entry, Fault> {
     let dir = open_root(root)?;
     check_unchanged(&dir, &rel, entry)?;
     if let Some(parent) = rel.parent() {
-        dir.create_dir_all(parent).map_err(|error| io_fault(&error))?;
+        names::create_dir_all(&dir, parent).map_err(|error| io_fault(&error))?;
     }
     let meta = write_replacing(&dir, &rel, bytes, || check_unchanged(&dir, &rel, entry))?;
     Ok(Entry { size: Some(meta.len()), etag: Some(etag_of(&meta)), ..entry.clone() })
@@ -485,7 +522,7 @@ fn write_replacing(dir: &Dir, rel: &Path, bytes: &[u8], check: impl FnOnce() -> 
         check().and_then(|()| {
             #[cfg(test)]
             tests::after_check();
-            dir.rename(&temp_rel, dir, rel).map_err(|error| io_fault(&error))?;
+            names::rename(dir, &temp_rel, rel).map_err(|error| io_fault(&error))?;
             dir.metadata(rel).map_err(|error| io_fault(&error))
         })
     };
@@ -508,7 +545,7 @@ fn create(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<Entry, 
     fs::create_dir_all(root).map_err(|error| io_fault(&error))?;
     let dir = open_root(root)?;
     let rel_folder = relative(folder)?;
-    dir.create_dir_all(&rel_folder).map_err(|error| io_fault(&error))?;
+    names::create_dir_all(&dir, &rel_folder).map_err(|error| io_fault(&error))?;
     let rel = rel_folder.join(name);
     // A taken name is refused before any bytes are written. `place_new` below
     // is still the check that settles a race.
@@ -612,11 +649,7 @@ fn rename_new(dir: &Dir, temp_rel: &Path, rel: &Path) -> io::Result<()> {
     if marked_hidden(&dir.open(temp_rel)?.into_std().metadata()?) {
         return Err(io::Error::from(io::ErrorKind::Unsupported));
     }
-    let folder = match rel.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => dir.open_dir(parent)?,
-        _ => dir.open_dir(".")?,
-    };
-    rename_new_in(folder, from, to)
+    rename_new_in(names::parent(dir, rel)?, from, to)
 }
 
 /// Whether a file has the hidden attribute.
@@ -670,14 +703,14 @@ fn rename_error(errno: rustix::io::Errno) -> io::Error {
 }
 
 /// [`rename_new`] with `MoveFileExW` and no replace flag. That call takes
-/// paths, so the folder's path is read back from its open handle, the way
-/// `cap_std` renames on Windows. `cap_std` opens a folder without
+/// paths, so the folder's path is read back from its open handle, as in
+/// [`names`]. `cap_std` opens a folder without
 /// `FILE_SHARE_DELETE`, so it cannot be moved or replaced until `folder`
 /// is closed after the rename.
 ///
 /// The path read back starts with `\\?\`, which makes Windows keep a dot or a
-/// space at the end of a name that every other path here drops. Such a name is
-/// `Unsupported` here and [`create_in_place`] makes the file. That prefix also
+/// space at the end of a name. Such a name is `Unsupported` here and
+/// [`create_in_place`] makes the file. That prefix also
 /// makes a device name an ordinary file name, which is why [`confine_name`]
 /// refuses all of them first.
 #[cfg(windows)]
@@ -713,13 +746,18 @@ fn rename_new_in(_: Dir, _: &OsStr, _: &OsStr) -> io::Result<()> {
 }
 
 /// Gives the file `temp_rel` the second name `rel`, which fails when `rel`
-/// exists.
+/// exists. On Windows a temporary file that a network share marked hidden gets
+/// none, as in [`rename_new`].
 fn link_new(dir: &Dir, temp_rel: &Path, rel: &Path) -> io::Result<()> {
     #[cfg(test)]
     if tests::NO_HARD_LINKS.with(std::cell::Cell::get) {
         return Err(io::Error::other("no hard links"));
     }
-    dir.hard_link(temp_rel, dir, rel)
+    #[cfg(windows)]
+    if dir.open(temp_rel).and_then(|file| file.into_std().metadata()).is_ok_and(|meta| marked_hidden(&meta)) {
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    }
+    names::hard_link(dir, temp_rel, rel)
 }
 
 /// Removes a temporary file of this call. On Windows a removal that is refused
@@ -729,7 +767,7 @@ fn remove_temp(dir: &Dir, temp_rel: &Path) {
     let _ = retry_rename(RenameRetry::platform(), || {
         #[cfg(all(test, windows))]
         tests::held_removal()?;
-        dir.remove_file(temp_rel)
+        names::remove_file(dir, temp_rel)
     });
 }
 
@@ -756,7 +794,7 @@ fn create_in_place(dir: &Dir, rel: &Path, name: &str, bytes: &[u8]) -> Result<()
     #[cfg(test)]
     tests::in_place_finished();
     if written.is_err() {
-        let _ = dir.remove_file(rel);
+        let _ = names::remove_file(dir, rel);
     }
     written
 }
@@ -1077,20 +1115,23 @@ mod tests {
     fn a_new_file_does_not_keep_the_hidden_mark_of_its_temporary_file() {
         use std::os::windows::fs::OpenOptionsExt as _;
         let _serial = TEMP_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().to_path_buf();
-        BEFORE_PLACE.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(move || {
-                // The share marks the temporary file, the only one there.
-                let temp = path.join(&names_in(&path)[0]);
-                std::fs::remove_file(&temp).unwrap();
-                std::fs::OpenOptions::new().write(true).create_new(true).attributes(0x2).open(&temp).unwrap();
-            }));
-        });
-        on_a_filesystem(true, false, || create(root.path(), "", "Minutes.txt", b"minutes")).unwrap();
-        assert!(!marked_hidden(&std::fs::metadata(root.path().join("Minutes.txt")).unwrap()), "the document is not hidden");
-        assert_eq!(std::fs::read(root.path().join("Minutes.txt")).unwrap(), b"minutes");
-        assert_eq!(names_in(root.path()), ["Minutes.txt"], "no temporary file is left");
+        for hard_links in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().to_path_buf();
+            BEFORE_PLACE.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    // The share marks the temporary file, the only one there.
+                    let temp = path.join(&names_in(&path)[0]);
+                    std::fs::remove_file(&temp).unwrap();
+                    std::fs::OpenOptions::new().write(true).create_new(true).attributes(0x2).open(&temp).unwrap();
+                }));
+            });
+            on_a_filesystem(true, hard_links, || create(root.path(), "", "Minutes.txt", b"minutes")).unwrap();
+            let made = std::fs::metadata(root.path().join("Minutes.txt")).unwrap();
+            assert!(!marked_hidden(&made), "hard links: {hard_links}: the document is not hidden");
+            assert_eq!(std::fs::read(root.path().join("Minutes.txt")).unwrap(), b"minutes");
+            assert_eq!(names_in(root.path()), ["Minutes.txt"], "no temporary file is left");
+        }
     }
 
     #[cfg(windows)]
@@ -1319,6 +1360,40 @@ mod tests {
         for ordinary in ["console.txt", "NULLABLE.md", "COM10"] {
             assert!(confine_name(ordinary).is_ok(), "{ordinary} only resembles a reserved name");
         }
+    }
+
+    #[test]
+    fn a_job_that_gets_no_thread_answers_with_a_fault_and_leaves_the_folder_alone() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("Note.txt"), b"original").unwrap();
+        let mut backend = LocalBackend::new(root.path().to_path_buf());
+        backend.start = |_| Err(io::Error::other("no thread left"));
+        let answer = |job: Job| {
+            let (tx, rx) = mpsc::channel();
+            backend.run(job, move |event| tx.send(event).unwrap());
+            let event = rx.try_recv().unwrap();
+            assert!(rx.try_recv().is_err(), "one answer");
+            event
+        };
+        let failed = |fault: &Fault| matches!(fault, Fault::Unreachable(why) if why.contains("no thread left"));
+
+        let Event::Listed { path, entries: Err(fault) } = answer(Job::List("/Folder".to_owned())) else { panic!("not a failed listing") };
+        assert!(path == "/Folder" && failed(&fault), "{path}: {fault:?}");
+        let note = entry_for("/Note.txt");
+        let Event::Read { entry, into: Some(3), bytes: Err(fault) } = answer(Job::Read { entry: note.clone(), into: Some(3) }) else {
+            panic!("not a failed read")
+        };
+        assert!(entry.id == note.id && failed(&fault), "{}: {fault:?}", entry.id);
+        let Event::Saved { uid: 4, entry: Err(fault) } = answer(Job::Write { uid: 4, entry: note, bytes: b"edited".to_vec() }) else {
+            panic!("not a failed save")
+        };
+        assert!(failed(&fault), "{fault:?}");
+        let create = Job::Create { uid: 5, folder: String::new(), name: "New.txt".to_owned(), bytes: b"new".to_vec() };
+        let Event::Saved { uid: 5, entry: Err(fault) } = answer(create) else { panic!("not a failed save") };
+        assert!(failed(&fault), "{fault:?}");
+
+        assert_eq!(std::fs::read(root.path().join("Note.txt")).unwrap(), b"original");
+        assert!(!root.path().join("New.txt").exists());
     }
 
     #[test]
