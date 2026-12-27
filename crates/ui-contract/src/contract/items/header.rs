@@ -13,7 +13,7 @@ use crate::contract::{
     Show as _, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{DataMode, DataWidth, PaintShape, Wrap};
-use crate::primitives::{IconSpec, TextRun, has_icon};
+use crate::primitives::{IconSpec, TextRun, draws_icon};
 use crate::runtime::access::items::{HeaderCell, report_header};
 use crate::runtime::access::{Name, SubDecl, SubNode, part_key, report_sub};
 use crate::runtime::commands::{self, CommandRef, CommandSet, CommandState};
@@ -1314,7 +1314,8 @@ impl Component for HeaderText<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let line = cx.layout(&self.run(cx.resolved.label)).size();
-        let width = self.header_icon.as_ref().filter(|icon| has_icon(icon)).map_or(line.x, |_| cx.style.mark);
+        let tokens = cx.env.shared_tokens();
+        let width = self.header_icon.as_ref().filter(|icon| draws_icon(&tokens, icon)).map_or(line.x, |_| cx.style.mark);
         let mark = if self.sort.is_some() { cx.style.mark + cx.style.gap } else { 0.0 };
         Vec2::new(self.lead + width + mark + 2.0 * self.inset, line.y)
     }
@@ -1332,7 +1333,8 @@ impl Component for HeaderText<'_> {
         let inner = Flow::new(Flow::new(padded, rtl).span(lead, padded.width() - lead), rtl);
         let ink = cx.resolve(if self.sort.is_some() { &cx.style.sorted } else { &cx.style.ink });
         let run = self.run(cx.core.resolved.label).color(ink);
-        let header_icon = self.header_icon.as_ref().filter(|icon| has_icon(icon));
+        let tokens = cx.core.env.shared_tokens();
+        let header_icon = self.header_icon.as_ref().filter(|icon| draws_icon(&tokens, icon));
         // The mark follows the label's end; a label too long for the cell is cut to leave the mark its room. An
         // end-aligned column puts the two at the cell's end.
         let mark = self.sort.map(|descending| (descending, cx.style.mark, cx.style.gap));

@@ -16,6 +16,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Catalog::watch` and `app::start` also notice a folder that is made on the way to a missing font folder while its
   watch is being set up. Before, a font installed there could take 30 seconds or longer to show.
 
+### craft-cdr: opt-in reading of blend chains
+
+- `read` is unchanged. It returns the end objects in their usual lists and counts each blend
+  in `left_out.linked_groups` with the unsupported-objects warning.
+- Call `read_with_blends` to get the drawing and its blend chains. Each chain locates consecutive
+  objects in the drawing and gives the step count, rotation, accelerations, color settings and
+  path when available. Blends that are read are excluded from the linked group count.
+
+### craft-cdr: a bitmap whose crop outlines cancel shows nothing
+
+- `Image::clip` is a path without subpaths when the crop's outlines cancel each other by the even-odd rule. The whole
+  bitmap was shown, with the damaged warning.
+- A crop that is not kept, such as one around the whole bitmap, takes no points from the curves of the drawing.
+- Text along a path in linked groups keeps the path when the groups bring it to a size that can be used. The path was
+  checked where its own object places it.
+- Text whose path lost its transform to damage or a limit is straight, with the unsupported-objects warning. The path
+  was used without its transform.
+- A list too short for its form type is lost alone, with the damaged warning. In files other than packages of versions
+  16 and later, the objects after it in the same list were lost too.
+
 ### craft-design-lint: `test/random-seed` reports test input that differs on every run
 
 - `test-lint` reports a generator of `rand` that the system seeds in test code, and a `TestRunner` whose seed
@@ -90,6 +110,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whichever group has the focus.
 - New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
   above them, as between the bar's rows and the host's.
+
+### craft-ui-panels: a right click on an icon group's grip opens the column menu
+
+- In a docked column collapsed to icons, a right click on the grip above a group opens the menu of the column's bar. A
+  row picked there acts on the whole column and comes back in `IconicColumnOutput` as from the bar.
 
 ### craft-behavior, craft-draw: a Crop ratio field takes a number with a length unit
 
@@ -783,6 +808,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Code that formats a time calls `strftime` in place of `format`. A year is an `i16`, and a month, a day, an hour, a
   minute and a second are `i8`. The weekdays are `Weekday::Monday` to `Weekday::Sunday`.
 - Every text is read as before and written the same. A jiff date ends at 9999-12-31, the last day iCalendar can write.
+
+### craft-pdf: an image cut at a decode limit is reported
+
+- An image or mask that lacks samples because a filter stopped at one of the `DecodeLimits` is reported as
+  `InterpreterWarning::ContentTruncated` each time it is drawn, so `Diagnostics::content_truncated` is set. It gave no
+  warning. What was decoded is still drawn.
+- An image that cannot be decoded because a limit cut its data is reported as `ContentTruncated` instead of
+  `ImageDecodeFailure`.
 
 ### craft-pdf: the text of a PDF date is worked out with jiff instead of chrono
 

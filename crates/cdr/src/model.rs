@@ -442,7 +442,8 @@ pub struct Image {
     /// The outline the bitmap is cropped to (R100), in pixel space as `matrix` takes it, by the
     /// even-odd rule. Parts of the stored lines that cancel each other are left out, and so are two
     /// equal curves, but not a curve and the pieces of the same curve. The pixels outside it are kept
-    /// and do not show. `None` for a bitmap that shows whole.
+    /// and do not show. A path without subpaths, for outlines that all cancel, shows none of the
+    /// bitmap. `None` for a bitmap that shows whole.
     pub clip: Option<Path>,
     /// The fill and outline the object carries, read as a shape's are. They are not drawn around
     /// the bitmap; on a 1-bit bitmap they give [`Image::mono`].
@@ -465,6 +466,122 @@ pub struct Image {
 pub struct Mono {
     pub foreground: Option<Color>,
     pub background: Option<Color>,
+}
+
+/// The way the colors of a blend's steps run between those of its two objects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlendColors {
+    /// Straight from one color to the other.
+    #[default]
+    Direct,
+    /// Around the hue circle from the back object to the front one, the hue rising: red, yellow,
+    /// green.
+    HuesRising,
+    /// The other way around: red, magenta, blue.
+    HuesFalling,
+}
+
+/// The path that a blend's steps follow, that of another object of the drawing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlendPath {
+    pub geometry: Geometry,
+    /// Places `geometry`, as [`Shape::matrix`] does.
+    pub matrix: Matrix,
+}
+
+/// The steps between two neighboring objects of a [`BlendChain`] (R113). The file stores no
+/// step, only these settings. They run from the back object to the front one.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct BlendSteps {
+    /// The number of steps between the two objects, 1 to 999.
+    pub count: u16,
+    /// How far the steps turn from the back object to the front one, in degrees counterclockwise.
+    pub rotation: f64,
+    /// Each step turns about its own center. Otherwise the steps turn along a loop, about the
+    /// middle between the two objects.
+    pub turn_in_place: bool,
+    /// How unevenly the steps are spread, from -1 to 1: above 0 they lie closer to the front
+    /// object, below 0 closer to the back one. A step `t` of the way (0 to 1) lies
+    /// `ln(1 + (f - 1) t) / ln f` of the way, with `f` as `1.3 ^ (25 a)` for the acceleration `a`,
+    /// and `t` of the way for an acceleration of 0.
+    pub object_acceleration: f64,
+    /// The same for the colors of the steps.
+    pub color_acceleration: f64,
+    /// The sizes and outlines of the steps follow `object_acceleration` too, not only their places.
+    pub sizes_follow: bool,
+    pub colors: BlendColors,
+    /// The path the steps follow, when the blend has one that the reader found.
+    pub path: Option<Arc<BlendPath>>,
+    /// Whether the steps are hidden or locked.
+    pub flags: Flags,
+}
+
+impl BlendSteps {
+    /// `count` even steps in a straight line, without a turn.
+    pub fn new(count: u16) -> BlendSteps {
+        BlendSteps {
+            count,
+            rotation: 0.0,
+            turn_in_place: true,
+            object_acceleration: 0.0,
+            color_acceleration: 0.0,
+            sizes_follow: false,
+            colors: BlendColors::Direct,
+            path: None,
+            flags: Flags::default(),
+        }
+    }
+}
+
+/// A drawing and the blend chains found in its object lists.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Blended {
+    pub drawing: Drawing,
+    pub blends: Vec<BlendChain>,
+}
+
+/// The layer that holds a blend chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlendLayer {
+    /// A layer on a drawing page, by index within that page.
+    Page { page: usize, layer: usize },
+    /// A layer in [`Drawing::master`], by index.
+    Master(usize),
+}
+
+/// Blends between consecutive objects in one list, in front to back order.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct BlendChain {
+    pub layer: BlendLayer,
+    /// The indexes of the groups or clips that contain the list, starting at the layer.
+    pub parents: Vec<usize>,
+    /// The index of the front object in its list.
+    pub first: usize,
+    /// Each entry runs between the object at `first + i` and the one immediately behind it.
+    pub steps: Vec<BlendSteps>,
+}
+
+impl BlendChain {
+    /// The objects of the chain in front to back order, one more than its steps, or `None`
+    /// if the layer, a parent, or the object range is missing.
+    pub fn objects<'a>(&self, drawing: &'a Drawing) -> Option<&'a [Object]> {
+        let layer = match self.layer {
+            BlendLayer::Page { page, layer } => drawing.pages.get(page)?.layers.get(layer)?,
+            BlendLayer::Master(layer) => drawing.master.get(layer)?,
+        };
+        let mut objects = layer.objects.as_slice();
+        for &parent in &self.parents {
+            objects = match objects.get(parent)? {
+                Object::Group { objects, .. } | Object::Clip { objects, .. } => objects,
+                _ => return None,
+            };
+        }
+        let last = self.first.checked_add(self.steps.len())?;
+        objects.get(self.first..=last)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
