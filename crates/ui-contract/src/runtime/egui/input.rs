@@ -88,6 +88,11 @@ impl Arrived {
             .collect()
     }
 
+    /// Whether the injected `step` put the event in the input.
+    pub(crate) fn is_of(&self, step: super::injected::StepId) -> bool {
+        self.injected_step == Some(step)
+    }
+
     /// The original pointer record was injected; equality with a physical event is irrelevant.
     fn injected_pointer(&self) -> bool {
         matches!(self.event, Event::PointerMoved(_) | Event::PointerButton { .. }) && !self.physical_pointer
@@ -1831,16 +1836,21 @@ fn fold_alt_codes(
     mut fold: impl FnMut(&mut Vec<Event>) -> bool,
 ) -> bool {
     let Some(step) = appended else { return fold(events) };
-    let (mut parts, mut other) = ([Vec::new(), Vec::new(), Vec::new()], 0usize);
+    let mut parts = [Vec::new(), Vec::new(), Vec::new()];
+    let (mut owned, mut other, mut part) = (0usize, 0usize, 0usize);
+    let place = |at: usize, own: &Range<usize>| usize::from(at >= own.start) + usize::from(at >= own.end);
     for event in events.drain(..) {
-        let part = if other < step.others.start {
-            0
-        } else if other < step.others.end {
-            1
-        } else {
-            2
-        };
-        other += usize::from(super::injected::other_record(&event));
+        // The parts are contiguous, so an event never goes to one before its predecessor's. Between the step's other
+        // events its owned records say where it starts and ends: an Alt release that types a character is one.
+        if super::injected::other_record(&event) {
+            part = part.max(place(other, &step.others));
+            other += 1;
+        } else if super::injected::owned_record(&event) {
+            if (step.others.start..=step.others.end).contains(&other) {
+                part = part.max(place(owned, &step.records));
+            }
+            owned += 1;
+        }
         parts[part].push(event);
     }
     let mut ended = false;

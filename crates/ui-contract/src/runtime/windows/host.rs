@@ -298,8 +298,8 @@ impl WindowHost {
     }
 
     /// Whether a step of request `request` ([`injected_last_request`](Self::injected_last_request)) is still queued,
-    /// in any viewport. A step handed to the input is no longer queued, unless its events are held for the next frame
-    /// behind a real press: at the end of the pass that ran a request's last step, the request is not queued. A
+    /// in any viewport. A step handed to the input is no longer queued, unless it still rests or its events are held for
+    /// the next frame behind a real press: at the end of the pass that ran a request's last step, the request is not queued. A
     /// withdrawal or cancel drops the queued steps it covers.
     pub fn injected_request_queued(&self, request: u64) -> bool {
         injected::request_queued(&self.ctx, request)

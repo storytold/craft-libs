@@ -1145,7 +1145,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.window_theme.note_report(&input.events));
     // From H0 to H3 the events go with the input time each arrived at (`Arrived`): held events keep theirs, and the key
     // stage gives each shortcut its own. egui's events are what these stages leave.
+    let step = injected.appended.as_ref().map(crate::runtime::egui::injected::AppendedStep::id);
     let mut events = Arrived::take(ctx, input, &physical_pointers, injected.appended);
+    if let Some(step) = step {
+        let own = events.iter().filter(|arrived| arrived.is_of(step)).count();
+        crate::runtime::egui::injected::note_prepared(ctx, viewport, step, own);
+    }
     let external_modal = external_modal_open(ctx);
     if external_modal {
         pointer::cancel_press_in(ctx, viewport, craft_behavior::PressCancel::Host);

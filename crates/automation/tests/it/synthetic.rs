@@ -1298,3 +1298,28 @@ fn a_drag_cancelled_before_its_drop_is_not_answered_as_run() {
     channel.borrow_mut().cancel_input(&host, "the test cancelled it");
     assert_eq!(reply.try_recv().expect("the drag is answered"), json!({"ok": false, "error": "input cancelled: the test cancelled it"}));
 }
+
+/// A move with `rest` has not run until its rest has passed: a cancel during the rest cancels its reply.
+#[trial]
+fn a_move_cancelled_while_it_rests_is_not_answered_as_run() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
+    for passes in [false, true] {
+        let (mut rig, _) = refusing_rig(&channel, &[]);
+        rig.fx.settle();
+        let host = rig.host();
+        let params = json!({"x": 50, "y": 50, "rest": 0.5});
+        input_method("ui.move", &params, &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+        let (req, reply) = ControlRequest::new("ui.move", params);
+        channel.borrow_mut().settle(req, Reply::after_input_request(host.injected_last_request()), None, 0.0);
+        rig.fx.idle(3);
+        assert!(reply.try_recv().is_err(), "the reply waits for the rest");
+        if passes {
+            rig.fx.advance(1.0).frame(Vec::new());
+        } else {
+            channel.borrow_mut().cancel_input(&host, "the test cancelled it");
+        }
+        assert_eq!(reply.try_recv().expect("the move is answered")["ok"], passes, "the rest passed: {passes}");
+    }
+}
