@@ -1383,6 +1383,61 @@ fn a_short_clip_over_a_long_one_takes_the_keyboard_too() {
     assert_eq!(panel.selection(), [short], "the keyboard goes on from the clip that was clicked");
 }
 
+/// Where clips overlap, a click, the keyboard after it and a drag take one clip: the one painted on top under the pointer,
+/// also just beside a narrow one and where no clip is short.
+#[trial]
+fn a_click_and_a_drag_take_the_same_of_overlapping_clips() {
+    let (under, over) = (ClipId(1), ClipId(3));
+    let layouts = [
+        ("beside a narrow clip", span(10.0, 13.0), span(11.2, 11.4), 11.475, under),
+        ("on a narrow clip", span(10.0, 13.0), span(11.2, 11.4), 11.35, over),
+        ("two long clips", span(10.0, 20.0), span(14.0, 30.0), 15.0, over),
+    ];
+    for (layout, first, second, at, expected) in layouts {
+        let mut panel = panel();
+        panel.set(|sequence| {
+            sequence.clips = vec![(under, V1, first), (over, V1, second)];
+            sequence.move_short_clips = true;
+        });
+        let at = panel.at(V1, at);
+        panel.fixture.click_at(at);
+        assert_eq!(panel.selection(), [expected], "a click {layout}");
+        panel.set(|sequence| sequence.selection.clear());
+        panel.fixture.key(Key::Space, Modifiers::NONE).settle();
+        assert_eq!(panel.selection(), [expected], "the keyboard {layout}");
+        panel.clear();
+        panel.fixture.drag_at(at, Vec2::new(TRIM_TRAVEL, 0.0));
+        assert_eq!(panel.committed_move(), Some(vec![expected]), "a drag {layout}");
+    }
+}
+
+/// A click picks the clip the button went down on, also when the clips under the pointer change before it comes up: the
+/// Razor has cut there, or the view has scrolled in playback.
+#[trial]
+fn a_click_picks_the_clip_the_button_went_down_on() {
+    let (first, second) = (ClipId(1), ClipId(3));
+    for tool in [TimelineTool::Razor, TimelineTool::Selection] {
+        let mut panel = panel();
+        panel.set(|sequence| {
+            sequence.clips = vec![(first, V1, span(2.0, 12.0)), (second, V1, span(12.0, 22.0))];
+            sequence.move_short_clips = true;
+            sequence.tool = tool;
+        });
+        let at = panel.at(V1, 11.0);
+        panel.fixture.frame(vec![moved(at)]);
+        panel.fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+        panel.set(|sequence| match tool {
+            TimelineTool::Razor => {
+                sequence.clips = vec![(first, V1, span(2.0, 10.9)), (ClipId(5), V1, span(10.9, 12.0)), (second, V1, span(12.0, 22.0))]
+            }
+            _ => sequence.view = TimeView::new(secs(1.5), PANEL_POINTS_PER_SECOND),
+        });
+        panel.fixture.frame(vec![craft_ui::testing::pointer::release(at)]);
+        panel.fixture.frame(Vec::new());
+        assert_eq!(panel.selection(), [first], "{tool:?}");
+    }
+}
+
 /// A long clip painted over a short one hides it: a click and a drag there both take the long one.
 #[trial]
 fn a_long_clip_over_a_short_one_takes_the_pointer() {

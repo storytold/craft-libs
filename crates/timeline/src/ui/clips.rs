@@ -1581,12 +1581,14 @@ impl<'a> ClipLane<'a> {
         }
         let cuts = (trims && !self.locked && !self.edges_inside).then(|| CutOwners::new(&self.clips));
         let whole = geometry.moving_whole();
-        let stacking = geometry.stacking(&whole);
+        let stacking = geometry.stacking();
         let given = self.move_short_clips && craft_ui::runtime::pointer::mods(cx.ui.ctx()).cmd;
         for (index, clip) in self.clips.iter().enumerate() {
             let Some(body) = geometry.body(clip) else { continue };
             let part =
                 cx.part(CLIP.at(clip.id.0), body).sense(sense).priority(CLIP_PRIORITY).stacking(stacking[index]).nudges().inactive(!clip.enabled);
+            // The area of a narrow clip is wider than the clip. Over a clip it overlaps that would take the other's points.
+            let part = if stacking[index] > 0 { part.exact_hit() } else { part };
             let part = if self.locked { part.pointer_only("locked clips cannot be edited") } else { part.focusable() };
             let part = match self.tool.body_cursor(self.locked) {
                 Some(cursor) => part.cursor(cursor),
@@ -2309,6 +2311,12 @@ impl<'a> ClipLane<'a> {
         if events.select.is_some() {
             return;
         }
+        // The clip the button went down on, as a drag's press grabbed it: the clips under the pointer may have changed since.
+        let grabbed = match cx.press_slot::<Pressed>() {
+            Some(Pressed { grab: Grab::Body(clip), .. }) => Some(*clip),
+            _ => None,
+        };
+        let grabbed = grabbed.filter(|clip| self.move_short_clips && geometry.info(*clip).is_some());
         let picks = self.tool.picks();
         // A click on the empty space picks the gap there (Selection tool) and clears the selection, unless the press
         // held Shift or Cmd/Ctrl (they extend it).
@@ -2336,9 +2344,9 @@ impl<'a> ClipLane<'a> {
         if let Some((clip, press)) = edge_click.filter(|_| picks) {
             // On a clip whose edges only a held key gives, the click picks the clip, as it does anywhere on it; so does
             // one where a short clip lies over the edge.
-            let picked = geometry.under_click(clip.id, &press);
-            if picked != clip.id || geometry.moves_whole(clip) {
-                (events.select, events.unlinked) = geometry.pick(picked, press.mods);
+            let over = grabbed.and_then(|over| geometry.info(over)).filter(|over| over.id != clip.id && geometry.moves_whole(over));
+            if over.is_some() || geometry.moves_whole(clip) {
+                (events.select, events.unlinked) = geometry.pick(over.unwrap_or(clip).id, press.mods);
                 return;
             }
             events.edit_point = geometry.edit_point(&press).map(|point| (point, press.mods.shift));
@@ -2349,7 +2357,7 @@ impl<'a> ClipLane<'a> {
                 .part_if_declared(CLIP.at(clip.id.0))
                 .map(|result| result.press)
                 .filter(|press| picks && primary_click(press))
-                .map(|press| (geometry.under_click(clip.id, &press), press.mods));
+                .map(|press| (grabbed.unwrap_or(clip.id), press.mods));
             let activated = cx.part_activated(CLIP.at(clip.id.0));
             let (picked, mods) = match (click, activated) {
                 (Some(click), _) => click,
@@ -3149,29 +3157,24 @@ impl Lane<'_> {
         self.clips.iter().enumerate().filter(|(_, clip)| self.moves_whole(clip)).map(|(i, clip)| (i, self.whole(clip))).collect()
     }
 
-    /// The stacking order of every clip: where one that moves whole (`whole`) overlaps others, the one painted on top is
-    /// the higher. The rest stay at zero, for the areas of narrow clips side by side reach over each other, and there the
-    /// nearest counts.
-    fn stacking(&self, whole: &[(usize, Rect)]) -> Vec<u32> {
+    /// The stacking order of every clip while short clips move whole: of clips that overlap, the one painted on top is the
+    /// higher. A clip that overlaps none is at zero.
+    fn stacking(&self) -> Vec<u32> {
         let mut order = vec![0; self.clips.len()];
-        if whole.is_empty() {
+        if !self.move_short_clips {
             return order;
         }
-        let mut areas: Vec<(usize, Rect, bool)> =
-            self.clips.iter().enumerate().map(|(i, clip)| (i, self.whole(clip), self.moves_whole(clip))).collect();
-        areas.sort_by(|(_, a, _), (_, b, _)| a.left().total_cmp(&b.left()));
-        // One sweep each way: a clip that moves whole counts over any other, any other over one that moves whole.
-        let (mut any, mut short) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
-        for (i, area, moves) in &areas {
-            order[*i] = u32::from(area.left() < if *moves { any } else { short });
-            any = any.max(area.right());
-            short = if *moves { short.max(area.right()) } else { short };
+        let mut areas: Vec<(usize, Rect)> = self.clips.iter().map(|clip| self.whole(clip)).enumerate().collect();
+        areas.sort_by(|(_, a), (_, b)| a.left().total_cmp(&b.left()));
+        let mut right = f32::NEG_INFINITY;
+        for (i, area) in &areas {
+            order[*i] = u32::from(area.left() < right);
+            right = right.max(area.right());
         }
-        let (mut any, mut short) = (f32::INFINITY, f32::INFINITY);
-        for (i, area, moves) in areas.iter().rev() {
-            order[*i] |= u32::from(area.right() > if *moves { any } else { short });
-            any = area.left();
-            short = if *moves { area.left() } else { short };
+        let mut left = f32::INFINITY;
+        for (i, area) in areas.iter().rev() {
+            order[*i] |= u32::from(area.right() > left);
+            left = area.left();
         }
         for (i, place) in (1..).zip(&mut order) {
             *place *= i;
@@ -3192,14 +3195,14 @@ impl Lane<'_> {
         self.top_at(x).filter(|clip| self.moves_whole(clip))
     }
 
-    /// The clip a click on a part of `clip` is about: the [short clip painted over it](Self::short_at) there, if one is.
+    /// The clip a double click on the body of `clip` opens: the one a drag from there moves.
     fn under_click(&self, clip: ClipId, press: &PressState) -> ClipId {
-        press.phase.start().and_then(|start| self.short_at(start.origin.x)).map_or(clip, |short| short.id)
+        press.phase.start().and_then(|start| self.body_at(start.origin.x)).filter(|_| self.move_short_clips).unwrap_or(clip)
     }
 
-    /// The clip a press at `x` picks up, clear of every edge.
+    /// The clip a press at `x` picks up, clear of every edge: while short clips move whole, the one painted on top.
     fn body_at(&self, x: f32) -> Option<ClipId> {
-        self.top_at(x).filter(|_| self.move_short_clips).map(|clip| clip.id).or_else(|| self.clip_at(x))
+        if self.move_short_clips { self.top_at(x).map(|clip| clip.id) } else { self.clip_at(x) }
     }
 
     /// The clip edge a pointer at `x` with `mods` held reaches ([`edge_at`] over the lane's clips). Over a clip that
