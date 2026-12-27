@@ -116,6 +116,57 @@ fn a_row_can_go_when_nothing_is_open() {
 }
 
 #[test]
+fn erasing_leaves_only_what_is_not_done() {
+    let studio = Studio::new();
+    let made = studio.follow(&studio.started().id);
+    let numbered = |number: u32| format!("{number:032}");
+    let job = json!({ "job": "needle_job", "media": "needle_media", "file": "/none.png" });
+    let write = |number: u32, change: Value| {
+        let mut record = job.clone();
+        record["id"] = json!(numbered(number));
+        record.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        studio.write(record)
+    };
+    let gone = [
+        made.id.clone(),
+        write(1, json!({ "stage": "refused" })),
+        write(2, json!({ "stage": "failed", "removed": true })),
+        write(3, json!({ "stage": "new_try" })),
+        write(4, json!({ "stage": "saved", "private": "failed" })),
+    ];
+    let stay = [
+        write(5, json!({ "stage": "sending" })),
+        write(6, json!({ "stage": "started" })),
+        write(7, json!({ "stage": "saved" })),
+        write(8, json!({ "stage": "finished" })),
+    ];
+    // Before the other account gets a folder too.
+    let dir = studio.dir();
+    let damaged = dir.join(format!("{}.json", numbered(9)));
+    std::fs::write(&damaged, "{").unwrap();
+    studio.records.allow(Permission::Always, at(100), Actor::Person).unwrap();
+    let theirs = studio.records_of(&Account::new("user_2", "mira"));
+    theirs.set_low_told("2026-12-24").unwrap();
+
+    assert_eq!(studio.records.erase().unwrap(), stay.len() + 1);
+    for id in &gone {
+        assert!(!dir.join(format!("{}.json", id.as_str())).exists(), "{id:?}");
+    }
+    assert!(stay.iter().all(|id| studio.records.job(id).unwrap().is_some()) && damaged.exists());
+    assert_eq!(studio.pictures().len(), 1);
+    assert_eq!(studio.records.permission(at(100)), Some(Permission::Always));
+    assert_eq!(theirs.low_told().as_deref(), Some("2026-12-24"));
+}
+
+#[test]
+fn erasing_nothing_makes_no_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let records = Records::open(&folders(folder.path()), &mira()).unwrap();
+    assert_eq!(records.erase().unwrap(), 0);
+    assert!(!folder.path().join("records").exists());
+}
+
+#[test]
 fn the_record_of_a_removed_row_goes_after_a_month() {
     let studio = Studio::new();
     let id = studio.write(json!({ "stage": "refused", "removed": true }));
@@ -132,6 +183,36 @@ fn the_record_of_a_removed_row_goes_after_a_month() {
     let changed = SystemTime::now() - Duration::from_secs(400 * 24 * 60 * 60);
     std::fs::File::options().write(true).open(&file).unwrap().set_modified(changed).unwrap();
     assert!(studio.records_of(&mira()).job(&id).unwrap().is_some(), "a row that was not removed stays");
+}
+
+#[test]
+fn the_record_of_a_removed_row_with_work_left_stays_after_a_month() {
+    let job = json!({ "job": "needle_job", "media": "needle_media", "file": "/none.png", "removed": true });
+    let cases = [
+        // The stage, whether it is private, since when ArtCraft has no such job, and whether work is left.
+        ("started", "not_yet", None, true),
+        ("finished", "yes", None, true),
+        ("finished", "failed", None, true),
+        ("saved", "failed", None, true),
+        ("saved", "yes", None, false),
+        ("failed", "not_yet", Some(100), true),
+        ("failed", "not_yet", None, false),
+    ];
+    for (stage, private, missing_since, work) in cases {
+        let studio = Studio::new();
+        let mut record = job.clone();
+        record["stage"] = json!(stage);
+        record["private"] = json!(private);
+        record["missing_since"] = json!(missing_since);
+        let id = studio.write(record);
+        let file = studio.dir().join(format!("{ID}.json"));
+        let changed = SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(changed).unwrap();
+        let next_start = studio.records_of(&mira());
+        let expected = if work { vec![id] } else { Vec::new() };
+        assert_eq!(next_start.unfinished().unwrap(), expected, "{stage}, {private}, {missing_since:?}");
+        assert_eq!(file.exists(), work, "{stage}, {private}, {missing_since:?}");
+    }
 }
 
 #[test]

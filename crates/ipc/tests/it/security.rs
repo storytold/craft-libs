@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use craft_ipc::server::{Activate, Activation, ControlSink, FrameOpen, Frames, Server, ServerConfig};
+use craft_ipc::server::{Activate, Activation, ControlSink, Extensions, FrameOpen, Frames, Limits, Server, ServerConfig};
 use craft_ipc::{LinkError, RuntimeDir};
 
 struct Tmp(PathBuf);
@@ -64,22 +64,30 @@ fn boot() -> Running {
 }
 
 fn boot_with(tcp_port: Option<u16>) -> Running {
+    boot_with_limits(tcp_port, Limits::default())
+}
+
+fn boot_with_limits(tcp_port: Option<u16>, limits: Limits) -> Running {
     // Clock ticks need not be distinct across parallel tests.
     static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let serial = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!("cl-sec-{}-{serial}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     let runtime = RuntimeDir::at(&path).unwrap();
-    let server = Server::start(ServerConfig {
-        app: "ec".into(),
-        app_version: "0.0.1".into(),
-        instance: None,
-        runtime: Some(runtime),
-        tcp_port,
-        sink: Arc::new(Sink),
-        activate: Arc::new(NoActivate),
-        frames: Arc::new(NoFrames),
-    })
+    let server = Server::start_with_limits(
+        ServerConfig {
+            app: "ec".into(),
+            app_version: "0.0.1".into(),
+            instance: None,
+            runtime: Some(runtime),
+            tcp_port,
+            sink: Arc::new(Sink),
+            activate: Arc::new(NoActivate),
+            frames: Arc::new(NoFrames),
+        },
+        Extensions::default(),
+        limits,
+    )
     .unwrap();
     let socket = match &server.record().endpoint {
         craft_ipc::Endpoint::Unix { path } => PathBuf::from(path),
@@ -226,14 +234,33 @@ fn tcp_is_not_published_when_it_is_off() {
 
 #[test]
 fn silent_tcp_connections_hit_the_unauthenticated_cap() {
-    let running = boot_with(Some(0));
+    const REFUSAL: &str = "too many unauthenticated connections";
+    // No silent peer reaches its auth deadline here, so the server closes one only to refuse it or to stop.
+    let running = boot_with_limits(Some(0), Limits { auth_deadline: Duration::from_secs(600), ..Limits::default() });
     let port = running.server.tcp_port().expect("tcp port");
-    let silent: Vec<_> = (0..craft_ipc::wire::MAX_UNAUTHENTICATED).map(|_| std::net::TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
-    std::thread::sleep(Duration::from_millis(400));
-    let text = tcp_exchange(port, b"");
-    assert!(text.contains("too many unauthenticated connections"), "{text}");
-    drop(silent);
+    // One silent peer more than the cap. Each reports what the server sent once its connection is closed.
+    let (closed, answers) = std::sync::mpsc::channel();
+    for _ in 0..=craft_ipc::wire::MAX_UNAUTHENTICATED {
+        let mut peer = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let closed = closed.clone();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = peer.read_to_string(&mut text);
+            let _ = closed.send(text);
+        });
+    }
+    drop(closed);
+    // The refusal shows that the server holds as many silent peers as it admits.
+    let refused = answers.recv_timeout(Duration::from_secs(20)).expect("no silent peer was refused");
+    assert!(refused.contains(REFUSAL), "{refused}");
+    // The server accepts connections in order. Its answer to one more shows that it has admitted or
+    // refused every peer above, so none of them is still waiting when it stops.
+    let last = tcp_exchange(port, b"");
+    assert!(last.contains(REFUSAL), "{last}");
     running.server.shutdown().unwrap();
+    let admitted: Vec<String> = answers.iter().collect();
+    assert_eq!(admitted.len(), craft_ipc::wire::MAX_UNAUTHENTICATED, "{admitted:?}");
+    assert!(admitted.iter().all(|text| !text.contains(REFUSAL)), "a peer below the cap was refused: {admitted:?}");
 }
 
 #[test]

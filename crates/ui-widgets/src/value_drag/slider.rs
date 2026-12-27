@@ -4,7 +4,7 @@
 //! steps it while it is focused or armed, so a panel scrolls over it; inside a `WheelScope::Free` scope (an adjustment
 //! dialog) without focus too. The track maps positions to values through a [`SliderScale`], linear by default.
 
-use super::track::{self, Along, Fill, MarkInk, MarkSpace, Marks, Press, Scale, SliderScale, ThumbRing, TrackFace, Travel};
+use super::track::{self, Along, Committed, Fill, MarkInk, MarkSpace, Marks, Press, Scale, SliderScale, ThumbRing, TrackFace, Travel};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
     Props, Remember as _, Role, Styled as _, Tooltip, Validity,
@@ -207,6 +207,17 @@ pub struct Slider<'a> {
     /// with a number field that keeps finer typed values reads the number the field shows.
     #[prop(vis = "pub(crate)")]
     text_decimals: Option<usize>,
+    /// The decimals a value typed into the number field beside the slider keeps, which tell a typed value next to a
+    /// stop from the f32 rounding of that stop.
+    #[prop(vis = "pub(crate)")]
+    typed_decimals: Option<usize>,
+    /// How the number field around the slider rounds a value before the host rounds it to `stored_decimals`. A key or a
+    /// wheel notch goes past a stop that the two together round to the value.
+    #[prop(vis = "pub(crate)")]
+    committed: Option<Committed>,
+    /// The decimals the host keeps of a value: a key or a wheel notch goes past a stop that they round to the value.
+    #[prop(vis = "pub(crate)")]
+    stored_decimals: Option<usize>,
     /// The look of the groove ([`Slider::track_face`]).
     track_face: Option<TrackFace<'a>>,
     /// The kept part of the range, its ends drawn across the track ([`Slider::trim`]).
@@ -315,6 +326,9 @@ impl<'a> Slider<'a> {
             value_text: None,
             thumb_tooltip: None,
             text_decimals: None,
+            typed_decimals: None,
+            committed: None,
+            stored_decimals: None,
             track_face: None,
             trim: None,
             short: false,
@@ -397,7 +411,7 @@ impl<'a> Slider<'a> {
     }
 
     fn track_scale(&self) -> Scale {
-        Scale::new(&self.range, self.step, self.scale)
+        Scale::new(&self.range, self.step, self.scale).places(self.typed_decimals, self.committed, self.stored_decimals)
     }
 
     fn key_value(&self, from: Option<f64>, scale: &Scale, movement: NavMove, mods: MoveMods, mac: bool) -> Option<f64> {
@@ -618,10 +632,11 @@ impl Component for Slider<'_> {
 
     /// A slider keeps the arrows along its track and leaves the two across it to a roving group around it, so Left and
     /// Right move along a row of vertical faders and Up and Down along a column of horizontal sliders. With no group
-    /// to take them, the arrows across the track still step the value.
+    /// to take them, the arrows across the track still step the value. Alt with an arrow is a fine move on either axis:
+    /// the kept arrows tell that only of a slider that keeps Up and Down.
     fn keys(&self) -> KeyUse {
         let along = if self.axis == Axis::X { KeepKeys::InlineArrows } else { KeepKeys::VerticalArrows };
-        Self::KEYS.with_keep(along).with_moves()
+        Self::KEYS.with_keep(along).with_value(true).with_moves()
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {

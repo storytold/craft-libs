@@ -3,7 +3,7 @@ use crate::filter::Filter;
 use crate::object::Dict;
 use crate::object::Stream;
 use crate::object::dict::keys::JBIG2_GLOBALS;
-use crate::object::stream::{FilterResult, ImageColorSpace, ImageData, ImageDecodeParams};
+use crate::object::stream::{DecodeCut, FilterResult, ImageColorSpace, ImageData, ImageDecodeParams};
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
@@ -176,13 +176,16 @@ pub fn page_jbig2_work_spent() -> bool {
 /// checked against the page header's own dimensions before any output is allocated: the image
 /// dictionary's smaller ones say nothing about them. `hayro_jbig2` decodes the page within the
 /// same pixel limit, and its other bounds follow it (`hayro_jbig2::Limits`).
-pub(crate) fn decode(
+///
+/// Craft patch (cut images): `cut` is set when a decode limit cut the globals.
+pub(crate) fn decode_noting_cut(
     data: &[u8],
     params: &Dict<'_>,
     image_params: &ImageDecodeParams,
     reduce_past_full_size: bool,
     limit: usize,
     max_pixels: u64,
+    cut: &mut bool,
 ) -> Option<FilterResult<'static>> {
     if page_jbig2_work_spent() {
         return None;
@@ -200,7 +203,11 @@ pub(crate) fn decode(
                 )
             })
         })
-        .and_then(|g| g.decoded().ok());
+        .and_then(|g| {
+            let (globals, lost) = g.decoded_image_and_cut(&ImageDecodeParams::default());
+            *cut = lost != DecodeCut::None;
+            globals.ok().map(|globals| globals.data)
+        });
 
     charge_page_reading(data.len().saturating_add(globals.as_deref().map_or(0, <[u8]>::len)))?;
 
@@ -471,6 +478,11 @@ impl hayro_jbig2::Decoder for Reducer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`decode_noting_cut`], for images whose globals are not cut.
+    fn decode(data: &[u8], params: &Dict<'_>, image_params: &ImageDecodeParams, reduce_past_full_size: bool, limit: usize, max_pixels: u64) -> Option<FilterResult<'static>> {
+        decode_noting_cut(data, params, image_params, reduce_past_full_size, limit, max_pixels, &mut false)
+    }
 
     /// A page information segment declaring `width` x `height`, and nothing else.
     fn page_information(width: u32, height: u32) -> Vec<u8> {

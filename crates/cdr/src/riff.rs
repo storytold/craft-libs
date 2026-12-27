@@ -9,7 +9,7 @@ use std::io::Read as _;
 use crate::bytes::{Rd, u32_at};
 use crate::layout;
 use crate::limits::Budget;
-use crate::package::Streams;
+use crate::package::{Reads, Streams};
 use crate::{Error, Warning};
 
 pub(crate) const LIST: [u8; 4] = *b"LIST";
@@ -45,6 +45,11 @@ impl Chunk {
     pub(crate) fn in_stream(&self) -> bool {
         self.src > 0
     }
+
+    /// Whether the payload holds no bytes.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
 }
 
 /// Every chunk of a file, and the bytes they point into.
@@ -59,6 +64,8 @@ pub(crate) struct Index<'a> {
     streams: Option<Streams<'a>>,
     /// Bytes that inflating may still produce.
     left: Cell<usize>,
+    /// Bytes that inflating data streams for the blends alone may still produce.
+    blends_left: Cell<usize>,
     /// The bytes redirected lists have taken: (package member, start) to end.
     lists: Cell<BTreeMap<(usize, usize), usize>>,
     /// The bytes other redirected chunks have taken, the same way.
@@ -73,6 +80,9 @@ pub(crate) struct Index<'a> {
     cut: BTreeSet<(u32, u32)>,
     /// The lists that lost chunks to damage or a limit.
     lossy: BTreeSet<Owner>,
+    /// The lists that lost chunks to damage or a limit, objects perhaps among them, by source and
+    /// start. Those past the depth limit are in `cut` alone.
+    lost_lists: BTreeSet<(u32, u32)>,
 }
 
 /// The list that counts as having lost a chunk, by source and start, and whether the chunk was one
@@ -170,12 +180,14 @@ impl<'a> Index<'a> {
             form_version: version,
             streams,
             left,
+            blends_left: Cell::new(budget.limits.member.min(budget.limits.inflated)),
             lists: Cell::default(),
             leaves: Cell::default(),
             shared_left: Cell::new(budget.limits.member),
             vrsn: None,
             cut: BTreeSet::new(),
             lossy: BTreeSet::new(),
+            lost_lists: BTreeSet::new(),
         };
         ix.chunks.push(Chunk { id: *b"RIFF", form, src: 0, start: 12, len: 0, first: 0, count: 0 });
         let mut queue = vec![Pending { entry: 0, owner: ((0, 12), false), src: 0, start: 12, end, pool: None, depth: 0 }];
@@ -188,9 +200,18 @@ impl<'a> Index<'a> {
     /// The bytes `start..end` of source `src`, or `None` when the range crosses its end. A data
     /// stream is read on first use.
     fn span(&self, src: u32, start: usize, end: usize) -> Option<&[u8]> {
+        self.span_for(Reads::Drawing, src, start, end)
+    }
+
+    /// [`Index::span`], with what `reads` may inflate for a data stream.
+    fn span_for(&self, reads: Reads, src: u32, start: usize, end: usize) -> Option<&[u8]> {
         if src > 0 {
             let s = self.streams.as_ref()?;
-            return s.get(src as usize - 1, &self.left)?.get(start..end);
+            let left = match reads {
+                Reads::Drawing => &self.left,
+                Reads::Blends => &self.blends_left,
+            };
+            return s.get(src as usize - 1, reads, left)?.get(start..end);
         }
         let n = self.input.len();
         if end <= n {
@@ -202,13 +223,19 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// The payload of `c`, empty when it can't be read.
     pub(crate) fn data(&self, c: &Chunk) -> &[u8] {
+        self.data_for(Reads::Drawing, c)
+    }
+
+    /// [`Index::data`], with what `reads` may inflate for a data stream.
+    pub(crate) fn data_for(&self, reads: Reads, c: &Chunk) -> &[u8] {
         let start = c.start as usize;
-        match self.span(c.src, start, start + c.len as usize) {
+        match self.span_for(reads, c.src, start, start + c.len as usize) {
             Some(b) => b,
             None => {
                 if let Some(s) = &self.streams
-                    && !self.past_limit(c.src)
+                    && !self.past_limit(c.src, reads)
                 {
                     s.note_damage();
                 }
@@ -217,10 +244,10 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// Was source `src` a data stream left out because it is past a limit? Its chunks are then
-    /// left out with that warning alone.
-    fn past_limit(&self, src: u32) -> bool {
-        src > 0 && self.streams.as_ref().is_some_and(|s| s.past_limit(src as usize - 1))
+    /// Was source `src` a data stream left out for `reads` because it is past a limit? Its chunks
+    /// are then left out with that warning alone.
+    fn past_limit(&self, src: u32, reads: Reads) -> bool {
+        src > 0 && self.streams.as_ref().is_some_and(|s| s.past_limit(src as usize - 1, reads))
     }
 
     pub(crate) fn children(&self, c: &Chunk) -> &[Chunk] {
@@ -244,6 +271,13 @@ impl<'a> Index<'a> {
     /// itself, a `trfd` of its own, or what may have been one of those lists.
     pub(crate) fn lost_own(&self, c: &Chunk) -> bool {
         self.lossy.contains(&((c.src, c.start), true))
+    }
+
+    /// Whether list `c` lost chunks that may have been objects: a list in it, or the chunks from an
+    /// unreadable one to its end. A lost chunk that is not a list, such as its flags, is no object,
+    /// and what its `lgob` or `trfl` list lost is none either.
+    pub(crate) fn lost_objects(&self, c: &Chunk) -> bool {
+        self.lost_lists.contains(&(c.src, c.start))
     }
 
     pub(crate) fn root(&self) -> Option<&Chunk> {
@@ -281,6 +315,15 @@ impl<'a> Index<'a> {
         lost.bbox |= lost.list_at.is_none() && id == *b"bbox";
         if rest || id == LIST {
             lost.list_at.get_or_insert(held);
+            self.lose_objects(p.owner);
+        }
+    }
+
+    /// Records that the list `owner` names lost chunks that may have been objects, unless they were
+    /// among those it keeps for itself.
+    fn lose_objects(&mut self, (list, own): Owner) {
+        if !own {
+            self.lost_lists.insert(list);
         }
     }
 
@@ -321,6 +364,7 @@ impl<'a> Index<'a> {
                 // What came after it in this list reads as its own.
                 self.lose(&p, from, true, self.chunks.len() + 1, &mut lost);
                 self.lossy.insert(owner(&chunk));
+                self.lose_objects(owner(&chunk));
             }
             if p.entry == 0 && chunk.id == *b"vrsn" && self.vrsn.is_none() {
                 let at = chunk.start as usize;
@@ -375,6 +419,7 @@ impl<'a> Index<'a> {
                     Err(_) => {
                         push(warn, Warning::Damaged);
                         self.lossy.insert(owner(&c));
+                        self.lose_objects(owner(&c));
                     }
                 }
             } else {
@@ -420,7 +465,8 @@ impl<'a> Index<'a> {
             };
             return Some((read, next, false));
         }
-        Some((Read::Chunk(self.chunk(id, src, body, size)?), next, false))
+        // A list too short for its form type is lost alone, since its size gives the place of the next.
+        Some((self.chunk(id, src, body, size).map_or(Read::Lost, Read::Chunk), next, false))
     }
 
     /// Chunk `id` whose body is `len` bytes at `body` of source `src`; a list's body starts with
@@ -476,7 +522,7 @@ impl<'a> Index<'a> {
     /// Does the redirect record at `body` of `src` point into a data stream past a limit?
     fn redirect_past_limit(&self, src: u32, body: usize) -> bool {
         let stream = self.span(src, body, body + 4).and_then(|b| u32_at(b, 0));
-        stream.is_some_and(|s| s != INLINE && self.past_limit(s.saturating_add(1)))
+        stream.is_some_and(|s| s != INLINE && self.past_limit(s.saturating_add(1), Reads::Drawing))
     }
 
     /// Inflate the two blocks of a `LIST cmpr` body at `start..end` of `src` (R3) → the chunk
