@@ -282,6 +282,13 @@ ported.
 - A JPEG 2000 image over the document's pixel limit (2^28 by default), or over its output limit (at least 64 MiB), by the
   codestream's own dimensions is refused before decoding, and its buffer is reserved fallibly:
   the image dictionary's smaller size no longer stands in for the size the decoder allocates.
+  Without a `/ColorSpace` or a `/BitsPerComponent` its output limit is the document's image limit
+  (1 GiB by default), not the 256 MiB of an ordinary stream, and a `/BitsPerComponent` below 8
+  counts as 8 for the limit (`Filter::output_limit`). With 32-bit pointers neither applies. The
+  size of the samples repacked to another depth is also checked before decoding. Tests:
+  `filter::output_limit_tests`,
+  `filter::jpx::tests::samples_repacked_past_the_limit_are_refused` and
+  `filter::jpx::tests::a_stream_without_a_color_space_follows_the_image_limit` in hayro-syntax.
 
 Paint fixes from the [PdfCraft revision 0b670caf4a090e9d83a7f41a84b4cb2144a2d33e ledger](https://github.com/storytold/pdfcraft/blob/0b670caf4a090e9d83a7f41a84b4cb2144a2d33e/vendor/README.md),
 each marked `PdfCraft patch` in the source: hayro-interpret (46) with its hayro counterpart

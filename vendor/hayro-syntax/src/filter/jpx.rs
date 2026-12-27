@@ -20,7 +20,7 @@ impl ImageColorSpace {
 /// image dictionary's size, which a decoder may round differently from the codestream's.
 const MIN_LIMIT: usize = 64 << 20;
 
-/// PdfCraft patch: `limit` is the most bytes the filter may produce (see `decode_limit`), and
+/// PdfCraft patch: `limit` is the most bytes the filter may produce (see `Filter::output_limit`), and
 /// `max_pixels` the most pixels the codestream may decode to. A codestream's size comes from the
 /// SIZ marker, not the image dictionary, and the decoder allocates it infallibly, so a tiny file
 /// could ask for tens of gigabytes and abort the process (#5078).
@@ -119,6 +119,20 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_
     if len > output_limit {
         return None;
     }
+    if bpc != 8 {
+        // PdfCraft patch: the rescaled buffer can be larger than the 8-bit bitmap (up to 32 bits
+        // per component), so bound it, with alpha, by the same output limit, before decoding.
+        let bits_per_row = (width as usize)
+            .checked_mul(usize::from(cs.num_components()))?
+            .checked_mul(usize::from(bpc))?;
+        let scaled_len = bits_per_row
+            .div_ceil(8)
+            .checked_mul(height as usize)?
+            .checked_mul(if has_alpha { 2 } else { 1 })?;
+        if scaled_len > output_limit {
+            return None;
+        }
+    }
     let mut bitmap = Vec::new();
     bitmap.try_reserve_exact(len).ok()?;
     bitmap.resize(len, 0);
@@ -147,18 +161,6 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_
     // The decoded image is always 8-bit, so if necessary we have to rescale
     // ourselves.
     if bpc != 8 {
-        // PdfCraft patch: the rescaled buffer can be larger than the 8-bit bitmap (up to 32 bits
-        // per component), so bound it, with alpha, by the same output limit.
-        let bits_per_row = (width as usize)
-            .checked_mul(usize::from(cs.num_components()))?
-            .checked_mul(usize::from(bpc))?;
-        let scaled_len = bits_per_row
-            .div_ceil(8)
-            .checked_mul(height as usize)?
-            .checked_mul(if alpha.is_some() { 2 } else { 1 })?;
-        if scaled_len > output_limit {
-            return None;
-        }
         data = scale(&data, bpc, cs.num_components(), width, height)?;
         alpha = alpha.and_then(|alpha| scale(&alpha, bpc, cs.num_components(), width, height));
     }
@@ -324,7 +326,7 @@ fn scale(
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, image_area_offset, scale, without_refused_enumerated_colour};
+    use super::{MIN_LIMIT, decode, image_area_offset, scale, without_refused_enumerated_colour};
     use crate::bit_reader::{BitReader, bit_mask};
     use crate::object::stream::{ImageColorSpace, ImageDecodeParams};
     use alloc::vec::Vec;
@@ -685,6 +687,48 @@ mod tests {
         assert!(decode(&jp2_with_size(65536, 65536, 0), &params, usize::MAX, 1 << 28).is_none());
         let small_target = ImageDecodeParams { target_dimension: Some((1, 1)), ..params };
         assert!(decode(&jp2_with_size(65536, 65536, 4), &small_target, usize::MAX, 1 << 28).is_none());
+    }
+
+    /// An image whose dictionary has no `/ColorSpace` or `/BitsPerComponent` is held to the
+    /// document's image limit, not to its ordinary stream limit: with a low image limit, one of
+    /// more than [`MIN_LIMIT`] samples is refused, though the stream limit allows it. The refusal
+    /// comes before the decoder allocates the image.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_stream_without_a_color_space_follows_the_image_limit() {
+        use crate::DecodeLimits;
+        use crate::object::{Dict, Stream};
+        use crate::reader::{Reader, ReaderContext, ReaderExt};
+
+        let decoded = |side: u32, limits: DecodeLimits| {
+            let ctx = ReaderContext::dummy_with_limits(limits);
+            let dict = Reader::new(b"<< /Filter /JPXDecode >>").read_with_context::<Dict<'_>>(&ctx).unwrap();
+            let image = jp2_with_size(side, side, 0);
+            let params = ImageDecodeParams { width: side, height: side, ..ImageDecodeParams::default() };
+            let result = Stream::new(&image, dict).decoded_image(&params);
+            result.is_ok()
+        };
+        let low = DecodeLimits::default().with_max_decoded_image(1);
+        let large = 8200;
+        let samples = large as usize * large as usize;
+        assert!(samples > MIN_LIMIT && samples <= low.max_decoded_stream());
+        assert!(decoded(1, low));
+        assert!(!decoded(large, low));
+    }
+
+    /// An image whose 8-bit samples fit the output limit is refused when its samples at the depth
+    /// in the dictionary do not.
+    #[test]
+    fn samples_repacked_past_the_limit_are_refused() {
+        let side = 6000;
+        let samples = side as usize * side as usize;
+        assert!(samples <= MIN_LIMIT && samples * 2 > MIN_LIMIT);
+        let at_16_bits = |side: u32| {
+            let params = ImageDecodeParams { width: side, height: side, bpc: Some(16), num_components: Some(1), ..ImageDecodeParams::default() };
+            decode(&jp2_with_size(side, side, 0), &params, 0, 1 << 28).map(|r| r.data.len())
+        };
+        assert_eq!(at_16_bits(1), Some(2));
+        assert_eq!(at_16_bits(side), None);
     }
 
     /// The size check uses the full-resolution size, not the target's. With four decomposition
