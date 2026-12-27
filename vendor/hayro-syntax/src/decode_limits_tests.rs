@@ -325,6 +325,95 @@ fn a_documents_pixel_limit_reaches_the_jbig2_decoder() {
     assert_eq!(decoded(DecodeLimits::default().with_max_image_pixels(31)), None);
 }
 
+/// Craft patch (cut images): a limit that cuts the data of an earlier filter, or a JBIG2 image's
+/// globals, cuts the image, whether or not it decodes then.
+#[cfg(feature = "images")]
+#[test]
+fn a_cut_before_the_last_filter_is_told() {
+    use crate::object::stream::DecodeCut;
+    // A page information segment of 8 × 4, a blank page, then its end segment.
+    let mut page = Vec::from([0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19, 0, 0, 0, 8, 0, 0, 0, 4]);
+    page.extend_from_slice(&[0; 11]);
+    page.extend_from_slice(&[0, 0, 0, 1, 49, 0, 1, 0, 0, 0, 0]);
+    let (mut out, mut offsets) = base();
+    let jbig2 = |params: &str| {
+        let encoded = run_length(&page);
+        let mut image = format!("<< /Length {} /Filter [/RunLengthDecode /JBIG2Decode] {params} >>\nstream\n", encoded.len()).into_bytes();
+        image.extend_from_slice(&encoded);
+        image.extend_from_slice(b"\nendstream");
+        image
+    };
+    object(&mut out, &mut offsets, 4, &jbig2(""));
+    object(&mut out, &mut offsets, 5, &jbig2("/DecodeParms [null << /JBIG2Globals 6 0 R >>]"));
+    object(&mut out, &mut offsets, 6, &stream(&[0; 64], ""));
+    // The PNG predictor's tags, then samples; the rows of an 8 × 2 image without tags are 16 bytes.
+    let tagged = [[2; 9]; 2].concat();
+    let mut stored = Vec::from([1, 18, 0, !18, !0]);
+    stored.extend_from_slice(&tagged);
+    let filtered = |data: &[u8], filter: &str, params: &str| {
+        let encoded = run_length(data);
+        let mut image = format!("<< /Length {} /Filter [/RunLengthDecode /{filter}] {params} >>\nstream\n", encoded.len()).into_bytes();
+        image.extend_from_slice(&encoded);
+        image.extend_from_slice(b"\nendstream");
+        image
+    };
+    let png = |data: &[u8]| filtered(data, "FlateDecode", "/DecodeParms [null << /Predictor 15 /Columns 8 >>]");
+    object(&mut out, &mut offsets, 7, &png(&stored));
+    // Craft patch (cut images): the RunLength limit can cut trailing bytes after a complete Flate
+    // stream. The length of its output still identifies the untagged rows.
+    let untagged: Vec<u8> = (0..16).collect();
+    let mut stored_untagged = Vec::from([1, 16, 0, !16, !0]);
+    stored_untagged.extend_from_slice(&untagged);
+    let flate_len = stored_untagged.len();
+    stored_untagged.extend_from_slice(&[0; 4]);
+    object(&mut out, &mut offsets, 8, &png(&stored_untagged));
+    // Craft patch (cut images): a final fixed block with 'A' and its end code; LZW codes 256, 65,
+    // and 257; one literal RunLength byte; four ASCII85 zero bytes followed by '~'; and two
+    // ASCIIHex bytes, the second padded.
+    let cases = [
+        (9, "FlateDecode", b"\x73\x04\x00".as_slice(), 1),
+        (10, "LZWDecode", b"\x80\x10\x60\x20", 1),
+        (11, "RunLengthDecode", b"\x00A\x80", 1),
+        (12, "ASCII85Decode", b"z~", 4),
+        (13, "ASCIIHexDecode", b"414>", 2),
+    ];
+    for (id, filter, data, _) in cases {
+        let mut padded = data.to_vec();
+        padded.extend_from_slice(&[0; 2]);
+        object(&mut out, &mut offsets, id, &filtered(&padded, filter, ""));
+    }
+    table(&mut out, &offsets, "");
+    let decoded = |id, height, max| {
+        let pdf = Pdf::new_with_limits(out.clone(), DecodeLimits::default().with_max_decoded_stream(max)).unwrap();
+        let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(id, 0)).unwrap();
+        let params = ImageDecodeParams { width: 8, height, bpc: Some(8), num_components: Some(1), ..Default::default() };
+        let (image, cut) = stream.decoded_image_and_cut(&params);
+        (image.ok().map(|image| image.data.into_owned()), cut)
+    };
+    let decoded_len = |id, height, max| {
+        let (samples, cut) = decoded(id, height, max);
+        (samples.map(|samples| samples.len()), cut)
+    };
+    assert_eq!(decoded_len(4, 4, page.len()), (Some(32), DecodeCut::None));
+    assert_eq!(decoded_len(4, 4, 30), (Some(32), DecodeCut::CodecInput));
+    assert_eq!(decoded_len(4, 4, 10), (None, DecodeCut::CodecInput));
+    // The page fits either limit, and its globals only the higher one.
+    assert_eq!(decoded_len(5, 4, 64).1, DecodeCut::None);
+    assert_eq!(decoded_len(5, 4, 63).1, DecodeCut::CodecInput);
+    // Cut to the 16 bytes of the image without tags, the data still has them.
+    assert_eq!(decoded_len(7, 2, stored.len()), (Some(16), DecodeCut::None));
+    assert_eq!(decoded(7, 2, stored.len() - 2), (Some(vec![2; 8]), DecodeCut::End));
+    assert_eq!(decoded(8, 2, flate_len), (Some(untagged), DecodeCut::None));
+    // Craft patch (cut images): cut after the end marker, then cut its last byte as well.
+    for (id, filter, data, samples) in cases {
+        assert_eq!(decoded_len(id, 1, data.len()), (Some(samples), DecodeCut::None), "{filter}");
+        assert_eq!(decoded_len(id, 1, data.len() - 1).1, DecodeCut::End, "{filter}");
+    }
+    // Craft patch (cut images): without the marker, the last digit could have had a partner.
+    assert_eq!(decoded(13, 1, 4), (Some(vec![0x41, 0x40]), DecodeCut::None));
+    assert_eq!(decoded(13, 1, 3), (Some(vec![0x41]), DecodeCut::End));
+}
+
 #[test]
 fn object_stream_limit_applies_after_successful_root_xref() {
     let (bytes, _, _) = object_stream_pdf(false);
