@@ -99,6 +99,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
   above them, as between the bar's rows and the host's.
 
+### craft-ui-panels: a right click on an icon group's grip opens the column menu
+
+- In a docked column collapsed to icons, a right click on the grip above a group opens the menu of the column's bar. A
+  row picked there acts on the whole column and comes back in `IconicColumnOutput` as from the bar.
+
 ### craft-behavior, craft-draw: a Crop ratio field takes a number with a length unit
 
 - A ratio field of the Crop bar takes text such as `400 px` or `10 cm` and keeps the number as typed. Before, the entry
