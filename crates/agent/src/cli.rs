@@ -10,9 +10,9 @@
 use std::collections::HashMap;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -177,7 +177,7 @@ pub fn models(kind: CliKind) -> Option<Vec<String>> {
         return None;
     }
     let path = locate(kind)?;
-    let (ok, out, cut) = finished(&path, &["models"], None)?;
+    let (ok, out, cut) = asked(&path, &["models"])?;
     if !ok || cut {
         // A list cut short or a failed run is no list: the preset stays.
         return None;
@@ -188,13 +188,73 @@ pub fn models(kind: CliKind) -> Option<Vec<String>> {
 
 /// Run `program args`, giving up after 20 seconds; its standard output and error, or `None`.
 fn output(program: &Path, args: &[&str]) -> Option<String> {
-    finished(program, args, None).map(|(_, s, _)| s)
+    asked(program, args).map(|(_, s, _)| s)
+}
+
+/// [`finished`] without a way to stop it early. A thread that can't start is logged, and is `None`
+/// like every other run that gave no answer.
+fn asked(program: &Path, args: &[&str]) -> Option<(bool, String, bool)> {
+    finished(program, args, None, &start_thread).unwrap_or_else(|e| {
+        log::warn!("can't start a thread to ask the program: {e}");
+        None
+    })
+}
+
+/// Runs a job on a thread of its own, or gives the error when no thread can start; the job is then
+/// dropped without having run.
+type Start = dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
+
+/// The [`Start`] every run uses outside the tests.
+fn start_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::Builder::new().name("craft-agent-pipe".into()).spawn(work).map(drop)
+}
+
+/// Start a thread that does `work` on one of a program's pipes, before the program itself: when no
+/// thread can start, nothing has been run. The pipe goes through [`hand_over`]; when the sender is
+/// dropped without one, the thread ends.
+fn waiting_for<P: Send + 'static>(start: &Start, work: impl FnOnce(P) + Send + 'static) -> std::io::Result<Sender<P>> {
+    let (give, given) = channel::<P>();
+    start(Box::new(move || {
+        if let Ok(pipe) = given.recv() {
+            work(pipe);
+        }
+    }))?;
+    Ok(give)
+}
+
+/// Give `pipe` to the thread [`waiting_for`] it, or end that thread when there is none.
+fn hand_over<P>(give: Sender<P>, pipe: Option<P>) {
+    if let Some(pipe) = pipe {
+        let _ = give.send(pipe);
+    }
 }
 
 /// Run `program args`: whether it exited successfully, its standard output and error (each cut at
 /// [`MAX_PROBE`]), and whether either was cut. `None` when it couldn't start, took longer than 20
-/// seconds, or `cancel` was set before it exited.
-fn finished(program: &Path, args: &[&str], cancel: Option<&AtomicBool>) -> Option<(bool, String, bool)> {
+/// seconds, or `cancel` was set before it exited. When a thread to read it can't start, that error;
+/// the program is not started then.
+fn finished(program: &Path, args: &[&str], cancel: Option<&AtomicBool>, start: &Start) -> std::io::Result<Option<(bool, String, bool)>> {
+    // Both pipes drain at once: a program that fills one while the other is read never blocks.
+    let (tx, rx) = channel();
+    let etx = tx.clone();
+    let read_out = waiting_for(start, move |stdout: ChildStdout| {
+        let _ = tx.send((true, read_capped(stdout, MAX_PROBE)));
+    })?;
+    let read_err = waiting_for(start, move |stderr: ChildStderr| {
+        let _ = etx.send((false, read_capped(stderr, MAX_PROBE)));
+    })?;
+    Ok(exited(program, args, cancel, (read_out, read_err), &rx))
+}
+
+/// [`finished`] once its threads wait for the program's standard output and error: `rx` gets what
+/// each read, whether it was cut, and `true` for standard output.
+fn exited(
+    program: &Path,
+    args: &[&str],
+    cancel: Option<&AtomicBool>,
+    (read_out, read_err): (Sender<ChildStdout>, Sender<ChildStderr>),
+    rx: &Receiver<(bool, (String, bool))>,
+) -> Option<(bool, String, bool)> {
     let mut cmd = Command::new(program);
     own_group(hidden(&mut cmd));
     let mut child = cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
@@ -202,15 +262,8 @@ fn finished(program: &Path, args: &[&str], cancel: Option<&AtomicBool>) -> Optio
         stop(&mut child);
         return None;
     };
-    // Both pipes drain at once: a program that fills one while the other is read never blocks.
-    let (tx, rx) = channel();
-    let etx = tx.clone();
-    std::thread::spawn(move || {
-        let _ = tx.send((true, read_capped(stdout, MAX_PROBE)));
-    });
-    std::thread::spawn(move || {
-        let _ = etx.send((false, read_capped(stderr, MAX_PROBE)));
-    });
+    hand_over(read_out, Some(stdout));
+    hand_over(read_err, Some(stderr));
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     let (mut out, mut err, mut status) = (None, None, None);
     // Until it has exited and both pipes are read, Stop and the deadline hold: a program can close
@@ -289,14 +342,15 @@ fn codex_server(app: &str) -> String {
 /// Without it, `run` joins the background service when one is running, and that service never sees
 /// the agent and MCP server the app hands over in `OPENCODE_CONFIG_CONTENT`: the turn fails with
 /// "Agent not found". Asked once per program (`run --help`), because an OpenCode that doesn't know
-/// the flag refuses it as an unknown argument. Stop (`cancel`) ends the question early.
-fn opencode_standalone(program: &Path, cancel: &AtomicBool) -> bool {
+/// the flag refuses it as an unknown argument. Stop (`cancel`) ends the question early. The error is
+/// that of a thread the question needs and that can't start.
+fn opencode_standalone(program: &Path, cancel: &AtomicBool, start: &Start) -> std::io::Result<bool> {
     static KNOWN: OnceLock<Mutex<HashMap<PathBuf, bool>>> = OnceLock::new();
     let known = KNOWN.get_or_init(Mutex::default);
     if let Some(s) = known.lock().ok().and_then(|k| k.get(program).copied()) {
-        return s;
+        return Ok(s);
     }
-    let Some((ok, help, cut)) = finished(program, &["run", "--help"], Some(cancel)) else { return false };
+    let Some((ok, help, cut)) = finished(program, &["run", "--help"], Some(cancel), start)? else { return Ok(false) };
     let standalone = lists_standalone(&help);
     // Remembered only when the program answered in full: one that failed to start (or was
     // stopped), or a help cut before the flag, is asked again on the next turn, instead of losing
@@ -307,7 +361,7 @@ fn opencode_standalone(program: &Path, cancel: &AtomicBool) -> bool {
     {
         k.insert(program.to_path_buf(), standalone);
     }
-    standalone
+    Ok(standalone)
 }
 
 /// Whether `opencode run --help` lists the `--standalone` option.
@@ -691,8 +745,47 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 
-/// Run one turn to the end, streaming text through `on_text`; Stop kills the program.
+/// The threads of one turn, each waiting for its pipe of the program, and what they read.
+struct Pipes {
+    stdin: Sender<ChildStdin>,
+    stdout: Sender<ChildStdout>,
+    stderr: Sender<ChildStderr>,
+    /// The lines of the program's standard output.
+    lines: Receiver<String>,
+    /// The start of its standard error, once that has closed.
+    errors: Receiver<String>,
+}
+
+impl Pipes {
+    /// Start the threads; the first sends the program `message`.
+    fn waiting(start: &Start, message: String) -> std::io::Result<Self> {
+        // Closing standard input after the message ends the request.
+        let stdin = waiting_for(start, move |mut stdin: ChildStdin| {
+            use std::io::Write as _;
+            if let Err(e) = stdin.write_all(message.as_bytes()).and_then(|()| stdin.write_all(b"\n")) {
+                log::warn!("can't send the message to the program: {e}");
+            }
+        })?;
+        // Bounded: a program that writes faster than the turn reads waits for it.
+        let (tx, lines) = sync_channel::<String>(QUEUED_LINES);
+        let stdout = waiting_for(start, move |stdout: ChildStdout| read_lines(BufReader::new(stdout), MAX_LINE, &tx))?;
+        let (etx, errors) = channel::<String>();
+        let stderr = waiting_for(start, move |stderr: ChildStderr| {
+            let _ = etx.send(read_capped(stderr, MAX_STDERR).0);
+        })?;
+        Ok(Self { stdin, stdout, stderr, lines, errors })
+    }
+}
+
+/// Run one turn to the end, streaming text through `on_text`; Stop kills the program. When no
+/// thread can start to feed or read the program, the outcome has the error and the program is not
+/// started.
 pub fn run(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBool>) -> Outcome {
+    run_on(turn, on_text, cancel, &start_thread)
+}
+
+/// [`run`], with `start` for the threads that feed and read the program.
+fn run_on(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBool>, start: &Start) -> Outcome {
     let mut outcome = Outcome { session: turn.session.map(str::to_string), usage: Usage::default(), stopped: false, error: None };
     // Stop pressed before the turn began: nothing starts, not even OpenCode's question below.
     if cancel.load(Ordering::Relaxed) {
@@ -724,7 +817,31 @@ pub fn run(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBo
     } else {
         PathBuf::new()
     };
-    let standalone = turn.kind == CliKind::OpenCode && opencode_standalone(turn.program, cancel);
+    let no_thread = |e: std::io::Error| Some(format!("can't start a thread to run {name}: {e}"));
+    // Before OpenCode's question, so a turn that can't have its threads doesn't run it either.
+    let Pipes { stdin, stdout, stderr, lines: rx, errors: erx } = match Pipes::waiting(start, input(turn)) {
+        Ok(p) => p,
+        Err(e) => {
+            outcome.error = no_thread(e);
+            return outcome;
+        }
+    };
+    // Stop pressed while the message was put together: nothing starts.
+    if cancel.load(Ordering::Relaxed) {
+        outcome.stopped = true;
+        return outcome;
+    }
+    let standalone = if turn.kind == CliKind::OpenCode {
+        match opencode_standalone(turn.program, cancel, start) {
+            Ok(s) => s,
+            Err(e) => {
+                outcome.error = no_thread(e);
+                return outcome;
+            }
+        }
+    } else {
+        false
+    };
     // Stop pressed while OpenCode was asked: the turn doesn't start.
     if cancel.load(Ordering::Relaxed) {
         outcome.stopped = true;
@@ -737,27 +854,9 @@ pub fn run(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBo
             return outcome;
         }
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        use std::io::Write as _;
-        let message = input(turn);
-        // Closing standard input after the message ends the request.
-        std::thread::spawn(move || {
-            if let Err(e) = stdin.write_all(message.as_bytes()).and_then(|()| stdin.write_all(b"\n")) {
-                log::warn!("can't send the message to the program: {e}");
-            }
-        });
-    }
-    // Bounded: a program that writes faster than the turn reads waits for it.
-    let (tx, rx) = sync_channel::<String>(QUEUED_LINES);
-    if let Some(stdout) = child.stdout.take() {
-        std::thread::spawn(move || read_lines(BufReader::new(stdout), MAX_LINE, &tx));
-    }
-    let (etx, erx) = channel::<String>();
-    if let Some(stderr) = child.stderr.take() {
-        std::thread::spawn(move || {
-            let _ = etx.send(read_capped(stderr, MAX_STDERR).0);
-        });
-    }
+    hand_over(stdin, child.stdin.take());
+    hand_over(stdout, child.stdout.take());
+    hand_over(stderr, child.stderr.take());
     let mut parser = Parser::new(turn.kind);
     let mut failed = String::new();
     loop {
@@ -1344,16 +1443,18 @@ mod tests {
             p
         };
         let cancel = AtomicBool::new(false);
-        assert!(!opencode_standalone(&program, &cancel), "the failed question");
-        assert!(opencode_standalone(&program, &cancel), "asked again, not remembered as missing");
+        let asked = || opencode_standalone(&program, &cancel, &start_thread).expect("its threads start");
+        assert!(!asked(), "the failed question");
+        assert!(asked(), "asked again, not remembered as missing");
         std::fs::remove_file(&program).expect("remove");
-        assert!(opencode_standalone(&program, &cancel), "an answer is remembered");
+        assert!(asked(), "an answer is remembered");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A stand-in named like OpenCode that leaves a mark beside itself whenever it is started.
-    fn marking() -> (PathBuf, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("craft-agent-cli-stopped-{}", std::process::id()));
+    /// A stand-in named like OpenCode that leaves a mark beside itself whenever it is started, in a
+    /// folder of its own for the test `name`.
+    fn marking(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("craft-agent-cli-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
         #[cfg(windows)]
@@ -1373,9 +1474,96 @@ mod tests {
         (program, dir)
     }
 
+    /// When the system has no thread to give, the turn ends with that error and runs no program,
+    /// whichever of its threads is the one that can't start. The ones already started end too.
+    #[test]
+    fn a_turn_without_its_threads_fails_and_starts_nothing() {
+        let (program, dir) = marking("threadless");
+        // Asked for its flags or started, this program would leave its mark. The other one doesn't
+        // exist, so a turn that went on to start it would fail with that error instead.
+        let missing = dir.join("no-such-program");
+        for (kind, program, can_start) in [
+            (CliKind::OpenCode, &program, 0),
+            (CliKind::OpenCode, &program, 1),
+            (CliKind::OpenCode, &program, 2),
+            // Its own three threads start, and those of the question about its flags don't.
+            (CliKind::OpenCode, &program, 3),
+            (CliKind::OpenCode, &program, 4),
+            (CliKind::Codex, &missing, 0),
+            (CliKind::Codex, &missing, 1),
+            (CliKind::Codex, &missing, 2),
+        ] {
+            let turn = Turn {
+                kind,
+                program,
+                model: "",
+                session: None,
+                prompt: "hi",
+                system: "rules",
+                app: "figcraft",
+                app_name: "FigCraft",
+                mcp_url: "http://127.0.0.1:1/mcp",
+                mcp_token: "t",
+                workdir: &dir,
+                images: &[],
+            };
+            let (ended_tx, ended) = channel::<()>();
+            let left = std::cell::Cell::new(can_start);
+            let start = move |work: Box<dyn FnOnce() + Send>| {
+                if left.get() == 0 {
+                    return Err(std::io::Error::other("no thread left"));
+                }
+                left.set(left.get() - 1);
+                let ended = ended_tx.clone();
+                start_thread(Box::new(move || {
+                    work();
+                    let _ = ended.send(());
+                }))
+            };
+            let outcome = run_on(&turn, &mut |_| {}, &Arc::new(AtomicBool::new(false)), &start);
+            assert!(outcome.error.as_ref().is_some_and(|e| e.contains("no thread left")), "{can_start} started: {:?}", outcome.error);
+            for _ in 0..can_start {
+                ended.recv_timeout(Duration::from_secs(20)).expect("a started thread ends");
+            }
+        }
+        assert!(!dir.join("ran").exists(), "OpenCode was not even asked about its flags");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stop pressed while the turn's threads start ends the turn before the program starts.
+    #[test]
+    fn stop_while_the_threads_start_starts_nothing() {
+        let dir = std::env::temp_dir().join(format!("craft-agent-cli-stopped-late-{}", std::process::id()));
+        // It doesn't exist, so a turn that went on to start it would fail instead of being stopped.
+        let program = dir.join("no-such-program");
+        let turn = Turn {
+            kind: CliKind::Codex,
+            program: &program,
+            model: "",
+            session: None,
+            prompt: "hi",
+            system: "rules",
+            app: "figcraft",
+            app_name: "FigCraft",
+            mcp_url: "http://127.0.0.1:1/mcp",
+            mcp_token: "t",
+            workdir: &dir,
+            images: &[],
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let pressed = Arc::clone(&cancel);
+        let start = move |work: Box<dyn FnOnce() + Send>| {
+            pressed.store(true, Ordering::Relaxed);
+            start_thread(work)
+        };
+        let outcome = run_on(&turn, &mut |_| {}, &cancel, &start);
+        assert!(outcome.stopped && outcome.error.is_none(), "{:?}", outcome.error);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn stop_before_the_turn_starts_starts_nothing() {
-        let (program, dir) = marking();
+        let (program, dir) = marking("stopped");
         let turn = Turn {
             kind: CliKind::OpenCode,
             program: &program,

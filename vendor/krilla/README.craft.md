@@ -32,6 +32,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/21-actualtext-interword-space.patch` | Keep a mapped space between forward replacement spans | `content.rs`, `text/group.rs` |
 | `patches/22-custom-structure-types.patch` | Application-named structure types with a role-map entry | `interchange/tagging/{fmt,generated,mod,tag}.rs`, `serialize.rs` |
 | `patches/23-luma-mask-group-cs.patch` | Grayscale group color space for shading opacity soft masks | `graphics/{mask,xobject}.rs` |
+| `patches/26-free-written-chunks.patch` | Each chunk is freed once it is written to the file | `chunk_container.rs`, `pdf.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -563,3 +564,24 @@ Tests: `crates/pdf/tests/print_color.rs`
 
 Dropping the patch: remove it once Krilla writes a matching grayscale `/CS` for
 `Mask::new_from_shading`'s soft-mask group.
+
+## 26: chunks freed as they are written
+
+`ChunkContainer::finish` numbers all objects first and then copies every chunk into the output
+buffer. Upstream keeps all chunks until the function returns, so the chunks and the finished file
+are in memory together. With the patch, `take_sources` moves the chunks into one list in the order
+they are written, and `write_chunks` drops each one before it writes the next, so only one chunk at
+a time is in memory next to its written copy. A file that is mostly one large chunk still needs
+room for that chunk twice. With `rayon`, a worker thread that has just finished a chunk can hold it
+until its closure returns. The output buffer is reserved in one step at its estimated size, so the
+saving is in the memory the process touches, and a sum of the allocated sizes does not show it.
+
+A placed PDF (`draw_pdf_page`, feature `pdf`) is renumbered twice. Its first chunk is dropped after
+the first renumbering; upstream keeps both copies until `finish` returns.
+
+The written bytes do not change.
+
+Tests: the unit tests of `src/chunk_container.rs`, which `scripts/test-pdf-backends.sh` runs, and
+`an_attached_file_is_listed_in_the_catalog` in `crates/pdf/tests/writing.rs`.
+
+Dropping the patch: remove it once Krilla frees the chunks while it writes the file.

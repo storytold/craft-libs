@@ -259,6 +259,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         enabled: resolved.enabled,
         input_disabled: !input.text_enabled || folded.as_ref().is_some_and(|folded| folded.disabled),
         read_only: resolved.read_only,
+        item: core.env.is_item(id),
         focusable,
         // A component kept enabled for another action (a split button's independent menu) offers no Click while its
         // bound command is unavailable: the click would run nothing.
@@ -454,6 +455,10 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face
         crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, rect)
     };
     node.bounds = node.bounds.map(|bounds| crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, bounds));
+    let focusable = takes_focus(core.resolved) && node.enabled && declared.is_some_and(|(_, extras)| extras.focusable);
+    // Expand and Collapse are the component's activation on a focus stop and may be a click elsewhere; a read-only
+    // component refuses both. The other parts take the request itself.
+    node.refuses_expand = core.resolved.read_only && (focusable || node.expands_by_click);
     let decl = SubDecl {
         owner: core.id,
         component: "",
@@ -461,7 +466,7 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face
         rect,
         clip: crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, core.clip),
         enabled: core.resolved.enabled && node.enabled && face.is_none_or(|face| face.enabled),
-        focusable: takes_focus(core.resolved) && node.enabled && declared.is_some_and(|(_, extras)| extras.focusable),
+        focusable,
         clickable: core.resolved.enabled
             && node.enabled
             && declared.is_some_and(|(decl, extras)| node.click || (decl.sense.contains(Sense::CLICK) && !extras.no_access_click)),
@@ -526,6 +531,7 @@ pub(crate) fn report_inert(core: &CxCore<'_>, facts: &TypeFacts) {
             enabled: core.resolved.enabled,
             input_disabled: false,
             read_only: core.resolved.read_only,
+            item: false,
             focusable: false,
             clickable: false,
             context_menu: false,

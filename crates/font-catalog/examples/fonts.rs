@@ -33,6 +33,8 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("--watch") => {
             let _watch = catalog.watch(Duration::from_secs(2), |c| println!("changed: {} families", c.families().len()));
+            // On macOS a font registered for the login session shows within 30 seconds here: this main thread runs no run
+            // loop, so it gets no notice.
             println!("watching; install or remove a font, Ctrl+C to stop");
             loop {
                 std::thread::sleep(Duration::from_secs(3600));

@@ -4,16 +4,16 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{CancelReason, CanvasView, EditEvent, PointerButton};
+use craft_behavior::{CancelReason, CanvasView, EditEvent, Mixed, PointerButton};
 use craft_color_ui::AreaMode;
 use craft_color_ui::ui::{
-    ColorArea, ColorDisc, ColorHud, ColorRamp, ColorWheel, DiscMove, DiscRadius, RampKind, RampPick, WheelGeometry, WheelInner, WheelPart, hue_at,
-    hue_direction, patch_at, triangle_corners, triangle_point, triangle_sv,
+    ColorArea, ColorDisc, ColorHud, ColorRamp, ColorStrip, ColorWheel, DiscMove, DiscRadius, RampKind, RampPick, WheelGeometry, WheelInner,
+    WheelPart, hue_at, hue_direction, patch_at, triangle_corners, triangle_point, triangle_sv,
 };
 use craft_keymap::Mods;
-use craft_theme::{ColorModel, HsbModel, ModelValues, Srgba};
+use craft_theme::{ColorModel, Contrast, HsbModel, Mode, ModelValues, Rgba, Srgba};
 use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolHost, ToolInput, ToolPath, ToolPointer, tool_pass};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::testing::focus::AccessActionKind;
@@ -202,6 +202,37 @@ impl WheelRig {
     }
 }
 
+/// The broken outline of a disabled wheel at high contrast goes around the wheel, not around the band the wheel is
+/// centered in.
+#[trial]
+fn a_disabled_wheel_is_outlined_as_a_circle() {
+    let shown = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = Bind::given(ModelValues::new("hsb", &[200.0, 50.0, 50.0]));
+        seen.set(ColorWheel::new("Color wheel", values).enabled(false).show(ui).edit.response.rect);
+    });
+    fixture.theme(Mode::Dark, Contrast::High).room(vec2(420.0, 420.0)).settle();
+    let ink = craft_ui::runtime::env::Env::of_root(fixture.ctx()).tokens.color.text.disabled;
+    let band = shown.get();
+    let outline: Vec<Pos2> = fixture
+        .frame_shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Path(path) if !path.closed => match path.stroke.color {
+                egui::epaint::ColorMode::Solid(color) if Rgba::from(color) == ink => Some(path.points),
+                _ => None,
+            },
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(outline.len() > 8, "a broken outline");
+    let radius = band.size().min_elem() / 2.0;
+    let on_circle = |at: &Pos2| (at.distance(band.center()) - radius).abs() < 1.5;
+    assert!(outline.iter().all(on_circle), "every dash lies on the circle of {radius} in {band:?}: {outline:?}");
+}
+
 /// The names focus takes from the hue ring of a wheel shown in an arena (a split area's body) between two buttons,
 /// one per Tab in `keys` (with its modifiers).
 fn arena_tab_walk(inner: WheelInner, keys: &[Modifiers]) -> Vec<Option<String>> {
@@ -292,6 +323,60 @@ fn a_square_wheel_hands_the_inner_press_to_the_square_and_its_markers_pick() {
         free.fixture.idle(2);
         assert!((free.hue() - 25.0).abs() <= 1.0, "{inner:?}: without Shift the hue follows the pointer: {}", free.hue());
     }
+}
+
+/// What a control shown with a mixed value reports for a click that `at` places in the rect of the node named `label`.
+fn picked_from_mixed(
+    label: &str,
+    at: impl Fn(Rect) -> Pos2,
+    show: impl Fn(&mut Ui, Bind<'static, ModelValues>) -> Option<ModelValues> + 'static,
+) -> ModelValues {
+    let values = Rc::new(Cell::new(None::<ModelValues>));
+    let kept = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = Bind::given(kept.get().map_or(Mixed::Mixed, Mixed::Same));
+        if let Some(values) = show(ui, shown) {
+            kept.set(Some(values));
+        }
+    });
+    fixture.room(vec2(320.0, 320.0)).settle();
+    let rect = fixture.by_label(label).unwrap_or_else(|| panic!("no node named {label}")).rect;
+    fixture.click_at(at(rect));
+    fixture.idle(2);
+    values.get().unwrap_or_else(|| panic!("a click on {label} reports a value"))
+}
+
+/// With a mixed value, a click on the ring picks that pure hue and a click in the square still picks black; the hue
+/// strip and the hue and saturation field pick a full colour, and the strip of an RGB channel picks that channel alone.
+#[trial]
+fn a_pick_on_a_mixed_wheel_area_or_strip_is_the_colour_under_the_pointer() {
+    for inner in [WheelInner::Triangle, WheelInner::Square] {
+        let ring = |rect: Rect| rect.center() + hue_direction(120.0) * (rect.width().min(rect.height()) / 2.0 - 8.0);
+        let [hue, saturation, brightness, _] = picked_from_mixed("Color wheel", ring, move |ui, values| {
+            ColorWheel::new("Color wheel", values).inner(inner).show(ui).edit.value().copied()
+        })
+        .values;
+        assert!((hue - 120.0).abs() <= 1.0, "{inner:?}: the hue under the pointer: {hue}");
+        assert_eq!([saturation, brightness], [100.0, 100.0], "{inner:?}: as the ring shows it");
+    }
+    let black = picked_from_mixed(
+        "Saturation and brightness",
+        |rect| rect.left_bottom() + vec2(0.1, -0.1),
+        |ui, values| ColorWheel::new("Color wheel", values).inner(WheelInner::Square).show(ui).edit.value().copied(),
+    );
+    assert_eq!(HsbModel.to_srgb(&black.values), Srgba::BLACK, "the square's bottom left corner is black");
+
+    let strip =
+        |mode| picked_from_mixed("Strip", |rect| rect.center(), move |ui, values| ColorStrip::new("Strip", mode, values).show(ui).value().copied());
+    let [hue, saturation, brightness, _] = strip(AreaMode::Hue).values;
+    assert!(hue > 90.0 && hue < 270.0, "the middle of the hue strip: {hue}");
+    assert_eq!([saturation, brightness], [100.0, 100.0], "the hue strip shows pure hues");
+    let [red, green, blue, _] = strip(AreaMode::Green).values;
+    assert!(green > 0.0 && red == 0.0 && blue == 0.0, "only green: {red}, {green}, {blue}");
+
+    let field =
+        picked_from_mixed("Area", |rect| rect.center(), |ui, values| ColorArea::new("Area", AreaMode::Brightness, values).show(ui).value().copied());
+    assert_ne!(HsbModel.to_srgb(&field.values), Srgba::BLACK, "a hue and a saturation are a colour, not black");
 }
 
 /// A primary click reports the grabbed marker and the point under the release; a secondary click reports the marker in
