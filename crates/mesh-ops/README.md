@@ -97,7 +97,8 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   `closest_where` and `occluded_where` pass each candidate `WideHit` with its `f64` ray parameter
   and barycentric weights to a test. They report each box they open, so a
   caller can count and stop the search. `signed_volume` tells on which side of a triangle's plane a
-  point lies, with an exact sign. Ray and triangle tests run in double precision and sum a
+  point lies, with an exact sign. `plane_order` tells which of two triangles' planes a line meets
+  first, exactly. Ray and triangle tests run in double precision and sum a
   value exactly when it is too close to zero for its rounding error, so the edge-function signs that decide whether the ray
   crosses the triangle are exact and a ray nearly along a triangle keeps its hit distance. Slab
   intervals include a floating-point rounding margin, and subnormal intervals are

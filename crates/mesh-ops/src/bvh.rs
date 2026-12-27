@@ -4,6 +4,7 @@
 //! Triangles with a non-finite corner are left out, and a query with a non-finite origin,
 //! direction or point, a zero direction, a NaN distance or a NaN box finds nothing.
 
+use std::cmp::Ordering;
 use std::collections::TryReserveError;
 
 use glam::{DVec3, Vec3, Vec3A};
@@ -805,6 +806,39 @@ fn certain(value: f64, permanent: f64) -> Option<f64> {
 /// for finite coordinates, and the size is within a factor of 1 ± 2^-26.
 pub fn signed_volume(triangle: [Vec3; 3], p: Vec3) -> f64 {
     volume(triangle.map(|v| v.as_dvec3()), p.as_dvec3())
+}
+
+/// The order in which the line through `o` along `d` meets the planes of two triangles: `Less` when
+/// it meets the plane of `a` first and `Equal` when both planes hold the same point of the line.
+/// `None` when the line is parallel to one of the planes, a triangle has no area or a coordinate is
+/// not finite. The answer is exact, and takes far longer than a ray and triangle test.
+pub fn plane_order(o: Vec3, d: Vec3, a: [Vec3; 3], b: [Vec3; 3]) -> Option<Ordering> {
+    if !(o.is_finite() && d.is_finite() && a.iter().chain(&b).all(|p| p.is_finite())) {
+        return None;
+    }
+    let (o, d) = (o.as_dvec3(), d.as_dvec3());
+    // The numerator and the denominator of the ray parameter, as in `Bvh::hit_tri`.
+    let parameter = |t: [Vec3; 3]| {
+        let [a, b, c] = t.map(|p| p.as_dvec3());
+        let mut total = TriangleExpansion::default();
+        // The origin cancels out of the sum of the three edge functions.
+        for (p, q) in [(a, b), (b, c), (c, a)] {
+            for term in edge_terms(p, q, DVec3::ZERO, d) {
+                total.push(term);
+            }
+        }
+        let mut volume = TriangleExpansion::default();
+        for term in volume_terms(a, b, c, o) {
+            volume.push(term);
+        }
+        (volume, total)
+    };
+    let ((volume_a, total_a), (volume_b, total_b)) = (parameter(a), parameter(b));
+    if total_a.sign() == 0.0 || total_b.sign() == 0.0 {
+        return None;
+    }
+    let order = TriangleExpansion::product_difference_sign(&volume_a, &total_b, &volume_b, &total_a).partial_cmp(&0.0)?;
+    Some(if (total_a.sign() < 0.0) == (total_b.sign() < 0.0) { order } else { order.reverse() })
 }
 
 /// [`signed_volume`] for coordinates that are `f32` values.
@@ -2289,6 +2323,26 @@ mod tests {
             assert!(above * below < 0.0, "{corners:?}: {above} {below}");
             assert_eq!(above.signum(), signed_volume(corners, Vec3::Z).signum());
         }
+    }
+
+    #[test]
+    fn the_order_of_two_planes_along_a_line_is_exact() {
+        let far = 2.0_f32.powi(30);
+        // Both windings of a triangle that the line through the origin along z meets at z = 1.
+        let slanted = [Vec3::new(-far, -1.0, -far), Vec3::new(far, -1.0, far), Vec3::new(0.0, 1.0, 2.0)];
+        let turned = [slanted[0], slanted[2], slanted[1]];
+        let level = |z: f32| [Vec3::new(-4.0, -4.0, z), Vec3::new(8.0, -4.0, z), Vec3::new(-4.0, 8.0, z)];
+        let order = |a, b| plane_order(Vec3::ZERO, Vec3::Z, a, b);
+        for slanted in [slanted, turned] {
+            assert_eq!(order(level(1.0), slanted), Some(Ordering::Equal));
+            assert_eq!(order(level(1.0_f32.next_down()), slanted), Some(Ordering::Less));
+            assert_eq!(order(level(1.0_f32.next_up()), slanted), Some(Ordering::Greater));
+            assert_eq!(order(slanted, level(1.0_f32.next_up())), Some(Ordering::Less));
+        }
+        // A line along a plane, a triangle without area and a corner that is not finite.
+        assert_eq!(plane_order(Vec3::ZERO, Vec3::X, level(1.0), slanted), None);
+        assert_eq!(order(level(1.0), [Vec3::ZERO, Vec3::Z, Vec3::Z]), None);
+        assert_eq!(order(level(f32::NAN), slanted), None);
     }
 
     #[test]

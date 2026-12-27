@@ -15,7 +15,7 @@ use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use craft_mesh_ops::glam::{DVec3, Vec3};
-use craft_mesh_ops::{Bvh, MAX_BVH_TRIANGLES, WideHit, signed_volume};
+use craft_mesh_ops::{Bvh, MAX_BVH_TRIANGLES, WideHit, plane_order, signed_volume};
 
 use crate::raster::{Target, bad_pixel, camera_depth, clip_positions, fragment};
 use crate::scene::{EnvInfo, Light, Material, Scene, sum_of_products, validate, validate_passes};
@@ -85,8 +85,10 @@ const NEAR_EDGE: f64 = 1e-6;
 /// coordinates there: more than the rounding of its start to `f32`.
 const PAST: f64 = 8.0 * f32::EPSILON as f64;
 
-/// Relative tolerance for testing a hit against a triangle's plane.
-const ON_FLOOR: f64 = 1.0 / (1u64 << 48) as f64;
+/// Bound on the rounding error of a sum of barycentric weights times signed volumes, relative to the
+/// sum of their sizes. A volume, an edge function and the sum of a hit's edge functions are each off
+/// by at most 2^-26 of their size.
+const SUM_ERROR: f64 = 1.0 / (1u64 << 24) as f64;
 
 /// Render the scene at its raster size with rays.
 ///
@@ -349,21 +351,28 @@ fn hit_point([a, b, c]: [DVec3; 3], hit: &WideHit) -> DVec3 {
     a + (b - a) * hit.u + (c - a) * hit.v
 }
 
-/// Whether the triangle's plane contains a hit on the floor triangle within rounding error. The
-/// corners are `f32` values.
+/// Whether a triangle that the ray meets before its hit on the floor triangle, within rounding
+/// error, is apart from the floor there: its plane does not hold the hit. The corners are `f32`
+/// values.
 ///
 /// The hit's signed distance from the plane is the weighted sum of the floor corners' distances.
-/// Those are exactly 0 for a floor in the plane, and a corner far from the hit has a small weight,
-/// so the tolerance does not grow with the size of either triangle.
-fn on_plane(triangle: [DVec3; 3], floor: [DVec3; 3], hit: &WideHit) -> bool {
-    let triangle = triangle.map(|p| p.as_vec3());
-    let (mut sum, mut size) = (0.0f64, 0.0f64);
+/// Those are exactly 0 for a floor in the plane. Distances on both sides of the plane can cancel to
+/// a sum within its rounding error, and then the exact order of the two planes along the ray
+/// decides.
+fn off_floor(ray: &Ray, triangle: [DVec3; 3], floor: [DVec3; 3], hit: &WideHit) -> bool {
+    let (triangle, floor) = (triangle.map(|p| p.as_vec3()), floor.map(|p| p.as_vec3()));
+    let (mut sum, mut size, mut held) = (0.0f64, 0.0f64, true);
     for (corner, weight) in floor.into_iter().zip([hit.w, hit.u, hit.v]) {
-        let part = weight * signed_volume(triangle, corner.as_vec3());
-        sum += part;
-        size += part.abs();
+        let volume = signed_volume(triangle, corner);
+        held &= weight == 0.0 || volume == 0.0;
+        sum += weight * volume;
+        size += (weight * volume).abs();
     }
-    sum.abs() <= ON_FLOOR * size
+    if held {
+        return false;
+    }
+    // The smallest normal value covers products that underflow.
+    sum.abs() > SUM_ERROR * size + f64::MIN_POSITIVE || plane_order(ray.origin, ray.dir, triangle, floor).is_some_and(|order| order.is_lt())
 }
 
 /// Fails when a scene has more triangles than the tree holds and can number.
@@ -551,7 +560,7 @@ impl<'a> Tracer<'a> {
             t >= last
                 && self.in_view(hit)
                 && self.covers(hit, ray)
-                && floor.is_none_or(|floor| !on_plane(self.corners(hit.tri), self.corners(floor.tri), floor))
+                && floor.is_none_or(|floor| off_floor(ray, self.corners(hit.tri), self.corners(floor.tri), floor))
         };
         let hit = self.closest_hit(ray, reach, range, meter, &accept);
         if let Some(hit) = hit {
@@ -817,11 +826,34 @@ mod tests {
         // The ray meets the edge from vertex 1 to vertex 2, and the plane z = x holds that edge.
         let floor = [Vec3::new(0.1, 0.0, 0.0), Vec3::new(0.0, -0.1, 0.0), Vec3::new(0.0, 0.6, 0.0)];
         let plane = [DVec3::new(-1.0, -1.0, -1.0), DVec3::new(1.0, -1.0, 1.0), DVec3::new(0.0, 2.0, 0.0)];
-        let bvh = Bvh::try_from_triangles([(0, floor)]).unwrap();
-        let hit = bvh.closest_where(Vec3::new(0.0, 0.0, -3.7), Vec3::Z, 10.0, &|_| true, &|_| true).unwrap();
+        let (ray, floor, hit) = floor_hit(Vec3::new(0.0, 0.0, -3.7), floor);
         assert_ne!(1.0 - hit.u - hit.v, 0.0);
         assert_eq!(hit.w, 0.0);
-        assert!(on_plane(plane, floor.map(|p| p.as_dvec3()), &hit));
+        assert!(!off_floor(&ray, plane, floor, &hit));
+    }
+
+    #[test]
+    fn far_corners_on_both_sides_of_a_plane_do_not_hide_a_step_from_it() {
+        // The ray meets each floor at z = 1, with weights that are exact and weights that round.
+        let level = |z: f64| [DVec3::new(-4.0, -4.0, z), DVec3::new(8.0, -4.0, z), DVec3::new(-4.0, 8.0, z)];
+        let step = 1.0 / f64::from(1 << 20);
+        for exponent in [10, 30, 50, 60] {
+            let far = 2.0f32.powi(exponent);
+            for top in [Vec3::new(0.0, 1.0, 2.0), Vec3::new(0.0, 2.0, 3.0)] {
+                let (ray, floor, hit) = floor_hit(Vec3::ZERO, [Vec3::new(-far, -1.0, -far), Vec3::new(far, -1.0, far), top]);
+                assert!((hit.t - 1.0).abs() < 1e-6, "{far} {top}: {}", hit.t);
+                assert!(off_floor(&ray, level(1.0 - step), floor, &hit), "{far} {top}");
+                assert!(!off_floor(&ray, level(1.0), floor, &hit), "{far} {top}");
+            }
+        }
+    }
+
+    /// A ray along z from `origin`, a triangle's corners and the ray's hit on it.
+    fn floor_hit(origin: Vec3, floor: [Vec3; 3]) -> (Ray, [DVec3; 3], WideHit) {
+        let ray = Ray { origin, dir: Vec3::Z, reach: 10.0 };
+        let bvh = Bvh::try_from_triangles([(0, floor)]).unwrap();
+        let hit = bvh.closest_where(ray.origin, ray.dir, ray.reach, &|_| true, &|_| true).unwrap();
+        (ray, floor.map(|p| p.as_dvec3()), hit)
     }
 
     #[test]
@@ -830,10 +862,9 @@ mod tests {
         let far = (1u64 << 60) as f32;
         let floor = [Vec3::new(0.0, 1.0, 1.0), Vec3::Z, Vec3::new(far, 0.0, far)];
         let plane = [DVec3::new(-4.0, -4.0, 1.0), DVec3::new(8.0, -4.0, 1.0), DVec3::new(-4.0, 8.0, 1.0)];
-        let bvh = Bvh::try_from_triangles([(0, floor)]).unwrap();
-        let hit = bvh.closest_where(Vec3::X, Vec3::Z, 10.0, &|_| true, &|_| true).unwrap();
+        let (ray, floor, hit) = floor_hit(Vec3::X, floor);
         assert_eq!((hit.t, hit.u), (2.0, 1.0));
-        assert!(!on_plane(plane, floor.map(|p| p.as_dvec3()), &hit));
+        assert!(off_floor(&ray, plane, floor, &hit));
     }
 
     #[test]

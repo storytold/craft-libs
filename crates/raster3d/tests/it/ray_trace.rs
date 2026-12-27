@@ -388,6 +388,27 @@ fn a_transparent_triangle_with_a_far_corner_is_drawn_just_in_front_of_an_opaque_
 }
 
 #[test]
+fn a_transparent_surface_is_drawn_just_in_front_of_an_opaque_triangle_with_two_far_corners() {
+    let (far, step) = ((1u64 << 30) as f32, 1.0 / (1 << 20) as f32);
+    // The camera's one ray runs along the z axis. It meets the square a step before the opaque
+    // triangle, whose far corners are on both sides of the square's plane.
+    let mut corners = [[-far, -1.0, -far], [far, -1.0, far], [0.0, 1.0, 2.0]];
+    for _ in 0..3 {
+        corners.rotate_left(1);
+        let square = [-4.0, -4.0, 4.0, 4.0];
+        let mut s = quad_scene(1, 1, &[(square, 1.0, WHITE), (square, 1.0 - step, [0.0, 0.0, 0.0, 0.5])]);
+        s.clip[0] = [1.0, 0.0, 0.0, 0.0];
+        s.clip[1] = [0.0, -1.0, 0.0, 0.0];
+        // The first quad's second triangle has no area.
+        for (v, pos) in s.vertices[..4].iter_mut().zip([corners[0], corners[1], corners[2], corners[0]]) {
+            v.pos = pos;
+        }
+        let t = trace(&s, &one_sample());
+        assert!(close(t.color[0], [0.5, 0.5, 0.5, 1.0], 1e-6), "{corners:?}: {:?}", t.color[0]);
+    }
+}
+
+#[test]
 fn a_camera_with_everything_behind_it_sees_nothing() {
     // Every clip coordinate negated: the same rays, with a negative w at every point.
     let mut s = quad_scene(4, 4, &[([0.0, 0.0, 4.0, 4.0], 50.0, WHITE)]);
