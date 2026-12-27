@@ -1986,12 +1986,14 @@ dependencies = [
  "craft-psd",
  "craft-pst",
  "craft-publish",
+ "craft-qcow2",
  "craft-qmp",
  "craft-quit",
  "craft-raster-codecs",
  "craft-raster3d",
  "craft-raw",
  "craft-review",
+ "craft-rfb",
  "craft-rtf",
  "craft-sbs",
  "craft-scopes",
@@ -4618,6 +4620,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-qcow2"
+version = "0.1.0"
+dependencies = [
+ "craft-gzip",
+ "craft-testkit",
+ "proptest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-qmp"
 version = "0.1.0"
 dependencies = [
@@ -4705,6 +4717,13 @@ dependencies = [
  "kurbo",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "craft-rfb"
+version = "0.1.0"
+dependencies = [
+ "craft-gzip",
 ]
 
 [[package]]
