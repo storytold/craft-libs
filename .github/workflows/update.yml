@@ -4,12 +4,16 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/update/**', 'Cargo.toml', 'Cargo.lock', 'rustfmt.toml', 'clippy.toml', '.github/workflows/update.yml']
+    paths: ['crates/update/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', 'rustfmt.toml', 'clippy.toml', '.github/workflows/update.yml']
   pull_request:
-    paths: ['crates/update/**', 'Cargo.toml', 'Cargo.lock', 'rustfmt.toml', 'clippy.toml', '.github/workflows/update.yml']
+    paths: ['crates/update/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', 'rustfmt.toml', 'clippy.toml', '.github/workflows/update.yml']
 
 permissions:
   contents: read
+
+env:
+  # The same property test cases on every run (docs/development.md, "Property tests").
+  PROPTEST_RNG_SEED: "1592629887"
 
 concurrency:
   # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
@@ -26,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1

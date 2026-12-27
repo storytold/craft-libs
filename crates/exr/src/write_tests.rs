@@ -1,9 +1,14 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::{self, Cursor, Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::decode::{self, Compression, Error, Limits, MAX_HEADER_ATTRIBUTES, SampleType, Samples, Window, f16};
 use crate::seek::{Index, Request, read_planes};
-use crate::write::{Channel, Metadata, Part, RowSamples, TilePart, TileWriter, write_scanlines, write_scanlines_with_metadata, write_tiles};
+use crate::write::{
+    Channel, Metadata, Part, RowSamples, TilePart, TileWriter, compress_in_parallel, worker_refusal, write_scanlines, write_scanlines_with_metadata,
+    write_scanlines_with_workers, write_tiles, write_tiles_with_workers,
+};
 
 const WINDOW: Window = Window { x: -3, y: -5, width: 64, height: 35 };
 const HALF: Channel<'_> = Channel { name: "R", sample: SampleType::F16 };
@@ -313,6 +318,266 @@ fn single_part_lossless_round_trips_all_sample_types() {
         assert_eq!(decoded.channel("Z").unwrap().samples, Samples::F32(whole_plane(WINDOW, depth_value)));
         assert_eq!(decoded.channel("R").unwrap().samples, Samples::F16(whole_plane(WINDOW, |row, x| half_value(row, 1, x))));
         assert_eq!(decoded.channel("ID").unwrap().samples, Samples::U32(whole_plane(WINDOW, id_value)));
+    }
+}
+
+#[test]
+fn parallel_compression_writes_the_serial_bytes() {
+    // Blocks large enough to be compressed on several threads: at least three per compressor, and
+    // more than the writer keeps in flight for ZIP1.
+    for compression in [
+        Compression::Rle,
+        Compression::Zip1,
+        Compression::Zip16,
+        Compression::Piz,
+        Compression::Pxr24,
+        Compression::B44,
+        Compression::B44a,
+        Compression::Dwaa,
+        Compression::Dwab,
+    ] {
+        let rows = decode::to_exr_compression(compression).scan_lines_per_block().max(32) as u32;
+        let window = Window { width: 2048, height: 3 * rows + 4, ..WINDOW };
+        let part = Part { name: None, data_window: window, channels: &[FLOAT, HALF, UINT], compression };
+        let write = |workers| {
+            let mut out = Cursor::new(Vec::new());
+            write_scanlines_with_workers(&mut out, window, &[part], &Metadata::default(), workers, sample_row).unwrap();
+            out.into_inner()
+        };
+        assert!(write(1) == write(3), "{compression:?}");
+    }
+}
+
+#[test]
+fn parallel_tile_compression_writes_the_serial_bytes() {
+    // Four tiles of 40 KiB, one clipped at the right edge.
+    let window = Window { width: 197, height: 64, ..WINDOW };
+    for compression in [Compression::Zip16, Compression::Piz] {
+        let part = Part { name: None, data_window: window, channels: &[FLOAT, HALF, UINT], compression };
+        let tiled = TilePart { part, tile_width: 64, tile_height: 64 };
+        let write = |workers| {
+            let mut out = Cursor::new(Vec::new());
+            write_tiles_with_workers(&mut out, window, &[tiled], &Metadata::default(), workers, |_, tile, writer| fill_tile(tiled, tile, writer))
+                .unwrap();
+            out.into_inner()
+        };
+        assert!(write(1) == write(3), "{compression:?}");
+    }
+}
+
+/// A system without a thread to spare gives the file that all the workers give, whether it refuses
+/// the first worker or a later one.
+#[test]
+fn a_refused_worker_leaves_its_blocks_to_the_other_threads() {
+    // Seven blocks, more than one worker keeps in flight.
+    let window = Window { width: 2048, height: 100, ..WINDOW };
+    let part = Part { name: None, data_window: window, channels: &[FLOAT, HALF, UINT], compression: Compression::Zip16 };
+    let scanlines = || {
+        let mut out = Cursor::new(Vec::new());
+        write_scanlines_with_workers(&mut out, window, &[part], &Metadata::default(), 3, sample_row).map(|()| out.into_inner())
+    };
+    let tiled = TilePart { part, tile_width: 256, tile_height: 64 };
+    let tiles = || {
+        let mut out = Cursor::new(Vec::new());
+        write_tiles_with_workers(&mut out, window, &[tiled], &Metadata::default(), 3, |_, tile, writer| fill_tile(tiled, tile, writer))
+            .map(|()| out.into_inner())
+    };
+    let (whole_scanlines, whole_tiles) = (scanlines().unwrap(), tiles().unwrap());
+    for allowed in [0, 1] {
+        let (written, refused) = worker_refusal::after(allowed, scanlines);
+        assert!(refused > 0, "{allowed} workers allowed: none was refused for scan lines");
+        assert!(written.unwrap() == whole_scanlines, "{allowed} workers allowed: the scan lines differ");
+        let (written, refused) = worker_refusal::after(allowed, tiles);
+        assert!(refused > 0, "{allowed} workers allowed: none was refused for tiles");
+        assert!(written.unwrap() == whole_tiles, "{allowed} workers allowed: the tiles differ");
+    }
+}
+
+/// The workers that did start compress the blocks, two of them in flight per worker. The calling
+/// thread compresses only when none started, one block at a time.
+#[test]
+fn the_started_workers_compress_the_blocks() {
+    use exr::block::chunk::{Chunk, CompressedBlock, CompressedScanLineBlock};
+    use exr::block::{BlockIndex, UncompressedBlock};
+    use exr::math::Vec2;
+
+    let caller = std::thread::current().id();
+    for (allowed, ahead) in [(0, 1), (1, 2)] {
+        let blocks = (0..8).map(|y| (y, BlockIndex { layer: 0, pixel_position: Vec2(0, y), pixel_size: Vec2(1, 1), level: Vec2(0, 0) }));
+        let fills = Cell::new(0);
+        let mut fills_at_write = Vec::new();
+        let on_caller = AtomicUsize::new(0);
+        let (written, refused) = worker_refusal::after(allowed, || {
+            compress_in_parallel(
+                &AtomicBool::new(false),
+                3,
+                blocks,
+                |_| true,
+                |index| {
+                    fills.set(fills.get() + 1);
+                    Ok(UncompressedBlock { index, data: vec![0; 16] })
+                },
+                |_| {
+                    if std::thread::current().id() == caller {
+                        on_caller.fetch_add(1, Ordering::AcqRel);
+                    }
+                    Ok(Chunk {
+                        layer_index: 0,
+                        compressed_block: CompressedBlock::ScanLine(CompressedScanLineBlock { y_coordinate: 0, compressed_pixels_le: Vec::new() }),
+                    })
+                },
+                |_, _| {
+                    fills_at_write.push(fills.get());
+                    Ok(())
+                },
+            )
+        });
+        written.unwrap();
+        assert!(refused > 0, "{allowed} workers allowed: none was refused");
+        assert_eq!(fills_at_write.len(), 8, "{allowed} workers allowed");
+        assert_eq!(fills_at_write[0], ahead, "{allowed} workers allowed: blocks filled before the first write");
+        assert_eq!(on_caller.into_inner(), if allowed == 0 { 8 } else { 0 }, "{allowed} workers allowed: blocks compressed by the caller");
+    }
+}
+
+/// With no worker, an error from the caller's rows still ends the write.
+#[test]
+fn a_callback_error_ends_a_write_without_workers() {
+    let window = Window { width: 2048, height: 100, ..WINDOW };
+    let part = Part { name: None, data_window: window, channels: &[FLOAT], compression: Compression::Zip16 };
+    let mut rows = 0;
+    let (written, refused) = worker_refusal::after(0, || {
+        write_scanlines_with_workers(&mut Cursor::new(Vec::new()), window, &[part], &Metadata::default(), 3, |part, row, channel, samples| {
+            if row == 40 {
+                return Err(Error::Encode("no row".into()));
+            }
+            rows += 1;
+            sample_row(part, row, channel, samples)
+        })
+    });
+    assert!(refused > 0, "no worker was refused");
+    assert!(written.unwrap_err().to_string().contains("no row"));
+    assert_eq!(rows, 40, "rows were read after the error");
+}
+
+#[test]
+fn small_and_uncompressed_parts_keep_the_serial_path_in_a_parallel_file() {
+    struct CountingOutput<'a> {
+        cursor: Cursor<Vec<u8>>,
+        len: &'a Cell<usize>,
+    }
+    impl Write for CountingOutput<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let written = self.cursor.write(bytes)?;
+            self.len.set(self.cursor.get_ref().len());
+            Ok(written)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Seek for CountingOutput<'_> {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.cursor.seek(position)
+        }
+    }
+
+    // A large ZIP16 part of four blocks, then an uncompressed and a ZIP1 part with one row, far
+    // under 16 KiB, per block, then a second large part to resume the parallel path.
+    let channels = [FLOAT, HALF, UINT];
+    let large_window = Window { width: 2048, height: 52, ..WINDOW };
+    let small_window = Window { width: 8, height: 6, ..WINDOW };
+    let parts = [
+        Part { name: Some("Large"), data_window: large_window, channels: &channels, compression: Compression::Zip16 },
+        Part { name: Some("Plain"), data_window: small_window, channels: &channels, compression: Compression::None },
+        Part { name: Some("Small"), data_window: small_window, channels: &channels, compression: Compression::Zip1 },
+        Part { name: Some("Last"), data_window: large_window, channels: &channels, compression: Compression::Zip16 },
+    ];
+    let write = |workers, starts: &RefCell<Vec<(usize, usize)>>| {
+        let len = Cell::new(0);
+        let mut out = CountingOutput { cursor: Cursor::new(Vec::new()), len: &len };
+        write_scanlines_with_workers(&mut out, large_window, &parts, &Metadata::default(), workers, |part, row, channel, samples| {
+            // Output size when a block is requested: every row of a small part, every 16th of a large one.
+            if channel == 0 && (matches!(part, 1 | 2) || row % 16 == 0) {
+                starts.borrow_mut().push((part, len.get()));
+            }
+            sample_row(part, row, channel, samples)
+        })
+        .unwrap();
+        out.cursor.into_inner()
+    };
+    let serial_starts = RefCell::new(Vec::new());
+    let parallel_starts = RefCell::new(Vec::new());
+    assert!(write(1, &serial_starts) == write(3, &parallel_starts));
+    // A block of a small part is requested only after the chunk before it has been written.
+    for (workers, starts) in [(1, serial_starts), (3, parallel_starts)] {
+        let starts = starts.into_inner();
+        assert_eq!(starts.len(), 4 + 6 + 6 + 4);
+        assert!(starts.windows(2).all(|pair| !matches!(pair[1].0, 1 | 2) || pair[1].1 > pair[0].1), "{workers} workers: {starts:?}");
+    }
+}
+
+#[test]
+fn compressors_drop_queued_blocks_after_a_callback_or_writer_error() {
+    use exr::block::chunk::{Chunk, CompressedBlock, CompressedScanLineBlock};
+    use exr::block::{BlockIndex, UncompressedBlock};
+    use exr::error::Error as ExrError;
+    use exr::math::Vec2;
+
+    for fail_in_fill in [false, true] {
+        let compressed = AtomicUsize::new(0);
+        let cancelled = AtomicBool::new(false);
+        let released = AtomicBool::new(false);
+        let blocks = (0..8).map(|y| (y, BlockIndex { layer: 0, pixel_position: Vec2(0, y), pixel_size: Vec2(1, 1), level: Vec2(0, 0) }));
+        let (mut fills, mut writes) = (0, 0);
+        let result = std::thread::scope(|scope| {
+            // Frees the busy compressors once the writer has cancelled the queued blocks. The deadline
+            // only keeps a writer that never cancels from hanging the test; the assertion then fails.
+            scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while !cancelled.load(Ordering::Acquire) && Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+                released.store(true, Ordering::Release);
+            });
+            compress_in_parallel(
+                &cancelled,
+                2,
+                blocks,
+                |_| true,
+                |index| {
+                    fills += 1;
+                    // Four blocks fill the queue; the fifth is requested after the first chunk is written.
+                    if fail_in_fill && fills == 5 {
+                        return Err(ExrError::Aborted);
+                    }
+                    Ok(UncompressedBlock { index, data: vec![0; 16] })
+                },
+                |block| {
+                    compressed.fetch_add(1, Ordering::AcqRel);
+                    // The first block compresses at once, all others wait until the writer has cancelled.
+                    while block.index.pixel_position.1 > 0 && !released.load(Ordering::Acquire) {
+                        std::thread::yield_now();
+                    }
+                    Ok(Chunk {
+                        layer_index: 0,
+                        compressed_block: CompressedBlock::ScanLine(CompressedScanLineBlock { y_coordinate: 0, compressed_pixels_le: Vec::new() }),
+                    })
+                },
+                |_, _| {
+                    writes += 1;
+                    if fail_in_fill {
+                        return Ok(());
+                    }
+                    Err(ExrError::Aborted)
+                },
+            )
+        });
+        assert!(matches!(result, Err(ExrError::Aborted)), "fail_in_fill {fail_in_fill}: {result:?}");
+        assert!(writes == 1, "fail_in_fill {fail_in_fill}: {writes} chunks written");
+        // Two compressors are busy with blocks 1 and 2 when the error happens; block 3 is still queued.
+        assert!(compressed.load(Ordering::Acquire) < 4, "fail_in_fill {fail_in_fill}: {} blocks compressed", compressed.load(Ordering::Acquire));
     }
 }
 

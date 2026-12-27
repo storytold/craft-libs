@@ -89,7 +89,7 @@ name = "ToolbarResponse"
 old = "craft_ui::patterns::toolbar::ToolbarResponse"
 new = ""
 status = "removed"
-note = "`BarItems` returns a `Response` and fires the item's command; the app takes the command. `items` (per-item responses) has no replacement."
+note = "`BarItems` returns `BarItemsOutput { response, menu }` and fires the item's command; the app takes the command. `items` (per-item responses) has no replacement."
 
 [[type]]
 name = "CommitCancel"

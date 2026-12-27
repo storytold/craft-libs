@@ -6,12 +6,14 @@ extern crate craft_ui_patterns as craft_ui;
 pub(crate) mod blend_keys;
 pub(crate) mod docking;
 pub(crate) mod form_dialogs;
+pub(crate) mod language_packs;
 
 // Panels family.
 pub(crate) mod panels;
 
 pub(crate) mod preferences;
 pub(crate) mod presets;
+pub(crate) mod whats_new;
 
 craft_ui::registry!();
 

@@ -117,6 +117,20 @@ impl CancelReason {
     }
 }
 
+/// Why a captured press ended, as the reason the gesture it carried ends without a commit.
+impl From<crate::press::PressCancel> for CancelReason {
+    fn from(cancel: crate::press::PressCancel) -> Self {
+        use crate::press::PressCancel;
+        match cancel {
+            PressCancel::Escape => CancelReason::Escape,
+            PressCancel::Removed => CancelReason::Removed,
+            // `cancel_press_of`: the host's own state no longer matches what the press acts on.
+            PressCancel::Host => CancelReason::HostChanged,
+            _ => CancelReason::Blur,
+        }
+    }
+}
+
 /// What applying an event did to a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -328,6 +342,7 @@ impl<T> EditEvent<T> {
 impl<T: Value> EditEvent<T> {
     /// Applies the event to `v`: a proposal, commit or set writes its value, a cancel restores the value from before
     /// the gesture.
+    #[inline(never)]
     pub fn apply(&self, v: &mut T) -> Applied {
         match self {
             EditEvent::Update { value: new, .. } | EditEvent::Commit { after: new, .. } | EditEvent::Set { after: new, .. } => {
@@ -347,6 +362,7 @@ impl<T: Value> EditEvent<T> {
     }
 
     /// Applies the event to a value that may be mixed: the written value is a concrete one.
+    #[inline(never)]
     pub fn apply_mixed(&self, v: &mut Mixed<T>) -> Applied {
         match (self, self.value()) {
             (EditEvent::Cancel { before: Some(before), .. }, _) if *v != *before => {

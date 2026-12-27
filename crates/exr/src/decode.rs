@@ -1,7 +1,7 @@
 //! Bounded OpenEXR reading and writing on top of the `exr` crate (feature `decode`).
 //!
 //! - [`parts`] lists every part from the headers alone (size, windows, channels, compression,
-//!   text attributes), after checking the declared sizes against [`Limits`] and the file's size.
+//!   views, text attributes), after checking the declared sizes against [`Limits`] and the file's size.
 //! - [`pick_part`] chooses the part a plain picture decode shows: the best colour channel group
 //!   ([`crate::channels::color_channels`]), the earliest part on a tie.
 //! - [`decode_part`] decodes the channels of one flat part that a filter keeps, in their stored
@@ -161,6 +161,11 @@ pub struct PartInfo {
     pub name: Option<String>,
     /// The `view` attribute of a stereo part.
     pub view: Option<String>,
+    /// The `multiView` attribute of a single-part stereo file: its view names, the default view
+    /// first. A channel without a period is the default view's; another view's channels carry
+    /// the view name before the channel's own (`right.R`, `diffuse.right.R`). Empty without the
+    /// attribute.
+    pub multi_view: Vec<String>,
     pub data_window: Window,
     pub display_window: Window,
     pub deep: bool,
@@ -317,6 +322,7 @@ pub(crate) fn part_info(index: usize, header: &Header) -> PartInfo {
         index,
         name: header.own_attributes.layer_name.as_ref().map(|n| n.to_string()),
         view: header.own_attributes.view_name.as_ref().map(|v| v.to_string()),
+        multi_view: header.own_attributes.multi_view_names.iter().flatten().map(|v| v.to_string()).collect(),
         data_window: Window { x: header.own_attributes.layer_position.0, y: header.own_attributes.layer_position.1, width: w, height: h },
         display_window: Window { x: display.position.0, y: display.position.1, width: dw, height: dh },
         deep: header.deep,
@@ -435,6 +441,14 @@ pub struct DisplayPart {
 /// according to their data and display windows. `keep` and `fill` receive the part-qualified name
 /// from [`part_channel_name`], which is also returned in [`DisplayChannel::name`]. Both decoded
 /// block data and display-window buffers are bounded by `limits` before allocation.
+///
+/// `limits.max_bytes` bounds the kept display-window planes and, separately, each decompressed
+/// all-channel block; it is not a cap on total memory. On top of the planes, each block being
+/// decoded holds its compressed input, its decompressed bytes and the codec's own work buffers.
+/// Blocks of a flat part decode one at a time, or, when anything in the build turns on `exr/rayon`
+/// (as the `parallel` feature does), up to the thread pool's size plus two at once; in a file that
+/// also holds deep parts they always decode one at a time on the calling thread. A host sizing a
+/// cache for a sequence of frames should leave room for that.
 pub fn decode_display_part(
     bytes: &[u8],
     index: usize,
@@ -541,10 +555,13 @@ impl<'s> ReadChannels<'s> for DisplaySelect<'_> {
         }
         // The EXR crate decompresses each accepted block, with every channel, before `read_block`
         // can discard the ignored ones, so bound that all-channel block separately from the
-        // selected output planes. Blocks are decompressed one at a time, so the bound is the
-        // largest block (a tile within the data window, or a scan-line group across it), not the
-        // whole part: a part whose full channel set is larger than `max_bytes` still decodes when
-        // the kept planes and each block fit.
+        // selected output planes. The check is per block: the bound is the largest block (a tile
+        // within the data window, or a scan-line group across it), not the whole part, so a part
+        // whose full channel set is larger than `max_bytes` still decodes when the kept planes and
+        // each block fit. Without `exr/rayon` in the build (which the `parallel` feature turns on) blocks
+        // are decompressed one at a time; with it the EXR crate keeps up to its pool's thread count
+        // plus two blocks in flight, each held to this bound, on top of the output planes. Their
+        // compressed input and the codec's work buffers aren't counted.
         let block_pixels = match header.blocks {
             exr::meta::BlockDescription::Tiles(tiles) => tiles.tile_size.0.min(layer_w).checked_mul(tiles.tile_size.1.min(layer_h)),
             // a part shorter than its compression's scan-line group has only its own rows

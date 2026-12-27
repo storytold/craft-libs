@@ -168,10 +168,7 @@ pub enum JpegFormat {
     /// Baseline ("Standard"): one sequential scan with the standard Huffman tables.
     #[default]
     Baseline,
-    /// Baseline Optimized: one sequential scan with Huffman tables fitted to the image. Only at
-    /// 4:4:4 for now: a 4:2:0 (subsampled RGB) baseline scan keeps the standard tables, because
-    /// fitted tables make jpeg-encoder write one scan per component, which zune-jpeg 0.5.15 (our
-    /// decoder) reads back wrongly when chroma is subsampled (see `web::encode_jpeg_rgb8`).
+    /// Baseline Optimized: one sequential scan with Huffman tables fitted to the image.
     Optimized,
     /// Progressive: the image refines over several scans as it loads.
     Progressive,
@@ -243,11 +240,38 @@ pub use craft_dds::{DdsCompression, DdsOptions};
 /// the first one no longer than this ([`EncodeOptions::tiff_pyramid`]).
 pub const TIFF_PYRAMID_MIN: u32 = 64;
 
+/// The JPEG quantisation tables a caller wants written, each in the natural (row) order the
+/// Annex-K tables in `source_settings` are printed in: entry `y * 8 + x` is the coefficient in row
+/// `y`, column `x`. The writer lays them out in the zig-zag order T.81 asks for inside the DQT
+/// segment, and `source_settings`' reader hands them back in this same natural order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JpegQuantisationTables {
+    /// The luma table (DQT id 0).
+    pub luma: [u8; 64],
+    /// The chroma table (DQT id 1); a gray image uses only the luma table, and the writer still
+    /// emits an id-1 chroma DQT that nothing in the file refers to.
+    pub chroma: [u8; 64],
+}
+
+impl JpegQuantisationTables {
+    /// The two tables with every entry at least 1: a 0 would leave a coefficient unrecoverable, and
+    /// 255 is the most an 8-bit DQT entry holds, which a `u8` cannot pass.
+    #[must_use]
+    pub fn new(luma: [u8; 64], chroma: [u8; 64]) -> Self {
+        JpegQuantisationTables { luma: luma.map(|v| v.max(1)), chroma: chroma.map(|v| v.max(1)) }
+    }
+}
+
 /// Options for [`crate::encode`].
 #[derive(Debug, Clone)]
 pub struct EncodeOptions {
     /// JPEG quality 1..=100 (also AVIF quality when enabled).
     pub jpeg_quality: u8,
+    /// The JPEG quantisation tables to write, in place of the ones the writer scales from
+    /// [`Self::jpeg_quality`]. `None`, which every caller used before this option existed, keeps
+    /// the quality-scaled Annex-K / mozjpeg tables; what the quality still decides is the entropy
+    /// tables the writer picks.
+    pub jpeg_quantisation_tables: Option<JpegQuantisationTables>,
     /// JPEG 4:2:0 chroma subsampling (`false` = 4:4:4).
     pub jpeg_chroma_subsampling: bool,
     /// JPEG scan layout (baseline, baseline optimized or progressive).
@@ -261,7 +285,7 @@ pub struct EncodeOptions {
     /// Write an `sTER` chunk marking the image as a stereo pair (PNG Extensions 1.4.0, §3.6),
     /// so a stereo PNG keeps its mark when saved again (#6063).
     pub png_stereo: Option<PngStereo>,
-    /// WebP: lossless (VP8L, via `image-webp`) or lossy (our VP8 encoder, see
+    /// WebP: lossless (our VP8L encoder, see `codecs::vp8l`) or lossy (our VP8 encoder, see
     /// `codecs::vp8`) with [`Self::webp_quality`].
     pub webp_lossless: bool,
     /// Lossy WebP quality 0..=100 (the source application's scale; 75–85 is typical for photos).
@@ -285,7 +309,12 @@ pub struct EncodeOptions {
     pub dds: DdsOptions,
     /// Embed the ICC profile when the format supports it.
     pub embed_icc: bool,
-    /// Embed EXIF/XMP/DPI/text when the format supports it.
+    /// Embed EXIF, XMP and text when the format supports it. The resolution
+    /// ([`Metadata::dpi`](crate::Metadata::dpi)) is written whenever it is `Some` and the format
+    /// has a field for it (JPEG, PNG, TIFF), whatever this says; WebP, which only holds it in
+    /// EXIF, follows this flag. Clearing `meta.dpi` leaves out only that field: with this flag on,
+    /// the source EXIF and XMP are written with any resolution they record, and a TIFF's Photoshop
+    /// image resources (which can hold one) are written either way.
     pub embed_metadata: bool,
 }
 
@@ -293,6 +322,7 @@ impl Default for EncodeOptions {
     fn default() -> Self {
         EncodeOptions {
             jpeg_quality: 90,
+            jpeg_quantisation_tables: None,
             jpeg_chroma_subsampling: true,
             jpeg_format: JpegFormat::Baseline,
             jpeg_progressive_scans: None,
@@ -314,12 +344,72 @@ impl Default for EncodeOptions {
     }
 }
 
-/// A zero-filled buffer of `len` elements, allocated fallibly: an allocation failure becomes
+/// An empty buffer with room for `len` elements, allocated fallibly: an allocation failure becomes
 /// [`CodecError::LimitExceeded`] instead of aborting the process (which `catch_unwind` cannot
 /// stop).
-pub(crate) fn alloc_zeroed<T: Copy + Default>(len: usize) -> Result<Vec<T>, CodecError> {
+pub(crate) fn alloc_empty<T>(len: usize) -> Result<Vec<T>, CodecError> {
     let mut v = Vec::new();
-    v.try_reserve_exact(len).map_err(|_| CodecError::LimitExceeded(format!("cannot allocate {len} elements for the image")))?;
+    if !may_allocate() || v.try_reserve_exact(len).is_err() {
+        return Err(CodecError::LimitExceeded(format!("cannot allocate {len} elements for the image")));
+    }
+    Ok(v)
+}
+
+/// A zero-filled buffer of `len` elements, allocated as [`alloc_empty`] does.
+pub(crate) fn alloc_zeroed<T: Copy + Default>(len: usize) -> Result<Vec<T>, CodecError> {
+    let mut v = alloc_empty(len)?;
     v.resize(len, T::default());
     Ok(v)
+}
+
+/// Asked before each allocation of [`alloc_empty`] and each growth of an encoder's output; tests
+/// answer no to reach the error paths.
+#[cfg(not(test))]
+pub(crate) fn may_allocate() -> bool {
+    true
+}
+
+#[cfg(test)]
+pub(crate) use refusal::may_allocate;
+
+/// Lets a test refuse this thread's allocations after the first few.
+#[cfg(test)]
+pub(crate) mod refusal {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many more allocations this thread may make; `None` refuses none.
+        static ALLOWED: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn may_allocate() -> bool {
+        match ALLOWED.get() {
+            None => true,
+            Some(left) => {
+                ALLOWED.set(Some(left.saturating_sub(1)));
+                left > 0
+            }
+        }
+    }
+
+    /// Runs `f` with this thread's checked allocations refused after the first `allowed`.
+    pub(crate) fn after<R>(allowed: usize, f: impl FnOnce() -> R) -> R {
+        ALLOWED.set(Some(allowed));
+        let result = f();
+        ALLOWED.set(None);
+        result
+    }
+
+    /// How many checked allocations `f` makes before it succeeds. Every run that is refused one
+    /// must end in the error for a failed allocation.
+    pub(crate) fn count<R>(f: impl Fn() -> Result<R, crate::CodecError>) -> usize {
+        for allowed in 0..1000 {
+            match after(allowed, &f) {
+                Ok(_) => return allowed,
+                Err(crate::CodecError::LimitExceeded(m)) if m.starts_with("cannot allocate ") => {}
+                Err(e) => panic!("allocation {allowed} refused: {e:?}"),
+            }
+        }
+        panic!("still refused after 1000 allocations");
+    }
 }

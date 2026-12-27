@@ -32,6 +32,19 @@ fn word_codes_and_wildcards_compile() {
     assert_eq!(FindPattern::compile(&"a".repeat(2000), &FindOptions::default()).unwrap_err(), FindError::TooLong);
 }
 
+// An expression that can match a paragraph or section mark spans paragraphs, however it spells the mark (#6987).
+#[trial]
+fn an_expression_spans_paragraphs_when_it_can_match_a_mark() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    for query in [r"a\rb", r"\s", r"\x{1D}", "a\rb", r"\x0D", r"\u000D", r"[\x0D]", r"a[^b]c", r"\W", r"\D", r"\S", r"(?s).", r"\p{Cc}", "a.c"] {
+        assert!(compile(query, regex).spans_paragraphs(), "{query:?}");
+    }
+    for query in ["abc", r"\w+", r"[a-z]", r"\d", r"\bword\b", r"\r{0}"] {
+        assert!(!compile(query, regex).spans_paragraphs(), "{query:?}");
+    }
+    assert_eq!(compile(r"a[^b]c", regex).find_all(&format!("xa{PARAGRAPH_MARK}c"), 10), [span(1, 4)]);
+}
+
 // A page with more matches than the limit keeps `limit` of them and says so; setting the page again
 // without the signal clears it.
 

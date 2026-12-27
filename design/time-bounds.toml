@@ -1,0 +1,5 @@
+# craft-design-lint time-bounds baseline: wall-clock bounds in test code, counted per file.
+# `craft-design-lint time-bounds` fails when a file's count rises above its entry here.
+# When a fix removes a site, lower the file's count, and delete the file's table when it reaches 0.
+# Do not raise a count: fix the new bound, or mark a test whose purpose is timing with
+# `// time-bound: allow(<reason>)`.

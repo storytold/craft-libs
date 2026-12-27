@@ -16,6 +16,7 @@ use egui::{Key, Modifiers, Ui};
 
 use super::{
     FamilySet, FilterLayout, FontFilters, FontPicker, FontPickerKind, FontPickerSettings, FontScript, HostFontGroup, HostFontRow, MissingAdvice,
+    NameClick, SampleText,
 };
 use crate::Catalog;
 use crate::craft_font_catalog::{Limits, Source};
@@ -80,10 +81,13 @@ fn cjk_catalog() -> Arc<Catalog> {
 struct Extras<'a> {
     served: &'a [String],
     banner: Option<&'a str>,
+    /// The host's sample texts: the first shows in every row and the banner.
+    texts: &'a [SampleText<'a>],
     sets: &'a [FamilySet<'a>],
     scripts: &'a [FontScript],
     layout: FilterLayout,
     kind: FontPickerKind,
+    name_click: NameClick,
     actions: &'a [Label],
     shown_as: Option<&'a str>,
     advice: MissingAdvice,
@@ -96,10 +100,12 @@ fn show_with(ui: &mut Ui, data: &mut StoryData, init: Demo, catalog: &Arc<Catalo
         .settings(Bind::bound(settings))
         .filters(Bind::bound(filters))
         .served(extras.served)
+        .sample_texts(extras.texts)
         .sets(extras.sets)
         .scripts(extras.scripts)
         .filter_layout(extras.layout)
         .kind(extras.kind)
+        .name_click(extras.name_click)
         .actions(extras.actions)
         .advice(extras.advice)
         .host(extras.host);
@@ -164,6 +170,14 @@ fn font_picker_open_with_filters(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
     show_with(ui, data, demo("Inter", settings, FontFilters::default()), &styled_catalog(), &Extras::default())
 }
 
+/// The library list narrowed to the monospaced families: the summary names the filter, and the menu is as large as it
+/// is with every family listed.
+#[story(FontPicker<'static>, covers = [Open], drive = Drive::Custom(open_list))]
+fn font_picker_open_on_a_class(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let filters = FontFilters { class: Some(super::FontClass::Monospace), ..FontFilters::default() };
+    show_with(ui, data, demo("Inter", FontPickerSettings::default(), filters), &styled_catalog(), &Extras::default())
+}
+
 /// Opens the list and expands Inter through its row's expand request: focus stays in the field, whose caret keeps
 /// Left and Right. A disabled or read-only picker opens no list, and nothing expands.
 fn expand_inter(fixture: &mut Fixture) {
@@ -218,7 +232,8 @@ fn font_picker_banner_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(FontPicker<'static>, covers = [Open], drive = Drive::Custom(open_list))]
 fn font_picker_arabic_sample_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let settings = FontPickerSettings { preview: crate::picker::FontPreviewSize::Large, ..FontPickerSettings::default() };
-    let extras = Extras { banner: Some(ARABIC_SAMPLE_TEXT), ..Extras::default() };
+    let texts = [SampleText::new("arabic", "Arabic", ARABIC_SAMPLE_TEXT)];
+    let extras = Extras { texts: &texts, ..Extras::default() };
     show_with(ui, data, demo("Inter", settings, FontFilters::default()), &arabic_catalog(), &extras)
 }
 
@@ -232,10 +247,33 @@ fn font_picker_filter_chips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         FamilySet::new("document", "Document", &document),
         FamilySet::new("added", "Recently Added", &added).ordered().enabled(false).hint("No fonts were added recently"),
     ];
-    let scripts = [FontScript::Latin, FontScript::Japanese, FontScript::Thai];
+    let scripts = [FontScript::Latin, FontScript::Japanese, FontScript::Thai, FontScript::Devanagari, FontScript::Gujarati];
     let filters = FontFilters { sets: vec!["document".to_owned()], ..FontFilters::default() };
     let extras = Extras { sets: &sets, scripts: &scripts, layout: FilterLayout::Chips, ..Extras::default() };
     show_with(ui, data, demo("Hack", FontPickerSettings::default(), filters), &catalog(), &extras)
+}
+
+/// The `Toolbar` filter row over the dropdown of the host sets with a menu, on a set with a color.
+#[story(FontPicker<'static>, covers = [Open], drive = Drive::Custom(open_list))]
+fn font_picker_set_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (display, body) = (["Hack".to_owned(), "Ubuntu".to_owned()], ["Inter".to_owned()]);
+    let sets = [
+        FamilySet::new("starred", "Starred", &body).menu("Library"),
+        FamilySet::new("display", "Display", &display).menu("Library").section("Collections").series(0),
+        FamilySet::new("body", "Body", &body).menu("Library").section("Collections").series(1),
+        FamilySet::new("print", "Print", &body).menu("Library").section("Tags").series(2),
+    ];
+    let filters = FontFilters { sets: vec!["display".to_owned()], ..FontFilters::default() };
+    let extras = Extras { sets: &sets, ..Extras::default() };
+    show_with(ui, data, demo("Hack", FontPickerSettings::default(), filters), &catalog(), &extras)
+}
+
+/// The `Toolbar` filter row with the host's scripts: the Script select before Clear.
+#[story(FontPicker<'static>, covers = [Open], drive = Drive::Custom(open_list))]
+fn font_picker_toolbar_scripts(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let scripts = [FontScript::Latin, FontScript::Devanagari, FontScript::Gujarati, FontScript::Tamil];
+    let extras = Extras { scripts: &scripts, ..Extras::default() };
+    show_with(ui, data, demo("Inter", FontPickerSettings::default(), FontFilters::default()), &catalog(), &extras)
 }
 
 /// The "≈ family ✕" chip while Show Similar Fonts is on, and the Show Similar part on each row.
@@ -252,7 +290,8 @@ fn font_picker_filter_chips_similar(ui: &mut Ui, data: &mut StoryData) -> StoryO
 #[story(FontPicker<'static>, covers = [Open], drive = Drive::Custom(open_list))]
 fn font_picker_cjk_sample_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let settings = FontPickerSettings { preview: crate::picker::FontPreviewSize::Large, ..FontPickerSettings::default() };
-    let extras = Extras { banner: Some(CJK_SAMPLE_TEXT), ..Extras::default() };
+    let texts = [SampleText::new("chinese", "Chinese", CJK_SAMPLE_TEXT)];
+    let extras = Extras { texts: &texts, ..Extras::default() };
     show_with(ui, data, demo("Noto Sans CJK SC", settings, FontFilters::default()), &cjk_catalog(), &extras)
 }
 
@@ -271,6 +310,14 @@ fn recents(recent: &[&str]) -> FontPickerSettings {
 #[story(FontPicker<'static>, covers = [], drive = Drive::Never)]
 fn font_picker_plain(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let extras = Extras { kind: FontPickerKind::Plain, ..Extras::default() };
+    show_with(ui, data, demo("Ubuntu", recents(&["Hack"]), FontFilters::default()), &catalog(), &extras)
+}
+
+/// A plain box that opens its list on a click on the name (a slide editor's font box); the name is selected, so typing
+/// replaces it.
+#[story(FontPicker<'static>, covers = [])]
+fn font_picker_plain_opens_on_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let extras = Extras { kind: FontPickerKind::Plain, name_click: NameClick::OpensList, ..Extras::default() };
     show_with(ui, data, demo("Ubuntu", recents(&["Hack"]), FontFilters::default()), &catalog(), &extras)
 }
 

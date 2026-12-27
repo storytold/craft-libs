@@ -1,11 +1,14 @@
 //! `JobQueue` and `ManualJobs`: order, replacement, one job per key, cancellation, wakes and
 //! inline runs. Every test drives lanes with `ManualJobs` (or `lanes: 0`), so nothing depends on
-//! thread timing.
+//! thread timing. The tests of `Cancel::wait` block a second thread and hand off over channels.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, TryRecvError};
+use std::thread;
+use std::time::Duration;
 
-use crate::queue::{Cancel, Finished, JobQueue, Priority, QueueOptions, QueueOrder};
+use crate::queue::{BEFORE_LOCK, Cancel, Finished, JobQueue, Priority, QueueOptions, QueueOrder};
 use crate::{ManualJobs, Wake};
 
 fn queue(lanes: usize) -> (JobQueue<&'static str, &'static str>, Arc<ManualJobs>, Arc<AtomicUsize>) {
@@ -37,7 +40,22 @@ fn drain(queue: &JobQueue<&'static str, &'static str>) -> Vec<&'static str> {
     std::iter::from_fn(|| queue.try_recv()).map(|Finished { result, .. }| result).collect()
 }
 
-// A second submit for a waiting key runs only the second job; the first never runs.
+/// A second submit for a waiting key runs only the second job; the first never runs.
+#[test]
+fn a_second_submit_for_a_waiting_key_replaces_the_first() {
+    let (queue, jobs, _) = queue(1);
+    let stale_runs = Arc::new(AtomicUsize::new(0));
+    let ran = stale_runs.clone();
+    queue.submit("preview", Priority::VISIBLE, move |_| {
+        ran.fetch_add(1, Ordering::Relaxed);
+        "stale"
+    });
+    let newest = "newest";
+    queue.submit("preview", Priority::VISIBLE, move |_| newest);
+    jobs.run_all();
+    assert_eq!(drain(&queue), [newest], "only the replacement result arrives");
+    assert_eq!(stale_runs.load(Ordering::Relaxed), 0, "the replaced job never renders");
+}
 
 // With two lanes: a key's second job waits until its first ends, while another key's job runs.
 #[test]
@@ -81,6 +99,62 @@ fn queue_dropped_keys_are_cancelled() {
     assert!(drain(&queue).is_empty());
     assert_eq!(wakes.load(Ordering::Relaxed), 0);
     assert!(!queue.contains(&"waiting") && !queue.contains(&"running"));
+}
+
+// `wait_timeout` reads the flag, a clone shares it, and `wait` returns at once on a set flag.
+#[test]
+fn cancel_wait_timeout_reports_the_flag() {
+    let cancel = Cancel::new();
+    let shared = cancel.clone();
+    assert!(!cancel.wait_timeout(Duration::ZERO));
+    shared.cancel();
+    assert!(cancel.is_cancelled());
+    assert!(cancel.wait_timeout(Duration::ZERO));
+    cancel.wait();
+}
+
+// A thread blocked in `wait` returns once another thread cancels. The 60-second bound only fails
+// the test when the wake never comes.
+#[test]
+fn cancel_wait_returns_once_another_thread_cancels() {
+    let cancel = Cancel::new();
+    let (started, has_started) = mpsc::channel();
+    let (returned, has_returned) = mpsc::channel();
+    let waiter = {
+        let cancel = cancel.clone();
+        thread::spawn(move || {
+            let _ = started.send(());
+            cancel.wait();
+            let _ = returned.send(());
+        })
+    };
+    has_started.recv().expect("the waiter starts");
+    assert_eq!(has_returned.try_recv(), Err(TryRecvError::Empty), "wait returned before the cancel");
+    cancel.cancel();
+    has_returned.recv_timeout(Duration::from_secs(60)).expect("wait returns after the cancel");
+    waiter.join().expect("the waiter ends");
+}
+
+// A running job blocked in `wait` ends when the queue drops its key, and its result never arrives.
+#[test]
+fn a_job_waiting_on_its_cancel_ends_when_its_key_is_dropped() {
+    let (queue, jobs, wakes) = queue(1);
+    let (started, has_started) = mpsc::channel();
+    queue.submit("running", Priority::VISIBLE, move |cancel: &Cancel| {
+        let _ = started.send(());
+        cancel.wait();
+        "running"
+    });
+    let (ran, has_run) = mpsc::channel();
+    let lane = thread::spawn(move || {
+        let _ = ran.send(jobs.run_all());
+    });
+    has_started.recv().expect("the job starts");
+    assert_eq!(queue.reprioritize(|_, _| None), ["running"]);
+    assert_eq!(has_run.recv_timeout(Duration::from_secs(60)), Ok(1), "the job ends after the cancel");
+    lane.join().expect("the lane ends");
+    assert!(drain(&queue).is_empty());
+    assert_eq!(wakes.load(Ordering::Relaxed), 0);
 }
 
 // The wake is called once per finished job, never for a dropped or cancelled one.
@@ -130,6 +204,53 @@ fn queue_finish_runs_the_waiting_jobs_inline() {
     let mut done = drain(&queue);
     done.sort_unstable();
     assert_eq!(done, ["a", "b"], "each job ran once");
+}
+
+/// A key equal to every other one, which says on its channel that it was compared.
+#[derive(Clone)]
+struct Compared(mpsc::Sender<()>);
+
+impl PartialEq for Compared {
+    fn eq(&self, _: &Self) -> bool {
+        let _ = self.0.send(());
+        true
+    }
+}
+
+impl Eq for Compared {}
+
+impl std::hash::Hash for Compared {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
+}
+
+// A key's next job waits while its first runs on a lane. When the first ends right after `finish` found nothing it
+// could start, `finish` still runs the waiting job instead of reporting the queue unfinished. The first job ends once
+// `finish` has compared the two keys, and the lane has ended before `finish` takes the queue's lock again.
+#[test]
+fn queue_finish_runs_the_job_that_waits_behind_a_lane_ending_meanwhile() {
+    let jobs = Arc::new(ManualJobs::new());
+    let queue = JobQueue::new(jobs.clone(), Wake::none(), QueueOptions { lanes: 1, name: "test", ..QueueOptions::default() });
+    let (compared, has_compared) = mpsc::channel();
+    let (started, has_started) = mpsc::channel();
+    queue.submit(Compared(compared.clone()), Priority::VISIBLE, move |_| {
+        let _ = started.send(());
+        let _ = has_compared.recv();
+        "first"
+    });
+    let mut lane = Some(thread::spawn(move || jobs.run_next()));
+    has_started.recv().expect("the first job starts");
+    queue.submit(Compared(compared), Priority::VISIBLE, |_| "next");
+    let mut locks = 0;
+    BEFORE_LOCK.set(Some(Box::new(move || {
+        locks += 1;
+        if locks == 2 {
+            assert!(lane.take().is_some_and(|lane| lane.join().is_ok()), "the lane ends");
+        }
+    })));
+    let finished = queue.finish(Duration::MAX);
+    BEFORE_LOCK.set(None);
+    assert!(finished, "nothing is left waiting or running");
+    assert_eq!(std::iter::from_fn(|| queue.try_recv()).map(|done| done.result).collect::<Vec<_>>(), ["first", "next"]);
 }
 
 // Among equal priorities `OldestFirst` runs jobs in arrival order and the default runs the newest first; a tie rule

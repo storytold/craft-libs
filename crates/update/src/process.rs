@@ -69,8 +69,10 @@ pub enum HelperFailure {
         /// Why it failed: its error output, else its exit status.
         reason: String,
     },
-    /// The helper gave no answer: it couldn't be started or read, a signal stopped it, or it ran
-    /// past its time limit.
+    /// The helper gave no answer because the system has no program by its name.
+    Missing(String),
+    /// The helper gave no answer for another reason: it couldn't be started or read, a signal
+    /// stopped it, or it ran past its time limit.
     Unfinished(String),
 }
 
@@ -78,7 +80,7 @@ impl HelperFailure {
     /// The reason in words, as [`run`] reports it.
     pub fn into_reason(self) -> String {
         match self {
-            Self::Exited { reason, .. } | Self::Unfinished(reason) => reason,
+            Self::Exited { reason, .. } | Self::Missing(reason) | Self::Unfinished(reason) => reason,
         }
     }
 }
@@ -130,12 +132,13 @@ fn run_command_until(
     timeout: Duration,
     mut keep_waiting: impl FnMut(Pending) -> bool,
 ) -> Result<String, HelperFailure> {
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| HelperFailure::Unfinished(format!("couldn't start {program} ({e})")))?;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| {
+        let reason = format!("couldn't start {program} ({e})");
+        // Without `PATH` the system searches folders of its own, so the lookup here says nothing.
+        let maybe_on_path = |name: &OsStr| std::env::var_os("PATH").is_none() || which_on_path(name).is_some();
+        let missing = isnt_installed(cmd.get_program(), e.kind(), maybe_on_path);
+        if missing { HelperFailure::Missing(reason) } else { HelperFailure::Unfinished(reason) }
+    })?;
     // Read both pipes while it runs, so a chatty helper can't block on a full one.
     let readers = read_all(child.stdout.take()).and_then(|stdout| Ok((stdout, read_all(child.stderr.take())?)));
     let (stdout, stderr) = match readers {
@@ -176,6 +179,14 @@ fn run_command_until(
         Some(code) => HelperFailure::Exited { code, reason },
         None => HelperFailure::Unfinished(reason),
     })
+}
+
+/// Whether starting `program` failed with `error` because the system doesn't have it. On Unix a
+/// name looked up on `PATH` fails with another error than "not found" when a `PATH` entry can't be
+/// searched, so `on_path` then says whether any entry has the program.
+fn isnt_installed(program: &OsStr, error: std::io::ErrorKind, on_path: impl FnOnce(&OsStr) -> bool) -> bool {
+    let bare_name = Path::new(program).file_name() == Some(program);
+    error == std::io::ErrorKind::NotFound || cfg!(unix) && bare_name && !on_path(program)
 }
 
 /// Captures at most 8 MB of a child's pipe and drains the rest on its own thread.
@@ -309,7 +320,8 @@ pub fn is_flatpak_available() -> bool {
     }
 }
 
-fn which_on_path(name: &str) -> Option<std::path::PathBuf> {
+fn which_on_path(name: impl AsRef<Path>) -> Option<std::path::PathBuf> {
+    let name = name.as_ref();
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
 }
@@ -460,38 +472,57 @@ fn explorer_select_arg(path: &Path) -> Option<std::ffi::OsString> {
 }
 
 /// Whether a process started from inside `path` (an exe, an AppImage, or a `.app`) is running.
+/// A check that gets no answer counts as "not running"; before changing the app's files, ask
+/// [`running`] instead. Both can wait 30 seconds for the answer.
 pub fn is_running(path: &Path) -> bool {
     running(path).unwrap_or(false)
 }
 
+/// How long [`running`] waits for the system's list of processes. An update or removal is refused
+/// when this passes, so it leaves room for a busy computer.
+const RUNNING_CHECK_LIMIT: Duration = Duration::from_secs(30);
+
 /// Whether a process started from inside `path` (an exe, an AppImage, or a `.app`) is running.
-/// On macOS, `Err` gives the reason the check got no answer. On other systems a check that gets
-/// no answer counts as "not running", since `pgrep` isn't installed on every Linux system.
+/// `Err` gives the reason the check got no answer, such as a program that failed or ran past its
+/// time limit. Except on macOS, a system without the program that lists its processes counts as
+/// "not running", since `pgrep` isn't installed on every Linux system.
 pub fn running(path: &Path) -> Result<bool, String> {
-    if cfg!(target_os = "macos") {
-        let p = path.to_str().ok_or("unusual characters in the app's path")?;
-        return pgrep_answer(run_detailed("/usr/bin/pgrep", &["-f", "--", &pgrep_pattern(p)], Duration::from_secs(30)));
-    }
+    running_with(path, run_command_detailed)
+}
+
+/// [`running`], with `run` running the program that lists the processes. Tests pass stand-ins.
+fn running_with(path: &Path, run: impl FnOnce(Command, &str, Duration) -> Result<String, HelperFailure>) -> Result<bool, String> {
     if cfg!(windows) {
         let Some(name) = path.file_name().and_then(OsStr::to_str) else { return Ok(false) };
         let filter = format!("IMAGENAME eq {name}");
         let Ok(tasklist) = windows_system_program(r"System32\tasklist.exe") else { return Ok(false) };
         let mut cmd = command(tasklist);
         cmd.args(["/FI", &filter, "/NH", "/FO", "CSV"]);
-        Ok(run_command(cmd, "tasklist", Duration::from_secs(5)).ok().is_some_and(|out| out.to_ascii_lowercase().contains(&name.to_ascii_lowercase())))
+        return match run(cmd, "tasklist", RUNNING_CHECK_LIMIT) {
+            Ok(out) => Ok(out.to_ascii_lowercase().contains(&name.to_ascii_lowercase())),
+            Err(HelperFailure::Missing(_)) => Ok(false),
+            Err(failure) => Err(failure.into_reason()),
+        };
+    }
+    let pattern = pgrep_pattern(path.to_str().ok_or("unusual characters in the app's path")?);
+    let (program, host_args): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("/usr/bin/pgrep", &[])
+    } else if in_sandbox() {
+        // Exits 1 both when `pgrep` finds nothing and when the host has no `pgrep`.
+        ("flatpak-spawn", &["--host", "pgrep"])
     } else {
-        let Some(p) = path.to_str() else { return Ok(false) };
-        let pattern = pgrep_pattern(p);
-        // pgrep exits 0 when something matches; it never matches itself.
-        Ok(if in_sandbox() {
-            capture("flatpak-spawn", &["--host", "pgrep", "-f", "--", &pattern], Duration::from_secs(5)).is_some()
-        } else {
-            capture("pgrep", &["-f", "--", &pattern], Duration::from_secs(5)).is_some()
-        })
+        ("pgrep", &[])
+    };
+    let mut cmd = command(program);
+    cmd.args(host_args).args(["-f", "--", &pattern]);
+    match run(cmd, program, RUNNING_CHECK_LIMIT) {
+        Err(HelperFailure::Missing(_)) if !cfg!(target_os = "macos") => Ok(false),
+        output => pgrep_answer(output),
     }
 }
 
-/// What a `pgrep` run says: exit 0 is a match and exit 1 is no match. Anything else gave no answer.
+/// What a `pgrep` run says: exit 0 is a match and exit 1 is no match. Anything else gave no
+/// answer. `pgrep` never matches itself.
 fn pgrep_answer(output: Result<String, HelperFailure>) -> Result<bool, String> {
     match output {
         Ok(_) => Ok(true),
@@ -601,11 +632,65 @@ pub(crate) mod run_tests {
         let timed_out = run_command_detailed(cmd, "the helper", Duration::ZERO);
         let not_found = run_detailed("/nonexistent/helper", &[], NO_LIMIT);
         let killed = run_detailed("/bin/sh", &["-c", "kill -9 $$"], NO_LIMIT);
-        for unfinished in [timed_out, not_found, killed] {
+        assert!(matches!(not_found, Err(HelperFailure::Missing(_))), "{not_found:?}");
+        // This folder is there, but it isn't a program.
+        let not_startable = run_detailed("/", &[], NO_LIMIT);
+        for unfinished in [timed_out, not_startable, killed] {
             assert!(matches!(unfinished, Err(HelperFailure::Unfinished(_))), "{unfinished:?}");
         }
         let exited = run_detailed("/bin/sh", &["-c", "echo it failed >&2; exit 3"], NO_LIMIT);
         assert_eq!(exited, Err(HelperFailure::Exited { code: 3, reason: "it failed".into() }));
+    }
+
+    /// A `PATH` entry that can't be searched hides "not found" behind another error.
+    #[cfg(unix)]
+    #[craft_ui::testing::trial]
+    fn a_program_on_no_path_entry_isnt_installed_whatever_the_error() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied, StaleNetworkFileHandle};
+        let bare = OsStr::new("pgrep");
+        assert!(isnt_installed(bare, NotFound, |_| panic!("the error already says so")));
+        for hidden in [PermissionDenied, StaleNetworkFileHandle] {
+            assert!(isnt_installed(bare, hidden, |_| false), "{hidden:?}");
+            assert!(!isnt_installed(bare, hidden, |_| true), "{hidden:?} from a program that is there");
+        }
+        // A full path isn't looked up on `PATH`, so nothing says the program isn't there.
+        assert!(!isnt_installed(OsStr::new("/usr/bin/pgrep"), PermissionDenied, |_| false));
+    }
+
+    /// An update replaces the app's files after the answer "not running", so a check that timed out
+    /// or failed must not give it.
+    #[craft_ui::testing::trial]
+    fn a_running_check_that_times_out_or_fails_is_not_an_answer() {
+        let app = Path::new("PhotoCraft.AppImage");
+        let timed_out = "it didn't finish";
+        assert_eq!(running_with(app, |_, _, _| Err(HelperFailure::Unfinished(timed_out.into()))), Err(timed_out.into()));
+        let refused = HelperFailure::Exited { code: 2, reason: "it was refused".into() };
+        assert_eq!(running_with(app, |_, _, _| Err(refused)), Err("it was refused".into()));
+    }
+
+    /// Some Linux systems have no `pgrep`, and their apps must still update.
+    #[craft_ui::testing::trial]
+    fn a_missing_process_lister_counts_as_not_running_except_on_macos() {
+        let missing = || HelperFailure::Missing("couldn't start it".into());
+        let answer = running_with(Path::new("PhotoCraft.AppImage"), |_, _, _| Err(missing()));
+        assert_eq!(answer, if cfg!(target_os = "macos") { Err(missing().into_reason()) } else { Ok(false) });
+    }
+
+    /// The answers of a process lister that finished: `tasklist` lists the match or says there is
+    /// none, and `pgrep` exits 0 or 1.
+    #[craft_ui::testing::trial]
+    fn a_finished_running_check_gives_the_listers_answer() {
+        let app = Path::new("PhotoCraft.AppImage");
+        let found = running_with(app, |_, _, _| Ok("\"photocraft.appimage\",\"4242\",\"Console\",\"1\",\"90,000 K\"\r\n".into()));
+        assert_eq!(found, Ok(true));
+        let none = running_with(app, |_, _, _| {
+            if cfg!(windows) {
+                Ok("INFO: No tasks are running which match the specified criteria.\r\n".into())
+            } else {
+                Err(HelperFailure::Exited { code: 1, reason: "pgrep failed (exit status: 1)".into() })
+            }
+        });
+        assert_eq!(none, Ok(false));
     }
 
     /// When no thread can be started to wait for a process, the process is not started and the
@@ -727,19 +812,36 @@ pub(crate) mod inherited_pipe_tests {
 
 /// Runs a helper while polling cancellation and draining its bounded output.
 #[cfg(target_os = "linux")]
-pub(crate) fn cancellable_output(mut cmd: Command, check: impl Fn() -> Result<(), String>) -> Result<std::process::Output, String> {
+pub(crate) fn cancellable_output(cmd: Command, check: impl Fn() -> Result<(), String>) -> Result<std::process::Output, String> {
+    let (mut helper_start, mut output_start) = (None, None);
+    cancellable_output_until(cmd, check, move |pending| {
+        let (start, limit) = match pending {
+            Pending::Helper => (*helper_start.get_or_insert_with(Instant::now), Duration::from_secs(60 * 60)),
+            Pending::Output => (*output_start.get_or_insert_with(Instant::now), Duration::from_secs(5)),
+        };
+        let more = within(start, Instant::now(), limit);
+        if more {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        more
+    })
+}
+
+/// [`cancellable_output`], asking `keep_waiting` each time the run finds the helper or its output
+/// unfinished. `keep_waiting` returns `false` when the time limit for the helper (one hour) or for
+/// its output to close after it exits (five seconds) has passed.
+#[cfg(target_os = "linux")]
+fn cancellable_output_until(
+    mut cmd: Command,
+    check: impl Fn() -> Result<(), String>,
+    mut keep_waiting: impl FnMut(Pending) -> bool,
+) -> Result<std::process::Output, String> {
     check()?;
     let mut child =
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("couldn't run flatpak ({e})"))?;
     let stdout = read_all(child.stdout.take()).map_err(|e| format!("couldn't read flatpak output ({e})"))?;
     let stderr = read_all(child.stderr.take()).map_err(|e| format!("couldn't read flatpak output ({e})"))?;
-    let started = Instant::now();
     let status = loop {
-        if started.elapsed() >= Duration::from_secs(60 * 60) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Flatpak did not finish within one hour".into());
-        }
         if let Err(e) = check() {
             let _ = child.kill();
             let _ = child.wait();
@@ -747,7 +849,12 @@ pub(crate) fn cancellable_output(mut cmd: Command, check: impl Fn() -> Result<()
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) if keep_waiting(Pending::Helper) => {}
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Flatpak did not finish within one hour".into());
+            }
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -755,13 +862,11 @@ pub(crate) fn cancellable_output(mut cmd: Command, check: impl Fn() -> Result<()
             }
         }
     };
-    let deadline = Instant::now();
     while !stdout.is_finished() || !stderr.is_finished() {
         check()?;
-        if deadline.elapsed() > Duration::from_secs(5) {
+        if !keep_waiting(Pending::Output) {
             return Err("Flatpak output did not close after completion".into());
         }
-        std::thread::sleep(Duration::from_millis(25));
     }
     Ok(std::process::Output { status, stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() })
 }
@@ -770,28 +875,71 @@ pub(crate) fn cancellable_output(mut cmd: Command, check: impl Fn() -> Result<()
 #[cfg(target_os = "linux")]
 pub(crate) mod update_cancel_tests {
     use super::*;
+    use craft_testkit::deadline::with_deadline;
     use craft_ui::testing::trial;
 
+    /// Stops a broken test: a run that waits for a helper that never exits on its own, or for
+    /// output that a descendant never closes.
+    const HANG_GUARD: Duration = Duration::from_secs(60);
+
+    /// The first check runs before the helper starts, and the second finds it running. The helper
+    /// never exits on its own, so the run returns only by stopping it.
     #[trial]
     fn cancels_a_running_helper_promptly() {
-        let mut cmd = command("sleep");
-        cmd.arg("30");
-        let start = Instant::now();
-        let result = cancellable_output(cmd, || if start.elapsed() >= Duration::from_millis(100) { Err("cancelled".into()) } else { Ok(()) });
-        assert_eq!(result.unwrap_err(), "cancelled");
-        assert!(start.elapsed() < Duration::from_secs(5));
+        with_deadline(HANG_GUARD, "a canceled helper run", || {
+            let mut cmd = command("sleep");
+            cmd.arg("86400");
+            let checks = std::cell::Cell::new(0);
+            let result = cancellable_output(cmd, || {
+                checks.set(checks.get() + 1);
+                if checks.get() >= 2 { Err("cancelled".into()) } else { Ok(()) }
+            });
+            assert_eq!(result.unwrap_err(), "cancelled");
+            assert_eq!(checks.get(), 2, "the run kept checking after it was canceled");
+        });
     }
 
-    /// A descendant that outlives the helper keeps the pipes open; the caller gets an error at
-    /// the deadline instead of waiting for it.
+    /// Stops the process whose id the file at this path holds, when dropped.
+    struct Descendant(std::path::PathBuf);
+
+    impl Drop for Descendant {
+        fn drop(&mut self) {
+            if let Ok(pid) = std::fs::read_to_string(&self.0) {
+                let _ = command("kill").arg(pid.trim()).status();
+            }
+        }
+    }
+
+    /// A descendant that outlives the helper keeps the pipes open; the caller gets an error when
+    /// the time limit for the output passes instead of waiting for the descendant.
     #[trial]
     fn output_held_open_by_a_descendant_fails_at_the_deadline() {
-        let mut cmd = command("sh");
-        cmd.args(["-c", "sleep 8 &"]);
-        let start = Instant::now();
-        let err = cancellable_output(cmd, || Ok(())).expect_err("a descendant holding the pipes should time out");
-        assert!(err.contains("did not close after completion"), "{err}");
-        assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+        with_deadline(HANG_GUARD, "a run whose output a descendant holds open", || {
+            let dir = tempfile::tempdir().unwrap();
+            let descendant = Descendant(dir.path().join("descendant"));
+            let mut cmd = command("sh");
+            cmd.args(["-c", "sleep 86400 & echo $! > \"$1\"", "sh"]).arg(&descendant.0);
+            let mut output_asked = false;
+            let result = cancellable_output_until(
+                cmd,
+                || Ok(()),
+                |pending| match pending {
+                    Pending::Helper => {
+                        std::thread::yield_now();
+                        true
+                    }
+                    // The helper has exited and the descendant holds its pipes: the time limit passes.
+                    Pending::Output => {
+                        assert!(!output_asked, "the run kept waiting after its time limit passed");
+                        output_asked = true;
+                        false
+                    }
+                },
+            );
+            let err = result.expect_err("a descendant holding the pipes should time out");
+            assert!(err.contains("did not close after completion"), "{err}");
+            assert!(output_asked, "the run didn't wait for the output");
+        });
     }
 
     #[trial]

@@ -74,6 +74,39 @@ fn a_thinned_grid_doubles_its_step_until_it_fits_and_a_hiding_one_draws_nothing(
     assert!(majors(&grid(GridCrowding::Thin), 1e-12).is_empty(), "a grid that needs more than 32 doublings draws nothing");
 }
 
+/// A dense grid keeps its spacing zoomed out, where a thinned one doubles it, until its lines would come closer than a
+/// screen point.
+#[trial]
+fn a_dense_grid_keeps_its_spacing_down_to_a_screen_point() {
+    const STEP: f64 = 6.0;
+    let grid = |crowding| CanvasGrid::new("Grid").spacing((STEP, STEP).into()).crowding(crowding);
+    // At 25 % the step is a point and a half: under the six-point minimum, over one point.
+    let dense = majors(&grid(GridCrowding::Dense), 0.25);
+    assert!(dense.len() >= 2, "a dense grid draws at 25 %");
+    assert!(dense.windows(2).all(|pair| pair[1] - pair[0] == STEP), "the dense lines stay one spacing apart");
+    let thin = majors(&grid(GridCrowding::Thin), 0.25);
+    assert!(thin[1] - thin[0] > dense[1] - dense[0], "the thinned grid is coarser where the dense one keeps its step");
+    assert!(majors(&grid(GridCrowding::Dense), 0.1).is_empty(), "under a point apart, a dense grid draws nothing");
+}
+
+#[trial]
+fn grid_step_follows_spacing_and_rejects_unusable_values() {
+    const STEP: f64 = 72.0;
+    let grid = |step: f64| CanvasGrid::new("Grid").spacing((step, step).into()).crowding(GridCrowding::Thin);
+    let lines = majors(&grid(STEP), 0.5);
+    assert!(lines.len() >= 2, "a 72 point grid at 50 % draws: {lines:?}");
+    assert!(lines.windows(2).all(|pair| pair[1] - pair[0] == STEP), "the lines are one spacing apart: {lines:?}");
+    assert!(lines.iter().all(|at| at.rem_euclid(STEP) == 0.0), "the lines lie on multiples of the spacing: {lines:?}");
+    for step in [0.0, -STEP, f64::NAN, f64::INFINITY] {
+        assert!(majors(&grid(step), 1.0).is_empty(), "a {step} point spacing draws nothing");
+    }
+    for zoom in [0.0, -1.0, f64::NAN] {
+        assert!(majors(&grid(STEP), zoom).is_empty(), "a zoom of {zoom} draws nothing");
+    }
+    // A negative spacing seen through a negative zoom multiplies to a usable screen step; it is still not a grid.
+    assert!(majors(&grid(-STEP), -1.0).is_empty(), "a negative spacing at a negative zoom draws nothing");
+}
+
 #[trial]
 fn the_grid_colour_follows_the_pixel_below() {
     let grey = |v: f32, alpha: f32| [v, v, v, alpha];
@@ -123,4 +156,39 @@ fn a_grid_shown_before_a_picture_lies_under_it_and_one_without_the_flag_lies_ove
     let (over_before, over_after) = shapes_around_the_picture(false);
     assert!(under_before > over_before, "the flagged grid's lines come before the picture: {under_before} against {over_before}");
     assert!(under_after < over_after, "the grid without the flag comes after it: {under_after} against {over_after}");
+}
+
+/// A grid without bounds runs across the whole view, past the edges of the document it lies over, turned or not: its
+/// extent holds every screen corner's document point, and its majors reach within a step of each visible edge on both
+/// sides of the document. Given the document as bounds, it stops at the document.
+#[trial]
+fn a_grid_without_bounds_covers_the_whole_view_beyond_the_document() {
+    const STEP: f64 = 5.0;
+    let document = craft_behavior::kurbo::Rect::new(0.0, 0.0, 40.0, 30.0);
+    for rotation in [0.0, 30.0] {
+        let mut view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)), Point::new(20.0, 15.0), 4.0);
+        view.rotation = rotation;
+        let space = CanvasSpace::new(view, 1.0);
+        let lines = CanvasGrid::new("Grid").spacing((STEP, STEP).into()).lines(&space);
+        let extent = lines.extent.expect("a grid over a shown view draws");
+        let r = view.rect;
+        for corner in [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()] {
+            let at = view.to_doc(corner);
+            assert!(
+                extent.inflate(1e-6, 1e-6).contains(at),
+                "at {rotation} degrees the screen corner {corner:?} ({at:?}) lies inside the grid's extent {extent:?}"
+            );
+        }
+        let visible = view.visible();
+        for (axis, lo, hi, doc_lo, doc_hi) in
+            [(&lines.x.major, visible.x0, visible.x1, document.x0, document.x1), (&lines.y.major, visible.y0, visible.y1, document.y0, document.y1)]
+        {
+            let (first, last) = (axis.iter().copied().fold(f64::INFINITY, f64::min), axis.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+            assert!(first <= lo + STEP && last >= hi - STEP, "at {rotation} degrees the majors {first}..{last} reach the visible {lo}..{hi}");
+            assert!(first < doc_lo && last > doc_hi, "at {rotation} degrees the majors {first}..{last} run past the document {doc_lo}..{doc_hi}");
+        }
+        let bounded = CanvasGrid::new("Grid").spacing((STEP, STEP).into()).bounds(document).lines(&space);
+        let inside = bounded.extent.expect("a document inside the view draws");
+        assert!(inside.area() < extent.area(), "the document bounds stop the grid at the document: {inside:?} against {extent:?}");
+    }
 }

@@ -4,6 +4,7 @@ mod adorn;
 pub(crate) mod alt_text;
 pub(crate) mod chips;
 mod completions;
+pub(crate) mod detail_text;
 pub(crate) mod hex;
 pub(crate) mod linked;
 pub(crate) mod number;
@@ -16,15 +17,17 @@ pub(crate) mod zoom_field;
 pub use adorn::{Adornment, Placed, place, reserve};
 pub use alt_text::{AltText, AltTextField, AltTextFieldStyle, AltTextWords};
 pub use chips::{ChipCodec, ChipField, ChipFieldOutput, ChipFieldStyle, ChipWords, PartialChips};
-pub use hex::{HexCodec, HexField};
+pub use detail_text::{DetailText, DetailTextStyle};
+pub use hex::{HexCodec, HexField, HexPrefix, HexShorthand};
 pub use linked::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout, LinkedOutput, LinkedWords, follow_equal, follow_ratio, link_toggle};
 pub use number::{
-    NamedOr, NumberField, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision, NumberStepper, NumberStyle, NumberValue, RangeAlert,
+    NamedOr, NumberEnter, NumberFace, NumberField, NumberFit, NumberFormat, NumberKeys, NumberLook, NumberName, NumberOutput, NumberPick,
+    NumberPrecision, NumberStepper, NumberStyle, NumberValue, NumberWheelSteps, PopupSliderEscape, PopupSliderPlace, PresetClick, RangeAlert,
     StepArrows, UnitPlacement,
 };
 pub use selectable_text::{SelectableStyle, SelectableText};
 pub use text_field::TextField;
-pub use word_run::{RunWord, WordRun, WordRunOutput, WordRunStyle, WordState};
+pub use word_run::{RunWord, WordRange, WordRun, WordRunOutput, WordRunStyle, WordState};
 pub use words::TextWords;
 pub use zoom_field::{InvalidZoom, ZoomField, ZoomFieldOutput, ZoomScale};
 
@@ -34,6 +37,8 @@ use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceLook};
 use craft_behavior::{Insets, Metrics, PartKey};
 use craft_theme::{ControlSize, Stateful, States};
 use egui::Vec2;
+
+pub use craft_ui_contract::style::FieldLook;
 
 /// The style of a text field: padding and minimum size from the control metrics, and the sizes of the adornments
 /// a field draws beside its text (`adorn::place`).
@@ -66,7 +71,7 @@ impl FieldStyle {
         let metrics = Metrics::new()
             .padding(Insets::horizontal(control.pad_x))
             .gap(control.gap)
-            .min_size(Vec2::new(cx.tokens.size.length.short, control.height))
+            .min_size(Vec2::new(cx.tokens.size.length.short, crate::buttons::row_height(cx, control.height)))
             .ideal_width(control.field)
             // Where a row shrinks it, a field narrows to its padding and one glyph; what it shows there (an
             // ellipsis, its adornments) its content measure adds.
@@ -75,6 +80,36 @@ impl FieldStyle {
         let off = cx.color(cx.tokens.color.text.disabled);
         let glyph = IconLook::new(control.icon, Stateful::new(ink).off(States::new(ink, ink, ink, off)));
         FieldStyle { surface: cx.field(), metrics, glyph, button: cx.control_of(ControlSize::Sm).height }
+    }
+
+    /// The style with its glyph adornments `side` points square: a select's mark at the icon size.
+    #[must_use]
+    pub(crate) fn glyph_side(mut self, side: f32) -> FieldStyle {
+        self.glyph.side = side;
+        self
+    }
+
+    /// The style for `look`: `Inline` takes [`StyleCx::inline_field`]'s surface (its hover by the app's
+    /// [`InlineHover`](crate::style::InlineHover)), and in a rack of dense rows ([`ControlPlace::Rack`]) it stands as
+    /// its text does, a body line and `space.gap.tight` high and its text half that gap in from each side, as a rack's
+    /// buttons stand a caption line high. `Quiet` uses the bar background and a quieter edge until focus.
+    ///
+    /// [`ControlPlace::Rack`]: crate::buttons::ControlPlace::Rack
+    #[must_use]
+    pub fn look(mut self, cx: &StyleCx<'_>, look: FieldLook) -> FieldStyle {
+        if look == FieldLook::Quiet {
+            self.surface = cx.quiet_field();
+        } else if look == FieldLook::Inline {
+            self.surface = cx.inline_field();
+            if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::Rack {
+                let tight = cx.tokens.space.gap.tight;
+                self.metrics.min_size.y = cx.tokens.typography.get(crate::style::TypeRole::Body).line_height + tight;
+                // Its text stands half the tight gap in from each side too, so a rack's column of values is as narrow
+                // as they are (a panner's fields beside its pad).
+                (self.metrics.padding.start, self.metrics.padding.end) = (tight / 2.0, tight / 2.0);
+            }
+        }
+        self
     }
 
     /// The style of a field whose `measure` gives its whole width (its widest value or time): the look, padding and
@@ -106,9 +141,19 @@ impl FieldStyle {
     /// The width of a field that holds `chars` characters: `chars` times the width of a `0` in the body face (CSS's
     /// `ch`), plus the field's padding on both sides. [`held_at`](Self::held_at) takes it as the field's length.
     pub fn chars_width(cx: &StyleCx<'_>, chars: u16) -> f32 {
-        let digit = cx.text_width(crate::style::TypeRole::Body, "0");
-        let digit = if digit.is_finite() && digit > 0.0 { digit } else { 0.0 };
-        f32::from(chars) * digit + 2.0 * cx.control().pad_x
+        Self::chars_width_in(cx, crate::style::TypeRole::Body, chars)
+    }
+
+    /// [`chars_width`](Self::chars_width) with the `0` set in the face of `role`: `TypeRole::Mono` for a field that
+    /// draws its text in the monospace face.
+    pub(crate) fn chars_width_in(cx: &StyleCx<'_>, role: crate::style::TypeRole, chars: u16) -> f32 {
+        f32::from(chars) * Self::digit_in(cx, role) + 2.0 * cx.control().pad_x
+    }
+
+    /// The width of a `0` in the face of `role`; zero where it cannot be measured.
+    pub(crate) fn digit_in(cx: &StyleCx<'_>, role: crate::style::TypeRole) -> f32 {
+        let digit = cx.text_width(role, "0");
+        if digit.is_finite() && digit > 0.0 { digit } else { 0.0 }
     }
 
     /// The field's padding, gap and minimum size.
@@ -134,4 +179,16 @@ fn text_part<V>() -> TextKey<V> {
 /// and edits all of it.
 pub fn rename_field<'a>(draft: Bind<'a, String>, name: &str) -> TextField<'a> {
     TextField::new(name.to_owned(), draft).select_on_focus().limit(None::<usize>)
+}
+
+/// The [`rename_field`] of a collection's `rename_editor`, with what its `items` set for the rename: the part of the name
+/// it selects, the length the text may grow to and whether text of several lines enters only its first.
+pub(crate) fn collection_rename_field<'a>(draft: Bind<'a, String>, name: &str, items: &crate::contract::CollectionProps) -> TextField<'a> {
+    let field = rename_field(draft, name);
+    let field = if items.rename_selects_name { field.select_name_on_focus() } else { field };
+    let field = if items.rename_first_line { field.line_breaks(crate::primitives::LineBreaks::FirstLine) } else { field };
+    match items.rename_max_utf16_units {
+        Some(units) => field.max_utf16_units(units),
+        None => field,
+    }
 }

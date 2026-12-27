@@ -1,18 +1,24 @@
 //! `runtime::install`: adds the runtime plugin once and sets the egui options the runtime owns.
 
-use crate::runtime::egui::{clipboard, input, plugin};
+use crate::runtime::egui::{clipboard, files, input, output, plugin};
 use crate::runtime::env::{self, SystemReader, system};
 use crate::runtime::pen::PenSource;
 use crate::runtime::{commands, frame, pen, windows};
 use crate::style::{DuplicateStyle, StyleReplacements};
 use craft_host::Jobs;
-use craft_host::target::ShellInfo;
+use craft_host::target::{Backend, Os, Runtime, ShellInfo};
 use craft_window::policy::Decision;
 use craft_window::restore::Store;
 use craft_window::system::WindowSystem;
 use egui::Context;
 
 use std::sync::{Arc, Mutex};
+
+/// The longest install waits for the system reader's first answer ([`SystemReader::wait_first`]).
+const FIRST_ANSWER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Opens one URL with the system's handler; an error says why it could not.
+pub type LinkOpener = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 /// What `install` takes.
 #[non_exhaustive]
@@ -32,7 +38,8 @@ pub struct InstallSpec {
     /// caption layout current on focus gain.
     pub frame: Option<Decision>,
     /// Where the root's `System` choices read the OS's appearance. `new` gives a reader with no desktop watcher,
-    /// which answers only the colour scheme egui's integration reports; a host passes one it started.
+    /// which answers only the colour scheme egui's integration reports; a host passes one it started. Install waits
+    /// for a started reader's first answer, at most a second, so the first frame is drawn with it.
     pub system: SystemReader,
     /// The modifiers the wheel zooms and scrolls sideways with, written to egui's input options at install.
     pub wheel: WheelModifiers,
@@ -49,6 +56,21 @@ pub struct InstallSpec {
     /// Where the context's background work (document faces, texture loads) runs while no host is installed; none
     /// runs it on `craft_host::default_jobs()`. A host's jobs come first.
     pub jobs: Option<Arc<dyn Jobs>>,
+    /// On wasm32, carry a dropped file the page can read only asynchronously by reference (`OsFile::handle`) instead of
+    /// reading its whole content. Without it every app keeps the byte read.
+    pub drops_by_reference: bool,
+    /// Whether the app runs eframe's windowless root (`RootViewportMode::Windowless`): the root has no OS window, and
+    /// every window the app shows, its documents included, is a child. See `docs/craft-framework.md` 2.2.
+    pub windowless_root: bool,
+    /// Where a native build opens URLs: the `OpenUrl` commands a pass asks egui for, and the `OpenRequest::Url`s
+    /// (`Cx::open_url`) that `open::run` opens. Only `http`, `https` and `mailto` URLs reach it. None leaves the
+    /// `OpenUrl` commands in the output for the integration, which opens nothing when eframe is built without its
+    /// `links` feature, and has `open::run` open its URLs with `craft_platform::open::open_external`. The browser
+    /// build leaves them to the integration and the browser either way.
+    pub links: Option<LinkOpener>,
+    /// Set by the testing fixtures' spec: the shell is the machine's own, which no trial chose.
+    #[cfg(feature = "testing")]
+    pub(crate) machine_shell: bool,
 }
 
 /// The modifiers the mouse wheel zooms and scrolls sideways with.
@@ -91,12 +113,31 @@ impl InstallSpec {
             stories: false,
             clipboard: None,
             jobs: None,
+            drops_by_reference: false,
+            windowless_root: false,
+            links: None,
+            #[cfg(feature = "testing")]
+            machine_shell: false,
         }
+    }
+
+    /// Opens the URLs a pass asks for (egui's `OpenUrl` commands and `Cx::open_url`'s requests) with `opener` on a
+    /// native build, for example `craft_platform::open::open_external`. Only `http`, `https` and `mailto` URLs reach
+    /// it.
+    pub fn open_links(mut self, opener: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static) -> Self {
+        self.links = Some(Arc::new(opener));
+        self
     }
 
     /// Runs the context's background work on `jobs` while no host is installed.
     pub fn jobs(mut self, jobs: Arc<dyn Jobs>) -> Self {
         self.jobs = Some(jobs);
+        self
+    }
+
+    /// Carries browser drops by reference instead of reading their contents immediately.
+    pub fn drops_by_reference(mut self) -> Self {
+        self.drops_by_reference = true;
         self
     }
 
@@ -139,6 +180,15 @@ impl InstallSpec {
     /// Sets the root window's decided frame (`craft_window::policy::decide_for`).
     pub fn frame(mut self, decision: Decision) -> Self {
         self.frame = Some(decision);
+        self
+    }
+
+    /// Declares that the app runs a windowless root (`RootViewportMode::Windowless`). The runtime then sends what is
+    /// asked of the root window (focus, window commands, copies, URLs) to the document window that has the focus,
+    /// leaves the root out of the focus and placement it follows, and asks the root to close when the last document
+    /// window goes.
+    pub fn windowless_root(mut self) -> Self {
+        self.windowless_root = true;
         self
     }
 
@@ -220,11 +270,25 @@ pub fn install(ctx: &Context, spec: InstallSpec) -> Result<(), InstallError> {
     looks.store(ctx);
     input::clear_shortcuts(ctx);
     input::set_wheel_modifiers(ctx, spec.wheel.zoom, spec.wheel.sideways);
-    system::install(ctx, spec.system);
+    // The first frame shows the system's contrast, motion and text scale rather than changing a moment later; a reader
+    // that stalls holds the window back no longer than this.
+    spec.system.wait_first(FIRST_ANSWER);
+    let shell = &spec.shell_info;
+    let x11 = shell.os == Os::Linux && shell.runtime == Runtime::Native && shell.backend == Backend::X11;
+    system::install(ctx, spec.system, x11);
     pen::install(ctx, spec.pen);
     env::install_jobs(ctx, spec.jobs);
     clipboard::install(ctx, spec.clipboard);
+    files::install(ctx, spec.drops_by_reference);
+    output::install_links(ctx, spec.links);
+    if spec.windowless_root {
+        crate::runtime::egui::root::declare(ctx);
+    }
+    #[cfg(feature = "testing")]
+    let machine_shell = spec.machine_shell && spec.shell_info == ShellInfo::default();
     windows::install(ctx, with_browser_caps(spec.shell_info), spec.window_system, spec.placement, spec.frame, spec.app_id);
+    #[cfg(feature = "testing")]
+    windows::set_machine_shell(ctx, machine_shell);
     frame::set_frame_layers(ctx, spec.frame_layers);
     frame::seed_hooked_passes(ctx);
     plugin::register(ctx);

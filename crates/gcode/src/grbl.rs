@@ -68,22 +68,28 @@ pub fn parse_status(reply: &str) -> Option<State> {
 pub enum Ack {
     /// `ok`: the line was accepted; send the next.
     Ok,
-    /// `error:<n>` or `ALARM:<n>`: stop sending and switch the tool off.
+    /// `error:<n>`, `ALARM:<n>`, or a failed startup line: stop sending.
     Rejected,
 }
 
-/// Reads what has arrived since a line was sent. `None` while the answer is still incomplete: read
-/// more and ask again with everything received so far. A rejection anywhere in the reply wins over
-/// an `ok`. The whole reply is searched, without copying it: unrelated lines may arrive before the
-/// answer, and how much to wait for is the sender's limit to set.
+/// Reads what has arrived since a line was sent. Only a standalone `ok` line acknowledges
+/// the command. A successful startup line or parser-state message is not an acknowledgement.
+/// A command rejection or failed startup line anywhere in the reply takes precedence.
 pub fn parse_ack(reply: &str) -> Option<Ack> {
-    if reply.contains("error") || reply.contains("ALARM") {
-        Some(Ack::Rejected)
-    } else if reply.contains("ok") {
-        Some(Ack::Ok)
-    } else {
-        None
+    let mut acked = false;
+    for line in reply.lines().map(str::trim) {
+        // Startup execution reports use >command:error:N (or >:error:N for
+        // an EEPROM failure), not a standalone command reply.
+        let startup_failed = line
+            .strip_prefix('>')
+            .and_then(|report| report.rsplit_once(":error:"))
+            .is_some_and(|(_, code)| !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_digit()));
+        if startup_failed || line.starts_with("error") || line.starts_with("ALARM") {
+            return Some(Ack::Rejected);
+        }
+        acked |= line == "ok";
     }
+    acked.then_some(Ack::Ok)
 }
 
 #[cfg(test)]
@@ -122,8 +128,20 @@ mod tests {
         assert_eq!(parse_ack("error:22\r\n"), Some(Ack::Rejected));
         assert_eq!(parse_ack("ALARM:1\r\n"), Some(Ack::Rejected));
         assert_eq!(parse_ack("ok\r\nerror:9\r\n"), Some(Ack::Rejected));
+        assert_eq!(parse_ack(">G54G20:ok\r\n"), None);
+        assert_eq!(parse_ack(">G54G20:ok\r\nok\r\n"), Some(Ack::Ok));
+        assert_eq!(parse_ack(">G54G20:ok\r\nerror:9\r\n"), Some(Ack::Rejected));
         assert_eq!(parse_ack("o"), None);
         assert_eq!(parse_ack(""), None);
+    }
+
+    #[test]
+    fn startup_failures_take_precedence_over_command_acknowledgements() {
+        for failure in [">G54G20:error:9", ">:error:7"] {
+            assert_eq!(parse_ack(failure), Some(Ack::Rejected));
+            assert_eq!(parse_ack(&format!("{failure}\r\nok\r\n")), Some(Ack::Rejected));
+        }
+        assert_eq!(parse_ack("[MSG:note:error:9]\r\nok\r\n"), Some(Ack::Ok));
     }
 
     #[test]

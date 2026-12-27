@@ -186,11 +186,59 @@ fn polish_heuristic_for_foreign_letters() {
     assert_eq!(heuristic_points_pl(&c), vec![5], "szczé-rze: `rz` stays whole");
 }
 
+/// `f` takes about 8x the steps ([`crate::work`]) for `big`, a word 8x the length of `small`: about
+/// 64x when each letter or break rescans the ones before it.
+fn assert_linear(what: &str, small: &str, big: &str, f: impl Fn(&str)) {
+    let (s1, s8) = (crate::work::count(|| f(small)), crate::work::count(|| f(big)));
+    assert!(s1 > 0, "{what}: no steps counted");
+    assert!(s8 <= s1 * 12, "{what}: 8x the letters took {s1} -> {s8} steps");
+}
+
+/// Regression: hyphenating a long word is linear.
+#[cfg_attr(not(craft_proof_data), ignore = "needs the Language data (CRAFT_I18N_DIR)")]
+#[test]
+fn hyphenating_a_long_word_is_linear() {
+    // One word in the pattern alphabet, one outside it (the syllable heuristic).
+    for (unit, copies, expected_source) in [("hyphenation", 40, Source::Patterns), ("smørrebrød", 400, Source::Heuristic)] {
+        let (small, big) = (unit.repeat(copies), unit.repeat(8 * copies));
+        for input in [&small, &big] {
+            assert_eq!(word_breaks(input).1, expected_source, "break source for an input of {} bytes", input.len());
+        }
+        assert_linear(unit, &small, &big, |w| {
+            let points = points_for_run(w, &Limits::default(), ProofLang::En, false);
+            assert!(!points.is_empty(), "{unit}: the words must have breaks to check");
+        });
+    }
+}
+
+/// Regression: russian hyphenation and hyphenated output are linear.
+#[test]
+fn russian_hyphenation_and_hyphenated_output_are_linear() {
+    // A Russian word breaks at every syllable: each break used to be checked against all the
+    // earlier ones (#3657), and the hyphenated output searched every break for each char.
+    let word = |k: usize| "мама".repeat(k);
+    assert_eq!(word_breaks_in(&word(2), ProofLang::Ru).0, [2, 4, 6]);
+    assert_eq!(hyphenate_word_in(&word(2), &Limits::default(), ProofLang::Ru), "ма-ма-ма-ма");
+    let (small, big) = (word(400), word(8 * 400));
+    let points = |w: &str| points_for_run(w, &Limits::default(), ProofLang::Ru, false);
+    assert_linear("points", &small, &big, |w| assert!(!points(w).is_empty(), "the words must have breaks to check"));
+    // Each output is one walk; its points are found before the count starts.
+    let output = |w: &str| {
+        let at = points(w).into_iter().map(|at| Opportunity { at, suffix: Default::default() }).collect();
+        crate::work::count(|| drop(hyphenated_output(w, at)))
+    };
+    let (s1, s8) = (output(&small), output(&big));
+    assert!(s1 > 0 && s8 <= s1 * 12, "hyphenated output: 8x the letters took {s1} -> {s8} steps");
+}
+
+/// #9950: a Gujarati pack's patterns hyphenate no word, Gujarati or not; its exception words
+/// still come before the akshara rules.
 #[test]
 fn gujarati_pack_patterns_fit_checks_script_and_exceptions() {
     let pats = Patterns::parse("1ક 1ત પુ-સ્ત-ક");
     let gu_word: Vec<char> = "પુસ્તક".chars().collect();
-    assert!(pack_patterns_fit(ProofLang::Gu, &pats, &gu_word));
+    assert!(!pack_patterns_fit(ProofLang::Gu, &pats, &gu_word));
+    assert_eq!(indic_breaks(crate::indic::Script::Gujarati, Some(&pats), &gu_word), (vec![2, 5], Source::Dictionary));
     let en_word: Vec<char> = "hyphenation".chars().collect();
     assert!(!pack_patterns_fit(ProofLang::Gu, &pats, &en_word));
 }
@@ -202,8 +250,8 @@ fn indic_pack_exceptions_reach_words_with_joiners() {
     for (lang, word) in [(ProofLang::Gu, "પુસ્\u{200D}તક"), (ProofLang::Hi, "पुस्\u{200D}तक")] {
         let pats = Patterns::parse(&format!("1ક 1क \\hyphenation{{{word}}}"));
         let core: Vec<char> = word.chars().collect();
-        assert!(pack_patterns_fit(lang, &pats, &core), "{lang:?}");
-        assert_eq!(core_breaks_patterns(&pats, &core), (vec![], Source::Dictionary), "{lang:?}");
+        let script = crate::indic::Script::of(lang).unwrap();
+        assert_eq!(indic_breaks(script, Some(&pats), &core), (vec![], Source::Dictionary), "{lang:?}");
     }
 }
 
@@ -234,4 +282,34 @@ fn hindi_breaks_between_aksharas_within_the_limits() {
     assert_eq!(word_breaks_in("विद्यार्थी", ProofLang::Hi).1, Source::Rules);
     assert_eq!(hi("«विद्यार्थी»"), "«वि-द्या-र्थी»", "punctuation around the word");
     assert_eq!(hi("Typography"), hyphenate_word_in("Typography", &lim, ProofLang::En));
+}
+
+/// storytold/vectorcraft#4947: Marathi, a pack language (`mr`), breaks between aksharas as Hindi
+/// does, within the paragraph's limits.
+#[test]
+fn marathi_breaks_between_aksharas() {
+    let mr = ProofLang::from_tag(Some("mr-IN"));
+    assert_eq!(hyphenate_word_in("महाराष्ट्र", &Limits::default(), mr), "महा-रा-ष्ट्र");
+    assert_eq!(word_breaks_in("महाराष्ट्र", mr).1, Source::Rules);
+}
+
+/// storytold/vectorcraft#4947: the other Indic pack languages break between aksharas within the
+/// paragraph's limits, where they used to fall to the English rules and get no break at all.
+#[test]
+fn indic_pack_languages_break_between_aksharas() {
+    let cases = [
+        ("bn-IN", "বিদ্যাল\u{09AF}\u{09BC}", "বি-দ্যা-ল\u{09AF}\u{09BC}"),
+        ("as", "অসমী\u{09AF}\u{09BC}া", "অস-মী-\u{09AF}\u{09BC}া"),
+        ("pa", "ਗੁਰਮੁਖੀ", "ਗੁ-ਰ-ਮੁ-ਖੀ"),
+        ("or", "ବିଦ୍ୟାଳୟ", "ବି-ଦ୍ୟା-ଳୟ"),
+        ("ta-IN", "தமிழ்நாடு", "தமிழ்-நா-டு"),
+        ("te", "తెలుగు", "తె-లు-గు"),
+        ("kn", "ಕನ್ನಡಿಗ", "ಕನ್ನ-ಡಿಗ"),
+        ("ml", "മലയാളം", "മല-യാ-ളം"),
+    ];
+    for (tag, word, want) in cases {
+        let lang = ProofLang::from_tag(Some(tag));
+        assert_eq!(hyphenate_word_in(word, &Limits::default(), lang), want, "{tag}");
+        assert_eq!(word_breaks_in(word, lang).1, Source::Rules, "{tag}");
+    }
 }

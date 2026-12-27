@@ -1,4 +1,5 @@
 use craft_wordmodel::math::MathJc;
+use craft_wordmodel::props::BreakClear;
 
 use super::{
     CharProps, El, InlineObject, Item, MAX_FORM, MAX_INSTR, NoteKind, PB, PTabAlign, PTabBase, Phase, Reader, Rels, RevisionKind, RunCtx, StoryCtx,
@@ -31,6 +32,7 @@ impl Reader<'_> {
                 };
                 if let Some(link) = link {
                     c.link = Some(link);
+                    c.link_location = k.attr("w:docLocation").and_then(crate::bounded_doc_location).map(str::to_string);
                     c.link_tooltip = k.attr("w:tooltip").and_then(crate::bounded_link_tooltip).map(std::sync::Arc::from);
                     // History on stays `None`: it is what the writer writes for a link with none.
                     c.link_history = match k.attr("w:history") {
@@ -143,6 +145,7 @@ impl Reader<'_> {
     fn run_props(&mut self, rpr: &El, ctx: &RunCtx) -> CharProps {
         let mut p = self.pc.rpr(rpr);
         p.link = ctx.link.clone();
+        p.link_location = ctx.link_location.clone();
         p.link_tooltip = ctx.link_tooltip.clone();
         p.link_history = ctx.link_history;
         p.ins = ctx.ins;
@@ -154,6 +157,7 @@ impl Reader<'_> {
     fn run_props_none(&self, ctx: &RunCtx) -> CharProps {
         CharProps {
             link: ctx.link.clone(),
+            link_location: ctx.link_location.clone(),
             link_tooltip: ctx.link_tooltip.clone(),
             link_history: ctx.link_history,
             ins: ctx.ins,
@@ -236,7 +240,10 @@ impl Reader<'_> {
                     Some("column") => "\u{000E}",
                     _ => "\n",
                 };
-                self.emit_text(sc, pb, c, props);
+                match k.attr("w:clear").and_then(BreakClear::from_ooxml).filter(|_| c == "\n") {
+                    Some(clear) => self.emit_text(sc, pb, c, &CharProps { break_clear: Some(clear), ..props.clone() }),
+                    None => self.emit_text(sc, pb, c, props),
+                }
             }
             "w:cr" if !sc.fields.iter().any(|f| f.phase == Phase::Instr) => {
                 self.emit_text(sc, pb, "\n", props);
@@ -257,6 +264,11 @@ impl Reader<'_> {
                     // The symbol's own font, kept apart from the run's (ECMA-376 §17.3.3.30).
                     if let Some(f) = k.attr("w:font").filter(|f| !f.trim().is_empty()) {
                         p.sym_font = Some(f.to_string());
+                        // It is run content, which a tracked formatting change (`w:rPrChange`,
+                        // §17.13.5.31) doesn't record: the symbol had it before the change too.
+                        if let Some(change) = p.fmt_change.as_deref_mut() {
+                            change.old.sym_font = Some(f.to_string());
+                        }
                     }
                     self.emit_text(sc, pb, &ch.to_string(), &p);
                 }

@@ -607,15 +607,18 @@ fn flatten_cubic_simd<S: Simd>(simd: S, c: CubicBez, ctx: &mut FlattenCtx) -> us
         let val = ctx.val[i];
         val_sum += val;
         let this_n = val_sum * step_recip;
-        let this_n_next = 1.0 + this_n.floor();
-        let dn = this_n_next as usize - last_n;
+        // Roundoff in the accumulated subdivision estimate can put the
+        // final boundary past n. Keep the SIMD output window within the
+        // n + 4 allocation.
+        let next_n = ((1.0 + this_n.floor()) as usize).min(n).max(last_n);
+        let dn = next_n - last_n;
         if dn > 0 {
             let dx = step / val;
             let x0 = x0base * dx;
             output_lines_simd(simd, ctx, i, x0, dx, dn, last_n);
         }
-        x0base = this_n_next - this_n;
-        last_n = this_n_next as usize;
+        x0base = next_n as f32 - this_n;
+        last_n = next_n;
     }
 
     ctx.flattened_cubics[n] = ctx.even_pts[n_quads];
@@ -665,7 +668,40 @@ fn estimate(err_div: f64) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use crate::flatten_simd::{MAX_QUADS, estimate};
+    use crate::fearless_simd::{Level, dispatch};
+    use crate::flatten_simd::{FlattenCtx, MAX_QUADS, estimate, flatten_cubic_simd};
+    use crate::kurbo::{CubicBez, Point};
+
+    #[test]
+    fn enormous_finite_cubic_does_not_overrun_output_buffer() {
+        let cubic = CubicBez::new(
+            Point::new(100.0, 100.0),
+            Point::new(1.0e15, 1.0e15),
+            Point::new(-1.0e15, 1.0e15),
+            Point::new(100.0, 100.0),
+        );
+
+        let mut ctx = FlattenCtx::default();
+        let level = Level::new();
+
+        let count = dispatch!(
+            level,
+            simd => flatten_cubic_simd(simd, cubic, &mut ctx)
+        );
+
+        assert!(count > 1);
+        assert!(count <= ctx.flattened_cubics.len());
+
+        let endpoint = ctx.flattened_cubics[count - 1];
+        assert_eq!(endpoint.x, 100.0);
+        assert_eq!(endpoint.y, 100.0);
+
+        assert!(
+            ctx.flattened_cubics[..count]
+                .iter()
+                .all(|p| p.x.is_finite() && p.y.is_finite())
+        );
+    }
 
     fn old_estimate(err_div: f64) -> usize {
         let n_quads = (err_div.powf(1. / 6.0).ceil() as usize).max(1);

@@ -34,6 +34,9 @@ pub struct Group<P> {
     /// height of the column or stack, or in a dock column takes the renderer's default height.
     #[serde(default)]
     pub height: Option<f32>,
+    /// Preferred flyout height in points, kept separate from the group's docked `height`; `None` fits its content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flyout_height: Option<f32>,
     /// Width in points of the group's flyout, set when the user resizes it; `None` takes the column's expanded width.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flyout_width: Option<f32>,
@@ -46,7 +49,7 @@ pub struct Group<P> {
 impl<P> Group<P> {
     /// A group of `panels` with tab `active` selected, expanded and with no preferred height or flyout geometry.
     pub fn new(panels: Vec<P>, active: usize) -> Self {
-        Self { panels, active, minimized: false, height: None, flyout_width: None, flyout_offset: None }
+        Self { panels, active, minimized: false, height: None, flyout_height: None, flyout_width: None, flyout_offset: None }
     }
 
     /// The selected panel, or `None` when `active` is out of range.
@@ -82,7 +85,14 @@ pub struct Column<P> {
 impl GroupLocation {
     /// A group location with the given state and column.
     pub const fn new(minimized: bool, height: Option<f32>, column: Option<ColumnLocation>) -> Self {
-        Self { minimized, height, flyout_width: None, flyout_offset: None, column }
+        Self { minimized, height, flyout_height: None, flyout_width: None, flyout_offset: None, column }
+    }
+
+    /// The location with the group's flyout `height` points tall.
+    #[must_use]
+    pub const fn with_flyout_height(mut self, height: Option<f32>) -> Self {
+        self.flyout_height = height;
+        self
     }
 
     /// The location with the group's flyout `width` points wide.
@@ -247,6 +257,9 @@ pub struct GroupLocation {
     pub minimized: bool,
     /// The group's preferred height in points.
     pub height: Option<f32>,
+    /// The height in points of the group's flyout, if the user resized it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flyout_height: Option<f32>,
     /// The width in points of the group's flyout, if the user had resized it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flyout_width: Option<f32>,
@@ -330,12 +343,14 @@ pub(super) enum Unit {
 }
 
 /// Groups in transit, in a column that carries the state of the column they came from: a new column, docked or
-/// floating, keeps that state (an icon group taken out of a collapsed column stays icons), and a column they
-/// join keeps its own.
+/// floating, keeps that state, except that part of a collapsed column makes an expanded one (the last group of a
+/// collapsed column stays icons); a column they join keeps its own.
 pub(super) struct Moving<P> {
     pub column: Column<P>,
     /// The id of a floating window whose last group is in transit, which a new window keeps.
     pub id: Option<u64>,
+    /// Panels stay in the column the groups left, so a new column made of them is expanded.
+    pub part: bool,
 }
 
 impl<P> Moving<P> {
@@ -344,14 +359,26 @@ impl<P> Moving<P> {
         Self::taken(group, Column::new(Vec::new()))
     }
 
-    /// `group` taken out of a column whose state is `source` ([`Column::emptied`]).
+    /// `group` taken out of a column whose state is `source` ([`Column::emptied`]), as all of that column.
     pub(super) fn taken(group: Group<P>, source: Column<P>) -> Self {
-        Self { column: Column { groups: vec![group], ..source }, id: None }
+        Self { column: Column { groups: vec![group], ..source }, id: None, part: false }
     }
 
-    /// The column a new dock column gets: the moving column, `width` points wide unless it brings a width.
+    /// `panel` alone, taken out of a column whose state is `source`, with whether other panels stay in it.
+    pub(super) fn panel(panel: P, source: (Column<P>, bool)) -> Self {
+        let (column, part) = source;
+        Self { part, ..Self::taken(Group::new(vec![panel], 0), column) }
+    }
+
+    /// The column a new floating window gets: the moving column, expanded when it is part of a collapsed one.
+    pub(super) fn into_window_column(self) -> Column<P> {
+        Column { width: None, iconic: self.column.iconic && !self.part, ..self.column }
+    }
+
+    /// The column a new dock column gets: the moving column, `width` points wide unless it brings a width, and
+    /// expanded when it is part of a collapsed one.
     pub(super) fn into_column(self, width: Option<f32>) -> Column<P> {
-        Column { width: self.column.width.or(width), ..self.column }
+        Column { width: self.column.width.or(width), iconic: self.column.iconic && !self.part, ..self.column }
     }
 }
 

@@ -8,9 +8,44 @@ use crate::primitives::Revision;
 use crate::runtime::env::Env;
 use crate::testing::{StoryOutput, stage};
 use craft_behavior::geometry::quad::Homography;
-use craft_behavior::kurbo::{Line, ParamCurveNearest as _, PathEl, Point, Rect as DocRect, Shape as KurboShape, flatten};
+use craft_behavior::kurbo::{Affine, Line, ParamCurveNearest as _, PathEl, Point, Rect as DocRect, Shape as KurboShape, flatten};
 use craft_behavior::{CanvasView, PixelSize};
 use egui::{Color32, ColorImage, Rect, Ui};
+
+/// The shared outline reader used to prepare story text without another font dependency in each story's crate.
+pub use craft_font_catalog::FontOutline;
+
+/// Converts fixed-cell text to filled glyph outlines, with flipped Y and each glyph centred in its cell.
+/// Newlines start a row and absent glyphs use glyph zero through the shared font outline engine.
+pub fn text_shapes(
+    face: &craft_font_catalog::FontOutline<'_>,
+    text: &str,
+    origin: craft_behavior::kurbo::Point,
+    cell: craft_behavior::kurbo::Vec2,
+    size: f64,
+    fill: egui::Color32,
+) -> Result<Vec<StoryShape>, craft_font_catalog::OutlineError> {
+    let scale = size / f64::from(face.metrics().units_per_em);
+    let mut shapes = Vec::new();
+    let (mut column, mut row) = (0usize, 0usize);
+    for character in text.chars() {
+        if character == '\n' {
+            column = 0;
+            row += 1;
+            continue;
+        }
+        let path = face.outline(face.glyph_for(character).unwrap_or(0))?;
+        if !path.elements().is_empty() {
+            let scaled = Affine::scale_non_uniform(scale, -scale) * path;
+            let centre = origin + craft_behavior::kurbo::Vec2::new((column as f64 + 0.5) * cell.x, (row as f64 + 0.5) * cell.y);
+            let shift = centre - scaled.bounding_box().center();
+            let positioned = Affine::translate(shift) * scaled;
+            shapes.push(StoryShape::filled(&positioned, fill));
+        }
+        column += 1;
+    }
+    Ok(shapes)
+}
 
 /// A document with no picture: the ground shows over all of it. [`StoryDocument::STANDARD`] is the document of a
 /// story that shows no picture.
@@ -229,7 +264,7 @@ pub const OUTLINE: f64 = 2.0;
 
 /// The colour story objects are drawn in: the theme's accent at `strength` (0 to 1) of its opacity.
 pub fn accent(ui: &Ui, strength: f32) -> Color32 {
-    crate::style::rgba_color(Env::of(ui).tokens.color.accent.solid).gamma_multiply(strength)
+    crate::style::rgba_color(Env::of(ui).tokens.color.accent.indicator).gamma_multiply(strength)
 }
 
 /// A shape on a story's picture ([`paint_shapes`]), in document pixels: filled, outlined, or both.

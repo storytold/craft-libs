@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use craft_keymap::import::kys;
+use craft_keymap::import::{MAX_SUGGESTIONS, kys};
 use craft_keymap::{CommandRef, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, Overrides, Platform};
 use craft_menu::shortcuts::Outcome;
 use craft_ui::contract::Role;
@@ -44,6 +44,32 @@ fn review_rig() -> Rig {
     rig
 }
 
+/// In a short window the review's buttons stand above the bars: the browsing header, which a review disables, gives
+/// its room to the review.
+#[trial]
+fn a_review_in_a_short_window_keeps_its_buttons_above_the_bars() {
+    let mut rig = review_rig();
+    rig.fixture.window(egui::vec2(1000.0, 180.0));
+    rig.fixture.settle();
+    let bars = rig.find("Undo").rect.top();
+    for label in ["Import", "Cancel Import"] {
+        let button = rig.find(label).rect;
+        assert!(button.top() >= 0.0 && button.bottom() <= bars, "{label} at {button:?} is not above the bars at {bars}");
+    }
+    assert!(!rig.has("Search by key"), "the browsing header is not shown during a review");
+
+    rig.click("Cancel Import");
+    assert!(rig.has("Search by key"), "Cancel Import, pressed in the short window, goes back to browsing");
+
+    let mut rig = review_rig();
+    rig.fixture.window(egui::vec2(1000.0, 180.0));
+    rig.fixture.settle();
+    let before = rig.bindings("file.save");
+    rig.click("Import");
+    let after = rig.bindings("file.save");
+    assert!(after != before && after.iter().any(|b| b.ends_with("Cmd+S")), "Import, pressed in the short window, gives Save {after:?}");
+}
+
 /// Only the lines in view are drawn: a review of several hundred entries holds a few include boxes, not one per entry.
 #[trial]
 fn a_large_review_draws_only_the_rows_in_view() {
@@ -53,6 +79,20 @@ fn a_large_review_draws_only_the_rows_in_view() {
     let drawn = rig.names_with(Role::CHECK_BOX, "").len();
     assert!(drawn > 0, "the lines in view carry include boxes");
     assert!(drawn < 100, "{drawn} include boxes drawn for 400 entries");
+}
+
+#[trial]
+fn a_large_review_reports_suggestion_limits_separately_from_truncated_input() {
+    let commands: Vec<String> = (0..MAX_SUGGESTIONS + 3).map(|i| command(&format!("Foreign command {i}"), "Cmd+K")).collect();
+    let import_options = ImportOptions { suggest: true, ..ImportOptions::default() };
+    let mut rig = Rig::new(keymap(Platform::Mac), options(), None);
+    rig.review(set(&commands), import_options.clone());
+    let counts = "0 commands will change · 203 items not matched · 3 entries beyond the suggestion limit";
+    assert!(rig.has(counts));
+    rig.click("Cancel Import");
+
+    rig.review(set(&commands).with_truncated(1), import_options);
+    assert!(rig.has(&format!("{counts} · 1 entry cut at a limit")));
 }
 
 /// Start, include and a picked target re-plan the import; a pick and No equivalent reach the app.

@@ -1,6 +1,6 @@
 //! Stories of the Columns dialog and the page preview.
 
-use super::{ColumnsApply, ColumnsPreview, TextColumns, TextColumnsDialog};
+use super::{ColumnsApply, ColumnsPresetTile, ColumnsPreview, TextColumns, TextColumnsDialog};
 use craft_ui::contract::Show as _;
 use craft_ui::dialog::{DialogStack, StackDialog as _};
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
@@ -23,4 +23,9 @@ fn three_columns(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn preview(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let rows = vec![(140.0, 24.0), (140.0, 24.0), (140.0, 0.0)];
     ColumnsPreview::new("Preview", rows, TEXT_WIDTH, true).show(ui).into()
+}
+
+#[story(ColumnsPresetTile, covers = [Default], drive = Drive::Activate)]
+fn preset_tile(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    ColumnsPresetTile::new("Left", vec![(0.3, 1.0 / 12.0), (0.62, 0.0)]).show(ui).into()
 }

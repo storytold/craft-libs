@@ -56,7 +56,7 @@ name = "TrackHeaderOutput"
 old = "craft_timeline::ui::panel::TrackHeaderOutput"
 new = ""
 status = "removed"
-note = "A row reports a `TrackEvent`; switches are the collection's `Toggle` events."
+note = "A row reports a `TrackEvent`: the lane's clip gesture, selection, opens and menus (`context: (ContextTarget, Rect, Option<Pos2>)`), edit points, gaps, Track Select, Zoom, pans, transitions, value-line edits and refused presses, a host button's click (`action: (ActionId, Rect, secondary)`), the label menu and height drags. Switches, the source patch among them, are the collection's `Toggle` events."
 
 [[type]]
 name = "HeaderExtra"
@@ -91,7 +91,7 @@ name = "TrackStack"
 old = ""
 new = "craft_timeline::ui::TrackStack"
 status = "replaced"
-note = "One collection of the tracks of a pane."
+note = "One collection of the tracks of a pane; `scroll(Bind<ScrollPos>)` binds its vertical scroll (the panel binds `TimelineModel::pane_scroll`)."
 
 [[type]]
 name = "TrackRow"
@@ -126,13 +126,13 @@ note = "The name column's width; the headers' extent adds the strip and the swit
 [[setter]]
 type = "Timeline"
 old = "content(FnMut(&Painter, Rect, &ClipInfo))"
-new = "content(Fn(&ContentPainterCx, Rect, &ClipInfo))"
-note = "A named closure prop, `ClipContent`."
+new = "content(Fn(&ContentPainterCx, &ClipFace, Rect, &ClipInfo))"
+note = "A named closure prop, `ClipContent::new(..)`; the `ClipFace` gives the clip's fill, its name band and the picture rect for waveforms or thumbnails."
 
 [[setter]]
 type = "Timeline"
 old = "header_extra(FnMut(&mut Ui, &TrackInfo))"
-note = "removed: extra header content is an extra column."
+note = "removed: header buttons are `TrackInfo::actions` (`TrackAction::new(ActionId::new(id), icon, label)` with `on` and `menu`), one column per id after the switches; `TrackInfo::source_patch` (`SourcePatch::new(source, on)`) is the first switch and `TrackInfo::detail` a second line under the name."
 
 [[setter]]
 type = "Timeline"
