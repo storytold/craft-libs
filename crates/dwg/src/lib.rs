@@ -561,6 +561,8 @@ pub use worker::{
 };
 #[cfg(not(no_dwg_bridge))]
 mod proxy_transport;
+#[cfg(not(no_dwg_bridge))]
+mod splines;
 
 #[cfg(not(no_dwg_bridge))]
 mod native {
@@ -712,6 +714,11 @@ mod native {
         if orphans > 0 {
             let (s, were) = if orphans == 1 { ("", "was") } else { ("s", "were") };
             notes.push(format!("DWG: {orphans} DGN line style component{s} that no line style definition uses {were} left out"));
+        }
+        if let Err(e) = guarded(AssertUnwindSafe(|| super::splines::keep_fit_points(&mut doc)))
+            .map_err(|()| "the DWG spline conversion failed on this file".to_string())?
+        {
+            notes.push(format!("DWG: splines with square-root or uniform knots may have lost their fit points ({e})"));
         }
         let mut out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
         let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
