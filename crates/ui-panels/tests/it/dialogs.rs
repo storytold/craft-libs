@@ -7,7 +7,7 @@ use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, UnfocusedEscape,
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
 use craft_ui::dialog::{
-    Alert, ChildDialog, CloseAnswer, CloseScope, Dialog, DialogHost, DialogId, DialogResult, DialogStack, HoldsOk, HostedAlert,
+    Alert, ChildDialog, CloseAnswer, CloseScope, Dialog, DialogHost, DialogId, DialogPlacement, DialogResult, DialogStack, HoldsOk, HostedAlert,
     HostedUnsavedChangesDialog, JobAnswer, JobProgress, Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice,
     RecoveryDialog, StackDialog, StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
 };
@@ -753,18 +753,23 @@ impl Component for DragBar {
 /// chrome class.
 #[trial]
 fn a_hosted_modal_over_the_title_bar_shows_drag_strips() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let shown = Rc::clone(&host);
-    let mut fixture = Fixture::new(move |ui| {
-        DragBar { common: Common::new() }.id_salt("bar").show(ui);
-        shown.borrow_mut().run(ui);
-    });
-    fixture.chrome(WindowChrome::Integrated);
-    host.borrow_mut().open(StandardPrompt::new(PromptKind::TrashMask));
-    fixture.idle(6);
-    let ctx = fixture.ctx().clone();
-    let moves = WindowHost::of(&ctx).caption_regions(ViewportId::ROOT).map_or(0, |regions| regions.moves.len());
-    assert!(moves > 1, "the hosted modal shows a drag strip over the bar");
+    for placement in [DialogPlacement::Layer, DialogPlacement::Viewport] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| {
+            DragBar { common: Common::new() }.id_salt("bar").show(ui);
+            shown.borrow_mut().run(ui);
+        });
+        fixture.chrome(WindowChrome::Integrated);
+        fixture.ctx().set_embed_viewports(true);
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.values.set(placement);
+        fixture.root(root);
+        host.borrow_mut().open(StandardPrompt::new(PromptKind::TrashMask));
+        fixture.idle(6);
+        let moves = WindowHost::of(fixture.ctx()).caption_regions(ViewportId::ROOT).map_or(0, |regions| regions.moves.len());
+        assert!(moves > 1, "the hosted modal shows a drag strip over the bar with {placement:?}");
+    }
 }
 
 /// `run` shows every open dialog once per pass, a frame's second pass included, and the child over its parent is on
@@ -3866,6 +3871,77 @@ fn window_at(rect: Rect) -> egui::ViewportInfo {
 /// about as wide as the content: no wider than a quarter again.
 fn holds_the_content(size: Vec2) -> bool {
     size.x > WINDOW_CONTENT.x && size.y > WINDOW_CONTENT.y + 24.0 && size.x < WINDOW_CONTENT.x * 1.25
+}
+
+/// A wrapper that makes its own dialog follows the app's placement. The window with the answer also receives Escape.
+#[trial]
+fn dialog_placement_keeps_the_alert_and_its_keys_in_the_same_window() {
+    use craft_host::target::{Caps, ShellInfo};
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::testing::input::key_press;
+
+    let mac = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    for shell in [ShellInfo::default(), mac] {
+        let os = shell.os;
+        for (prefer_window, embedded) in [(false, false), (true, false), (true, true)] {
+            let windows = craft_ui_test_kit::windows::Windows::with(craft_ui::runtime::InstallSpec::new(
+                shell.clone(),
+                Arc::new(craft_ui::testing::windows::FakeSystem::new()),
+            ));
+            windows.ctx.set_embed_viewports(embedded);
+            if prefer_window {
+                let mut root = RootEnv::default();
+                root.values.set(DialogPlacement::Viewport);
+                windows.root_env(root);
+            }
+
+            let mut open = true;
+            let mut frame = |root_keys, child_keys| {
+                windows.frame(root_keys, child_keys, |ui| {
+                    Alert::new("Missing preset", "Choose a different preset.").ok_label("Dismiss").opened(Bind::bound(&mut open)).show(ui);
+                })
+            };
+            let mut out = frame(vec![], vec![]);
+            for _ in 0..3 {
+                out = frame(vec![], vec![]);
+            }
+            let (owner, _) = out
+                .trees
+                .iter()
+                .find(|(_, tree)| tree.with_role(Role::BUTTON).into_iter().any(|button| tree.name_of(button) == Some("Dismiss")))
+                .expect("the alert has an accessible answer");
+            let own_window = prefer_window && !embedded;
+            assert_eq!(*owner != ViewportId::ROOT, own_window, "{os:?}, preference {prefer_window}, embedded {embedded}");
+
+            windows.focus(*owner);
+            let escape = vec![key_press(egui::Key::Escape, Modifiers::NONE)];
+            if own_window {
+                frame(vec![], escape);
+            } else {
+                frame(escape, vec![]);
+            }
+            assert!(!open, "Escape in the window showing the alert dismisses it on {os:?}");
+        }
+    }
+}
+
+/// A tool explicitly opened without focus should not take focus under the app's window preference.
+#[trial]
+fn dialog_placement_preserves_an_explicit_window_spec() {
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::windows::WindowSpec;
+
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut root = RootEnv::default();
+    root.values.set(DialogPlacement::Viewport);
+    windows.root_env(root);
+    let out = windows.frame(vec![], vec![], |ui| {
+        Dialog::new("Inspector").modeless().viewport_with(WindowSpec::tool().takes_focus(false)).show(ui, |ui, _| {
+            Text::new("Details").show(ui);
+        });
+    });
+    let (_, builder) = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Inspector")).expect("the tool opened");
+    assert_eq!(builder.active, Some(false), "the tool opened without taking focus");
 }
 
 /// A dialog sized by its content opens at that size in a window of its own and keeps it, also when it is shown from a

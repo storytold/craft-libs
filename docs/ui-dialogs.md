@@ -41,7 +41,7 @@ Other settings:
 
 | Setting | Effect |
 | --- | --- |
-| `Dialog::prompt` | A prompt: centred, content capped, fixed in place, not remembered. |
+| `Dialog::prompt` | A centred prompt with capped content. It moves by its title band and does not remember its position. |
 | `modeless` | A tool window: no modal layer and no backdrop. |
 | `viewport` | Shows the dialog in its own OS window, with the layer as the fallback where windows are unavailable. |
 | `resizable` | A `Dialog::new` has grips on its sides and bottom and a least size of 240x120 by default. `resizable(true)` puts grips on every edge, drops that default least size and saves the size with `remember`; `resizable(false)` keeps the size its content gives. |
@@ -53,6 +53,16 @@ Other settings:
 | `theme` | A `ThemeScope` for the frame, body, footer and every layer opened from it: another accent, mode, contrast, density or theme, e.g. an app's brand accent on its update prompt. |
 
 A modal dialog blocks input below it in every window, and a press outside does nothing.
+
+### Default placement
+
+Dialogs normally open on a layer inside the app. To let users move them outside the main window, set the placement in the app's root environment. This also applies to form dialogs and prompts that create a `Dialog` internally.
+
+```rust
+root.values.set(craft_ui::dialog::DialogPlacement::Viewport);
+```
+
+Where a separate window is unavailable, the dialog keeps its original layer. Set `DialogPlacement::Layer` in a narrower scope to use the default there. Explicit `viewport()` and `viewport_with(...)` requests take precedence.
 
 ## DialogHost
 
