@@ -217,8 +217,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft-cdr` reads artistic and paragraph text of version 16 and later files, where the paragraph and character styles
   are JSON texts: fonts, sizes, weights, italic, fill and outline colors per run, alignment, line breaks, wide
   characters and the frames of paragraph text. Before, that text was left out. What is not read (spacing between
-  characters and words, indents, bullets, drop caps, underlines, shifted characters, palette and tint colors, text on
-  a path) is reported with the existing warnings.
+  characters and words, indents, bullets, drop caps, underlines, shifted characters, palette and tint colors) is
+  reported with the existing warnings.
+- Text set along a path, from version 7, names its path: `Text` gains `on_path: Option<TextPath>`, with the path, the
+  matrix that places it, how far along the path and from it the text lies, and whether that place is the text's start
+  or its middle. Such text was straight text with the unsupported-objects warning, which it now gives only when the
+  path is not found or its place is not certain. An application that does not use `on_path` draws the text straight
+  without a warning. Breaking for code that builds a `Text` with a struct literal, which adds `on_path: None`.
+- A paragraph text whose frame was resized keeps the size of its letters: `Text::frame` holds the resized width and
+  height, and `Text::matrix` no longer scales. An application that multiplied the frame by the matrix's scale drops
+  that step or multiplies by 1.
 - `Paragraph` gains `line_spacing: Option<f64>`, the file's line spacing as a fraction of the font's own line height;
   the crate has no font metrics, so the application applies it. Breaking only for code that builds a `Paragraph` with
   a struct literal, which adds `line_spacing: None`, or that takes one apart with a pattern naming every field, which

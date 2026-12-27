@@ -289,6 +289,26 @@ pub struct Paragraph {
     pub runs: Vec<Run>,
 }
 
+/// The path text is set along, and where on it (R114, R115). The path's own object, when the file
+/// shows it, is among the drawing's objects like any other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextPath {
+    /// The path, whose direction and start the text follows. A whole ellipse is a closed
+    /// [`Geometry::Path`] that starts where the file's ellipse does.
+    pub geometry: Arc<Geometry>,
+    /// Places the path, as [`Shape::matrix`] places a shape.
+    pub matrix: Matrix,
+    /// How far along the placed path the text is, in points, measured on the line that lies
+    /// `distance` from it.
+    pub offset: f64,
+    /// How far the baseline lies from the placed path, in points: above 0 to the left of the path's
+    /// direction, below 0 to its right.
+    pub distance: f64,
+    /// Whether `offset` is where the text's middle lies, as on a closed path, rather than where it
+    /// starts.
+    pub centered: bool,
+}
+
 /// Artistic text, set from a point, or paragraph text, set in a frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Text {
@@ -298,8 +318,11 @@ pub struct Text {
     /// text, the frame's width and height: the frame spans from the origin, its top left corner,
     /// to (`w`, -`h`).
     pub frame: Option<(f64, f64)>,
-    /// Places the text, as [`Shape::matrix`] places a shape.
+    /// Places the text, as [`Shape::matrix`] places a shape. Paragraph text's holds no scale: the
+    /// file's scales the frame and not the letters, and is in `frame` (R114).
     pub matrix: Matrix,
+    /// The path the text is set along. `matrix` places the text as it is without the path.
+    pub on_path: Option<TextPath>,
     pub paragraphs: Vec<Paragraph>,
     /// 1 opaque, 0 clear.
     pub opacity: f32,

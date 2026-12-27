@@ -25,7 +25,8 @@ pub struct Limits {
     /// after it. Past them a curve or an arrowhead is left out, with the [`Warning::TooDeep`]
     /// warning. The objects and curve segments the reader measures to place linked groups are
     /// counted apart, up to the same number; past it a linked group's matrix is not applied, with a
-    /// warning.
+    /// warning. So are the points of the paths text is set along, each path once; past them the text
+    /// is straight, with a warning.
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub coordinates: usize,
@@ -130,6 +131,8 @@ pub(crate) struct Budget {
     tile_bytes: usize,
     text: usize,
     measured: usize,
+    /// The points of the paths text is set along, which `coordinates` doesn't count.
+    text_paths: usize,
     /// A request for coordinates was refused since [`Budget::coordinates_refused`] last asked.
     refused: bool,
 }
@@ -148,6 +151,7 @@ impl Budget {
             tile_bytes: 0,
             text: 0,
             measured: 0,
+            text_paths: 0,
             refused: false,
         }
     }
@@ -231,6 +235,13 @@ impl Budget {
                 false
             }
         }
+    }
+
+    /// Makes [`Budget::take_coordinates`] count the points of a path text is set along, until the
+    /// next call makes it count the drawing's shapes again. The path's own object counts its points
+    /// among those, so reading it for its text leaves the shapes as many as before.
+    pub(crate) fn swap_text_paths(&mut self) {
+        std::mem::swap(&mut self.coordinates, &mut self.text_paths);
     }
 
     /// `n` more objects or curve segments measured to place linked groups, or `false` past the

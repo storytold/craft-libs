@@ -3371,18 +3371,30 @@ fn json_styled_text_tells_what_it_does_not_read() {
     check("no fill", &|t| t.paras[0].base.fill = Some(String::new()), vec![]);
 }
 
-/// Text set along a path, whose layout is not known, is left out and counted, and a chunk that is
-/// cut or damaged is a damaged object, not a panic or a partial text.
+/// `object` with byte `at` of its `txsm` chunk set to `value`; `at` counts back from the end when
+/// it is below 0.
+fn with_text_byte(object: synth::Node, at: isize, value: u8) -> synth::Node {
+    synth::map_chunk(object, b"txsm", |mut b| {
+        let at = if at < 0 { b.len() - at.unsigned_abs() } else { at.unsigned_abs() };
+        b[at] = value;
+        b
+    })
+}
+
+/// Text in more than one frame, or with a value after its paragraphs, whose layouts are not known,
+/// is left out as not read, and a chunk that is cut or damaged is a damaged object, not a panic or
+/// a partial text.
 #[test]
 fn json_styled_text_that_cannot_be_read_is_left_out() {
     use synth::Tx16Text;
-    let mut t = Tx16Text::plain("abc", true);
-    t.on_path = true;
-    let d = read(&text16_drawing(2400, 4, &t), Limits::default()).unwrap();
-    assert!(texts(&d).is_empty());
-    assert_eq!((d.left_out.text, d.warnings), (1, vec![Warning::UnsupportedObjects]));
     let t = Tx16Text::plain("abc", true);
     let v = V(2400);
+    for (at, value) in [(0x29, 2), (-4, 1)] {
+        let object = with_text_byte(synth::text_object16(v, 4, &[], None, &t), at, value);
+        let d = read(&text_drawing(2400, vec![object]), Limits::default()).unwrap();
+        assert!(texts(&d).is_empty(), "{at}");
+        assert_eq!((d.left_out.text, d.warnings), (1, vec![Warning::UnsupportedObjects]), "{at}");
+    }
     let whole = synth::txsm16(v, &t);
     for cut in [0, 1, 0x61, 0x77, whole.len() / 2, whole.len() - 1] {
         let object = synth::object(v, 4, &[(20, 1u32.to_le_bytes().to_vec()), (30, [v.coord(0.0), v.coord(0.0)].concat())], None);
@@ -3416,10 +3428,11 @@ fn json_styled_text_is_bounded_by_the_text_limit() {
 fn refused_json_styled_text_takes_from_the_text_limit() {
     use synth::Tx16Text;
     let v = V(2400);
-    let object = |on_path: bool| {
-        let mut t = Tx16Text::plain(&"a".repeat(60), true);
-        t.on_path = on_path;
-        synth::text_object16(v, 4, &[(20, 1u32.to_le_bytes().to_vec()), (30, [v.coord(0.0), v.coord(0.0)].concat())], None, &t)
+    let object = |refused: bool| {
+        let t = Tx16Text::plain(&"a".repeat(60), true);
+        let args = [(20, 1u32.to_le_bytes().to_vec()), (30, [v.coord(0.0), v.coord(0.0)].concat())];
+        // A value after the paragraphs refuses the text.
+        with_text_byte(synth::text_object16(v, 4, &args, None, &t), -4, u8::from(refused))
     };
     let limits = Limits { text: 100, ..Limits::default() };
     let alone = read(&text_drawing(2400, vec![object(false)]), limits).unwrap();
@@ -3759,7 +3772,203 @@ fn a_short_font_record_is_damage_only_for_a_drawing_with_text() {
     assert_eq!(d.warnings, [Warning::Damaged]);
 }
 
-/// Text set along a path comes in as straight text, with the unsupported-objects warning.
+/// The versions whose text on a path is laid out differently (R114), before and after JSON styles.
+const PATH_VERSIONS: [u16; 6] = [700, 800, 1300, 1500, 1600, 2400];
+
+/// Artistic text of `version`, named 1, with no alignment, `offset` points along a path and
+/// `distance` points to its left.
+fn text_along(version: u16, offset: f64, distance: f64) -> synth::Node {
+    use synth::{Tx16Text, TxPara, TxText};
+    let v = V(version);
+    let text = if version >= 1600 {
+        synth::text_object16(v, 4, &[], None, &Tx16Text { on_path: true, ..Tx16Text::plain("along", true) })
+    } else {
+        let t = TxText { frame: 1, artistic: true, on_path: true, frame_34: false, paras: vec![TxPara::plain(0x99, "along")] };
+        synth::text_object(v, 4, &[], None, &t)
+    };
+    synth::named(synth::on_path(v, text, offset, distance), 1)
+}
+
+/// An open curve of two lines, named 2, placed by `matrix`.
+fn guide_curve(version: u16, matrix: [f64; 6]) -> synth::Node {
+    let v = V(version);
+    let points = v.points(&[(0.0, 0.0, 0x00), (50.0, 0.0, 0x40), (50.0, 80.0, 0x40)]);
+    synth::named(synth::object(v, 3, &[(30, points)], Some(matrix)), 2)
+}
+
+/// Whether `m` is `expected`, but for the rounding of stored numbers.
+fn same_matrix(m: Matrix, expected: [f64; 6]) -> bool {
+    m.0.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-6)
+}
+
+/// Text set along a path names the path its link gives, as the path's object places it, and where
+/// it starts there.
+#[test]
+fn text_on_a_curve_names_the_curve_and_its_place_there() {
+    for version in PATH_VERSIONS {
+        let objects = vec![text_along(version, 30.0, -6.0), guide_curve(version, [2.0, 0.0, 0.0, 2.0, 5.0, -5.0])];
+        let d = read(&text_drawing_with(version, vec![synth::link_table(&[(0x10, 1, 7), (0x40, 1, 2)])], objects), Limits::default()).unwrap();
+        assert_eq!(d.warnings, [], "{version}");
+        let text = texts(&d)[0];
+        assert_eq!(text.paragraphs[0].runs[0].text, "along", "{version}");
+        let on = text.on_path.as_ref().unwrap();
+        let curve = shapes(&d.pages[0].layers[0].objects)[0];
+        assert_eq!((&*on.geometry, on.matrix), (&curve.geometry, curve.matrix), "{version}");
+        assert!(same_matrix(on.matrix, [2.0, 0.0, 0.0, 2.0, 5.0, -5.0]), "{version}: {on:?}");
+        assert!((on.offset - 30.0).abs() < 1e-3 && (on.distance + 6.0).abs() < 1e-3, "{version}: {on:?}");
+        assert!(!on.centered, "{version}");
+    }
+}
+
+/// Text set along a whole ellipse is centered about its place, which counts from the ellipse's own
+/// angle: here 270 degrees, at the top of a box whose height is below 0.
+#[test]
+fn text_on_an_ellipse_is_centered_and_starts_at_its_angle() {
+    for version in [800, 2400] {
+        let v = V(version);
+        let ellipse = [v.coord(40.0), v.coord(-20.0), v.angle(270.0), v.angle(270.0), v.word(0)].concat();
+        let ellipse = synth::named(synth::object(v, 2, &[(30, ellipse)], None), 2);
+        let file = text_drawing_with(version, vec![synth::link_table(&[(0x40, 1, 2)])], vec![ellipse, text_along(version, 47.0, 3.0)]);
+        let d = read(&file, Limits::default()).unwrap();
+        assert_eq!(d.warnings, [], "{version}");
+        let on = texts(&d)[0].on_path.as_ref().unwrap();
+        assert!(on.centered, "{version}");
+        let Geometry::Path(path) = &*on.geometry else { panic!("{version}: {on:?}") };
+        let [sub] = path.subpaths.as_slice() else { panic!("{version}: {on:?}") };
+        assert!(sub.closed && (sub.start.x - 20.0).abs() < 1e-3 && sub.start.y.abs() < 1e-3, "{version}: {sub:?}");
+        // The first quarter runs to the right end of the box.
+        let Some(Segment::Cubic(_, _, end)) = sub.segments.first() else { panic!("{version}: {sub:?}") };
+        assert!((end.x - 40.0).abs() < 1e-3 && (end.y + 10.0).abs() < 1e-3, "{version}: {end:?}");
+    }
+}
+
+/// Text whose path is not linked, is missing, is not a shape, or lies in a linked group without the
+/// text is straight text with the unsupported-objects warning, and is not left out.
+#[test]
+fn text_whose_path_is_not_found_is_straight() {
+    let still = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    for version in [1300, 2400] {
+        let v = V(version);
+        let (text, curve) = (|| text_along(version, 30.0, 0.0), || guide_curve(version, still));
+        let empty = synth::named(synth::object(v, 3, &[(30, v.points(&[(0.0, 0.0, 0x00)]))], None), 2);
+        let apart = synth::linked_group(v, 15, Some([1.0, 0.0, 0.0, 1.0, 9.0, 0.0]), None, vec![curve()]);
+        let cases = [
+            ("not linked", vec![], vec![text(), curve()]),
+            ("another link", vec![(0xd0, 1, 2)], vec![text(), curve()]),
+            ("missing", vec![(0x40, 1, 3)], vec![text(), curve()]),
+            ("text", vec![(0x40, 1, 1)], vec![text(), curve()]),
+            ("empty", vec![(0x40, 1, 2)], vec![text(), empty]),
+            ("apart", vec![(0x40, 1, 2)], vec![text(), apart]),
+        ];
+        for (name, links, objects) in cases {
+            let d = read(&text_drawing_with(version, vec![synth::link_table(&links)], objects), Limits::default()).unwrap();
+            assert_eq!(texts(&d).len(), 1, "{version} {name}");
+            assert_eq!(texts(&d)[0].on_path, None, "{version} {name}");
+            assert_eq!((d.left_out.text, d.warnings), (0, vec![Warning::UnsupportedObjects]), "{version} {name}");
+        }
+    }
+}
+
+/// Fields of the path record whose meaning is not known give the warning when they hold what no
+/// sample file holds, and the text keeps its path.
+#[test]
+fn an_unknown_path_field_gives_the_warning() {
+    for (version, flag) in [(800, 36 + 4 + 52), (2400, 0x61)] {
+        // The first field after the flag.
+        let text = with_text_byte(text_along(version, 30.0, 0.0), flag + 4, 1);
+        let objects = vec![text, guide_curve(version, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])];
+        let d = read(&text_drawing_with(version, vec![synth::link_table(&[(0x40, 1, 2)])], objects), Limits::default()).unwrap();
+        assert!(texts(&d)[0].on_path.is_some(), "{version}");
+        assert_eq!(d.warnings, [Warning::UnsupportedObjects], "{version}");
+    }
+}
+
+/// A linked group places the path of the text it holds as it places the path's own object, and a
+/// group that mirrors it swaps the path's sides.
+#[test]
+fn a_linked_group_places_the_path_of_its_text() {
+    let v = V(1300);
+    let inside = vec![text_along(1300, 30.0, 4.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0])];
+    let group = synth::linked_group(v, 15, Some([-2.0, 0.0, 0.0, 2.0, 0.0, 0.0]), None, inside);
+    let d = read(&text_drawing_with(1300, vec![synth::link_table(&[(0x40, 1, 2)])], vec![group]), Limits::default()).unwrap();
+    let [Object::Group { objects, .. }] = d.pages[0].layers[0].objects.as_slice() else { panic!("{d:?}") };
+    let [Object::Text(text), Object::Shape(curve)] = objects.as_slice() else { panic!("{objects:?}") };
+    let on = text.on_path.as_ref().unwrap();
+    assert_eq!(on.matrix, curve.matrix);
+    assert!(same_matrix(on.matrix, [-2.0, 0.0, 0.0, 2.0, -10.0, 0.0]), "{on:?}");
+    assert!((on.offset - 60.0).abs() < 1e-3 && (on.distance + 8.0).abs() < 1e-3, "{on:?}");
+    assert_eq!(d.warnings, []);
+}
+
+/// A linked group that stretches a path one way gives the unsupported-objects warning, since the
+/// place of the text on it is then not certain.
+#[test]
+fn a_linked_group_that_stretches_a_path_gives_the_warning() {
+    let v = V(1300);
+    let inside = vec![text_along(1300, 30.0, 4.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])];
+    let group = synth::linked_group(v, 15, Some([4.0, 0.0, 0.0, 1.0, 0.0, 0.0]), None, inside);
+    let d = read(&text_drawing_with(1300, vec![synth::link_table(&[(0x40, 1, 2)])], vec![group]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, [Warning::UnsupportedObjects]);
+}
+
+/// Of two texts with one id, the link is the first one's.
+#[test]
+fn a_repeated_text_id_leaves_the_later_text_straight() {
+    let objects = vec![text_along(1300, 30.0, 0.0), text_along(1300, 30.0, 0.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])];
+    let d = read(&text_drawing_with(1300, vec![synth::link_table(&[(0x40, 1, 2)])], objects), Limits::default()).unwrap();
+    let paths: Vec<bool> = texts(&d).iter().map(|t| t.on_path.is_some()).collect();
+    assert_eq!(paths, [true, false]);
+    assert_eq!(d.warnings, [Warning::UnsupportedObjects]);
+}
+
+/// A path read for its text leaves the shapes as many points as before.
+#[test]
+fn the_path_of_a_text_does_not_take_from_the_points_of_shapes() {
+    let objects = vec![text_along(1300, 30.0, 0.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])];
+    let file = text_drawing_with(1300, vec![synth::link_table(&[(0x40, 1, 2)])], objects);
+    let d = read(&file, Limits { coordinates: 3, ..Limits::default() }).unwrap();
+    assert_eq!(shapes(&d.pages[0].layers[0].objects).len(), 1);
+    assert!(texts(&d)[0].on_path.is_some());
+    assert_eq!(d.warnings, []);
+}
+
+/// The scale of a paragraph text's transform is in its frame, and not in the matrix that would
+/// stretch its letters.
+#[test]
+fn a_scaled_paragraph_frame_keeps_the_size_of_its_letters() {
+    use synth::{Tx16Text, TxPara, TxText};
+    // Twice as wide and three times as high, then turned by 90 degrees.
+    let turned = Some([0.0, 2.0, -3.0, 0.0, 10.0, 20.0]);
+    for version in TEXT_VERSIONS.into_iter().chain([1600, 2400]) {
+        let v = V(version);
+        let args = [synth::frame_arg(v, 200.0, 100.0)];
+        let object = if version >= 1600 {
+            synth::text_object16(v, 6, &args, turned, &Tx16Text::plain("framed", false))
+        } else {
+            let t = TxText { frame: 9, artistic: false, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x99, "framed")] };
+            synth::text_object(v, 6, &args, turned, &t)
+        };
+        let d = read(&text_drawing(version, vec![object]), Limits::default()).unwrap();
+        let text = texts(&d)[0];
+        let (w, h) = text.frame.unwrap();
+        assert!((w - 400.0).abs() < 1e-2 && (h - 300.0).abs() < 1e-2, "{version}: {w} x {h}");
+        assert!(same_matrix(text.matrix, [0.0, 1.0, -1.0, 0.0, 10.0, 20.0]), "{version}: {:?}", text.matrix);
+    }
+    // The scale of a linked group around it goes to the frame too.
+    let v = V(1300);
+    let t = TxText { frame: 9, artistic: false, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x99, "framed")] };
+    let text = synth::text_object(v, 6, &[synth::frame_arg(v, 200.0, 100.0)], None, &t);
+    let group = synth::linked_group(v, 15, Some([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]), None, vec![text]);
+    let d = read(&text_drawing(1300, vec![group]), Limits::default()).unwrap();
+    let [Object::Group { objects, .. }] = d.pages[0].layers[0].objects.as_slice() else { panic!("{d:?}") };
+    let [Object::Text(text)] = objects.as_slice() else { panic!("{objects:?}") };
+    let (w, h) = text.frame.unwrap();
+    assert!((w - 400.0).abs() < 1e-2 && (h - 200.0).abs() < 1e-2, "{w} x {h}");
+    assert_eq!(text.matrix, Matrix::IDENTITY);
+}
+
+/// Text whose paragraphs are marked as set along a path, but whose frame does not say where, is
+/// straight text with the unsupported-objects warning.
 #[test]
 fn text_on_a_path_reads_as_straight_text() {
     use synth::{TxPara, TxText};

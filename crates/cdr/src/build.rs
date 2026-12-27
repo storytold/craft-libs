@@ -1,7 +1,7 @@
 //! The drawing the chunk index holds: pages, layers, objects and the fills, outlines and bitmaps
 //! they name (R19 to R23, R79). Records are decoded only when an object refers to them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -12,10 +12,10 @@ use crate::geometry;
 use crate::inline;
 use crate::layout::{self, Profile};
 use crate::limits::Budget;
-use crate::linked::{Bounds, Linked};
+use crate::linked::{Bounds, Linked, unstretch};
 use crate::model::{
     Align, Arrowhead, Arrowheads, Blend, Color, Drawing, Flags, Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono, Object, Outline,
-    Page, Paragraph, Pixels, Pt, Raster, Run, Shape, Text, Tiles, VectorTiles,
+    Page, Paragraph, Pixels, Pt, Raster, Run, Shape, Text, TextPath, Tiles, VectorTiles,
 };
 use crate::records::{self, Fill, Loda, TileFill, TileSize, TileSource, VectorFill};
 use crate::riff::{Chunk, Index, push};
@@ -97,6 +97,7 @@ struct Ctx<'a, 'b> {
     pattern_chunks: HashMap<u32, &'b [u8]>,
     patterns: HashMap<u32, Result<Arc<Raster>, Fault>>,
     vectors: Vectors<'b>,
+    text_paths: TextPaths<'b>,
     /// The styles objects name in argument 200 (R45): `Err` when the file's style table doesn't
     /// parse.
     styles: Result<Styles, ()>,
@@ -164,6 +165,30 @@ struct VectorDrawing {
     /// The objects the drawing lost, and whether [`Ctx::left_out`] counts them.
     left_out: LeftOut,
     counted: bool,
+}
+
+/// The paths text is set along (R115), looked for the first time a text object is on one.
+#[derive(Default)]
+struct TextPaths<'b> {
+    /// The drawing's link table, until it is read.
+    table: Option<&'b Chunk>,
+    /// The path of each text, by their `spnd` ids.
+    links: HashMap<u32, u32>,
+    /// The object lists of those texts and paths by `spnd` id, each with the innermost linked or
+    /// clipped group it is in.
+    lists: HashMap<u32, (&'b Chunk, Option<*const Chunk>)>,
+    /// The paths read, by `spnd` id; `None` for one that can't be read.
+    read: HashMap<u32, Option<TextLine>>,
+}
+
+/// A path that text is set along, as its object gives it.
+#[derive(Clone)]
+struct TextLine {
+    geometry: Arc<Geometry>,
+    matrix: Matrix,
+    closed: bool,
+    /// Whether it is of a kind whose start the sample files show: one subpath, or a whole ellipse.
+    known: bool,
 }
 
 /// Text outlines by value: each outline a read compares gets the number of the first equal
@@ -298,6 +323,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         pattern_chunks: HashMap::new(),
         patterns: HashMap::new(),
         vectors: Vectors { list: std::mem::take(&mut found.vectors).into_iter(), ..Vectors::default() },
+        text_paths: TextPaths { table: found.links, ..TextPaths::default() },
         styles,
         clips: HashMap::new(),
         clip_holds: HashMap::new(),
@@ -322,10 +348,8 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
     if (text::FIRST..text::AFTER).contains(&version) {
         cx.font_chunks = std::mem::take(&mut found.fonts);
     }
-    // The `spnd` id is a u16 in files of 16-bit fields (R46).
-    let spnd = |b: &[u8]| if p.short { Rd::new(b).u16().map(u32::from) } else { Rd::new(b).u32() };
     for g in found.clpt.iter().flat_map(|c| ix.children(c)).filter(|g| g.is_list(b"grp ")) {
-        if let Some(id) = ix.children(g).iter().find(|c| &c.id == b"spnd").and_then(|c| spnd(ix.data(c)))
+        if let Some(id) = spnd(ix, &p, g)
             && let std::collections::hash_map::Entry::Vacant(e) = cx.clips.entry(id)
         {
             e.insert(g);
@@ -379,10 +403,18 @@ struct Found<'i> {
     clpt: Vec<&'i Chunk>,
     pages: Vec<&'i Chunk>,
     fonts: Vec<&'i Chunk>,
+    links: Option<&'i Chunk>,
+}
+
+/// The id in the `spnd` chunk of an object or group list: a u16 in files of 16-bit fields (R46).
+fn spnd(ix: &Index, p: &Profile, list: &Chunk) -> Option<u32> {
+    let mut r = Rd::new(ix.data(ix.children(list).iter().find(|c| &c.id == b"spnd")?));
+    if p.short { r.u16().map(u32::from) } else { r.u32() }
 }
 
 /// Every fill, outline, arrowhead, bitmap, `bmpf` and `vpat` pattern, `font` record, `LIST clpt`
-/// and page in file order, and the first `mcfg`, `guid` and `LIST stlt`; pages are not looked into.
+/// and page in file order, and the first `mcfg`, `guid`, `lnkt` and `LIST stlt`; pages are not
+/// looked into.
 fn collect<'i>(ix: &'i Index, root: &'i Chunk, found: &mut Found<'i>) {
     let mut stack: Vec<&Chunk> = ix.children(root).iter().rev().collect();
     while let Some(c) = stack.pop() {
@@ -396,6 +428,7 @@ fn collect<'i>(ix: &'i Index, root: &'i Chunk, found: &mut Found<'i>) {
             b"mcfg" => found.mcfg = found.mcfg.or(Some(c)),
             b"guid" => found.guid = found.guid.or(Some(c)),
             b"font" => found.fonts.push(c),
+            b"lnkt" => found.links = found.links.or(Some(c)),
             // Before version 7 the list holds chunks, which are looked through.
             _ if c.is_list(b"stlt") => {
                 found.stlt = found.stlt.or(Some(c));
@@ -1002,7 +1035,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             let fill = fill_id.and_then(|id| self.fill(id));
             // Text counts an outline's dashes for each run (`Ctx::text`).
             let outline = outline_id.and_then(|id| self.text_outline(id));
-            let placed = Text { frame: None, matrix, paragraphs: Vec::new(), opacity, blend, flags };
+            let placed = Text { frame: None, matrix, on_path: None, paragraphs: Vec::new(), opacity, blend, flags };
             // Text does not clip: a group its argument 8005 names is left out as objects not read,
             // whether the text is read or not.
             let text = self.text(list, &loda, placed, fill.as_ref(), outline.as_ref());
@@ -1507,8 +1540,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// flows from frame to frame, is left out as not read; one whose chunk doesn't parse, or a
     /// paragraph text without its frame, is damage. Past the paragraphs, characters and character
     /// styles a read takes, counted before they are read, the text is left out. Text set along a
-    /// path is read as straight text, and characters that a style turns or shifts are read in
-    /// place, with the unsupported-objects warning.
+    /// path names it ([`Ctx::text_path`]); where the path isn't found or read it is straight text,
+    /// with the unsupported-objects warning. Characters that a style turns or shifts are read in
+    /// place, with that warning too.
     fn text(&mut self, list: &'b Chunk, loda: &Loda, placed: Text, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Option<Object> {
         let text = self.read_text(list, loda, placed, fill, outline);
         if text.is_none() {
@@ -1565,12 +1599,110 @@ impl<'a, 'b> Ctx<'a, 'b> {
             push(self.warn, Warning::TooDeep);
             return None;
         }
-        if t.on_path {
-            push(self.warn, Warning::UnsupportedObjects);
-        }
         let mut paragraphs: Vec<Paragraph> = t.paras.iter().map(|p| self.paragraph(p, fill, outline)).collect();
         paragraphs.extend(t.styled.iter().map(|p| self.styled_paragraph(p, fill, outline)));
-        Some(Object::Text(Box::new(Text { frame, paragraphs, ..placed })))
+        let on_path = if t.on_path { self.text_path(list, t.along, &paragraphs) } else { None };
+        let mut text = Text { frame, on_path, paragraphs, ..placed };
+        unstretch(&mut text);
+        Some(Object::Text(Box::new(text)))
+    }
+
+    /// The path that text object `list` is set along, `along` being what its `txsm` chunk says of
+    /// its place there (R114). `None`, with the unsupported-objects warning, when the chunk doesn't
+    /// say, no path is linked to it (R115), the path can't be read, or a linked or clipped group
+    /// holds only one of the two. The warning alone is given for what no sample file shows: fields
+    /// of unknown meaning with other values, a path of a kind whose start is not known, and
+    /// paragraphs centered, aligned right or justified.
+    fn text_path(&mut self, list: &'b Chunk, along: Option<text::Along>, paragraphs: &[Paragraph]) -> Option<TextPath> {
+        let found = along.and_then(|along| self.linked_line(list).map(|line| (along, line)));
+        let known = |(along, line): &(text::Along, TextLine)| {
+            along.plain && line.known && paragraphs.iter().all(|p| matches!(p.align, Align::None | Align::Left))
+        };
+        if !found.as_ref().is_some_and(known) {
+            push(self.warn, Warning::UnsupportedObjects);
+        }
+        let (along, line) = found?;
+        Some(TextPath { geometry: line.geometry, matrix: line.matrix, offset: along.offset, distance: along.distance, centered: line.closed })
+    }
+
+    /// The path the link table pairs with text object `list` (R115). Each path is read once.
+    fn linked_line(&mut self, list: &'b Chunk) -> Option<TextLine> {
+        self.find_text_paths();
+        let text = spnd(self.ix, &self.p, list)?;
+        let path = *self.text_paths.links.get(&text)?;
+        let &(text_list, text_group) = self.text_paths.lists.get(&text)?;
+        let &(path_list, path_group) = self.text_paths.lists.get(&path)?;
+        // A later object with the text's id is not the one linked.
+        if !std::ptr::eq(text_list, list) || text_group != path_group {
+            return None;
+        }
+        if let Some(line) = self.text_paths.read.get(&path) {
+            return line.clone();
+        }
+        let line = self.text_line(path_list);
+        self.text_paths.read.insert(path, line.clone());
+        line
+    }
+
+    /// Reads the link table, the first time it is asked for, and finds the object lists it pairs.
+    /// The first list with an id is the one taken.
+    fn find_text_paths(&mut self) {
+        let ix = self.ix;
+        let Some(table) = self.text_paths.table.take() else { return };
+        let links = text::path_links(ix.data(table), self.budget.limits.chunks);
+        let wanted: HashSet<u32> = links.iter().flat_map(|(text, path)| [*text, *path]).collect();
+        self.text_paths.links = links;
+        if wanted.is_empty() {
+            return;
+        }
+        let mut stack: Vec<(&'b Chunk, Option<*const Chunk>)> = ix.root().map(|c| (c, None)).into_iter().collect();
+        while let Some((c, around)) = stack.pop() {
+            if c.is_list(b"obj ") {
+                if let Some(id) = spnd(ix, &self.p, c).filter(|id| wanted.contains(id)) {
+                    self.text_paths.lists.entry(id).or_insert((c, around));
+                }
+                continue;
+            }
+            let clips = c.is_list(b"clpt");
+            let around = if c.is_list(b"lnkg") { Some(std::ptr::from_ref(c)) } else { around };
+            stack.extend(ix.children(c).iter().rev().map(|k| (k, if clips { Some(std::ptr::from_ref(k)) } else { around })));
+        }
+    }
+
+    /// The shape of object `list` as a path for text, or `None` for an object that is not a shape
+    /// or can't be read.
+    fn text_line(&mut self, list: &'b Chunk) -> Option<TextLine> {
+        let ix = self.ix;
+        let loda = own_loda(ix, list).and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn))?;
+        if !matches!(loda.kind, RECTANGLE | ELLIPSE | CURVE | POLYGON) && !(loda.kind == PATH && self.p.paths) {
+            return None;
+        }
+        let matrix = match own_chunk(ix, list, Own::Trfd.ids()) {
+            Some(c) => records::trfd(ix.data(c), &self.p)?,
+            None => Matrix::IDENTITY,
+        };
+        self.budget.swap_text_paths();
+        // An ellipse, arc, or rounded rectangle is at most a few curves.
+        let fits = !matches!(loda.kind, ELLIPSE | RECTANGLE) || self.budget.take_coordinates(13);
+        let shape = if fits { self.shape_of(&loda) } else { None };
+        self.budget.swap_text_paths();
+        if !fits {
+            push(self.warn, Warning::TooDeep);
+        }
+        let (geometry, closed, known) = match shape? {
+            Geometry::Ellipse { .. } => {
+                let path = loda.arg(ARG_COORDS).and_then(|b| geometry::whole_ellipse(b, &self.p))?;
+                (Geometry::Path(path), true, true)
+            }
+            Geometry::Path(path) => {
+                // A path without a line has no place for text.
+                let closed = path.subpaths.first().filter(|s| !s.segments.is_empty())?.closed;
+                let known = path.subpaths.len() == 1 && matches!(loda.kind, CURVE | PATH);
+                (Geometry::Path(path), closed, known)
+            }
+            rect @ Geometry::Rect { .. } => (rect, true, false),
+        };
+        Some(TextLine { geometry: Arc::new(geometry), matrix, closed, known })
     }
 
     /// The `font` records of the drawing (R85), read the first time a text object is: a record
@@ -2307,6 +2439,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
+            text_paths: TextPaths::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2381,6 +2514,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
+            text_paths: TextPaths::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2453,6 +2587,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
+            text_paths: TextPaths::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2521,6 +2656,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
+            text_paths: TextPaths::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2623,6 +2759,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
+            text_paths: TextPaths::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2680,6 +2817,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
+            text_paths: TextPaths::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2750,6 +2888,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
+            text_paths: TextPaths::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2806,6 +2945,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
+            text_paths: TextPaths::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2878,6 +3018,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
+            text_paths: TextPaths::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2943,6 +3084,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
+            text_paths: TextPaths::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -3009,6 +3151,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
+            text_paths: TextPaths::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -3159,6 +3302,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
+            text_paths: TextPaths::default(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),

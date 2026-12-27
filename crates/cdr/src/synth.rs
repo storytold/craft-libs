@@ -1212,6 +1212,9 @@ pub fn txsm16(v: V, t: &Tx16Text) -> Vec<u8> {
         b.extend(u32s(&[text.len() as u32]));
         b.extend(text);
         b.push(u8::from(t.on_path));
+        if t.on_path {
+            b.extend(vec![0; 24 * p.chars.len()]);
+        }
         if n + 1 < t.paras.len() {
             b.extend(u32s(&[n as u32 + 2]));
             b.push(0);
@@ -1232,6 +1235,61 @@ pub fn text_object16(v: V, kind: u32, args: &[(u32, Vec<u8>)], matrix: Option<[f
         }
         other => other,
     }
+}
+
+/// The text object `text` of `v` (as [`text_object`] and [`text_object16`] build it) set along a
+/// path `offset` points along it and `distance` points to its left (R114).
+pub fn on_path(v: V, text: Node, offset: f64, distance: f64) -> Node {
+    let flag = match v.0 {
+        1600.. => 0x61,
+        1500.. => 36 + 1 + 4 + 52,
+        800.. => 36 + 4 + 52,
+        _ => 36,
+    };
+    let words = match v.0 {
+        1500.. => 12,
+        1300.. => 10,
+        _ => 8,
+    };
+    // The bytes a clear flag has after it, which a set one has not.
+    let clear = if v.0 >= 1500 { 8 } else { 0 };
+    let units = |pt: f64| (pt / 72.0 * 254_000.0).round() as i32;
+    let mut record = [0i32; 12];
+    (record[3], record[4], record[6], record[7]) = (755, units(offset), units(distance), 1);
+    let record = std::iter::once(1).chain(record.into_iter().take(words)).flat_map(i32::to_le_bytes);
+    map_chunk(text, b"txsm", |mut b| {
+        b.splice(flag..flag + 4 + clear, record);
+        b
+    })
+}
+
+/// Object `n` with its `spnd` id, by which other chunks name it.
+pub fn named(n: Node, id: u32) -> Node {
+    match n {
+        Node::List(form, mut kids) => {
+            kids.push(chunk(b"spnd", id.to_le_bytes().to_vec()));
+            Node::List(form, kids)
+        }
+        other => other,
+    }
+}
+
+/// `n` with the data of the first `id` chunk among its own chunks changed by `change`.
+pub fn map_chunk(n: Node, id: &[u8; 4], change: impl FnOnce(Vec<u8>) -> Vec<u8>) -> Node {
+    let Node::List(form, mut kids) = n else { return n };
+    if let Some(Node::Chunk(_, data)) = kids.iter_mut().find(|k| matches!(k, Node::Chunk(c, _) if c == id)) {
+        *data = change(std::mem::take(data));
+    }
+    Node::List(form, kids)
+}
+
+/// The document's link table (R115): each link's kind and the two `spnd` ids it pairs.
+pub fn link_table(links: &[(u32, u32, u32)]) -> Node {
+    let count = links.len() as u32;
+    let mut b = [16 + 16 * count, count, 12].map(u32::to_le_bytes).concat();
+    b.extend((0..=count).flat_map(|n| (12 + 4 * (count + 1) + 12 * n).to_le_bytes()));
+    b.extend(links.iter().flat_map(|(kind, a, c)| [*kind, *a, *c]).flat_map(u32::to_le_bytes));
+    chunk(b"lnkt", b)
 }
 
 /// The coordinates argument (30) of a paragraph text's frame of `w` × `h` points (R81): 4 bytes,

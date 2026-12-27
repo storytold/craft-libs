@@ -3,6 +3,8 @@
 //! that name the fonts (R85). Fonts, sizes and alignments that a paragraph's style gives come from
 //! the style table (`styles.rs`, R84). The text of versions 16 and later is in `text16.rs`.
 
+use std::collections::HashMap;
+
 use crate::bytes::Rd;
 
 /// Object types (R6).
@@ -46,6 +48,67 @@ pub(crate) struct Para {
     pub(crate) chars: Vec<(usize, Unit)>,
 }
 
+/// Where text lies along its path (R114).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Along {
+    /// How far along the path the text is placed, in points.
+    pub(crate) offset: f64,
+    /// How far the baseline lies from the path, in points, to the left of its direction when
+    /// above 0.
+    pub(crate) distance: f64,
+    /// Whether the fields whose meaning is not known hold what they hold in the sample files.
+    pub(crate) plain: bool,
+}
+
+/// Points in one unit of a coordinate from version 6 (R5): 1/254000 inch.
+const POINTS_PER_UNIT: f64 = 72.0 / 254_000.0;
+
+/// The record that follows a set on-path flag in the header or a frame (R114), of a drawing of
+/// `version` (7 and later).
+pub(crate) fn along(r: &mut Rd, version: u16) -> Option<Along> {
+    let words = match version {
+        1500.. => 12,
+        1300.. => 10,
+        _ => 8,
+    };
+    let mut plain = true;
+    let (mut offset, mut distance) = (0.0, 0.0);
+    for n in 0..words {
+        let word = r.i32()?;
+        match n {
+            // It differs in every sample, and nothing in their pictures follows it.
+            3 => {}
+            4 => offset = f64::from(word) * POINTS_PER_UNIT,
+            6 => distance = f64::from(word) * POINTS_PER_UNIT,
+            1 | 5 => plain &= matches!(word, 0 | 4),
+            7 => plain &= word == 1,
+            _ => plain &= word == 0,
+        }
+    }
+    Some(Along { offset, distance, plain })
+}
+
+/// The path of each text object set along one, by their `spnd` ids, as link table `b` (`lnkt`)
+/// pairs them (R115), from its first `most` links. Links of other kinds are passed over, and so
+/// are entries that don't lie in the chunk.
+pub(crate) fn path_links(b: &[u8], most: usize) -> HashMap<u32, u32> {
+    const ON_PATH: u32 = 0x40;
+    let mut out = HashMap::new();
+    let mut head = Rd::at(b, 4);
+    let (Some(count), Some(table)) = (head.u32(), head.u32()) else { return out };
+    let mut offsets = Rd::at(b, table as usize);
+    for _ in 0..(count as usize).min(most) {
+        let Some(at) = offsets.u32() else { break };
+        let mut entry = Rd::at(b, at as usize);
+        if entry.u32() == Some(ON_PATH)
+            && let (Some(text), Some(path)) = (entry.u32(), entry.u32())
+        {
+            out.entry(text).or_insert(path);
+        }
+    }
+    out
+}
+
 /// A `txsm` chunk: its paragraphs, whether the text is set along a path, how many paragraphs,
 /// characters and character styles it holds, and how many frames it passes over before them.
 #[derive(Debug, PartialEq)]
@@ -54,6 +117,8 @@ pub(crate) struct Txsm {
     /// The paragraphs of version 16 and later text, which `paras` does not hold (R108).
     pub(crate) styled: Vec<crate::text16::Para>,
     pub(crate) on_path: bool,
+    /// Where it lies along the path; `None` for text whose header and frame name no path.
+    pub(crate) along: Option<Along>,
     pub(crate) taken: usize,
     pub(crate) frames: usize,
 }
@@ -65,13 +130,15 @@ pub(crate) enum Refused {
     Damaged,
     /// It holds more paragraphs, characters and character styles than the read may still take.
     Limit,
-    /// It holds something whose layout is not known: text set along a path in version 16 or later.
+    /// It holds something whose layout is not known: version 16 or later text in other than one
+    /// frame, or with a value other than 0 after its paragraphs.
     Unsupported,
 }
 
 /// What a parse found so far, and what it may still take.
 struct Walk {
     on_path: bool,
+    along: Option<Along>,
     /// The frames passed over.
     frames: usize,
     /// Paragraphs, characters and character styles the read may still take.
@@ -116,9 +183,9 @@ pub(crate) fn read(b: &[u8], version: u16, left: usize) -> (Result<Txsm, Refused
     if version < AFTER {
         return (txsm(b, version, left), 0);
     }
-    let (styled, taken) = crate::text16::txsm(b, left);
-    match styled {
-        Ok(styled) => (Ok(Txsm { paras: Vec::new(), styled, on_path: false, taken, frames: 0 }), 0),
+    let (read, taken) = crate::text16::txsm(b, left);
+    match read {
+        Ok(t) => (Ok(Txsm { paras: Vec::new(), styled: t.paras, on_path: t.on_path, along: t.along, taken, frames: 0 }), 0),
         Err(e) => (Err(e), taken),
     }
 }
@@ -129,7 +196,7 @@ pub(crate) fn read(b: &[u8], version: u16, left: usize) -> (Result<Txsm, Refused
 pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused> {
     let mut refused = Refused::Damaged;
     for var in VARIANTS {
-        let mut walk = Walk { on_path: false, frames: 0, left, over: false };
+        let mut walk = Walk { on_path: false, along: None, frames: 0, left, over: false };
         let read = parse(b, version, var, &mut walk);
         if walk.over {
             refused = Refused::Limit;
@@ -138,7 +205,8 @@ pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused>
         if let Some((paras, end)) = read
             && end == b.len()
         {
-            return Ok(Txsm { paras, styled: Vec::new(), on_path: walk.on_path, taken: left - walk.left, frames: walk.frames });
+            let (on_path, along, frames) = (walk.on_path, walk.along, walk.frames);
+            return Ok(Txsm { paras, styled: Vec::new(), on_path, along, taken: left - walk.left, frames });
         }
     }
     Err(refused)
@@ -148,8 +216,9 @@ fn parse(b: &[u8], version: u16, var: Variant, walk: &mut Walk) -> Option<(Vec<P
     let mut r = Rd::new(b);
     // A frame flag that is set marks artistic text.
     let frame_flag = r.u32()? != 0;
-    let (on_path, count) = frames(&mut r, version, var, frame_flag)?;
-    walk.on_path = on_path;
+    let (along, count) = frames(&mut r, version, var, frame_flag)?;
+    walk.on_path = along.is_some();
+    walk.along = along;
     walk.frames = count;
     // Each paragraph takes at least 14 bytes.
     let count = r.u32()? as usize;
@@ -164,19 +233,16 @@ fn parse(b: &[u8], version: u16, var: Variant, walk: &mut Walk) -> Option<(Vec<P
     Some((paras, r.pos()))
 }
 
-/// The header and frames before the paragraphs (R81), passed over: whether one of them puts the
-/// text on a path, and how many frames there are.
-fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<(bool, usize)> {
+/// The header and frames before the paragraphs (R81), passed over: where the first of them that
+/// puts the text on a path places it there (R114), and how many frames there are.
+fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<(Option<Along>, usize)> {
     r.skip(32)?;
     if version >= 1500 {
         r.skip(1)?;
     }
-    let mut on_path = false;
-    if version < 800 {
-        on_path = r.u32()? != 0;
-        if on_path {
-            r.skip(32)?;
-        }
+    let mut first = None;
+    if version < 800 && r.u32()? != 0 {
+        first = Some(along(r, version)?);
     }
     // Each frame takes at least 52 bytes.
     let frames = r.u32()? as usize;
@@ -186,10 +252,9 @@ fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<(b
     for _ in 0..frames {
         r.skip(4 + 48)?;
         if version >= 800 {
-            let path = r.u32()? != 0;
-            on_path |= path;
-            if path {
-                r.skip(4 + if version >= 1300 { 8 } else { 0 } + 28 + if version >= 1500 { 8 } else { 0 })?;
+            if r.u32()? != 0 {
+                let placed = along(r, version)?;
+                first = first.or(Some(placed));
             } else if version >= 1500 {
                 r.skip(8)?;
             }
@@ -207,7 +272,7 @@ fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<(b
             r.skip(4)?;
         }
     }
-    Some((on_path, frames))
+    Some((first, frames))
 }
 
 /// One paragraph (R81): its style id, a byte (and from version 13 in artistic text one more), its
@@ -456,6 +521,23 @@ mod tests {
         b.splice(106..106, extension);
         assert_eq!(txsm(&b, 1300, 3).map(|t| t.taken), Ok(3));
         assert_eq!(txsm(&b, 1300, 2).err(), Some(Refused::Limit));
+    }
+
+    /// Links are read as far as the chunk holds them, whatever count it names, and the first path
+    /// of a text is the one taken.
+    #[test]
+    fn a_damaged_link_table_gives_the_links_it_holds() {
+        let crate::synth::Node::Chunk(_, whole) = crate::synth::link_table(&[(0x40, 1, 2), (0x20, 5, 6), (0x40, 1, 3), (0x40, 7, 8)]) else {
+            panic!("not a chunk")
+        };
+        assert_eq!(path_links(&whole, 4), HashMap::from([(1, 2), (7, 8)]));
+        assert_eq!(path_links(&whole, 3), HashMap::from([(1, 2)]));
+        let mut b = whole.clone();
+        b[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        // The last entry's place lies past the chunk.
+        b[12 + 12..12 + 16].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(path_links(&b, usize::MAX), HashMap::from([(1, 2)]));
+        assert_eq!(path_links(&whole[..10], usize::MAX), HashMap::new());
     }
 
     #[test]

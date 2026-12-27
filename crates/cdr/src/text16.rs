@@ -11,15 +11,17 @@ use crate::bytes::Rd;
 use crate::json::{self, Value};
 use crate::model::{Cap, Color, Join, Outline};
 use crate::records::MAX_NAME;
-use crate::text::{Refused, Unit};
+use crate::text::{self, Along, Refused, Unit};
 
 /// The first version whose text is read here (R108).
 pub(crate) const FIRST: u16 = 1600;
-/// The byte of the chunk where the matrix ends and the version-dependent header starts (R108).
+/// The byte of the chunk where the frame's matrix ends (R108).
 const AFTER_MATRIX: usize = 0x61;
 /// The format word's offset (R108), and the first format that ends its chunk with a u32.
 const FORMAT_AT: usize = 0x14;
 const FORMAT_WITH_TAIL: u32 = 14;
+/// Where the count of the text's frames lies (R108).
+const FRAMES_AT: usize = 0x29;
 /// Most bytes (or UTF-16 units, in version 16) of one JSON text, and most values it may hold.
 const MAX_JSON: usize = 1 << 20;
 const MAX_NODES: usize = 1 << 16;
@@ -27,7 +29,7 @@ const MAX_NODES: usize = 1 << 16;
 const MIN_PARAGRAPH: usize = 4 + 2 + 4 + 4 + 4 + 1;
 /// The smallest style entry (R109): the u16 count, two u16 flags, a JSON length and `{}`.
 const MIN_ENTRY: usize = 6 + 4 + 2;
-/// The units of CorelDRAW's lengths in an inch (R5).
+/// The units of the file's lengths in an inch (R5).
 const UNITS_PER_INCH: f64 = 254_000.0;
 
 /// What a style says about the fill or outline.
@@ -79,6 +81,15 @@ pub(crate) struct Para {
     pub(crate) chars: Vec<(usize, Unit)>,
 }
 
+/// What a chunk holds: its paragraphs, whether the text is set along a path, and where it lies
+/// there when its frame says so.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Chunk16 {
+    pub(crate) paras: Vec<Para>,
+    pub(crate) on_path: bool,
+    pub(crate) along: Option<Along>,
+}
+
 /// What a parse may still take of the text limit, counted before the data is read.
 struct Count {
     left: usize,
@@ -122,7 +133,8 @@ fn document(r: &mut Rd, count: &mut Count) -> Result<Value, Refused> {
     }
     // Each text takes one unit of the limit, and one more for every KiB.
     count.take(1 + n / 1024)?;
-    let wide = r.clone().bytes(2).is_some_and(|b| b[1] == 0);
+    let mut ahead = *r;
+    let wide = ahead.bytes(2).is_some_and(|b| b[1] == 0);
     let raw = r.bytes(if wide { n * 2 } else { n }).ok_or(Refused::Damaged)?;
     let text = if wide {
         let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|u| *u != 0).collect();
@@ -153,24 +165,33 @@ fn units(descs: &[u8], text: &[u8]) -> Option<Vec<(usize, Unit)>> {
 }
 
 /// The chunk `b` (R108), against the `left` paragraphs, style entries, JSON texts and characters
-/// the read may still take: its paragraphs or why it is refused, and what the reading took, which a
+/// the read may still take: what it holds or why it is refused, and what the reading took, which a
 /// refused chunk takes too, since its styles were read.
-pub(crate) fn txsm(b: &[u8], left: usize) -> (Result<Vec<Para>, Refused>, usize) {
+pub(crate) fn txsm(b: &[u8], left: usize) -> (Result<Chunk16, Refused>, usize) {
     let mut count = Count { left, over: false };
     let read = parse(b, &mut count).map_err(|e| if count.over { Refused::Limit } else { e });
     (read, left - count.left)
 }
 
-fn parse(b: &[u8], count: &mut Count) -> Result<Vec<Para>, Refused> {
+fn parse(b: &[u8], count: &mut Count) -> Result<Chunk16, Refused> {
     let damaged = Refused::Damaged;
     let mut r = Rd::new(b);
     let artistic = r.u32().ok_or(damaged)? != 0;
     let format = Rd::at(b, FORMAT_AT).u32().ok_or(damaged)?;
+    if Rd::at(b, FRAMES_AT).u32().ok_or(damaged)? != 1 {
+        return Err(Refused::Unsupported);
+    }
     r.skip(AFTER_MATRIX - 4).ok_or(damaged)?;
-    if artistic {
-        r.skip(12).ok_or(damaged)?;
+    // The frame's on-path flag, then where the text lies on the path (R114) or 8 bytes.
+    let along = if r.u32().ok_or(damaged)? != 0 {
+        Some(text::along(&mut r, FIRST).ok_or(damaged)?)
     } else {
-        r.skip(28).ok_or(damaged)?;
+        r.skip(8).ok_or(damaged)?;
+        None
+    };
+    let mut on_path = along.is_some();
+    if !artistic {
+        r.skip(16).ok_or(damaged)?;
         // The frame's own JSON (R108).
         document(&mut r, count)?;
     }
@@ -213,9 +234,10 @@ fn parse(b: &[u8], count: &mut Count) -> Result<Vec<Para>, Refused> {
         let size = r.u32().ok_or(damaged)? as usize;
         let text = r.bytes(size).ok_or(damaged)?;
         let chars = units(descs, text).ok_or(damaged)?;
-        // The byte that puts text on a path, whose layout no sample shows (R108).
+        // The byte that puts text on a path has 24 bytes for each character after it (R114).
         if r.u8().ok_or(damaged)? != 0 {
-            return Err(Refused::Unsupported);
+            on_path = true;
+            r.skip(chars.len().checked_mul(24).ok_or(damaged)?).ok_or(damaged)?;
         }
         if n + 1 < paragraphs {
             r.skip(5).ok_or(damaged)?;
@@ -232,7 +254,7 @@ fn parse(b: &[u8], count: &mut Count) -> Result<Vec<Para>, Refused> {
     if r.left() != 0 {
         return Err(damaged);
     }
-    Ok(paras)
+    Ok(Chunk16 { paras, on_path, along })
 }
 
 /// Whether a paragraph's style asks for what the reader does not read (R112): a spacing in other
@@ -404,7 +426,7 @@ mod tests {
             let mut t = crate::synth::Tx16Text::plain("a", true);
             t.paras[0].base.font = Some(name.into());
             let read = txsm(&crate::synth::txsm16(crate::synth::V(version), &t), usize::MAX).0.unwrap();
-            assert_eq!(read[0].looks[0].font.as_deref(), Some(name), "{version}");
+            assert_eq!(read.paras[0].looks[0].font.as_deref(), Some(name), "{version}");
         }
     }
 

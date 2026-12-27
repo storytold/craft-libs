@@ -468,6 +468,7 @@ fn text_is_left_out() {
     let text = Text {
         frame: None,
         matrix: Matrix::IDENTITY,
+        on_path: None,
         paragraphs: vec![Paragraph { align: Align::None, line_spacing: None, runs: vec![run] }],
         opacity: 1.0,
         blend: Blend::Normal,
