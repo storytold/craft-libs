@@ -3049,8 +3049,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             // In a locked workspace the click still shows the tab first: a docked group then opens the shown panel's
             // menu, and a flyout switches to the tab. A flyout's shown tab keeps the panel menu; only its tabs behind
-            // have a tab menu. In a floating window too the click shows the tab first.
-            let behind = if look.flyout.is_some() { scene.config.tab_context_menu } else { !tab.is_empty() && !look.in_window };
+            // have a tab menu. A floating window's group has the rows of a docked one.
+            let behind = if look.flyout.is_some() { scene.config.tab_context_menu } else { !tab.is_empty() };
             if behind && !scene.locked {
                 group = group.behind_menu(move |key| {
                     scene

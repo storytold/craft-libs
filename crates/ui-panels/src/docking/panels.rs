@@ -185,8 +185,8 @@ pub trait DockPanels<P> {
     /// The host's rows of `panel`'s tab menu, shown after the dock's own tab rows (the default has none): the menu a
     /// right click opens on `panel`'s tab in a docked or floating group, or behind the shown tab of a flyout, with
     /// [`DockConfig::tab_context_menu`](super::DockConfig::tab_context_menu) on, and the rows a collapsed column's icon
-    /// menu ends with. Command rows run by themselves; on a tab behind the shown one of a docked group or a flyout they
-    /// run with the shown panel in front, so a command there that acts on `panel` names it itself.
+    /// menu ends with. Command rows run by themselves; on a tab behind the shown one of a docked or floating group or a
+    /// flyout they run with the shown panel in front, so a command there that acts on `panel` names it itself.
     fn tab_rows(&mut self, _panel: &P) -> Vec<PanelRow> {
         Vec::new()
     }

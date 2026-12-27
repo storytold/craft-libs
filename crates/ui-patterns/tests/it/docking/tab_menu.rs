@@ -566,18 +566,20 @@ fn a_floating_window_s_tab_and_icon_open_the_docked_menus() {
     assert_top_to_bottom(&menu_order(&fixture, &names), &names);
 }
 
-/// A right click on a tab behind the shown one in a floating window shows that tab first and then opens its menu.
+/// A right click on a tab behind the shown one in a floating window opens that tab's menu, without Minimize, and the
+/// window keeps the panel it shows.
 #[trial]
-fn a_right_click_on_a_floating_window_s_tab_behind_shows_that_tab() {
+fn a_right_click_on_a_floating_window_s_tab_behind_keeps_the_shown_panel() {
     let window = Floating::single(1, vec![3, 1], 0, Rect::from_min_size(Pos2::new(300.0, 120.0), Vec2::new(320.0, 220.0)));
     let layout = Layout::new(Some(Node::tabs(vec![2], 0)), vec![window]);
     let (mut fixture, workspace, _flyout, _events) = bed_over(option_on(), Specs::default(), layout, false);
     let tabs = fixture.by_role(Role::TAB);
     let behind = tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some("Panel 1")).expect("the window's second tab").center();
     right_click(&mut fixture, behind);
-    assert_eq!(workspace.borrow().layout().floating[0].column.groups[0].active, 1, "the clicked tab is the shown one");
-    let names = ["Close", "Close Tab Group", "Minimize", "Collapse to Icons", "Auto-Collapse Iconic Panels", HOST_ROW];
+    assert_eq!(workspace.borrow().layout().floating[0].column.groups[0].active, 0, "the window keeps the panel it shows");
+    let names = ["Close", "Close Tab Group", "Collapse to Icons", "Auto-Collapse Iconic Panels", HOST_ROW];
     assert_top_to_bottom(&menu_order(&fixture, &names), &names);
+    assert!(fixture.by_label("Minimize").is_none(), "the menu of a tab behind has no Minimize row");
 }
 
 /// The gate that gives a tab menu only to the tabs of a column leaves two places alone: the shown tab of a group in

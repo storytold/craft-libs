@@ -944,18 +944,17 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 ### craft-ui: a right click on a dock tab behind the shown one keeps the shown panel
 
-- With `DockConfig::tab_context_menu`, a right click on a docked tab that is not the shown one opens that panel's menu,
+- With `DockConfig::tab_context_menu`, a right click on a docked or floating tab that is not the shown one opens that panel's menu,
   without Minimize, and no longer brings the panel to the front or expands a minimized group. The dock's rows act
   on the clicked panel. The Menu key, Shift+F10 and a locked workspace keep the menu they had.
 - The same goes for a tab behind the shown one in the flyout of a collapsed column. Its menu has no Collapse to Icons
   row, and the flyout keeps the panel it shows.
-- In a floating window a right click on a tab behind still shows that tab first, then opens its menu.
 - `DockGroup::behind_menu` gives the rows, and `DockGroupOutput::item_panel` names the panel a picked item row
   (`PanelRow::Item`) acts on. A command row does not set it and runs in the shown panel's scope, so a host's command has
   to name the panel behind itself.
 - With these rows a dock group's strip shows a tab on a primary press only, as document tabs do. A middle click there
   no longer shows a tab; it closes one that can be closed (for a panel, with `DockConfig::tab_close_buttons`). A strip
-  without these rows (a floating window, a locked workspace, a host without `DockConfig::tab_context_menu`) keeps
+  without these rows (a locked workspace, a host without `DockConfig::tab_context_menu`) keeps
   showing a tab on any press.
 
 ### craft-ui-patterns: a preset browser can forget the row its keys were on
