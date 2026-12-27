@@ -79,11 +79,10 @@ impl Builder {
             normals: self.n,
             uvs: self.uv,
             indices: self.idx,
-            tangents: Vec::new(),
-            colors: Vec::new(),
             submeshes: vec![SubMesh { name: material.into(), material: 0, start: 0, count }],
             materials: vec![material.into()],
             diagonals: self.diag,
+            ..Mesh::default()
         }
     }
 }
