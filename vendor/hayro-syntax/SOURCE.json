@@ -164,7 +164,7 @@
       "path": "src/filter/jpx.rs",
       "source_sha256": "c9f068629c9cbe79af6793c3c125df4631ca1455691cb1335b44ff43cb1b4056",
       "source_git_blob": "74efd8b31e2b2935ff2bbceda2c1ffd36ea9c20d",
-      "sha256": "91cea4a3c58fc0aaa06cd82fa0ed3ebdf836e147a57d1a13dfdef7eaa7f789d8"
+      "sha256": "454accc4295316bee5955022b5fe09e4acbdc7bc41ee0fc1abd0c3d399e48f1d"
     },
     {
       "path": "src/filter/lzw_flate.rs",
