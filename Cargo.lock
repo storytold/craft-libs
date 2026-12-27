@@ -4558,6 +4558,7 @@ dependencies = [
  "craft-testkit",
  "craft-theme",
  "craft-ui",
+ "craft-win32",
  "craft-winprint-gdi",
  "egui",
  "js-sys",
@@ -4571,7 +4572,6 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "windows",
  "winprint",
  "winsafe",
 ]

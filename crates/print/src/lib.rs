@@ -20,12 +20,12 @@ mod font_names;
 mod grayscale;
 #[cfg(any(test, windows))]
 mod image_tiles;
+#[cfg(any(test, windows))]
+mod lookups;
 #[cfg(any(target_os = "macos", test))]
 mod mac_custom_papers;
 /// Plan the two passes of manual two-sided printing and handle spooler replies.
 pub mod manual_duplex;
-/// PostScript jobs for printers whose driver takes PostScript (`PSCRIPT5.DLL`, or a queue with a
-/// PPD): [`postscript::is_postscript`], [`postscript::prefetch`] and [`postscript::submit`].
 pub mod postscript;
 /// Print as image: the pixel grid a printed region is drawn on.
 pub mod raster;

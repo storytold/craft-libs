@@ -34,7 +34,16 @@ fn spool_error(e: impl std::fmt::Display) -> Error {
 
 /// The user's default printer; `None` when there is none.
 pub(crate) fn default_printer() -> Option<String> {
-    winsafe::GetDefaultPrinter().ok().filter(|n| !n.is_empty())
+    // winsafe reads the length first and then the name. When the default becomes a printer with a longer name between
+    // the two reads, the second one fails, which winsafe reports as `INVALID_PARAMETER`.
+    let mut name = winsafe::GetDefaultPrinter();
+    for _ in 0..3 {
+        if name != Err(winsafe::co::ERROR::INVALID_PARAMETER) {
+            break;
+        }
+        name = winsafe::GetDefaultPrinter();
+    }
+    name.ok().filter(|n| !n.is_empty())
 }
 
 /// Keeps two threads of this process out of the Windows PrintTicket provider (`PTOpenProvider`
