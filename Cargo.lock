@@ -1821,6 +1821,7 @@ dependencies = [
  "craft-color-ui",
  "craft-control",
  "craft-control-protocol",
+ "craft-cpio",
  "craft-crop-geom",
  "craft-crs",
  "craft-crw",
@@ -1908,6 +1909,7 @@ dependencies = [
  "craft-insv",
  "craft-ipc",
  "craft-ipp",
+ "craft-iso9660",
  "craft-java-class",
  "craft-jmap",
  "craft-jpeg",
@@ -2502,6 +2504,13 @@ dependencies = [
  "getrandom 0.3.4",
  "serde_json",
  "subtle",
+]
+
+[[package]]
+name = "craft-cpio"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3577,6 +3586,10 @@ dependencies = [
 
 [[package]]
 name = "craft-ipp"
+version = "0.1.0"
+
+[[package]]
+name = "craft-iso9660"
 version = "0.1.0"
 
 [[package]]

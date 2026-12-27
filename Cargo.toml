@@ -102,6 +102,7 @@ craft-color-ui = { path = "crates/color-ui" }
 craft-color-transform = { path = "crates/color-transform" }
 craft-frame = { path = "crates/frame" }
 craft-preview-policy = { path = "crates/preview-policy" }
+craft-cpio = { path = "crates/cpio" }
 craft-crs = { path = "crates/crs" }
 craft-crw = { path = "crates/crw" }
 craft-csv = { path = "crates/csv" }
@@ -178,6 +179,7 @@ craft-ipc = { path = "crates/ipc" }
 craft-idml = { path = "crates/idml" }
 craft-indd = { path = "crates/indd" }
 craft-insv = { path = "crates/insv" }
+craft-iso9660 = { path = "crates/iso9660" }
 craft-jmap = { path = "crates/jmap" }
 craft-ical = { path = "crates/ical" }
 craft-imaging = { path = "crates/imaging" }
