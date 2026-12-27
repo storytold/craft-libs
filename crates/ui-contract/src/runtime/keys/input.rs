@@ -605,6 +605,12 @@ impl Strip<'_> {
         }
     }
 
+    /// Whether a press leaves the focus ring as it is: neither the input method's in a stop that reads typing (`ime`),
+    /// nor the chord behind an AltGr character (`altgr`), nor one that shows the ring by itself (`shows_ring`).
+    fn keeps_ring(&self, key: Key, input: &KeyInput, ime: bool, altgr: bool) -> bool {
+        !(ime && self.typed || altgr || self.shows_ring(key, input))
+    }
+
     fn press(&self, batch: &mut Batch, key: Key, input: &KeyInput, repeat: bool, at: Option<f64>) -> bool {
         let mods = input.mods;
         match self.use_of(key, input) {
@@ -1230,12 +1236,12 @@ pub(crate) fn input_hook(
                 matches!(&read, KeyEvent::Clip { command: EditCommand::Paste, pasted, .. } if pasted.as_ref().is_none_or(|c| c.text.is_none()));
             let ime_next = ime_presses.contains(&arrived.event);
             let press_next = press_next.get(batch.place).copied().unwrap_or(false);
-            let held = matches!(&read, KeyEvent::Press { input, .. } if still_held(&stage.down, input, cmd_hides_releases));
+            let held = repeats(&read, &stage.down, cmd_hides_releases);
             let quiet = match &read {
                 KeyEvent::Press { key, input, .. } => {
                     let command_mod = input.mods.cmd || input.mods.ctrl;
-                    let quiet = repeats_a_command(&mut stage.ring_held, input, held)
-                        || !(ime_next && strip.typed || deferred_text && command_mod || strip.shows_ring(*key, input));
+                    let quiet =
+                        repeats_a_command(&mut stage.ring_held, input, held) || strip.keeps_ring(*key, input, ime_next, deferred_text && command_mod);
                     quiet_text = quiet && !command_mod;
                     quiet
                 }
@@ -1484,6 +1490,11 @@ pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> 
 pub(super) fn still_held(down: &[(Key, KeyInput)], input: &KeyInput, cmd_hides_releases: bool) -> bool {
     let key = input.physical.or(input.typed);
     down.iter().any(|(held, pressed)| Some(*held) == key && !(cmd_hides_releases && (input.mods.cmd || pressed.mods.cmd)))
+}
+
+/// Whether `event` is a press of a key held since an earlier press ([`still_held`]). It changes nothing.
+fn repeats(event: &KeyEvent, down: &[(Key, KeyInput)], cmd_hides_releases: bool) -> bool {
+    matches!(event, KeyEvent::Press { input, .. } if still_held(down, input, cmd_hides_releases))
 }
 
 /// Whether `event` is a press of a key held since an earlier press ([`still_held`]), by the keys `down` before it. Where
