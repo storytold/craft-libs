@@ -892,11 +892,12 @@ fn walk_iso<R: Read + Seek>(img: &mut Image<'_, R>, root: (u32, u32), volume: Op
                 return Err(invalid("a multi-extent file's next record names another file"));
             }
             let path = join(&prefix, &safe_name(&iso_name(raw, is_dir)));
-            // Before a directory is listed or passed over as one already walked. An empty file has no extent.
-            if (is_dir || child_size > 0) && u64::from(child_extent) + u64::from(child_size).div_ceil(SECTOR) > img.sectors {
-                return Err(invalid("a record's extent is outside the image"));
-            }
+            // Before a directory is listed or passed over as one already walked. An empty file lists no
+            // extent, but an empty continuation does.
             if is_dir || child_size > 0 || open.is_some() {
+                if u64::from(child_extent) + u64::from(child_size).div_ceil(SECTOR) > img.sectors {
+                    return Err(invalid("a record's extent is outside the image"));
+                }
                 walk.count_extents(1)?;
             }
             if is_dir {

@@ -355,12 +355,20 @@ fn iso9660_multi_extent_file_whose_last_record_is_missing_is_refused() {
     image[a + 25] |= 0x80;
     image[b + 33] = b'A';
     assert_eq!(find(&list_iso(&image), "A.DAT").size, 4096);
+    // The final one empty, and past the end of the image.
+    image[b + 10..b + 18].fill(0);
+    assert_eq!(find(&list_iso(&image), "A.DAT").size, 2048);
+    image[b + 2..b + 10].fill(0x7f);
+    let result = list_iso_result(&image);
+    assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
 }
 
 #[test]
 fn an_empty_iso9660_file_lists_no_extent_and_counts_none() {
     let (image, _) = bridge(None, &[file("A.DAT", b"a"), file("EMPTY.DAT", b"")]);
     let list = |max_extents| craft_udf::list_iso9660_with(&mut Cursor::new(&image), &ReadLimits { max_extents, ..ReadLimits::default() });
-    assert_eq!(paths(&list(1).unwrap()), ["A.DAT", "EMPTY.DAT"]);
+    let listed = list(1).unwrap();
+    assert_eq!(paths(&listed), ["A.DAT", "EMPTY.DAT"]);
+    assert_eq!(find(&listed, "EMPTY.DAT").data, craft_udf::Data::Extents(Vec::new()));
     assert!(matches!(list(0), Err(Error::LimitExceeded(_))));
 }

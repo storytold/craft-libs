@@ -5,6 +5,7 @@
 //! has one. Then lists the image back.
 //!
 //! A link to a file is followed, also out of the folder: the image holds what the link points to.
+//! `out.iso` must not exist yet.
 
 use craft_udf::{ImageFile, Source, WriteOptions, dvd};
 use std::path::{Path, PathBuf};
@@ -33,7 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = WriteOptions::new(rest.first().cloned().unwrap_or_else(|| "DISC".into()));
     let mut files = Vec::new();
     walk(Path::new(folder), "", &mut files)?;
-    let mut writer = std::io::BufWriter::new(std::fs::File::create(out)?);
+    let mut writer = std::io::BufWriter::new(std::fs::File::create_new(out)?);
     let report = if udf250 {
         let files: Vec<ImageFile> = files.into_iter().map(|(path, source)| ImageFile::new(path, Source::Path(source))).collect();
         craft_udf::write_udf250(&mut writer, &files, &[], &options)?
