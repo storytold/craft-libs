@@ -760,6 +760,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
+### craft-draw: Tab goes from Width to Height in Create Shape
+
+- In the Create Shape dialogs Tab goes from Width to the next field, and reaches the two unit lists after From Center.
+  Tab used to stop on the unit list after each size, so a height typed after the width was lost.
+- `UnitSelect::unit_tab_last` and `Select::tab_last` give another dialog the same order. In a component of your own,
+  `KeyUse::with_tab_last` puts its stop after the others of a dialog's body.
+
 ### craft-text: the Paragraph fields show their names
 
 - Resting the pointer on the icon or the value of the indent and space fields of `ParagraphControls` shows the field's
