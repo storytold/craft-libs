@@ -2938,6 +2938,20 @@ fn joining_turns_clears_both_cuts_of_a_level_piece() {
 }
 
 #[test]
+fn joining_turns_clears_a_cut_that_loses_its_third_edge() {
+    // B-D-C is a copy of B-C. B is looked at first, while three edges meet there. C is an anchor.
+    let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(3.0, 0.0), Point::new(2.0, 0.0)];
+    let mut edges = Vec::from([[3, 2], [1, 3], [1, 2], [0, 1]].map(|pair| turn_edge(&points, pair, 0)));
+    let mut anchor = BezPath::new();
+    anchor.move_to(points[2]);
+    map::join_turns(&mut edges, &points, &[(anchor, 0)], 0.1, 0.1);
+    assert_eq!(edges.len(), 1);
+    let mut ends = edges[0].ends;
+    ends.sort_unstable();
+    assert_eq!(ends, [0, 2]);
+}
+
+#[test]
 fn joining_turns_keeps_pins_at_the_far_ends() {
     let points = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 1.0)];
     let pins = points.map(|p| p.to_vec2());
@@ -2962,7 +2976,7 @@ fn joining_turns_keeps_both_edges_of_a_loop() {
     let points = [Point::ZERO, Point::new(1.0, 0.0)];
     let ends = [[0, 1], [1, 0]];
     let mut edges = Vec::from(ends.map(|pair| turn_edge(&points, pair, 0)));
-    edges[1].segs[0] = Seg { c: CubicBez::new(points[1], (1.0, 1.0), (0.0, 1.0), points[0]), line: false };
+    edges[1].segs[0] = Seg { c: CubicBez::new(points[1], Point::new(1.0, 1.0), Point::new(0.0, 1.0), points[0]), line: false };
     map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
     assert_eq!(edges.iter().map(|e| e.ends).collect::<Vec<_>>(), ends);
 }
@@ -2970,7 +2984,7 @@ fn joining_turns_keeps_both_edges_of_a_loop() {
 #[test]
 fn follows_checks_an_extreme_between_samples() {
     // The cubic reaches x = 400/9 at t = 1/3.
-    let cubic = [Seg { c: CubicBez::new(Point::ZERO, (100.0, 0.0), Point::ZERO, Point::ZERO), line: false }];
+    let cubic = [Seg { c: CubicBez::new(Point::ZERO, Point::new(100.0, 0.0), Point::ZERO, Point::ZERO), line: false }];
     let line_to = |x| [Seg::line(Point::ZERO, Point::new(x, 0.0))];
     assert!(!map::follows(&cubic, &line_to(44.0), 0.1));
     assert!(map::follows(&cubic, &line_to(45.0), 0.1));

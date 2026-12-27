@@ -508,8 +508,9 @@ pub(super) fn join_turns(edges: &mut Vec<Edge>, points: &[Point], inputs: &[(Bez
     edges.retain(|_| gone.next() != Some(true));
 }
 
-/// Do the chains `a` and `b`, which have the same ends, run within `apart` of each other? The middles
-/// of two copies can lie far apart along their course when they are cut into different segments.
+/// Do the chains `a` and `b`, which have the same ends, run within `apart` of each other at the points
+/// [`follows`] measures? The middles of two copies can lie far apart along their course when they are
+/// cut into different segments.
 fn same_course(a: &[Seg], b: &[Seg], apart: f64) -> bool {
     follows(a, b, apart) && follows(b, a, apart)
 }
