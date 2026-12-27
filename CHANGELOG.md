@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-mesh-ops: best-effort extrusion, and shapes without tangents
+
+- `outline::extrude_best_effort` and `outline::extrude_surfaces_best_effort` build a mesh from outlines that
+  `outline::extrude` rejects: contours that cross, touch or repeat points, and bevels too wide for the outline, such as
+  those of small text. `triangulate::triangulate_best_effort` does the same for one polygon. Where the strict functions
+  succeed, the result is the same. The limits on points, contours and output size and the checks for finite values still
+  apply. Past the work limit, caps become fans of triangles instead of an error.
+- `outline::group_contours_best_effort` groups overlapping contours by the first point of each, and groups many
+  overlapping contours that take `outline::group_largest_contours` past the work limit.
+- `primitives::try_shape_with` takes `primitives::ShapeOptions`: `without_tangents` skips the tangents, which take most of
+  the time of a shape, and `allow_degenerate` accepts sizes of 0 and a torus tube as wide as its radius or wider.
+
 ### craft-metafile: CGM text is drawn for orientation vectors of any length in any extent
 
 - `parse_cgm` draws text whose CHARACTER ORIENTATION vectors have a length in points that is too large or too small for

@@ -69,6 +69,9 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   `f32`, a shape with a triangle that rounds to no area or turns against its normals in `f32`,
   and fewer than 3 segments,
   2 sphere rings or 3 torus tube sides, or more than `primitives::MAX_SHAPE_SEGMENTS` (2,048).
+  `primitives::try_shape_with` takes `ShapeOptions`: `without_tangents` leaves the tangents out,
+  and `allow_degenerate` accepts sizes of 0, a torus tube of any size and triangles that round to
+  no area or turn over.
 - **Triangulation.** `triangulate::triangulate` takes an outer contour and its holes as `[f64; 2]`
   points and returns `u32` triangles over the contours in order, by ear clipping as in Eberly's
   *Triangulation by Ear Clipping*
@@ -80,6 +83,11 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   `MAX_OUTLINE_WORK` (2^30 steps) return `GeomError::Invalid`. Every side-of-line decision takes
   the exact sign of the cross product unless a product of coordinate differences falls below the
   normal `f64` range. `triangulate::signed_area` gives twice the signed area of a contour.
+  `triangulate::triangulate_best_effort` gives the same triangles for contours that `triangulate`
+  accepts, and also triangulates contours that cross, touch, repeat points or fold. Its triangles
+  can then overlap or run clockwise, and past `MAX_OUTLINE_WORK` it finishes with a fan of
+  triangles instead of an error. It keeps the checks for finite points, the span, the point count
+  and the contour count.
 - **Outlines.** `outline::group_contours` groups closed contours into `Outline`s by nesting depth;
   `outline::group_largest_contours` keeps the 10,000 largest instead of returning an error for
   more. A hole may touch its outer contour when grouped, and `extrude` rejects it, so such a hole
@@ -90,6 +98,11 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   to `f32`. Caps and walls share positions, so the solid is closed when welded by position. A
   bevel that turns a cap inside out, geometry that collapses once converted to `f32`, and an
   output over `MAX_TRIANGLES` vertices or triangles return `GeomError::Invalid`.
+  `outline::extrude_best_effort` and `extrude_surfaces_best_effort` take the stacking level too and
+  build the same mesh where the strict functions build one. They also build outlines whose
+  contours cross or touch and bevels that are too wide, such as those of small text; that mesh can
+  cross itself and have open edges. `outline::group_contours_best_effort` counts a contour as
+  inside every larger one that holds its first point, even where the two cross.
 - **BVH.** `Bvh` is a binned SAH tree on all three axes with a median split when no split beats a
   leaf. It answers closest-hit, any-hit and filtered ray casts, nearest-point queries and box
   queries. `Bvh::new` takes a `Mesh`, and `Bvh::try_from_triangles` takes loose triangles with the
