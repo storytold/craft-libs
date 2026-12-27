@@ -9,8 +9,8 @@ use crate::protocol::CANCELLED;
 use crate::version::{self, Version};
 
 use super::{
-    App, INSTALLER, InstallSource, Installed, JobPhase, PackageKind, Path, PathBuf, Paths, Record, SHARED_CALL, SYSTEM_BIN_DIRS, Stop, cancelled,
-    find_in, kill_on_cancel, pkexec, process, root_outcome, run_as_root, swap_into_place, tree, turn,
+    App, INSTALLER, InstallSource, Installed, JobPhase, PackageKind, Path, PathBuf, Paths, ROOT_PERMISSION_FAILED, Record, SHARED_CALL,
+    SYSTEM_BIN_DIRS, Stop, cancelled, find_in, kill_on_cancel, pkexec, process, root_outcome, run_as_root, swap_into_place, tree, turn,
 };
 
 /// apt waits this long for another package tool (a software centre, automatic updates) to
@@ -48,7 +48,7 @@ fn as_root(root: &Root<'_>, command: &[&str], target: &OsStr, stop: &Stop, phase
 /// pinned on one of them, and trying each again by itself would ask for the password each time.
 pub fn shared_outcome(result: Result<(), String>, count: usize) -> Result<(), String> {
     match result {
-        Err(e) if count > 1 && e != CANCELLED => Err(format!("{e} while handling {count} {SHARED_CALL}")),
+        Err(e) if count > 1 && e != CANCELLED && e != ROOT_PERMISSION_FAILED => Err(format!("{e} while handling {count} {SHARED_CALL}")),
         other => other,
     }
 }
