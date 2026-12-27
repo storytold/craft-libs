@@ -289,3 +289,56 @@ fn a_multi_extent_file_continues_only_with_a_record_of_the_same_identifier() {
     image[b + 33 + 6] = b'2';
     assert!(matches!(list_iso_result(&image), Err(Error::Invalid(_))));
 }
+
+/// A bridge image of two directories with a file each, and where the second's record is in the root.
+fn two_directories() -> (Vec<u8>, usize, usize) {
+    let (image, _) = bridge(None, &[file("ONE/A.DAT", &pattern(2048, 1)), file("TWO/B.DAT", &pattern(2048, 2))]);
+    let root = &image[259 * SECTOR..260 * SECTOR];
+    let at = |name: &[u8]| 259 * SECTOR + root.windows(name.len()).position(|w| w == name).unwrap() - 33;
+    let (one, two) = (at(b"ONE"), at(b"TWO"));
+    (image, one, two)
+}
+
+/// `TWO`'s record names `ONE`'s extent, which is listed once and not walked again.
+fn directory_alias() -> (Vec<u8>, usize) {
+    let (mut image, one, two) = two_directories();
+    image.copy_within(one + 2..one + 18, two + 2);
+    (image, two)
+}
+
+#[test]
+fn iso9660_directory_extent_must_lie_in_the_image_even_when_it_was_walked() {
+    let (mut image, two) = directory_alias();
+    let listed = list_iso(&image);
+    assert_eq!(paths(&listed), ["ONE", "ONE/A.DAT", "TWO"]);
+    assert_eq!(find(&listed, "ONE").data, find(&listed, "TWO").data);
+    // One byte more than the image holds from there.
+    let start = le32(&image, two + 2) as usize * SECTOR;
+    let size = (image.len() - start) as u32;
+    let resize = |image: &mut [u8], size: u32| {
+        image[two + 10..two + 14].copy_from_slice(&size.to_le_bytes());
+        image[two + 14..two + 18].copy_from_slice(&size.to_be_bytes());
+    };
+    resize(&mut image, size);
+    assert_eq!(find(&list_iso(&image), "TWO").size, u64::from(size));
+    for size in [size + 1, u32::MAX] {
+        resize(&mut image, size);
+        let result = list_iso_result(&image);
+        assert!(matches!(result, Err(Error::Invalid(_))), "{size}: {result:?}");
+    }
+}
+
+#[test]
+fn iso9660_directories_count_against_the_extent_limit() {
+    let list = |image: &[u8], max_extents| {
+        craft_udf::list_iso9660_with(&mut Cursor::new(image), &ReadLimits { max_extents, ..ReadLimits::default() }).map(|entries| entries.len())
+    };
+    // Two directories and two files; then two directories of one extent and its file.
+    for (image, extents) in [(two_directories().0, 4), (directory_alias().0, 3)] {
+        assert_eq!(list(&image, extents).unwrap(), extents);
+        for fewer in 0..extents {
+            let result = list(&image, fewer);
+            assert!(matches!(result, Err(Error::LimitExceeded(_))), "{fewer} of {extents}: {result:?}");
+        }
+    }
+}

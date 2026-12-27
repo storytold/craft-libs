@@ -891,6 +891,11 @@ fn walk_iso<R: Read + Seek>(img: &mut Image<'_, R>, root: (u32, u32), volume: Op
                 return Err(invalid("a multi-extent file's next record names another file"));
             }
             let path = join(&prefix, &safe_name(&iso_name(raw, is_dir)));
+            // Before a directory is listed or passed over as one already walked. An empty file has no extent.
+            if (is_dir || child_size > 0) && u64::from(child_extent) + u64::from(child_size).div_ceil(SECTOR) > img.sectors {
+                return Err(invalid("a record's extent is outside the image"));
+            }
+            walk.count_extents(1)?;
             if is_dir {
                 walk.check_depth(depth + 1)?;
                 let data = Data::Extents(vec![Extent { sector: u64::from(child_extent), length: child_size }]);
@@ -900,11 +905,7 @@ fn walk_iso<R: Read + Seek>(img: &mut Image<'_, R>, root: (u32, u32), volume: Op
                 }
                 continue;
             }
-            if child_size > 0 && u64::from(child_extent) + u64::from(child_size).div_ceil(SECTOR) > img.sectors {
-                return Err(invalid("a file's extent is outside the image"));
-            }
             let extent = Extent { sector: u64::from(child_extent), length: child_size };
-            walk.count_extents(1)?;
             match open.and_then(|(index, _)| walk.entries.get_mut(index)) {
                 Some(entry) => {
                     entry.size = entry.size.saturating_add(u64::from(child_size));
