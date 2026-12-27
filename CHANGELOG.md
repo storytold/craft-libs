@@ -4,16 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-timeline: `GraphEditor` handles can move in value as well as time, live
-
-- `GraphEditor::live` is for a host that puts every update of a drag into the curves. In an inline graph a handle then
-  moves in time and in value, stays on its own side of its key and ends at its neighbour, and Shift holds it level near
-  its key's height. In both layouts Alt and Shift count while they are held, the dragged keys are not drawn moved a
-  second time, and the range keeps still until the drag ends.
-- `HandleMove::rejoin` (new) asks the host to put the key's two handles back in one line. Only a live graph sets it.
-- `GraphEditor::hold_range` keeps an inline graph's range as given, for a graph whose curves a drag elsewhere changes.
-- Both are off by default, and an app that sets neither sees no change.
-
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
@@ -1791,6 +1781,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   selection, which cannot hold the toggled rows. A check on the selection binding that refuses a pick keeps the rows
   that were selected, and a right-click holding Cmd on an unselected style picks it alone for its menu. A command that
   reaches the panel in a pass that changes the selection is decided on the selection that pass leaves.
+
+### craft-timeline: `GraphEditor` handles can move in value as well as time, live
+
+- `GraphEditor::live` is for a host that puts every update of a drag into the curves. In an inline graph a handle then
+  moves in time and in value, stays on its own side of its key and ends at its neighbour, and Shift holds it level near
+  its key's height. In both layouts Alt and Shift count while they are held, the dragged keys are not drawn moved a
+  second time, and the range keeps still until the drag ends.
+- `HandleMove::rejoin` (new) asks the host to put the key's two handles back in one line. Only a live graph sets it.
+- `GraphEditor::hold_range` keeps an inline graph's range as given, for a graph whose curves a drag elsewhere changes.
+- Both are off by default, and an app that sets neither sees no change.
 
 ### craft-text
 

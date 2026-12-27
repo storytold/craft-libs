@@ -1169,6 +1169,9 @@ impl Component for GraphEditor<'_> {
         }
 
         self.press_handles(cx, &hold, &axis, &frame, left, shown_range);
+
+        self.press_plot(cx, &hold, &axis, &frame, left);
+
         // A live graph's curves have changed under the drag: as a key drag above, no later pass holds its range.
         if self.live
             && matches!(self.handle, Some(DragEvent::Commit(_) | DragEvent::Cancel))
@@ -1176,8 +1179,6 @@ impl Component for GraphEditor<'_> {
         {
             *cx.press_slot::<Hold>() = None;
         }
-
-        self.press_plot(cx, &hold, &axis, &frame, left);
 
         // Ctrl/Cmd+wheel (and a pinch) zooms the value range about its middle and ends auto-zoom.
         if self.layout == GraphLayout::Full
