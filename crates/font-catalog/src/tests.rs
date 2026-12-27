@@ -529,6 +529,7 @@ fn metric_candidates_leave_catalog_matching_explicit() {
 fn a_rescan_with_no_changes_keeps_the_generation() {
     let root = temp("rescan-same");
     write(&root.join("home/.local/share/fonts/Same-Regular.ttf"), font(&spec("Same", "Regular", 400)));
+    write(&root.join("home/.local/share/fonts/README"), "a file that is not a font");
     let cat = Catalog::new(linux_env(&root)).with_font_service(false);
     cat.rescan();
     let generation = cat.generation();
@@ -1699,8 +1700,11 @@ fn a_family_loads_once_for_every_thread() {
     assert!(Arc::ptr_eq(&host[0].data.bytes, &host[1].data.bytes));
     assert_eq!(host[1].data.index, 1);
     assert!(skrifa::FontRef::from_index(&host[1].data.bytes, 1).is_ok());
-    // Another family loads separately, and a rescan makes the next load read again.
+    // Another family loads separately, and a rescan that finds a change makes the next load read again.
     assert_eq!(cat.load_family("Test Sans").len(), 5);
+    cat.rescan();
+    assert!(Arc::ptr_eq(&cat.load_family("Host Serif"), &loads[0]), "nothing changed");
+    write(&root.join("usr/share/fonts/test/Another.ttf"), font(&spec("Another", "Regular", 400)));
     cat.rescan();
     assert!(!Arc::ptr_eq(&cat.load_family("Host Serif"), &loads[0]));
     assert!(cat.load_family("Missing").is_empty());

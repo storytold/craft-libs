@@ -2,6 +2,7 @@
 //! image generators, comparison metrics.
 #![allow(dead_code)]
 
+pub mod peak_memory;
 pub mod pngsuite;
 pub mod tiffgen;
 

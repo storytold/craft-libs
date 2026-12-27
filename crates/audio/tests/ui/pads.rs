@@ -163,3 +163,29 @@ fn a_bottom_up_grid_moves_up_to_the_higher_numbered_row_on_screen_and_right_to_t
     assert_eq!(bank.focused(), Some(1), "Down returns to the bottom row, beside the first pad");
     assert!(bank.rect(1).top() >= bank.rect(right).bottom(), "the pad Down reaches stands below");
 }
+
+/// Under `PadOrder::BottomUp` the position a pad's content reads is the pad's in the source, and `row_index` is its
+/// place on screen.
+#[trial]
+fn a_bottom_up_pad_reads_its_position_in_the_source() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        // Six pads in rows of four: the last four stand in the top row on screen, the first two in the bottom row.
+        let pads: Vec<usize> = (10..16).collect();
+        let source = keyed(&pads, |pad: &usize| *pad);
+        let mut built = Vec::new();
+        let _ = PadGrid::new("Pads").order(PadOrder::BottomUp).show_items(ui, &source, &mut |key, cx| {
+            built.push((*key, cx.at, cx.row_index));
+            Pad::new(format!("{key}"))
+        });
+        held.borrow_mut().extend(built);
+    });
+    fixture.room(vec2(360.0, 480.0)).settle();
+    // What every frame reads counts, also in a pass that only measures the pads.
+    let mut seen = seen.borrow().clone();
+    seen.sort_unstable();
+    seen.dedup();
+    let expected = [(10, 0, 4), (11, 1, 5), (12, 2, 0), (13, 3, 1), (14, 4, 2), (15, 5, 3)];
+    assert_eq!(seen, expected, "the key, the position in the source and the place on screen");
+}

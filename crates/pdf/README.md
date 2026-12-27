@@ -38,8 +38,9 @@ copying. Both preserve typed password errors. Their `_with_options` variants acc
 The default input limit is 512 MiB; callers can preserve their own accepted-file policy.
 Ordinary Flate/LZW/RunLength expansion defaults to 256 MiB per stream and can be lowered,
 including during initial xref reads, object streams, repair and fallback. Known-size image
-pixels and streaming page content have separate backend budgets. These controls do not bound
-total parser memory or execution time.
+pixels and streaming page content have separate backend budgets. `DecodeLimits` can give an
+image higher byte and pixel limits when that image's own encoded data is long enough. These
+controls do not bound total parser memory or execution time.
 
 `open_with_options_and_cancel` and `open_slice_with_options_and_cancel` additionally accept
 `&syntax::Cancellation`. It owns a `Send + Sync + 'static` callback, which runs on the opening
