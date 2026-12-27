@@ -1902,18 +1902,22 @@ impl<'a> ClipLane<'a> {
                 events.step = Some(LaneStep::Cancel(PressCancel::Removed));
             }
         }
+        // Asked once for the lines' own input and the place of an activated menu arrow.
+        let works_lines = !self.locked && self.tool.works_lines();
+        let activated = self.clips.iter().any(|clip| cx.part_activated(CLIP_MENU.at(clip.id.0)).is_some());
+        let lines = if works_lines || activated { self.value_lines(&geometry) } else { Vec::new() };
         if !self.locked {
             events.transitions = self.spans().update(Self::transition_row(lane, look), axis, look, cx);
             // A span's own secondary click (`TransitionSpanEvents::context`) opens the transition's menu.
             events.context = events.transitions.context.map(|(id, rect, pointer)| (ContextTarget::Transition(id), rect, pointer));
-            self.run_lines(cx, axis, look, &geometry, &mut events);
+            self.run_lines(cx, axis, look, &geometry, &lines, &mut events);
         }
         if self.takes_handle_edits(cx) {
             self.run_handles(cx, &geometry, &mut events);
         }
         self.run_picks(cx, &geometry, &mut events);
         self.run_marquee(cx, &geometry, &mut events);
-        self.run_menu(cx, &geometry, look, &mut events);
+        self.run_menu(cx, &geometry, look, &lines, &mut events);
         self.run_context(cx, &geometry, &mut events);
         events.context_at = context_time(&geometry, events.context.as_ref());
         events
@@ -1998,16 +2002,23 @@ impl<'a> ClipLane<'a> {
     /// A click, Enter, Space or an AccessKit click on a clip's menu arrow asks for the clip's menu, as a secondary click
     /// on the clip does, at the arrow's rect and with no pointer. A menu the value lines or the transitions asked for
     /// first stays. An activation is the pass's own input, so a frame's second pass reports none.
-    fn run_menu<C: Component>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, look: &ClipLook, events: &mut ClipLaneEvents) {
+    fn run_menu<C: Component>(
+        &self,
+        cx: &mut Cx<'_, C>,
+        geometry: &Lane<'_>,
+        look: &ClipLook,
+        lines: &[(LineOwner, ValueLineInfo<'a>, Rect)],
+        events: &mut ClipLaneEvents,
+    ) {
         if events.context.is_some() {
             return;
         }
         for clip in &self.clips {
-            // Only an activated arrow needs its place, and with it the lines.
+            // Only an activated arrow needs its place, and with it the lines' counts.
             if cx.part_activated(CLIP_MENU.at(clip.id.0)).is_none() {
                 continue;
             }
-            let counts = Self::line_counts(&self.value_lines(geometry), look);
+            let counts = Self::line_counts(lines, look);
             let counts = counts.get(&clip.id).copied().unwrap_or_else(|| self.host_counts(clip.id));
             if let (_, Some(arrow)) = self.corners(geometry, clip, cx.visible, counts, look) {
                 events.context = Some((ContextTarget::Clip(clip.id), arrow, None));
@@ -2020,12 +2031,21 @@ impl<'a> ClipLane<'a> {
     /// its picks the lane's `line_select`, a key's menu its [`ContextTarget::Key`] and a bend's its
     /// [`ContextTarget::Bend`], and a click the line did not use is the lane's own click pick on what lies under the
     /// line. Each line takes the lane's [`line_tool`](Self::line_tool).
-    fn run_lines<C: Component>(&self, cx: &mut Cx<'_, C>, axis: &TimeAxis, look: &ClipLook, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
+    fn run_lines<C: Component>(
+        &self,
+        cx: &mut Cx<'_, C>,
+        axis: &TimeAxis,
+        look: &ClipLook,
+        geometry: &Lane<'_>,
+        lines: &[(LineOwner, ValueLineInfo<'a>, Rect)],
+        events: &mut ClipLaneEvents,
+    ) {
         if !self.tool.works_lines() {
             return;
         }
-        for (owner, info, band) in self.value_lines(geometry) {
-            let mut value_line = ValueLine::new(owner, info, band).tool(self.line_tool);
+        for (owner, info, band) in lines {
+            let (owner, band) = (*owner, *band);
+            let mut value_line = ValueLine::new(owner, info.clone(), band).tool(self.line_tool);
             let line = value_line.update(axis, &look.lines, self.tool.adds_keys(), cx);
             if events.line.is_none() {
                 events.line = line.edit.map(|edit| (owner, edit));
