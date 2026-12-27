@@ -1,8 +1,8 @@
 //! MLT XML: Kdenlive projects (`.kdenlive`) and plain MLT documents (`.mlt`). Import only.
 //!
 //! Written from the public MLT documentation (mltframework.org: *MLT XML*, *Framework Design*,
-//! *Profiles*) and from looking at project files Kdenlive writes; MLT and Kdenlive source (both
-//! copyleft) were not consulted.
+//! *Profiles*, and the *avformat*, *qimage* and *pixbuf* producers) and from looking at project
+//! files Kdenlive writes; MLT and Kdenlive source (both copyleft) were not consulted.
 //!
 //! What is read:
 //!
@@ -37,8 +37,8 @@
 //!   as Kdenlive groups the two halves of a clip.
 //!
 //! Not imported, each named in the [`Report`] (a clip is left as a gap): transitions, filters
-//! and links (effects), title clips, speed changes (`timewarp`), nested timelines and documents, the
-//! other sequences, guides, clip markers and bin folders with clips in them. Kdenlive's own track plumbing (filters and
+//! and links (effects), title clips, image sequences, which of a file's sound streams a clip plays,
+//! speed changes (`timewarp`), nested timelines and documents, the other sequences, guides, clip markers and bin folders with clips in them. Kdenlive's own track plumbing (filters and
 //! transitions marked `internal_added`, and its `audiolevel` meters) is not an edit and is left out
 //! without a report entry.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -67,10 +67,13 @@ const MAX_SECONDS: i128 = 30 * 86_400;
 /// small document can play one long playlist on every track; a document with more elements than
 /// this may read as many as it has, twice over.
 const MIN_TRACK_ELEMENTS: usize = 100_000;
-/// Longest clip name kept, in characters: every clip of a producer has a copy.
+/// Longest clip or track name kept, in characters: every clip of a producer has a copy, and every
+/// track that plays the same playlist.
 const MAX_NAME: usize = 255;
 /// Longest `<mlt root>` used, in bytes (Linux's longest path): every media path has a copy.
 const MAX_ROOT: usize = 4096;
+/// Most bytes the copies of the root may take over all media paths.
+const MAX_ROOT_COPIES: usize = 64 << 20;
 
 /// What a `<property>` holds: its `value` attribute, else its text.
 fn value<'a>(property: Node<'a>) -> &'a str {
@@ -114,6 +117,25 @@ fn media_file<'a>(p: Node<'a>) -> Option<&'a str> {
     original.or_else(|| filled(p, "resource"))
 }
 
+/// The stream of its file a producer plays: the first of `properties` it has, and its value.
+fn stream<'a>(p: Node<'a>, properties: [&'static str; 2]) -> Option<Stream<'a>> {
+    properties.into_iter().find_map(|name| filled(p, name).map(|v| (name, v)))
+}
+
+/// Whether clips that pick these streams play the same sound, as far as the document says. `None`
+/// is the file's first sound: stream 0 or, after the picture, 1.
+fn same_sound(a: Option<Stream<'_>>, b: Option<Stream<'_>>) -> bool {
+    let first = |s| matches!(s, None | Some(("audio_index", "0" | "1")));
+    a == b || (a.is_none() || b.is_none()) && first(a) && first(b)
+}
+
+/// Whether an image's path names many pictures: `/folder/.all.png`, or a counter as in
+/// `/folder/f_%04d.png` or `f_%d.png` (`%20d` is more likely a space in a web address).
+fn is_image_sequence(path: &str) -> bool {
+    let counter = |s: &str| s.starts_with('d') || s.starts_with('0') && s.trim_start_matches(|c: char| c.is_ascii_digit()).starts_with('d');
+    path.contains("/.all.") || path.split('%').skip(1).any(counter)
+}
+
 /// The name a producer's clips get: Kdenlive's clip name, else the file name, else the id.
 fn clip_name(p: Node<'_>) -> String {
     let name = match filled(p, "kdenlive:clipname") {
@@ -121,6 +143,10 @@ fn clip_name(p: Node<'_>) -> String {
         None if is_color(p) => "Color",
         None => media_file(p).map(file_name).or_else(|| p.attribute("id")).unwrap_or("Clip"),
     };
+    short(name)
+}
+
+fn short(name: &str) -> String {
     name.chars().take(MAX_NAME).collect()
 }
 
@@ -190,6 +216,10 @@ impl ReadTrack {
     }
 }
 
+/// A property that picks a stream, and its value. `astream` counts the file's sound streams from 0,
+/// `audio_index` all of its streams.
+type Stream<'a> = (&'static str, &'a str);
+
 /// What a producer brings to the timeline.
 #[derive(Clone, Copy)]
 enum Source {
@@ -247,6 +277,8 @@ struct Imp<'a, 'c, 'r> {
     in_place: HashSet<usize>,
     producers: HashMap<usize, Rc<Producer>>,
     sources: HashMap<usize, Source>,
+    /// The sound stream each file's clips are taken to play; `None` is its first.
+    sound_streams: HashMap<ItemId, Option<Stream<'a>>>,
     /// How many more elements the tracks may read; `None` once a track did not fit.
     elements_left: Option<usize>,
 }
@@ -278,9 +310,10 @@ pub fn import_with_report_limit(text: &str, opts: &ImportOptions, report: &mut R
     let (rate, size, par) = profile(root, report, report_limit);
     let r = rate.sane();
     let max_frames = i64::try_from(MAX_SECONDS * i128::from(r.num) / i128::from(r.den)).unwrap_or(i64::MAX);
+    let media = root.descendants().filter(|n| matches!(n.name(), "producer" | "chain")).count();
     let base_dir = match root.attribute("root").map(str::trim).filter(|d| !d.is_empty()) {
-        Some(d) if d.len() > MAX_ROOT => {
-            report.warn_limited(report_limit, "the document's root folder is too long to be a path and was ignored");
+        Some(d) if d.len() > MAX_ROOT || d.len().saturating_mul(media) > MAX_ROOT_COPIES => {
+            report.warn_limited(report_limit, "the document's root folder is too long, for a path or for this many files, and was ignored");
             opts.base_dir.map(str::to_string)
         }
         Some(d) => Some(resolve_path(d, opts.base_dir)),
@@ -300,6 +333,7 @@ pub fn import_with_report_limit(text: &str, opts: &ImportOptions, report: &mut R
         in_place,
         producers: HashMap::new(),
         sources: HashMap::new(),
+        sound_streams: HashMap::new(),
         elements_left: Some(root.descendants().count().saturating_mul(2).max(MIN_TRACK_ELEMENTS)),
     };
     imp.undefined_tracks(root);
@@ -491,13 +525,12 @@ impl<'a> Imp<'a, '_, '_> {
         self.warn(format!("sequence \"{name}\" was not imported: only the project's current timeline is"));
     }
 
-    /// What an element of a playlist plays: the producer an entry names or has in it, or a producer
-    /// in place of an entry.
+    /// What an element of a playlist plays: the producer an entry names or has in it, or a producer,
+    /// playlist or tractor in place of an entry.
     fn played(&self, e: Node<'a>) -> Option<Node<'a>> {
         match e.name() {
             "entry" => self.named(e).or_else(|| elements(e).find(|n| is_producer_like(*n))),
-            "producer" | "chain" => Some(e),
-            _ => None,
+            _ => Some(e).filter(|e| is_producer_like(*e)),
         }
     }
 
@@ -514,7 +547,7 @@ impl<'a> Imp<'a, '_, '_> {
                     }
                 }
                 // Kdenlive keeps its sequences in the bin, the one on the timeline too
-                "tractor" if p.id() != timeline.node.id() => self.sequence_skipped(p),
+                "tractor" | "playlist" if p.id() != timeline.node.id() => self.sequence_skipped(p),
                 _ => {}
             }
         }
@@ -603,7 +636,7 @@ impl<'a> Imp<'a, '_, '_> {
         let audio = if self.kdenlive { flag("kdenlive:audio_track") } else { hides(TrackKind::Video) && !hides(TrackKind::Audio) };
         let kind = if audio { TrackKind::Audio } else { TrackKind::Video };
         let locked = flag("kdenlive:locked_track");
-        let name = nodes.iter().find_map(|n| filled(*n, "kdenlive:track_name")).map(str::to_string);
+        let name = nodes.iter().find_map(|n| filled(*n, "kdenlive:track_name")).map(short);
         let mut read = vec![ReadTrack { kind, name, enabled: !hides(kind), locked, layers: vec![BTreeMap::new()] }];
         if !audio && !hides(TrackKind::Audio) {
             read.push(ReadTrack { kind: TrackKind::Audio, name: None, enabled: true, locked, layers: Vec::new() });
@@ -630,7 +663,7 @@ impl<'a> Imp<'a, '_, '_> {
                     }
                     None
                 }
-                "entry" | "producer" | "chain" => self.entry(c, self.played(c), &mut pos),
+                "entry" | "producer" | "chain" | "playlist" | "tractor" => self.entry(c, self.played(c), &mut pos),
                 _ => None,
             };
             if let Some(e) = entry {
@@ -732,6 +765,7 @@ impl<'a> Imp<'a, '_, '_> {
         let resource = filled(p, "resource").unwrap_or("");
         let duration = self.time(p, "length").filter(|l| (1..=self.max_frames).contains(l)).map(|l| self.rate.tick_of(l));
         let video = Some((self.size.0, self.size.1, self.rate));
+        let file = media_file(p).unwrap_or(resource);
         match filled(p, "mlt_service").unwrap_or("") {
             "kdenlivetitle" | "pango" | "qtext" => Source::Skipped("title clip"),
             // another MLT document, or whatever its resource names, played as a clip
@@ -751,21 +785,31 @@ impl<'a> Imp<'a, '_, '_> {
                 let item = self.b.generator_media(&format!("color:{resource}"), &name, g, &spec, None);
                 Source::Media(Media { item, picture: true, sound: false })
             }
+            // a sequence's proxy may be of another service
+            service if (matches!(service, "qimage" | "pixbuf") || file != resource) && is_image_sequence(file) => Source::Skipped("image sequence"),
             _ if resource.is_empty() => Source::Skipped("clip without a media file"),
             // MLT's placeholders for a producer defined elsewhere (`<tractor>`, `<producer>`)
             _ if resource.starts_with('<') => Source::Skipped("nested timeline"),
             _ => {
-                let path = resolve_path(media_file(p).unwrap_or(resource), self.base_dir.as_deref());
+                let path = resolve_path(file, self.base_dir.as_deref());
                 let kind = kind_from_ext(&path);
-                let has = |stream: &str| filled(p, stream) != Some("-1");
+                let (sound, picture) = (stream(p, ["astream", "audio_index"]), stream(p, ["vstream", "video_index"]));
+                let on = |stream: Option<Stream<'_>>| stream.is_none_or(|(_, v)| v != "-1");
                 let spec = MediaSpec {
                     duration,
-                    video: video.filter(|_| kind != MediaKind::AudioOnly && has("video_index")),
-                    audio: (kind != MediaKind::Still && has("audio_index")).then_some((48_000, 2)),
+                    video: video.filter(|_| kind != MediaKind::AudioOnly && on(picture)),
+                    audio: (kind != MediaKind::Still && on(sound)).then_some((48_000, 2)),
                     start_tc: None,
                     kind: Some(kind),
                 };
                 let item = self.b.file_media(&format!("file:{path}"), file_name(&path), &path, &spec, None);
+                if spec.audio.is_some() {
+                    let sound = sound.filter(|s| *s != ("astream", "0"));
+                    let known = *self.sound_streams.entry(item).or_insert(sound.filter(|s| s.0 != "astream"));
+                    if !same_sound(known, sound) {
+                        self.warn(format!("which sound stream clips of \"{}\" play was not imported: they may all play its first", file_name(&path)));
+                    }
+                }
                 // Another producer of the file may have played only its picture or only its sound.
                 if let Some(m) = self.b.p.item_mut(item).and_then(|i| i.as_media_mut()) {
                     let info = media_info(file_name(&path), &spec);

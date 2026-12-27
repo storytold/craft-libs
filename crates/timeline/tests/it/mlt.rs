@@ -455,21 +455,30 @@ fn producers_written_in_place() {
  <playlist id="main_bin">
   <entry><producer id="b0"><property name="resource">/m/entry.mp4</property></producer></entry>
   <producer id="b1"><property name="resource">/m/place.mp4</property></producer>
+  <playlist id="inner"><entry producer="b1"/></playlist>
  </playlist>
  <playlist id="p0">
   <entry><producer id="a" in="100" out="149"><property name="resource">/m/a.mp4</property><property name="length">200</property></producer></entry>
   <entry producer="a" out="99"/>
   <producer id="b" in="25" out="78"><property name="resource">/m/b.mp4</property><property name="length">300</property></producer>
   <entry producer="b"/>
+  <tractor in="0" out="49"><track producer="b"/></tractor>
+  <playlist out="9"><entry producer="b"/></playlist>
+  <entry producer="b" out="4"/>
  </playlist>
  <tractor id="t"><track producer="p0"/></tractor>
 </mlt>"#;
     let (imp, report) = import_mlt(doc);
     assert_eq!(
         clips(&only_sequence(&imp).video_tracks[0].items, FrameRate::FPS_25),
-        vec![c("a.mp4", 0, 50, 100), c("a.mp4", 50, 100, 0), c("b.mp4", 150, 54, 25), c("b.mp4", 204, 300, 0)],
+        vec![c("a.mp4", 0, 50, 100), c("a.mp4", 50, 100, 0), c("b.mp4", 150, 54, 25), c("b.mp4", 204, 300, 0), c("b.mp4", 564, 5, 0)],
         "{report}"
     );
+    // a timeline written in place is a gap of its length
+    for at in [504, 554] {
+        assert!(report.mentions(&format!("at frame {at} was not imported (left as a gap)")), "{at}:\n{report}");
+    }
+    assert!(report.mentions("sequence \"inner\" was not imported"), "{report}");
     let mut media: Vec<&str> = imp.project.items.values().filter(|i| i.as_media().is_some()).map(|i| i.name.as_str()).collect();
     media.sort_unstable();
     assert_eq!(media, ["a.mp4", "b.mp4", "entry.mp4", "place.mp4"], "{report}");
@@ -497,6 +506,56 @@ fn documents_titles_and_timelines_not_played() {
     }
     for id in ["seq", "project", "p0"] {
         assert!(!report.mentions(&format!("sequence \"{id}\"")), "{id}:\n{report}");
+    }
+}
+
+/// A producer picks a stream by `astream` before `audio_index`. The shared model has no stream, so
+/// clips that don't all play a file's first are reported; so is an image sequence, which is no file.
+#[trial]
+fn sound_streams_and_image_sequences() {
+    let import = |a: &str, b: &str| {
+        import_mlt(&format!(
+            r#"<mlt>
+ <producer id="a"><property name="resource">/m/a.mov</property>{a}</producer>
+ <producer id="b"><property name="resource">/m/a.mov</property>{b}</producer>
+ <playlist id="p0"><entry producer="a" in="0" out="9"/><entry producer="b" in="0" out="9"/></playlist>
+ <tractor id="t"><track producer="p0"/></tractor>
+</mlt>"#
+        ))
+    };
+    let index = |n: &str| format!(r#"<property name="audio_index">{n}</property>"#);
+    let nth = |n: &str| format!(r#"<property name="astream">{n}</property>"#);
+    for (a, b, lost) in [
+        (index("1"), index("2"), true),
+        (index("1"), index("1"), false),
+        (index("1"), String::new(), false),
+        (String::new(), index("2"), true),
+        (nth("0"), index("1"), false),
+        (nth("0"), nth("0"), false),
+        (nth("1"), nth("1"), true),
+        // the same number of another count
+        (nth("1"), index("1"), true),
+        // `astream` wins, and turns the sound off
+        (index("1"), index("2") + &nth("-1"), false),
+    ] {
+        let (imp, report) = import(&a, &b);
+        assert_eq!(report.mentions("which sound stream clips of \"a.mov\" play was not imported"), lost, "{a} {b}:\n{report}");
+        let sounds = only_sequence(&imp).audio_tracks[0].items.len();
+        assert_eq!(sounds, if b.contains("-1") { 1 } else { 2 }, "{a} {b}:\n{report}");
+    }
+
+    let sequences = r#"<mlt>
+ <producer id="all"><property name="mlt_service">qimage</property><property name="resource">/shots/.all.png</property></producer>
+ <producer id="count"><property name="mlt_service">pixbuf</property><property name="resource">/shots/f_%04d.png?begin=1001</property></producer>
+ <producer id="still"><property name="mlt_service">qimage</property><property name="resource">/shots/100%20done.png</property></producer>
+ <producer id="proxied"><property name="mlt_service">avformat</property><property name="resource">/proxy/1.mkv</property><property name="kdenlive:proxy">/proxy/1.mkv</property><property name="kdenlive:originalurl">/more/.all.jpg</property></producer>
+ <playlist id="p0"><entry producer="all" in="0" out="9"/><entry producer="count" in="0" out="9"/><entry producer="still" in="0" out="9"/><entry producer="proxied" in="0" out="9"/></playlist>
+ <tractor id="t"><track producer="p0"/></tractor>
+</mlt>"#;
+    let (imp, report) = import_mlt(sequences);
+    assert_eq!(clips(&only_sequence(&imp).video_tracks[0].items, FrameRate::FPS_25), vec![c("100%20done.png", 20, 10, 0)], "{report}");
+    for lost in ["\".all.png\" at frame 0", "\"f_%04d.png?begin=1001\" at frame 10", "\".all.jpg\" at frame 30"] {
+        assert!(report.mentions(&format!("image sequence {lost}")), "{lost}:\n{report}");
     }
 }
 
@@ -699,13 +758,25 @@ fn a_playlist_played_by_many_tracks_is_bounded() {
     assert!(matches!(&media.media, MediaRef::File { path } if path.ends_with("a.mp4") && path.len() < 1_000), "{:?}", media.media);
     assert!(report.mentions("root folder is too long"), "{report}");
 
-    // every clip has a copy of its producer's name
+    // nor is one a folder could have, when the files that would each get a copy are too many
+    let files = 20_000;
+    let crowded = format!(
+        r#"<mlt root="/{}"><producer id="p"><property name="resource">a.mp4</property></producer>{}<playlist id="pl"><entry producer="p" in="0" out="1"/></playlist></mlt>"#,
+        "r".repeat(4_000),
+        "<producer/>".repeat(files)
+    );
+    let (imp, report) = import_mlt(&crowded);
+    assert!(media_path(&imp, &only_sequence(&imp).video_tracks[0].items[0]).len() < 1_000);
+    assert!(report.mentions("root folder is too long"), "{report}");
+
+    // every clip has a copy of its producer's name, and every track of its playlist's
     let named = format!(
-        r#"<mlt><producer id="p"><property name="resource">/m/{}.mp4</property></producer><playlist id="pl"><entry producer="p" in="0" out="1"/></playlist></mlt>"#,
+        r#"<mlt><producer id="p"><property name="resource">/m/{0}.mp4</property></producer><playlist id="pl"><property name="kdenlive:track_name">{0}</property><entry producer="p" in="0" out="1"/></playlist></mlt>"#,
         "é".repeat(100_000)
     );
     let (imp, _) = import_mlt(&named);
-    assert!(only_sequence(&imp).video_tracks[0].items[0].name.len() < 2_000);
+    let track = &only_sequence(&imp).video_tracks[0];
+    assert!(track.items[0].name.len() < 2_000 && track.name.len() < 2_000, "{} {}", track.items[0].name.len(), track.name.len());
 }
 
 /// Two playlists of one Kdenlive track that overlap (a same-track mix): the later clip goes to a
