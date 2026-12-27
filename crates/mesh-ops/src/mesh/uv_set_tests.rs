@@ -260,6 +260,17 @@ fn uv_density_holds_for_very_small_and_large_areas() {
     m.uvs.iter_mut().for_each(|uv| *uv *= 1e-19);
     m.positions.iter_mut().for_each(|p| *p *= 1e30);
     assert_eq!(m.uv_density(0), None);
+
+    let tiny = f32::from_bits(1);
+    let m = Mesh::from_parts(
+        vec![Vec3::ZERO, Vec3::X * tiny, Vec3::Y * tiny],
+        None,
+        vec![Vec2::ZERO, Vec2::X * MAX_UV, Vec2::Y * MAX_UV],
+        vec![0, 1, 2],
+        "m",
+    )
+    .unwrap();
+    assert_eq!(m.uv_density(0), None, "positive density rounds to zero");
 }
 
 /// [`quad`] with vertex 4 a copy of vertex 0 at `uv` with `normal`, used by the second triangle:

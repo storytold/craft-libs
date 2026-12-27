@@ -55,7 +55,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Mesh::compute_tangents` and `compute_tangents_split` give MikkTSpace a quad marked in `diagonals` as one face with four
   corners. The tangents of a mesh with marked quads, the built-in ones included, change slightly.
 - `Mesh::missing_seam_edges`, `uv_density`, `bounds_of_material` and `same_paint_geometry` are new.
-- `Mesh::validate`, `Mesh::from_parts` and `Mesh::map_material_uvs` return an error for a UV beyond `MAX_UV` (1e6).
+- `Mesh::validate`, `from_parts`, `map_material_uvs`, `try_flat_normals` and `unwrap::auto_unwrap` return an error for a UV
+  beyond `MAX_UV` (1e6). `from_parts` returns one for a normal that is not finite, also when it replaces the array.
+- `OrbitCamera` ignores angles, turns and zoom amounts that are not finite, and `project` returns no coordinate that is
+  not finite.
 - `OrbitCamera` has free rotation: `set_free`, `set_angles`, `up` and the fields `free` and `orient`, which a stored camera
   can lack. `OrbitCamera::project_with_view_projection` projects points with a matrix the caller keeps.
 - `UvGBuffer::shared_surfaces` tells whether a texel belongs to more than one surface. `UvGBuffer::new` takes less time per

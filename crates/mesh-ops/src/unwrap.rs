@@ -420,7 +420,7 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
     }
     let extra_uvs = mesh.remapped_extra_uvs(remap.iter().map(|(&(source, _), &index)| (source, index)))?;
     let charts = charts.len();
-    // The new arrays replace the mesh's only once the tangents and the final check have passed.
+    // Save the original arrays while computing tangents and validating the new mesh.
     let old = (
         std::mem::replace(&mut mesh.positions, positions),
         std::mem::replace(&mut mesh.normals, normals),
@@ -1109,7 +1109,7 @@ mod tests {
         short_colors.colors = vec![Vec4::ONE; 2];
         let mut short_layout = quad();
         short_layout.extra_uvs = vec![vec![Vec2::ZERO; 4], vec![Vec2::ZERO; 3]];
-        // Found by the check of the finished mesh, after its arrays have been replaced.
+        // The input check rejects this layout before replacing any arrays.
         let mut infinite_layout = quad();
         infinite_layout.extra_uvs = vec![vec![Vec2::INFINITY; 4]];
         let mut range = quad();

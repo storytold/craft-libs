@@ -22,9 +22,9 @@ pub struct OrbitCamera {
     /// over. Constrained rotation (the default) keeps the horizon level.
     #[serde(default)]
     pub free: bool,
-    /// The camera's orientation while `free`: the eye is at `target + orient * Z * distance`, and
-    /// `orient * Y` points up the screen. `yaw` and `pitch` follow it and are not read. An
-    /// orientation that is missing, zero or non-finite uses `yaw` and `pitch` instead.
+    /// The camera's orientation while `free`. With the normalized orientation `q`, the eye is at
+    /// `target + (q * Z) * distance`, and `q * Y` points up the screen. When the stored orientation
+    /// is missing, zero or non-finite, the camera uses `yaw` and `pitch` to get `q`.
     #[serde(default = "missing_orientation")]
     pub orient: Quat,
 }
@@ -278,11 +278,10 @@ impl OrbitCamera {
         self.replace_if_finite(OrbitCamera { target: self.target + (-right * dx + up * dy) * scale, ..*self });
     }
 
-    /// Dolly by a factor exponent (positive zooms in). A distance whose view-projection at aspect 1
-    /// is not finite (an eye that rounds to a target far from the origin) leaves the camera
-    /// unchanged.
+    /// Dolly by a factor exponent (positive zooms in). The camera stays unchanged if the amount
+    /// or the resulting view-projection at aspect 1 is non-finite, or if the eye rounds to the target.
     pub fn zoom(&mut self, amount: f32) {
-        if amount.is_nan() {
+        if !amount.is_finite() {
             return;
         }
         let r = self.scene_radius.max(1e-3);
@@ -496,6 +495,24 @@ mod tests {
             moved.orbit(dx, dy);
             assert_eq!(moved, camera);
             assert!(moved.view_proj(1.0).is_finite());
+        }
+    }
+
+    #[test]
+    fn constrained_orbit_ignores_a_pitch_sum_that_overflows() {
+        let camera = OrbitCamera { pitch: f32::MAX, ..OrbitCamera::default() };
+        let mut moved = camera;
+        moved.orbit(0.25, f32::MAX);
+        assert_eq!(moved, camera);
+    }
+
+    #[test]
+    fn zoom_ignores_non_finite_deltas() {
+        let camera = OrbitCamera::default();
+        for amount in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut zoomed = camera;
+            zoomed.zoom(amount);
+            assert_eq!(zoomed, camera);
         }
     }
 

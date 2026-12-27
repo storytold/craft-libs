@@ -995,7 +995,8 @@ impl Mesh {
     /// get the same normal (a planar polygon) and the same UVs at its ends.
     ///
     /// An index count that is not a multiple of 3, more than [`MAX_TRIANGLES`] triangles, an
-    /// index past the last vertex, or a non-finite position, UV or color is `Invalid`.
+    /// index past the last vertex, a non-finite position, UV or color, or a UV beyond
+    /// [`MAX_UV`] in magnitude is `Invalid`.
     /// UVs, colors or tangents that are neither empty nor one per vertex are also `Invalid`, and
     /// so is an additional UV layout that is not one per vertex. Failure to reserve memory for the expanded corner buffers is `OutOfMemory`.
     /// The mesh stays unchanged on error. Computing the tangents again allocates its working
@@ -1009,8 +1010,9 @@ impl Mesh {
             }
         }
         self.check_extra_uv_counts()?;
-        if std::iter::once(&self.uvs).chain(&self.extra_uvs).flatten().any(|v| !v.is_finite()) || self.colors.iter().any(|v| !v.is_finite()) {
-            return Err(GeomError::Invalid("non-finite UV or color".into()));
+        check_uv_values(std::iter::once(&self.uvs).chain(&self.extra_uvs).flatten())?;
+        if self.colors.iter().any(|v| !v.is_finite()) {
+            return Err(GeomError::Invalid("non-finite color".into()));
         }
         let corners = flat_corners(&self.positions, &self.indices)?;
         let uvs = gather(&self.uvs, &corners.source, "UVs")?;
@@ -1296,8 +1298,8 @@ impl Mesh {
     }
 
     /// Mesh units one UV unit covers on material `m`'s triangles: the square root of their
-    /// surface area divided by their UV area. `None` when they have no UV area or either area is
-    /// not finite.
+    /// surface area divided by their UV area. Returns `None` for zero UV area, non-finite areas,
+    /// or a positive density that rounds to zero or infinity in `f32`.
     pub fn uv_density(&self, m: usize) -> Option<f32> {
         let (mut surface_area, mut uv_area) = (0.0f64, 0.0f64);
         for tri in self.listed_triangles(m).filter_map(|t| self.tri(t)) {
@@ -1310,7 +1312,7 @@ impl Mesh {
             return None;
         }
         let density = (surface_area / uv_area).sqrt() as f32;
-        density.is_finite().then_some(density)
+        (density.is_finite() && (density > 0.0 || surface_area == 0.0)).then_some(density)
     }
 
     /// Remap the UVs of material `m`'s triangles with `f`. Vertices they share with other
@@ -2095,8 +2097,8 @@ impl Mesh {
     }
 
     /// A single-material mesh from raw attributes. It computes missing normals and tangents and
-    /// uses zero UVs if the supplied array length differs from the vertex count. Every supplied
-    /// UV must be finite with both coordinates at most [`MAX_UV`] in magnitude.
+    /// uses zero UVs if the supplied array length differs from the vertex count. Supplied normals
+    /// and UVs must be finite, and each UV coordinate must be at most [`MAX_UV`] in magnitude.
     pub fn from_parts(positions: Vec<Vec3>, normals: Option<Vec<Vec3>>, uvs: Vec<Vec2>, indices: Vec<u32>, material: &str) -> Result<Mesh> {
         let count = u32::try_from(indices.len()).map_err(|_| GeomError::Invalid("the index count does not fit in u32".into()))?;
         if !indices.len().is_multiple_of(3) {
@@ -2109,8 +2111,12 @@ impl Mesh {
             return Err(GeomError::Invalid(format!("index {bad} out of range ({} vertices)", positions.len())));
         }
         check_uv_values(uvs.iter())?;
+        let normals = normals.unwrap_or_default();
+        if normals.iter().any(|v| !v.is_finite()) {
+            return Err(GeomError::Invalid("mesh has non-finite normals".into()));
+        }
         let mut m = Mesh {
-            normals: normals.unwrap_or_default(),
+            normals,
             uvs,
             positions,
             indices,
@@ -3324,6 +3330,30 @@ mod tests {
             ..Mesh::default()
         };
         assert!(mesh.corner_tangents()[3].truncate().dot(Vec3::Y) > 0.99);
+    }
+
+    #[test]
+    fn parallel_unsafe_uv_scan_keeps_original_face_ids() {
+        let positions = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ZERO, Vec3::X, Vec3::Y];
+        let normals = [Vec3::Z; 6];
+        let uvs = [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ZERO, Vec2::X * 1e-19, Vec2::Y * 1e-19];
+        let indices = [0, 0, 1, 0, 1, 2, 3, 4, 5].repeat(10_000);
+        let mut corners = vec![Vec4::ZERO; indices.len()];
+        let faces = Mikk::noncollapsed_faces(&positions, &indices);
+        let mikk = Mikk { positions: &positions, normals: &normals, uvs: &uvs, indices: &indices, diagonals: &[], corners: &mut corners, faces };
+        assert!(mikk.faces.is_some() && mikk.face_count() > (1 << 14));
+        let expected: Vec<_> = indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(face, triangle)| {
+                let [a, b, c] = triangle.map(|index| positions[index as usize]);
+                (a != b && a != c && b != c && !mikk_uvs_safe(&positions, &uvs, triangle)).then_some(face)
+            })
+            .collect();
+        assert_eq!(expected.len(), 10_000);
+        assert_eq!(mikk.unsafe_faces(), expected);
     }
 
     #[test]
@@ -4973,6 +5003,18 @@ mod tests {
     }
 
     #[test]
+    fn from_parts_checks_supplied_normals_even_if_the_length_differs() {
+        let make = |normals| Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], Some(normals), Vec::new(), vec![0, 1, 2], "M");
+        for count in [1, 3] {
+            for normal in [Vec3::NAN, Vec3::INFINITY] {
+                assert!(matches!(make(vec![normal; count]), Err(GeomError::Invalid(_))), "{count} normals of {normal:?}");
+            }
+        }
+        let mesh = make(vec![Vec3::X]).unwrap();
+        assert!(mesh.normals.iter().all(|normal| normal.dot(Vec3::Z) > 0.99));
+    }
+
+    #[test]
     fn normalize_handles_large_coordinates_tiny_meshes_and_large_radii() {
         // A radius that is not a finite positive number leaves the mesh unchanged.
         let mut m = quad();
@@ -5454,6 +5496,24 @@ mod tests {
         let before = m.clone();
         assert!(matches!(m.try_flat_normals(), Err(GeomError::Invalid(_))));
         assert_eq!(m, before);
+    }
+
+    #[test]
+    fn flat_normals_reject_oversized_uvs_before_dropping_unused_vertices() {
+        for additional in [false, true] {
+            let mut mesh = Mesh {
+                positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ONE],
+                indices: vec![0, 1, 2],
+                uvs: vec![Vec2::ZERO; 4],
+                extra_uvs: vec![vec![Vec2::ZERO; 4]],
+                ..Mesh::default()
+            };
+            let layout = if additional { &mut mesh.extra_uvs[0] } else { &mut mesh.uvs };
+            layout[3].x = 2.0 * MAX_UV;
+            let before = mesh.clone();
+            assert!(matches!(mesh.try_flat_normals(), Err(GeomError::Invalid(_))));
+            assert_eq!(mesh, before);
+        }
     }
 
     #[test]

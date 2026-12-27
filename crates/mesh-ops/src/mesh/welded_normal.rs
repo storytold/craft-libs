@@ -93,9 +93,16 @@ pub(super) fn smooth_welded_normals(
             continue;
         };
 
-        for index in indices {
-            let weld = welded_vertices[index] as usize;
-            let side = welded_normals[weld].accumulate_by_direction(area, direction);
+        let welds = indices.map(|index| welded_vertices[index]);
+        let mut sides = [0; 3];
+        for (corner, index) in indices.into_iter().enumerate() {
+            let weld = welds[corner];
+            let side = if let Some(first) = welds[..corner].iter().position(|&previous| previous == weld) {
+                sides[first]
+            } else {
+                welded_normals[weld as usize].accumulate_by_direction(area, direction)
+            };
+            sides[corner] = side;
             incident_sides[index][side] = true;
             own_sums[index] += area;
         }
@@ -211,11 +218,16 @@ fn resolve_connected_sides(
             continue;
         }
 
-        // Every copy of a face counts, on the side of its representative.
+        // Corners of the same triangle are consecutive in this weld's list.
         welded_normal.sums = [DVec3::ZERO; 2];
+        let mut previous_triangle = None;
         for face in &faces {
             let side = usize::from(faces[face.representative].opposite_side == Some(true));
-            welded_normal.sums[side] += face.area;
+            let triangle = face.source_corner / 3;
+            if previous_triangle != Some(triangle) {
+                welded_normal.sums[side] += face.area;
+                previous_triangle = Some(triangle);
+            }
             incident_sides[source_indices[face.source_corner] as usize][side] = true;
         }
     }
@@ -349,6 +361,29 @@ mod tests {
     thread_local! {
         /// Times [`classify_sides`] looked at a face while searching for one in the same plane.
         pub(super) static PLANE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn a_triangle_counts_once_at_each_weld_in_both_passes() {
+        let e = 2.0f32.powi(-24);
+        let mut mesh =
+            Mesh { positions: vec![Vec3::ZERO, e * Vec3::X, Vec3::Y, Vec3::Y + e * Vec3::Z], indices: vec![0, 1, 2, 0, 2, 3], ..Mesh::default() };
+        let expected = (Vec3::X + Vec3::Z).normalize();
+        let normals = mesh.smooth_normals();
+        for normal in &normals {
+            assert!(normal.abs_diff_eq(expected, 1e-6), "{normal}");
+        }
+
+        // A reversed copy adds a second side and triggers the connectivity pass.
+        mesh.positions.extend([Vec3::ZERO, e * Vec3::X, Vec3::Y]);
+        mesh.indices.extend([4, 6, 5]);
+        let normals = mesh.smooth_normals();
+        for normal in &normals[..4] {
+            assert!(normal.abs_diff_eq(expected, 1e-6), "{normal}");
+        }
+        for normal in &normals[4..] {
+            assert!(normal.abs_diff_eq(-Vec3::Z, 1e-6), "{normal}");
+        }
     }
 
     /// `count` separate slivers around one point, each tilted by a different amount and followed
