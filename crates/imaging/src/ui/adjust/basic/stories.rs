@@ -73,7 +73,7 @@ fn photo_filter_preset(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PhotoFilterEditor::new("Photo Filter", value_at.bind(value)).show(ui).into()
 }
 
-/// A colour of no preset: the Color row is on, and the select offers Custom.
+/// A colour of no preset: the Color row is on, and the select shows the last preset (Warming Filter (85) at first), greyed.
 #[story(PhotoFilterEditor<'static>, covers = [], drive = Drive::Never, group = "Sources", title = "A custom color")]
 fn photo_filter_color(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (value, value_at) = data.value_at("color", PhotoFilter { color: Srgba::rgb(0.4, 0.2, 0.6), density: 60.0, preserve_luminosity: false });
