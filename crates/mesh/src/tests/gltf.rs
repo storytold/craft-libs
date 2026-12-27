@@ -599,6 +599,26 @@ fn compressed_buffer_views_count_and_are_checked() {
     hammer(&glb, &parse);
 }
 
+/// An accessor steps by the stride of its view, and the extension unpacks elements of a stride of its own: where
+/// the two differ, every element but the first would be read from the wrong place.
+#[test]
+fn a_compressed_buffer_view_of_two_strides_is_refused() {
+    let glb = packed_quad(true);
+    let (json, bin) = split_glb(&glb).unwrap();
+    let mut doc: Value = serde_json::from_slice(json).unwrap();
+    let mut read = |stride: usize| {
+        // Normals of 6 bytes, unpacked from elements of 8.
+        let view = doc["bufferViews"].as_array_mut().unwrap().iter_mut().find(|v| {
+            let packed = &v["extensions"]["EXT_meshopt_compression"];
+            packed["filter"] == "OCTAHEDRAL" && packed["byteStride"] == 8
+        });
+        view.unwrap()["byteStride"] = json!(stride);
+        parse(&glb_container(&serde_json::to_vec(&doc).unwrap(), bin.unwrap()).unwrap())
+    };
+    assert!(read(8).is_ok());
+    assert!(matches!(read(6), Err(Error::Malformed(_))));
+}
+
 /// A skinned, animated triangle with a camera and lights.
 fn rigged() -> Vec<u8> {
     let mut b = B::default();

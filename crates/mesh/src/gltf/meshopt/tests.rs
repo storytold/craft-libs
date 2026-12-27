@@ -66,7 +66,7 @@ fn triangles_take_every_kind_of_code() {
 fn a_stream_that_does_not_hold_what_is_declared_is_refused() {
     let (attributes, triangles) = (base64_decode(ATTRIBUTES).unwrap(), base64_decode(TRIANGLES).unwrap());
     // The large ones are refused by the length of the stream, before anything of that size is allocated.
-    for count in [600, 1 << 40, usize::MAX / 4] {
+    for count in [600, usize::MAX / 64, usize::MAX / 4] {
         assert!(unpack(&attributes, "ATTRIBUTES", "NONE", count, 4).is_err(), "{count}");
         assert!(unpack(&triangles, "TRIANGLES", "NONE", count / 3 * 3, 4).is_err(), "{count}");
         assert!(unpack(&[&[0xD1], &attributes[1..]].concat(), "INDICES", "NONE", count, 4).is_err(), "{count}");

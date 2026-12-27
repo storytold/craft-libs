@@ -51,7 +51,8 @@ pub(super) struct Packed {
     mode: Mode,
     filter: Filter,
     count: usize,
-    stride: usize,
+    /// Bytes of an element, and the stride of the view it unpacks to.
+    pub(super) stride: usize,
 }
 
 impl Packed {

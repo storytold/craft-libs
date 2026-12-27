@@ -700,6 +700,9 @@ fn unpacked_views(j: &Value, buffers: &[Vec<u8>], room: &mut usize) -> Result<Ve
     let unpack = |view: &Value| {
         let Some(extension) = meshopt::extension(view) else { return Ok(None) };
         let packed = meshopt::Packed::new(extension)?;
+        if idx(view, "byteStride").is_some_and(|stride| stride != packed.stride) {
+            return Err(malformed(KIND, "a compressed bufferView whose byteStride is not that of its extension"));
+        }
         let end = packed.offset.checked_add(packed.len);
         let data = buffers.get(packed.buffer).and_then(|b| b.get(packed.offset..end?));
         let data = data.ok_or_else(|| malformed(KIND, "a compressed bufferView runs past its buffer"))?;
