@@ -7,7 +7,7 @@ use crate::{
     store::{SavedSignIn, SignInStore},
 };
 use craft_suite_account::{Keychain, NewAccount, Shared, Store, TokenStore, accounts};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The file in the suite folder that is locked while an ArtCraft sign-in changes. The account
@@ -54,6 +54,12 @@ impl<S: TokenStore> SuiteStore<S> {
         self.accounts.usable().map_err(refused)
     }
 
+    /// The suite folder, when this process keeps one.
+    #[cfg(feature = "generate")]
+    pub(crate) fn dir(&self) -> Option<&std::path::Path> {
+        self.accounts.dir()
+    }
+
     /// The handles of the ArtCraft accounts on the list. There is one, unless a change was cut short.
     fn handles(&self) -> Result<Vec<String>, Error> {
         let list = self.accounts.accounts().map_err(refused)?;
@@ -75,7 +81,7 @@ impl<S: TokenStore> SuiteStore<S> {
         let dir = self.accounts.dir().ok_or_else(|| refused(craft_suite_account::Error::Isolated))?;
         let unlockable = |error: std::io::Error| Error::new(ErrorKind::Storage, format!("couldn't lock the ArtCraft sign-in ({error})"));
         std::fs::create_dir_all(dir).map_err(unlockable)?;
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(LOCK_FILE)).map_err(unlockable)?;
+        let file = craft_atomic::open_lock_file(&dir.join(LOCK_FILE)).map_err(unlockable)?;
         let start = Instant::now();
         loop {
             match file.try_lock() {

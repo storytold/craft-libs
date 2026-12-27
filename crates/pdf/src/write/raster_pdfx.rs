@@ -13,7 +13,8 @@
 //! Sources: ISO 15930-1, -3 and -7, ISO 32000-1:2008 (§14.11.2 page boxes, §14.11.5 output
 //! intents, §14.4 file identifiers). Own design.
 
-use chrono::{DateTime, Datelike, Utc};
+use jiff::Timestamp;
+use jiff::tz::Offset;
 
 use super::print::{ImageData, Limits, OutputIntent, PdfImage, Writer, account, deflate_at, text};
 use crate::settings::Standard;
@@ -42,7 +43,7 @@ pub struct Info {
     /// The application, with its version, that writes the file.
     pub producer: String,
     /// When the file is written; both of its dates.
-    pub created: DateTime<Utc>,
+    pub created: Timestamp,
     /// The file identifier; two files with other content need different ones.
     pub id: [u8; 16],
 }
@@ -74,7 +75,7 @@ fn xml_escape(s: &str) -> String {
 
 /// The XMP packet PDF/X-4 asks for: what the Info dictionary says, and the document ids.
 fn xmp_packet(info: &Info, title: &str, version: &str, id: &str) -> String {
-    let date = info.created.format("%Y-%m-%dT%H:%M:%S+00:00").to_string();
+    let date = info.created.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string();
     let part = |a: usize, b: usize| id.get(a..b).unwrap_or("0");
     let doc_id = format!("uuid:{}-{}-{}-{}-{}", part(0, 8), part(8, 12), part(12, 16), part(16, 20), part(20, 32));
     let title = xml_escape(title);
@@ -134,7 +135,7 @@ fn check(page: &Page, info: &Info) -> Result<(), String> {
     if info_text(&info.title).trim().is_empty() {
         return Err(format!("{name}: the document needs a title"));
     }
-    if !(0..=9999).contains(&info.created.year()) {
+    if !(0..=9999).contains(&Offset::UTC.to_datetime(info.created).year()) {
         return Err(format!("{name}: the creation date needs a year of four digits"));
     }
     if info.output_intent.channels != 4 {
@@ -231,7 +232,7 @@ pub fn write(page: &Page, info: &Info, limits: Limits) -> Result<Vec<u8>, String
     let data = pack(&info.output_intent.icc)?;
     w.object(profile, &format!("<< /N 4 /Filter /FlateDecode /Length {} >>", data.len()), Some(&data))?;
 
-    let date = info.created.format("(D:%Y%m%d%H%M%S+00'00')");
+    let date = info.created.strftime("(D:%Y%m%d%H%M%S+00'00')");
     let conformance = if info.standard == Standard::PdfX1a { " /GTS_PDFXConformance (PDF/X-1a:2001)" } else { "" };
     w.object(
         info_id,

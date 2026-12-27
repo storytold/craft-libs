@@ -338,6 +338,20 @@ fn a_further_paragraph_written_from_the_model_stays_in_its_item() {
     );
 }
 
+/// The same goes for a quoted one: it was written outside the list, which then started again.
+#[test]
+fn a_quoted_further_paragraph_written_from_the_model_stays_in_its_item() {
+    let d = craft_markdown::import("> 1. One\n>     - Sub\n>\n>    More\n>\n> 2. Two\n");
+    let saved = crate::text::tests::export_model(&d).unwrap();
+    let xml = crate::text::tests::content_of(&saved);
+    assert_eq!(xml.matches("<text:list xml:id").count(), 1, "one list: {xml}");
+    assert!(xml.contains("Sub</text:p></text:list-item></text:list><text:p"), "{xml}");
+    assert!(xml.contains("More</text:p></text:list-item><text:list-item><text:p"), "{xml}");
+    let back = import(&saved).unwrap();
+    let more = back.body.iter().filter_map(|b| b.as_para()).find(|p| p.text == "More").unwrap();
+    assert_eq!((more.props.numbering, more.props.list_item), (None, Some(0)));
+}
+
 /// A list item's further paragraph opening or closing a section kept as read ends the list there,
 /// as an item doing so does: the section opens before it, or closes after it, not somewhere past.
 #[test]

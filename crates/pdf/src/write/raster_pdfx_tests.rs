@@ -21,7 +21,7 @@ fn info(standard: Standard) -> Info {
         title: "Card".into(),
         creator: "App".into(),
         producer: "App 1.0".into(),
-        created: DateTime::from_timestamp(1_600_000_000, 0).unwrap(),
+        created: Timestamp::from_second(1_600_000_000).unwrap(),
         id: *b"0123456789abcdef",
     }
 }
@@ -121,9 +121,7 @@ fn values_the_file_cannot_hold_are_refused() {
         for title in ["", " \n"] {
             assert!(write(&p, &Info { title: title.into(), ..i.clone() }, Limits::default()).is_err(), "{standard:?}: title {title:?}");
         }
-        for created in [DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC] {
-            assert!(write(&p, &Info { created, ..i.clone() }, Limits::default()).is_err(), "{standard:?}: {created}");
-        }
+        assert!(write(&p, &Info { created: Timestamp::MIN, ..i.clone() }, Limits::default()).is_err(), "{standard:?}: a negative year");
         let packed = |width| PdfImage { width, height: 1, channels: 1, data: ImageData::Flate { bits: 8, data: vec![0] }, icc: None };
         assert!(write(&page(packed(i32::MAX as u32)), &i, Limits::default()).is_ok());
         assert!(write(&page(packed(i32::MAX as u32 + 1)), &i, Limits::default()).is_err(), "{standard:?}: width");

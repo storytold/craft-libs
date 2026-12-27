@@ -175,6 +175,13 @@ impl WindowHost {
         viewports::reported(&self.ctx).iter().any(|(id, _)| *id == viewport)
     }
 
+    /// The number of the frame that the window whose viewport id has the value `viewport` is in, or runs next; `None`
+    /// when it is not open. Only for a window that ran a pass.
+    #[doc(hidden)]
+    pub fn frame_of(&self, viewport: u64) -> Option<u64> {
+        pass::live_viewports(&self.ctx).into_iter().find(|id| id.0.value() == viewport).map(|id| pass::frame_nr(&self.ctx, id))
+    }
+
     /// What a screenshot of `viewport` measures this pass; `None` when the viewport is not running.
     pub fn screenshot_facts(&self, viewport: ViewportId) -> Option<ScreenshotFacts> {
         screenshot::facts(&self.ctx, viewport)
@@ -487,11 +494,31 @@ impl WindowHost {
         super::native::native_of(&self.ctx, viewport)?.raw_handle()
     }
 
-    /// `viewport`'s window facts, once it has reported its inner rect.
+    /// Whether `viewport`'s window is maximized, read from the platform at the call. An action that maximizes or restores
+    /// the window by its state reads this, and not [`shell`](Self::shell) or [`facts`](Self::facts): on macOS those hold
+    /// the state the window was created with, or the last one the app set, whatever the user did to the window since.
+    /// Where the platform does not tell, it is the state the window last reported. False in full screen.
+    pub fn maximized_now(&self, viewport: ViewportId) -> bool {
+        super::shell::maximized_now(&self.ctx, viewport)
+    }
+
+    /// `viewport`'s window facts, once it has reported its inner rect. A platform that tells no window positions
+    /// (Wayland, the web) reports none, so this stays `None` there; [`focused`](Self::focused) reads the focus on
+    /// every platform.
     pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
         let info = window_info(&self.ctx, viewport, &base_shell(&self.ctx));
         Some(WindowFacts { inner: facts.inner?, outer: facts.outer, scale: scale_of(&self.ctx, &facts), state: info.state, focused: facts.focused })
+    }
+
+    /// Whether `viewport`'s window has OS focus, as its last pass began. It needs no window position, unlike
+    /// [`facts`](Self::facts). Where the platform does not tell the window's focus (the web), the focus of the pass's
+    /// input stands for it. A window that has run no pass is not focused. A memoized view that read it runs again when
+    /// the focus of the window the view is in changes, and not for another window's: read another window's focus outside
+    /// the view and pass it in.
+    pub fn focused(&self, viewport: ViewportId) -> bool {
+        replay::note_input(&self.ctx, inputs::Input::Shell);
+        PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.focused_as_pass_began).unwrap_or(false)
     }
 
     /// True while some open app window reports [`WindowFacts::focused`]; a window that has not reported its facts yet
@@ -606,11 +633,12 @@ impl WindowHost {
 
     /// The shown window under the desktop point `at`: where windows overlap, the one at the highest level (a palette or
     /// another window that stays on top), else the focused one, else the one focused last, else the smallest. A window
-    /// that [`WindowAction::Raise`] brought to the front counts as the focused one until a window takes the focus. On
-    /// Windows a palette comes to the front with the window that owns it and lies over it. On X11 a document window
-    /// marked as belonging to the main window ([`WindowSpec::owned`](super::WindowSpec::owned)) does the same. A root
-    /// over the desktop ([`set_root_over_desktop`](Self::set_root_over_desktop)) comes after every other window, also
-    /// where one of its bars shows: an app that drops on those asks its own shell first.
+    /// that [`WindowAction::Raise`] or a change of its level brought to the front counts as the focused one until a window
+    /// takes the focus, and one sent behind the others comes last at its level until it takes the focus or the user
+    /// presses or moves it. On Windows a palette comes to the front with the window that owns it and lies over it. On X11
+    /// a document window marked as belonging to the main window ([`WindowSpec::owned`](super::WindowSpec::owned)) does
+    /// the same. A root over the desktop ([`set_root_over_desktop`](Self::set_root_over_desktop)) comes after every other
+    /// window, also where one of its bars shows: an app that drops on those asks its own shell first.
     pub fn viewport_at(&self, at: Pos2) -> Option<ViewportId> {
         self.viewports_at(at).first().copied()
     }
@@ -618,7 +646,8 @@ impl WindowHost {
     /// The shown windows under the desktop point `at`, the topmost first (the order of [`Self::viewport_at`]). A
     /// minimized window, a window the app's state hides and a window waiting for its first pass are not listed, and
     /// neither is one that only shows a layer of another window above the palettes, nor one that passes the pointer to
-    /// the windows behind it (a tooltip's).
+    /// the windows behind it (a tooltip's). Where the sizes tell the order, a window that the window system keeps above
+    /// its owner counts as no larger than that owner, which it lies over.
     pub fn viewports_at(&self, at: Pos2) -> Vec<ViewportId> {
         self.stacked_at(DesktopPoint { at, scale: None })
     }
@@ -650,8 +679,8 @@ impl WindowHost {
 
     /// The shown windows under `point`, the topmost first.
     fn stacked_at(&self, point: DesktopPoint) -> Vec<ViewportId> {
-        let (stacking, raised, had_focus) =
-            shared(&self.ctx, |shared| (shared.stacking.clone(), !shared.raised.is_empty(), shared.had_focus.clone()));
+        let (stacking, sunk, raised, had_focus) =
+            shared(&self.ctx, |shared| (shared.stacking.clone(), shared.sunk.clone(), !shared.raised.is_empty(), shared.had_focus.clone()));
         // A window can take the focus in a pass of its own, before the root's next pass drops the raises.
         let took_focus = |viewport: &ViewportId| {
             let focused = PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported));
@@ -691,19 +720,36 @@ impl WindowHost {
             egui::WindowLevel::AlwaysOnTop => 2,
         };
         // A window raised since the focus last moved lies over the focused one: the stacking order alone tells.
-        let focused = |viewport: &ViewportId| !raised_last && self.facts(*viewport).is_some_and(|facts| facts.focused);
+        // One sent behind the others keeps the focus there.
+        let sent_back = |viewport: &ViewportId| sunk.iter().position(|(window, _)| window == viewport);
+        let focused = |viewport: &ViewportId| {
+            let in_place = !raised_last && (sent_back(viewport).is_none() || took_focus(viewport));
+            in_place && self.facts(*viewport).is_some_and(|facts| facts.focused)
+        };
         let height = |viewport: &ViewportId| {
             let raised = stacking.iter().position(|stacked| stacked == viewport).map_or(0, |at| at + 1);
+            // The last window sent back lies behind the ones sent there before it.
+            let back = sent_back(viewport).map_or(0, |at| at + 1);
             let owners = owners(viewport);
-            (owners.iter().map(level).fold(level(viewport), u8::max), focused(viewport) || owners.iter().any(focused), raised)
+            let level = owners.iter().map(level).fold(level(viewport), u8::max);
+            (level, focused(viewport) || owners.iter().any(focused), raised, std::cmp::Reverse(back))
         };
         // A root over the desktop is see-through between its bars, so it gives way to every window there.
         let behind = |viewport: &ViewportId| super::lies_over_desktop(&self.ctx, *viewport);
-        under.sort_by(|(a_id, a), (b_id, b)| {
-            let by_height = behind(a_id).cmp(&behind(b_id)).then_with(|| height(b_id).cmp(&height(a_id)));
-            by_height.then_with(|| area(a_id, a).total_cmp(&area(b_id, b)))
+        // The sizes order the windows that never came to the front. There a window counts as no larger than its owners, and
+        // lies over one it ties with. Of two windows over one owner the smaller comes first.
+        let size = |viewport: &ViewportId, facts: &WindowFacts| {
+            let (owners, own) = (owners(viewport), area(viewport, facts));
+            let areas = owners.iter().filter_map(|owner| self.facts(*owner).map(|facts| area(owner, &facts)));
+            (areas.fold(own, f32::min), owners.len(), own)
+        };
+        let mut placed: Vec<_> =
+            under.iter().map(|(viewport, facts)| (*viewport, behind(viewport), height(viewport), size(viewport, facts))).collect();
+        placed.sort_by(|(_, a_behind, a_height, (a_least, a_depth, a_own)), (_, b_behind, b_height, (b_least, b_depth, b_own))| {
+            let by_height = a_behind.cmp(b_behind).then_with(|| b_height.cmp(a_height));
+            by_height.then_with(|| a_least.total_cmp(b_least)).then_with(|| b_depth.cmp(a_depth)).then_with(|| a_own.total_cmp(b_own))
         });
-        under.into_iter().map(|(viewport, _)| viewport).collect()
+        placed.into_iter().map(|(viewport, ..)| viewport).collect()
     }
 
     /// Who draws the running viewport's frame, and the caption buttons it shows. An inset frame whose window was

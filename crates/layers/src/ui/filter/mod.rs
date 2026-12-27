@@ -945,7 +945,9 @@ impl<'a> LayerFilterBar<'a> {
         self
     }
 
-    /// Draws the bar on one row of the available width.
+    /// Draws the bar on one row of the available width. With a switch, a bar too narrow for that puts the type's controls
+    /// and the switch on a second line below the type select. A bar never wraps where the app's environment sets
+    /// [`ObjectsSearch::Fill`]: its row fills the width whatever the type, with or without a switch.
     pub fn show(self, ui: &mut Ui) -> LayerFilterOutput {
         let Self { mut filter, blend_modes, focus_name, enabled, types: offered, mut switch } = self;
         if offered.is_empty() {
@@ -960,7 +962,9 @@ impl<'a> LayerFilterBar<'a> {
         let mut switched = None;
         // A filling search field needs a row as wide as the bar to fill.
         let fill = Env::of(ui).get::<ObjectsSearch>() == ObjectsSearch::Fill;
-        let row = if fill { Row::new().fill_width() } else { Row::new() };
+        // Beside a switch the row wraps: where the bar is too narrow for one line, the controls and the switch go together
+        // below the type select, so none of them is cut.
+        let row = if fill { Row::new().fill_width() } else { Row::new().wrap(switch.is_some()) };
         let focus_name = enabled && focus_name;
         let row = row.enabled(enabled).show(ui, |ui, cx| {
             // Switched off, the controls keep their criteria but take no input. Mixed is not off: the
@@ -1011,8 +1015,9 @@ impl<'a> LayerFilterBar<'a> {
             let shown = if focus_name { next.by } else { current.by };
             // With a switch the controls stand in a cell as wide as Kind's buttons, so it keeps its place whatever the
             // type shows. Objects has its own layout: a search field that may fill the bar, and a button.
-            let slot = switch.is_some() && shown != FilterBy::Objects;
-            let mut controls = |ui: &mut Ui, cx: &mut BodyCx<'_>| match shown {
+            let switched_bar = switch.is_some();
+            let slot = switched_bar && shown != FilterBy::Objects;
+            let mut controls = |ui: &mut Ui, cx: &mut BodyCx<'_>, next: &mut LayerFilter| match shown {
                 FilterBy::Kind => {
                     let kinds = [
                         (FilterKind::Pixel, "image", &words.pixel),
@@ -1142,39 +1147,47 @@ impl<'a> LayerFilterBar<'a> {
                     cx.memory::<FilterPopup>().open = open;
                 }
             };
-            if known && slot {
-                Grid::new(&CONTROLS_SLOT).fit(GridFit::Fixed).show(ui, |ui, cx| controls(ui, cx));
-            } else if known {
-                controls(ui, cx);
-            }
-            if let Some(on) = switch.as_mut() {
-                let armed = if enabled && live { next.active() } else { current.active() };
-                if on.reborrow().get().is_none() {
-                    // Kept bindings live under this row's id. The child proposes the toggle;
-                    // reading and storing session state both belong to the row. The child carries the
-                    // row binding's reset and check, so a reset gesture and a warning reach the switch.
-                    let shown = switch_value.unwrap_or(Mixed::Same(true));
-                    let mut proposal = Bind::given(shown);
-                    if let Some(&reset) = on.reset_value() {
-                        proposal = proposal.reset(reset);
-                    }
-                    let held = on.reborrow();
-                    let proposal = proposal.check_with(held.check_of(), |check, value| check.validity(value));
-                    let toggled = switch::FilterSwitch::new(words.switch.clone(), proposal, armed).show(ui);
-                    for event in &toggled.events {
-                        if on.reborrow().write(cx, event) {
-                            // A check may fix the proposal back to the shown value; that is no switch.
-                            switched = on.reborrow().read(cx).and_then(|value| match value {
-                                Mixed::Same(on) if shown != Mixed::Same(on) => Some(on),
-                                _ => None,
-                            });
-                        }
-                    }
-                } else {
-                    let toggled = switch::FilterSwitch::new(words.switch.clone(), on.reborrowed(), armed).show(ui);
-                    // A check may fix the proposal back to the shown value; that is no switch.
-                    switched = toggled.value().copied().filter(|&value| switch_value != Some(Mixed::Same(value)));
+            let mut rest = |ui: &mut Ui| {
+                if known && slot {
+                    Grid::new(&CONTROLS_SLOT).fit(GridFit::Fixed).show(ui, |ui, cx| controls(ui, cx, &mut next));
+                } else if known {
+                    controls(ui, cx, &mut next);
                 }
+                if let Some(on) = switch.as_mut() {
+                    let armed = if enabled && live { next.active() } else { current.active() };
+                    if on.reborrow().get().is_none() {
+                        // Kept bindings live under this row's id. The child proposes the toggle;
+                        // reading and storing session state both belong to the row. The child carries the
+                        // row binding's reset and check, so a reset gesture and a warning reach the switch.
+                        let shown = switch_value.unwrap_or(Mixed::Same(true));
+                        let mut proposal = Bind::given(shown);
+                        if let Some(&reset) = on.reset_value() {
+                            proposal = proposal.reset(reset);
+                        }
+                        let held = on.reborrow();
+                        let proposal = proposal.check_with(held.check_of(), |check, value| check.validity(value));
+                        let toggled = switch::FilterSwitch::new(words.switch.clone(), proposal, armed).show(ui);
+                        for event in &toggled.events {
+                            if on.reborrow().write(cx, event) {
+                                // A check may fix the proposal back to the shown value; that is no switch.
+                                switched = on.reborrow().read(cx).and_then(|value| match value {
+                                    Mixed::Same(on) if shown != Mixed::Same(on) => Some(on),
+                                    _ => None,
+                                });
+                            }
+                        }
+                    } else {
+                        let toggled = switch::FilterSwitch::new(words.switch.clone(), on.reborrowed(), armed).show(ui);
+                        // A check may fix the proposal back to the shown value; that is no switch.
+                        switched = toggled.value().copied().filter(|&value| switch_value != Some(Mixed::Same(value)));
+                    }
+                }
+            };
+            // One unit in the wrapping bar, so the switch never stands alone on a line.
+            if slot || (switched_bar && !fill) {
+                Row::new().show(ui, |ui, _| rest(ui));
+            } else {
+                rest(ui);
             }
             if enabled && live && known && next != stored {
                 let name: std::sync::Arc<str> = std::sync::Arc::from(words.filter_type.as_str());

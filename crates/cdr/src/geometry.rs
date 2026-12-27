@@ -216,6 +216,22 @@ pub(crate) fn ellipse(b: &[u8], p: &Profile) -> Option<Geometry> {
     Some(Geometry::Path(arc(w, h, a1, sweep, pie)))
 }
 
+/// A whole ellipse's record (R17) as a closed path that starts and ends at the record's angle,
+/// where text set along the ellipse starts to count (R114). `None` for an arc.
+pub(crate) fn whole_ellipse(b: &[u8], p: &Profile) -> Option<Path> {
+    let mut r = Rd::new(b);
+    let (w, h) = (coord(&mut r, p)?, coord(&mut r, p)?);
+    let (a1, a2) = (angle(&mut r, p)?, angle(&mut r, p)?);
+    if (a2 - a1).rem_euclid(360.0).abs() >= 1e-9 {
+        return None;
+    }
+    let mut path = arc(w, h, a1, 360.0, false);
+    for s in &mut path.subpaths {
+        s.closed = true;
+    }
+    Some(path)
+}
+
 /// The arc of the ellipse in the box from the origin to (`w`, `h`), from `start` degrees through
 /// `sweep` degrees, in the ellipse's own axes; a pie runs from the centre and closes there. The
 /// radii are half the size, and a negative width or height points its axis the other way (R17), so
