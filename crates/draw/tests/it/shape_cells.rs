@@ -320,7 +320,7 @@ fn the_ellipse_gear_words_the_square_as_a_circle_and_edits_the_path_options() {
     let last = fixture.by_label("Proportional H").expect("the last field of the widest row").rect;
     let spare = popover.max.x - last.max.x;
     assert!(
-        popover.contains_rect(last) && spare < 40.0,
+        popover.contains_rect(last) && spare < 40.0 && popover.width() < 400.0,
         "the popover ends at its widest row plus its padding, not at the window: {popover:?}, {last:?}"
     );
     type_into(&mut fixture, "Thickness", "3");
