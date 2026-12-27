@@ -949,13 +949,16 @@ impl GlyphSource for Solid {
     }
 }
 
-/// The rect of the cell of `c` and the width of the picture painted in it.
+/// The rect of the cell of `c` and the width of the picture painted in it, which shows nothing outside the cell.
 fn cell_and_picture(fx: &mut Fixture, c: char) -> (egui::Rect, f32) {
     let cell = fx.by_label(&name(c)).unwrap_or_else(|| panic!("no cell {c}")).rect;
-    let shapes = fx.frame_shapes();
-    let pictures = shapes.iter().filter(|shape| shape.texture_id() != egui::TextureId::default()).map(|shape| shape.visual_bounding_rect());
-    let width = pictures.filter(|picture| cell.expand(0.5).contains_rect(*picture)).map(|picture| picture.width()).reduce(f32::max);
-    (cell, width.unwrap_or_else(|| panic!("no picture in the cell {c}")))
+    let shapes = fx.frame_clipped_shapes();
+    let pictures = shapes.iter().filter(|(_, shape)| shape.texture_id() != egui::TextureId::default());
+    let of_cell =
+        pictures.map(|(clip, shape)| (*clip, shape.visual_bounding_rect())).filter(|(_, picture)| picture.center().distance(cell.center()) < 1.0);
+    let (clip, picture) = of_cell.max_by(|a, b| a.1.width().total_cmp(&b.1.width())).unwrap_or_else(|| panic!("no picture in the cell {c}"));
+    assert!(cell.expand(0.5).contains_rect(clip.intersect(picture)), "the picture {picture} is cut off at the cell {cell}, not at {clip}");
+    (cell, picture.width())
 }
 
 /// storytold/photocraft#30332: the two buttons resize the glyphs of the grid, not its cells and not the recent glyphs.
@@ -1002,6 +1005,52 @@ fn the_scale_buttons_resize_only_the_glyphs_of_the_grid() {
     fx.settle();
     press(&mut fx, "Scale down glyphs");
     assert_eq!(settings.borrow().glyph_scale, held, "at the smallest zoom Scale down glyphs is off");
+}
+
+/// storytold/photocraft#34613: a press changes the font size by the same points at every zoom, to the same ends, and a
+/// zoom change brings the usual size back.
+#[trial]
+fn the_scale_buttons_step_by_the_same_points_at_every_zoom_and_a_zoom_change_resets_them() {
+    let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));
+    let held = Rc::clone(&settings);
+    let (mut family, mut style) = ("Solid".to_owned(), "Regular".to_owned());
+    let mut fx = Fixture::new(move |ui| {
+        let mut settings = held.borrow_mut();
+        GlyphsPanel::new("Glyphs", &Solid, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *settings)).show(ui);
+    });
+    fx.room(egui::vec2(320.0, 420.0)).settle();
+    let press = |fx: &mut Fixture, label: &str| {
+        let button = fx.by_label(label).unwrap_or_else(|| panic!("no button {label}"));
+        fx.click(&button).settle();
+    };
+    // The widths of the first glyph from the usual one to the one after which the button does nothing more.
+    let to_the_end = |fx: &mut Fixture, label: &str| {
+        let mut widths = vec![cell_and_picture(fx, FIRST).1];
+        loop {
+            press(fx, label);
+            let width = cell_and_picture(fx, FIRST).1;
+            if (width - widths[widths.len() - 1]).abs() < 0.01 {
+                return widths;
+            }
+            assert!(widths.len() < 40, "{label} reaches its end: {widths:?}");
+            widths.push(width);
+        }
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+
+    let small = to_the_end(&mut fx, "Scale down glyphs");
+    press(&mut fx, "Larger Thumbnails");
+    let usual = cell_and_picture(&mut fx, FIRST).1;
+    assert!(usual > small[0], "a zoom change brings the usual size back, larger in the larger cell: {small:?} then {usual}");
+    let up = to_the_end(&mut fx, "Scale up glyphs");
+    assert!(up[up.len() - 1] > cell_and_picture(&mut fx, FIRST).0.width(), "the largest glyph is larger than its cell: {up:?}");
+    assert!(near(up[1] - up[0], small[0] - small[1]), "a press is as many points at both zooms: {small:?}, {up:?}");
+    press(&mut fx, "Smaller Thumbnails");
+    assert!(near(cell_and_picture(&mut fx, FIRST).1, small[0]), "the usual size of the first zoom is back");
+    let up_small = to_the_end(&mut fx, "Scale up glyphs");
+    assert!(near(up_small[up_small.len() - 1], up[up.len() - 1]), "the largest size is the same at both zooms: {up_small:?}, {up:?}");
+    let down = to_the_end(&mut fx, "Scale down glyphs");
+    assert!(near(down[down.len() - 1], small[small.len() - 1]), "the smallest size is there again: {down:?}, {small:?}");
 }
 
 #[trial]
