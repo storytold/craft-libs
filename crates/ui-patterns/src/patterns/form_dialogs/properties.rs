@@ -744,6 +744,34 @@ impl HostedPropertiesDialog {
             None => Value::from(at),
         }
     }
+
+    /// Writes one field of [`StackDialog::set_json_fields`], which puts everything back when this refuses.
+    fn write_field(&mut self, field: &str, value: &Value) -> Result<(), String> {
+        let rejects = || FieldRefusal::Rejects(value).message(field);
+        match field {
+            "tab" => {
+                let tabs = self.tabs();
+                let at = match value {
+                    Value::String(key) => tabs.iter().position(|tab| tab.key.as_deref() == Some(key.as_str())),
+                    Value::Number(at) => at.as_u64().and_then(|at| usize::try_from(at).ok()).filter(|at| *at < tabs.len()),
+                    _ => None,
+                };
+                self.tab = at.ok_or_else(rejects)?;
+                Ok(())
+            }
+            "preview" if self.previews => {
+                self.preview_on = value.as_bool().ok_or_else(rejects)?;
+                Ok(())
+            }
+            _ => {
+                let (read_only, params) = self.params();
+                if read_only {
+                    return Err(FieldRefusal::ReadOnly.message(field));
+                }
+                set_param_field(&params, &mut self.fields, field, value.clone())
+            }
+        }
+    }
 }
 
 impl StackDialog for HostedPropertiesDialog {
@@ -845,31 +873,23 @@ impl StackDialog for HostedPropertiesDialog {
     }
 
     /// Takes `tab` (a key, or a position), `preview` (a bool), else a param field over every tab's params; inactive and
-    /// unknown fields are refused.
-    fn set_json_field(&mut self, _: &Context, field: &str, value: Value) -> Result<(), String> {
-        match field {
-            "tab" => {
-                let tabs = self.tabs();
-                let at = match &value {
-                    Value::String(key) => tabs.iter().position(|tab| tab.key.as_deref() == Some(key.as_str())),
-                    Value::Number(at) => at.as_u64().and_then(|at| usize::try_from(at).ok()).filter(|at| *at < tabs.len()),
-                    _ => None,
-                };
-                self.tab = at.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
-                Ok(())
-            }
-            "preview" if self.previews => {
-                self.preview_on = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
-                Ok(())
-            }
-            _ => {
-                let (read_only, params) = self.params();
-                if read_only {
-                    return Err(FieldRefusal::ReadOnly.message(field));
-                }
-                set_param_field(&params, &mut self.fields, field, value)
+    /// unknown fields are refused, and a refused field changes nothing.
+    fn set_json_field(&mut self, ctx: &Context, field: &str, value: Value) -> Result<(), String> {
+        self.set_json_fields(ctx, &[(field.to_owned(), value)])
+    }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values, the shown
+    /// tab and the Preview check box as they were before the first: a key that had no value, a mixed mark and the value
+    /// of a disabled row too, which `json_fields` does not list or `set_json_field` does not take.
+    fn set_json_fields(&mut self, _: &Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.fields.clone(), self.tab, self.preview_on);
+        for (field, value) in fields {
+            if let Err(refusal) = self.write_field(field, value) {
+                (self.fields, self.tab, self.preview_on) = before;
+                return Err(refusal);
             }
         }
+        Ok(())
     }
 
     /// The values, as OK answers them (empty values when read-only); none while OK is disabled. A held dialog files the

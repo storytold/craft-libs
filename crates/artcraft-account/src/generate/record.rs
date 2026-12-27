@@ -286,6 +286,13 @@ impl Record {
         self.stage == Stage::Started && self.waiting && self.save_problem.is_none()
     }
 
+    /// The picture is being made, may have been started, or is finished with [`Privacy::NotYet`]. The
+    /// person cannot take such a record away, since ArtCraft may have charged for the picture or other
+    /// people may be able to see it.
+    pub fn has_to_stay(&self) -> bool {
+        matches!(self.stage, Stage::Sending | Stage::Started) || self.may_be_seen()
+    }
+
     /// The picture is finished, and other people may be able to see it.
     pub fn may_be_seen(&self) -> bool {
         matches!(self.stage, Stage::Finished | Stage::Saved) && self.private == Privacy::NotYet

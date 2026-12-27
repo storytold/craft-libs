@@ -2,13 +2,13 @@
 //! closing; OK answers with the dialog's own result type.
 
 use craft_behavior::PixelSize;
-use craft_ui::contract::{Bind, Role};
-use craft_ui::dialog::{Alert, DialogHost, DialogResult, HeldOk, HostedAlert, StackDialog};
+use craft_ui::contract::{Bind, Role, SaveKey};
+use craft_ui::dialog::{Alert, DialogHost, DialogId, DialogResult, HeldOk, HostedAlert, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    AboutInfo, AboutLink, CanvasSize, CanvasSizeValues, Credits, DialogFields, ExportOptions, ExportOptionsKind, FormatOptions, GuideLayoutDialog,
-    GuideLayoutValues, GuideRect, GuideUnits, HostedAbout, HostedCanvasSize, HostedExportAs, HostedFormatOptions, HostedGuideLayoutDialog,
-    HostedImageSize, HostedNewDocument, HostedNewGuideDialog, HostedParamDialog, ImageSize, ImageSizeValues, JpegOptions, NewDocumentDialog,
-    NewGuideDialog, NewGuideValues, Param, ParamDialog, ParamKind,
+    AboutInfo, AboutLink, CanvasSize, CanvasSizeValues, Credits, DialogFields, ExportOptions, ExportOptionsKind, FormatOptions, GuideGroup,
+    GuideLayoutDialog, GuideLayoutPreset, GuideLayoutValues, GuideLength, GuideRect, GuideUnits, HostedAbout, HostedCanvasSize, HostedExportAs,
+    HostedFormatOptions, HostedGuideLayoutDialog, HostedImageSize, HostedNewDocument, HostedNewGuideDialog, HostedParamDialog, ImageSize,
+    ImageSizeValues, JpegOptions, NewDocumentDialog, NewGuideDialog, NewGuideValues, Param, ParamDialog, ParamKind, TiffOptions,
 };
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::focus::Initial;
@@ -496,6 +496,113 @@ fn new_guide_refuses_ok_while_the_position_text_does_not_parse() {
     assert!(host.borrow_mut().confirm::<HostedNewGuideDialog>(&ctx), "text that parses is taken");
     let guide = host.borrow_mut().take::<HostedNewGuideDialog>().and_then(DialogResult::ok).map(|guide| guide.position);
     assert_eq!(guide, Some(40.0));
+}
+
+/// The fields automation lists for the open dialog `id`.
+fn listed(host: &RefCell<DialogHost>, id: DialogId) -> Value {
+    host.borrow().open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields).unwrap_or(Value::Null)
+}
+
+/// Sends `fields` and then one the open dialog `id` does not have as one list; that last field refuses it.
+fn refuse_list(host: &RefCell<DialogHost>, ctx: &egui::Context, id: DialogId, fields: &[(&str, Value)]) {
+    let mut list: Vec<(String, Value)> = fields.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect();
+    list.push(("noSuchField".to_owned(), json!(1)));
+    let refused = host.borrow_mut().set_json_fields(ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+}
+
+/// A refused list leaves Canvas Size's sides, unit and Relative box: a side is not put back in the unit of the list or
+/// as an amount to add.
+#[trial]
+fn a_refused_list_leaves_the_canvas_size_its_unit_and_its_relative_box() {
+    let (host, ctx) = (RefCell::new(DialogHost::new()), egui::Context::default());
+    let id = host.borrow_mut().open(canvas_size());
+    let before = listed(&host, id);
+    refuse_list(&host, &ctx, id, &[("relative", json!(true)), ("unit", json!("inches")), ("height", json!(2.0))]);
+    assert_eq!(listed(&host, id), before);
+}
+
+/// New Guide Layout opened on a preset with rows of the user's own keeps both after a refused list.
+#[trial]
+fn a_refused_list_leaves_the_guide_layout_preset_and_its_rows() {
+    let mut values = GuideLayoutValues::default();
+    GuideLayoutPreset::EightColumns.apply(&mut values.options);
+    values.options.rows = GuideGroup::new(true, 4, None, GuideLength::pixels(10.0));
+    let dialog =
+        HostedGuideLayoutDialog::new(values, |values| GuideLayoutDialog::new(guide_units(), GuideRect::new(0.0, 0.0, 3000.0, 2000.0), values));
+    let (host, ctx) = (RefCell::new(DialogHost::new()), egui::Context::default());
+    let id = host.borrow_mut().open(dialog);
+    let before = listed(&host, id);
+    refuse_list(&host, &ctx, id, &[("preset", json!("twelveColumns")), ("preview", json!(false))]);
+    assert_eq!(listed(&host, id), before);
+}
+
+/// While the Position text does not parse, a refused list that set a position leaves OK refused; without the refused
+/// field the set position replaces the text and OK takes it.
+#[trial]
+fn a_refused_list_leaves_new_guide_refusing_a_text_that_does_not_parse() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let id = host.borrow_mut().open(new_guide());
+    fixture.settle();
+    let ctx = fixture.ctx().clone();
+    let position = fixture.by_label("Position").expect("the Position field");
+    fixture.click(&position).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("far").settle();
+    refuse_list(&host, &ctx, id, &[("position", json!(40.0))]);
+    assert!(!host.borrow_mut().confirm::<HostedNewGuideDialog>(&ctx), "the text is still the one that does not parse");
+    assert_eq!(host.borrow_mut().set_json_fields(&ctx, id, &[("position".to_owned(), json!(40.0))]), Ok(()));
+    assert!(host.borrow_mut().confirm::<HostedNewGuideDialog>(&ctx), "a taken position is one OK takes");
+}
+
+/// Before the first pass an empty list and a refused one leave New Guide on its opening values: neither brings in the
+/// remembered ones. The next list the dialog takes still starts from them.
+#[trial]
+fn an_empty_or_refused_list_leaves_the_remembered_guide_out() {
+    let remembering = || {
+        HostedNewGuideDialog::new(NewGuideValues::default(), |values| {
+            NewGuideDialog::new(guide_units(), values).remember(SaveKey::new("test.guide.remembered"))
+        })
+    };
+    let (host, ctx) = (RefCell::new(DialogHost::new()), egui::Context::default());
+    let id = host.borrow_mut().open(remembering());
+    let opening = listed(&host, id);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "orientation", json!("vertical")), Ok(()));
+    assert!(host.borrow_mut().confirm::<HostedNewGuideDialog>(&ctx), "OK remembers the vertical guide");
+    assert!(host.borrow_mut().take::<HostedNewGuideDialog>().is_some());
+
+    let id = host.borrow_mut().open(remembering());
+    assert_eq!(host.borrow_mut().set_json_fields(&ctx, id, &[]), Ok(()), "an empty list is taken");
+    assert_eq!(listed(&host, id), opening, "the empty list changed nothing");
+    // Refused at its first field, and after one it took.
+    refuse_list(&host, &ctx, id, &[]);
+    assert_eq!(listed(&host, id), opening, "the list refused at once changed nothing");
+    refuse_list(&host, &ctx, id, &[("position", json!(40.0))]);
+    assert_eq!(listed(&host, id), opening, "the refused list changed nothing");
+    assert_eq!(host.borrow_mut().set_json_fields(&ctx, id, &[("position".to_owned(), json!(40.0))]), Ok(()));
+    let taken = listed(&host, id);
+    assert_eq!((&taken["orientation"], &taken["position"]), (&json!("vertical"), &json!(40.0)), "the position is set over the remembered guide");
+
+    // Once they are in, a refused list does not bring them in again over a set value.
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "orientation", json!("horizontal")), Ok(()));
+    refuse_list(&host, &ctx, id, &[("position", json!(60.0))]);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "position", json!(50.0)), Ok(()));
+    assert_eq!(listed(&host, id)["orientation"], json!("horizontal"), "the set orientation stays");
+}
+
+/// The value of a row that is hidden is back after a refused list that showed the row and changed it.
+#[trial]
+fn a_refused_list_leaves_the_value_of_a_hidden_format_row() {
+    let mut options = TiffOptions::default();
+    options.discard_layers = true;
+    options.dont_show_again = true;
+    let (host, ctx) = (RefCell::new(DialogHost::new()), egui::Context::default());
+    let dialog = HostedFormatOptions::new(&ctx, ExportOptionsKind::Tiff).initial(FormatOptions::Tiff(options)).tiff_document(true, false, true);
+    let id = host.borrow_mut().open(dialog);
+    let before = listed(&host, id);
+    assert_eq!(before["dontShowAgain"], json!(true), "the hidden row's value is listed");
+    refuse_list(&host, &ctx, id, &[("discardLayers", json!(false)), ("dontShowAgain", json!(false))]);
+    assert_eq!(listed(&host, id), before);
 }
 
 #[trial]

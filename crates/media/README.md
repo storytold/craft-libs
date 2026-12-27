@@ -4,8 +4,8 @@ Media containers and bit-level I/O for the Craft apps: an MSB-first bit reader a
 clean-room ISO BMFF (MP4), QuickTime (MOV), Matroska (MKV, WebM), MXF and AVI demuxers and muxers,
 an MPEG-2 Systems (transport and program stream) demuxer and transport stream muxer, and Ogg and
 Sierra VMD demuxers, written from the public specifications. No `unsafe`, no panics on malformed
-input, builds for `wasm32-unknown-unknown`. Dependencies: `thiserror` (for `isobmff`), `chrono`
-(for `mxf`), `serde` (optional).
+input, builds for `wasm32-unknown-unknown`. Dependencies: `thiserror` (for `isobmff`), `jiff`
+(for `mxf`), `serde` (optional), and `libc` on Unix (for `FileReader`).
 
 Codecs are in separate crates that depend on this one: [`craft-audio`](../audio/README.md) for
 audio; `craft-video` for video. What both need lives here: the containers, the
@@ -22,7 +22,7 @@ that codec crates use to describe a file and configure a decoder.
 | `ogg` | `craft_media::ogg` | none |
 | `avi` | `craft_media::avi` | none |
 | `bink` | `craft_media::bink` | none |
-| `mxf` | `craft_media::mxf` | `chrono` |
+| `mxf` | `craft_media::mxf` | `jiff` |
 | `mpegts` | `craft_media::mpegts` | none |
 | `vmd` | `craft_media::vmd` | none |
 | (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave`, `craft_media::timing`, `craft_media::dolby_vision` | none |
@@ -980,7 +980,7 @@ refused frame writes nothing.
 A clean-room MXF demuxer and writer from FilmCraft's `filmcraft-mxf` (storytold/filmcraft@4bec22b):
 OP1a and OP-Atom, index tables, AVC / VC-3 / ProRes / MPEG-2 pictures and PCM sound. No GPL/LGPL
 code (FFmpeg, libMXF, bmx, MXFLib) was consulted; FFmpeg is a fixture generator and test oracle
-only. One dependency: `chrono`, for the calendar dates the writer stores.
+only. One dependency: `jiff`, for the calendar dates the writer stores.
 
 ### Specifications
 

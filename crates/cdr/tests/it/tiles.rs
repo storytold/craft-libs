@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use craft_cdr::model::{Color, Drawing, Mono, Object, Pixels, Pt, Shape, Tiles};
+use craft_cdr::model::{Color, Drawing, Mono, Object, Pixels, Pt, Raster, Shape, Tiles};
 use craft_cdr::synth::{self, Bitmap, Tile, V, chunk, color, list};
 use craft_cdr::{Limits, Warning, WriteError, read, write, write_cmx};
 use proptest::prelude::*;
@@ -63,8 +63,13 @@ fn pattern() -> synth::Node {
 }
 
 fn texture(v: V) -> synth::Node {
+    pixels(v, 9)
+}
+
+/// Bitmap `id` of 1 × 2 pixels, which decodes to 6 bytes.
+fn pixels(v: V, id: u32) -> synth::Node {
     let stored = Bitmap { model: 1, bpp: 24, width: 1, height: 2, palette: vec![], rows: vec![vec![1, 2, 3], vec![4, 5, 6]] };
-    synth::bmp(v, 9, &stored, None)
+    synth::bmp(v, id, &stored, None)
 }
 
 #[test]
@@ -227,10 +232,90 @@ fn a_picture_that_fills_two_shapes_is_read_once() {
     let v = V(1300);
     let fill = v.tiles(1, Tile { picture: 9, size: SIZE, ..Tile::default() }, Some(inks()));
     let two = vec![shape(v, 72.0, 36.0, AT), shape(v, 10.0, 10.0, AT)];
-    let d = read(&drawing(1300, fill, vec![pattern()], two), Limits { bitmap_bytes: 4, ..Limits::default() }).unwrap();
+    let d = read(&drawing(1300, fill, vec![pattern()], two), Limits { tile_bytes: 4, ..Limits::default() }).unwrap();
     assert!(d.warnings.is_empty(), "{:?}", d.warnings);
     let [a, b] = shapes(&d)[..] else { panic!("{:?}", d.pages) };
     assert!(Arc::ptr_eq(&a.tiles.as_ref().unwrap().raster, &b.tiles.as_ref().unwrap().raster));
+}
+
+/// The bitmaps that the bitmap objects of `d` show.
+fn images(d: &Drawing) -> Vec<&Arc<Raster>> {
+    d.pages
+        .iter()
+        .flat_map(|p| &p.layers)
+        .flat_map(|l| &l.objects)
+        .filter_map(|o| if let Object::Image(i) = o { Some(&i.raster) } else { None })
+        .collect()
+}
+
+/// An object that shows bitmap `id` of 1 × 2 pixels.
+fn picture(v: V, id: u32) -> synth::Node {
+    synth::bitmap_object(v, id, (0.0, 2.0), (1.0, 0.0), None)
+}
+
+/// The pattern's 4 bytes and the texture's 6 come before the bitmap object's 6, whose limit holds
+/// that one bitmap.
+#[test]
+fn the_pictures_of_fills_take_nothing_from_the_bitmap_objects_after_them() {
+    for version in VERSIONS {
+        let v = V(version);
+        let t = Tile { picture: 9, size: SIZE, ..Tile::default() };
+        for (fill, bytes) in [(v.tiles(1, t, Some(inks())), 4), (v.tiles(1, t, None), 6)] {
+            let pictures = vec![pattern(), texture(v), pixels(v, 8)];
+            let file = drawing(version, fill, pictures, vec![shape(v, 72.0, 36.0, AT), picture(v, 8)]);
+            let d = read(&file, Limits { bitmap_bytes: 6, tile_bytes: bytes, ..Limits::default() }).unwrap();
+            assert!(d.warnings.is_empty(), "{version}: {:?}", d.warnings);
+            assert!(tiles(&d).raster.width > 0 && images(&d).len() == 1, "{version}");
+            // Past the bytes of the fills, the shape alone loses its picture.
+            let d = read(&file, Limits { bitmap_bytes: 6, tile_bytes: bytes - 1, ..Limits::default() }).unwrap();
+            assert_eq!(d.warnings, vec![Warning::TooDeep], "{version}");
+            assert!(shapes(&d)[0].tiles.is_none() && images(&d).len() == 1, "{version}");
+        }
+    }
+}
+
+/// The pattern takes 4 bytes and the texture 6. A caller that sets only `bitmap_bytes` limits them.
+#[test]
+fn the_limit_of_the_bitmap_objects_holds_for_the_pictures_of_fills_too() {
+    let v = V(1300);
+    let t = Tile { picture: 9, size: SIZE, ..Tile::default() };
+    for (fill, bytes) in [(v.tiles(1, t, Some(inks())), 4), (v.tiles(1, t, None), 6)] {
+        let file = drawing(1300, fill, vec![pattern(), texture(v)], vec![shape(v, 72.0, 36.0, AT)]);
+        for bitmap_bytes in [0, bytes - 1] {
+            let d = read(&file, Limits { bitmap_bytes, ..Limits::default() }).unwrap();
+            assert!(shapes(&d)[0].tiles.is_none(), "{bitmap_bytes} of {bytes}");
+            assert_eq!(d.warnings, vec![Warning::TooDeep], "{bitmap_bytes} of {bytes}");
+        }
+        let d = read(&file, Limits { bitmap_bytes: bytes, ..Limits::default() }).unwrap();
+        assert!(d.warnings.is_empty() && shapes(&d)[0].tiles.is_some(), "{bytes}: {:?}", d.warnings);
+    }
+}
+
+/// A fill and an object that name one bitmap, in either order: what the limit of the first refuses
+/// is read for the second, and what the first has read counts nothing for the second. Another
+/// bitmap object comes before both.
+#[test]
+fn a_bitmap_refused_to_a_fill_is_read_for_an_object_and_the_other_way_around() {
+    let v = V(1300);
+    let fill = v.tiles(1, Tile { picture: 9, size: SIZE, ..Tile::default() }, None);
+    let orders = [vec![picture(v, 8), shape(v, 72.0, 36.0, AT), picture(v, 9)], vec![picture(v, 8), picture(v, 9), shape(v, 72.0, 36.0, AT)]];
+    for (n, objects) in orders.into_iter().enumerate() {
+        let file = drawing(1300, fill.clone(), vec![pixels(v, 8), texture(v)], objects);
+        let d = read(&file, Limits { tile_bytes: 0, ..Limits::default() }).unwrap();
+        let fill_first = n == 0;
+        // The fill takes the bitmap that the object before it has read.
+        assert_eq!((images(&d).len(), shapes(&d)[0].tiles.is_none()), (2, fill_first), "{n}");
+        assert_eq!(d.warnings, if fill_first { vec![Warning::TooDeep] } else { vec![] }, "{n}");
+        // The first object takes the 6 bytes there are for objects. The fill has 6 of its own.
+        let d = read(&file, Limits { bitmap_bytes: 6, ..Limits::default() }).unwrap();
+        assert_eq!((images(&d).len(), shapes(&d)[0].tiles.is_some()), (1 + usize::from(fill_first), true), "{n}");
+        assert_eq!(d.warnings, if fill_first { vec![] } else { vec![Warning::TooDeep] }, "{n}");
+        let shared = images(&d).iter().any(|i| Arc::ptr_eq(i, &shapes(&d)[0].tiles.as_ref().unwrap().raster));
+        assert_eq!(shared, fill_first, "{n}");
+        // With room for both, one picture serves both.
+        let d = read(&file, Limits::default()).unwrap();
+        assert!(Arc::ptr_eq(images(&d)[1], &shapes(&d)[0].tiles.as_ref().unwrap().raster), "{n}");
+    }
 }
 
 #[test]
@@ -259,7 +344,7 @@ fn a_shape_without_an_extent_reads_no_picture_for_its_tiles() {
     for object in flat.into_iter().chain(linked) {
         let file = drawing(700, fill.clone(), vec![pattern()], vec![object]);
         // No picture fits the limit, so reading one would warn.
-        let d = read(&file, Limits { bitmap_bytes: 0, ..Limits::default() }).unwrap();
+        let d = read(&file, Limits { tile_bytes: 0, ..Limits::default() }).unwrap();
         assert!(d.warnings.is_empty() && innermost(&d).tiles.is_none(), "{:?}", d.warnings);
     }
 }

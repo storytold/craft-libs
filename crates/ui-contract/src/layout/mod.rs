@@ -10,8 +10,8 @@ mod slot;
 
 pub use arrange::{Placed, arrange};
 pub use body::{
-    BodyLayout, CellAlign, GridFit, ParagraphSpan, RowAlign, RowUnitCount, ShrinkOrder, ShrinkUnit, empty_cell, fits_one_line, levelled_unit,
-    plan_levels, shrink_widths,
+    BodyLayout, CellAlign, GridFit, ParagraphSpan, RowAlign, RowUnitCount, ShrinkOrder, ShrinkUnit, empty_cell, fits_one_line,
+    fits_one_line_narrowed, levelled_unit, plan_levels, shrink_widths,
 };
 pub use column_group::ColumnGroup;
 #[doc(hidden)]
@@ -43,9 +43,10 @@ pub(crate) use body::{
     content_fills, count_content_fill, count_fill_view, counting_fills, counts_in_no_room, fill_share, fill_size, flow_fill_room, flow_region,
     flow_room, flow_start, grid_cell, held_kind, in_grid_content_column, leaf_fill_room, members_line, needs_fill_least, next_grid_cell,
     next_grid_row, note_leaf_least, note_view_fill, open_first_lines, open_view_children, open_view_fill, open_view_flow, place_in_cell,
-    report_bracket_control, report_fill_least, report_held, report_least, report_line_break, report_rows_extent, report_shrink, report_shrink_floor,
-    report_stack_rank, row_alone_room, run_body_measured, shares_y, shrink_cap, stack_dropped, stack_ranked, take_bracket, take_cell, take_in_flow,
-    take_shortfall, take_view_content_fill, take_view_fill, take_view_in_flow, view_cell, view_fill_axis, view_line, wrapped_region,
+    report_bracket_control, report_fill_least, report_held, report_least, report_line_break, report_overhang, report_rows_extent, report_shrink,
+    report_shrink_floor, report_stack_rank, row_alone_room, run_body_measured, shares_y, shrink_cap, stack_dropped, stack_ranked, take_bracket,
+    take_cell, take_in_flow, take_shortfall, take_view_content_fill, take_view_fill, take_view_in_flow, view_cell, view_fill_axis, view_line,
+    wrapped_region,
 };
 #[doc(hidden)]
 pub use body::{place_in_flow, room_in_flow, view_room};
