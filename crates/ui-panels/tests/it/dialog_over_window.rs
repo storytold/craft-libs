@@ -295,7 +295,8 @@ fn a_refused_alert_waits_for_the_user_on_its_layer_and_retries_when_reopened() {
     let (windows, mut host) = setup();
     windows.refuse(child);
     windows.focus(ViewportId::ROOT);
-    for opening in 1..=2 {
+    let escape = |pressed| Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    for opening in 1..=3 {
         let mut out = windows.frame(vec![], vec![], |ui| host.run(ui));
         for _ in 0..4 {
             assert!(host.is_open::<HostedAlert>(), "a refused window did not answer the alert");
@@ -304,12 +305,14 @@ fn a_refused_alert_waits_for_the_user_on_its_layer_and_retries_when_reopened() {
         let (_, tree) = out.trees.iter().find(|(id, _)| *id == ViewportId::ROOT).expect("the opener has a tree");
         assert!(tree.with_role(Role::BUTTON).iter().any(|button| tree.name_of(*button) == Some("Dismiss")));
         assert_eq!(windows.refused_attempts(child), opening, "the window is tried once per opening");
-        for pressed in [true, false] {
-            let key = Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
-            windows.frame(vec![key], vec![], |ui| host.run(ui));
-        }
+        windows.frame(vec![escape(true)], vec![], |ui| host.run(ui));
         assert_eq!(host.take::<HostedAlert>(), Some(DialogResult::Ok(())), "Escape answers opening {opening}");
+        // A second alert can replace the first before key-up, without an empty frame between them.
         if opening == 1 {
+            host.open(alert());
+        }
+        windows.frame(vec![escape(false)], vec![], |ui| host.run(ui));
+        if opening == 2 {
             host.open(alert());
         }
     }

@@ -1668,6 +1668,11 @@ pub(crate) fn keep_fallback(ctx: &Context, id: Id) {
     });
 }
 
+/// A new dialog may reuse the same id before the next frame can retire the closed one's fallback.
+pub(crate) fn clear_fallback(ctx: &Context, id: Id) {
+    shared(ctx, |shared| shared.failed_windows.retain(|(window, _)| *window != id));
+}
+
 /// Whether container `id`'s viewport mount, opening as `spec` says, shows in an OS window of its own this pass: OS
 /// viewports are available, and the window it opens from is neither full screen nor, on Wayland, maximized. A window
 /// opened over such a window covers it; the compositor then sends the covered window no frames, and the immediate

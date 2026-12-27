@@ -77,6 +77,9 @@ impl BodyHooks<'_> {
         }
         let (comp, core) = pass.split();
         let id = core.id;
+        if !self.open && comp.container_props().implicit_viewport.is_some() {
+            crate::runtime::windows::clear_fallback(&core.ctx, id);
+        }
         // A popup's layer leaves its open state to the popup's slot, which its close (`note_layer_closed`) writes.
         if crate::contract::overlay::popup_layer_open(&core.ctx, id).is_some() {
             self.open_at_read = self.open;
