@@ -394,6 +394,27 @@ fn an_alt_click_that_keeps_the_overrides_acts_as_a_click() {
     assert_eq!(state.borrow().1, [TextStyleAction::apply(2, false), TextStyleAction::Options(2)]);
 }
 
+/// AccessKit's click on a row is no pointer click, also when the release of a click on no row shares its pass: with Alt
+/// held it applies and clears the overrides, as without `alt_click_keeps`, and does not take the release's Alt-click for
+/// its own.
+#[trial]
+fn an_access_click_does_not_take_the_alt_release_of_a_click_elsewhere() {
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::ALT };
+    for alt_keeps in [true, false] {
+        let (mut fixture, state) = layer_panel(alt_keeps);
+        let strong = fixture.by_label("Strong").expect("the row is shown");
+        let beside = strong.center() + egui::vec2(0.0, strong.rect.height() * 1.5);
+        state.borrow_mut().0 = Selection::single(1);
+        fixture.advance(1.0).hold(Modifiers::ALT);
+        fixture.frame(vec![pointer::moved(beside)]);
+        fixture.frame(vec![button(beside, true)]);
+        fixture.frame(vec![craft_ui::testing::focus::access_request_on(AccessActionKind::Click, &strong), button(beside, false)]);
+        fixture.idle(4).hold(Modifiers::NONE);
+        fixture.idle(2);
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(2, true)], "alt_click_keeps {alt_keeps}");
+    }
+}
+
 /// Without `alt_click_tip` a row's description leaves Alt-click out; the default keeps it ([`ROW_TIP`]).
 #[trial]
 fn a_row_does_not_describe_an_alt_click_the_app_turned_off() {

@@ -711,6 +711,7 @@ impl<'a> TextStylesPanel<'a> {
                     .as_ref()
                     .map(|clicked| if clicked.click_mods == Default::default() { clicked.mods } else { clicked.click_mods })
                     .unwrap_or_default();
+                let released_at = clicked.as_ref().and_then(|clicked| clicked.pick_pos);
                 let released = clicked.is_some_and(|clicked| clicked.release.is_some());
                 let only_alt = layer_clicks && by.alt && !by.shift && !by.cmd && !by.ctrl;
                 let only_shift = layer_clicks && by.shift && !by.alt && !by.cmd && !by.ctrl;
@@ -774,8 +775,16 @@ impl<'a> TextStylesPanel<'a> {
                 let alt = mods.alt;
                 // A key that goes down after a release which named modifiers does not change the click; a release that names
                 // none takes the keys held at the end of the pass (`by`). AccessKit's click activates with no release, so it
-                // is no pointer click.
-                let by_pointer = released && shown_rows.activation_clicks > 0;
+                // is no pointer click, also when a release elsewhere shares its pass: the click is a pointer click only when
+                // the release came up on the row it activated.
+                let by_pointer = released
+                    && shown_rows.activation_clicks > 0
+                    && released_at.is_some_and(|at| {
+                        events.iter().any(|event| match event {
+                            CollectionEvent::Activate(id) => shown_rows.shown.iter().any(|row| row.key == *id && row.visible_rect.contains(at)),
+                            _ => false,
+                        })
+                    });
                 let plain_click = as_plain && by_pointer;
                 let plain = plain_click || (!mods.shift && !mods.cmd);
                 let alt = alt && !plain_click;
