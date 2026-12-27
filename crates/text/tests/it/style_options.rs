@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_behavior::EditEvent;
+use craft_behavior::{EditEvent, Mixed};
 use craft_text::ui::character::{
     BaselinePosition, Caps, CharacterChange, CharacterValues, Kerning, Leading, StyleAttribute, StyleOptionValues, StyleOptionsChange,
     TextStyleOptions,
@@ -563,6 +563,74 @@ fn typing_sets_a_blank_field_and_emptying_one_leaves_it_out() {
             fixture.key(Key::Tab, Modifiers::NONE).idle(4);
             assert_eq!(*found.borrow(), Vec::from_iter(change.clone()), "{label} {typed:?} over {included:?}, checked {checked}");
             assert_eq!(reports.get(), 0, "{label} {typed:?} over {included:?}, checked {checked}");
+        }
+    }
+}
+
+#[trial]
+fn text_the_blank_leading_refuses_sets_nothing() {
+    // Enter keeps the refused text in the field, and the Tab after it lets go of it.
+    for keys in [&[Key::Tab][..], &[Key::Enter, Key::Tab]] {
+        for checked in [false, true] {
+            let (mut fixture, found, _) = blank_entries(&[], checked);
+            let field = fixture.by_label("Leading").expect("Leading");
+            fixture.click(&field).idle(2);
+            fixture.type_text("abc");
+            for &key in keys {
+                fixture.key(key, Modifiers::NONE).idle(4);
+            }
+            assert_eq!(*found.borrow(), [], "{keys:?}, checked {checked}");
+        }
+    }
+}
+
+#[trial]
+fn a_one_step_edit_of_a_blank_leading_comes_from_not_included() {
+    for checked in [false, true] {
+        let found = Rc::new(RefCell::new(Vec::new()));
+        let sink = found.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let values = StyleOptionValues::new("Emphasis", CharacterValues::default());
+            let editor = TextStyleOptions::new("Style Options", &values, &BASIC, &[], &[]).blank_unset();
+            let out = if checked { editor.checked_entries() } else { editor }.show(ui);
+            sink.borrow_mut().extend(out.edits);
+        });
+        fixture.host(region_host("en-US"));
+        fixture.idle(10);
+        let field = fixture.by_label("Leading").expect("Leading");
+        fixture.click(&field).idle(2);
+        fixture.key(Key::Tab, Modifiers::NONE).idle(4);
+        let left_out = Mixed::Same(StyleOptionsChange::include(StyleAttribute::Leading, false));
+        let found = found.borrow();
+        let [EditEvent::Set { before, after, .. }] = found.as_slice() else { panic!("checked {checked}: {found:?}") };
+        assert_eq!((before, after), (&left_out, &StyleOptionsChange::Character(CharacterChange::Leading(Leading::Auto))), "checked {checked}");
+    }
+}
+
+#[trial]
+fn a_cancelled_entry_in_a_blank_field_goes_back_to_not_included() {
+    use StyleAttribute::{Kerning as KerningRow, Leading as LeadingRow, Size, Tracking};
+    for (label, attribute) in [("Font size", Size), ("Leading", LeadingRow), ("Kerning", KerningRow), ("Tracking", Tracking)] {
+        for end in [Key::Tab, Key::Escape] {
+            let found = Rc::new(RefCell::new(Vec::new()));
+            let sink = found.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let values = StyleOptionValues::new("Emphasis", CharacterValues::default());
+                sink.borrow_mut().extend(TextStyleOptions::new("Style Options", &values, &BASIC, &[], &[]).blank_unset().show(ui).edits);
+            });
+            fixture.host(region_host("en-US"));
+            fixture.idle(10);
+            let field = fixture.by_label(label).expect(label);
+            fixture.click(&field).idle(2);
+            // The number applies as it is typed; the letters after it make the text one the field refuses.
+            fixture.type_text("5").idle(2).type_text("abc").idle(2);
+            fixture.key(end, Modifiers::NONE).idle(4);
+            let left_out = Mixed::Same(StyleOptionsChange::include(attribute, false));
+            let found = found.borrow();
+            let [EditEvent::Begin { before: began, .. }, EditEvent::Update { .. }, EditEvent::Cancel { before, .. }] = found.as_slice() else {
+                panic!("{label} {end:?}: {found:?}");
+            };
+            assert_eq!((began, before.as_ref()), (&left_out, Some(&left_out)), "{label} {end:?}");
         }
     }
 }

@@ -4451,8 +4451,10 @@ Breaking (migrate as shown):
 - With `TextStyleOptions::blank_unset` the character rows have no include checks. What the style does not define is an
   empty field, Normal, no tick, or a white well with a question mark, and an edit alone sets it. Emptying the size, the
   tracking or the baseline shift reports `StyleOptionsChange::Include` with `on` false. Emptying the kerning sets
-  Metrics, and emptying the leading, or passing it empty with Tab, sets Auto. The switches are checkboxes with their
-  names. Without the option nothing changes.
+  Metrics, and emptying the leading, or passing it empty with Tab, sets Auto. A Tab that leaves text the leading field
+  refuses sets nothing. An edit of an unset size, leading, kerning, tracking or baseline shift reports the attribute not
+  included as its value from before, so a cancelled one leaves it out. The switches are checkboxes with their names.
+  Without the option nothing changes.
 - `Swatch::mixed_label` is what a mixed well reads to assistive technology in place of "Mixed".
 
 ### craft-text: the style options editor can switch OpenType features

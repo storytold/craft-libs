@@ -6,7 +6,9 @@ use std::sync::Arc;
 use crate::ui::length::{DocUnit, length_field, shown};
 use craft_behavior::{CancelReason, DocKey, EditEvent, EditEvents, GestureId, IconId, Mixed, NumberCodec, Preview, Value};
 use craft_ui::buttons::ToggleButton;
-use craft_ui::contract::{Bind, Entry, FieldLayout, GlyphLabel, LabelKind, Props, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec};
+use craft_ui::contract::{
+    Bind, EditResponse, Entry, FieldLayout, GlyphLabel, LabelKind, Props, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec,
+};
 use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
@@ -659,7 +661,8 @@ pub(crate) fn leading_row_keyed(
 }
 
 /// The leading field of a style that may leave the leading out: empty while `leading` is `None`. Emptying it, or passing
-/// it empty with Tab, sets Auto, as the reference application does (photocraft#28095).
+/// it empty with Tab, sets Auto, as the reference application does (photocraft#28095). A Tab that leaves text the field
+/// refuses sets nothing.
 pub(crate) fn style_leading_row(
     lengths: &Lengths<'_>,
     ui: &mut Ui,
@@ -673,9 +676,14 @@ pub(crate) fn style_leading_row(
     let row = LengthRow { label: words.leading.clone(), side, value, range: LEADING_RANGE, presets, disabled: None };
     let look = RowLook { auto, blank: true, ..RowLook::default() };
     let Some(out) = lengths.row_output(ui, row, None, None, RowMode::Panel, look) else { return Vec::new() };
-    let passed = leading.is_none() && out.edit.left_by_tab.is_some();
+    let passed = leading.is_none() && tabbed_past(&out.edit);
     let edits = leading_events(ui, out.edit.events, leading, |value| Some(value.map_or(Leading::Auto, |points| Leading::Fixed(points as f32))));
     auto_when_left_out(edits, out.preset == Some(NumberPick::Choice(AUTO_ROW)), passed, words)
+}
+
+/// Whether Tab left the field of `edit` with no entry it refused: a refused one is let go of, which passes nothing.
+fn tabbed_past<V>(edit: &EditResponse<V>) -> bool {
+    edit.left_by_tab.is_some() && !edit.rejected
 }
 
 /// `edits` of a style's leading field, and Auto after them once its row was `picked`, or once the blank field was
@@ -738,9 +746,9 @@ pub(crate) fn named_style_leading_row(
 ) -> (Vec<EditEvent<CharacterChange>>, Option<RangeAlert>) {
     let auto = leading == Some(Leading::Auto);
     let shown = Mixed::Same(OrBlank(named_leading(leading, size)));
-    let (events, alert, by_tab) = named_leading_field(lengths, ui, words, side, shown, auto, setup);
+    let (events, alert, passed) = named_leading_field(lengths, ui, words, side, shown, auto, setup);
     let edits = leading_events(ui, events, leading, |OrBlank(value)| Some(leading_of(value)));
-    (auto_when_left_out(edits, false, leading.is_none() && by_tab, words), alert)
+    (auto_when_left_out(edits, false, leading.is_none() && passed, words), alert)
 }
 
 /// What a leading field that knows Auto by name holds: Auto is the number it works out to, or the name while there is
@@ -758,7 +766,7 @@ fn leading_of(value: Option<NamedOr<AutoLeading>>) -> Leading {
 }
 
 /// The field of [`named_leading_row`] over `value`, which reads "(Auto)" at rest while the leading is `auto`: its
-/// events, the report of a clamped number, and whether Tab left it.
+/// events, the report of a clamped number, and whether Tab passed it ([`tabbed_past`]).
 fn named_leading_field<V: NumberValue + 'static>(
     lengths: &Lengths<'_>,
     ui: &mut Ui,
@@ -787,10 +795,11 @@ fn named_leading_field<V: NumberValue + 'static>(
         };
         let field = if auto { field.derived(true).derived_word(words.auto.clone()) } else { field };
         let out = lengths.targeted(field).show(ui);
-        (out.edit.events, out.out_of_range, out.edit.left_by_tab.is_some())
+        let passed = tabbed_past(&out.edit);
+        (out.edit.events, out.out_of_range, passed)
     });
-    let (events, alert, by_tab) = field.inner.unwrap_or_default();
-    (events, at_decimals(alert, setup.report_decimals), by_tab)
+    let (events, alert, passed) = field.inner.unwrap_or_default();
+    (events, at_decimals(alert, setup.report_decimals), passed)
 }
 
 /// Select entries over `(value, text)` pairs.

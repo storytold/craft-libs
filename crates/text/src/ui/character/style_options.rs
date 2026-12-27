@@ -320,7 +320,10 @@ pub struct TextStyleOptions<'a> {
     /// showing the inherited value (photocraft#28095): an empty field, Normal, no tick, or a white well with a question
     /// mark. Every field takes input, and an edit alone includes its attribute: the app sets it with the change.
     /// Emptying the size, the tracking or the baseline shift reports [`StyleOptionsChange::Include`] with `on` false;
-    /// emptying the kerning sets Metrics, and emptying the leading, or passing it empty with Tab, sets Auto. The four switches are checkboxes with their names.
+    /// emptying the kerning sets Metrics, and emptying the leading, or passing it empty with Tab, sets Auto; a Tab that
+    /// leaves text the field refuses sets nothing. An edit of an unset size, leading, kerning, tracking or baseline
+    /// shift reports the attribute not included as its value from before, so a cancelled one leaves it out. The four
+    /// switches are checkboxes with their names.
     /// The style list takes input once the style defines a family, and shows [`CharacterValues::style`] as given, so an
     /// app leaves it `None` for a style that defines none. The paragraph rows keep their checks.
     #[prop(flag)]
@@ -542,9 +545,25 @@ impl<'a> TextStyleOptions<'a> {
                     }),
                     StyleAttribute::Leading => include_row(ui, &words, columns, attribute, on, |ui| {
                         let side = text_side(&cw.leading);
+                        // With blank attributes the value before an edit of an unset leading is none, which is the
+                        // attribute not included.
+                        let reported = |found: Vec<EditEvent<CharacterChange>>| {
+                            if !blank {
+                                return character(found);
+                            }
+                            let unset = |before: &Mixed<CharacterChange>| matches!(before, Mixed::Mixed);
+                            found
+                                .into_iter()
+                                .map(|event| match event {
+                                    // A picked Auto names no value before it, over a set leading too.
+                                    EditEvent::Set { .. } if c.leading.is_some() => event.map(StyleOptionsChange::Character),
+                                    _ => restoring_unset(event, attribute, unset, StyleOptionsChange::Character),
+                                })
+                                .collect()
+                        };
                         if !checked {
                             let row = if blank { style_leading_row } else { leading_row };
-                            return character(row(&lengths, ui, &cw, side, c.leading, c.size, &leading_presets));
+                            return reported(row(&lengths, ui, &cw, side, c.leading, c.size, &leading_presets));
                         }
                         let held = match c.leading {
                             Some(Leading::Fixed(points)) => Some(points),
@@ -561,7 +580,7 @@ impl<'a> TextStyleOptions<'a> {
                         let row = if blank { named_style_leading_row } else { named_leading_row };
                         let (found, alert) = row(&lengths, ui, &cw, side, c.leading, c.size, setup);
                         out_of_range = out_of_range.take().or(alert);
-                        character(found)
+                        reported(found)
                     }),
                     StyleAttribute::Tracking => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = PlainRow {
@@ -703,7 +722,11 @@ impl<'a> TextStyleOptions<'a> {
                         if blank {
                             let (event, alert) = lengths.kerning(ui, field, Mixed::Same(OrBlank(shown)), &kerning_presets, None, true);
                             out_of_range = out_of_range.take().or(alert.filter(|_| checked));
-                            return character(event.map(|OrBlank(value)| CharacterChange::Kerning(value.map_or(Kerning::Metrics, kerning_of))));
+                            let change = |OrBlank(value): OrBlank<_>| {
+                                StyleOptionsChange::Character(CharacterChange::Kerning(value.map_or(Kerning::Metrics, kerning_of)))
+                            };
+                            let unset = |before: &Mixed<OrBlank<_>>| matches!(before, Mixed::Same(OrBlank(None)));
+                            return event.into_iter().map(|event| restoring_unset(event, attribute, unset, change)).collect();
                         }
                         let (event, alert) = lengths.kerning(ui, field, mixed(shown), &kerning_presets, None, true);
                         out_of_range = out_of_range.take().or(alert.filter(|_| checked));
@@ -958,6 +981,31 @@ fn unset_when_emptied(
     change: fn(f32) -> CharacterChange,
 ) -> Vec<EditEvent<StyleOptionsChange>> {
     including(emptied_unsets(events, attribute, change), attribute, on, label)
+}
+
+/// `event` of a blank field as the editor's `change`. Where `unset` says the value before the edit was none, that value
+/// is `attribute` not included, so a cancelled or undone edit leaves it out again.
+fn restoring_unset<T>(
+    event: EditEvent<T>,
+    attribute: StyleAttribute,
+    unset: impl Fn(&Mixed<T>) -> bool,
+    change: impl Fn(T) -> StyleOptionsChange,
+) -> EditEvent<StyleOptionsChange> {
+    let was_unset = match &event {
+        EditEvent::Begin { before, .. } | EditEvent::Commit { before, .. } | EditEvent::Set { before, .. } => unset(before),
+        EditEvent::Cancel { before, .. } => before.as_ref().is_some_and(&unset),
+        _ => false,
+    };
+    let mut event = event.map(change);
+    if was_unset {
+        let left_out = Mixed::Same(StyleOptionsChange::include(attribute, false));
+        match &mut event {
+            EditEvent::Begin { before, .. } | EditEvent::Commit { before, .. } | EditEvent::Set { before, .. } => *before = left_out,
+            EditEvent::Cancel { before, .. } => *before = Some(left_out),
+            _ => {}
+        }
+    }
+    event
 }
 
 /// The edits of a number field: a number is the `change` it makes, an emptied field leaves `attribute` out of the style.
