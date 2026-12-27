@@ -283,7 +283,7 @@ fn an_unchecked_language_the_text_does_not_have_is_blank() {
     fixture.host(region_host("en-US"));
     fixture.idle(10);
     assert!(fixture.by_label("Language").is_some());
-    assert!(!fixture.texts().iter().any(|run| run.text == "Mixed"), "a blank face");
+    assert!(!fixture.texts().iter().any(|run| ["Mixed", "Multiple"].contains(&run.text.as_str())), "a blank face");
 }
 
 /// The number fields under test.

@@ -403,10 +403,10 @@ impl<'a> TextStyleOptions<'a> {
         ];
 
         // The word of an unset language heads its list, greyed, as the reference application has it.
-        let language_entries: Vec<Entry<String>> = [Entry::new(String::new(), words.no_language.clone()).enabled(false), Entry::separator()]
-            .into_iter()
-            .chain(string_entries(languages.unwrap_or_default().iter().cloned()))
-            .collect();
+        // Without checks no word stands for one, so the field stays blank.
+        let unset = (!unchecked).then(|| [Entry::new(String::new(), words.no_language.clone()).enabled(false), Entry::separator()]);
+        let language_entries: Vec<Entry<String>> =
+            unset.into_iter().flatten().chain(string_entries(languages.unwrap_or_default().iter().cloned())).collect();
 
         let style_entries = string_entries(styles.iter().map(|name| (name.clone(), name.clone())));
         let align_entries: Vec<Entry<String>> = ALIGNS
