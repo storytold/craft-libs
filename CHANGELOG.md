@@ -4,11 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-pdf: a PDF with many parts takes less memory to write
+### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 
-- `write::Writer::finish` frees each part of the document, such as an image or a page, once it has been copied to the
-  output. Before, all parts stayed in memory until the file was finished, and a placed PDF stayed there twice. The order
-  and the numbering of the parts in the file stay the same.
+- `decode`, `encode_as` and the other calls that use the worker stop it and return the "could not start" error when the
+  system can't start a thread to write its request or read its reply. They panicked, and a worker that was already being
+  sent a large file could hold the call up until it ended.
 
 ### craft-ui: an item's `at` is its position in the app's source under a filter, groups or another order
 
@@ -49,6 +49,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   bytes. A path was one instruction of any length. Plotter software that reads an instruction into a buffer of fixed size
   dropped the rest of a long one, so the drawing lost part of the path and got a stray line to a coordinate cut short. The
   output of a path that fits one instruction is unchanged.
+
+### craft-pdf: a PDF with many parts takes less memory to write
+
+- `write::Writer::finish` frees each part of the document, such as an image or a page, once it has been copied to the
+  output. Before, all parts stayed in memory until the file was finished, and a placed PDF stayed there twice. The order
+  and the numbering of the parts in the file stay the same.
 
 ### craft-font-catalog: a font whose read failed is read again by the next scan
 
