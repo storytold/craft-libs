@@ -7,8 +7,8 @@ use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, HoldsOk, StackDialog};
 use craft_ui::docking::WorkspaceCommands;
 use craft_ui::patterns::dock::{
-    DeleteWorkspaceDialog, EditWorkspacesAction, EditWorkspacesDialog, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, SwitcherActions,
-    SwitcherKind, WorkspaceSwitcher,
+    DeleteWorkspaceDialog, EditWorkspacesAction, EditWorkspacesDialog, HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog,
+    SwitcherActions, SwitcherKind, WorkspaceSwitcher,
 };
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::testing::{Fixture, trial};
@@ -164,6 +164,35 @@ fn a_held_new_workspace_takes_ok_for_any_name_and_selects_a_refused_one() {
     fixture.idle(4);
     let answer = host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok).expect("the accepted answer closes the dialog");
     assert_eq!(answer.name, "Mine 2");
+}
+
+// A refused name changed under another dialog is a new name: it is not selected when that dialog closes.
+#[trial]
+fn a_held_new_workspace_selects_no_name_changed_under_another_dialog() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let id = host.borrow_mut().open(HostedNewWorkspace::new(&workspaces()).held_ok());
+    fixture.idle(30);
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).idle(4);
+    let ctx = fixture.ctx().clone();
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewWorkspace<u32>>().unwrap();
+        dialog.take_ok().expect("OK files the empty name");
+        dialog.answer_ok(Err("empty".into()));
+        host.open(HostedDeleteWorkspace::new(&workspaces()));
+    }
+    fixture.idle(10);
+    host.borrow_mut().set_json_field(&ctx, id, "name", json!("Mine 2")).unwrap();
+    fixture.idle(4);
+    assert!(host.borrow_mut().cancel::<HostedDeleteWorkspace<u32>>(&ctx));
+    fixture.idle(10);
+    fixture.type_text("x").idle(4);
+    let fields = host.borrow().get::<HostedNewWorkspace<u32>>().and_then(StackDialog::json_fields).unwrap();
+    assert_eq!(fields["name"], "Mine 2", "typing replaces no selected name");
 }
 
 /// Whether the switcher's header menu shows Reset Workspace and New Workspace…: the default workspace commands, or the

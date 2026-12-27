@@ -389,6 +389,10 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedNewWorkspace<P
             .automation_key(self.automation_key.clone());
         dialog.held = self.held.as_mut().map(|answer| HeldName { answer, select });
         let shown = dialog.show(ui);
+        // A refusal that ended while another dialog was over this one leaves no name to select.
+        if self.held.as_ref().and_then(HeldAnswer::refusal).is_none() {
+            self.select_name = false;
+        }
         match (shown.accepted, shown.closed) {
             (Some(value), _) => Some(DialogResult::Ok(value)),
             (None, Some(_)) => Some(DialogResult::Cancel),
