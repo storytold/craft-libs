@@ -87,6 +87,7 @@ craft-cfb = { workspace = true, optional = true }
 craft-codepage = { workspace = true, optional = true }
 craft-crs = { workspace = true, optional = true }
 craft-csv = { workspace = true, optional = true }
+craft-cutout = { workspace = true, optional = true }
 craft-dav = { workspace = true, optional = true }
 craft-designcraft-format = { workspace = true, optional = true }
 craft-doc-binary = { workspace = true, optional = true }
@@ -122,6 +123,7 @@ craft-kra = { workspace = true, optional = true }
 craft-latex = { workspace = true, optional = true }
 craft-lottie = { workspace = true, optional = true }
 craft-markdown = { workspace = true, optional = true }
+craft-material-document = { workspace = true, optional = true }
 craft-material-graph = { workspace = true, optional = true }
 craft-material-source = { workspace = true, optional = true }
 craft-materialx = { workspace = true, optional = true }
@@ -498,6 +500,8 @@ crw = ["dep:craft-crw"]
 
 csv = ["dep:craft-csv"]
 
+cutout = ["dep:craft-cutout"]
+
 dav = ["dep:craft-dav"]
 
 dds = ["dep:craft-dds"]
@@ -788,6 +792,8 @@ macho = ["dep:craft-macho"]
 macho-serde = ["macho", "craft-macho/serde"]
 
 markdown = ["dep:craft-markdown"]
+
+material-document = ["dep:craft-material-document"]
 
 material-graph = ["dep:craft-material-graph"]
 
