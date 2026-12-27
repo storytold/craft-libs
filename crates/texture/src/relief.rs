@@ -7,8 +7,9 @@
 //! `p + offset(p) × scale`, where the caller picks `scale`, a length in its own units.
 //! [`SurfaceOffsets::place`] is the way back: where on the photo a point of the flat artwork lands.
 //!
-//! Colors are read as given, with components from 0 to 1 and straight alpha. A transparent or
-//! non-finite pixel counts for nothing, and an area without any other pixel lies at mid height.
+//! Colors are read as given, with components from 0 to 1 and straight alpha. An alpha or luminance
+//! outside that range counts as the nearer end of it. A transparent or non-finite pixel counts for
+//! nothing, and an area without any other pixel lies at mid height.
 
 use crate::luminance;
 
@@ -18,8 +19,10 @@ pub const MAX_GRID_SIDE: usize = 192;
 /// The most pixels of a picture that are read.
 pub const MAX_PIXELS: u64 = 1 << 30;
 
-/// The largest offset on either axis.
-pub const MAX_OFFSET: f32 = 0.5;
+/// The largest offset on either axis. It covers a displacement map of 8-bit levels with 128 for no
+/// offset and 240 levels to an offset of 1, which holds -8/15 to 127/240: a caller that stores
+/// such a map clamps the largest offsets to level 255.
+pub const MAX_OFFSET: f32 = 8.0 / 15.0;
 
 const PLACE_TOLERANCE: f64 = 1e-9;
 
@@ -331,6 +334,37 @@ fn shares(i: usize, from: usize, to: usize) -> [(usize, f64); 2] {
     [(first as usize, head as f64), (last as usize, (to - head) as f64)]
 }
 
+/// The sums of a row of `width` pixels over the cells of `line`, each pixel counted by its
+/// [`shares`]. `read` is called once for each column, from the left. `line` has 1 to `width` cells.
+fn reduce_row(width: usize, line: &mut [[f64; 2]], read: impl Fn(usize) -> Result<[f64; 2], ReliefError>) -> Result<(), ReliefError> {
+    let cells = line.len() as u64;
+    let mut x = 0;
+    // The part of a pixel on the edge of two cells that the next cell takes.
+    let mut rest = [0.0; 2];
+    for (col, cell) in line.iter_mut().enumerate() {
+        let end = (col as u64 + 1) * width as u64;
+        let (whole, part) = ((end / cells) as usize, end % cells);
+        let mut inside = [0.0; 2];
+        for column in x..whole {
+            let [light, alpha] = read(column)?;
+            inside[0] += light;
+            inside[1] += alpha;
+        }
+        *cell = [0, 1].map(|i| rest[i] + inside[i] * cells as f64);
+        x = whole;
+        rest = [0.0; 2];
+        if part > 0 {
+            let edge = read(whole)?;
+            for i in 0..2 {
+                cell[i] += edge[i] * part as f64;
+                rest[i] = edge[i] * (cells - part) as f64;
+            }
+            x += 1;
+        }
+    }
+    Ok(())
+}
+
 /// The picture's luminance on the grid, smoothed, from 0 to 1.
 fn reduce(width: usize, height: usize, pixel: impl Fn(usize, usize) -> Option<[f32; 4]>) -> Result<(usize, usize, Vec<f32>), ReliefError> {
     if width == 0 || height == 0 {
@@ -343,21 +377,23 @@ fn reduce(width: usize, height: usize, pixel: impl Fn(usize, usize) -> Option<[f
     let (w, h) = (width.div_ceil(step), height.div_ceil(step));
     let mut sums = vec![0.0_f64; w * h];
     let mut weights = vec![0.0_f64; w * h];
+    // The light and the opacity of a pixel, both 0 for one that counts for nothing.
+    let read = |x: usize, y: usize| {
+        let p = pixel(x, y).ok_or(ReliefError::Stopped)?;
+        if !p.iter().all(|c| c.is_finite()) {
+            return Ok([0.0; 2]);
+        }
+        let alpha = f64::from(p[3].clamp(0.0, 1.0));
+        Ok([f64::from(luminance(p).clamp(0.0, 1.0)) * alpha, alpha])
+    };
+    let mut line = vec![[0.0_f64; 2]; w];
     for y in 0..height {
-        let rows = shares(y, height, h);
-        for x in 0..width {
-            let p = pixel(x, y).ok_or(ReliefError::Stopped)?;
-            if !p.iter().all(|c| c.is_finite()) {
-                continue;
-            }
-            let alpha = f64::from(p[3].clamp(0.0, 1.0));
-            let light = f64::from(luminance(p).clamp(0.0, 1.0)) * alpha;
-            for (col, wide) in shares(x, width, w) {
-                for (row, tall) in rows {
-                    let cell = row * w + col;
-                    sums[cell] += light * wide * tall;
-                    weights[cell] += alpha * wide * tall;
-                }
+        reduce_row(width, &mut line, |x| read(x, y))?;
+        for (row, tall) in shares(y, height, h) {
+            let cells = row * w..(row + 1) * w;
+            for ((sum, weight), [light, alpha]) in sums[cells.clone()].iter_mut().zip(&mut weights[cells]).zip(&line) {
+                *sum += light * tall;
+                *weight += alpha * tall;
             }
         }
     }
@@ -544,6 +580,59 @@ mod tests {
         assert!(largest(&o) < 1e-3, "{}", largest(&o));
     }
 
+    /// A pixel inside one cell counts there in full, and one on an edge counts in both cells by
+    /// how much of it each covers. Each column is read once, from the left.
+    #[test]
+    fn a_row_is_shared_out_by_the_area_each_cell_covers() {
+        for (width, cells) in [(1, 1), (7, 1), (5, 5), (5, 3), (5, 4), (383, 192), (3859, 184)] {
+            let pixel = |x: usize| [((x * 7) % 11) as f64, (x % 3) as f64];
+            let mut expected = vec![[0.0; 2]; cells];
+            for x in 0..width {
+                for (col, wide) in shares(x, width, cells) {
+                    for (sum, v) in expected[col].iter_mut().zip(pixel(x)) {
+                        *sum += v * wide;
+                    }
+                }
+            }
+            let mut line = vec![[f64::NAN; 2]; cells];
+            let next = std::cell::Cell::new(0);
+            reduce_row(width, &mut line, |x| {
+                assert_eq!(x, next.replace(x + 1));
+                Ok(pixel(x))
+            })
+            .unwrap();
+            assert_eq!((next.get(), line), (width, expected), "{width} to {cells}");
+        }
+    }
+
+    /// Pixels on the edge of two cells, partly see-through, count the same in rows and columns.
+    #[test]
+    fn a_picture_on_its_side_reduces_to_the_same_field_on_its_side() {
+        let (width, height) = (385, 290);
+        let pixel = |x: usize, y: usize| {
+            let v = ((x * x + 3 * y * x + 5 * y) % 97) as f32 / 96.0;
+            Some([v, v, v, ((x + 2 * y) % 5) as f32 / 4.0])
+        };
+        let (w, h, field) = reduce(width, height, pixel).unwrap();
+        let (turned_w, turned_h, turned) = reduce(height, width, |x, y| pixel(y, x)).unwrap();
+        assert_eq!((w, h), (turned_h, turned_w));
+        assert!(width % w > 0 && height % h > 0);
+        for (i, v) in field.iter().enumerate() {
+            let other = turned[i % w * h + i / w];
+            assert!((v - other).abs() < 1e-5, "{i}: {v} {other}");
+        }
+    }
+
+    /// Steep ridges reach both ends of a map with 128 for no offset and 240 levels to an offset
+    /// of 1.
+    #[test]
+    fn steep_depth_reaches_the_whole_range_of_a_displacement_map() {
+        let o = SurfaceOffsets::from_height(192, 192, |x, _| gray(if (x / 12).is_multiple_of(2) { 0.0 } else { 1.0 })).unwrap();
+        let levels = || o.offsets().iter().flatten().map(|v| 128.0 + 240.0 * v);
+        assert!(levels().fold(128.0, f32::min).abs() < 1e-3 && levels().fold(128.0, f32::max) >= 255.0, "{}", largest(&o));
+        assert_eq!(SurfaceOffsets::new(o.width(), o.height(), o.offsets().to_vec()), Ok(o));
+    }
+
     /// Artwork on a raised bump spreads near the top and packs together past its sides, on both
     /// sides alike, and the rows are read as the columns are.
     #[test]
@@ -691,6 +780,16 @@ mod tests {
                 gray(1.0)
             } else {
                 assert_eq!((x, y), (0, 2));
+                None
+            }),
+            Err(ReliefError::Stopped)
+        );
+        // Column 1 of 383 lies on the edge of two of the 192 cells.
+        assert_eq!(
+            SurfaceOffsets::from_height(383, 1, |x, _| if x < 1 {
+                gray(1.0)
+            } else {
+                assert_eq!(x, 1);
                 None
             }),
             Err(ReliefError::Stopped)
