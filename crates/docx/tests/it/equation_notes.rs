@@ -2,7 +2,7 @@
 //! of WordprocessingML, ECMA-376 §22.1.2.87) is read, and its reference and text still belong
 //! together in the saved file. All markup here is synthetic.
 
-use craft_wordmodel::{Block, Document, InlineObject, PartKind};
+use craft_wordmodel::{Block, Document, InlineObject, PartKind, Path, Pos, StoryRef};
 
 use crate::fixtures::zip;
 
@@ -19,8 +19,14 @@ fn sample() -> Document {
 
 /// [`sample`] with `inside` as the reference to footnote "inside".
 fn with_reference(inside: &str) -> Document {
-    let note =
-        |tag: &str, id: u32, text: &str| format!(r#"<w:{tag} w:id="{id}"><w:p><w:r><w:{tag}Ref/></w:r><w:r><w:t>{text}</w:t></w:r></w:p></w:{tag}>"#);
+    with_notes(inside, "")
+}
+
+/// [`with_reference`] with `mark` after the text of every note.
+fn with_notes(inside: &str, mark: &str) -> Document {
+    let note = |tag: &str, id: u32, text: &str| {
+        format!(r#"<w:{tag} w:id="{id}"><w:p><w:r><w:{tag}Ref/></w:r><w:r><w:t>{text}{mark}</w:t></w:r></w:p></w:{tag}>"#)
+    };
     let cite = |tag: &str, id: u32| format!(r#"<w:p><w:r><w:{tag}Reference w:id="{id}"/></w:r></w:p>"#);
     let equation = format!(
         r#"<w:p><m:oMath><m:r><m:t>x</m:t></m:r><m:r>{inside}</m:r><m:r><m:t>y</m:t></m:r><m:r><w:endnoteReference w:id="4"/></m:r></m:oMath></w:p>"#
@@ -117,10 +123,10 @@ fn cited_inside(d: &Document) -> Vec<String> {
 #[test]
 fn an_equations_references_follow_its_notes_into_another_document() {
     let mut d = sample();
-    // The ids of the copy's notes are taken here.
-    d.body = d.adopt(sample()).blocks.into_iter().map(std::sync::Arc::new).collect();
-    assert_eq!(cited(&d), ["first", "inside", "end", "last"]);
-    assert_eq!(cited_inside(&d), ["inside", "end"]);
+    // The ids of the copy's notes are taken here, by notes with other texts.
+    d.body = d.adopt(with_notes(r#"<w:footnoteReference w:id="8"/>"#, " of the copy")).blocks.into_iter().map(std::sync::Arc::new).collect();
+    assert_eq!(cited(&d), ["first of the copy", "inside of the copy", "end of the copy", "last of the copy"]);
+    assert_eq!(cited_inside(&d), ["inside of the copy", "end of the copy"]);
 }
 
 #[test]
@@ -131,6 +137,43 @@ fn an_equations_references_are_converted_with_its_notes() {
         assert_eq!(cited_inside(&d), ["inside", "end"], "footnotes {foot}, endnotes {end}");
         assert_eq!(cited(&craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap()), ["first", "inside", "end", "last"]);
     }
+}
+
+/// Enter between the equation and its hidden references puts them in a paragraph of their own.
+#[test]
+fn an_equations_references_are_converted_without_the_hidden_ones() {
+    for (foot, end) in [(true, false), (false, true), (true, true)] {
+        let mut d = sample();
+        let after = |o: &InlineObject| matches!(o, InlineObject::Equation { .. });
+        let at = d.body.iter().position(|b| b.as_para().is_some_and(|p| p.objects.iter().any(after))).unwrap();
+        let off = d.body[at].as_para().unwrap().object_offsets()[0] + craft_wordmodel::para::OBJ.len_utf8();
+        d.split_paragraph(&Pos::new(StoryRef::Body, Path(vec![at as u32]), off)).unwrap();
+        assert_eq!(d.body[at].as_para().unwrap().objects.len(), 1);
+        d.convert_notes(foot, end);
+        assert_eq!(cited_inside(&d), ["inside", "end"], "footnotes {foot}, endnotes {end}");
+    }
+}
+
+/// Only the references that stood for ones inside the equation show once its source is gone, not
+/// one its author hid.
+#[test]
+fn a_reference_hidden_after_an_equation_stays_hidden() {
+    let hidden = r#"<w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:id="5"/></w:r>"#;
+    // The equation ends inside `sample`'s own: close it, and go on in a second one.
+    let mut d = with_reference(&format!("<m:t>z</m:t></m:r></m:oMath>{hidden}<m:oMath><m:r><m:t>w</m:t>"));
+    for b in &mut d.body {
+        let Block::Para(p) = std::sync::Arc::make_mut(b) else { continue };
+        for o in &mut p.objects {
+            if let InlineObject::Equation { math, .. } = o {
+                math.omml.clear();
+            }
+        }
+    }
+    let xml = document_xml(&craft_docx::write(&d).unwrap());
+    assert_eq!(xml.matches("<w:vanish").count(), 1, "{xml}");
+    let at = xml.find("<w:vanish").unwrap();
+    assert!(xml[at..].find("<w:footnoteReference").unwrap() < xml[at..].find("</w:r>").unwrap(), "{xml}");
+    assert_eq!(xml.matches("<w:endnoteReference").count(), 1, "{xml}");
 }
 
 #[test]

@@ -449,7 +449,7 @@ impl Reader<'_> {
         // The equation's nodes have no place for a note, so hidden references right after it stand
         // for the ones inside: they number, place and keep the notes.
         for (kind, id, custom) in notes {
-            let hidden = CharProps { hidden: Some(true), ..props.clone() };
+            let hidden = CharProps { hidden: Some(true), in_equation: Some(true), ..props.clone() };
             self.emit_obj(sc, pb, InlineObject::NoteRef { kind, id, custom }, &hidden);
         }
     }

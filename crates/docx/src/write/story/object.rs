@@ -7,7 +7,7 @@ impl Writer<'_> {
     /// Write an inline object (`Bookmark`, `Comment`, `Equation`, `Field`, `Shape`, etc.).
     pub(super) fn object(&mut self, w: &mut W, o: &InlineObject, props: &CharProps, rels: &mut PartRels, depth: usize) {
         let after_edited_equation =
-            std::mem::take(&mut self.after_edited_equation) && props.hidden == Some(true) && matches!(o, InlineObject::NoteRef { .. });
+            std::mem::take(&mut self.after_edited_equation) && props.in_equation == Some(true) && matches!(o, InlineObject::NoteRef { .. });
         match o {
             // Written by `para_content` (inline) or `blocks` (around paragraphs).
             InlineObject::ControlStart { .. } | InlineObject::ControlEnd => {}

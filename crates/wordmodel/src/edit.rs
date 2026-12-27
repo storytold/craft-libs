@@ -570,7 +570,16 @@ impl Document {
             };
             *s = Some(to.to_string());
         };
-        let refers = |p: &Paragraph| p.objects.iter().any(|o| matches!(o, InlineObject::NoteRef { id, .. } if flips.contains(id)));
+        // An equation's own references count too: its hidden ones may be in another paragraph by now.
+        let refers = |p: &Paragraph| {
+            p.objects.iter().any(|o| match o {
+                InlineObject::NoteRef { id, .. } => flips.contains(id),
+                InlineObject::Equation { math, .. } => {
+                    craft_math::omml::note_ids(&math.omml).any(|id| id.parse().is_ok_and(|id| flips.contains(&id)))
+                }
+                _ => false,
+            })
+        };
         // In a paragraph: flip the converted notes' marks and their runs' reference style; in a
         // converted note's own story also the paragraph style.
         let convert = |p: &mut Paragraph, in_note: bool| {

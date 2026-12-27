@@ -241,8 +241,8 @@ pub(crate) struct Writer<'d> {
     /// The notes (is footnote, part id) the last equation written refers to from inside, whose
     /// hidden references after it are not written.
     equation_notes: Vec<(bool, u32)>,
-    /// The last thing written is an equation without its source: hidden references right after it
-    /// stood for ones that were inside, and are the only ones left.
+    /// The last thing written is an equation without its source: the references right after it that
+    /// stood for ones inside (`CharProps::in_equation`) are the only ones left, so they show.
     after_edited_equation: bool,
     /// Writing a TOC heading: its TOC field is held back so the entries become the field's result.
     toc_hold_end: bool,
