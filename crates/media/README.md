@@ -1039,8 +1039,10 @@ let bytes = ps.finish()?;
   or 0xBF and 0xF0 to 0xFE when `Config::bounds` lists them, never private stream 1 or an audio
   or video stream id (the writer keeps those buffers, audio_bound and video_bound for its own
   streams), and fill the room `Muxer::caller_pack_room` gives with fixed-size packs. What the
-  packets hold is not checked: a program stream map (0xBC) has to give the writer's streams their
-  own stream types, since a reader goes by it.
+  packets hold is not checked: a program stream map (0xBC) has to give the writer's video and MPEG
+  audio streams their own stream types, since a reader goes by it, and has to leave out private
+  stream 1 (0xBD), whose one id AC-3, DTS, LPCM and sub-pictures share: they are told apart by
+  their sub-stream ids.
   With `Config::record_packs`, `Muxer::take_packs` and `Muxer::finish_with_packs` return a
   `PackInfo` per pack (offset, size, SCR, and the stream and frames it holds), so the caller can
   fill in addresses afterwards. The navigation data itself (PCI, DSI) is not written.
