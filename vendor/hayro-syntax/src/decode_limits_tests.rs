@@ -182,6 +182,46 @@ fn final_known_size_images_keep_their_distinct_pixel_budget() {
     assert_eq!(crate::filter::decode_limit(&ImageDecodeParams::default(), true, limits), 32);
 }
 
+/// `/Crypt` decodes nothing, so the filter that produces an image's samples has the image limit and
+/// the image's rows wherever `/Crypt` stands in the chain.
+#[test]
+fn a_crypt_filter_does_not_change_which_filter_is_the_last() {
+    let (mut out, mut offsets) = base();
+    let mut image = |id, entries: &str, data: &[u8]| {
+        let mut image = format!("<< /Length {} {entries} >>\nstream\n", data.len()).into_bytes();
+        image.extend_from_slice(data);
+        image.extend_from_slice(b"\nendstream");
+        object(&mut out, &mut offsets, id, &image);
+    };
+    let samples: Vec<u8> = (0..16).collect();
+    let run = run_length(&samples);
+    // One stored Flate block of two rows without the tags that the predictor asks for.
+    let mut stored = Vec::from([1, 16, 0, !16, !0]);
+    stored.extend_from_slice(&samples);
+    let predictor = "<< /Predictor 15 /Columns 8 >>";
+    image(4, "/Filter /RunLengthDecode", &run);
+    image(5, "/Filter [/RunLengthDecode /Crypt]", &run);
+    image(6, "/Filter [/Crypt /RunLengthDecode]", &run);
+    image(7, "/Filter [/Crypt /RunLengthDecode /Crypt /Crypt]", &run);
+    image(8, &format!("/Filter /FlateDecode /DecodeParms {predictor}"), &stored);
+    image(9, &format!("/Filter [/FlateDecode /Crypt] /DecodeParms [{predictor} null]"), &stored);
+    image(10, &format!("/Filter [/Crypt /FlateDecode] /DecodeParms [null {predictor}]"), &stored);
+    image(11, "/Filter [/Crypt]", &samples);
+    table(&mut out, &offsets, "");
+    let params = ImageDecodeParams { width: 8, height: 2, bpc: Some(8), num_components: Some(1), ..Default::default() };
+    let decoded = |id, limits: DecodeLimits| {
+        let pdf = Pdf::new_with_limits(out.clone(), limits).unwrap();
+        let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(id, 0)).unwrap();
+        stream.decoded_image(&params).unwrap().data.into_owned()
+    };
+    for id in 4..=11 {
+        assert_eq!(decoded(id, DecodeLimits::default()), samples, "object {id}");
+    }
+    for id in 4..=7 {
+        assert_eq!(decoded(id, DecodeLimits::default().with_max_decoded_image(10)), samples[..10], "object {id}");
+    }
+}
+
 #[test]
 fn image_limits_default_and_caller_figures() {
     let limits = DecodeLimits::default();

@@ -94,8 +94,8 @@ impl Filter {
     }
 
     /// Craft patch: the output limit for this filter of a stream decoded with `params`; `last` says
-    /// whether it is the last filter. It is [`decode_limit`], unless the last filter decodes a
-    /// JPEG 2000 image of known size. The dictionary of one needs no `/BitsPerComponent` or
+    /// whether it is the last filter, not counting `/Crypt`. It is [`decode_limit`], unless the last
+    /// filter decodes a JPEG 2000 image of known size. The dictionary of one needs no `/BitsPerComponent` or
     /// `/ColorSpace` (ISO 32000-2 7.4.9), and without either the limit is the document's for an
     /// image: the decoder checks the size in the codestream against it before allocating. When both
     /// entries are present, a depth below 8 counts as 8 because the decoder writes 8-bit samples

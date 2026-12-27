@@ -308,7 +308,9 @@ impl<'a> Stream<'a> {
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
         let filters_and_params = self.filters_and_params();
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
-        let count = filters_and_params.filters.len();
+        // Craft patch: the filters up to the last one that changes the data. `/Crypt` is skipped below,
+        // so one at the end of the chain does not take the image limits from the filter before it.
+        let count = filters_and_params.filters.iter().rposition(|f| !matches!(f, Filter::Crypt)).map_or(0, |i| i + 1);
         // Craft patch: only an image of known size is read past the document's own image limits.
         let limits = if image_params.width > 0 && image_params.height > 0 { self.image_limits() } else { self.decode_limits() };
 
