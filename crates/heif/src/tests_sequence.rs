@@ -90,57 +90,6 @@ fn a_damaged_sequence_is_an_error_not_a_panic() {
     assert!(matches!(read_metadata(&empty), Err(Error::Unsupported(_))));
     #[cfg(feature = "metadata")]
     assert_eq!(crate::items::read(&empty), read_metadata(&empty));
-    // An entry past the number a table declares is none of the track's: the third chunk, the first
-    // run of chunks, the first sample entry.
-    let fifth = build_sequence(&SequenceSpec { first_sync: Some(5), ..sequence() });
-    assert!(decode(&fifth, &options).is_ok());
-    for (table, declared) in [(b"stco", 2), (b"stsc", 0), (b"stsd", 0)] {
-        let mut fewer = fifth.clone();
-        let count = fewer.windows(4).position(|w| w == table).unwrap() + 8;
-        fewer[count..count + 4].copy_from_slice(&u32::to_be_bytes(declared));
-        assert!(decode(&fewer, &options).is_err(), "{}", String::from_utf8_lossy(table));
-        assert!(probe(&fewer).is_err(), "{}", String::from_utf8_lossy(table));
-    }
-    // Chunk offsets that end too early, with a `co64` that holds all of them: the file has two
-    // answers, and the first is damaged.
-    let inserted = |file: &[u8], parents: &[&[u8; 4]], at: usize, added: &[u8]| {
-        let mut b = file.to_vec();
-        b.splice(at..at, added.iter().copied());
-        for kind in parents {
-            let size = b.windows(4).position(|w| w == *kind).unwrap() - 4;
-            let grown = u32::from_be_bytes(b[size..size + 4].try_into().unwrap()) + added.len() as u32;
-            b[size..size + 4].copy_from_slice(&grown.to_be_bytes());
-        }
-        b
-    };
-    let parents = [b"moov", b"trak", b"mdia", b"minf", b"stbl"];
-    let offsets = fifth.windows(4).position(|w| w == b"stco").unwrap() - 4;
-    let chunks = 3;
-    let mut wide = [&(16 + 8 * chunks as u32).to_be_bytes()[..], b"co64\0\0\0\0", &(chunks as u32).to_be_bytes()].concat();
-    for chunk in fifth[offsets + 16..][..4 * chunks].chunks(4) {
-        wide.extend([&[0; 4], chunk].concat());
-    }
-    let mut both = inserted(&fifth, &parents, offsets, &wide);
-    assert!(decode(&both, &options).is_ok());
-    let count = both.windows(4).position(|w| w == b"stco").unwrap() + 8;
-    both[count + 3] = 2;
-    assert!(matches!(decode(&both, &options), Err(Error::Malformed(_))));
-    both[count - 8..count - 4].copy_from_slice(b"free");
-    assert!(decode(&both, &options).is_ok(), "co64 alone");
-    // The picture's own sample entry is of another kind than the first, whatever boxes it holds.
-    let first = fifth.windows(4).position(|w| w == b"hvc1").unwrap() - 4;
-    let len = u32::from_be_bytes(fifth[first..first + 4].try_into().unwrap()) as usize;
-    let mut second = fifth[first..first + len].to_vec();
-    let described = |second: &[u8]| {
-        let mut b = inserted(&fifth, &[&parents[..], &[b"stsd"]].concat(), first + len, second);
-        b[first - 1] = 2; // sample entries
-        let runs = b.windows(4).position(|w| w == b"stsc").unwrap() + 12;
-        b[runs + 12 + 11] = 2; // the second run of chunks
-        b
-    };
-    assert!(decode(&described(&second), &options).is_ok());
-    second[4..8].copy_from_slice(b"avc1");
-    assert!(matches!(decode(&described(&second), &options), Err(Error::Malformed(_))));
     // Tables that claim far more samples than they hold, all of one size.
     let at = bytes.windows(4).position(|w| w == b"stsz").unwrap() + 8;
     let runs = bytes.windows(4).position(|w| w == b"stsc").unwrap() + 16;
@@ -154,4 +103,93 @@ fn a_damaged_sequence_is_an_error_not_a_panic() {
     b[runs..runs + 4].copy_from_slice(&[0xff; 4]);
     b[sync..sync + 4].copy_from_slice(&[0xff; 4]);
     assert!(matches!(decode(&b, &options), Err(Error::Malformed(_))));
+}
+
+/// The boxes that hold the sample tables, outermost first.
+const PARENTS: [&[u8; 4]; 5] = [b"moov", b"trak", b"mdia", b"minf", b"stbl"];
+
+/// `file` with `added` at `at`, inside `parents`, whose sizes grow with it.
+fn inserted(file: &[u8], parents: &[&[u8; 4]], at: usize, added: &[u8]) -> Vec<u8> {
+    let mut b = file.to_vec();
+    b.splice(at..at, added.iter().copied());
+    for kind in parents {
+        let size = b.windows(4).position(|w| w == *kind).unwrap() - 4;
+        let grown = u32::from_be_bytes(b[size..size + 4].try_into().unwrap()) + added.len() as u32;
+        b[size..size + 4].copy_from_slice(&grown.to_be_bytes());
+    }
+    b
+}
+
+/// Whether the fifth picture opens.
+fn shows_fifth(b: &[u8]) -> bool {
+    decode(b, &Options::default()).is_ok_and(|d| at(&d, 3, 2) == PICTURES[4](3, 2)[0])
+}
+
+#[test]
+fn tables_hold_what_they_declare_and_no_more() {
+    let options = Options { max_pixels: 1 << 16, ..Default::default() };
+    // An entry past the number a table declares is none of the track's: the third chunk, the first
+    // run of chunks, the first sample entry.
+    let fifth = build_sequence(&SequenceSpec { first_sync: Some(5), ..sequence() });
+    assert!(decode(&fifth, &options).is_ok());
+    for (table, declared) in [(b"stco", 2), (b"stsc", 0), (b"stsd", 0)] {
+        let mut fewer = fifth.clone();
+        let count = fewer.windows(4).position(|w| w == table).unwrap() + 8;
+        fewer[count..count + 4].copy_from_slice(&u32::to_be_bytes(declared));
+        assert!(decode(&fewer, &options).is_err(), "{}", String::from_utf8_lossy(table));
+        assert!(probe(&fewer).is_err(), "{}", String::from_utf8_lossy(table));
+    }
+    // Chunk offsets that end too early, with a `co64` that holds all of them: the file has two
+    // answers, and the first is damaged.
+    let offsets = fifth.windows(4).position(|w| w == b"stco").unwrap() - 4;
+    let chunks = 3;
+    let mut wide = [&(16 + 8 * chunks as u32).to_be_bytes()[..], b"co64\0\0\0\0", &(chunks as u32).to_be_bytes()].concat();
+    for chunk in fifth[offsets + 16..][..4 * chunks].chunks(4) {
+        wide.extend([&[0; 4], chunk].concat());
+    }
+    let mut both = inserted(&fifth, &PARENTS, offsets, &wide);
+    assert!(decode(&both, &options).is_ok());
+    let count = both.windows(4).position(|w| w == b"stco").unwrap() + 8;
+    both[count + 3] = 2;
+    assert!(matches!(decode(&both, &options), Err(Error::Malformed(_))));
+    both[count - 8..count - 4].copy_from_slice(b"free");
+    assert!(shows_fifth(&both), "co64 alone");
+    // The second run of chunks is declared, and missing.
+    let mut run = fifth.clone();
+    let runs = run.windows(4).position(|w| w == b"stsc").unwrap() - 4;
+    run.drain(runs + 28..runs + 40);
+    for kind in PARENTS.iter().chain([&b"stsc"]) {
+        let size = run.windows(4).position(|w| w == *kind).unwrap() - 4;
+        let less = u32::from_be_bytes(run[size..size + 4].try_into().unwrap()) - 12;
+        run[size..size + 4].copy_from_slice(&less.to_be_bytes());
+    }
+    assert!(matches!(decode(&run, &options), Err(Error::Malformed(_))));
+    // QuickTime ends the boxes of a sample entry with four zero bytes, which are no box.
+    let ended = build_sequence(&SequenceSpec { entry_boxes: [FULL, &[0; 4]].concat(), first_sync: Some(5), ..sequence() });
+    assert!(shows_fifth(&ended), "a terminator");
+}
+
+#[test]
+fn the_sample_entry_of_the_picture_decides() {
+    let options = Options { max_pixels: 1 << 16, ..Default::default() };
+    let fifth = build_sequence(&SequenceSpec { first_sync: Some(5), ..sequence() });
+    // The picture's own sample entry is of another kind than the first, whatever boxes it holds.
+    let first = fifth.windows(4).position(|w| w == b"hvc1").unwrap() - 4;
+    let len = u32::from_be_bytes(fifth[first..first + 4].try_into().unwrap()) as usize;
+    let mut second = fifth[first..first + len].to_vec();
+    let described = |second: &[u8]| {
+        let mut b = inserted(&fifth, &[&PARENTS[..], &[b"stsd"]].concat(), first + len, second);
+        b[first - 1] = 2; // sample entries
+        let runs = b.windows(4).position(|w| w == b"stsc").unwrap() + 12;
+        b[runs + 12 + 11] = 2; // the second run of chunks
+        b
+    };
+    assert!(decode(&described(&second), &options).is_ok());
+    second[4..8].copy_from_slice(b"avc1");
+    assert!(matches!(decode(&described(&second), &options), Err(Error::Malformed(_))));
+    // The other way round, the track is still one of HEVC pictures.
+    second[4..8].copy_from_slice(b"hvc1");
+    let mut other_first = described(&second);
+    other_first[first + 4..first + 8].copy_from_slice(b"avc1");
+    assert!(shows_fifth(&other_first), "the second entry's picture");
 }

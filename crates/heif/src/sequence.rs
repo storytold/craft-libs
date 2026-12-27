@@ -105,8 +105,7 @@ impl<'a> Track<'a> {
         }
         let samples = child(&child(&media, b"minf")?, b"stbl")?;
         let entries = child(&samples, b"stsd")?.payload;
-        let first = sample_entries(entries).next()?;
-        is_hevc(&first).then_some(())?;
+        sample_entries(entries).any(|e| is_hevc(&e)).then_some(())?;
         Some(Track { turns: child(track, b"tkhd").map_or(0, |b| quarter_turns(b.payload)), samples, entries })
     }
 
@@ -135,6 +134,7 @@ impl<'a> Track<'a> {
         }
         // `stsc`: runs of chunks with the same number of samples (first chunk, samples, entry).
         let runs = self.table(b"stsc");
+        let declared = be32(runs, 4)? as usize;
         let run = |n: usize| Some([0, 4, 8].map(|at| entry(runs, 8, 12, n).and_then(|e| be32(e, at)))).filter(|r| r[0].is_some());
         let mut before = 0_usize;
         let mut n = 0;
@@ -147,6 +147,8 @@ impl<'a> Track<'a> {
                     before = before.checked_add((next.checked_sub(first)? as usize).checked_mul(per_chunk as usize)?)?;
                     n += 1;
                 }
+                // A run that the table declares and does not hold.
+                None if n + 1 < declared => return None,
                 _ => {
                     before = sample - within % per_chunk as usize;
                     break (chunk, description.checked_sub(1)? as usize);
