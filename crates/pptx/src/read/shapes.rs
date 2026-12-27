@@ -30,7 +30,7 @@ pub struct IdCtx {
     /// a lookup by one of these ids names no single shape.
     pub duplicated: HashSet<u32>,
     /// Every file id assigned so far, to find `duplicated`.
-    seen: HashSet<u32>,
+    pub seen: HashSet<u32>,
     /// Always allocate new ids (shapes pulled in from other parts).
     pub fresh: bool,
     pub count: usize,
