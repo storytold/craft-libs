@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-cdr: a warning for columns in text of version 16 and later
+
+- Paragraph text of version 16 and later whose frame has several columns or a vertical alignment gives
+  `Warning::UnsupportedObjects`. It opened as one column from the top without a warning, and still opens that way.
+- New `synth::txsm16_framed` writes a test drawing's text with the members of the frame's own style.
+
 ### craft-material-document: a shared model for procedural materials
 
 - New crate with the packages, graphs, nodes, connections, exposed inputs and typed parameters of a procedural material,

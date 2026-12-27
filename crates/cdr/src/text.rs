@@ -93,6 +93,8 @@ pub(crate) struct Txsm {
     pub(crate) paras: Vec<Para>,
     /// The paragraphs of version 16 and later text, which `paras` does not hold (R108).
     pub(crate) styled: Vec<crate::text16::Para>,
+    /// The frame of version 16 and later text sets what is not read (R118).
+    pub(crate) frame_unread: bool,
     pub(crate) on_path: bool,
     /// Where it lies along the path; `None` for text whose header and frame name no path.
     pub(crate) along: Option<Along>,
@@ -163,7 +165,10 @@ pub(crate) fn read(b: &[u8], version: u16, left: usize) -> (Result<Txsm, Refused
     let (read, taken) = crate::text16::txsm(b, left);
     match read {
         // A chunk with any other count of frames is refused.
-        Ok(t) => (Ok(Txsm { paras: Vec::new(), styled: t.paras, on_path: t.on_path, along: t.along, taken, frames: 1 }), 0),
+        Ok(t) => {
+            let (on_path, along, frame_unread) = (t.on_path, t.along, t.frame_unread);
+            (Ok(Txsm { paras: Vec::new(), styled: t.paras, frame_unread, on_path, along, taken, frames: 1 }), 0)
+        }
         Err(e) => (Err(e), taken),
     }
 }
@@ -184,7 +189,7 @@ pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused>
             && end == b.len()
         {
             let (on_path, along, frames) = (walk.on_path, walk.along, walk.frames);
-            return Ok(Txsm { paras, styled: Vec::new(), on_path, along, taken: left - walk.left, frames });
+            return Ok(Txsm { paras, styled: Vec::new(), frame_unread: false, on_path, along, taken: left - walk.left, frames });
         }
     }
     Err(refused)
