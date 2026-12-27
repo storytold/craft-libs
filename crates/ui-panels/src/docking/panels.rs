@@ -66,10 +66,11 @@ impl<P, S: PanelSpecs<P>> SpecSource<P> for Tracked<S> {
 ///
 /// Each of these runs every pass the group runs. Where every shown panel of a column has a version
 /// ([`content`](Self::content)), and, with `DockConfig::tab_context_menu`, its first panel has one too (its bar's menu
-/// reads that panel's rows and holds), the column runs only when one of them, the arrangement, the specs or its place
-/// changed, or input reached it. A host memoizes inside them: a body or view shown through a
-/// [`MemoView`](crate::contract::MemoView) runs only when its props changed or input reached it, and otherwise repaints
-/// its last run. The dock's own chrome (each group's tab row, each column's bar) is memoized on what it shows: the
+/// reads that panel's rows and holds), the column runs only when one of them (or the version of a panel behind whose
+/// tab menu is open), the arrangement, the specs or its place changed, or input reached it. A host memoizes inside
+/// them: a body or view shown through a [`MemoView`](crate::contract::MemoView) runs only when its props changed or
+/// input reached it, and otherwise repaints its last run. The dock's own chrome (each group's tab row, each column's
+/// bar) is memoized on what it shows: the
 /// panels' specs ([`PanelSpecs`]), the arrangement and the look.
 ///
 /// `panel_rows` is read while the group's menu is open. The dock's actions name a group by one of its panels.
@@ -103,9 +104,9 @@ pub trait DockPanels<P> {
     /// `rail_footer` of a group or rail whose shown panel it is.
     ///
     /// The dock shows each column, and its docked tree, as a memoized view keyed by the versions of the panels shown
-    /// in it, the arrangement, the specs and the place: while those hold and no input reaches it, the column repaints
-    /// its last run and calls none of these methods. A column or tree that shows a panel without a version (`None`,
-    /// the default) runs every pass. The host memoizes inside its bodies itself, for the passes a column runs.
+    /// in it (and, while the tab menu of a panel behind is open, of that panel), the arrangement, the specs and the
+    /// place: while those hold and no input reaches it, the column repaints its last run and calls none of these
+    /// methods. A column or tree that shows a panel without a version (`None`, the default) runs every pass. The host memoizes inside its bodies itself, for the passes a column runs.
     fn content(&self, _panel: &P) -> Option<u64> {
         None
     }
@@ -184,11 +185,12 @@ pub trait DockPanels<P> {
     }
 
     /// The host's rows of `panel`'s tab menu, shown after the dock's own tab rows (the default has none): the menu a
-    /// right click opens on `panel`'s tab in a docked group, with
-    /// [`DockConfig::tab_context_menu`](super::DockConfig::tab_context_menu) on, and the rows a docked column's icon
+    /// right click opens on `panel`'s tab in a docked or floating group, with
+    /// [`DockConfig::tab_context_menu`](super::DockConfig::tab_context_menu) on, and the rows a collapsed column's icon
     /// menu ends with. The menu of a collapsible docked column's bar ends with those of the column's first panel. Command
     /// rows run by themselves, except a dock command ([`DockCommands`](super::DockCommands)) in the bar's menu, which
-    /// reads the first panel's state and runs on it, whichever group has the focus.
+    /// reads the first panel's state and runs on it, whichever group has the focus; on a tab behind the shown one they
+    /// run with the shown panel in front, so a command there that acts on `panel` names it itself.
     fn tab_rows(&mut self, _panel: &P) -> Vec<PanelRow> {
         Vec::new()
     }

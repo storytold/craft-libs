@@ -281,6 +281,21 @@ craft-artcraft-account = { workspace = true, optional = true }
 craft-artcraft-ui = { workspace = true, optional = true }
 craft-haptics = { workspace = true, optional = true }
 craft-barcode = { workspace = true, optional = true }
+craft-cpio = { workspace = true, optional = true }
+craft-iso9660 = { workspace = true, optional = true }
+craft-libvirt-xml = { workspace = true, optional = true }
+craft-ovf = { workspace = true, optional = true }
+craft-vbox = { workspace = true, optional = true }
+craft-vmx = { workspace = true, optional = true }
+craft-http-server = { workspace = true, optional = true }
+craft-qmp = { workspace = true, optional = true }
+craft-vt100 = { workspace = true, optional = true }
+craft-osinfo = { workspace = true, optional = true }
+craft-vdi = { workspace = true, optional = true }
+craft-vhd = { workspace = true, optional = true }
+craft-vmdk = { workspace = true, optional = true }
+craft-qcow2 = { workspace = true, optional = true }
+craft-rfb = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -472,6 +487,8 @@ control = ["dep:craft-control"]
 control-agents = ["control", "craft-control/agents"]
 
 control-protocol = ["dep:craft-control-protocol"]
+
+cpio = ["dep:craft-cpio"]
 
 crop-geom = ["dep:craft-crop-geom"]
 
@@ -678,6 +695,8 @@ html = ["dep:craft-html"]
 html-flow = ["html", "craft-html/flow"]
 html-standalone = ["html", "craft-html/standalone"]
 
+http-server = ["dep:craft-http-server"] # native only: TCP sockets and getrandom without wasm support
+
 http-url = ["dep:craft-http-url"]
 
 i18n-collate = ["craft-i18n/collate"]
@@ -724,6 +743,8 @@ ipc = ["dep:craft-ipc"]
 
 ipp = ["dep:craft-ipp"]
 
+iso9660 = ["dep:craft-iso9660"]
+
 java-class = ["dep:craft-java-class"]
 
 jmap = ["dep:craft-jmap"]
@@ -751,6 +772,8 @@ kra = ["dep:craft-kra"]
 latex = ["dep:craft-latex"]
 
 layers = ["dep:craft-layers"]
+
+libvirt-xml = ["dep:craft-libvirt-xml"]
 
 lottie = ["dep:craft-lottie"]
 
@@ -847,6 +870,10 @@ opc-test-support = ["opc", "craft-opc/test-support"]
 openpgp = ["dep:craft-openpgp"]
 
 ora = ["dep:craft-ora"]
+
+osinfo = ["dep:craft-osinfo"]
+
+ovf = ["dep:craft-ovf"]
 
 pages = ["dep:craft-pages", "keymap", "text"]
 
@@ -951,6 +978,10 @@ pst-test-writer = ["pst", "craft-pst/test-writer"]
 publish = ["dep:craft-publish"]
 publish-net = ["publish", "craft-publish/net"]
 
+qcow2 = ["dep:craft-qcow2"]
+
+qmp = ["dep:craft-qmp"]
+
 quit = ["dep:craft-quit"]
 
 raster-codecs = ["dep:craft-raster-codecs"]
@@ -980,6 +1011,8 @@ raw-rw2 = ["raw", "craft-raw/rw2"]
 raw-srw = ["raw", "craft-raw/srw"]
 
 review = ["dep:craft-review", "keymap", "pages"]
+
+rfb = ["dep:craft-rfb"]
 
 rtf = ["dep:craft-rtf"]
 rtf-doc = ["rtf", "craft-rtf/doc"]
@@ -1117,11 +1150,17 @@ update-oci_migration = ["update", "craft-update/oci_migration"]
 
 usd = ["dep:craft-usd"]
 
+vbox = ["dep:craft-vbox"]
+
 vcard = ["dep:craft-vcard"]
+
+vdi = ["dep:craft-vdi"]
 
 vectorcraft-format = ["dep:craft-vectorcraft-format"]
 
 vectordrawable = ["dep:craft-vectordrawable"]
+
+vhd = ["dep:craft-vhd"]
 
 video = ["dep:craft-video"]
 video-apv = ["video", "craft-video/apv"]
@@ -1167,6 +1206,12 @@ video-vp8-encode = ["video", "craft-video/vp8-encode"]
 video-vp9 = ["video", "craft-video/vp9"]
 video-vp9-decode = ["video", "craft-video/vp9-decode"]
 video-vp9-encode = ["video", "craft-video/vp9-encode"]
+
+vmdk = ["dep:craft-vmdk"]
+
+vmx = ["dep:craft-vmx"]
+
+vt100 = ["dep:craft-vt100"]
 
 wasm = ["dep:craft-wasm"]
 

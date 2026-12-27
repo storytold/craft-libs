@@ -481,7 +481,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// on the field opens the slider.
     #[prop(flag)]
     popup_slider_focus_stop: bool,
-    /// A typed value goes to the nearest multiple of the step when it commits.
+    /// A typed value goes to the nearest multiple of the step when it commits. A [`whole_only`](Self::whole_only)
+    /// field does so only when the step is a whole number.
     #[prop]
     snap_typed: bool,
     /// Keep typed numbers in the draft until the field commits. Scrubbing, sliders and steps still edit as they move.
@@ -558,7 +559,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
     /// reported like one past the range ([`NumberOutput::out_of_range`]): it commits rounded to the nearest whole
     /// number, half away from zero, then held to the whole numbers in the range (101 in 0 to 100.6 commits 100); a
-    /// range with no whole number in it holds it to its own ends. The Enter that commits a reported value stays with the
+    /// range with no whole number in it holds it to its own ends. Typed values do not snap to a fractional step
+    /// (`snap_typed`), which would round them a first time. The Enter that commits a reported value stays with the
     /// field, so an enclosing dialog's default button waits until the host has shown its alert.
     #[prop]
     whole_only: bool,
@@ -588,6 +590,20 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// refused and typed arithmetic still works; parsing remains unchanged (`NumberCodec::refuse_letters`).
     #[prop]
     refuse_letters: bool,
+    /// Text that is no number shows the field invalid while it is typed and commits as this value, in shown units,
+    /// instead of being dropped (`NumberCodec::unreadable_as`). With [`refuse_letters`](Self::refuse_letters) both `.`
+    /// and `,` still type. The mark the locale does not write is never a group mark, as with
+    /// [`strict_decimal`](Self::strict_decimal), so a decimal with it is unreadable and not a longer number. The value
+    /// is committed as it is, outside the range too: the range, whole-number and positive-only holds apply to typed
+    /// numbers, not to it. A draft of such text proposes nothing while it is typed. A mixed field, or a value type
+    /// with no blank, rejects empty text instead and keeps the value it held.
+    #[prop(quantity = "field value")]
+    unreadable_as: Option<f64>,
+    /// A typed number past the range is held to it for the host, which shows no alert for it: the Enter that commits
+    /// it is not kept back by [`whole_only`](Self::whole_only) either. A fraction in range that `whole_only` rounds
+    /// is still reported and still keeps its Enter. Off by default.
+    #[prop]
+    clamp_quietly: bool,
     /// Show, step and scrub from the bounded number without changing the binding or the gesture's original stored value.
     /// Relative text input still starts from that stored value, before display clamping.
     #[prop]
@@ -824,6 +840,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             commit_fractions: false,
             numeric_only: false,
             refuse_letters: false,
+            unreadable_as: None,
+            clamp_quietly: false,
             clamp_display: false,
             keeps_on_rounding: false,
             truncate_display: None,
@@ -1373,7 +1391,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
         let codec = if let Some(places) = self.truncate_display { codec.truncate_display(places) } else { codec };
         let codec = if self.numeric_only { codec.numeric_only() } else { codec };
-        let codec = if self.refuse_letters { codec.refuse_letters() } else { codec };
+        let refuses_letters = self.refuse_letters || codec.refuses_letters();
+        let codec = match (refuses_letters, self.unreadable_as) {
+            (true, Some(_)) => codec.refuse_letters_but_marks(),
+            (true, None) => codec.refuse_letters(),
+            (false, _) => codec,
+        };
+        let codec = if let Some(value) = self.unreadable_as { codec.unreadable_as(value).strict_decimal() } else { codec };
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
         let codec = if self.strict_decimal { codec.strict_decimal() } else { codec };
@@ -1903,6 +1927,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let start = cx.value().cloned().or_else(V::blank).unwrap_or_else(|| V::of_number(self.rule().blank()));
         let mut ruled = self.ruled(&cx.env, false, names);
         ruled.stepped = cx.recall::<SteppedDraft>().0;
+        // Text that is no number commits as the fallback, but the draft stands for no number until then.
+        if ruled.misreads(&draft, &start) {
+            return None;
+        }
         let read = ruled.parse(&draft, &start).ok()?;
         self.shown_number(Some(&read))
     }
@@ -2246,7 +2274,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
         let offset_precision = self.offset_precision;
         let scale = self.scale;
-        let whole_popup = self.whole_only && self.popup_slider.is_some();
+        let whole_only = self.whole_only;
+        let whole_popup = whole_only && self.popup_slider.is_some();
         let shown_rule = rule.clone();
         let clamp_display = self.clamp_display;
         let exact = self.round_trip_f32;
@@ -2262,7 +2291,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
             } else if let OffsetPrecision::Stored(places) = offset_precision {
                 let from = truncate.then_some(start);
-                if whole_popup {
+                let at_end = || {
+                    let (stored, ends) = (stored_rule.store_shown(number, scale), stored_rule.bounds());
+                    stored == *ends.start() || stored == *ends.end()
+                };
+                // A whole-only field scrubs by whole shown numbers at the stored precision too. Without a popup
+                // slider (whose range is cut to whole bounds) a scrub to a fractional range end still holds that end.
+                if whole_popup || (whole_only && !at_end()) {
                     let shown = if truncate { truncate_toward(start, number, 0) } else { round_to(number, 0) };
                     stored_rule.store_whole_offset(shown, scale, places, from)
                 } else {
@@ -2393,7 +2428,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         // The Enter that committed a value the host reports is the alert's: the enclosing dialog does not take it as
         // its default button.
-        if self.whole_only && cx.text(&text_part::<V>()).and_then(|outcome| outcome.committed).is_some_and(|note| note.held.is_some()) {
+        // A quiet field's number past the range is held to it with no alert for the Enter to wait on.
+        let reported = |held: f64| !(self.clamp_quietly && !rule.bounds().contains(&held));
+        if self.whole_only && cx.text(&text_part::<V>()).and_then(|outcome| outcome.committed).and_then(|note| note.held).is_some_and(reported) {
             cx.intents().take(Intent::Submit);
         }
     }
@@ -2511,8 +2548,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // An entry with a wrong decimal mark has one report, the invalid entry, whatever the range did to its number.
         // A strict field whose Enter over text that is no number lets it go (`cancel_rejected_submit`) reports that
         // entry too, with the number it went back to (not a number while it holds none: blank or mixed); focus that
-        // leaves such text lets it go silently, as before.
-        let refused = self.strict_decimal && self.options.cancel_rejected_submit && edit.rejected && !edit.text_lost_focus;
+        // leaves such text, with Tab or a press elsewhere, lets it go silently.
+        let refused = self.strict_decimal && text.is_some_and(|outcome| outcome.refused);
         // A field that reports every invalid entry also reports the focus that leaves text that is no number.
         let unreadable = self.invalid_entries && edit.rejected;
         let invalid_entry = committed
