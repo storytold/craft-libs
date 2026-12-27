@@ -8,6 +8,8 @@
 
 pub mod access;
 #[cfg(feature = "suite")]
+pub(crate) mod added_icon_trials;
+#[cfg(feature = "suite")]
 pub(crate) mod app_icon_trials;
 pub mod bypass;
 pub mod contract;

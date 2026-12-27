@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
@@ -12,6 +13,7 @@ use crate::confined::{Confinement, FoundIn, is_refused, open_font};
 use crate::env::is_store_working_folder;
 use crate::saved::{self, SavedList};
 use crate::scan::{self, Face, FaceInfo, IndexedStamp, Source, norm, style_italic, style_weight, style_width};
+use crate::watch::{self, Notice, Watch, WatchedFolders};
 use crate::{FaceData, FontEnv, Os, font_dirs, font_store_dir};
 
 #[cfg(test)]
@@ -659,6 +661,38 @@ struct Stamp {
     files: Vec<(PathBuf, FileStamp)>,
     /// The fonts registered with Windows.
     registered: Vec<PathBuf>,
+    /// The folders the scan started from, also missing ones.
+    roots: Vec<PathBuf>,
+    /// The files of the fonts the system had loaded ([`crate::system::loaded_files`]).
+    loaded: Vec<PathBuf>,
+    /// What the listers named, sorted.
+    listed: Named,
+}
+
+/// What an app's listers name.
+#[derive(Default, PartialEq, Eq)]
+struct Named {
+    files: Vec<PathBuf>,
+    /// A complete lister named a file ([`Catalog::with_complete_lister`]). Without a complete list (none set, or the
+    /// platform listed nothing) no face is hidden.
+    complete: bool,
+}
+
+impl Named {
+    /// Asks the listers, then the complete ones.
+    fn by(listers: &[Lister], complete_listers: &[Lister]) -> Self {
+        let mut files: Vec<PathBuf> = listers.iter().flat_map(|lister| lister()).collect();
+        let others = files.len();
+        files.extend(complete_listers.iter().flat_map(|lister| lister()));
+        Self { complete: files.len() > others, files }
+    }
+
+    /// The files in order, each once, to compare with another list.
+    fn sorted(mut self) -> Self {
+        self.files.sort();
+        self.files.dedup();
+        self
+    }
 }
 
 #[derive(Default)]
@@ -745,6 +779,8 @@ pub struct Catalog {
     files: Mutex<HashMap<(PathBuf, Option<Confinement>), FileSlot>>,
     on_ready: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     on_scan_failure: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+    /// The watches to tell of each scan and of new app folders ([`Catalog::watch`]).
+    watches: Mutex<Vec<(Weak<()>, Sender<Notice>)>>,
 }
 
 /// One file's shared bytes while any face of it is loaded, with the file's size and modification time when it was
@@ -1069,6 +1105,7 @@ impl Catalog {
             files: Mutex::new(HashMap::new()),
             on_ready: Mutex::new(Vec::new()),
             on_scan_failure: Mutex::new(Vec::new()),
+            watches: Mutex::new(Vec::new()),
         }
     }
 
@@ -1131,9 +1168,12 @@ impl Catalog {
     /// with their subfolders from the next scan on. A change shows in
     /// [`Catalog::installed_fonts_changed`].
     pub fn set_app_dirs(&self, dirs: Vec<PathBuf>) {
-        let mut config = self.write_config();
-        config.app_dirs = dirs;
-        config.hold_app_dirs();
+        {
+            let mut config = self.write_config();
+            config.app_dirs = dirs;
+            config.hold_app_dirs();
+        }
+        self.tell_watches(|| Notice::Folders { paths: Vec::new(), lost: false });
     }
 
     /// Folders in which a link is followed only when it stays inside a confined folder, from the next scan on: a link
@@ -1384,8 +1424,8 @@ impl Catalog {
     /// folders' and files' metadata, not the files, so it costs far less than a scan. It compares at most 8,192 font
     /// files one by one, those in the app's folders and the font store first. `false` before the first scan.
     ///
-    /// Fonts a font service registers from a folder no scan has seen are found by the next
-    /// [`Catalog::rescan`] only.
+    /// It doesn't ask the font service, so it doesn't see a font that a font manager turns on or off without installing
+    /// it: [`Catalog::font_services_changed`] does.
     pub fn installed_fonts_changed(&self) -> bool {
         if !self.is_ready() {
             return false;
@@ -1403,6 +1443,57 @@ impl Catalog {
         self.read_config().registry && self.env.os == Os::Windows && stamp.registered != crate::registry::registered_font_files()
     }
 
+    /// Whether the font service or a lister ([`Catalog::with_lister`], [`Catalog::with_complete_lister`]) names other
+    /// files than at the last scan: a font manager turned a font on or off for the login session, which changes no font
+    /// folder. It asks them for their whole lists, which takes tens of milliseconds with a few thousand fonts, so call it
+    /// off the interface's thread. Of the font services it asks macOS and Windows; fontconfig's fonts are all in
+    /// folders, which [`Catalog::installed_fonts_changed`] compares. It waits for a running scan. `false` before the
+    /// first scan.
+    pub fn font_services_changed(&self) -> bool {
+        if !self.is_ready() {
+            return false;
+        }
+        // Held so that no scan asks the listers meanwhile: one can keep what it named for the next.
+        let _scan = lock(&self.scan);
+        let (service, listers, complete_listers) = {
+            let c = self.read_config();
+            (c.font_service, c.listers.clone(), c.complete_listers.clone())
+        };
+        let loaded = if service { crate::system::loaded_files() } else { Vec::new() };
+        let listed = Named::by(&listers, &complete_listers).sorted();
+        let stamp = lock(&self.stamp);
+        stamp.loaded != loaded || stamp.listed != listed
+    }
+
+    /// Whether a notice of the system's font service can tell something: scans ask the service, a lister or the
+    /// registry.
+    pub(crate) fn asks_the_system(&self) -> bool {
+        let c = self.read_config();
+        c.font_service || c.registry || !c.listers.is_empty() || !c.complete_listers.is_empty()
+    }
+
+    /// The folders the last scan read, or found missing.
+    pub(crate) fn watched_folders(&self) -> WatchedFolders {
+        let stamp = lock(&self.stamp);
+        WatchedFolders { roots: stamp.roots.clone(), all: stamp.dirs.iter().map(|(dir, _)| dir.clone()).collect() }
+    }
+
+    /// Tells `inbox` of each scan and of new app folders until the watch is dropped.
+    pub(crate) fn add_watch(&self, alive: Weak<()>, inbox: Sender<Notice>) {
+        let mut watches = lock(&self.watches);
+        watches.retain(|(alive, _)| alive.strong_count() != 0);
+        watches.push((alive, inbox));
+    }
+
+    pub(crate) fn tell_watches(&self, notice: impl Fn() -> Notice) {
+        lock(&self.watches).retain(|(alive, inbox)| alive.strong_count() != 0 && inbox.send(notice()).is_ok());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watch_count(&self) -> usize {
+        lock(&self.watches).len()
+    }
+
     /// Whether the font store's folders ([`font_store_dir`]) changed since the last scan: the
     /// suite's font store installed or removed a font. It reads only the store's folders, so it
     /// costs far less than [`Catalog::installed_fonts_changed`] and can be polled often.
@@ -1411,25 +1502,23 @@ impl Catalog {
         self.is_ready() && lock(&self.stamp).store_dirs.iter().any(|(p, t)| modified(p) != *t)
     }
 
-    /// Poll for installed and removed fonts every `interval` on a background thread: when
-    /// [`Catalog::installed_fonts_changed`], rescan and call `on_change`. Stops when the returned
-    /// [`Watch`] or the catalog is dropped.
+    /// Watch for fonts installed, removed, turned on or turned off, on a background thread: when
+    /// [`Catalog::installed_fonts_changed`] or [`Catalog::font_services_changed`], rescan and call `on_change`. Stops
+    /// when the returned [`Watch`] is dropped, or at its next look once the catalog is dropped.
+    ///
+    /// With the `system` feature the thread looks when the system says that something changed:
+    ///
+    /// - in a font folder, one made later included (on macOS the thread checks for missing folders every `interval`),
+    /// - on macOS, in the fonts registered for the login session. macOS tells only a process whose main thread runs its
+    ///   run loop, as an app with a window does,
+    /// - on Windows, in the registry's font lists, or in the fonts loaded for the session when the program that loads
+    ///   one broadcasts `WM_FONTCHANGE`.
+    ///
+    /// It also looks without a notice, for changes the system doesn't tell of, as on a network drive: every 30 seconds,
+    /// or every `interval` when that is longer. While a font folder can't be watched, on systems with kqueue and without
+    /// the `system` feature it looks at the folders every `interval`.
     pub fn watch(self: &Arc<Self>, interval: Duration, on_change: impl Fn(&Catalog) + Send + 'static) -> Watch {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (me, flag) = (Arc::downgrade(self), Arc::clone(&stop));
-        let _ = std::thread::Builder::new().name("font-catalog-watch".into()).spawn(move || {
-            loop {
-                std::thread::sleep(interval);
-                if flag.load(Ordering::Relaxed) {
-                    return;
-                }
-                let Some(catalog) = me.upgrade() else { return };
-                if catalog.rescan_if_changed() {
-                    on_change(&catalog);
-                }
-            }
-        });
-        Watch { stop }
+        watch::start(self, interval, on_change)
     }
 
     /// The catalog's identity: unique among the catalogs of the process, fixed at construction. Clones of the `Arc`
@@ -1987,20 +2076,19 @@ impl Catalog {
 
         let mut named: Vec<PathBuf> = Vec::new();
         let mut registered = Vec::new();
+        let mut loaded = Vec::new();
         if service {
-            named.extend(crate::system::font_files(refresh));
+            let listed = crate::system::list_fonts(refresh);
+            named.extend(listed.files);
+            loaded = listed.loaded;
         }
         if registry && self.env.os == Os::Windows {
             registered = crate::registry::registered_font_files();
             named.extend(registered.iter().cloned());
         }
-        for lister in &listers {
-            named.extend(lister());
-        }
-        let complete: Vec<PathBuf> = complete_listers.iter().flat_map(|lister| lister()).collect();
-        // Without a complete list (none set, or the platform listed nothing) no face is hidden.
-        let hide_unnamed = !complete.is_empty();
-        named.extend(complete);
+        let by_listers = Named::by(&listers, &complete_listers);
+        let hide_unnamed = by_listers.complete;
+        named.extend(by_listers.files.iter().cloned());
 
         let store = roots.iter().find(|(_, source)| *source == Source::Store).map(|(dir, _)| dir.clone());
         let mut walk = Walk::new(ignore_case, store);
@@ -2109,8 +2197,9 @@ impl Catalog {
                     read |= cached.is_none_or(|c| !c.unread || !c.faces.is_empty());
                     vec![]
                 }
-                _ => {
-                    read = true;
+                // Not a font, or outside the confined folders: a change only when the last scan had it.
+                (_, cached) => {
+                    read |= cached.is_some();
                     continue;
                 }
             };
@@ -2141,9 +2230,18 @@ impl Catalog {
         }
         state.files = files;
         state.list.unsaved |= list_dir.is_some() && (!unchanged || mended);
+        *lock(&self.stamp) = Stamp {
+            app_dirs,
+            dirs: walk.dirs,
+            store_dirs: walk.store_dirs,
+            files: stamped_files,
+            registered,
+            roots: roots.into_iter().map(|(dir, _)| dir).collect(),
+            loaded,
+            listed: by_listers.sorted(),
+        };
+        // After the stamp is set, so a change check that waited for this scan compares with it.
         drop(state);
-
-        *lock(&self.stamp) = Stamp { app_dirs, dirs: walk.dirs, store_dirs: walk.store_dirs, files: stamped_files, registered };
         let mut added = lock(&self.added);
         let read = self.read_pending(&mut added);
         let refreshed = refresh_added_files(&mut added);
@@ -2156,6 +2254,7 @@ impl Catalog {
         }
         self.pending.store(false, Ordering::Release);
         self.scans.fetch_add(1, Ordering::Release);
+        self.tell_watches(|| Notice::Scanned);
     }
 }
 
@@ -2175,18 +2274,6 @@ fn store_manifest_files(dir: &Path, confinement: Option<&Confinement>) -> Option
         }
     }
     Some(files)
-}
-
-/// Stops a [`Catalog::watch`] when dropped.
-#[must_use = "dropping a Watch stops it"]
-pub struct Watch {
-    stop: Arc<AtomicBool>,
-}
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
 }
 
 /// The real path of `path`, or `path` as given when it can't be found.
@@ -2498,7 +2585,8 @@ impl Walk {
             let is_that_file = |meta: &std::fs::Metadata| {
                 FileStamp::of(meta) == FileStamp { len: c.len, modified: c.modified } && c.recalled.is_none_or(|file| file.is_still(meta))
             };
-            let remembered = !c.unread && is_that_file(&meta) && c.is_of(stamp, confinement);
+            // A file read only because a lister named it is no font of the folder once no lister does.
+            let remembered = !c.unread && is_that_file(&meta) && c.is_of(stamp, confinement) && !matches!(self.is_scanned(file), Ok(false));
             if !remembered || confinement.is_none() {
                 return remembered;
             }

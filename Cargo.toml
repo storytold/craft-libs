@@ -249,6 +249,7 @@ craft-dds = { path = "crates/dds" }
 craft-psd = { path = "crates/psd" }
 craft-pst = { path = "crates/pst" }
 craft-qmp = { path = "crates/qmp" }
+craft-qcow2 = { path = "crates/qcow2" }
 craft-quit = { path = "crates/quit" }
 craft-rtf = { path = "crates/rtf" }
 craft-raw = { path = "crates/raw" }
@@ -258,6 +259,7 @@ craft-develop-model = { path = "crates/develop-model" }
 craft-sheet = { path = "crates/sheet" }
 craft-sketch = { path = "crates/sketch" }
 craft-review = { path = "crates/review" }
+craft-rfb = { path = "crates/rfb" }
 craft-settings = { path = "crates/settings" }
 craft-figcraft-format = { path = "crates/figcraft-format" }
 craft-scraft-format = { path = "crates/scraft-format" }

@@ -401,6 +401,8 @@ pub use craft_psd as psd;
 pub use craft_pst as pst;
 #[cfg(feature = "publish")]
 pub use craft_publish as publish;
+#[cfg(feature = "qcow2")]
+pub use craft_qcow2 as qcow2;
 #[cfg(feature = "qmp")]
 pub use craft_qmp as qmp;
 #[cfg(feature = "quit")]
@@ -413,6 +415,8 @@ pub use craft_raster3d as raster3d;
 pub use craft_raw as raw;
 #[cfg(feature = "review")]
 pub use craft_review as review;
+#[cfg(feature = "rfb")]
+pub use craft_rfb as rfb;
 #[cfg(feature = "rtf")]
 pub use craft_rtf as rtf;
 #[cfg(feature = "sbs")]

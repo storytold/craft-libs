@@ -1005,6 +1005,28 @@ fn a_drag_from_empty_space_selects_the_nodes_and_wires_its_marquee_touches() {
     }
 }
 
+/// Shift keeps the original picks first, even when the box crosses them again. New wires follow drawing order.
+#[trial]
+fn a_large_marquee_adds_each_wire_once_in_order() {
+    let count = 160_u32;
+    let kinds = vec![Kind::new("Card", ["In", "Out"]); count as usize + 1];
+    let places: Vec<_> = (0..=count).map(|i| Pos2::new(40.0 + i as f32 * 200.0, 40.0)).collect();
+    let end = places[count as usize] + CARD;
+    let wires: Vec<_> = (0..count).map(|i| Wire::new(u64::from(count - i), port(i, 1), port(i + 1, 0))).collect();
+    let mut expected: Vec<_> = wires.iter().map(|wire| wire.id).collect();
+    let mut rig = rig(Setup { wires, ..Setup::cards(kinds, places) });
+
+    // Pick the last two wires before dragging across the chain, well beyond the viewport.
+    expected.rotate_right(2);
+    let (anchor, lead) = (Some(expected[0]), Some(expected[1]));
+    *rig.wired.borrow_mut() = Selection::new(expected[..2].to_vec(), lead, anchor);
+    let origin = rig.fixture.by_label("Graph").expect("the graph shows").rect.min;
+    rig.fixture.hold(Modifiers::SHIFT);
+    rig.drag(origin + Vec2::splat(5.0), origin + end.to_vec2());
+
+    assert_eq!(*rig.wired.borrow(), Selection::new(expected, lead, anchor));
+}
+
 /// The text `text` painted last frame, whole and not clipped away.
 fn shown_text(rig: &Rig, text: &str) -> Option<Rect> {
     rig.fixture.texts().iter().find(|run| run.text == text && run.clip.contains_rect(run.rect)).map(|run| run.rect)
