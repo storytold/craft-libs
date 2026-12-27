@@ -41,7 +41,8 @@ std::thread_local! {
 /// Craft patch: an image with a tile whose coefficients take more bytes than one allocation can
 /// hold is refused too ([`coefficients_fit`]). So is one with more than 255 components, one whose
 /// components have more samples than `limit`, and one whose tiles, precincts, code blocks and layers
-/// take far more memory than its samples ([`Bookkeeping`]).
+/// take far more memory than its samples ([`Bookkeeping`]), and one that ends so close to the end of
+/// the reference grid that its precincts pass it ([`precincts_end_on_grid`]).
 pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixels: u64) -> Option<FilterResult<'static>> {
     decode_within(data, params, limit, max_pixels, isize::MAX as u64)
 }
@@ -109,7 +110,16 @@ fn decode_within(data: &[u8], params: &ImageDecodeParams, limit: usize, max_pixe
         return None;
     }
     let image = match settings.target_resolution {
-        Some(_) => hayro_jpeg2000::Image::new(source, &settings).ok()?,
+        // Craft patch: the decoder chooses how many resolutions to skip from the main header alone,
+        // and panics when a tile has fewer.
+        Some((width, height)) => {
+            let target = (
+                bookkeeping.least_target(full.width()).max(width),
+                bookkeeping.least_target(full.height()).max(height),
+            );
+            let reduced = DecodeSettings { target_resolution: Some(target), ..settings };
+            hayro_jpeg2000::Image::new(source, &reduced).ok()?
+        }
         None => full,
     };
 
@@ -556,6 +566,8 @@ struct Bookkeeping {
     components: u8,
     /// The estimate, in bytes.
     bytes: u64,
+    /// The fewest decomposition levels in a tile-part header, when one has coding parameters.
+    least_tile_levels: Option<u8>,
 }
 
 impl Bookkeeping {
@@ -576,9 +588,10 @@ impl Bookkeeping {
     const LAYER: u64 = 24;
 
     /// The estimate for raw codestream or JP2 file `data`. `None` when its SIZ marker segment
-    /// (ISO 15444-1 A.5.1) can't be read, or when a codestream in it has more than the 255
-    /// components that the decoder can count. The decoder reads the main header of each codestream
-    /// in a JP2 file and copies its parameters, up to 256 KiB, for each component.
+    /// (ISO 15444-1 A.5.1) can't be read, when a codestream in it has more than the 255 components
+    /// that the decoder can count, or when its precincts pass the end of the reference grid (see
+    /// [`precincts_end_on_grid`]). The decoder reads the main header of each codestream in a JP2
+    /// file and copies its parameters, up to 256 KiB, for each component.
     fn read(data: &[u8]) -> Option<Self> {
         let count = |codestream: &[u8]| u8::try_from(u16::from_be_bytes(codestream.get(40..42)?.try_into().ok()?)).ok();
         let codestream = codestream(data)?;
@@ -589,7 +602,8 @@ impl Bookkeeping {
         let (x, y) = (TileAxis::read(codestream, 0)?, TileAxis::read(codestream, 4)?);
         let end = 42 + 3 * usize::from(components);
         let sizes = codestream.get(42..end)?;
-        let finest = |at: usize| sizes.iter().skip(at).step_by(3).copied().min().filter(|&step| step > 0);
+        let steps = |at: usize| sizes.iter().skip(at).step_by(3).copied();
+        let finest = |at: usize| steps(at).min().filter(|&step| step > 0);
         let (x_step, y_step) = (u32::from(finest(1)?), u32::from(finest(2)?));
         let samples = |width: u32, height: u32| (width.div_ceil(x_step), height.div_ceil(y_step));
         let tile_size = |tile: u16| {
@@ -604,6 +618,10 @@ impl Bookkeeping {
         };
 
         let limits = CodingLimits::read(codestream.get(end..)?, samples(x.longest(), y.longest()), tile_size);
+        let (across, down) = limits.exponents;
+        if !precincts_end_on_grid(x.image.1, steps(1), across) || !precincts_end_on_grid(y.image.1, steps(2), down) {
+            return None;
+        }
         let count = u64::from(components);
         let one_tile = Self::TILE + count * (Self::COMPONENT + limits.component_bytes());
         let tiles = (u64::from(x.count) * u64::from(y.count)).saturating_mul(one_tile);
@@ -617,7 +635,19 @@ impl Bookkeeping {
             .saturating_mul(Self::PRECINCT)
             .saturating_add(code_blocks.saturating_mul(Self::CODE_BLOCK))
             .saturating_add(layer_entries.saturating_mul(Self::LAYER));
-        Some(Self { components, bytes: tiles.saturating_add(retained.saturating_mul(count)) })
+        Some(Self {
+            components,
+            bytes: tiles.saturating_add(retained.saturating_mul(count)),
+            least_tile_levels: limits.least_tile_levels,
+        })
+    }
+
+    /// The least target along an axis of `length` pixels that skips no more resolutions than every
+    /// tile has. For a target `t` the decoder skips the whole part of log2(`length` / `t`), so
+    /// `t` has to be more than `length` / 2^(levels + 1).
+    fn least_target(&self, length: u32) -> u32 {
+        self.least_tile_levels
+            .map_or(1, |levels| length.checked_shr(u32::from(levels) + 1).unwrap_or(0) + 1)
     }
 
     /// Checks the budget for an image of `pixels` pixels, with a floor of [`MIN_LIMIT`].
@@ -654,13 +684,19 @@ impl Coding {
 }
 
 /// Craft patch: the values in the marker segments of a codestream (ISO 15444-1 A.6) that decide how
-/// much the decoder allocates for a component of a tile.
+/// much the decoder allocates for a component of a tile, how many resolutions a tile has and how
+/// large its precincts are on the reference grid.
 #[derive(Default)]
 struct CodingLimits {
     /// The component size used for the current header.
     size: (u32, u32),
     /// The most resolutions in any header.
     resolutions: u64,
+    /// The fewest decomposition levels in a tile-part header, when one has coding parameters.
+    least_tile_levels: Option<u8>,
+    /// The precinct sizes of every resolution in any header, across and down: bit `n` is set for
+    /// precincts of 2^`n` samples at full resolution.
+    exponents: (u64, u64),
     /// The most quantization step sizes in any header.
     steps: u64,
     /// From the main header.
@@ -735,7 +771,7 @@ impl CodingLimits {
                 reader.skip_bytes(1)?;
                 let layers = reader.read_u16()?.into();
                 reader.skip_bytes(1)?;
-                let read = self.read_coding_style(reader, style)?;
+                let read = self.read_coding_style(reader, style, tile.is_some())?;
                 match tile {
                     // It replaces the parameters of every component of the tile.
                     Some(tile) => {
@@ -753,7 +789,7 @@ impl CodingLimits {
             0x53 => {
                 reader.skip_bytes(3)?;
                 let style = reader.read_byte()?;
-                let read = self.read_coding_style(reader, style)?;
+                let read = self.read_coding_style(reader, style, tile.is_some())?;
                 match tile {
                     Some(tile) => self.tiles.entry(tile).or_insert(self.main).add(read),
                     None => self.main.add(read),
@@ -787,8 +823,10 @@ impl CodingLimits {
     }
 
     /// Reads the coding parameters of a COD or COC segment with Scod or Scoc `style`, and counts the
-    /// precincts and code blocks they give a component of a tile (ISO 15444-1 B.5 to B.7).
-    fn read_coding_style(&mut self, reader: &mut Reader<'_>, style: u8) -> Option<Coding> {
+    /// precincts and code blocks they give a component of a tile (ISO 15444-1 B.5 to B.7). It also
+    /// records the decomposition levels, as those of a tile-part header when `in_tile`, and the
+    /// precinct sizes.
+    fn read_coding_style(&mut self, reader: &mut Reader<'_>, style: u8, in_tile: bool) -> Option<Coding> {
         // The most decomposition levels, which the decoder checks too.
         const MAX_LEVELS: u8 = 32;
         let levels = Some(reader.read_byte()?).filter(|&levels| levels <= MAX_LEVELS)?;
@@ -809,6 +847,8 @@ impl CodingLimits {
                 break;
             }
             let level = levels - resolution;
+            self.exponents.0 |= 1 << (level + x);
+            self.exponents.1 |= 1 << (level + y);
             let count =
                 |length: u32, precinct: u8, block: u8| (cells(length, level, precinct), cells(length, level + halved, block.min(precinct - halved)));
             let (across, down) = (count(self.size.0, x, block.0), count(self.size.1, y, block.1));
@@ -816,6 +856,9 @@ impl CodingLimits {
             code_blocks = code_blocks.saturating_add(across.1.saturating_mul(down.1).saturating_mul(subbands));
         }
         self.resolutions = self.resolutions.max(u64::from(levels) + 1);
+        if in_tile {
+            self.least_tile_levels = Some(self.least_tile_levels.map_or(levels, |least| least.min(levels)));
+        }
         Some(Coding { layers: 0, precincts, code_blocks })
     }
 }
@@ -826,6 +869,21 @@ fn peek_marker(reader: &Reader<'_>) -> Option<u8> {
         &[0xff, code] => Some(code),
         _ => None,
     }
+}
+
+/// Craft patch: whether every precinct along an axis ends within the 32-bit reference grid, for an
+/// image area that ends at `end`, components subsampled by `steps` and precincts of 2^`n` samples
+/// for each bit `n` set in `exponents` (ISO 15444-1 B.6).
+///
+/// The decoder computes the end of each precinct and code block, and where the next precinct starts
+/// on the reference grid, in 32 bits, also past the image area. Wrapped ends can give it billions of
+/// code blocks. It returns an error for a precinct of 2^32 grid points or more, so those are left
+/// out here.
+fn precincts_end_on_grid(end: u32, steps: impl Iterator<Item = u8>, exponents: u64) -> bool {
+    let sizes = move || (0..u32::BITS).filter(move |exponent| exponents >> exponent & 1 == 1).map(|exponent| 1u32 << exponent);
+    steps
+        .flat_map(|step| sizes().filter_map(move |size| size.checked_mul(step.into())))
+        .all(|precinct| end.checked_next_multiple_of(precinct).is_some())
 }
 
 /// Craft patch: the most cells of 2^`exponent` samples that `length` samples can touch, wherever
@@ -963,7 +1021,7 @@ fn scale(
 #[cfg(test)]
 mod tests {
     use super::{
-        Bookkeeping, ChannelBoxes, MIN_LIMIT, coefficients_fit, decode, decode_within, image_area_offset, scale,
+        Bookkeeping, ChannelBoxes, MIN_LIMIT, codestream, coefficients_fit, decode, decode_within, image_area_offset, scale,
         without_refused_enumerated_colour,
     };
     use crate::bit_reader::{BitReader, bit_mask};
@@ -1993,6 +2051,70 @@ mod tests {
             assert_eq!((image.width, image.height), (expected, expected), "offset ({x}, {y})");
             assert_eq!(result.data.as_ref(), alloc::vec![128; (expected * expected) as usize], "offset ({x}, {y})");
         }
+    }
+
+    /// The decoder chooses how many resolutions a size hint skips from the main header, and skipped
+    /// more than a tile with fewer has (a panic). The hint is held to the resolutions every tile has.
+    #[test]
+    fn a_size_hint_skips_no_more_resolutions_than_every_tile_has() {
+        let decoded = |image: &[u8], target_dimension| {
+            let params = ImageDecodeParams { target_dimension, bpc: Some(8), ..ImageDecodeParams::default() };
+            let decoded = decode(image, &params, usize::MAX, 1 << 28).unwrap();
+            let size = decoded.image_data.map(|image| (image.width, image.height)).unwrap();
+            assert!(decoded.data.iter().all(|sample| *sample == decoded.data[0]), "{size:?}");
+            (size, decoded.data[0], decoded.data.len())
+        };
+        // 9x9 equal samples with two decomposition levels, and a tile-part header with other levels.
+        let image = codestream(&jp2_with_size(9, 9, 2)).unwrap().to_vec();
+        let (full_size, sample, _) = decoded(&image, None);
+        assert_eq!(full_size, (9, 9));
+        let cod = |levels| [0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, levels, 4, 4, 0, 1].to_vec();
+        let coc = |levels| [0xff, 0x53, 0, 9, 0, 0, levels, 4, 4, 0, 1].to_vec();
+        for (segment, side) in [(cod(0), 9), (cod(1), 5), (coc(0), 9), (coc(1), 5), (cod(2), 3), (coc(2), 3), (cod(3), 3)] {
+            let image = with_tile_segments(image.clone(), 0, &segment);
+            let expected = ((side, side), sample, (side * side) as usize);
+            assert_eq!(decoded(&image, Some((2, 2))), expected, "{segment:?}");
+        }
+        // A target that skips fewer resolutions than the tile has is unchanged.
+        let one_level = with_tile_segments(image, 0, &cod(1));
+        assert_eq!(decoded(&one_level, Some((9, 9))).0, (9, 9));
+
+        // Only the second of two tiles has fewer.
+        let two_tiles = gray(8, 8, [8, 4]);
+        assert_eq!(decoded(&two_tiles, Some((4, 4))).0, (4, 4));
+        assert_eq!(decoded(&with_tile_segments(two_tiles, 1, &small_blocks(1)), Some((4, 4))).0, (8, 8));
+    }
+
+    /// The decoder computes in 32 bits where a precinct ends, also past the image. With one level
+    /// and the default precincts, those of a component at full size are 2^16 grid points long.
+    #[test]
+    fn an_image_whose_precincts_pass_the_end_of_the_reference_grid_is_refused() {
+        // An image of 15 samples by 4 or 4 by 15 that ends at `end`, in one tile.
+        let ending_at = |end: u32, down: bool, step: u8| {
+            let start = 1 << 31;
+            let (along, across) = ([end, end - 15, end - start, start], [4, 0, 4, 0]);
+            let (x, y) = if down { (across, along) } else { (along, across) };
+            let grid = [x[0], y[0], x[1], y[1], x[2], y[2], x[3], y[3]];
+            codestream_with(grid, &[if down { [1, step] } else { [step, 1] }], 1)
+        };
+        let last = u32::MAX - 0xffff;
+        for down in [false, true] {
+            let decoded = decode(&ending_at(last, down, 1), &ImageDecodeParams::default(), usize::MAX, 1 << 28).unwrap();
+            assert_eq!(decoded.data.as_ref(), [128; 15 * 4], "down: {down}");
+            assert!(refused(&ending_at(last + 1, down, 1)), "down: {down}");
+            assert!(refused(&ending_at(u32::MAX, down, 1)), "down: {down}");
+            // Subsampling by two doubles the precincts on the grid.
+            assert!(refused(&ending_at(last, down, 2)), "down: {down}");
+        }
+
+        // Precincts of 2^7 samples at the lower resolution and 2^8 at the full one, in either header.
+        let smaller = [0xff, 0x52, 0, 14, 1, 0, 0, 1, 0, 1, 4, 4, 0, 1, 0x77, 0x88];
+        let small_precincts = |end| with_main_segments(ending_at(end, false, 1), &smaller);
+        assert!(!refused(&small_precincts(u32::MAX - 0xff)));
+        assert!(refused(&small_precincts(u32::MAX - 0xfe)));
+        let default = [0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1];
+        assert!(!refused(&with_tile_segments(small_precincts(last), 0, &default)));
+        assert!(refused(&with_tile_segments(small_precincts(last + 1), 0, &default)));
     }
 
     /// `one_bit_jp2`'s file with the SIZ image and tile sizes set to `xsiz` x `ysiz` (one tile
