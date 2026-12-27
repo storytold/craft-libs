@@ -543,12 +543,8 @@ mod image_limits {
         images_and_warnings_of(bytes.as_bytes(), limits)
     }
 
-    /// The images that the first page of the file `bytes`, read with `limits`, draws.
-    fn images_of(bytes: &[u8], limits: DecodeLimits) -> Images {
-        images_and_warnings_of(bytes, limits).0
-    }
-
-    /// [`images_of`], and the warnings the page gave.
+    /// The images that the first page of the file `bytes`, read with `limits`, draws, and the
+    /// warnings it gave.
     fn images_and_warnings_of(bytes: &[u8], limits: DecodeLimits) -> (Images, Vec<InterpreterWarning>) {
         let options = craft_pdf::OpenOptions { decode_limits: limits, ..Default::default() };
         let pdf = craft_pdf::open_slice_with_options(bytes, None, &options).unwrap();
@@ -745,7 +741,7 @@ mod image_limits {
             .obj("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 8 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] /Resources << >> >>")
             .stream("", format!("1 0 d0 {}", inline_image(90)))
             .build();
-        images_of(&bytes, limits)
+        images_and_warnings_of(&bytes, limits).0
     }
 
     #[cfg(feature = "test-support")]
