@@ -66,6 +66,7 @@ impl Outcome for NewWorkspaceDialogOutput {
 /// - The name is checked with `WorkspaceSet::check_name`: OK is refused while it is empty, and a built-in's name
 ///   says why under the field. A saved workspace's name says that OK replaces it.
 /// - The value starts empty, with every box off, each time the dialog opens. Enter is OK and Escape cancels.
+/// - Tab or Shift+Tab into the name selects it, so typing replaces it; a click places the caret.
 /// - The host saves the answer with `WorkspaceSet::save`.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
@@ -121,7 +122,7 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
                 field = field.help(help);
             }
             field.show(ui, |ui, _| {
-                let name = TextField::new(words.name.clone(), Bind::bound(&mut value.name));
+                let name = TextField::new(words.name.clone(), Bind::bound(&mut value.name)).select_on_focus().pointer_caret_on_focus();
                 let name = match &automation_key {
                     Some(key) => name.automation_key(part_key(key, "name")),
                     None => name,
@@ -177,6 +178,7 @@ impl Outcome for DeleteWorkspaceDialogOutput {
 ///   workspace that is not current; under [`WorkspaceDeletes::Current`] it can be picked too, and the pick starts on
 ///   the first saved workspace.
 /// - OK is refused while nothing deletable is picked. Enter is OK and Escape cancels.
+/// - On Windows and Linux F4 opens the focused list, as Alt+Down does.
 /// - The host deletes the answer with `WorkspaceSet::delete_live`, passing its live workspace, which switches to the
 ///   first built-in when the answer is the current workspace (`WorkspaceSet::delete` where the current one is never
 ///   offered).
@@ -229,7 +231,7 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
                 value.clone_from(first);
             }
             Field::new(label.clone()).show(ui, |ui, _| {
-                if let Some(picked) = Select::new(label.clone(), Bind::given(value.clone()), &entries).show(ui).value() {
+                if let Some(picked) = Select::new(label.clone(), Bind::given(value.clone()), &entries).opens_on_f4().show(ui).value() {
                     value.clone_from(picked);
                 }
             });

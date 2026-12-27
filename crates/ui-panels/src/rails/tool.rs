@@ -5,18 +5,18 @@ use super::flyout::{FlyoutButton, FlyoutMarks, SlotEdit};
 use super::words::RailWords;
 use crate::buttons::{ActiveLook, IconButton};
 use crate::contract::{
-    Access, Common, Component, Container, ContainerProps, Cx, FooterRegion, Gap, LeastWidth, NoValue, Outcome, Pad, Pointer as _, Props as _, Role,
-    Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    Access, Common, Component, Container, ContainerProps, Cx, FooterPlace, FooterRegion, FooterSlot, Gap, LeastWidth, NoValue, Outcome, Pad,
+    Pointer as _, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::contract::{BodyCx, BodyLayout, MemoProps, MemoView, Outbox, PlainData, ThemeScope, Tracked};
-use crate::display::{Elide, Shade, TargetMark, Text};
+use crate::display::{Divider, Elide, Shade, TargetMark, Text};
 use crate::docking::divider::EdgeReach;
 use crate::docking::{DockGrid, DockSizes};
 use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
 use crate::runtime::access::{Name, part_key};
 use crate::runtime::commands::{self, ResolvedCommand, resolver_in};
-use crate::runtime::env::{AppValues, Env, EnvValue, Label};
+use crate::runtime::env::{AppValues, Env, EnvValue, Label, with_env};
 use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
 use crate::tabs::TornOff;
 use craft_behavior::overlay::Side;
@@ -119,6 +119,9 @@ impl RailDensity {
 pub struct RailFooter {
     /// The rail's columns: with more than one, the host lays its buttons side by side.
     pub columns: usize,
+    /// The footer stands in the rail's one row, after its buttons ([`ToolRail::footer_in_row`]): what the host draws
+    /// goes side by side.
+    pub in_row: bool,
 }
 
 /// The style of a tool rail: it paints its chrome surface and takes its spacing from the body gap its props name.
@@ -210,6 +213,11 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui, RailFooter) + 'a>;
 /// click or a right click selects the slot's shown tool (the current extra tool, else the one used last, else the
 /// first); the right click and a hold also open its flyout, which lists the Edit Toolbar row and then every extra tool.
 ///
+/// A host whose footer holds buttons of its own (a toolbar of commands) counts them with
+/// [`footer_cells`](ToolRail::footer_cells), so the rail takes columns for them too, and with
+/// [`footer_in_row`](ToolRail::footer_in_row) they follow the rail's buttons in the same row where the width holds all
+/// of them.
+///
 /// With `captions` the caption of the first slot of a row group that has one ([`ToolSlot::captioned`]) stands above
 /// the group in the caption type, cut at the rail's width; without it a caption takes no room. The grid's width
 /// ([`DockGrid::rail`]) does not change for captions, which only add height. With `tear_off` a group
@@ -285,14 +293,46 @@ pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
     #[prop]
     active_look: ActiveLook,
     /// The host's footer stands under the slots inside the scroll region, so in a rail too short for its rows and
-    /// footer it scrolls with the slots instead of staying in view.
+    /// footer it scrolls with the slots instead of staying in view. Its controls, unless they are counted
+    /// ([`footer_cells`](ToolRail::footer_cells)), join the buttons' roving group: Up and Down go to the nearest member
+    /// of the row above or below, whatever its width, and Left and Right step through them all.
     #[prop(flag)]
     footer_scrolls: bool,
+    /// How many buttons of a rail button's size the host's footer lays out in the rail's columns; none unless set. The
+    /// rail takes up to as many columns as it has buttons of its own and these together, so the grid of its dock column
+    /// counts them as well ([`DockGrid::rail`]). The arrow keys that move over the rail's own buttons do not reach
+    /// them, wherever the footer stands. For a footer of buttons: with [`footer_scrolls`](ToolRail::footer_scrolls) an
+    /// item whose height follows the rail's width (a swatch pair that fills it) is measured as tall as it is in a wide
+    /// room, so a footer with one sets no cells.
+    #[prop]
+    footer_cells: usize,
+    /// Where the width holds the rail's own buttons and the [`footer_cells`](ToolRail::footer_cells) in one row, the
+    /// footer stands in that row after them, `space.gap.tight` apart and with no rule, and scrolls with them. A narrower
+    /// rail, one without footer cells and one that shows a caption keep the footer under the slots. For a footer that
+    /// draws nothing but its cells.
+    #[prop(flag)]
+    footer_in_row: bool,
     footer: Option<FooterFn<'a>>,
     /// The columns the rail lays out in this pass.
     columns: usize,
+    /// The footer stands in the row of the rail's buttons in this pass.
+    in_row: bool,
     /// The host's index and rect of each button the grid showed in this pass.
     shown: Rc<RefCell<Vec<(usize, Rect)>>>,
+}
+
+/// Where the host's footer stands in a pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FooterAt {
+    /// In the rail's footer region, in view under the slots.
+    Region,
+    /// In the body under the slots ([`ToolRail::footer_scrolls`]).
+    Body,
+    /// Counted cells that scroll: the footer region, at a slot under the grid.
+    Under,
+    /// Counted cells in the row of the rail's buttons ([`ToolRail::footer_in_row`]): the footer region, at a slot after
+    /// them.
+    Row,
 }
 
 impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
@@ -332,8 +372,11 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             density: RailDensity::Regular,
             active_look: ActiveLook::Accent,
             footer_scrolls: false,
+            footer_cells: 0,
+            footer_in_row: false,
             footer: None,
             columns: 1,
+            in_row: false,
             shown: Rc::default(),
         }
         .label(label)
@@ -359,9 +402,17 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
         self
     }
 
-    /// The cells the rail lays out: its visible slots and the Edit Toolbar button.
+    /// The cells the rail has columns for: its visible slots, the Edit Toolbar button and the host's
+    /// [`footer_cells`](Self::footer_cells).
     fn cells(&self) -> usize {
-        visible_slots(self.slots, hidden_in(self.hidden)).len() + usize::from(self.edit_toolbar.is_some())
+        let slots = visible_slots(self.slots, hidden_in(self.hidden)).len();
+        slots.saturating_add(usize::from(self.edit_toolbar.is_some())).saturating_add(self.footer_cells)
+    }
+
+    /// Whether the host's footer stands in the rail's row at `columns` columns ([`footer_in_row`](Self::footer_in_row)).
+    fn joins_row(&self, columns: usize) -> bool {
+        let captioned = || self.captions && visible_slots(self.slots, hidden_in(self.hidden)).iter().any(|(at, _)| self.slots[*at].caption.is_some());
+        self.footer_in_row && self.footer_cells > 0 && columns >= self.cells() && !captioned()
     }
 
     /// The rail grid of `cells` cells in the scope `ui` is in, with the rail's own scope (`ContainerProps::theme`) on top,
@@ -378,14 +429,29 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
     /// draws from.
     fn prepare(&mut self, ui: &Ui, width: f32, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> Draw<'a, T> {
         self.columns = usize::from(self.grid(ui, self.cells()).steps_within(width));
-        self.props = std::mem::take(&mut self.props).roving(Roving::new(NavShape::wrapped_grid(self.columns)));
         // Where the divider of the rail's dock column lies over the rail's end padding, the bar stands beside it.
         if let Some(scroll) = &mut self.props.scroll {
             *scroll = scroll.clear(Env::of(ui).get::<EdgeReach>().0);
         }
         let footer: FooterFn<'a> = Box::new(footer);
-        // A footer that scrolls stands in the body, under the slots; one that stays in view is the rail's footer region.
-        let scrolled = if self.footer_scrolls {
+        self.in_row = self.joins_row(self.columns);
+        let place = match (self.in_row, self.footer_scrolls) {
+            (true, _) => FooterAt::Row,
+            (false, true) if self.footer_cells > 0 => FooterAt::Under,
+            (false, true) => FooterAt::Body,
+            (false, false) => FooterAt::Region,
+        };
+        // The controls of a footer in the body join the buttons' roving group, in lines the host lays out, so with more
+        // than one column Up and Down go by where the members stand.
+        let shape = if place == FooterAt::Body && self.columns > 1 { NavShape::PlacedRows } else { NavShape::wrapped_grid(self.columns) };
+        self.props = std::mem::take(&mut self.props).roving(Roving::new(shape));
+        // A footer that stays in view is the rail's footer region. One of counted cells is that region wherever it
+        // stands: its buttons keep their ids, so the focus, when the footer moves, and the arrow keys of the slots'
+        // grid do not count them. Any other footer that scrolls stands in the body.
+        if matches!(place, FooterAt::Row | FooterAt::Under) {
+            self.props.footer = Some(FooterRegion::new().place(FooterPlace::Body));
+        }
+        let scrolled = if place == FooterAt::Body {
             self.props.footer = None;
             Some(footer)
         } else {
@@ -413,6 +479,8 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             hover_flyouts: self.hover_flyouts,
             flyout_marks: self.flyout_marks,
             key: self.automation_key_ref().map(Arc::from),
+            place,
+            counted: self.footer_cells > 0,
             footer: scrolled,
         }
     }
@@ -448,6 +516,10 @@ struct GridProps<'a, T: PlainData> {
     flyout_marks: FlyoutMarks,
     /// The rail's automation key, which its slots and flyout rows are keyed under: a new key reruns the grid.
     key: Option<Arc<str>>,
+    /// The host's footer follows the buttons in their row, which the rail centres, so the grid is as wide as its buttons.
+    in_row: bool,
+    /// Counted footer cells stand under the buttons: the grid starts where their lines do, so the columns line up.
+    over_cells: bool,
     sent: Outbox<'a, RailEvent<T>>,
 }
 
@@ -500,22 +572,53 @@ struct Draw<'a, T: PlainData> {
     hover_flyouts: bool,
     flyout_marks: FlyoutMarks,
     key: Option<Arc<str>>,
-    /// The host's footer when it scrolls with the slots ([`ToolRail::footer_scrolls`]).
+    /// Where the host's footer stands.
+    place: FooterAt,
+    /// The host counted the footer's buttons ([`ToolRail::footer_cells`]).
+    counted: bool,
+    /// The host's footer when it stands in the body ([`FooterAt::Body`]).
     footer: Option<FooterFn<'a>>,
 }
 
 impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
     /// The rail's body: the grid, and under it the host's footer when it scrolls with the slots, after a divider rule
-    /// and `space.gap.inline` when that footer draws content, as the footer region shows it.
+    /// and `space.gap.inline` when that footer draws content, as the footer region shows it. A footer in the row of the
+    /// buttons follows them there, and the row sits at the centre of the rail as the grid alone does.
     fn body(&mut self, ui: &mut Ui, events: &mut Vec<RailEvent<T>>) -> (Option<Id>, Vec<(usize, Rect)>) {
+        let mut ran = None;
+        match self.place {
+            FooterAt::Row => {
+                // An empty grid would still take a gap before the footer's first button.
+                let buttons = self.edit_label.is_some() || !visible_slots(self.slots, hidden_in(self.hidden)).is_empty();
+                Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                    // The slot fills the row it is in, so a row as wide as its content holds it for the centred one.
+                    Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                        ran = buttons.then(|| self.run(ui, events));
+                        let _ = FooterSlot::new().show(ui);
+                    });
+                });
+                return ran.unwrap_or_default();
+            }
+            FooterAt::Under => {
+                Stack::new().fill_width().gap(Gap::None).show(ui, |ui, _| {
+                    ran = Some(self.run(ui, events));
+                    Stack::new().fill_width().gap(Gap::Inline).show(ui, |ui, _| {
+                        Divider::horizontal().show(ui);
+                        let _ = FooterSlot::new().show(ui);
+                    });
+                });
+                return ran.unwrap_or_default();
+            }
+            FooterAt::Region | FooterAt::Body => {}
+        }
         let Some(mut footer) = self.footer.take() else { return self.run(ui, events) };
-        let (columns, mut ran) = (self.columns, None);
+        let columns = self.columns;
         Stack::new()
             .fill_width()
             // A least width makes the rail measure the stack again across the width its slots settle on, so a footer
             // item whose height follows its width (a swatch pair that fills it) is measured as tall as it shows.
             .least_width(LeastWidth::Points(1))
-            .footer(|ui, _| footer(ui, RailFooter { columns }))
+            .footer(|ui, _| footer(ui, RailFooter { columns, in_row: false }))
             .footer_rule()
             .footer_gap(Gap::Inline)
             .show(ui, |ui, _| ran = Some(self.run(ui, events)));
@@ -549,9 +652,12 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
             hover_flyouts: self.hover_flyouts,
             flyout_marks: self.flyout_marks,
             key: self.key.clone(),
+            in_row: self.place == FooterAt::Row,
+            over_cells: self.counted && self.place != FooterAt::Row,
             sent: Outbox::new(events),
         };
-        MemoView::new("slots", props, grid::<T>).show(ui).unwrap_or_default()
+        // Under a scrolled footer the whole grid can be out of view: its buttons keep their places for the arrow keys.
+        MemoView::new("slots", props, grid::<T>).shown_out_of_view().show(ui).unwrap_or_default()
     }
 }
 
@@ -593,8 +699,14 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
     let rail_key = props.key.clone();
     let row_keys = rail_key.as_deref().map(|rail| part_key(rail, "select"));
     let sent = &mut props.sent;
-    // The grid of buttons sits at the centre of the rail's width.
-    Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+    // The grid of buttons sits at the centre of the rail's width, unless the rail centres the row it shares or the
+    // grid may be short of the rail's columns over the footer's cells.
+    let row = match (props.in_row, props.over_cells) {
+        (true, _) => Row::new(),
+        (false, true) => Row::new().fill_width(),
+        (false, false) => Row::new().fill_width().align(RowAlign::Center),
+    };
+    row.show(ui, |ui, _| {
         // The centred row may run its body more than once in a pass (a measuring run first); the last run's buttons
         // are the ones shown.
         (edit_toolbar, shown_at) = (None, Vec::with_capacity(visible.len()));
@@ -1092,9 +1204,19 @@ impl<T: Value + MemoProps + PlainData + 'static> ToolRail<'_, T> {
 impl<T: Value + MemoProps + PlainData + 'static> Container for ToolRail<'_, T> {
     /// The host's footer.
     fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
-        let columns = self.columns;
-        if let Some(footer) = &mut self.footer {
-            footer(ui, RailFooter { columns });
+        let at = RailFooter { columns: self.columns, in_row: self.in_row };
+        let Some(footer) = &mut self.footer else { return };
+        if !self.footer_in_row {
+            return footer(ui, at);
+        }
+        // A row nests its children in more scopes than a stack does. The footer runs in a scope named here, so its
+        // controls keep their ids, and the focus, when it moves between the two.
+        let scope = ui.scope_id().with("footer-cells");
+        let mut cells = |ui: &mut Ui| with_env(ui, |overrides| overrides.scope_id = Some(scope), |ui| footer(ui, at));
+        if at.in_row {
+            Row::new().gap(Gap::Tight).show(ui, |ui, _| cells(ui));
+        } else {
+            Stack::new().fill_width().show(ui, |ui, _| cells(ui));
         }
     }
 }
