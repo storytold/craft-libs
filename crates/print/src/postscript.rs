@@ -35,11 +35,12 @@ static PRINTERS: LazyLock<Arc<Lookups<bool>>> = LazyLock::new(|| Arc::new(Lookup
 #[cfg(windows)]
 static DEFAULT: LazyLock<Arc<Lookups<String>>> = LazyLock::new(|| Arc::new(Lookups::new(Duration::ZERO, WAIT)));
 
-/// The name `printer`, or the name of the default printer for `None`. Pass the result to both [`is_postscript`] and
-/// [`submit`], so that a change of the default printer between the two calls does not matter.
+/// The name `printer`, or the name of the default printer for `None`. Use the returned name for both
+/// [`is_postscript`] and [`submit`] to keep both calls on the same printer.
 ///
-/// Returns `None` when there is no default printer, or when the spooler does not name it within 15 seconds. The
-/// spooler is asked on a worker thread. On systems other than Windows the result is `printer`.
+/// Returns `None` when there is no default printer, or when the spooler does not name it within 15 seconds. Do not
+/// send the job in that case. Passing `None` to [`submit`] would look up the default printer again. The spooler is
+/// asked on a worker thread. On systems other than Windows the result is `printer`.
 pub fn resolve(printer: Option<&str>) -> Option<String> {
     #[cfg(windows)]
     if printer.is_none() {
@@ -74,7 +75,8 @@ pub fn is_postscript(printer: Option<&str>) -> Option<bool> {
 
 /// Asks on worker threads whether each of `printers` takes PostScript, for [`is_postscript`] and [`cached`] to find the
 /// answers. It returns at once, and a printer that is slow to answer does not hold up the others. A printer that is
-/// being asked already is not asked twice. Does nothing on systems other than Windows.
+/// being asked is asked again only if the spooler has not answered for 15 seconds and fewer than four lookups for
+/// that printer are running. Does nothing on systems other than Windows.
 pub fn prefetch(printers: &[String]) {
     #[cfg(windows)]
     for printer in printers {
@@ -101,15 +103,16 @@ pub fn cached(printer: Option<&str>) -> Option<bool> {
 }
 
 /// Sends the PostScript program `ps` to `printer`, or to the default printer for `None`, as one job called `title`, and
-/// returns a message with the spooler's number for the job.
+/// returns a message with the spooler's number for the job. A blank title becomes "Print".
 ///
 /// The bytes are not checked or changed, so ask [`is_postscript`] first: a printer that does not read PostScript prints
 /// the program as text. Copies, paper, tray and duplex come from the program, and settings chosen for the driver do not
 /// apply. The call returns once the spooler has the whole job, so make it on a worker thread.
 ///
 /// Fails when `ps` is empty, when there is no default printer, when the printer's driver is not installed on this
-/// computer, and when the spooler refuses the job. A job that fails after it started is deleted. A printer set to print
-/// directly, without spooling, may have printed a part of it by then. Always fails on systems other than Windows.
+/// computer, and when the spooler refuses the job. If a job fails after it starts, the spooler is asked to delete it.
+/// The error tells when deletion failed. A printer set to print directly may already have printed part of the job.
+/// Always fails on systems other than Windows.
 pub fn submit(printer: Option<&str>, title: &str, ps: &[u8]) -> Result<String, Error> {
     if ps.is_empty() {
         return Err(Error::Spool("PostScript print: the job has no data".into()));
@@ -124,8 +127,11 @@ pub fn submit(printer: Option<&str>, title: &str, ps: &[u8]) -> Result<String, E
         match print_raw(&printer, title, ps) {
             Ok(job) => Ok(format!("PostScript job {job}")),
             Err(RawPrintError::Refused(error)) => Err(Error::Spool(format!("PostScript print: the job was not sent: {error}"))),
-            Err(RawPrintError::Aborted { job, error }) => Err(Error::Spool(format!(
+            Err(RawPrintError::Failed { job, error, deleted: true }) => Err(Error::Spool(format!(
                 "PostScript print: job {job} failed: {error} (a printer that prints directly may have printed a part of it)"
+            ))),
+            Err(RawPrintError::Failed { job, error, deleted: false }) => Err(Error::Spool(format!(
+                "PostScript print: job {job} failed and could not be deleted: {error} (check the printer's queue before you print again)"
             ))),
         }
     }

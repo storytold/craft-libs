@@ -22,27 +22,33 @@ pub(crate) trait Document {
     /// Ends the document, which schedules the job for printing.
     fn end_document(&mut self) -> io::Result<()>;
     /// Deletes the job's spool file.
-    fn abort(&mut self);
+    fn abort(&mut self) -> io::Result<()>;
 }
 
-/// Writes all of `data` to `document` and ends it. After a failure the document is aborted and never ended, since
-/// ending it would print the part that was written.
-pub(crate) fn send(document: &mut impl Document, data: &[u8]) -> io::Result<()> {
-    let sent = write_all(document, data);
-    if sent.is_err() {
-        document.abort();
-    }
-    sent
+/// The first error and whether the abort succeeded.
+#[derive(Debug)]
+pub(crate) struct Failure {
+    pub(crate) error: io::Error,
+    pub(crate) aborted: bool,
+}
+
+/// Writes all of `data` to `document` and ends it. On failure, asks the spooler to abort the document.
+pub(crate) fn send(document: &mut impl Document, data: &[u8]) -> Result<(), Failure> {
+    write_all(document, data).map_err(|error| Failure { error, aborted: document.abort().is_ok() })
 }
 
 fn write_all(document: &mut impl Document, mut data: &[u8]) -> io::Result<()> {
     document.start_page()?;
     while !data.is_empty() {
-        let written = document.write(&data[..data.len().min(CHUNK)])?;
+        let chunk = &data[..data.len().min(CHUNK)];
+        let written = document.write(chunk)?;
         if written == 0 {
             return Err(io::Error::new(io::ErrorKind::WriteZero, "the spooler accepted no bytes"));
         }
-        data = data.get(written..).ok_or_else(|| io::Error::other("the spooler reported more bytes than it was given"))?;
+        if written > chunk.len() {
+            return Err(io::Error::other("the spooler reported more bytes than it was given"));
+        }
+        data = &data[written..];
     }
     document.end_page()?;
     document.end_document()

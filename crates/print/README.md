@@ -123,8 +123,9 @@ captured output.
   driver is `PSCRIPT5.DLL` or has a PPD file. The answer is `None` when the driver can't be read
   or is not installed on this computer. `postscript::prefetch` asks ahead of time while a Print
   dialog is open, and `postscript::resolve` names the default printer for both calls. The program
-  sets copies, paper, tray and duplex; the driver's settings do not apply. A job that fails after
-  it started is deleted, but a printer set to print directly may have printed a part of it.
+  sets copies, paper, tray and duplex; the driver's settings do not apply. If a job fails after
+  it starts, the spooler is asked to delete it. The error tells when deletion failed. A printer
+  set to print directly may already have printed part of the job.
 - **Browser/other targets:** discovery is empty and submission reports an unsupported
   platform; callers can offer PDF export instead.
 

@@ -12,11 +12,13 @@ struct Recorder {
     largest: usize,
     takes: usize,
     fails: &'static str,
+    fail_abort: bool,
+    reported: Option<usize>,
 }
 
 impl Recorder {
     fn new(takes: usize, fails: &'static str) -> Self {
-        Self { calls: Vec::new(), data: Vec::new(), largest: 0, takes, fails }
+        Self { calls: Vec::new(), data: Vec::new(), largest: 0, takes, fails, fail_abort: false, reported: None }
     }
 
     fn call(&mut self, name: &'static str) -> io::Result<()> {
@@ -37,7 +39,7 @@ impl protocol::Document for Recorder {
         self.largest = self.largest.max(data.len());
         let taken = data.len().min(self.takes);
         self.data.extend_from_slice(&data[..taken]);
-        Ok(taken)
+        Ok(self.reported.take().unwrap_or(taken))
     }
     fn end_page(&mut self) -> io::Result<()> {
         self.call("end page")
@@ -45,8 +47,9 @@ impl protocol::Document for Recorder {
     fn end_document(&mut self) -> io::Result<()> {
         self.call("end document")
     }
-    fn abort(&mut self) {
+    fn abort(&mut self) -> io::Result<()> {
         self.calls.push("abort");
+        if self.fail_abort { Err(io::Error::other("abort")) } else { Ok(()) }
     }
 }
 
@@ -67,8 +70,9 @@ fn a_job_that_fails_is_aborted_and_not_ended() {
     let order = ["start page", "write", "end page", "end document"];
     for (at, fails) in order.into_iter().enumerate() {
         let mut document = Recorder::new(usize::MAX, fails);
-        let error = protocol::send(&mut document, b"%!PS").expect_err(fails);
-        assert_eq!(error.to_string(), fails);
+        let failure = protocol::send(&mut document, b"%!PS").expect_err(fails);
+        assert_eq!(failure.error.to_string(), fails);
+        assert!(failure.aborted);
         let expected: Vec<_> = order[..=at].iter().copied().chain(["abort"]).collect();
         assert_eq!(document.calls, expected);
     }
@@ -77,8 +81,30 @@ fn a_job_that_fails_is_aborted_and_not_ended() {
 #[test]
 fn a_spooler_that_accepts_nothing_ends_the_job() {
     let mut document = Recorder::new(0, "");
-    let error = protocol::send(&mut document, b"%!PS").expect_err("nothing was written");
-    assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+    let failure = protocol::send(&mut document, b"%!PS").expect_err("nothing was written");
+    assert_eq!(failure.error.kind(), io::ErrorKind::WriteZero);
+    assert!(failure.aborted);
+    assert_eq!(document.calls, ["start page", "write", "abort"]);
+}
+
+#[test]
+fn a_failed_abort_keeps_the_first_error() {
+    let mut document = Recorder::new(usize::MAX, "write");
+    document.fail_abort = true;
+    let failure = protocol::send(&mut document, b"%!PS").expect_err("the write failed");
+    assert_eq!(failure.error.to_string(), "write");
+    assert!(!failure.aborted);
+    assert_eq!(document.calls, ["start page", "write", "abort"]);
+}
+
+#[test]
+fn a_write_count_larger_than_the_chunk_aborts_the_job() {
+    let data = vec![0; protocol::CHUNK + 2];
+    let mut document = Recorder::new(usize::MAX, "");
+    document.reported = Some(protocol::CHUNK + 1);
+    let failure = protocol::send(&mut document, &data).expect_err("the spooler reported too many bytes");
+    assert_eq!(failure.error.to_string(), "the spooler reported more bytes than it was given");
+    assert!(failure.aborted);
     assert_eq!(document.calls, ["start page", "write", "abort"]);
 }
 

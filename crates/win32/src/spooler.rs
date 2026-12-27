@@ -5,8 +5,8 @@ use std::io;
 use std::ptr::null;
 
 use windows_sys::Win32::Graphics::Printing::{
-    AbortPrinter, ClosePrinter, DOC_INFO_1W, DRIVER_INFO_1W, DRIVER_INFO_8W, EndDocPrinter, EndPagePrinter, EnumPrinterDriversW, GetPrinterDriverW,
-    GetPrinterW, OpenPrinterW, PRINTER_DRIVER_XPS, PRINTER_HANDLE, PRINTER_INFO_2W, StartDocPrinterW, StartPagePrinter, WritePrinter,
+    AbortPrinter, ClosePrinter, DOC_INFO_1W, DRIVER_INFO_8W, EndDocPrinter, EndPagePrinter, EnumPrinterDriversW, GetPrinterW, OpenPrinterW,
+    PRINTER_DRIVER_XPS, PRINTER_HANDLE, PRINTER_INFO_2W, StartDocPrinterW, StartPagePrinter, WritePrinter,
 };
 use windows_sys::core::BOOL;
 
@@ -27,20 +27,22 @@ pub struct Driver {
 /// Why [`print_raw`] failed.
 #[derive(Debug)]
 pub enum RawPrintError {
-    /// The spooler has no job: the printer could not be opened or refused it.
+    /// No job started.
     Refused(io::Error),
-    /// The job started and was then aborted. Windows can't take back what a printer without a spool file already got.
-    Aborted {
+    /// The job failed after it started. A printer that prints directly may have printed part of it even if it was deleted.
+    Failed {
         /// The spooler's number for the job.
         job: u32,
-        /// The failure.
+        /// The first failure.
         error: io::Error,
+        /// Whether the spooler deleted the job. If false, part of the job may still be in the queue.
+        deleted: bool,
     },
 }
 
-/// The driver of the printer named `printer`. `None` when that driver is not installed on this computer, as for a
-/// shared printer whose driver only its server has; this function doesn't install it. A network printer can hold the
-/// call for as long as its server doesn't answer.
+/// The installed driver of the printer named `printer`, or `None` when this computer has no driver of that name.
+/// The highest version is used when several are installed. A network printer can hold the call while its server
+/// does not answer.
 pub fn driver(printer: &str) -> io::Result<Option<Driver>> {
     Printer::open(&wide(printer)?)?.driver()
 }
@@ -49,14 +51,22 @@ pub fn driver(printer: &str) -> io::Result<Option<Driver>> {
 /// doesn't draw or convert the data, so it must be in a language the printer reads. An XPSDrv or v4 driver gets it with
 /// the data type `XPS_PASS`, and every other driver with `RAW`:
 /// <https://learn.microsoft.com/en-us/previous-versions/troubleshoot/windows/win32/v4-print-driver-raw-mode-pcl-postscript>.
-/// A null character in `title` becomes a space. The call returns once the spooler has all of the data, and a slow
-/// printer or server can hold it.
+/// A null character in `title` becomes a space. Empty data is refused with `InvalidInput` before the printer is opened.
+/// The call returns once the spooler has all of the data, and a slow printer or server can hold it.
 pub fn print_raw(printer: &str, title: &str, data: &[u8]) -> Result<u32, RawPrintError> {
+    if data.is_empty() {
+        return Err(RawPrintError::Refused(io::Error::new(io::ErrorKind::InvalidInput, "the job has no data")));
+    }
     let (printer, job) = start(printer, title).map_err(RawPrintError::Refused)?;
     match protocol::send(&mut RawDocument(&printer), data) {
         Ok(()) => Ok(job),
-        Err(error) => Err(RawPrintError::Aborted { job, error }),
+        Err(protocol::Failure { error, aborted }) => Err(RawPrintError::Failed { job, error, deleted: aborted }),
     }
+}
+
+/// The data type for passing bytes through the driver.
+fn data_type(driver: &Driver) -> &'static str {
+    if driver.xps { "XPS_PASS" } else { "RAW" }
 }
 
 /// Opens `printer` and starts a document on it.
@@ -64,7 +74,7 @@ fn start(printer: &str, title: &str) -> io::Result<(Printer, u32)> {
     let printer = Printer::open(&wide(printer)?)?;
     let driver = printer.driver()?.ok_or_else(|| io::Error::other("the printer's driver is not installed on this computer"))?;
     let mut title = wide(&title.replace('\0', " "))?;
-    let mut data_type = wide(if driver.xps { "XPS_PASS" } else { "RAW" })?;
+    let mut data_type = wide(data_type(&driver))?;
     let document = DOC_INFO_1W { pDocName: title.as_mut_ptr(), pOutputFile: std::ptr::null_mut(), pDatatype: data_type.as_mut_ptr() };
     // SAFETY: the handle is open, and `document` is a level 1 structure whose two strings end in a null and live
     // through the call.
@@ -92,22 +102,14 @@ impl Printer {
         Ok(Self(handle))
     }
 
-    /// The driver, or `None` when it isn't installed on this computer. `GetPrinterDriver` installs a missing driver, so
-    /// the installed ones are looked up first.
+    /// The highest installed version of the printer's driver, or `None` when it is missing.
     fn driver(&self) -> io::Result<Option<Driver>> {
-        if !is_installed(&self.driver_name()?)? {
-            return Ok(None);
-        }
-        let buffer = protocol::read_sized(|buffer, needed| {
-            // SAFETY: the handle is open, a null environment is this computer's, and the spooler writes at most the
-            // given number of bytes, which is the size of `buffer`.
-            checked(unsafe { GetPrinterDriverW(self.0, null(), 8, buffer.as_mut_ptr().cast(), byte_len(buffer), needed) })
-        })?;
-        let info: &DRIVER_INFO_8W = first(&buffer)?;
-        // SAFETY: the spooler filled the structure, so each string pointer is null or leads to a null-terminated string
-        // in `buffer`, which is alive.
-        let (file, data_file) = unsafe { (text(info.pDriverPath), text(info.pDataFile)) };
-        Ok(Some(Driver { file, data_file, xps: info.dwPrinterDriverAttributes & PRINTER_DRIVER_XPS != 0 }))
+        let name = self.driver_name()?.to_lowercase();
+        Ok(installed_drivers()?
+            .into_iter()
+            .filter(|(installed, _, _)| installed.to_lowercase() == name)
+            .max_by_key(|(_, version, _)| *version)
+            .map(|(_, _, driver)| driver))
     }
 
     /// The name of the driver.
@@ -117,28 +119,34 @@ impl Printer {
             checked(unsafe { GetPrinterW(self.0, 2, buffer.as_mut_ptr().cast(), byte_len(buffer), needed) })
         })?;
         let info: &PRINTER_INFO_2W = first(&buffer)?;
-        // SAFETY: as in `driver`.
+        // SAFETY: the spooler filled the structure, and the pointer is null or leads to a null-terminated string in `buffer`.
         Ok(unsafe { text(info.pDriverName) })
     }
 }
 
-/// Whether the driver named `name` is installed on this computer.
-fn is_installed(name: &str) -> io::Result<bool> {
+/// The names, versions and details of the drivers installed on this computer.
+fn installed_drivers() -> io::Result<Vec<(String, u32, Driver)>> {
     let mut count = 0;
     let buffer = protocol::read_sized(|buffer, needed| {
         // SAFETY: a null server and environment are this computer's, the spooler writes at most the size of `buffer`,
         // and `count` is a valid place for one number.
-        checked(unsafe { EnumPrinterDriversW(null(), null(), 1, buffer.as_mut_ptr().cast(), byte_len(buffer), needed, &mut count) })
+        checked(unsafe { EnumPrinterDriversW(null(), null(), 8, buffer.as_mut_ptr().cast(), byte_len(buffer), needed, &mut count) })
     })?;
     let count = count as usize;
-    if count > size_of_val(buffer.as_slice()) / size_of::<DRIVER_INFO_1W>() {
+    if count > size_of_val(buffer.as_slice()) / size_of::<DRIVER_INFO_8W>() {
         return Err(io::Error::other("the spooler reported more drivers than it listed"));
     }
     // SAFETY: the spooler wrote `count` structures at the start of `buffer`, which has room for them and is aligned
     // for them, as `u64` is at least as strict as a pointer.
-    let drivers = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<DRIVER_INFO_1W>(), count) };
-    // SAFETY: as in `driver`. Windows compares driver names without regard to case.
-    Ok(drivers.iter().any(|driver| unsafe { text(driver.pName) }.eq_ignore_ascii_case(name)))
+    let drivers = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<DRIVER_INFO_8W>(), count) };
+    Ok(drivers
+        .iter()
+        .map(|info| {
+            // SAFETY: the spooler filled the structure, and each pointer is null or leads to a null-terminated string in `buffer`.
+            let (name, file, data_file) = unsafe { (text(info.pName), text(info.pDriverPath), text(info.pDataFile)) };
+            (name, info.cVersion, Driver { file, data_file, xps: info.dwPrinterDriverAttributes & PRINTER_DRIVER_XPS != 0 })
+        })
+        .collect())
 }
 
 /// A started document on an open printer.
@@ -169,9 +177,9 @@ impl protocol::Document for RawDocument<'_> {
         checked(unsafe { EndDocPrinter(self.0.0) })
     }
 
-    fn abort(&mut self) {
+    fn abort(&mut self) -> io::Result<()> {
         // SAFETY: the handle is open.
-        unsafe { AbortPrinter(self.0.0) };
+        checked(unsafe { AbortPrinter(self.0.0) })
     }
 }
 
@@ -190,8 +198,6 @@ fn byte_len(buffer: &[u64]) -> u32 {
 /// # Safety
 /// Every bit pattern is a valid value, and the alignment is at most that of `u64`.
 unsafe trait Info {}
-// SAFETY: a C structure of numbers and raw pointers.
-unsafe impl Info for DRIVER_INFO_8W {}
 // SAFETY: a C structure of numbers and raw pointers.
 unsafe impl Info for PRINTER_INFO_2W {}
 
@@ -242,9 +248,31 @@ mod tests {
         }
     }
 
-    /// The list of installed drivers is read from the real spooler, so a wrong structure level or size shows.
+    /// The list is read from the real spooler, so a wrong structure level or size shows. It can be empty.
     #[test]
-    fn a_driver_that_does_not_exist_is_not_installed() {
-        assert!(!is_installed("craft-win32 test: no such driver").expect("the spooler lists its drivers"));
+    fn every_installed_driver_has_a_name_and_a_file() {
+        for (name, _, driver) in installed_drivers().expect("the spooler lists its drivers") {
+            assert!(!name.is_empty());
+            assert!(!driver.file.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn xps_drivers_use_the_passthrough_data_type() {
+        let mut driver = Driver { file: String::new(), data_file: String::new(), xps: false };
+        assert_eq!(data_type(&driver), "RAW");
+        driver.xps = true;
+        assert_eq!(data_type(&driver), "XPS_PASS");
+    }
+
+    #[test]
+    fn first_refuses_a_short_buffer() {
+        assert!(first::<PRINTER_INFO_2W>(&[0]).is_err());
+    }
+
+    #[test]
+    fn empty_data_is_refused_before_opening_the_printer() {
+        let result = print_raw("craft-win32 test: no such printer", "Job", b"");
+        assert!(matches!(result, Err(RawPrintError::Refused(error)) if error.kind() == io::ErrorKind::InvalidInput));
     }
 }

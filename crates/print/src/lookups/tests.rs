@@ -101,9 +101,40 @@ fn a_replaced_lookup_still_answers_first() {
 #[trial]
 fn a_stalled_lookup_is_replaced() {
     let lookups = lookups(LONG, Duration::ZERO);
-    let (_answer, stuck) = held();
+    let (answer, stuck) = held();
     lookups.refresh("Office", stuck);
     assert_eq!(lookups.get("Office", LONG, || Some(true)), Some(true));
-    lookups.settle("Office", 1, Some(false));
+    answer.send(Some(false)).expect("the lookup waits");
+    let mut entries = lookups.entries();
+    while entries["Office"].running != 0 {
+        entries = lookups.settled.wait(entries).expect("no lookup panics");
+    }
+    drop(entries);
     assert_eq!(lookups.cached("Office"), Some(true));
+}
+
+#[trial]
+fn at_most_four_lookups_of_a_key_run_at_once() {
+    let lookups = lookups(LONG, Duration::ZERO);
+    let answers: [_; 4] = std::array::from_fn(|_| {
+        let (answer, ask) = held();
+        lookups.refresh("Office", ask);
+        answer
+    });
+    lookups.refresh("Office", unasked);
+    let mut entries = lookups.entries();
+    assert_eq!(entries["Office"].running, 4);
+    assert_eq!(entries["Office"].lookup, 4);
+
+    answers[0].send(Some(true)).expect("the oldest lookup waits");
+    while entries["Office"].settled < 1 {
+        entries = lookups.settled.wait(entries).expect("no lookup panics");
+    }
+    drop(entries);
+
+    let (_answer, ask) = held();
+    lookups.refresh("Office", ask);
+    let entries = lookups.entries();
+    assert_eq!(entries["Office"].running, 4);
+    assert_eq!(entries["Office"].lookup, 5);
 }

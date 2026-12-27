@@ -4,8 +4,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// The answers by key. Another request for a key joins the newest lookup running for it, and a request that finds that
-/// lookup running for longer than `stalled` starts a new one. An answer never replaces the one of a newer lookup.
+/// The most lookups of one key that run at once, so that a spooler that hangs does not collect threads.
+const MAX_RUNNING: usize = 4;
+
+/// The answers by key. A request joins the newest running lookup. Once that lookup has stalled, a request can start
+/// a new one if fewer than four lookups for the key are running. An answer never replaces the one of a newer lookup.
 pub(crate) struct Lookups<T> {
     entries: Mutex<HashMap<String, Entry<T>>>,
     settled: Condvar,
@@ -20,6 +23,8 @@ struct Entry<T> {
     lookup: u64,
     /// When the newest lookup started.
     started: Instant,
+    /// How many lookups are running, including ones that were replaced.
+    running: usize,
     /// The number of the newest lookup that settled, 0 before the first; the newest one of all is running while this is
     /// smaller than `lookup`.
     settled: u64,
@@ -37,7 +42,7 @@ impl<T: Clone + Send + 'static> Lookups<T> {
         self.fresh_answer(self.entries().get(key)?)
     }
 
-    /// The fresh answer for `key`, or the one of a lookup: the one running for `key`, else `ask` on a worker. `None`
+    /// The fresh answer for `key`, or the answer from a lookup joined or started on a worker. `None`
     /// when that lookup gets no answer or takes longer than `wait`.
     pub(crate) fn get(self: &Arc<Self>, key: &str, wait: Duration, ask: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
         let mut entries = self.entries();
@@ -51,17 +56,18 @@ impl<T: Clone + Send + 'static> Lookups<T> {
         entry.answer.as_ref().map(|(answer, _)| answer.clone())
     }
 
-    /// Asks for `key` on a worker, also when it has a fresh answer, which stays in use until the new one comes. Does
-    /// nothing while a lookup for `key` is running.
+    /// Asks for `key` on a worker. A fresh answer stays in use until the new one comes. A running lookup is replaced
+    /// only after `stalled` (15 seconds for the spooler) and when fewer than four lookups for the key are running.
     pub(crate) fn refresh(self: &Arc<Self>, key: &str, ask: impl FnOnce() -> Option<T> + Send + 'static) {
         self.start(&mut self.entries(), key, ask);
     }
 
-    /// The number of the lookup running for `key`, else of a new one that runs `ask`. `None`, with the entry left as
-    /// it was, when no thread can be started.
+    /// The number of the lookup joined or started for `key`. `None` when starting a worker fails.
     fn start(self: &Arc<Self>, entries: &mut HashMap<String, Entry<T>>, key: &str, ask: impl FnOnce() -> Option<T> + Send + 'static) -> Option<u64> {
         let entry = entries.get(key);
-        if let Some(entry) = entry.filter(|entry| entry.settled < entry.lookup && entry.started.elapsed() < self.stalled) {
+        if let Some(entry) =
+            entry.filter(|entry| entry.settled < entry.lookup && (entry.started.elapsed() < self.stalled || entry.running >= MAX_RUNNING))
+        {
             return Some(entry.lookup);
         }
         let lookup = entry.map_or(0, |entry| entry.lookup) + 1;
@@ -75,17 +81,20 @@ impl<T: Clone + Send + 'static> Lookups<T> {
             log::warn!("printing: no thread to ask the spooler: {error}");
             return None;
         }
-        let (settled, answer) = entries.remove(key).map_or((0, None), |entry| (entry.settled, entry.answer));
-        entries.insert(key.to_owned(), Entry { lookup, started: Instant::now(), settled, answer });
+        let (settled, answer, running) = entries.remove(key).map_or((0, None, 0), |entry| (entry.settled, entry.answer, entry.running));
+        entries.insert(key.to_owned(), Entry { lookup, started: Instant::now(), running: running + 1, settled, answer });
         Some(lookup)
     }
 
     /// Keeps the answer of the lookup numbered `lookup`, unless a newer one has settled. An older lookup that answers
     /// first still counts, since requests can be waiting for it.
     fn settle(&self, key: &str, lookup: u64, answer: Option<T>) {
-        if let Some(entry) = self.entries().get_mut(key).filter(|entry| entry.settled < lookup) {
-            entry.settled = lookup;
-            entry.answer = answer.map(|answer| (answer, Instant::now()));
+        if let Some(entry) = self.entries().get_mut(key) {
+            entry.running -= 1;
+            if entry.settled < lookup {
+                entry.settled = lookup;
+                entry.answer = answer.map(|answer| (answer, Instant::now()));
+            }
         }
         self.settled.notify_all();
     }
