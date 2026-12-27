@@ -20,7 +20,7 @@ use egui::{Color32, Id, IdSalt, Painter, Rect, Shape, Stroke, Ui, vec2};
 #[cfg(feature = "font-picker")]
 use super::FontPickerSource;
 use super::{
-    AUTO_LEADING, AUTO_ROW, AutoLeading, CharacterChange, CharacterValues, CharacterWords, FontHeightReference, KerningName, LEADING_RANGE, Leading,
+    AUTO_LEADING, AUTO_ROW, AutoLeading, CharacterChange, CharacterValues, CharacterWords, FontHeightReference, LEADING_RANGE, Leading,
     PRESET_DECIMALS, SIZE_PRESETS, TRACKING_RANGE,
 };
 #[cfg(feature = "font-picker")]
@@ -314,18 +314,18 @@ impl Lengths<'_> {
     /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell. With
     /// `whole` a typed number commits as the whole number the field shows. The report is the one of a typed number that
     /// was clamped to the range.
-    pub(super) fn kerning(
+    pub(super) fn kerning<V: NumberValue + 'static>(
         &self,
         ui: &mut Ui,
         (label, side): (Label, SideLabel),
-        value: Option<NamedOr<KerningName>>,
+        value: Mixed<V>,
         presets: &[Entry<NumberPick>],
         key: Option<DocKey>,
         whole: bool,
-    ) -> (EditEvents<NamedOr<KerningName>>, Option<RangeAlert>) {
+    ) -> (EditEvents<V>, Option<RangeAlert>) {
         let units = self.units;
         let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
-            let field = NumberField::named(label.clone(), Bind::given(mixed(value)))
+            let field = NumberField::named(label.clone(), Bind::given(value.clone()))
                 .range(TRACKING_RANGE)
                 .presets(presets)
                 .scrub_by_label()
@@ -927,6 +927,32 @@ pub(crate) fn family_field_keyed(
     });
     let edits = shown.inner.unwrap_or_default().map(CharacterChange::Family).into_iter().collect();
     FamilyField { edits, ..FamilyField::default() }
+}
+
+/// A number field's value that a style may leave out: a missing one is an empty field, and empty text is no value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OrBlank<V>(pub(crate) Option<V>);
+
+impl<V: NumberValue> NumberValue for OrBlank<V> {
+    fn number(&self) -> Option<f64> {
+        self.0.as_ref().and_then(V::number)
+    }
+
+    fn of_number(number: f64) -> Self {
+        OrBlank(Some(V::of_number(number)))
+    }
+
+    fn blank() -> Option<Self> {
+        Some(OrBlank(None))
+    }
+
+    fn named(&self) -> Option<u32> {
+        self.0.as_ref().and_then(V::named)
+    }
+
+    fn from_name(id: u32) -> Option<Self> {
+        V::from_name(id).map(|value| OrBlank(Some(value)))
+    }
 }
 
 /// Where two selections' optional values agree: that value, else `None` (mixed).
