@@ -1201,7 +1201,9 @@ fn a_magnetic_lasso_selection_drag_cancels_when_the_document_changes() {
     drag_to(&mut tool, (170.0, 170.0), NONE);
     assert_eq!(tool.tool().phase(), SelectPhase::Idle);
     up(&mut tool, (170.0, 170.0), NONE);
-    assert_eq!(tags(&tool.tool_mut().events()), ["begin", "cancel"], "the drag on the old document is closed");
+    let events = tool.tool_mut().events();
+    assert_eq!(tags(&events), ["begin", "cancel"], "the drag on the old document is closed");
+    assert!(matches!(events.last(), Some(SelectEvent::DragSelection(EditEvent::Cancel { reason: CancelReason::HostChanged, .. }))), "{events:?}");
 }
 
 // A double click on the outline's start spends only its second press: a third press of the run, outside the new

@@ -619,13 +619,14 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
     /// freehand while dragging), or fasten a point; a double-click closes.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let (tool, probe) = (&mut *self.tool, self.probe);
+        // A double-click on the start closed the outline with its first press; its second must not take the new
+        // selection for a click inside it. Only that one press: the flag is spent by the next press whatever it is
+        // (also one with no view), so a third press of the run starts its own outline. A Cmd press stays the app's.
+        let closed = std::mem::take(&mut tool.closed);
         let Some(place) = Place::of(cx) else { return ToolAction::Ignored };
         let search = tool.settings.search(pen_pressure(pointer));
         let p = place.doc(pointer.pos);
-        // A double-click on the start closed the outline with its first press; its second must not take the new
-        // selection for a click inside it. Only that one press: the flag is spent by the next press whatever it is, so
-        // a third press of the run starts its own outline. A Cmd press stays the app's.
-        if std::mem::take(&mut tool.closed) && pointer.clicks >= 2 && tool.outline.is_none() && !pointer.mods.cmd {
+        if closed && pointer.clicks >= 2 && tool.outline.is_none() && !pointer.mods.cmd {
             return ToolAction::Done;
         }
         let Some(o) = tool.outline.as_mut() else {
