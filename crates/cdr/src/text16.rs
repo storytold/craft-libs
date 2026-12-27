@@ -100,6 +100,8 @@ pub(crate) struct Para {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Chunk16 {
     pub(crate) paras: Vec<Para>,
+    /// The frame sets several columns or a vertical alignment, which are not read (R118).
+    pub(crate) frame_unread: bool,
     pub(crate) on_path: bool,
     pub(crate) along: Option<Along>,
 }
@@ -208,10 +210,11 @@ fn parse(b: &[u8], count: &mut Count) -> Result<Chunk16, Refused> {
         None
     };
     let mut on_path = along.is_some();
+    let mut frame_unread = false;
     if !artistic {
         r.skip(16).ok_or(damaged)?;
         // The frame's own JSON (R108).
-        document(&mut r, count)?;
+        frame_unread = is_frame_unread(&document(&mut r, count)?);
     }
     let paragraphs = r.u32().ok_or(damaged)? as usize;
     // A paragraph number, then a byte, or in artistic text two.
@@ -278,7 +281,16 @@ fn parse(b: &[u8], count: &mut Count) -> Result<Chunk16, Refused> {
     if r.left() != 0 {
         return Err(damaged);
     }
-    Ok(Chunk16 { paras, on_path, along })
+    Ok(Chunk16 { paras, frame_unread, on_path, along })
+}
+
+/// Whether the frame's own style text asks for what the reader does not read (R118): more columns
+/// than one, each a width and the gap after it, or a vertical alignment other than 0. A member that
+/// is not there asks for nothing, and one that is not of its kind is told.
+fn is_frame_unread(style: &Value) -> bool {
+    let at = |key: &str| style.get("frame").and_then(|frame| frame.get(key));
+    let columns = at("columns").is_some_and(|c| c.as_str().is_none_or(|c| c.split(',').count() > 2));
+    columns || at("v_justify").is_some_and(|v| num(Some(v)) != Some(0.0))
 }
 
 /// Whether a paragraph's style asks for what the reader does not read (R112): a spacing in other

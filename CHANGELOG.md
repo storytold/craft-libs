@@ -9,10 +9,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New crate that compiles and evaluates the function graphs of a `craft-material-document` material on the CPU, and
   samples and resizes the images they read. Moved from MaterialCraft with its tests.
 
+### craft-pathops: filled areas past the edge limit are given up sooner
+
+- Shape Builder and Divide check the edge limit of the filled areas right after the sweep. They gathered the points of
+  all the pieces first, only to drop them. Results are the same.
+
+### craft-cdr: a warning for columns in text of version 16 and later
+
+- Paragraph text of version 16 and later whose frame has several columns or a vertical alignment gives
+  `Warning::UnsupportedObjects`. It opened as one column from the top without a warning, and still opens that way.
+- New `synth::txsm16_framed` writes a test drawing's text with the members of the frame's own style.
+
 ### craft-material-document: a shared model for procedural materials
 
 - New crate with the packages, graphs, nodes, connections, exposed inputs and typed parameters of a procedural material,
   moved from MaterialCraft with its tests. It reads no files and evaluates no graphs.
+
+### craft-sbs: read compiled packages
+
+- `sbsar::Package::read` opens a compiled SBS package (`.sbsar`) and gives its graphs with their labels, categories,
+  keywords, icons, inputs, outputs and presets. It also gives the bytes of every file in the archive, the compiled graphs
+  included. It does not evaluate them.
+- `sbsar::Limits` bounds the file size, the number of files, the unpacked size, the expansion and the size of the XML
+  description. An encrypted or oversized archive gives an error, and so does damage that breaks a checksum or the
+  structure of the archive. Changed bytes in a stored block without a checksum are not detected.
 
 ### craft-cdr: fonts by script in text of versions 7 to 15
 
@@ -21,6 +41,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Latin ones, without a warning. What is set on the characters themselves applies as before. A letter stored as one byte
   keeps the Latin font when the other font is of another character set.
 - New `synth::stlt_scripts` writes a test drawing's style table with a font for each script.
+
+### craft-cdr: text in several columns of versions 7 to 15
+
+- Paragraph text of versions 7 to 15 in several columns opens as one column from the top of its frame, with
+  `Warning::UnsupportedObjects`. It was left out with `Warning::Damaged`.
+- New `synth::txsm_columns` writes a test drawing's text with the columns of its frame.
 
 ### craft-image-codecs: a PNG is written when no worker thread can start
 
