@@ -1209,9 +1209,7 @@ fn strip_split(ui: &mut Ui, words: &RawDevelopWords, axis: Axis, size: f32, mut 
     let across = axis == Axis::X;
     let limits = |pane: &usize| match (*pane, across) {
         (0, true) => SizeLimits::new(Vec2::X * grid::STRIP_WIDTHS.0, Vec2::new(grid::STRIP_WIDTHS.1, SizeLimits::BOUND)),
-        // The pair holds a pane higher than a least height given here, so the lowest strip is left to the range the
-        // height asked for is kept in: the strip is then as high as the height kept.
-        (0, false) => SizeLimits::new(Vec2::ZERO, Vec2::new(SizeLimits::BOUND, grid::STRIP_HEIGHTS.1)),
+        (0, false) => SizeLimits::new(Vec2::Y * grid::STRIP_HEIGHTS.0, Vec2::new(SizeLimits::BOUND, grid::STRIP_HEIGHTS.1)),
         (_, true) => SizeLimits::at_least(Vec2::X * grid::PREVIEW_MIN_WIDTH),
         (_, false) => SizeLimits::at_least(Vec2::Y * grid::PREVIEW_MIN_HEIGHT),
     };
@@ -1220,14 +1218,16 @@ fn strip_split(ui: &mut Ui, words: &RawDevelopWords, axis: Axis, size: f32, mut 
     } else {
         ((1usize, 0usize), SplitSize::FixedSecond(size), grid::STRIP_HEIGHT)
     };
-    // The limits are constants for an axis, which is a part of the pair's own key, so their revision never moves.
-    let split = SplitArea::pair(words.filmstrip.clone(), axis, bodies, size, FrameRules::new(&limits), 0)
-        .divider_label(words.resize_filmstrip.clone())
-        .show(ui, |ui, frames| {
-            for (pane, rect) in frames.group_frames::<usize>() {
-                Stack::new().fill().show_at(ui, rect, |ui, _| body(ui, pane));
-            }
-        });
+    // Neither pane has a tab strip or a title row, so the limits are the panes' whole sizes. They are constants for an
+    // axis, which is a part of the pair's own key, so their revision never moves.
+    let stripless = |_: &usize| true;
+    let rules = FrameRules::new(&limits).stripless(&stripless);
+    let area = SplitArea::pair(words.filmstrip.clone(), axis, bodies, size, rules, 0).divider_label(words.resize_filmstrip.clone());
+    let split = area.show(ui, |ui, frames| {
+        for (pane, rect) in frames.group_frames::<usize>() {
+            Stack::new().fill().show_at(ui, rect, |ui, _| body(ui, pane));
+        }
+    });
     let mut asked = None;
     for event in split.output.pair_size() {
         if let Some(SplitSize::FixedFirst(points) | SplitSize::FixedSecond(points)) = event.value() {

@@ -426,6 +426,21 @@ fn strips(fixture: &Fixture) -> Vec<Rect> {
         .collect()
 }
 
+/// In a low window, where the preview still has its least height, the strip is as high as asked for: the panes draw no
+/// header, so none takes any of the room.
+#[trial]
+fn a_filmstrip_under_the_preview_is_as_high_as_asked_for_in_a_low_window() {
+    let (host, mut fixture) = photos(20, 0, true);
+    for height in [104.0, 200.0, 260.0] {
+        set(&host, &mut fixture, json!({"stripHeight": height}));
+        fixture.room(WIDE_ROOM).idle(10);
+        let high = list(&fixture, STRIP).height();
+        fixture.room(Vec2::new(WIDE_ROOM.x, 600.0)).idle(10);
+        let low = list(&fixture, STRIP).height();
+        assert!((low - high).abs() < 0.5, "{height} asked for: {low} high in a low window, {high} in a high one");
+    }
+}
+
 #[trial]
 fn a_filmstrip_of_1000_and_of_3000_photos_under_the_preview_shows_and_scrolls_at_every_height() {
     let at = 700;
