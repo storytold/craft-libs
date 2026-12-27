@@ -958,7 +958,7 @@ impl Writer {
     fn shape(&mut self, s: &Shape, out: &mut Vec<u8>) -> Result<(), Error> {
         self.left_out |= s.opacity < 1.0 || s.blend != Blend::Normal || s.flags.locked;
         self.left_out |= s.tiles.is_some() || s.vector_tiles.is_some() || s.arrowheads != Arrowheads::default();
-        self.left_out |= s.fountain.is_some() || s.opacity_mask.is_some();
+        self.left_out |= s.fountain.is_some() || s.opacity_mask.is_some() || s.opacity_picture.is_some();
         // A path's nodes are at least as many as its segments and starts; a path past what the
         // limits leave is refused before its points are made.
         if let Geometry::Path(p) = &s.geometry {
