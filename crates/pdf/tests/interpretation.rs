@@ -440,7 +440,7 @@ mod rectangles {
 mod image_limits {
     use craft_pdf::interpret::{
         BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, ImageData, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
-        TransformExt, font::Glyph,
+        TransformExt, font::Glyph, pattern::Pattern,
     };
     use craft_pdf::syntax::DecodeLimits;
     use kurbo::{Affine, BezPath, Rect};
@@ -459,14 +459,24 @@ mod image_limits {
         }
     }
 
-    impl Device<'_> for Images {
-        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+    impl<'a> Device<'a> for Images {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {}
         fn set_blend_mode(&mut self, _: BlendMode) {}
-        fn draw_path(&mut self, _: &BezPath, _: Affine, _: &Paint<'_>, _: &PathDrawMode) {}
+        fn draw_path(&mut self, _: &BezPath, _: Affine, paint: &Paint<'a>, _: &PathDrawMode) {
+            if let Paint::Pattern(pattern) = paint
+                && let Pattern::Tiling(cell) = &**pattern
+            {
+                cell.interpret(self, Affine::IDENTITY, false);
+            }
+        }
         fn push_clip_path(&mut self, _: &ClipPath) {}
-        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
-        fn draw_glyph(&mut self, _: &Glyph<'_>, _: Affine, _: Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
-        fn draw_image(&mut self, image: Image<'_, '_>, _: Affine) {
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, glyph: &Glyph<'a>, transform: Affine, glyph_transform: Affine, paint: &Paint<'a>, _: &GlyphDrawMode) {
+            if let Glyph::Type3(glyph) = glyph {
+                glyph.interpret(self, transform, glyph_transform, paint);
+            }
+        }
+        fn draw_image(&mut self, image: Image<'a, '_>, _: Affine) {
             let mut rgb = None;
             let mut gray = None;
             if let Image::Raster(r) = image {
@@ -508,8 +518,13 @@ mod image_limits {
             content.len(),
             hex.len() + 1
         );
+        images_of(bytes.as_bytes(), limits)
+    }
+
+    /// The images that the first page of the file `bytes`, read with `limits`, draws.
+    fn images_of(bytes: &[u8], limits: DecodeLimits) -> Images {
         let options = craft_pdf::OpenOptions { decode_limits: limits, ..Default::default() };
-        let pdf = craft_pdf::open_slice_with_options(bytes.as_bytes(), None, &options).unwrap();
+        let pdf = craft_pdf::open_slice_with_options(bytes, None, &options).unwrap();
         let page = &pdf.pages()[0];
         let cache = InterpreterCache::new();
         let mut context =
@@ -611,6 +626,77 @@ mod image_limits {
         assert_eq!(draw(low.with_decoded_image_raise(1, 1 << 20)).rgb(), [Some(whole)], "the stored data is longer than its 24 samples");
         // A raise to 12 bytes leaves the first of the two rows.
         assert_eq!(draw(low.with_decoded_image_raise(1, 12)).rgb(), [Some((0..12).collect::<Vec<u8>>())]);
+    }
+
+    /// A 4 × 2 `DeviceRGB` inline image of the samples `first`, `first` + 1, … in [`draw`]'s encoding.
+    fn inline_image(first: u8) -> String {
+        let hex: String = [23].into_iter().chain(first..first + 24).chain([128]).map(|b| format!("{b:02X}")).collect();
+        format!("BI /W 4 /H 2 /CS /RGB /BPC 8 /F [/AHx /RL] ID {hex}> EI")
+    }
+
+    /// Draws an inline image in each kind of content, read with `limits`: the samples start at 0 in
+    /// the page, 30 in a form, 60 in the cell of a tiling pattern and 90 in a Type 3 glyph.
+    #[cfg(feature = "test-support")]
+    fn draw_inline(limits: DecodeLimits) -> Images {
+        // The first 64 KiB window ends inside the inline image, so the next window reads it again.
+        let padding = " ".repeat((64 << 10) - 64);
+        let bytes = craft_pdf::testing::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 2] /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> /Pattern << /P 6 0 R >> /Font << /F 7 0 R >> >> >>")
+            .stream("", format!("{padding}{} /Fm Do /Pattern cs /P scn 0 0 1 1 re f BT /F 1 Tf (a) Tj ET", inline_image(0)))
+            .stream("/Type /XObject /Subtype /Form /BBox [0 0 4 2]", inline_image(30))
+            .stream("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Resources << >>", inline_image(60))
+            .obj("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 8 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] /Resources << >> >>")
+            .stream("", format!("1 0 d0 {}", inline_image(90)))
+            .build();
+        images_of(&bytes, limits)
+    }
+
+    #[cfg(feature = "test-support")]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn inline_images_have_the_documents_limits_in_every_kind_of_content() {
+        let whole = [0, 30, 60, 90].map(|first| Some((first..first + 24).collect::<Vec<u8>>()));
+        let cut = [0, 30, 60, 90].map(|first| Some((first..first + 10).chain([0, 0]).collect::<Vec<u8>>()));
+        assert_eq!(draw_inline(DecodeLimits::default()).rgb(), whole);
+        assert_eq!(draw_inline(DecodeLimits::default().with_max_image_pixels(8)).rgb(), whole);
+        let refused = draw_inline(DecodeLimits::default().with_max_image_pixels(7));
+        assert_eq!((refused.0, refused.1), (vec![None; 4], vec![None; 4]), "8 pixels are past a limit of 7");
+        let low = DecodeLimits::default().with_max_decoded_image(10);
+        assert_eq!(draw_inline(low).rgb(), cut);
+        // No `endstream` marks the end of an inline image, so the length of its data raises nothing.
+        assert_eq!(draw_inline(low.with_decoded_image_raise(8, 1 << 20)).rgb(), cut);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn limits_set_on_a_content_iterator_replace_the_documents() {
+        use craft_pdf::syntax::content::TypedIter;
+
+        // The document allows 7 pixels, and the image has 8.
+        let low = DecodeLimits::default().with_max_image_pixels(7);
+        let pdf = craft_pdf::open_slice_with_options(
+            b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 4 2] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+            None,
+            &craft_pdf::OpenOptions { decode_limits: low, ..Default::default() },
+        )
+        .unwrap();
+        let page = &pdf.pages()[0];
+        let content = inline_image(0);
+        let drawn = |limits: Option<DecodeLimits>| {
+            let mut ops = TypedIter::new(content.as_bytes());
+            if let Some(limits) = limits {
+                ops.set_decode_limits(limits);
+            }
+            let cache = InterpreterCache::new();
+            let mut context = Context::new(Affine::IDENTITY, Rect::new(0.0, 0.0, 4.0, 2.0), &cache, page.xref(), InterpreterSettings::default());
+            let mut images = Images::default();
+            craft_pdf::interpret::interpret(ops, page.resources(), &mut context, &mut images);
+            images.rgb()
+        };
+        assert_eq!(drawn(None), [None]);
+        assert_eq!(drawn(Some(DecodeLimits::default())), [Some((0..24).collect::<Vec<u8>>())]);
     }
 }
 
