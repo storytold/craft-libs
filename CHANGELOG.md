@@ -16,6 +16,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `None` (the default), the collection looks up the item's key in the caller's source. A key absent from the source
   keeps its position in the view.
 
+### craft-behavior, craft-draw: a Crop ratio field takes a number with a length unit
+
+- A ratio field of the Crop bar takes text such as `400 px` or `10 cm` and keeps the number as typed. Before, the entry
+  was refused. Relative input with a unit (`+5 px`) applies to the value the edit started from.
+- `NumberCodec::or_parse_from` is `or_parse` for a second reader that also gets that value.
+
 ### craft-plotter: a long HP-GL path is written as several short instructions
 
 - `hpgl::encode`, `hpgl::encode_with` and `hpgl::write::write_hpgl` write a path as `PD` instructions of at most 255
