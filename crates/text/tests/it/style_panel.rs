@@ -2,7 +2,7 @@
 //! the character style None (unless the app makes character style 0 a base style); at a bare caret every attempt to
 //! apply a character style warns.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::Selection;
@@ -882,9 +882,54 @@ fn turning_renaming_off_closes_the_open_field_without_a_name() {
     }
 }
 
+/// An app that closes its document while the field is open gets no name from it, and the field is closed.
+#[trial]
+fn closing_the_document_closes_the_open_field_without_a_name() {
+    for queued in [false, true] {
+        let no_document = Rc::new(Cell::new(false));
+        let shared_flag = no_document.clone();
+        let state = Rc::new(RefCell::new(Renaming {
+            rows: vec![TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")],
+            renamable: true,
+            ..Renaming::default()
+        }));
+        let shared = state.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let state = &mut *shared.borrow_mut();
+            let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &state.rows, Bind::bound(&mut state.selection))
+                .current(Some(1), true)
+                .target(true)
+                .highlighting(true)
+                .renamable(state.renamable)
+                .no_document(shared_flag.get())
+                .show(ui);
+            state.actions.extend(out.action);
+            if let Some(renamed) = out.renamed {
+                state.names.push((renamed.id, renamed.name));
+            }
+        });
+        fixture.idle(10);
+        assert!(rename(&mut fixture, &state, &[2]));
+        fixture.type_text("Loud").idle(2);
+        if queued {
+            assert!(commands::fire(fixture.ctx(), TextStyleCommand::Rename, FireSource::Menu));
+        }
+        no_document.set(true);
+        fixture.idle(4);
+        assert!(!renaming(&fixture), "the field closed, Rename queued: {queued}");
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert_eq!(state.borrow().names, vec![], "Rename queued: {queued}");
+    }
+}
+
 /// A panel of `kind` with the four-button footer over style 0, "Emphasis" (current and overridden) and "Strong", whose
 /// rows can be dragged.
 fn four_button_panel(kind: TextStyleKind) -> (Fixture, Actions) {
+    four_button_panel_with(kind, false)
+}
+
+/// [`four_button_panel`] in an app with no document open when `no_document`.
+fn four_button_panel_with(kind: TextStyleKind, no_document: bool) -> (Fixture, Actions) {
     let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
     let shared = state.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -896,6 +941,7 @@ fn four_button_panel(kind: TextStyleKind) -> (Fixture, Actions) {
             .target(true)
             .highlighting(true)
             .four_button_footer(true)
+            .no_document(no_document)
             .show(ui);
         actions.extend(out.action);
     });
@@ -943,11 +989,64 @@ fn a_row_dropped_on_new_or_delete_of_the_four_button_footer_is_duplicated_or_del
     }
 }
 
-/// The words about a character style are not shown in a Paragraph Styles panel.
+/// In a Paragraph Styles panel the four-button footer names the paragraph style.
 #[trial]
-fn the_four_button_footer_of_a_paragraph_panel_does_not_name_a_character_style() {
+fn the_four_button_footer_of_a_paragraph_panel_names_the_paragraph_style() {
     let (fixture, _) = four_button_panel(TextStyleKind::Paragraph);
     let names = button_names(&fixture);
     assert_eq!(names.len(), 4, "{names:?}");
-    assert!(!names.iter().any(|name| name.contains("character")), "{names:?}");
+    assert!(names[1..].iter().all(|name| name.contains("paragraph style")), "{names:?}");
+}
+
+/// With `no_document` rows the app still lists report nothing: not for a click, a double click, the Delete key, a drop on
+/// a footer button or a row menu entry, each of which reports an action with a document open.
+#[trial]
+fn no_document_silences_the_rows_the_app_still_lists() {
+    for no_document in [false, true] {
+        let (mut fixture, state) = four_button_panel_with(TextStyleKind::Paragraph, no_document);
+        let check = |what: &str, fixture: &mut Fixture| {
+            fixture.idle(4);
+            let ran = std::mem::take(&mut state.borrow_mut().1);
+            assert_eq!(ran.is_empty(), no_document, "{what}: {ran:?}");
+        };
+        let row = fixture.by_label("Strong").expect("the Strong row is shown");
+        fixture.advance(1.0).click(&row);
+        check("a click", &mut fixture);
+        fixture.advance(1.0).click(&row).click(&row);
+        check("a double click", &mut fixture);
+        fixture.advance(1.0).key(Key::Delete, Modifiers::NONE);
+        check("the Delete key", &mut fixture);
+        for at in [2, 3] {
+            let name = button_names(&fixture)[at].clone();
+            let to = fixture.by_label(&name).expect("the footer button").center();
+            fixture.advance(1.0).drag_at(row.center(), to - row.center());
+            check(&name, &mut fixture);
+        }
+        for item in ["Clear Override", "Delete Style"] {
+            let ran = menu_ran(&mut fixture, &state, "Strong", item);
+            assert_eq!(ran.is_empty(), no_document, "{item}: {ran:?}");
+        }
+    }
+}
+
+/// With `no_document` every footer button is disabled, also while the app still holds the selection of a closed document.
+#[trial]
+fn no_document_disables_every_footer_button() {
+    for no_document in [false, true] {
+        let mut selection = Selection::single(1);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = TextStylesPanel::new("Styles", TextStyleKind::Paragraph, &[], Bind::bound(&mut selection))
+                .current(Some(1), true)
+                .target(true)
+                .four_button_footer(true)
+                .no_document(no_document)
+                .show(ui);
+        });
+        fixture.idle(10);
+        let buttons = fixture.by_role(Role::BUTTON);
+        assert_eq!(buttons.len(), 4);
+        for button in buttons {
+            assert_eq!(fixture.tree().is_disabled_key(button.node), no_document, "{:?}", fixture.tree().name_of(button.node));
+        }
+    }
 }

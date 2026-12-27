@@ -672,7 +672,8 @@ impl Overlay {
     }
 
     /// Fits a remembered resizable layer to its current limits and room for this pass, preserving the saved size so
-    /// the layer returns to its user-sized dimensions when the room grows again or a raised minimum drops.
+    /// the layer returns to its user-sized dimensions when the room grows again or a raised minimum drops. A layer
+    /// capped from its content that opted in and has no grips shows at its content's size instead.
     pub fn fit_saved_layer_size_to_room(mut self, on: bool) -> Overlay {
         self.fit_saved_layer_size_to_room = on;
         self
@@ -682,6 +683,13 @@ impl Overlay {
     /// keep (a resizable one, or one capped from its content).
     pub(crate) fn fits_saved_size_to_room(&self) -> bool {
         self.fit_saved_layer_size_to_room && matches!(self.fit, OverlayFit::Resizable | OverlayFit::ContentCapped(_))
+    }
+
+    /// Whether the layer shows at the size its content gives, not at one saved before: it opted into a saved size, is
+    /// capped from its content and has no grips (a `Dialog::new` that is `resizable(false)`), so the user could not change
+    /// the saved one. The saved size stays stored.
+    pub(crate) fn leaves_saved_size(&self) -> bool {
+        self.fit_saved_layer_size_to_room && matches!(self.fit, OverlayFit::ContentCapped(_)) && self.resize.edges == ResizeEdges::NONE
     }
 
     /// Places the layer at `rect` in its parent's space. The container reports the moves and resizes the user makes
