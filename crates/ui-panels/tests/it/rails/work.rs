@@ -22,6 +22,7 @@ use std::rc::Rc;
 struct Tips {
     on: bool,
     independent: bool,
+    delay: Option<f64>,
 }
 
 impl ToolTips<u8> for Tips {
@@ -36,14 +37,23 @@ impl ToolTips<u8> for Tips {
     fn independent_of_plain_tooltips(&self) -> bool {
         self.independent
     }
+
+    fn delay(&self) -> Option<f64> {
+        self.delay
+    }
 }
 
 /// A rail of two slots, Undo and Redo then Cut, with Undo's tip while `on` holds.
 fn rig(on: Rc<Cell<bool>>, independent: bool) -> Fixture {
+    rig_after(on, independent, None)
+}
+
+/// [`rig`] with Undo's tip after `delay`.
+fn rig_after(on: Rc<Cell<bool>>, independent: bool, delay: Option<f64>) -> Fixture {
     let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO])), ToolSlot::new(1, tools(&[CUT]))]);
     let last = Tracked::new(LastUsed::default());
     let mut fixture = Fixture::new(move |ui| {
-        let tips = Tips { on: on.get(), independent };
+        let tips = Tips { on: on.get(), independent, delay };
         ToolRail::new("Tools", &slots, &UNDO, &last).tips(&tips).show_rail(ui, |_, _| {});
     });
     fixture.settle();
@@ -111,6 +121,21 @@ fn only_opted_in_rich_rail_tips_show_while_plain_tooltips_are_off() {
         fixture.frame(vec![moved(cut.center())]);
         fixture.advance(DELAY).settle();
         assert_eq!(fixture.texts().iter().any(|run| run.text == plain), plain_tooltips, "an ordinary tool still follows the window preference");
+    }
+}
+
+/// storytold/photocraft#28434: tips independent of the plain tooltips may wait longer than those; the others wait as
+/// the plain tooltip they stand in for.
+#[trial]
+fn an_independent_rich_rail_tip_waits_for_the_hosts_delay() {
+    for independent in [false, true] {
+        let mut fixture = rig_after(Rc::new(Cell::new(true)), independent, Some(DELAY * 2.0));
+        let undo = fixture.by_label("Undo").expect("the Undo slot");
+        fixture.frame(vec![moved(undo.center())]);
+        fixture.advance(DELAY * 1.5).settle();
+        assert_eq!(fixture.texts().iter().any(|run| run.text == "Steps back one edit"), !independent, "the common delay is over, the host's is not");
+        fixture.advance(DELAY).settle();
+        assert!(fixture.texts().iter().any(|run| run.text == "Steps back one edit"), "the tip shows after the host's delay");
     }
 }
 
@@ -287,7 +312,7 @@ fn a_slot_that_replayed_a_press_elsewhere_still_takes_each_gesture() {
 
     let (mut context, selected, at) = rested();
     context.frame(vec![secondary(at, true)]).frame(vec![secondary(at, false)]).idle(3);
-    assert_eq!((selected.take(), open(&context)), (vec![], true), "a right click opens the flyout and selects nothing");
+    assert_eq!((selected.take(), open(&context)), (vec![UNDO], true), "a right click opens the flyout and selects the shown tool");
     context.click_at(BESIDE).idle(2);
     assert!(!open(&context), "a press elsewhere closes the open flyout");
 }
