@@ -3749,6 +3749,13 @@ Breaking (migrate as shown):
   apartment is kept.
 - Report WIA's reason when Windows refuses to open a scanner. A device still finishing a cancelled job
   now fails as `Busy`, which a caller can retry, instead of `Other`.
+- Wait out a busy or locked Windows scanner when it opens: `WindowsScanner::open_with_busy_wait` retries that
+  refusal for up to 30 seconds by default, `with_open_busy_wait` sets the wait for the reopen of `prepare` and
+  acquisition, and zero makes one attempt. Only the opening is retried, for WIA's busy and device-locked codes, and
+  only while the open operation has not started or has ended; a warming-up scanner, a failed status read, the
+  capability probes, configuration and submission are never retried, so no job is submitted twice. A busy refusal
+  in those steps names the step it came from. `prepare_until` takes a cancel callback, and an exhausted wait
+  returns the last busy refusal, never `Resting` or `Offline`.
 - Report Windows' own error code beside the kind: `ScanError::windows_code` and `WindowsScan::windows_code`.
   Windows can report a failure as an unspecified error with nothing scanned.
 - Add `SaneJob::acquire_in`, so an app chooses where `scanimage` writes its pages, as `WindowsJob::acquire_in`

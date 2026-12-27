@@ -1,4 +1,5 @@
 //! Installed WIA scanners, including USB devices, through Windows.Devices.Scanners.
+use std::cell::Cell;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -20,10 +21,22 @@ use windows::core::{HSTRING, Interface};
 use windows_future::{AsyncOperationProgressHandler, AsyncStatus};
 
 use crate::capabilities::Profile;
+use crate::guard::Attempt;
 use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, ScanEvent, Settings, Source, StopOutcome, guard};
 
 /// How long an operation may stay unstarted before it counts as refused.
 const START_WAIT: Duration = Duration::from_secs(10);
+/// How long one attempt to open a scanner may wait for Windows, when the budget of the open leaves that much.
+const OPEN_LIMIT: Duration = Duration::from_secs(10);
+/// How long a scanner is waited for to open again when its busy or locked refusal is retried, unless a caller says
+/// otherwise with [`WindowsScanner::with_open_busy_wait`] or [`WindowsScanner::open_with_busy_wait`].
+const DEFAULT_OPEN_BUSY_WAIT: Duration = Duration::from_secs(30);
+
+/// The steps a busy refusal can come from, named in its message ([`ScanError::at_stage`]).
+const OPENING: &str = "while opening the scanner";
+const PROBING: &str = "while reading the scanner's capabilities";
+const CONFIGURING: &str = "while configuring the scanner";
+const SUBMITTING: &str = "while submitting the scan job";
 
 /// Make the Windows Runtime ready on this thread, or say why Windows would not. A thread already in an apartment,
 /// the caller's own included, stays in it. A thread in none joins the process's multithreaded apartment, which
@@ -316,6 +329,8 @@ pub struct WindowsScanner {
     key: String,
     /// The stable WIA device key, shared by every open of this ID even after `with_device_id`.
     handle: String,
+    /// How long opening the scanner again may wait for a busy or locked refusal to clear: see [`Self::open_with_busy_wait`].
+    open_wait: Duration,
 }
 
 /// Only the scanner id crosses threads between inspection, preparation and acquisition.
@@ -376,14 +391,41 @@ fn opening_stop(cancelled: bool, now: Instant, deadline: Instant) -> Option<Scan
 }
 
 impl WindowsScanner {
+    /// Open the scanner `id`, which [`Self::open_with_busy_wait`] opens with the default wait of 30 seconds.
     pub fn open(id: &str, name: &str) -> Result<(Self, Capabilities), ScanError> {
         Self::open_until(id, name, || false)
     }
 
+    /// Open the scanner `id`, as [`Self::open`] does, but stop with `Cancelled` once `cancelled` returns true. The
+    /// open waits as [`Self::open_with_busy_wait`] does, with its default wait.
     pub fn open_until(id: &str, name: &str, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), ScanError> {
-        let scanner = Self { id: id.to_owned(), key: format!("windows:{id}"), handle: format!("windows:{id}") };
+        Self::open_with_busy_wait(id, name, DEFAULT_OPEN_BUSY_WAIT, cancelled)
+    }
+
+    /// Open the scanner `id` and read its capabilities, waiting up to `wait` for a refusal that Windows says is busy
+    /// or locked to clear: a device still finishing a cancelled job refuses that way for a few seconds. Such a refusal
+    /// is tried again after a pause that grows from 250 ms to 2 s. The wait is one budget, counted from before the
+    /// first attempt; each attempt's own opening limit of 10 seconds is cut to the budget left, and no attempt starts
+    /// once the budget is spent. A zero `wait` makes one ordinary attempt and no retry. The scanner returned keeps
+    /// `wait` for [`Self::prepare`] and acquisition, which reopen it.
+    ///
+    /// Only the opening is retried, and only for WIA's busy and device-locked codes, and only when the open operation
+    /// had not started or had already ended. These are final, with no second attempt: a failure while Windows' status
+    /// is read, since the operation may still run; a scanner warming up (WIA's warming-up code); any other refusal.
+    /// A refusal of the scanner's settings held in this process is final too, as it is before any open. The capability
+    /// probes are not retried: they write settings and put them back, so an interrupted probe may leave one changed. A
+    /// probe's busy refusal names the stage it came from.
+    ///
+    /// `cancelled` is checked before each attempt, during each pause (at least every 50 ms) and after an open that
+    /// just succeeded, so the call returns `Cancelled` promptly. Cancellation and the timeout are cooperative: a
+    /// driver call that cannot be interrupted is not a hard wall-clock limit. When the budget runs out while an attempt
+    /// is pending, that attempt is cancelled, and the answer is the last busy refusal with the time waited, or the
+    /// opening timeout when no busy refusal came first. An exhausted busy wait is never reported as `Resting` or
+    /// `Offline`, and it does not touch the device's rest: a rest protects jobs, and this open sends none.
+    pub fn open_with_busy_wait(id: &str, name: &str, wait: Duration, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), ScanError> {
+        let scanner = Self { id: id.to_owned(), key: format!("windows:{id}"), handle: format!("windows:{id}"), open_wait: wait };
         let _hold = settings_hold(&scanner.key, &scanner.handle)?;
-        let device = OpenDevice::open(id, &cancelled)?;
+        let device = OpenDevice::open_within(id, wait, &cancelled)?;
         let mut probes = Vec::new();
         for mode in [Source::Glass, Source::Feeder, Source::Duplex] {
             if cancelled() {
@@ -396,33 +438,84 @@ impl WindowsScanner {
         }
         let profiles = surviving(probes).map_err(|fault| match fault {
             // A driver fault, such as the device being busy with another program's job, is no proof it supports nothing.
-            Some(fault) => describe(&fault),
+            Some(fault) => describe(&fault).at_stage(PROBING),
             None => ScanError::new(ErrorKind::Unsupported, "The Windows scanner driver did not offer a supported image format and scan area."),
         })?;
         Ok((scanner, Capabilities { model: name.to_owned(), profiles }))
     }
+
+    /// Give the scanner the wait that [`Self::prepare`] and acquisition use to reopen it when it is busy or locked:
+    /// see [`Self::open_with_busy_wait`]. Zero makes those reopens one attempt each, with no retry.
+    pub fn with_open_busy_wait(mut self, wait: Duration) -> Self {
+        self.open_wait = wait;
+        self
+    }
+}
+
+/// The longest one open attempt may wait: the opening limit, cut to the budget left when that is shorter.
+fn attempt_limit(budget: Option<Duration>) -> Duration {
+    budget.map_or(OPEN_LIMIT, |left| left.min(OPEN_LIMIT))
+}
+
+/// Whether `error` is a refusal to open that another try may get past: WIA's busy and device-locked codes only. A
+/// scanner warming up, and every other code, is final.
+fn busy_refusal(error: &windows::core::Error) -> bool {
+    use windows::Win32::Devices::ImageAcquisition::{WIA_ERROR_BUSY, WIA_ERROR_DEVICE_LOCKED};
+    matches!(error.code(), WIA_ERROR_BUSY | WIA_ERROR_DEVICE_LOCKED)
+}
+
+/// An open attempt's refusal, named as an opening one, and retried only when [`busy_refusal`] says so.
+fn refused_opening<T>(error: &windows::core::Error) -> Attempt<T> {
+    let described = describe(error).at_stage(OPENING);
+    if busy_refusal(error) { Attempt::Busy(described) } else { Attempt::Final(described) }
 }
 
 impl OpenDevice {
-    fn open(id: &str, cancelled: &impl Fn() -> bool) -> Result<Self, ScanError> {
-        if cancelled() {
-            return Err(ScanError::cancelled());
+    /// Open the device `id`, trying again for a busy or locked refusal within `wait`: see [`WindowsScanner::open_with_busy_wait`].
+    fn open_within(id: &str, wait: Duration, cancelled: &dyn Fn() -> bool) -> Result<Self, ScanError> {
+        guard::retry_busy(wait, cancelled, &Instant::now, &std::thread::sleep, |budget| Self::open_attempt(id, cancelled, budget))
+    }
+
+    /// One attempt at opening the device, given the budget left when there is one. Its operation is cancelled if it is
+    /// still pending when the budget runs out, which makes the attempt [`Attempt::Expired`].
+    fn open_attempt(id: &str, cancelled: &dyn Fn() -> bool, budget: Option<Duration>) -> Attempt<Self> {
+        if let Err(error) = runtime() {
+            return Attempt::Final(describe(&error).at_stage(OPENING));
         }
-        runtime().map_err(|e| describe(&e))?;
-        let op = ImageScanner::FromIdAsync(&HSTRING::from(id)).map_err(|e| describe(&e))?;
-        let requested = Instant::now();
-        let deadline = requested + Duration::from_secs(10);
-        await_start(
+        // A refusal to start the operation means it never started, so another try cannot open the device twice.
+        let op = match ImageScanner::FromIdAsync(&HSTRING::from(id)) {
+            Ok(op) => op,
+            Err(error) => return refused_opening(&error),
+        };
+        let limit = attempt_limit(budget);
+        let deadline = Instant::now() + limit;
+        let stopped_by = Cell::new(None);
+        let started = await_start(
             || op.Status(),
-            || opening_stop(cancelled(), Instant::now(), deadline),
+            || {
+                let stop = opening_stop(cancelled(), Instant::now(), deadline);
+                stopped_by.set(stop.as_ref().map(ScanError::kind));
+                stop
+            },
             || {
                 let _ = op.Cancel();
             },
             Duration::from_millis(40),
-        )?;
-        // A device still finishing a cancelled job refuses with WIA's busy code: say so, so the caller can retry.
-        let device = op.GetResults().map_err(|e| describe(&e))?;
-        Ok(Self { device })
+        );
+        if let Err(error) = started {
+            return match stopped_by.get() {
+                // The budget ran out while the operation was pending, and it was cancelled: the last busy refusal stands.
+                Some(ErrorKind::Offline) if budget.is_some_and(|left| left <= OPEN_LIMIT) => Attempt::Expired(error),
+                Some(_) => Attempt::Final(error),
+                // Windows failed while its status was read, so the operation may still be running: no second attempt.
+                None => Attempt::Final(error.at_stage(OPENING)),
+            };
+        }
+        // The operation has ended, so a busy refusal to get its result is final for this operation and may be tried again.
+        match op.GetResults() {
+            Ok(device) => Attempt::Done(Self { device }),
+            Err(error) => refused_opening(&error),
+        }
     }
 
     fn config(&self, source: Source) -> windows::core::Result<IImageScannerSourceConfiguration> {
@@ -607,19 +700,36 @@ impl WindowsScanner {
         self
     }
 
-    /// Configure before submitting, so another transport can supply a setting the driver refuses.
+    /// Configure before submitting, so another transport can supply a setting the driver refuses. This is
+    /// [`Self::prepare_until`] that is never cancelled.
     pub fn prepare(&self, settings: Settings) -> Result<WindowsJob, ScanError> {
+        self.prepare_until(settings, || false)
+    }
+
+    /// Reopen the scanner and configure it for `settings`, as [`Self::prepare`] does, but stop with `Cancelled` once
+    /// `cancelled` returns true. The reopen waits for a busy or locked refusal as [`Self::open_with_busy_wait`] does,
+    /// with this scanner's wait. The configuration is not retried: it is a set of writes, and one interrupted part way
+    /// is not known to be safe to repeat. A busy refusal while configuring names that stage. `cancelled` is checked
+    /// before each part of the configuration.
+    ///
+    /// Success means the scanner's settings are in place, not that a job may be submitted now: a later acquisition may
+    /// still refuse with `Resting` or `CheckRequired`. The settings are changed under the device's hold, which an
+    /// open or prepare takes even while the device rests, so it neither starts nor clears a rest.
+    pub fn prepare_until(&self, settings: Settings, cancelled: impl Fn() -> bool) -> Result<WindowsJob, ScanError> {
         // Settings can affect the same physical scanner through a new handle. Exclude running jobs
         // while probing the driver. The hold ends here, not with the job returned.
         let _hold = settings_hold(&self.key, &self.handle)?;
-        let device = OpenDevice::open(&self.id, &|| false)?;
+        let device = OpenDevice::open_within(&self.id, self.open_wait, &cancelled)?;
         // Either source may scan an automatic job, so the driver must take these settings on both.
         let sources = match settings.source.feeder_part() {
             Some(feeder) => vec![feeder, Source::Glass],
             None => vec![settings.source],
         };
         for source in sources {
-            device.configure(settings.with_source(source))?;
+            if cancelled() {
+                return Err(ScanError::cancelled());
+            }
+            device.configure(settings.with_source(source)).map_err(|e| e.at_stage(CONFIGURING))?;
         }
         Ok(WindowsJob { scanner: self.clone(), settings })
     }
@@ -1982,6 +2092,11 @@ impl WindowsJob {
     /// Windows writes directly into it and can keep writing after cancellation.
     /// The returned data limits do not enforce a disk quota. Keep the directory
     /// available until Windows confirms the job ended.
+    ///
+    /// The reopen before the job waits for a busy or locked refusal within the scanner's open wait, as
+    /// [`WindowsScanner::with_open_busy_wait`] describes. Configuration and submission are never retried: a busy
+    /// refusal there ends the scan and names its stage, and a job is never submitted twice. `cancelled` is checked
+    /// before the reopen, during its waits, and before the job is submitted.
     pub fn acquire_in(self, spool_root: &Path, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent)) -> Result<WindowsScan, ScanError> {
         if cancelled() {
             return Err(ScanError::cancelled());
@@ -1992,7 +2107,8 @@ impl WindowsJob {
         // Until a job is submitted, the lease ends without starting the device's rest. A feeder job's submission is
         // kept when an automatic scan goes on to the glass.
         let mut lease = Some(job_hold(&self.scanner.key, &self.scanner.handle)?);
-        let device = OpenDevice::open(&self.scanner.id, &cancelled)?;
+        // The lease is held through the reopen and its waits, so no other job reaches the device meanwhile.
+        let device = OpenDevice::open_within(&self.scanner.id, self.scanner.open_wait, &cancelled)?;
         // Windows says the feeder is empty only once asked to scan it.
         let mut cleanup = Vec::new();
         let mut result = crate::capabilities::feeder_then_glass(self.settings.source, |source| {
@@ -2038,7 +2154,7 @@ impl OpenDevice {
             return Err(ScanError::cancelled());
         }
         let root = pages.canonicalize().map_err(|e| e.to_string())?;
-        let (source, format, dpi) = self.configure(settings)?;
+        let (source, format, dpi) = self.configure(settings).map_err(|e| e.at_stage(CONFIGURING))?;
         let deskew = Deskew::unavailable_for(source == ImageScannerScanSource::Feeder);
         let mut scan = WindowsScan {
             files: Vec::new(),
@@ -2053,7 +2169,7 @@ impl OpenDevice {
             counted: false,
             unread: Vec::new(),
         };
-        let job = submit(cancelled, lease, || self.device.ScanFilesToFolderAsync(source, &storage).map_err(|e| describe(&e)))?;
+        let job = submit(cancelled, lease, || self.device.ScanFilesToFolderAsync(source, &storage).map_err(|e| describe(&e).at_stage(SUBMITTING)))?;
         let requested = Instant::now();
         // This callback counts completed files, not percent. Some drivers only produce one multipage file.
         let files = Arc::new(AtomicU32::new(0));
@@ -4648,5 +4764,46 @@ mod tests {
         assert_eq!(first_completed(listing(MOST_FILES + 1), over).len(), MOST_FILES);
         // The same count with one more file, unfinished, from that moment: which is unknown, so none is kept.
         assert!(first_completed(listing(MOST_FILES + 2), over).is_empty());
+    }
+
+    #[test]
+    fn only_the_busy_and_locked_codes_are_tried_again_when_opening() {
+        use windows::Win32::Devices::ImageAcquisition::{WIA_ERROR_BUSY, WIA_ERROR_DEVICE_LOCKED, WIA_ERROR_OFFLINE, WIA_ERROR_WARMING_UP};
+        assert!(busy_refusal(&windows::core::Error::from(WIA_ERROR_BUSY)));
+        assert!(busy_refusal(&windows::core::Error::from(WIA_ERROR_DEVICE_LOCKED)));
+        assert!(!busy_refusal(&windows::core::Error::from(WIA_ERROR_WARMING_UP)), "a scanner warming up was tried again");
+        assert!(!busy_refusal(&windows::core::Error::from(WIA_ERROR_OFFLINE)));
+        assert!(!busy_refusal(&refused("Another refusal.")));
+    }
+
+    #[test]
+    fn an_opening_refusal_is_retried_only_when_busy_and_names_its_stage() {
+        use windows::Win32::Devices::ImageAcquisition::{WIA_ERROR_BUSY, WIA_ERROR_WARMING_UP};
+        let busy = refused_opening::<()>(&windows::core::Error::from(WIA_ERROR_BUSY));
+        let Attempt::Busy(busy) = busy else { panic!("a busy opening was not retried") };
+        assert_eq!((busy.kind(), busy.windows_code()), (ErrorKind::Busy, Some(WIA_ERROR_BUSY.0)));
+        assert!(busy.message().contains(OPENING), "{}", busy.message());
+        let warming = refused_opening::<()>(&windows::core::Error::from(WIA_ERROR_WARMING_UP));
+        let Attempt::Final(warming) = warming else { panic!("a warming-up scanner was tried again") };
+        assert_eq!(warming.windows_code(), Some(WIA_ERROR_WARMING_UP.0));
+        assert!(warming.message().contains(OPENING));
+    }
+
+    #[test]
+    fn a_busy_refusal_at_a_later_stage_keeps_its_code_and_names_the_stage() {
+        use windows::Win32::Devices::ImageAcquisition::WIA_ERROR_BUSY;
+        for stage in [PROBING, CONFIGURING, SUBMITTING] {
+            let staged = describe(&windows::core::Error::from(WIA_ERROR_BUSY)).at_stage(stage);
+            assert_eq!((staged.kind(), staged.windows_code()), (ErrorKind::Busy, Some(WIA_ERROR_BUSY.0)));
+            assert!(staged.message().contains(stage), "{}", staged.message());
+        }
+    }
+
+    #[test]
+    fn the_open_attempt_is_cut_to_the_budget_left_and_never_longer_than_its_limit() {
+        assert!(attempt_limit(None) <= OPEN_LIMIT, "an unbudgeted attempt waits longer than the opening limit");
+        let short = Duration::from_millis(400);
+        assert!(attempt_limit(Some(short)) <= short, "an attempt waited past the budget left");
+        assert!(attempt_limit(Some(Duration::from_secs(3600))) <= OPEN_LIMIT);
     }
 }

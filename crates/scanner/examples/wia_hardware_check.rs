@@ -636,8 +636,9 @@ mod check {
 
     /// Whether the device opens again after the scans. Called only once the scans' folders are released.
     fn reopens(id: &str, name: &str) -> Check {
+        let started = Instant::now();
         match WindowsScanner::open(id, name) {
-            Ok(_) => Check::new(REOPEN, Verdict::Pass, "the device opens again"),
+            Ok(_) => Check::new(REOPEN, Verdict::Pass, format!("the device opens again after {:.1} seconds", started.elapsed().as_secs_f64())),
             Err(error) => Check::new(REOPEN, Verdict::Fail, format!("the device did not open again: {error}")),
         }
     }

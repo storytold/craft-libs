@@ -70,6 +70,20 @@ process. A folder left to be removed once its driver stops, which then cannot be
   A failure Windows reported carries its code in `ScanError::windows_code` (and `WindowsScan::windows_code`
   when pages survived). Windows can report a failure as an unspecified error (`0x80004005`) with nothing
   scanned: ask the user to check the sheets and offer a retry rather than treating it as final.
+  Opening a scanner that Windows refuses as busy or locked, such as one still finishing a cancelled job, is tried
+  again for up to 30 seconds by default. `WindowsScanner::open_with_busy_wait` takes that wait, and
+  `with_open_busy_wait` gives it to the reopen that `prepare` and acquisition make; zero makes one attempt and no
+  retry. The pauses grow from 250 ms to 2 s. The wait is one budget counted from before the first attempt, and
+  each attempt's own 10-second limit is cut to the budget left, so no attempt starts after the budget is spent. When
+  it runs out, the last busy refusal is returned with the time waited, keeping its kind and Windows code; it is never
+  reported as `Resting` or `Offline`. Cancellation is checked before each attempt, during each pause (at least every
+  50 ms) and after an open that just succeeded, and `open_until` and `prepare_until` return `Cancelled` promptly.
+  Cancellation and the timeout are cooperative: a driver call that cannot be interrupted is not a hard wall-clock
+  limit. Only the opening is retried, and only for the busy and device-locked codes, and only while the open operation
+  has not started or has ended. A warming-up scanner returns at once. The capability probes, configuration,
+  submission and transfer are never retried, so no job is submitted twice; a busy refusal in those steps names the
+  step, such as "while configuring the scanner". Opening a scanner, or preparing it, does not start or clear a rest,
+  and success is not permission to submit: a later acquisition may still refuse with `Resting` or `CheckRequired`.
   `WindowsJob::acquire` creates a unique folder under the process temporary directory.
   `WindowsJob::acquire_in` lets an app choose an existing parent directory, for example one
   with an independently enforced storage quota. Keep it available until the driver stops.
