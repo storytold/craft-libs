@@ -153,9 +153,9 @@ pub(crate) struct Refresh {
 #[derive(Default)]
 struct RefreshState {
     running: bool,
-    /// See [`Refresh::store_waited`].
+    /// See [`Refresh::tell_store_wait`].
     #[cfg(test)]
-    waited: bool,
+    on_store_wait: Option<std::sync::mpsc::Sender<()>>,
     /// When the last full rescan started; the first activation counts the first scan as one.
     /// Not taken at construction: `Instant::now` panics on wasm.
     last_full: Option<Instant>,
@@ -233,8 +233,10 @@ impl Refresh {
         loop {
             let idle = self.idle.wait_while(lock(&self.state), |state| {
                 #[cfg(test)]
+                if state.running
+                    && let Some(waits) = state.on_store_wait.take()
                 {
-                    state.waited |= state.running;
+                    let _ = waits.send(());
                 }
                 state.running
             });
@@ -257,10 +259,10 @@ impl Refresh {
         self.changed_since(before);
     }
 
-    /// Whether [`Refresh::reload_store`] has waited for a rescan to end.
+    /// Tells `waits` once, when [`Refresh::reload_store`] waits for a rescan to end.
     #[cfg(test)]
-    pub(crate) fn store_waited(&self) -> bool {
-        lock(&self.state).waited
+    pub(crate) fn tell_store_wait(&self, waits: std::sync::mpsc::Sender<()>) {
+        lock(&self.state).on_store_wait = Some(waits);
     }
 
     /// [`rescan_now`] at `now` (`None` on wasm, which has no clock).

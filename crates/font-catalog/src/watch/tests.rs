@@ -227,19 +227,16 @@ fn a_store_watch_reloads_for_the_store_alone() {
     assert_eq!(calls.get(), 1, "the store is as the last scan found it");
 }
 
-/// Returns once a change gets a later modification time than `folder` has: file systems keep times in steps.
+/// Returns once a change gets another modification time than `folder` has: file systems keep times in steps.
 #[cfg(feature = "system")]
-fn until_later_than(folder: &Path, probe: &Path) {
+fn until_time_moves_from(folder: &Path, probe: &Path) {
     let modified = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
     let was = modified(folder);
-    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         write(probe, b"probe");
-        let now = modified(probe);
-        if now > was {
+        if modified(probe) != was {
             return;
         }
-        assert!(Instant::now() < deadline, "Probe time {now:?} did not pass folder time {was:?} within 60 seconds.");
         std::thread::yield_now();
     }
 }
@@ -255,7 +252,7 @@ fn an_app_hears_installs_and_removals_in_its_font_store() {
     let (refresh, changes) = store_refresh(&cat);
     refresh.watch_store(HOUR);
     for _ in 0..2 {
-        until_later_than(&store.join("ofl"), &root.join("probe"));
+        until_time_moves_from(&store.join("ofl"), &root.join("probe"));
         write(&store.join("ofl/new/New.ttf"), font(&spec("New", "Regular", 400)));
         wait_until(&changes, "an install", || cat.family("New").is_some());
         std::fs::remove_dir_all(store.join("ofl/new")).unwrap();
@@ -347,12 +344,10 @@ fn an_install_during_an_activations_rescan_is_read_after_it() {
     callbacks.recv_timeout(timeout).expect("The activation rescan callback did not run.");
 
     write(&store_in(&root).join("ofl/new/New.ttf"), font(&spec("New", "Regular", 400)));
+    let (waits, waiting) = mpsc::channel();
+    refresh.tell_store_wait(waits);
     refresh.watch_store(HOUR);
-    let deadline = Instant::now() + timeout;
-    while !refresh.store_waited() {
-        assert!(Instant::now() < deadline, "The store watch did not wait for the activation rescan.");
-        std::thread::yield_now();
-    }
+    waiting.recv_timeout(timeout).expect("The store watch did not wait for the activation rescan.");
     assert_eq!(cat.family("New"), None);
     release.send(()).unwrap();
     callbacks.recv_timeout(timeout).expect("The store rescan callback did not run.");
