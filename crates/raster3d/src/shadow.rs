@@ -156,25 +156,40 @@ fn light_poly(s: &Scene, m: &ShadowMap, ids: [usize; 3]) -> Vec<LightCorner> {
                 let (from_b, k) = f32_crossing(da, db);
                 let (p, q) = if from_b { (b, a) } else { (a, b) };
                 // `y - x` can overflow f32 between far-apart finite corners. An overflowing x or y
-                // position difference selects the f64 fraction from the original depths for both
-                // position and UVs. Otherwise each component whose own difference overflows is
+                // position difference selects a symmetric f64 crossing for both position and UVs. Otherwise each component whose own difference overflows is
                 // taken in f64 with the f32 fraction.
                 let overflows = |x: f32, y: f32| x.is_finite() && y.is_finite() && !(y - x).is_finite();
                 let (pa, pb) = ((p.0[0], q.0[0]), (p.0[1], q.0[1]));
                 let (ua, ub) = ((p.1[0], q.1[0]), (p.1[1], q.1[1]));
                 let wide_pos = overflows(pa.0, pa.1) || overflows(pb.0, pb.1);
-                let (dp, dq) = (f64::from(p.0[2]) - f64::from(NEAR), f64::from(q.0[2]) - f64::from(NEAR));
-                let k64 = if wide_pos { dp / (dp - dq) } else { f64::from(k) };
-                let lerp = |wide: bool, x: f32, y: f32| {
-                    if (wide || overflows(x, y)) && x.is_finite() && y.is_finite() {
-                        (f64::from(x) + (f64::from(y) - f64::from(x)) * k64) as f32
+                let (pz, qz) = (f64::from(p.0[2]), f64::from(q.0[2]));
+                let distance = |z: f64| {
+                    let plane = f64::from(NEAR);
+                    let high = z - plane;
+                    let borrowed = z - high;
+                    (high, (z - (high + borrowed)) + (borrowed - plane))
+                };
+                let lerp = |x: f32, y: f32| {
+                    if wide_pos && x.is_finite() && y.is_finite() {
+                        let (x, y) = (f64::from(x), f64::from(y));
+                        // Weight each value by the other endpoint's distance. Keep the rounding
+                        // remainders of both distances and products for cancellation on wide edges.
+                        // An endpoint on the plane has exactly zero distance. Reversing the edge
+                        // flips both signs, giving the same crossing in either direction.
+                        let ((ph, pl), (qh, ql)) = (distance(pz), distance(qz));
+                        let (a, b) = (x * qh, y * ph);
+                        let products = x.mul_add(qh, -a) - y.mul_add(ph, -b);
+                        let distances = x * ql - y * pl;
+                        ((a - b + (products + distances)) / (qz - pz)) as f32
+                    } else if overflows(x, y) {
+                        (f64::from(x) + (f64::from(y) - f64::from(x)) * f64::from(k)) as f32
                     } else {
                         x + (y - x) * k
                     }
                 };
                 // The crossing lies on the near plane; its depth is set to it, since the lerp of
                 // far-apart depths can round to 0 or below.
-                out.push(([lerp(wide_pos, pa.0, pa.1), lerp(wide_pos, pb.0, pb.1), NEAR], [lerp(wide_pos, ua.0, ua.1), lerp(wide_pos, ub.0, ub.1)]));
+                out.push(([lerp(pa.0, pa.1), lerp(pb.0, pb.1), NEAR], [lerp(ua.0, ua.1), lerp(ub.0, ub.1)]));
             }
         }
         poly = out;
@@ -806,6 +821,39 @@ mod tests {
         let t = (f64::from(NEAR) - f64::from(a[2])) / (f64::from(b[2]) - f64::from(a[2]));
         let x = f64::from(a[0]) + (f64::from(b[0]) - f64::from(a[0])) * t;
         assert!(poly.iter().any(|(p, _)| (f64::from(p[0]) - x).abs() <= x.abs() * 1e-6 && p[2] == NEAR), "{poly:?}");
+    }
+
+    #[test]
+    fn an_extremely_wide_crossing_keeps_the_same_coverage_in_both_windings() {
+        let span = 3e38_f32;
+        let depth = (1_u64 << 44) as f32;
+        let v = |pos| Vertex { pos, ..Vertex::default() };
+        let s =
+            Scene { vertices: vec![v([-span, NEAR / 2.0, -depth]), v([span, NEAR / 2.0, depth]), v([0.0, 3.0 * NEAR, NEAR])], ..Scene::default() };
+        let crossing = |winding| {
+            light_poly(&s, &identity_map(), winding)
+                .into_iter()
+                .find(|(p, _)| p[2] == NEAR && p[1] == NEAR / 2.0)
+                .expect("the wide edge crosses the plane")
+                .0
+        };
+        let forward = crossing([0, 1, 2]);
+        let back = crossing([1, 0, 2]);
+        assert_eq!(forward, back, "reversing the winding preserves the clipping boundary");
+        let expected = f64::from(span) * f64::from(NEAR) / f64::from(depth);
+        assert!((f64::from(forward[0]) - expected).abs() <= expected.abs() * 1e-6, "{forward:?} should cross at {expected}");
+    }
+
+    #[test]
+    fn a_wide_edge_on_the_near_plane_keeps_its_endpoint() {
+        let on = [-3e38, 1.0, NEAR];
+        let v = |pos| Vertex { pos, ..Vertex::default() };
+        let s = Scene { vertices: vec![v(on), v([3e38, 3e38, 0.0]), v([3e38, 1.0, 2.0 * NEAR])], ..Scene::default() };
+        for winding in [[0, 1, 2], [1, 0, 2]] {
+            let poly = light_poly(&s, &identity_map(), winding);
+            let endpoint: Vec<_> = poly.iter().map(|(p, _)| *p).filter(|p| p[0] == on[0]).collect();
+            assert_eq!(endpoint, [on, on], "the clipped edge lands on the original endpoint");
+        }
     }
 
     #[test]

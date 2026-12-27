@@ -127,11 +127,17 @@ pub struct EditPath {
     /// The layer colour its outline, anchors and handles are drawn in (DesignCraft, VectorCraft);
     /// the overlay's line colour without one.
     pub color: Option<Srgba>,
-    /// Whether the path takes copies of its subpaths: Direct Selection's ⌥ drag on a segment drags a copy of the
-    /// subpath ([`PathEdit::DuplicateSubpath`]) instead of the subpath itself. The host turns it off for a path
-    /// whose subpaths are not copied that way (PhotoCraft: the pen draft and Type Paths, where the drag moves the
-    /// subpath).
+    /// Whether the path takes copies of its subpaths: an ⌥ drag on a segment (Direct Selection's, and Convert Point's
+    /// with [`alt_takes_subpath`](super::BezierOverlay::alt_takes_subpath)) drags a copy of the subpath
+    /// ([`PathEdit::DuplicateSubpath`]) instead of the subpath itself. The host turns it off for a path whose subpaths
+    /// are not copied that way (PhotoCraft: the pen draft and Type Paths, where Direct Selection's drag moves the
+    /// subpath and Convert Point's does nothing). It also allows the ⌥ drag from an anchor under Add Anchor and Delete
+    /// Anchor, which does nothing without it.
     pub copies: bool,
+    /// Whether Direct Selection with only the command modifier (Command on macOS, Ctrl elsewhere)
+    /// selects and drags the pressed subpath ([`PathEdit::MoveSubpath`]). Off by default; the host enables it only for eligible
+    /// paths, independently of the modifiers of later passes of the same press.
+    pub command_selects_subpath: bool,
 }
 
 impl Default for EditPath {
@@ -143,13 +149,21 @@ impl Default for EditPath {
 impl EditPath {
     /// The path the host keys `key`, made of `subpaths`, in the overlay's colour, taking copies of its subpaths.
     pub fn new(key: u64, subpaths: Vec<EditSubpath>) -> Self {
-        Self { key, subpaths, color: None, copies: true }
+        Self { key, subpaths, color: None, copies: true, command_selects_subpath: false }
     }
 
     /// The path taking copies of its subpaths ([`copies`](Self::copies)) or not.
     #[must_use]
     pub fn copies(mut self, copies: bool) -> Self {
         self.copies = copies;
+        self
+    }
+
+    /// The path allowing Direct Selection's command-only whole-subpath press or keeping its
+    /// ordinary anchor/segment press. The host can leave hidden or otherwise ineligible paths off.
+    #[must_use]
+    pub fn command_selects_subpath(mut self, on: bool) -> Self {
+        self.command_selects_subpath = on;
         self
     }
 
@@ -373,6 +387,17 @@ pub enum PathEdit {
         /// The move, in document units.
         by: Vec2,
     },
+    /// Move every anchor and handle of exactly one subpath, leaving the other subpaths alone.
+    /// This explicit receipt distinguishes a temporary whole-subpath drag from an anchor move.
+    #[non_exhaustive]
+    MoveSubpath {
+        /// The path's host key.
+        path: u64,
+        /// The subpath moved.
+        subpath: usize,
+        /// The move, in document units.
+        by: Vec2,
+    },
     /// Move a direction handle to `to`. A smooth knot keeps its other handle collinear, unless
     /// `alone`, which also makes the knot a corner (the host's rule).
     #[non_exhaustive]
@@ -400,17 +425,28 @@ pub enum PathEdit {
         t: f64,
         /// How far the point at `t` moves, in document units.
         by: Vec2,
+        /// Change only the lengths of the two facing handles along their own lines, whatever `t` is; a handle can pass
+        /// through its anchor and a retracted one stays retracted. Straight segments keep the ordinary bend. False for
+        /// the [`bend_segment`](Self::bend_segment) constructor.
+        constrain: bool,
     },
     /// Convert Point: `None` makes a corner with retracted handles; `Some(out)` a smooth point
-    /// whose out handle is at `out` and whose in handle mirrors it.
+    /// whose out handle is at `out` and whose in handle mirrors it; `Some(out)` with `alone` moves
+    /// only the out handle, the in handle stays where it is and the knot is not smooth (the ⌥
+    /// press of Convert Point on a corner anchor, PhotoCraft #12740). `by` moves the anchor and both handles first (Space
+    /// held during the drag); `out` is an absolute position, including that move.
     #[non_exhaustive]
     Convert {
         /// The path's host key.
         path: u64,
         /// The converted anchor.
         knot: KnotRef,
-        /// The out handle of the smooth point, or `None` for a corner.
+        /// The move of the anchor with its handles, in document units.
+        by: Vec2,
+        /// The out handle of the converted point, or `None` for a corner.
         out: Option<Point>,
+        /// Whether the in handle only moves by `by` instead of mirroring `out` (⌥ held at the press).
+        alone: bool,
     },
     /// The Curvature tool's drag of anchors: move them with their handles by `by` (the whole move
     /// from the press), then reflow every subpath they are on ([`EditSubpath::reflow`]).
@@ -422,6 +458,9 @@ pub enum PathEdit {
         anchors: Vec<KnotRef>,
         /// The move from the press, in document units.
         by: Vec2,
+        /// Whether the smooth ones become corners with retracted handles before the reflow (⌥ alone held at the
+        /// press). A host that applies the edit itself has to do the same, or they stay smooth.
+        corner: bool,
     },
     /// The Curvature tool's press on a segment: insert a smooth anchor into the segment leaving
     /// `segment` at `t` ([`EditSubpath::insert_at`], `t` in
@@ -469,7 +508,7 @@ pub enum PathEdit {
         /// The new anchor's in handle once Alt broke the pair; `None` mirrors `out`.
         in_ctrl: Option<Point>,
     },
-    /// The Curvature tool's double-click or Enter on an anchor: a smooth knot becomes a corner
+    /// The Curvature tool's double-click, click with ⌥ alone, or Enter on an anchor: a smooth knot becomes a corner
     /// with retracted handles and a corner becomes smooth, then the subpath reflows.
     #[non_exhaustive]
     ToggleCurvature {
@@ -478,8 +517,9 @@ pub enum PathEdit {
         /// The toggled anchor.
         knot: KnotRef,
     },
-    /// Direct Selection's ⌥ drag on a segment: a copy of subpath `subpath` goes last in the path and moves, with
-    /// its handles, by `by`; the source stays. Photoshop names the step "Drag Path".
+    /// An ⌥ drag on a segment, or on an anchor under Add Anchor or Delete Anchor: a copy of subpath `subpath` goes last
+    /// in the path and moves, with its handles, by `by`; the source stays. The reference application names the step
+    /// "Drag Path" for a segment and "Duplicate Paths" for an anchor (`grabbed`).
     #[non_exhaustive]
     DuplicateSubpath {
         /// The path's host key.
@@ -488,6 +528,8 @@ pub enum PathEdit {
         subpath: usize,
         /// The copy's move, in document units.
         by: Vec2,
+        /// The anchor of the source the drag began on; `None` for a drag on a segment.
+        grabbed: Option<KnotRef>,
     },
 }
 
@@ -516,6 +558,11 @@ impl PathEdit {
         PathEdit::MoveAnchors { path, anchors, by }
     }
 
+    /// Move a subpath, including every anchor and handle, without changing its siblings.
+    pub fn move_subpath(path: u64, subpath: usize, by: Vec2) -> Self {
+        PathEdit::MoveSubpath { path, subpath, by }
+    }
+
     /// Moves the `side` handle of `knot` to `to`; `alone` keeps the other handle where it is.
     pub fn move_handle(path: u64, knot: KnotRef, side: HandleSide, to: Point, alone: bool) -> Self {
         PathEdit::MoveHandle { path, knot, side, to, alone }
@@ -523,17 +570,36 @@ impl PathEdit {
 
     /// Bends the segment leaving `segment` so its point at `t` moves by `by`.
     pub fn bend_segment(path: u64, segment: KnotRef, t: f64, by: Vec2) -> Self {
-        PathEdit::BendSegment { path, segment, t, by }
+        PathEdit::BendSegment { path, segment, t, by, constrain: false }
     }
 
-    /// Converts `knot` to a corner (`out` is `None`) or to a smooth point whose out handle is at `out`.
-    pub fn convert(path: u64, knot: KnotRef, out: Option<Point>) -> Self {
-        PathEdit::Convert { path, knot, out }
+    /// Bend a curved segment by changing only the lengths of its two facing handles along their own lines; a drag can
+    /// take a handle through its anchor to the other side. Anchors, opposite handles and smooth flags stay unchanged,
+    /// and `t` makes no difference. A straight segment moves as with [`bend_segment`](Self::bend_segment).
+    pub fn bend_segment_constrained(path: u64, segment: KnotRef, t: f64, by: Vec2) -> Self {
+        PathEdit::BendSegment { path, segment, t, by, constrain: true }
+    }
+
+    /// Converts `knot` to a corner (`out` is `None`) or to a smooth point whose out handle is at `out`;
+    /// `alone` keeps the in handle where it is instead of mirroring `out`.
+    pub fn convert(path: u64, knot: KnotRef, out: Option<Point>, alone: bool) -> Self {
+        Self::convert_moved(path, knot, Vec2::ZERO, out, alone)
+    }
+
+    /// [`convert`](Self::convert) with the anchor moved by `by`, its handles with it, before its handles are set.
+    /// `out` is an absolute document position; hosts applying edits themselves must apply `by` first.
+    pub fn convert_moved(path: u64, knot: KnotRef, by: Vec2, out: Option<Point>, alone: bool) -> Self {
+        PathEdit::Convert { path, knot, by, out, alone }
     }
 
     /// The Curvature tool's move of `anchors` by `by`, with the curve reflowed.
     pub fn move_curvature(path: u64, anchors: Vec<KnotRef>, by: Vec2) -> Self {
-        PathEdit::MoveCurvature { path, anchors, by }
+        PathEdit::MoveCurvature { path, anchors, by, corner: false }
+    }
+
+    /// [`move_curvature`](Self::move_curvature) with ⌥: the smooth ones of `anchors` become corners.
+    pub fn move_curvature_corner(path: u64, anchors: Vec<KnotRef>, by: Vec2) -> Self {
+        PathEdit::MoveCurvature { path, anchors, by, corner: true }
     }
 
     /// The Curvature tool's insert into the segment leaving `segment` at `t`, moved by `by`.
@@ -566,13 +632,14 @@ impl PathEdit {
 
     /// A copy of `subpath` of the path keyed `path`, appended and moved by `by`.
     pub fn duplicate_subpath(path: u64, subpath: usize, by: Vec2) -> Self {
-        PathEdit::DuplicateSubpath { path, subpath, by }
+        PathEdit::DuplicateSubpath { path, subpath, by, grabbed: None }
     }
 
     /// The edit's path.
     pub fn path(&self) -> u64 {
         match *self {
             PathEdit::MoveAnchors { path, .. }
+            | PathEdit::MoveSubpath { path, .. }
             | PathEdit::MoveHandle { path, .. }
             | PathEdit::BendSegment { path, .. }
             | PathEdit::Convert { path, .. }

@@ -30,6 +30,10 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod frame;
+#[cfg(feature = "gpu")]
+pub mod gpu;
+#[cfg(all(test, feature = "gpu", not(target_arch = "wasm32")))]
+mod gpu_tests;
 pub mod paint;
 pub mod summary;
 #[cfg(test)]
@@ -500,7 +504,11 @@ pub fn linear_to_pq([r, g, b, a]: [f32; 4]) -> [f32; 3] {
 }
 
 /// An SDR code value (BT.1886, 100 cd/m² white) on the PQ axis (the HDR scale of an SDR frame).
+/// NaN stays missing so the scopes can omit it.
 pub fn sdr_to_pq(v: f32) -> f32 {
+    if v.is_nan() {
+        return v;
+    }
     craft_color::pq_inverse_eotf((v.clamp(0.0, 1.0).powf(2.4) * 100.0 / 10_000.0).clamp(0.0, 1.0))
 }
 
@@ -984,6 +992,9 @@ pub fn vectorscope_hls_into(s: &Signal, p: &Params, out: &mut Vectorscope) {
         [a.cos(), a.sin()]
     });
     for &c in &s.rgb {
+        if c.iter().any(|v| v.is_nan() || (!p.clamp && v.is_infinite())) {
+            continue;
+        }
         let [r, g, b] = if p.clamp { c.map(|x| x.clamp(0.0, 1.0)) } else { c };
         let [h, sat, _] = craft_color::rgb_to_hsl(r, g, b);
         let [dx, dy] = dirs.get(((h * HUE_STEPS as f32).round() as usize).min(HUE_STEPS)).copied().unwrap_or([1.0, 0.0]);

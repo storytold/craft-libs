@@ -1,48 +1,11 @@
 //! The full-window parts' own logic: the view's fit and zoom rules, the wheel zoom, Escape on a focused canvas, the
 //! close of the dialog's own window and the mapped overlay.
 
-use craft_behavior::{PixelSize, ZoomScheme};
-use craft_ui::canvas::ViewCommands;
-use craft_ui::dialog::FullWindowView;
-use craft_ui::testing::trial;
-use egui::{Pos2, Rect, Vec2};
-
-/// The canvas region's size in points.
-const CANVAS: Vec2 = Vec2::new(800.0, 600.0);
-
-/// An image larger than the canvas, so a fitted view shows it reduced.
-const IMAGE: PixelSize = PixelSize::new(4000, 3000);
-
-/// Pixels per point of the tests' screen.
-const SCALE: f32 = 1.0;
-
-/// Zooms closer than this are the same zoom.
-const SAME: f64 = 1e-6;
-
-fn fitted() -> FullWindowView {
-    FullWindowView::new().settled(Rect::from_min_size(Pos2::ZERO, CANVAS), IMAGE, SCALE, &ZoomScheme::PHOTOSHOP)
-}
-
-#[trial]
-fn a_zoom_command_ends_the_fit_and_fit_returns_to_it() {
-    let rect = Rect::from_min_size(Pos2::ZERO, CANVAS);
-    let mut view = fitted();
-    let fit = view.device_zoom();
-    assert!(view.is_fit() && fit < 1.0, "a new view fits an image larger than the canvas, reduced");
-    assert!(!view.apply(ViewCommands::FitOnScreen), "fitting a fitted view changes nothing");
-    assert!(view.apply(ViewCommands::ZoomIn));
-    assert!(!view.is_fit() && view.device_zoom() > fit);
-    let kept = view.settled(rect, IMAGE, SCALE, &ZoomScheme::PHOTOSHOP);
-    assert!((kept.device_zoom() - view.device_zoom()).abs() < SAME, "a view that does not fit keeps its zoom when settled");
-    assert!(view.apply(ViewCommands::FitOnScreen));
-    assert!((view.settled(rect, IMAGE, SCALE, &ZoomScheme::PHOTOSHOP).device_zoom() - fit).abs() < SAME, "settling a fitted view fits again");
-}
-
 /// The canvas's navigation: the wheel, the middle button and the Hand tool it falls back to.
 pub(crate) mod canvas_navigation {
     use craft_behavior::PixelSize;
     use craft_behavior::kurbo::Point;
-    use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, WheelScheme};
+    use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ViewCommands, WheelScheme};
     use craft_ui::contract::Bind;
     use craft_ui::dialog::{FullWindowCanvas, FullWindowView};
     use craft_ui::primitives::Revision;
@@ -104,6 +67,22 @@ pub(crate) mod canvas_navigation {
     }
 
     #[trial]
+    fn a_zoom_command_ends_the_fit_and_fit_returns_to_it() {
+        let mut rig = rig(NavigationOptions::default());
+        let fit = rig.zoom();
+        assert!(rig.view.borrow().is_fit() && fit < 1.0);
+        assert!(rig.view.borrow_mut().apply(ViewCommands::ZoomIn));
+        let zoom = rig.zoom();
+        assert!(!rig.view.borrow().is_fit() && zoom > fit);
+        rig.fixture.frame(vec![]);
+        assert!((rig.zoom() - zoom).abs() < 1e-6);
+        assert!(rig.view.borrow_mut().apply(ViewCommands::FitOnScreen));
+        rig.fixture.frame(vec![]);
+        assert!(rig.view.borrow().is_fit());
+        assert!((rig.zoom() - fit).abs() < 1e-6);
+    }
+
+    #[trial]
     fn the_wheel_zooms_about_the_pointer_by_the_navigation_options() {
         let mut plain = rig(NavigationOptions::default());
         let fitted = plain.zoom();
@@ -132,14 +111,14 @@ pub(crate) mod canvas_navigation {
 /// The momentary tools every full-window canvas runs.
 pub(crate) mod momentary {
     use craft_behavior::{CancelReason, PixelSize};
-    use craft_ui::canvas::{CanvasTool, PixelRect, RasterSource, ToolAction, ToolContext, ToolPath, ToolPointer};
+    use craft_ui::canvas::{CanvasTool, NavigationOptions, PixelRect, RasterSource, ToolAction, ToolContext, ToolPath, ToolPointer};
     use craft_ui::contract::{Bind, ShowContainer as _};
     use craft_ui::dialog::{FullWindowCanvas, FullWindowDialog, FullWindowView};
     use craft_ui::primitives::{Draw, Revision};
     use craft_ui::runtime::focus::Initial;
     use craft_ui::testing::input::key_press;
     use craft_ui::testing::{Fixture, pointer, trial};
-    use egui::{Color32, ColorImage, Key, Modifiers, Vec2};
+    use egui::{Color32, ColorImage, Id, Key, Modifiers, Rect, Shape, Vec2};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
@@ -217,6 +196,76 @@ pub(crate) mod momentary {
         assert_eq!(presses.get(), 0, "the tool sees no press while Space is held");
         let after = view.borrow().view().center;
         assert!(after.x < before.x && after.y < before.y, "the drag pans the view: {before:?} {after:?}");
+    }
+
+    /// A canvas zoomed to 200% in a dialog, with a [`Counter`] as its tool when `has_tool`, and the id of its response.
+    fn zoomed(has_tool: bool) -> (Fixture, Rc<RefCell<FullWindowView>>, Id) {
+        let view = Rc::new(RefCell::new(FullWindowView::new()));
+        let id = Rc::new(Cell::new(None));
+        let (shown, canvas_id) = (view.clone(), id.clone());
+        let mut navigation = NavigationOptions::default();
+        navigation.animated_zoom = false;
+        navigation.scrubby_zoom = false;
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let mut view = shown.borrow_mut();
+            let mut tool = Counter(Rc::default());
+            FullWindowDialog::new("Edit").opened(Bind::bound(&mut open)).initial_focus(Initial::First).show(ui, |ui, _| {
+                let mut canvas = FullWindowCanvas::new(Bind::bound(&mut *view), &Grey).navigation(navigation);
+                if has_tool {
+                    canvas = canvas.tool(&mut tool);
+                }
+                canvas_id.set(Some(canvas.show(ui).response.id));
+            });
+        });
+        fixture.settle();
+        view.borrow_mut().set_device_zoom(2.0);
+        fixture.settle();
+        let id = id.get().expect("the dialog shows its canvas");
+        (fixture, view, id)
+    }
+
+    // The app's tool switch ends the momentary Zoom's drag with its marquee, though the canvas keeps the momentary tools
+    // itself and Cmd+Space is still down.
+    #[trial]
+    fn a_cancel_ends_a_momentary_zoom_drag_and_its_marquee() {
+        let (mut fixture, view, id) = zoomed(true);
+        let at = view.borrow().view().rect.center();
+        let to = at + Vec2::new(80.0, 50.0);
+        let rect = Rect::from_two_pos(at, to);
+        let has_marquee = |shapes: Vec<Shape>| {
+            shapes.iter().any(|shape| {
+                let Shape::Mesh(mesh) = shape else { return false };
+                let bounds = mesh.calc_bounds();
+                rect.expand(2.0).contains_rect(bounds) && bounds.contains_rect(rect.shrink(2.0))
+            })
+        };
+        fixture.hold(Modifiers::COMMAND).frame(vec![pointer::moved(at), key_press(Key::Space, Modifiers::COMMAND)]);
+        fixture.frame_held(vec![pointer::press(at)]);
+        assert!(has_marquee(fixture.frame_shapes_with(vec![pointer::moved(to)])), "the drag draws a zoom marquee");
+
+        let cancelled = FullWindowCanvas::cancel(fixture.ctx(), id, Some(&mut Counter(Rc::default())), CancelReason::Removed);
+        assert!(cancelled.cancelled);
+        assert!(!has_marquee(fixture.frame_shapes()), "the ended drag draws no marquee while its key is held");
+    }
+
+    // A canvas without a tool runs its own Hand: a cancel puts the view back to where the press found it.
+    #[trial]
+    fn a_cancel_without_a_tool_puts_back_the_canvas_hands_drag() {
+        let (mut fixture, view, id) = zoomed(false);
+        let before = view.borrow().view().center;
+        let at = view.borrow().view().rect.center();
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::press(at)]);
+        fixture.frame(vec![pointer::moved(at + Vec2::new(30.0, 20.0))]);
+        fixture.frame(vec![pointer::moved(at + Vec2::new(60.0, 40.0))]);
+        let dragged = view.borrow().view().center;
+        assert!(dragged.x < before.x && dragged.y < before.y, "the drag pans the view: {before:?} {dragged:?}");
+
+        assert!(FullWindowCanvas::cancel(fixture.ctx(), id, None, CancelReason::Removed).cancelled);
+        fixture.frame(Vec::new());
+        let after = view.borrow().view().center;
+        assert!((after.x - before.x).abs() < 1e-3 && (after.y - before.y).abs() < 1e-3, "{before:?} {after:?}");
     }
 }
 
@@ -510,6 +559,19 @@ pub(crate) mod mapped_overlay {
         let half = half.iter().find(|mesh| mesh.vertices.len() == ((CELLS + 1) * (CELLS + 1)) as usize).expect("the placed mesh");
         let (whole, part) = (corners(mapped, CELLS), corners(half, CELLS));
         assert!(part[0].distance(whole[0]) < NEAR && (part[2] - whole[0]).length() < (whole[2] - whole[0]).length() * 0.51);
+    }
+
+    // A pasted image dragged off its plane (storytold/photocraft#25016): no cell is left, and a mesh without triangles
+    // made the GPU renderer panic.
+    #[trial]
+    fn a_mapped_overlay_placed_off_its_frame_paints_no_mesh_without_triangles() {
+        let frame = Homography::unit_to_quad(document()).expect("a box");
+        let shown = meshes(|| RasterOverlay::new(&Flat).mapped(frame, CELLS).placed(Rect::new(0.25, 0.25, 0.75, 0.75)));
+        let gone = meshes(|| RasterOverlay::new(&Flat).mapped(frame, CELLS).placed(Rect::new(1.5, 1.5, 2.0, 2.0)));
+        let cells = |meshes: &[Mesh]| meshes.iter().any(|mesh| mesh.vertices.len() == ((CELLS + 1) * (CELLS + 1)) as usize);
+        assert!(cells(&shown), "on its frame the overlay is a mesh of cells");
+        assert!(!cells(&gone), "off its frame the overlay paints no mesh");
+        assert!(gone.iter().all(|mesh| mesh.vertices.is_empty() || !mesh.indices.is_empty()), "every painted mesh has triangles");
     }
 }
 

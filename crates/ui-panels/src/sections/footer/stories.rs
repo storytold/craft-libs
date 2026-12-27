@@ -25,6 +25,32 @@ fn footer_actions(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     FooterBar::actions(actions).show_footer(ui).into()
 }
 
+#[story(FooterBar, covers = [], drive = Drive::Never)]
+fn footer_bar_keyed_actions(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    FooterBar::actions([FooterAction::new(IconId::new("plus"), "New").key("new"), FooterAction::new(IconId::new("trash"), "Delete").key("delete")])
+        .automation_key("library")
+        .show_footer(ui)
+        .into()
+}
+
+#[story(FooterBar, covers = [], drive = Drive::Never)]
+fn footer_keyed_dialog_buttons(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let open = data.value("open", false);
+    if crate::contract::clicked(&crate::buttons::Button::new("Open keyed dialog").show(ui)) {
+        *open = true;
+    }
+    crate::dialog::Dialog::new("Keyed dialog")
+        .opened(crate::contract::Bind::bound(open))
+        .automation_key("dialog")
+        .buttons([
+            FooterButton::new("OK", DialogRole::Accept).key("ok"),
+            FooterButton::new("Cancel", DialogRole::Cancel).key("cancel"),
+            FooterButton::new("Help", DialogRole::Other).key("help"),
+        ])
+        .show(ui, |_, _| {})
+        .into()
+}
+
 /// The dialog buttons of an app that sets `DialogButtonLook::Filled` at its root: Cancel, the Alternate answer and
 /// another outcome are filled neutral tiles with no edge beside the accented OK, at rest, under the pointer and pressed.
 #[story(FooterBar, covers = [], drive = Drive::Never, title = "Filled dialog buttons")]

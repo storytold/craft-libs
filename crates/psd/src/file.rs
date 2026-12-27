@@ -678,7 +678,9 @@ impl PsdFile {
     /// Checks structural invariants that the writer relies on.
     pub fn validate(&self) -> Result<()> {
         self.header.validate()?;
-        if self.header.version == Version::Psd && (self.header.width > 30_000 || self.header.height > 30_000) {
+        if self.header.version == Version::Psd
+            && (self.header.width > self.header.version.max_dimension() || self.header.height > self.header.version.max_dimension())
+        {
             return Err(PsdError::LimitExceeded("PSD dimensions exceed 30000; use PSB"));
         }
         if self.header.color_mode == ColorMode::Indexed && self.color_mode_data.len() != 768 {

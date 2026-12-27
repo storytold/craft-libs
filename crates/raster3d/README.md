@@ -208,6 +208,36 @@ app.
   surviving fragment under discarded opaque pixels visits each opaque triangle's bounding box
   once more, so it runs no more coverage tests than the visibility pass. Its tests count toward
   `max_work`, and it can return `TooMuchWork` after the target is allocated.
+- **wasm32.** `tests/it/headless.rs` renders a scene lit by an environment from `craft-pbr`, with
+  shadow maps, an alpha-masked card and a blended card, natively and as a wasm32 module under
+  Node.js. The shadow texels, the depth and the encoded image at 8 bits per channel hash to the
+  same constants on x86_64 Linux and in the module; other targets run only its coverage and
+  behavior checks. Natively, Rust's `acos`, `atan2`, `exp2`, `log2`, `powf`, `sin` and `cos` call
+  the platform's math library, and on wasm32 they call Rust's own, so the encoded `f32` colors
+  can differ by a few units in the last place. With
+  `wasm-bindgen-test-runner` of the `wasm-bindgen` version in `Cargo.lock` on the path:
+
+  ```sh
+  CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+    cargo test -p craft-raster3d --target wasm32-unknown-unknown --test it headless::
+  ```
+
+  The `headless_scene` example renders the same scene as a program. Built for wasm32, it is a
+  module with no imports that exports `main` and its memory. An ignored
+  test in `tests/it/headless.rs` checks its import list with `craft-wasm`, runs it in `wasmi`, and
+  requires both hashes to match and the memory to stay at or under 128 pages (8 MiB). The module
+  must be at least as new as every file in `src`, craft-pbr's sources in `../pbr/src` (except
+  `convert_materialx.rs` and `convert_mesh.rs`, which the example does not build), the example,
+  and `tests/it/headless/scene.rs`. Rebuild the example after changing any of those files. Run
+  these commands from the workspace root:
+
+  ```sh
+  cargo build -p craft-raster3d --release --target wasm32-unknown-unknown --example headless_scene
+  CRAFT_RASTER3D_HEADLESS_WASM="$PWD/target/wasm32-unknown-unknown/release/examples/headless_scene.wasm" \
+    cargo test -p craft-raster3d --test it headless:: -- --ignored
+  ```
+
+  This path assumes the default target directory; with `CARGO_TARGET_DIR` set, the module is under that directory instead.
 - **Features.** `parallel` rasterizes bands of rows, resolves and encodes rows and pixels, and
   renders shadow maps on several threads with rayon. The default build is serial and builds for
   `wasm32-unknown-unknown`. Every output is the same either way. When several bands of rows or

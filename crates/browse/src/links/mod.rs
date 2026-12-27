@@ -177,7 +177,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> LinkMonitor<K> {
         // vectorcraft: crates/engine/src/link_watch.rs:16 (undoing an update leaves the link modified until the file changes).
         let Some(link) = self.links.get(key).cloned() else { return };
         if let Some(path) = watched_path(&link, self.document.as_deref()) {
-            self.watch.known_now(key.clone(), &path);
+            self.watch.known_stamp_only(key.clone(), &path);
         }
         self.statuses.insert(key.clone(), expected);
         self.check(link);

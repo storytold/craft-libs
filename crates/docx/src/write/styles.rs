@@ -56,8 +56,36 @@ pub(super) fn styles_xml(wr: &mut Writer<'_>) -> Vec<u8> {
     for st in &s.styles {
         style_xml(wr, &mut w, st, &flagged);
     }
+    if missing_comment_reference_style(doc) {
+        comment_reference_style_xml(&mut w, s);
+    }
     w.close("w:styles");
     w.into_bytes()
+}
+
+/// Comment reference runs name `CommentReference` when the document has no "annotation
+/// reference" character style (`story::section::comment_reference_style`). True when that id
+/// would then name no style, so `styles.xml` needs a definition for it.
+fn missing_comment_reference_style(doc: &Document) -> bool {
+    !doc.comments.is_empty()
+        && !doc
+            .styles
+            .styles
+            .iter()
+            .any(|st| st.id == "CommentReference" || (st.kind == StyleKind::Character && st.name.eq_ignore_ascii_case("annotation reference")))
+}
+
+/// Word's built-in "annotation reference" character style, without formatting of its own.
+fn comment_reference_style_xml(w: &mut W, s: &craft_wordmodel::styles::StyleSheet) {
+    w.open("w:style", &[("w:type", "character"), ("w:styleId", "CommentReference")]);
+    w.val("w:name", "annotation reference");
+    if s.styles.iter().any(|st| st.kind == StyleKind::Character && st.id == "DefaultParagraphFont") {
+        w.val("w:basedOn", "DefaultParagraphFont");
+    }
+    w.val("w:uiPriority", "99");
+    w.empty("w:semiHidden", &[]);
+    w.empty("w:unhideWhenUsed", &[]);
+    w.close("w:style");
 }
 
 /// One `w:style` element. A tracked change of its paragraph/run properties is nested in the
@@ -235,7 +263,12 @@ pub(super) fn numbering_xml(doc: &Document) -> Vec<u8> {
     w.open("w:numbering", &ns_refs);
     let mut nsids: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for a in &doc.numbering.abstracts {
-        w.open("w:abstractNum", &[("w:abstractNumId", &a.id.to_string())]);
+        let id = a.id.to_string();
+        let mut attrs = vec![("w:abstractNumId", id.as_str())];
+        if a.restart_after_section_break {
+            attrs.push(("w15:restartNumberingAfterBreak", "1"));
+        }
+        w.open("w:abstractNum", &attrs);
         // CT_AbstractNum order: nsid, multiLevelType, tmpl, name… A copied definition repeats
         // its source's nsid; only the first keeps it, so Word doesn't take them for one list.
         if let Some(n) = a.nsid.as_deref().filter(|n| nsids.insert(n)) {

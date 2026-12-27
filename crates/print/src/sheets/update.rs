@@ -6,14 +6,36 @@ use super::{Edit, Error, MAX_PAGES, MAX_REPEATED, Sheets};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// The whole document printed `copies` times in one job, for collated copies the driver can't
-/// make: each copy's pages follow the previous copy's. On two-sided paper, a document with an odd
-/// number of sheets gets a blank page after every copy but the last, so each copy starts on a
-/// sheet of its own.
+/// Copies arranged before submission when the driver has no collation control.
+/// Collated jobs repeat the document. Uncollated jobs repeat each sheet, including its back.
+/// Both orders pad odd duplex copies with blank backs where another sheet follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Repeat {
     pub(crate) copies: u32,
     pub(crate) two_sided: bool,
+    pub(crate) collate: bool,
+}
+
+impl Repeat {
+    /// Whether each copy of `pages` pages is followed by a blank back, except the last.
+    fn blank_back(self, pages: usize) -> bool {
+        self.two_sided && pages % 2 == 1
+    }
+
+    /// The page of the caller's document that page `index` of the repeated PDF prints, and the
+    /// copy it belongs to, all counted from 0. A blank back has the page `pages`, one past the
+    /// document's last. `pages` and [`copies`](Self::copies) are at least 1.
+    pub(crate) fn source(self, pages: usize, index: usize) -> (usize, usize) {
+        if self.collate {
+            let per_copy = pages + usize::from(self.blank_back(pages));
+            return (index % per_copy, index / per_copy);
+        }
+        // Uncollated copies repeat a *physical sheet*. Swapping the order of the
+        // two loops at page level would pair the wrong fronts and backs.
+        let sides = if self.two_sided { 2 } else { 1 };
+        let run = sides * self.copies as usize;
+        (index / run * sides + index % sides, index % run / sides)
+    }
 }
 
 fn has_annotations(dict: &Dict) -> bool {
@@ -62,7 +84,7 @@ impl Sheets<'_> {
     /// the PDF is encrypted (strings are encrypted with keys made from their object's number),
     /// a page has annotations (an annotation belongs to one page; whether a renderer draws it on
     /// others is unknown), or the job would be too large.
-    #[cfg(windows)]
+    #[cfg(any(test, windows))]
     pub(crate) fn repeated(&self, edits: &[Edit], repeat: Repeat) -> Result<Option<Vec<u8>>, Error> {
         self.write(edits, Some(repeat))
     }
@@ -141,7 +163,8 @@ impl Sheets<'_> {
                 out.extend_from_slice(b"\nendobj\n");
             }
         }
-        if let Some(Repeat { copies, two_sided }) = repeat {
+        if let Some(repeat) = repeat {
+            let copies = repeat.copies;
             let refuse = |why: &str| Error::Spool(format!("the copies can't be written: {why}"));
             if get(&self.trailer, b"Encrypt").is_some() || self.sheets.iter().any(|s| s.annotated) {
                 return Ok(None);
@@ -149,7 +172,7 @@ impl Sheets<'_> {
             let Some(&Obj::Ref(root, root_generation)) = get(&self.trailer, b"Root") else {
                 return Ok(None);
             };
-            let blank = two_sided && self.sheets.len() % 2 == 1;
+            let blank = repeat.blank_back(self.sheets.len());
             let per_copy = self.sheets.len() + usize::from(blank);
             let count =
                 usize::try_from(copies).ok().and_then(|c| per_copy.checked_mul(c)).map(|n| n - usize::from(blank)).filter(|&n| n <= MAX_PAGES);
@@ -226,11 +249,12 @@ impl Sheets<'_> {
                 bodies.push(body);
             }
             let mut kids = Vec::with_capacity(count);
-            for body in bodies.iter().cycle().take(count) {
+            for index in 0..count {
+                let (source, _) = repeat.source(self.sheets.len(), index);
                 let num = next;
                 next = next.checked_add(1).ok_or_else(|| refuse("too many objects"))?;
                 new_object(&mut out, num, 0, &mut written);
-                out.extend_from_slice(body);
+                out.extend_from_slice(&bodies[source]);
                 out.extend_from_slice(b"\nendobj\n");
                 kids.push(Obj::Ref(num, 0));
             }

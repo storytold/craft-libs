@@ -119,6 +119,7 @@ pub struct Fixture {
     states: Tracked<CommandStates>,
     room: Vec2,
     tree: AccessTree,
+    platform_tree: AccessTree,
     shown: Rect,
     data: Rc<RefCell<StoryData>>,
     outputs: Rc<RefCell<Vec<StoryOutput>>>,
@@ -159,6 +160,7 @@ impl Fixture {
             states: Tracked::default(),
             room: Vec2::new(400.0, 300.0),
             tree: AccessTree::none(),
+            platform_tree: AccessTree::none(),
             shown: Rect::NOTHING,
             data: Rc::default(),
             outputs: Rc::default(),
@@ -193,6 +195,7 @@ impl Fixture {
         let mut fixture = Fixture::new(move |ui| {
             let number = shared_pass.get() + 1;
             shared_pass.set(number);
+            shared_data.borrow_mut().sync_commands(ui.ctx());
             // What fired before the story's code ran (a shortcut the input hook took) is not the story's.
             crate::runtime::commands::observe_fired(ui.ctx());
             let mut output = if shared_probed.get() {
@@ -251,6 +254,17 @@ impl Fixture {
     fn set_root(&mut self, change: impl FnOnce(&mut RootEnv)) -> &mut Self {
         change(&mut self.root);
         self.frames.root(self.root.clone());
+        self
+    }
+
+    /// Every following frame takes its input from `app`, as an app's driver gives it (`embed::before_input`): `app`
+    /// gets what the runtime accumulated since the last frame and returns the frame's input, in place of the root
+    /// values, commands and host the fixture's own setters hold.
+    pub fn app_input(
+        &mut self,
+        app: impl FnMut(&egui::Context, crate::runtime::frame::FrameOutput) -> crate::runtime::frame::FrameInput + 'static,
+    ) -> &mut Self {
+        self.frames.app_input(app);
         self
     }
 
@@ -398,6 +412,18 @@ impl Fixture {
         self
     }
 
+    /// Files named `names` are dragged over the window from the OS until they drop or leave ([`Frames::hover_files`]).
+    pub fn hover_files(&mut self, names: &[&str]) -> &mut Self {
+        self.frames.hover_files(names);
+        self
+    }
+
+    /// The hovering files drop in the next frame as `name` with its `bytes` at hand ([`Frames::drop_with_bytes`]).
+    pub fn drop_with_bytes(&mut self, name: &str, bytes: &[u8]) -> &mut Self {
+        self.frames.drop_with_bytes(name, bytes);
+        self
+    }
+
     /// The manual clock, moved on by `seconds` before the next frame.
     pub fn advance(&mut self, seconds: f64) -> &mut Self {
         self.frames.advance(seconds);
@@ -450,8 +476,8 @@ impl Fixture {
         self.frames.copied()
     }
 
-    /// Every URL the fixture's frames asked to open, in order, each with whether it asked for a new tab.
-    pub fn opened(&self) -> &[(String, bool)] {
+    /// Every open request the fixture's frames made, in order.
+    pub fn opened(&self) -> &[crate::runtime::open::OpenRequest] {
         self.frames.opened()
     }
 
@@ -474,6 +500,11 @@ impl Fixture {
     /// it asked for none.
     pub fn repaint_delay(&self) -> Option<std::time::Duration> {
         self.frames.repaint_delay()
+    }
+
+    /// Whether the latest frame asked for the next one: an immediate repaint, or a running animation's next frame.
+    pub fn next_frame_asked(&self) -> bool {
+        self.frames.next_frame_asked()
     }
 
     /// The system cursor the latest frame's output asked for.
@@ -509,6 +540,7 @@ impl Fixture {
             *shown = used;
         });
         self.tree = self.frames.tree();
+        self.platform_tree = self.frames.platform_tree();
         self
     }
 
@@ -608,6 +640,12 @@ impl Fixture {
     /// The AccessKit tree of the latest frame.
     pub fn tree(&self) -> &AccessTree {
         &self.tree
+    }
+
+    /// The AccessKit tree of the latest frame as the platform got it: each node's bounds clamped into the clip it shows
+    /// under, so a node a scrolling body hides has bounds only inside the body's view.
+    pub fn platform_tree(&self) -> &AccessTree {
+        &self.platform_tree
     }
 
     /// The node by key, with its bounds, when the latest tree has it.
@@ -768,7 +806,15 @@ impl Fixture {
         self.release_at(from + by)
     }
 
-    /// A key press and release with `modifiers` and the ones [`Fixture::hold`] keeps, as a keyboard reports them:
+    /// Presses and releases a shortcut using the fixture's active platform, including any OS set by [`Fixture::os`].
+    pub fn chord(&mut self, chord: craft_keymap::Chord) -> &mut Self {
+        let (key, modifiers) = chord.to_egui_input(craft_keymap::egui::platform(self.ctx()));
+        self.key(key, modifiers)
+    }
+
+    /// A raw egui key press and release. Use [`Fixture::chord`] for a platform-aware shortcut.
+    ///
+    /// The event carries `modifiers` and the ones [`Fixture::hold`] keeps, as a keyboard reports them:
     /// the modifiers `modifiers` adds go down in the press's frame, the key comes up in the next, and a last frame
     /// returns to the held ones when `modifiers` added any.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) -> &mut Self {

@@ -6,8 +6,10 @@ use std::rc::Rc;
 use craft_pages::ui::PlacedPage;
 use craft_review::comments::{CommentAnchor, CommentMessage, CommentThread, ThreadId};
 use craft_review::ui::{BalloonItem, BalloonPlace, CommentBalloons, CommentEdit, CommentsPanelState, CommentsWords};
+use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::runtime::env::Direction;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::TextField;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 
 fn thread(id: u64, text: &str) -> CommentThread {
@@ -107,6 +109,70 @@ fn cards_stack_down_a_page_in_anchor_order_without_overlap_and_a_late_anchor_kee
     assert!((late.top() - 420.0).abs() < 0.5, "a card whose anchor lies below the card before keeps its anchor: {late:?}");
 }
 
+/// Cards near the foot of a short page run past it; the next page's card, anchored near its top, goes below them in
+/// the shared column rather than over them, and every card stays at or below its anchor.
+#[trial]
+fn cards_that_run_past_a_page_push_the_next_pages_cards_down() {
+    let anchors = [(1, 0, 150.0), (2, 0, 160.0), (3, 0, 170.0), (4, 1, 5.0)];
+    let threads: Vec<(CommentThread, usize, f32)> = anchors.iter().map(|&(id, page, y)| (thread(id, "A comment"), page, y)).collect();
+    let pages = [
+        PlacedPage::new(0, Rect::from_min_size(pos2(20.0, 20.0), vec2(200.0, 200.0)), 1.0, (0.0, 200.0)),
+        PlacedPage::new(1, Rect::from_min_size(pos2(20.0, 230.0), vec2(200.0, 200.0)), 1.0, (0.0, 200.0)),
+    ];
+    let cards = Rc::new(RefCell::new(Vec::new()));
+    let shown_cards = cards.clone();
+    let shown_pages = pages.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let items: Vec<BalloonItem<'_>> = threads.iter().map(|(thread, page, y)| BalloonItem::thread(thread, *page, Pos2::new(30.0, *y))).collect();
+        let mut state = CommentsPanelState::default();
+        let out = CommentBalloons::new("Comments", &shown_pages, &items, &mut state).place(BalloonPlace::Column).now(Some(3_600)).show(ui);
+        *shown_cards.borrow_mut() = out.cards;
+    });
+    fixture.room(room()).settle();
+    let mut cards = cards.borrow().clone();
+    assert_eq!(cards.len(), anchors.len(), "every thread has a card: {cards:?}");
+    let anchor = |id: ThreadId| anchors.iter().find(|a| ThreadId(a.0) == id).map(|&(_, page, y)| pages[page].rect.top() + y).expect("an anchor");
+    assert!(
+        cards.iter().filter(|(id, _)| *id != ThreadId(4)).any(|(_, rect)| rect.bottom() > pages[1].rect.top()),
+        "the first page's cards run past its foot: {cards:?}"
+    );
+    cards.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    for pair in cards.windows(2) {
+        assert!(pair[1].1.top() >= pair[0].1.bottom(), "no card lies over another: {cards:?}");
+    }
+    assert!(cards.iter().all(|(id, rect)| rect.top() + 0.5 >= anchor(*id)), "each card is at or below its anchor: {cards:?}");
+}
+
+/// Two pages side by side share one column: the right page's card, anchored near the top, keeps its place above the
+/// left page's cards that sit near the foot, and no card lies over another.
+#[trial]
+fn a_card_beside_a_spread_keeps_its_anchor_when_the_other_pages_cards_are_lower() {
+    let anchors = [(1, 0, 150.0), (2, 0, 160.0), (3, 1, 5.0)];
+    let threads: Vec<(CommentThread, usize, f32)> = anchors.iter().map(|&(id, page, y)| (thread(id, "A comment"), page, y)).collect();
+    let pages = [
+        PlacedPage::new(0, Rect::from_min_size(pos2(20.0, 20.0), vec2(200.0, 200.0)), 1.0, (0.0, 200.0)),
+        PlacedPage::new(1, Rect::from_min_size(pos2(230.0, 20.0), vec2(200.0, 200.0)), 1.0, (0.0, 200.0)),
+    ];
+    let cards = Rc::new(RefCell::new(Vec::new()));
+    let shown_cards = cards.clone();
+    let shown_pages = pages.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let items: Vec<BalloonItem<'_>> = threads.iter().map(|(thread, page, y)| BalloonItem::thread(thread, *page, Pos2::new(30.0, *y))).collect();
+        let mut state = CommentsPanelState::default();
+        let out = CommentBalloons::new("Comments", &shown_pages, &items, &mut state).place(BalloonPlace::Column).now(Some(3_600)).show(ui);
+        *shown_cards.borrow_mut() = out.cards;
+    });
+    fixture.room(room()).settle();
+    let mut cards = cards.borrow().clone();
+    assert_eq!(cards.len(), anchors.len(), "every thread has a card: {cards:?}");
+    let right = cards.iter().find(|(id, _)| *id == ThreadId(3)).map(|(_, rect)| *rect).expect("the right page's card");
+    assert!((right.top() - 25.0).abs() < 0.5, "the right page's card keeps its anchor: {cards:?}");
+    cards.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    for pair in cards.windows(2) {
+        assert!(pair[1].1.top() >= pair[0].1.bottom(), "no card lies over another: {cards:?}");
+    }
+}
+
 /// Floating cards sit beside the page when the room allows and over its edge when it does not.
 #[trial]
 fn a_floating_card_sits_beside_the_page_when_there_is_room_and_over_its_edge_when_not() {
@@ -173,27 +239,39 @@ fn reselecting_a_card_keeps_its_edit_draft() {
 
 /// The inline editor takes the keyboard in the pass it opens, so typing needs no second click on its field, as the
 /// old WordCraft's balloon took typing once selected. An editor that stays open does not take the keyboard back.
+/// While the edit is open the card offers no reply, so the keyboard goes elsewhere through a field of the host.
 #[trial]
 fn an_edit_that_opens_takes_the_keyboard() {
-    let threads = vec![(thread(1, "First"), 100.0)];
-    let selected = selecting(1);
-    let mut shown = Shown::new(threads, selected, BalloonPlace::Column, room(), Direction::Ltr);
+    let threads = [(thread(1, "First"), 100.0)];
+    let state = Rc::new(RefCell::new(selecting(1)));
+    let host = Rc::new(RefCell::new(String::new()));
+    let (shown_state, shown_host) = (state.clone(), host.clone());
+    let pages = [page()];
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Elsewhere", Bind::bound(&mut shown_host.borrow_mut())).show(ui);
+        let items: Vec<BalloonItem<'_>> = threads.iter().map(|(thread, y)| BalloonItem::thread(thread, 0, Pos2::new(30.0, *y))).collect();
+        let mut state = shown_state.borrow_mut();
+        let _ = CommentBalloons::new("Comments", &pages, &items, &mut state).place(BalloonPlace::Column).now(Some(3_600)).show(ui);
+    });
+    fixture.room(room()).settle();
     let words = CommentsWords::default();
     // The app opens the edit of the selected card's comment, as on a click on its balloon.
-    shown.state.borrow_mut().editing = Some((ThreadId(1), 0, "First".into()));
-    shown.fixture.settle();
-    shown.fixture.type_text("!").settle();
-    let draft = shown.state.borrow().editing.as_ref().map(|(.., text)| text.clone());
-    assert!(
-        draft.as_deref().is_some_and(|text| text.contains('!') && text.len() == "First!".len()),
-        "typing reaches the edit that opened: {draft:?}"
-    );
+    state.borrow_mut().editing = Some((ThreadId(1), 0, "First".into()));
+    fixture.settle();
+    fixture.type_text("!").settle();
+    let draft = || state.borrow().editing.as_ref().map(|(.., text)| text.clone());
+    assert!(draft().is_some_and(|text| text.contains('!') && text.len() == "First!".len()), "typing reaches the edit that opened: {:?}", draft());
+    assert!(fixture.by_label(words.reply.as_str()).is_none(), "the card offers no reply field while the edit is open");
+    assert!(fixture.by_label(words.reply_button.as_str()).is_none(), "nor the Reply button that focuses it");
+    assert!(fixture.by_label(words.resolve.as_str()).is_some(), "Resolve stays");
 
-    // The reply field takes the keyboard; the open edit does not take it back.
-    let reply = shown.fixture.by_label(words.reply.as_str()).expect("the selected card's reply field");
-    shown.fixture.click(&reply).settle();
-    shown.fixture.type_text("x").settle();
-    assert_eq!(shown.state.borrow().reply, "x", "the reply field keeps the keyboard");
+    // Another field takes the keyboard; the open edit does not take it back.
+    let elsewhere = fixture.by_label("Elsewhere").expect("the host's field");
+    fixture.click(&elsewhere).settle();
+    fixture.idle(3);
+    fixture.type_text("x").settle();
+    assert_eq!(host.borrow().as_str(), "x", "the other field keeps the keyboard");
+    assert!(draft().is_some_and(|text| !text.contains('x')), "the edit does not take the keyboard back: {:?}", draft());
 }
 
 /// Guards `CommentBalloons::read_only`: while comments cannot change, a selected card takes no typing, as the panel's
@@ -255,6 +333,57 @@ fn a_selected_card_in_buttons_form_reports_reply_resolve_reopen_and_delete() {
     );
 }
 
+/// Delete is off in a balloon whose comment can't be deleted, as it is in the card's menu.
+#[trial]
+fn a_balloon_with_a_comment_that_stays_does_not_delete_it() {
+    let words = CommentsWords::default();
+    let mut kept = thread(1, "Kept");
+    kept.messages[0].deletable = false;
+    let mut shown = Shown::new(vec![(kept, 100.0)], selecting(1), BalloonPlace::Column, room(), Direction::Ltr);
+    let delete = shown.fixture.by_label(words.delete.as_str()).expect("the Delete button");
+    shown.fixture.click(&delete).settle();
+    assert!(!shown.edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Delete { .. })), "{:?}", shown.edits.borrow());
+}
+
+/// A resolved balloon says so in its name, not in its text alone.
+#[trial]
+fn a_resolved_balloon_is_named_resolved() {
+    let words = CommentsWords::default();
+    let mut done = thread(1, "Done");
+    done.resolved = true;
+    let shown =
+        Shown::new(vec![(done, 100.0), (thread(2, "Open"), 300.0)], CommentsPanelState::default(), BalloonPlace::Column, room(), Direction::Ltr);
+    let cards: Vec<String> =
+        shown.fixture.by_role(Role::TREE_ITEM).iter().filter_map(|card| shown.fixture.tree().name_of(card.node).map(str::to_owned)).collect();
+    let resolved: Vec<bool> = cards.iter().map(|name| name.contains(words.resolved.as_str())).collect();
+    assert_eq!(resolved, [true, false], "{cards:?}");
+}
+
+#[trial]
+fn a_host_can_require_reopening_a_balloon_before_replying() {
+    let mut closed = thread(1, "Resolved");
+    closed.resolved = true;
+    let host = RefCell::new((closed, selecting(1)));
+    let pages = [page()];
+    let mut fixture = Fixture::new(move |ui| {
+        let (thread, state) = &mut *host.borrow_mut();
+        let items = [BalloonItem::thread(thread, 0, Pos2::new(30.0, 100.0))];
+        let out = CommentBalloons::new("Comments", &pages, &items, state).reply_to_resolved(false).show(ui);
+        if out.edits.iter().any(|edit| matches!(edit, CommentEdit::Resolve { thread: ThreadId(1), resolved: false, .. })) {
+            thread.resolved = false;
+        }
+    });
+    fixture.room(room()).settle();
+    let words = CommentsWords::default();
+    assert!(fixture.by_label(words.reply_button.as_str()).is_none());
+    assert!(fixture.by_label(words.reply.as_str()).is_none());
+    assert!(fixture.by_label(words.post.as_str()).is_none());
+    assert!(fixture.by_label(words.delete.as_str()).is_some());
+    let reopen = fixture.by_label(words.reopen.as_str()).expect("Reopen is still offered");
+    fixture.click(&reopen).settle();
+    assert!(fixture.by_label(words.reply.as_str()).is_some(), "the reopened thread offers a reply field");
+}
+
 /// Long bodies are cut to ten rows by the text layout (`Wrap::Clamp`), selected or not, so the next card stays in view; a locked card's text stays in its
 /// card; under right-to-left a card's text starts at its right edge.
 #[trial]
@@ -297,4 +426,55 @@ fn balloons_stack_without_overlap_clip_long_bodies_and_keep_the_next_card_in_vie
     let card = rtl.card(1);
     let body = rtl.fixture.texts().iter().find(|text| text.text == "الهامش ضيق").expect("the right-to-left body").clone();
     assert!(body.rect.max.x >= card.max.x - pad - 0.5, "a right-to-left card's text starts at its right edge: {:?} in {card:?}", body.rect);
+}
+
+/// Balloon cards omit the panel's checkmark button, label resolved threads, paint distinct fills when selected, and
+/// `show_at` keeps leaders painted inside an explicit room even after `ui`'s flow is consumed.
+#[trial]
+fn balloon_cards_omit_checkmark_show_resolved_and_show_at_paints_leaders() {
+    let words = CommentsWords::default();
+    let mut resolved = thread(1, "Done");
+    resolved.resolved = true;
+    resolved.color = Some([0x2F, 0x6F, 0xD0]);
+    let mut open = thread(2, "Open");
+    open.color = Some([0x2F, 0x6F, 0xD0]);
+    let threads = [resolved, open];
+    let pages = [page()];
+    let mut fixture = Fixture::new(move |ui| {
+        let full = ui.available_rect_before_wrap();
+        ui.allocate_exact_size(full.size(), egui::Sense::hover());
+        let items = [BalloonItem::thread(&threads[0], 0, Pos2::new(30.0, 100.0)), BalloonItem::thread(&threads[1], 0, Pos2::new(30.0, 300.0))];
+        let mut state = selecting(1);
+        let _ = CommentBalloons::new("Comments", &pages, &items, &mut state).place(BalloonPlace::Column).now(Some(3_600)).show_at(ui, full);
+    });
+    fixture.record_paint().room(room()).settle();
+    assert!(fixture.by_label(words.mark.as_str()).is_none(), "balloon cards omit the checkmark button");
+    assert!(fixture.texts().iter().any(|t| t.text == words.resolved.as_str()), "resolved balloon shows Resolved");
+    let mut paint = fixture.take_paint().expect("recorded paint output");
+    paint.textures_delta.clear();
+    let has_leader = paint.shapes.iter().any(|clipped| {
+        clipped.clip_rect.height() > 50.0
+            && matches!(&clipped.shape, egui::Shape::LineSegment { points, .. } if (points[0].y - 120.0).abs() < 2.0 && points[1].x > points[0].x)
+    });
+    assert!(has_leader, "show_at paints visible leaders after ui flow is exhausted");
+}
+
+/// Highlighting a balloon visually (e.g. caret on its paragraph) does not expand the reply field or action buttons.
+#[trial]
+fn highlighted_balloon_stays_compact_without_expanding_controls() {
+    let words = CommentsWords::default();
+    let threads = [thread(1, "Highlighted")];
+    let pages = [page()];
+    let mut fixture = Fixture::new(move |ui| {
+        let items = [BalloonItem::thread(&threads[0], 0, Pos2::new(30.0, 100.0))];
+        let mut state = CommentsPanelState::default();
+        let _ = CommentBalloons::new("Comments", &pages, &items, &mut state)
+            .place(BalloonPlace::Column)
+            .highlighted(Some(ThreadId(1)))
+            .now(Some(3_600))
+            .show(ui);
+    });
+    fixture.room(room()).settle();
+    assert!(fixture.by_label(words.reply.as_str()).is_none(), "highlighting does not open the reply field");
+    assert!(fixture.by_label(words.resolve.as_str()).is_none(), "highlighting does not open action buttons");
 }

@@ -1,6 +1,6 @@
 //! What the mock editor reads and edits: a tool, a layer list, a canvas view, a document title and a dirty flag.
 
-use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
+use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, SplitSize, Workspace};
 use craft_behavior::geometry::{MoveGesture, MoveValue};
 use craft_behavior::kurbo::Rect as DocRect;
 use craft_behavior::kurbo::{Point, Size};
@@ -27,6 +27,12 @@ const DOCUMENT_HEIGHT: f64 = 800.0;
 
 /// The share of the dock the canvas group takes.
 const CANVAS_SHARE: f32 = 0.8;
+
+/// Where the floating Properties window starts, in points from the mock's origin.
+const FLOAT_AT: (f32, f32) = (140.0, 120.0);
+
+/// The size of the floating Properties window, in points.
+const FLOAT_SIZE: (f32, f32) = (300.0, 340.0);
 
 /// The width of the dock that holds the toolbar: room for its column at two steps.
 const TOOLS_DOCK_WIDTH: f32 = 120.0;
@@ -160,11 +166,13 @@ pub enum Panel {
     Navigator,
     /// The layer list.
     Layers,
+    /// The properties of the current layer: its fill, opacity and bounds.
+    Properties,
 }
 
 impl Panel {
     /// Every panel, in the Window menu's order.
-    pub const ALL: [Panel; 4] = [Panel::Tools, Panel::Canvas, Panel::Navigator, Panel::Layers];
+    pub const ALL: [Panel; 5] = [Panel::Tools, Panel::Canvas, Panel::Navigator, Panel::Layers, Panel::Properties];
 
     /// Whether the panel stays docked and open: the canvas.
     pub const fn protected(self) -> bool {
@@ -196,6 +204,11 @@ impl Layer {
     /// A visible layer.
     pub fn new(id: LayerId, name: impl Into<String>, color: Color32, bounds: PixelRect) -> Self {
         Layer { id, name: name.into(), visible: true, color, bounds }
+    }
+
+    /// A hidden layer.
+    pub fn hidden(id: LayerId, name: impl Into<String>, color: Color32, bounds: PixelRect) -> Self {
+        Layer { visible: false, ..Layer::new(id, name, color, bounds) }
     }
 }
 
@@ -271,6 +284,7 @@ impl Default for Document {
         let view = CanvasView::new(Rect::NOTHING, Point::new(size.width / 2.0, size.height / 2.0), 1.0);
         let (width, height) = (DOCUMENT_WIDTH as i32, DOCUMENT_HEIGHT as i32);
         let layers = vec![
+            Layer::hidden(LayerId(3), "Haze", Color32::from_rgb(220, 225, 230), PixelRect::new(0, height / 4, width, height * 3 / 4)),
             Layer::new(LayerId(2), "Mountains", Color32::from_rgb(96, 110, 130), PixelRect::new(0, height * 5 / 8, width, height)),
             Layer::new(LayerId(1), "Sky", Color32::from_rgb(150, 190, 235), PixelRect::new(0, 0, width, height * 3 / 4)),
             Layer::new(LayerId(0), "Background", Color32::from_rgb(235, 226, 205), PixelRect::new(0, 0, width, height)),
@@ -279,7 +293,7 @@ impl Default for Document {
             title: "Landscape.psd".to_owned(),
             dirty: false,
             size,
-            selected: Selection::single(layers[0].id),
+            selected: Selection::single(LayerId(2)),
             layers,
             view: Tracked::new(view),
             zero: Point::ZERO,
@@ -290,7 +304,7 @@ impl Default for Document {
             dragging: None,
             moving: None,
             rulers: true,
-            next_layer: 3,
+            next_layer: 4,
         }
     }
 }
@@ -423,6 +437,10 @@ pub struct MockState {
     pub status: Option<StatusMessage>,
     /// The foreground and background colours.
     pub colors: ColorPair,
+    /// The opacity the Properties panel edits, in percent.
+    pub opacity: f64,
+    /// The brush hardness the Properties panel edits, in percent.
+    pub hardness: f64,
     /// The panel whose frame shows alone.
     pub maximized: Option<Panel>,
     /// The panel open in the flyout of a column collapsed to icons.
@@ -439,8 +457,11 @@ impl Default for MockState {
         let canvas =
             Node::split(Axis::X, SplitSize::Ratio(CANVAS_SHARE), Node::tabs(vec![Panel::Canvas], 0), Node::dock(DockEdge::End, vec![side, icons]));
         let root = Node::split(Axis::X, SplitSize::FixedFirst(TOOLS_DOCK_WIDTH), Node::dock(DockEdge::Start, vec![tools]), canvas);
+        let properties = Floating::single(1, vec![Panel::Properties], 0, Rect::from_min_size(egui::pos2(FLOAT_AT.0, FLOAT_AT.1), FLOAT_SIZE.into()));
         MockState {
-            workspace: Arc::new(Workspace::new(Layout::new(Some(root), Vec::new()))),
+            workspace: Arc::new(Workspace::new(Layout::new(Some(root), vec![properties]))),
+            opacity: 100.0,
+            hardness: 80.0,
             specs: Tracked::new(MockSpecs),
             document: Document::default(),
             tool: Tool::Move,
