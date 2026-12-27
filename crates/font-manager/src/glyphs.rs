@@ -11,12 +11,12 @@ use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, IconId, Selection};
+use craft_behavior::{Buttons, EditEvent, HoldRepeat, IconId, PointerButton, PressStart, Selection};
 use craft_host::Section;
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
-    ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, LeastHeight, NoValue, Notch, Outcome, Pad, Pattern, Props, Remember as _,
-    SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    ActivateOn, Bind, BodyCx, CollectionEvent, CollectionResponse, CommandSet, Entry, LeastHeight, NoValue, Notch, Outcome, Pad, Pattern, Props,
+    Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft_ui::display::{Elide, Shade, Spinner, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -24,10 +24,11 @@ use craft_ui::list::ThumbAspect;
 use craft_ui::list::ThumbSize;
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
-use craft_ui::primitives::ContentPainterCx;
 use craft_ui::primitives::textures::{Priority, Revision, ThumbPaint, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
+use craft_ui::primitives::{ContentPainterCx, PaintShape};
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::pointer;
 use craft_ui::style::{DataColor, SurfaceKind};
 use craft_ui::tile_grid::{CaptionPlace, GridZoom, ThumbnailSlider, Tile, TileGrid, TilePartEvent, TileZoom, ZoomStep};
 use egui::{ColorImage, Context, Rect, Response, Ui};
@@ -419,6 +420,8 @@ const GLYPH_INSET_RATIO: f32 = 0.1;
 pub const GLYPH_SCALE: TileZoom = TileZoom::bounded(0.5, 1.25, 0.125, 1.0);
 /// The most columns the alternates popup lays its cells in.
 const ALTERNATE_COLUMNS: usize = 8;
+/// The side of the mark of a cell with alternates, as a fraction of the cell.
+const ALTERNATES_MARK_RATIO: f32 = 0.18;
 /// The icon of the cell's corner action.
 const ALTERNATES_ICON: &str = "more";
 
@@ -634,6 +637,10 @@ struct Popup {
     cells: Vec<GlyphCell>,
 }
 
+/// The primary press held on a cell, until it opened the alternates popup, left its cell or was let go.
+#[derive(Clone, Copy, Default)]
+struct HeldPress(Option<PressStart>);
+
 fn code(c: char) -> String {
     format!("{:04X}", c as u32)
 }
@@ -802,6 +809,59 @@ fn cell_name(words: &GlyphsWords, cell: GlyphCell, info: &CellInfo) -> String {
     }
 }
 
+/// `tile` as a cell of the grid: its picture painted by `glyph`, dimmed as `info` says, and with alternates the mark and
+/// the action. Only the grid's cells open the alternates, so only they carry the mark.
+fn grid_tile<'s>(tile: Tile<'s>, glyph: impl Fn(&ContentPainterCx, Rect) + 's, info: &CellInfo) -> Tile<'s> {
+    let marked = info.has_alternates;
+    let mut tile = tile.thumb(ThumbAspect::SQUARE, move |cx: &ContentPainterCx<'_>, rect: Rect| {
+        glyph(cx, rect);
+        if marked {
+            paint_alternates_mark(cx, rect);
+        }
+    });
+    if info.dimmed {
+        tile = tile.dimmed();
+    }
+    if marked {
+        tile = tile.action(IconId::new(ALTERNATES_ICON), GlyphsCommand::Alternates).keyboard_actions();
+    }
+    tile
+}
+
+/// The mark of a cell with alternates: a small triangle in the picture's lower right corner, in the glyph's ink.
+fn paint_alternates_mark(cx: &ContentPainterCx<'_>, rect: Rect) {
+    let side = rect.width().min(rect.height()) * ALTERNATES_MARK_RATIO;
+    let corner = rect.right_bottom();
+    let triangle = PaintShape::Polygon(vec![corner, corner - egui::vec2(0.0, side), corner - egui::vec2(side, 0.0)]);
+    cx.with_draw(|draw| draw.data_fill(&triangle, DataColor::new(cx.ink())));
+}
+
+/// The cell a primary press has been held on for [`HoldRepeat::DELAY`], once for each press: `held` lets go of a press
+/// that was reported or left its cell. Asks for the pass the delay ends in.
+fn held_cell(ctx: &Context, shown: &CollectionResponse<usize, TilePartEvent>, held: &mut Option<PressStart>) -> Option<usize> {
+    let frame = pointer::frame(ctx);
+    if let Some(press) = frame.press {
+        *held = Some(press).filter(|press| press.button == PointerButton::Primary);
+    }
+    let press = held.take().filter(|_| frame.buttons.contains(Buttons::PRIMARY))?;
+    let at = frame.pos?;
+    let row = shown.shown.iter().find(|row| row.visible_rect.contains(press.origin))?;
+    if !row.visible_rect.contains(at) {
+        return None;
+    }
+    let wait = press.time + HoldRepeat::DELAY - frame.time;
+    // Something over the grid, such as the popup, takes the press.
+    let key = shown.hovered.filter(|key| *key == row.key);
+    if wait > 0.0 || key.is_none() {
+        *held = Some(press);
+        if wait > 0.0 {
+            craft_ui::runtime::frame::request_repaint_after(ctx, wait);
+        }
+        return None;
+    }
+    key
+}
+
 /// The Glyphs panel body. The family comes from the text selection while editing (the panel follows the caret),
 /// else from the panel's own picker.
 ///
@@ -813,8 +873,9 @@ fn cell_name(words: &GlyphsWords, cell: GlyphCell, info: &CellInfo) -> String {
 ///   the panel shows. One saved without a font takes the panel's.
 /// - A cell is drawn from [`GlyphSource::glyph`] at the zoom size times the glyph scale, cached per face and
 ///   cell. The grid shows only the current category; a cell the source returns no image for stays empty.
-/// - A cell the source says has alternates shows a corner action that opens a popup of them; a pick is reported
-///   as [`GlyphsPanelOutput::alternate`].
+/// - A cell the source says has alternates carries a small mark in its lower right corner. Press and hold on it, or
+///   the corner action it shows while the keys have it selected, opens a popup of them; letting go outside the popup
+///   picks nothing. A pick is reported as [`GlyphsPanelOutput::alternate`].
 /// - Where the app cannot insert, the cells still show, Enter and double-click only make a character recent (an
 ///   unencoded glyph does nothing) and the panel says so.
 /// - While the source is not [ready](GlyphSource::ready) the panel shows a spinner and "Loading fonts…" only.
@@ -1169,18 +1230,11 @@ impl<'a> GlyphsPanel<'a> {
                         let cell = cells[*key];
                         let shown_in = face_at(*key);
                         let info = source.describe(shown_in.0, shown_in.1, cell);
-                        let mut tile = match recent.get(*key).filter(|_| shows_recent) {
+                        let tile = match recent.get(*key).filter(|_| shows_recent) {
                             Some(entry) => recent_tile(&ctx, source, &words, face, entry, &info),
                             None => cell_tile(&ctx, source, &words, face, cell, &info),
-                        }
-                        .thumb(ThumbAspect::SQUARE, scaled_glyph_painter(&ctx, source, shown_in, cell, scale));
-                        if info.dimmed {
-                            tile = tile.dimmed();
-                        }
-                        if info.has_alternates {
-                            tile = tile.action(IconId::new(ALTERNATES_ICON), GlyphsCommand::Alternates);
-                        }
-                        tile
+                        };
+                        grid_tile(tile, scaled_glyph_painter(&ctx, source, shown_in, cell, scale), &info)
                     });
                     // The click names the glyph. Later passes keep that glyph: the grid remembers the row, so a
                     // same-length list must not move the open menu onto whatever glyph is there now.
@@ -1202,6 +1256,14 @@ impl<'a> GlyphsPanel<'a> {
                     let opener = shown_grid.response.response.clone();
                     menu = held.0.as_ref().map(|held| GlyphCellMenu { cell: held.cell, font: held.font.clone(), recent: held.recent, opener });
                     *cx.memory::<HeldMenu>() = held;
+                    let mut held_press = *cx.memory::<HeldPress>();
+                    let has_alternates = |key: usize| {
+                        let (family, style) = face_at(key);
+                        cells.get(key).is_some_and(|cell| source.describe(family, style, *cell).has_alternates)
+                    };
+                    // The cell to open the alternates of: held, or its corner action pressed.
+                    let mut opened = held_cell(&ctx, &shown_grid.response, &mut held_press.0).filter(|key| has_alternates(*key));
+                    *cx.memory::<HeldPress>() = held_press;
                     for event in shown_grid.response.events {
                         match event {
                             CollectionEvent::Activate(key) => {
@@ -1210,23 +1272,21 @@ impl<'a> GlyphsPanel<'a> {
                                     from_recent = shows_recent;
                                 }
                             }
-                            CollectionEvent::Item(key, TilePartEvent::Action(0)) => {
-                                if let Some(&cell) = cells.get(key) {
-                                    let font = font_at(key);
-                                    let recent = shows_recent && has_own_font(&state.recent, cell, &font);
-                                    let cells = source.alternates(&font.family, &font.style, cell);
-                                    *cx.memory::<Popup>() = Popup { open: true, cell: Some(cell), font, recent, cells };
-                                }
-                            }
+                            CollectionEvent::Item(key, TilePartEvent::Action(0)) => opened = Some(key),
                             _ => {}
                         }
+                    }
+                    if let Some((&cell, font)) = opened.and_then(|key| cells.get(key).zip(Some(font_at(key)))) {
+                        let recent = shows_recent && has_own_font(&state.recent, cell, &font);
+                        let cells = source.alternates(&font.family, &font.style, cell);
+                        *cx.memory::<Popup>() = Popup { open: true, cell: Some(cell), font, recent, cells };
                     }
                 }
             }
 
             marked.grid_shown(&selected, &cells, &ctx);
 
-            // The alternates popup, hung from the pointer where the corner action was pressed.
+            // The alternates popup, hung from the pointer where the cell was held or its corner action pressed.
             let mut popup = std::mem::take(cx.memory::<Popup>());
             if let Some(cell) = popup.cell
                 && popup.open

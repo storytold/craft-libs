@@ -54,7 +54,7 @@ fn glyphs_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show_panel(ui, data, true, None)
 }
 
-/// A letter with alternates: hovering its cell shows the corner action that opens the popup of them.
+/// A letter with alternates: its cell carries the mark, and press and hold opens the popup of them.
 #[story(GlyphsPanel<'static>, covers = [], drive = Drive::Never)]
 fn glyphs_panel_alternates(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show_panel(ui, data, true, Some(GlyphCell::Char('a')))
