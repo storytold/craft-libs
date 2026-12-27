@@ -70,7 +70,7 @@ pub enum PanelRow {
     Tinted(Rgba, Box<PanelRow>),
     /// A row the user hid. The menu leaves it out, with the separators that would then stand at an end or twice in a
     /// row, and ends that level with a separator and Show All Menu Items, which shows every hidden row of the menu
-    /// ([`PanelMenu::show_hidden`]; the dock's group menu does so until the menu closes).
+    /// ([`PanelMenu::show_hidden`]; the dock's group menu and icon menu do so until the menu closes).
     Hidden(Box<PanelRow>),
 }
 
