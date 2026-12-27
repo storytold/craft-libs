@@ -951,22 +951,26 @@ fn typing_into_a_control_hides_its_tooltip() {
 #[trial]
 fn typing_leaves_the_validity_message_shown() {
     const WRONG: &str = "Digits only";
+    const CONTROL_TIP: &str = "The code of the page";
     let text = RefCell::new(String::new());
     let mut fixture = Fixture::new(move |ui| {
         let mut text = text.borrow_mut();
         let check = |text: &String| if text.contains('x') { Validity::Error(Message::new(WRONG)) } else { Validity::Ok };
-        TextField::new("Code", Bind::bound(&mut *text).check(check)).tooltip("The code of the page").show(ui);
+        TextField::new("Code", Bind::bound(&mut *text).check(check)).tooltip(CONTROL_TIP).show(ui);
     });
     fixture.settle();
     fixture.key(Key::Tab, Modifiers::NONE);
-    let mut typed = |text: &str| {
-        fixture.type_text(text);
+    let shows = |fixture: &mut Fixture, text: &str| {
         fixture.advance(DELAY);
         fixture.settle();
-        fixture.texts().iter().any(|run| run.text == WRONG)
+        fixture.texts().iter().any(|run| run.text == text)
     };
-    assert!(!typed("5"), "nothing is wrong yet");
-    assert!(typed("x"), "the message shows while the text is typed");
+    assert!(shows(&mut fixture, CONTROL_TIP), "the keyboard on the control shows its tooltip");
+    fixture.type_text("5");
+    assert!(!shows(&mut fixture, CONTROL_TIP), "typing hides the control's tooltip");
+    assert!(!shows(&mut fixture, WRONG), "nothing is wrong yet");
+    fixture.type_text("x");
+    assert!(shows(&mut fixture, WRONG), "the message shows while the text is typed");
 }
 
 /// A select's own tooltip, shown under the face part its list opens from.
