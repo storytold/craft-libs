@@ -3,6 +3,8 @@
 //! Writes an image of a folder's tree: UDF 2.50 with `--udf250` (a Blu-ray folder), else a bridge
 //! image of UDF 1.02 and ISO 9660, with the folder's `VIDEO_TS` first in DVD-Video order when it
 //! has one. Then lists the image back.
+//!
+//! A link to a file is followed, also out of the folder: the image holds what the link points to.
 
 use craft_udf::{ImageFile, Source, WriteOptions, dvd};
 use std::path::{Path, PathBuf};

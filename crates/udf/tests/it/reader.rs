@@ -342,3 +342,25 @@ fn iso9660_directories_count_against_the_extent_limit() {
         }
     }
 }
+
+#[test]
+fn iso9660_multi_extent_file_whose_last_record_is_missing_is_refused() {
+    let (mut image, a, b) = two_files();
+    // The last record of the directory says that more of its file follows.
+    image[b + 25] |= 0x80;
+    let result = list_iso_result(&image);
+    assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
+    // Two records of one file, the last of them final.
+    image[b + 25] &= !0x80;
+    image[a + 25] |= 0x80;
+    image[b + 33] = b'A';
+    assert_eq!(find(&list_iso(&image), "A.DAT").size, 4096);
+}
+
+#[test]
+fn an_empty_iso9660_file_lists_no_extent_and_counts_none() {
+    let (image, _) = bridge(None, &[file("A.DAT", b"a"), file("EMPTY.DAT", b"")]);
+    let list = |max_extents| craft_udf::list_iso9660_with(&mut Cursor::new(&image), &ReadLimits { max_extents, ..ReadLimits::default() });
+    assert_eq!(paths(&list(1).unwrap()), ["A.DAT", "EMPTY.DAT"]);
+    assert!(matches!(list(0), Err(Error::LimitExceeded(_))));
+}

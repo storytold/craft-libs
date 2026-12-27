@@ -64,8 +64,9 @@ pub enum Data {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     /// The names from the root, joined by `/`. In each name `/`, `\` and NUL become `_`, and a name
-    /// that is empty, `.` or `..` becomes `_`, so a path never leaves the root; two entries can
-    /// still end up with the same path.
+    /// that is empty, `.` or `..` becomes `_`, so a path never climbs above the root.
+    /// The names are the image's and can hold what a system gives a meaning of its own, such as `C:`
+    /// on Windows: check them before writing files by them. Two entries can have the same path.
     pub path: String,
     /// Whether it is a directory.
     pub is_dir: bool,
@@ -895,7 +896,9 @@ fn walk_iso<R: Read + Seek>(img: &mut Image<'_, R>, root: (u32, u32), volume: Op
             if (is_dir || child_size > 0) && u64::from(child_extent) + u64::from(child_size).div_ceil(SECTOR) > img.sectors {
                 return Err(invalid("a record's extent is outside the image"));
             }
-            walk.count_extents(1)?;
+            if is_dir || child_size > 0 || open.is_some() {
+                walk.count_extents(1)?;
+            }
             if is_dir {
                 walk.check_depth(depth + 1)?;
                 let data = Data::Extents(vec![Extent { sector: u64::from(child_extent), length: child_size }]);
@@ -919,6 +922,9 @@ fn walk_iso<R: Read + Seek>(img: &mut Image<'_, R>, root: (u32, u32), volume: Op
                 }
             }
             open_multi = (flags & 0x80 != 0).then(|| (walk.entries.len().saturating_sub(1), raw));
+        }
+        if open_multi.is_some() {
+            return Err(invalid("a multi-extent file's last record is missing"));
         }
     }
     Ok(())
