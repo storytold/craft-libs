@@ -130,6 +130,10 @@ where
         request_rename(ui.ctx(), id, &key);
     }
 
+    // Sorted, a drop has no place among the rows, so the empty space below them is the bin shown at any indent, also under
+    // the last file of an open bin.
+    let reorder = ReorderRule::new().into_groups();
+    let reorder = if user_order { reorder } else { reorder.below_rows_at_top_level() };
     // A drag from elsewhere drops into a bin, or into the bin shown when the view is empty.
     let into_bin = |drag: &ListDrag<K>, at: &DropAt<K>| match at {
         // The table's reorder refuses a dragged bin's own rows. Taken here, the drop moves nothing; left alone, it would
@@ -155,7 +159,7 @@ where
         .empty(empty)
         // The table takes its own rows anywhere, sorted too: a drag it refused would fall to the view's background,
         // which moves the rows out of their bin though they were let go inside it.
-        .reorder(ReorderRule::new().into_groups())
+        .reorder(reorder)
         .takes_drop(DropKind::new(DropPlace::Onto, into_bin))
         .takes_drop(DropKind::new(DropPlace::Between, into_bin));
     let table = if let Some(payload) = payload { table.carry(payload.clone()) } else { table };

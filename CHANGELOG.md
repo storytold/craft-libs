@@ -573,9 +573,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - With a column sort, the `MediaBin` List view moved a file out to the shown bin when it was let go over its own row or
   another file of its bin. It now stays, and a file dragged among an open bin's files goes into that bin. While
-  searching, a drag released over a row moves nothing. In any order, a nested bin let go on its own row or a row inside
-  it now stays where it is, and a drop leaves out an item that lies inside another dragged bin, so it is no longer taken
-  out of that bin. No call changes.
+  searching, a drag of the list's own rows released over or below them moves nothing. In any order, a nested bin let go
+  on its own row or a row inside it now stays where it is, and a drop leaves out an item that lies inside another
+  dragged bin, so it is no longer taken out of that bin. No call changes.
 
 ### craft-artcraft-account: an app can erase the picture records of an account
 

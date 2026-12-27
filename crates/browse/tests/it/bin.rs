@@ -181,13 +181,16 @@ fn a_foreign_drop_off_the_bins_goes_into_the_shown_bin() {
     }
 }
 
-/// The root holds bin 1 and the items 30 and 31; bin 1 holds the bin 2 and the items 10 and 11; bin 2 holds the item 20.
-struct Folder;
+/// The root holds bin 1 and, with `beside`, the items 30 and 31; bin 1 holds the bin 2 and the items 10 and 11; bin 2 holds the item 20.
+struct Folder {
+    beside: bool,
+}
 
 impl BinModel<u32> for Folder {
     fn children(&self, parent: Option<&u32>, out: &mut Vec<BinEntry<u32>>) {
         match parent {
-            None => out.extend([BinEntry::Bin(1), BinEntry::Item(30), BinEntry::Item(31)]),
+            None if self.beside => out.extend([BinEntry::Bin(1), BinEntry::Item(30), BinEntry::Item(31)]),
+            None => out.push(BinEntry::Bin(1)),
             Some(1) => out.extend([BinEntry::Bin(2), BinEntry::Item(10), BinEntry::Item(11)]),
             Some(2) => out.push(BinEntry::Item(20)),
             _ => {}
@@ -230,7 +233,12 @@ impl BinModel<u32> for Folder {
 
 /// Drags the row `from` of the List view, both bins open and `selected` selected, to the row `to` (`None`: the empty
 /// background) and `by` from its centre, under `state`'s sort and search, and gives the drops reported.
-fn folder_drag(mut state: BinState<u32>, selected: &[u32], from: &str, to: Option<&str>, by: egui::Vec2) -> Vec<(Vec<u32>, Option<u32>)> {
+fn folder_drag(state: BinState<u32>, selected: &[u32], from: &str, to: Option<&str>, by: egui::Vec2) -> Vec<(Vec<u32>, Option<u32>)> {
+    drag_in(Folder { beside: true }, state, selected, from, to, by)
+}
+
+/// [`folder_drag`] in `folder`.
+fn drag_in(folder: Folder, mut state: BinState<u32>, selected: &[u32], from: &str, to: Option<&str>, by: egui::Vec2) -> Vec<(Vec<u32>, Option<u32>)> {
     let seen: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::default();
     let events = seen.clone();
     let mut selection = Selection::<u32>::default();
@@ -238,7 +246,7 @@ fn folder_drag(mut state: BinState<u32>, selected: &[u32], from: &str, to: Optio
     state.expanded.set(&1, true);
     state.expanded.set(&2, true);
     let mut fixture = Fixture::new(move |ui| {
-        let bin = MediaBin::new("Project", Bind::bound(&mut state), &Folder).selection(Bind::bound(&mut selection));
+        let bin = MediaBin::new("Project", Bind::bound(&mut state), &folder).selection(Bind::bound(&mut selection));
         events.borrow_mut().extend(bin.show(ui).events);
     });
     fixture.room(vec2(600.0, 700.0)).settle();
@@ -293,6 +301,14 @@ fn a_file_moves_where_it_is_let_go() {
         let drops = folder_drag(state.clone(), &[], "Voice.wav", Some("Dune.mov"), vec2(0.0, 0.0));
         assert!(matches!(drops.as_slice(), [(items, Some(1))] if items == &[31]), "sorted {sorted}: let go among the bin's files: {drops:?}");
     }
+}
+
+/// Sorted, a file let go in the empty space below an open bin that ends the list leaves the bin, at any indent.
+#[trial]
+fn a_sorted_file_let_go_below_an_open_last_bin_leaves_it() {
+    let [_, sorted] = orders();
+    let drops = drag_in(Folder { beside: false }, sorted, &[], "Beach.mov", None, vec2(0.0, 0.0));
+    assert!(matches!(drops.as_slice(), [(items, None)] if items == &[10]), "{drops:?}");
 }
 
 /// In a sorted list, a selection dragged by a file that already is where it is let go still brings the others there.
