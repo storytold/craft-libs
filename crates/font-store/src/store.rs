@@ -15,7 +15,8 @@
 //! language-packs/      installed Language packs, one folder per locale (`crate::language_packs`)
 //! language-packs.json  which Language packs are installed, from which index entry
 //! .staging/            downloads being installed; nothing a font scan picks up
-//! .removing/           staged font removals, and what a failed one couldn't put back; never swept
+//! .removing/           staged font removals, and what a failed one or a failed install couldn't put
+//!                      back; never swept
 //! .lock                held while the store changes
 //! ```
 
@@ -66,8 +67,8 @@ pub(crate) const INDEX_CACHE: &str = "indexes";
 const PREVIEWS: &str = "previews";
 const SOURCES_CACHE: &str = "sources.json";
 const STAGING: &str = ".staging";
-/// Where a removal moves files, or a link in the place of an app family's folder. Unlike
-/// [`STAGING`], nothing sweeps it.
+/// Where a removal moves files, or a link in the place of an app family's folder, and where a failed
+/// install leaves a file it can't put back. Unlike [`STAGING`], nothing sweeps it.
 const REMOVING: &str = ".removing";
 const LOCK: &str = ".lock";
 const MAX_MANIFEST_BYTES: u64 = 16 << 20;
@@ -520,14 +521,14 @@ impl FontStore {
 
         let total: u64 = wanted.iter().map(|f| f.size).sum();
         let mut done_before = 0u64;
-        let mut staged: Vec<(String, PathBuf)> = Vec::new();
+        let mut staged = Vec::new();
         let mut archives = Archives::new();
         for (i, file) in wanted.iter().enumerate() {
             let mut on_bytes = |n: u64| progress(Progress { file: i, files: wanted.len(), done: done_before + n, total });
             let bytes =
                 self.fetch_or_unpack(&self.font_wanted(index, family, file), &mut archives, cancel, &mut on_bytes, &|b| verify_font(file, b))?;
             done_before += file.size;
-            staged.push((file.file_name().to_string(), stage.write(file.file_name(), &bytes)?));
+            staged.push(stage.write(file.file_name(), &bytes)?);
         }
         if license_missing && let Some(name) = family.license_file_name() {
             // A format 1.0 index has no size or sha256 for the licence: the size cap is the only
@@ -541,7 +542,7 @@ impl FontStore {
             let archive = family.license_file.as_ref().and_then(|f| f.archive.as_ref());
             let want = Wanted { urls, mirrors, max, what: name, archive };
             let bytes = self.fetch_or_unpack(&want, &mut archives, cancel, &mut |_| {}, &check)?;
-            staged.push((name.to_string(), stage.write(name, &bytes)?));
+            staged.push(stage.write(name, &bytes)?);
         }
         let result = {
             let _lock = self.lock_with_cancel(Some(cancel))?;
@@ -549,17 +550,14 @@ impl FontStore {
                 return Err(Error::Cancelled);
             }
             let mut manifest = self.read_manifest();
-            let commit = Commit::apply(Folder::ByPath(folder), &stage.dir, &staged, &go_on)?;
+            let commit = Commit::apply(Folder::ByPath(folder), &stage, &staged, &go_on)?;
             let entry = merge_entry(&mut manifest, index, family, &wanted, self.initial_choice());
             match self.write_manifest(&manifest) {
                 Ok(()) => {
                     commit.keep();
                     Ok(entry)
                 }
-                Err(e) => {
-                    commit.undo();
-                    Err(e)
-                }
+                Err(e) => Err(commit.undo(e)),
             }
         };
         drop(stage);

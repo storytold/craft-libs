@@ -517,6 +517,9 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
         soft_mask = None;
     }
 
+    // Craft patch (alpha is shape): this draw's alpha source parameter.
+    let alpha_is_shape = context.get().graphics_state.alpha_is_shape;
+
     // Knockout patch (pdfcraft #2974): an image without a mask covers its whole placement
     // rectangle, so in a knockout group it replaces what the group drew there (pdfcraft #2971). A
     // stencil's or a masked image's shape is its mask; those composite as before (exact where the
@@ -525,7 +528,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     // skips (a preview's tiny image) replaces nothing. The device decides, at its own draw size
     // (review on #2974: a full-size decode here cost a second decode of every downscaled image).
     if !x_object.is_mask && !has_alpha && device.in_knockout_group() {
-        device.knockout_image(&RasterImage(x_object.clone()), transform);
+        device.knockout_image(&RasterImage(x_object.clone(), alpha_is_shape), transform);
     }
 
     device.push_transparency_group(
@@ -555,7 +558,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
             image_xobject: x_object.clone(),
         })
     } else {
-        Image::Raster(RasterImage(x_object.clone()))
+        Image::Raster(RasterImage(x_object.clone(), alpha_is_shape))
     };
 
     device.draw_image(image, transform);
@@ -1104,8 +1107,10 @@ fn decode_context<'a>(
 ) -> Option<DecodeContext<'a>> {
     // PdfCraft patch: images and masks over `MAX_IMAGE_PIXELS` are not decoded at all (the
     // renderer skips them anyway): a fuzzed `/W 4294967295` stencil mask allocated gigabytes here.
-    // The document's decode limits may set another pixel count.
-    if !image_size_within(obj.width, obj.height, obj.stream.decode_limits().max_image_pixels()) {
+    // The document's decode limits may set another pixel count, which may follow the length of the
+    // image's own data.
+    let max_pixels = obj.stream.image_limits().max_image_pixels();
+    if !image_size_within(obj.width, obj.height, max_pixels) {
         // PdfCraft patch (73): a picture's JBIG2 mask of a size this bound refuses is one a limit
         // refused, as when the decoder refuses it (below), and its size is the stream's own.
         // `ImageXObject::new` refuses a size of 0, so this is past the bound.
@@ -1174,7 +1179,7 @@ fn decode_context<'a>(
         })
         .unwrap_or((obj.width, obj.height));
     // Craft patch: the size an image codec decoded to is held to the same limit.
-    if !image_size_within(width, height, obj.stream.decode_limits().max_image_pixels()) {
+    if !image_size_within(width, height, max_pixels) {
         (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure);
         return None;
     }

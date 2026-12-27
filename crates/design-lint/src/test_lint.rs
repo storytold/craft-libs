@@ -23,6 +23,12 @@
 //!   call compiles and panics when it runs. This rule also reads code outside tests. A key from a constant or a
 //!   `format!` is not read, and neither are the calls under `#[should_panic]` and in a closure that `catch_unwind(..)` or a
 //!   helper named for a panic runs. A closure in a local that the code also calls by its name elsewhere is read;
+//! - `test/held-folder`: in the code of `craft-font-store`'s store outside tests, `std::fs` or a method of `Path` on a file
+//!   of a folder that the function holds open: `std::fs::read(folder.join(name))` after `Folder::hold(&folder)`. The path
+//!   can lead to another folder by then, while the methods of `Folder` and `Dir` use the one that was opened. A folder is held
+//!   from the call that opens it, by a parameter or a field of these types, up to a `drop(..)`. Paths are followed through
+//!   locals and `.join(..)`, and into the functions of the file, not into those of other files. A look at the folder's own
+//!   path passes. The module that implements the two types is not read;
 //! - `test/name-count`: an assertion that the nodes of an access tree with a name are a number other than zero, when the
 //!   count looks at the name alone: `tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("Save")).count()`.
 //!   One row or button can put its name on several nodes. A count is followed through a local that is not `mut`, a
@@ -76,6 +82,7 @@
 //! code, or above one with an `atomic/unflushed` finding, it covers the whole function. `test/marker` reports a marker
 //! that has no reason or covers nothing.
 
+mod held_folder;
 mod ui_rules;
 mod unflushed;
 mod wheel_focus;
@@ -121,6 +128,8 @@ pub const NO_ASSERTION: &str = "test/no-assertion";
 pub const SLEEP: &str = "test/sleep";
 /// Rule id of a saved slot's key that panics when the code runs.
 pub const SAVE_KEY: &str = "test/save-key";
+/// Rule id of a file that the font store uses by path while it holds the file's folder open.
+pub const HELD_FOLDER: &str = "test/held-folder";
 /// Rule id of a count of access tree nodes by name, whatever their role.
 pub const NAME_COUNT: &str = "test/name-count";
 /// Rule id of a rect whose center alone is asserted to be in view.
@@ -137,7 +146,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 12] = [
+const FORMS: [MarkerForm; 13] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -145,6 +154,7 @@ const FORMS: [MarkerForm; 12] = [
     MarkerForm { prefix: "test/no-assertion: allow", rule: TEST_MARKER, covers: "test/no-assertion finding" },
     MarkerForm { prefix: "test/sleep: allow", rule: TEST_MARKER, covers: "test/sleep finding" },
     MarkerForm { prefix: "test/save-key: allow", rule: TEST_MARKER, covers: "test/save-key finding" },
+    MarkerForm { prefix: "test/held-folder: allow", rule: TEST_MARKER, covers: "test/held-folder finding" },
     MarkerForm { prefix: "test/name-count: allow", rule: TEST_MARKER, covers: "test/name-count finding" },
     MarkerForm { prefix: "test/visible-center: allow", rule: TEST_MARKER, covers: "test/visible-center finding" },
     MarkerForm { prefix: "test/window-os: allow", rule: TEST_MARKER, covers: "test/window-os finding" },
@@ -152,7 +162,7 @@ const FORMS: [MarkerForm; 12] = [
     MarkerForm { prefix: "atomic/unflushed: allow", rule: TEST_MARKER, covers: "atomic/unflushed finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 12] = [
+const RULES: [&str; 13] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -160,6 +170,7 @@ const RULES: [&str; 12] = [
     NO_ASSERTION,
     SLEEP,
     SAVE_KEY,
+    HELD_FOLDER,
     NAME_COUNT,
     VISIBLE_CENTER,
     WINDOW_OS,
@@ -169,10 +180,11 @@ const RULES: [&str; 12] = [
 
 const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
-      tests under <root>/crates that pass on one system or by luck of timing, or check nothing, and atomic writes that
-      report a file in place as a failed save. Fails when a file has
-      more findings of a rule than its entry in the baseline (default <root>/design/test-lint.toml; none when that
-      file is missing). --write-baseline records the current counts; --all lists every site and does not fail.";
+      tests under <root>/crates that pass on one system or by luck of timing, or check nothing, atomic writes that
+      report a file in place as a failed save, and font store files used by path in a folder that is held open.
+      Fails when a file has more findings of a rule than its entry in the baseline (default
+      <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
+      --all lists every site and does not fail.";
 
 const HEADER: &str = "# craft-design-lint test-lint baseline: findings in test code, counted per file and rule.\n\
 # `craft-design-lint test-lint` fails when a file's count of a rule rises above its entry here.\n\
@@ -349,7 +361,7 @@ struct FileScan {
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
-    markers: [Vec<Marker>; 12],
+    markers: [Vec<Marker>; 13],
     functions: Vec<FunctionLines>,
     /// The functions and macros of test code, by name.
     bodies: Vec<(String, Body)>,
@@ -364,7 +376,10 @@ impl FileScan {
         facts.ui_rules = ["name_of", "label", "center"].iter().any(|name| src.contains(name)).then(|| ui_rules::name_counters(tree));
         let own = crate_of(path) == Path::new("crates/atomic");
         facts.atomic_writes = (!own && src.contains("craft_atomic")).then(|| AtomicWrites::of(src, tree));
-        let save_keys = if src.contains("SaveKey") { ui_rules::save_keys(tree) } else { Vec::new() };
+        let mut outside_tests = if src.contains("SaveKey") { ui_rules::save_keys(tree) } else { Vec::new() };
+        if test == 0 && held_folder::applies(path) {
+            outside_tests.extend(held_folder::check(tree));
+        }
         let cx = Cx { path, converts };
         let mut walk = Walk {
             cx: &cx,
@@ -373,7 +388,7 @@ impl FileScan {
             test_trait: false,
             system: usize::from(tree.attrs.iter().any(cfg_names_a_system)),
             owner: None,
-            findings: save_keys,
+            findings: outside_tests,
             silent: Vec::new(),
             functions: Vec::new(),
             bodies: Vec::new(),

@@ -177,11 +177,21 @@ the last filter of an image of known size may produce (1 GiB by default), and
 `with_max_image_pixels` sets the most pixels an image or mask may have for the interpreter to
 decode it (2^28 by default, at most 2^32), before and after its codec decodes it. With 64-bit
 pointers a caller may raise either one; elsewhere a raise is clamped to the default.
-The CCITT, JBIG2 and JPEG 2000 decoders hold an image to the document's pixel limit.
+`with_decoded_image_raise` and `with_image_pixels_raise` let an image go past those two limits
+when its own stored data is long enough: its limit is the higher of the document's and `per_byte`
+bytes or pixels for each byte of that data, the latter at most `max`. A short stream that declares
+a huge size keeps the document's limit in a file of any length, and so does a stream without an
+`endstream` right after its `/Length` bytes (whitespace apart).
+`Stream::image_limits` gives the limits that apply to one image. Neither raise is set by default.
+An inline image has the default image limits, and the `hayro` renderer skips an image of more
+than 2^28 pixels, whatever a caller sets.
+The CCITT, JBIG2 and JPEG 2000 decoders hold an image to its pixel limit.
 `image_size_ok` and `ccitt_size_ok` keep the 2^28 default. An 8-bit `DeviceRGB` image with the default or inverted `/Decode` and no transfer function keeps its decoded samples as its
 RGB data instead of copying them into a second buffer. Tests:
-`decode_limits_tests::image_limits_default_and_caller_figures` in hayro-syntax and
-`image_limits` in `crates/pdf/tests/interpretation.rs`.
+`decode_limits_tests::image_limits_default_and_caller_figures`,
+`decode_limits_tests::encoded_data_raises_the_image_limits_by_its_length` and
+`decode_limits_tests::a_long_file_does_not_raise_the_pixel_limit_of_a_short_image` in
+hayro-syntax and `image_limits` in `crates/pdf/tests/interpretation.rs`.
 
 Compatibility patches follow the resource scopes and text-showing order in
 [Hayro 0.8.0, revision ea9c81dc70cde40c64205986fdcfcd481fe934d8](https://github.com/LaurenzV/hayro/tree/ea9c81dc70cde40c64205986fdcfcd481fe934d8),
@@ -389,6 +399,14 @@ whose alternate is DeviceCMYK. `InterpreterSettings::keep_device_inks`, which cr
 flatten a page, ignores `/DefaultGray` and `/DefaultCMYK` outside soft masks: black-only ink stays
 black only.
 Tests: `crates/pdf/tests/image_default_spaces.rs`, and `flatten_pdf.rs` in craft-prepress.
+
+Alpha is shape, marked `Craft patch (alpha is shape)` in hayro-interpret `types.rs`,
+`x_object.rs`, `context.rs`, `pattern.rs` and `interpret/state.rs`: `RasterImage::alpha_is_shape`
+returns the alpha source parameter (`AIS` of a graphics state parameter dictionary, ISO 32000-2
+§11.6.4.3) of one draw of an image. When it is `true`, the image's soft mask is a shape rather than
+an opacity. The cell of a tiling pattern starts with the value at the start of the content that set
+the pattern (§8.7.3.1). The renderers here do not read it. Tests:
+`crates/pdf/tests/image_alpha_is_shape.rs`.
 
 A rendering speedup from the [PdfCraft revision 0b670caf4a090e9d83a7f41a84b4cb2144a2d33e ledger](https://github.com/storytold/pdfcraft/blob/0b670caf4a090e9d83a7f41a84b4cb2144a2d33e/vendor/README.md),
 hayro-interpret (35) with hayro (19), PdfCraft #3296, marked `PdfCraft patch (#3296)` because

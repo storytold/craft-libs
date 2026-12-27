@@ -199,11 +199,83 @@ fn image_limits_default_and_caller_figures() {
     assert_eq!(raised.max_decoded_stream(), MAX_DECODED_STREAM, "the stream limit is kept");
     assert_eq!(raised.with_max_decoded_image(64).max_decoded_stream(), MAX_DECODED_STREAM);
     // A context made without a document keeps every limit it is given.
-    for given in [limits, limits.with_max_decoded_stream(32), raised, limits.with_max_image_pixels(5)] {
+    for given in [limits, limits.with_max_decoded_stream(32), raised, limits.with_max_image_pixels(5), limits.with_image_pixels_raise(2, 1 << 20)] {
         assert_eq!(ReaderContext::dummy_with_limits(given).decode_limits(), given);
     }
     let small = ImageDecodeParams { width: 64, height: 1, bpc: Some(8), num_components: Some(1), ..Default::default() };
     assert_eq!(crate::filter::decode_limit(&small, true, limits.with_max_decoded_image(100)), 100);
+}
+
+#[test]
+fn encoded_data_raises_the_image_limits_by_its_length() {
+    let base = DecodeLimits::default().with_max_decoded_image(100).with_max_image_pixels(50);
+    let figures = |limits: DecodeLimits, len| {
+        let image = limits.for_image_data(len);
+        (image.max_decoded_image(), image.max_image_pixels())
+    };
+    assert_eq!(figures(base, usize::MAX), (100, 50), "without a raise the length changes nothing");
+    let raised = base.with_decoded_image_raise(8, 1000).with_image_pixels_raise(2, 300);
+    assert_eq!((raised.max_decoded_image(), raised.max_image_pixels()), (100, 50), "the raise is for one image's data");
+    assert_eq!(figures(raised, 0), (100, 50));
+    assert_eq!(figures(raised, 12), (100, 50), "short data keeps the lower limits");
+    assert_eq!(figures(raised, 40), (320, 80));
+    assert_eq!(figures(raised, usize::MAX), (1000, 300), "long data stops at the highest limits");
+    assert_eq!(raised.for_image_data(40).for_image_data(1 << 20), raised.for_image_data(40), "one image's limits are final");
+    // A highest limit below the document's own does not lower it.
+    assert_eq!(figures(base.with_decoded_image_raise(8, 10).with_image_pixels_raise(2, 10), 1 << 20), (100, 50));
+    // The order the limits are set in does not matter.
+    let other_order = DecodeLimits::default().with_image_pixels_raise(2, 300).with_decoded_image_raise(8, 1000);
+    assert_eq!(other_order.with_max_image_pixels(50).with_max_decoded_image(100), raised);
+    // A raise is clamped as the limits themselves are.
+    let most = DecodeLimits::default().with_decoded_image_raise(u64::MAX, u64::MAX).with_image_pixels_raise(u64::MAX, u64::MAX);
+    let highest = DecodeLimits::default().with_max_decoded_image(u64::MAX).with_max_image_pixels(u64::MAX);
+    assert_eq!(figures(most, 2), (highest.max_decoded_image(), highest.max_image_pixels()));
+}
+
+/// One horizontal-mode row, three V0 rows, then EOFB: an all-black 8 × 4 Group 4 image.
+#[cfg(feature = "images")]
+const ALL_BLACK_8X4: [u8; 6] = [0x26, 0xa2, 0xfe, 0x00, 0x20, 0x02];
+
+/// In one document, an image goes past the pixel limit only when its own data is long enough: the
+/// other images, and the file's length, do not raise it. Data whose end had to be searched for may
+/// hold a later object's bytes, and an ordinary read is not an image's: neither is raised.
+#[cfg(feature = "images")]
+#[test]
+fn a_long_file_does_not_raise_the_pixel_limit_of_a_short_image() {
+    let (mut out, mut offsets) = base();
+    // The bytes after the end-of-block code are not decoded.
+    let long = [ALL_BLACK_8X4.as_slice(), &[0xFF; 10]].concat();
+    for (id, data, length) in [(4, ALL_BLACK_8X4.as_slice(), 6), (5, long.as_slice(), long.len()), (6, long.as_slice(), 1 << 20)] {
+        let mut image = format!("<< /Length {length} /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8 >> >>\nstream\n").into_bytes();
+        image.extend_from_slice(data);
+        image.extend_from_slice(b"\nendstream");
+        object(&mut out, &mut offsets, id, &image);
+    }
+    table(&mut out, &offsets, "");
+    assert!(out.len() > long.len() * 2, "the file is longer than any one image");
+    let params = ImageDecodeParams { width: 8, height: 4, ..Default::default() };
+    let decoded = |limits: DecodeLimits| {
+        let pdf = Pdf::new_with_limits(out.clone(), limits).unwrap();
+        [4, 5, 6].map(|id| {
+            let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(id, 0)).unwrap();
+            stream.decoded_image(&params).map(|r| r.data.len()).ok()
+        })
+    };
+    assert_eq!(decoded(DecodeLimits::default()), [Some(32); 3]);
+    let low = DecodeLimits::default().with_max_image_pixels(31);
+    assert_eq!(decoded(low), [None; 3]);
+    let raised = low.with_image_pixels_raise(2, 32);
+    assert_eq!(decoded(raised), [None, Some(32), None]);
+    assert_eq!(decoded(low.with_image_pixels_raise(6, 32)), [Some(32), Some(32), None]);
+
+    // Without an image's size, the rows that fit the document's own limit are read.
+    let ordinary = |limits: DecodeLimits| {
+        let pdf = Pdf::new_with_limits(out.clone(), limits).unwrap();
+        let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(5, 0)).unwrap();
+        stream.decoded().unwrap().len()
+    };
+    assert!(ordinary(low) < 32);
+    assert_eq!(ordinary(raised), ordinary(low));
 }
 
 /// A document's pixel limit reaches the CCITT decoder: an 8 × 4 Group 4 image decodes with the
@@ -211,8 +283,6 @@ fn image_limits_default_and_caller_figures() {
 #[cfg(feature = "images")]
 #[test]
 fn a_documents_pixel_limit_reaches_the_ccitt_decoder() {
-    // One horizontal-mode row, three V0 rows, then EOFB: all black.
-    const ALL_BLACK_8X4: [u8; 6] = [0x26, 0xa2, 0xfe, 0x00, 0x20, 0x02];
     let (mut out, mut offsets) = base();
     let mut image = format!("<< /Length {} /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8 >> >>\nstream\n", ALL_BLACK_8X4.len()).into_bytes();
     image.extend_from_slice(&ALL_BLACK_8X4);

@@ -200,6 +200,8 @@ pub(crate) struct Facts {
     pub(crate) clips_whole_scroll_members: bool,
     /// The run mapped a whole scroll member from a different layer into its viewport.
     reads_cross_layer_map: bool,
+    /// The run read how far its scroll area is scrolled (`contract::scrolled_down_around`).
+    pub(crate) reads_scroll_offset: bool,
     /// The types of the values keyed when read that the run read.
     pub(crate) app_values: crate::runtime::layout_memory::AppValueReads,
     /// The command scope instances that registered in the run (`commands::register_instance`): a command queued for one
@@ -399,6 +401,7 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             }
             outer.facts.clips_whole_scroll_members |= open.facts.clips_whole_scroll_members;
             outer.facts.reads_cross_layer_map |= open.facts.reads_cross_layer_map;
+            outer.facts.reads_scroll_offset |= open.facts.reads_scroll_offset;
             outer.facts.read_app_values(&open.facts.app_values);
             outer.facts.instances.extend(open.facts.instances.iter().copied());
             outer.facts.overlays.extend(open.facts.overlays.iter().copied());
@@ -510,6 +513,9 @@ impl Record {
         if self.facts.reads_cross_layer_map != run.facts.reads_cross_layer_map {
             found.push(format!("scroll maps: left {} / right {}", self.facts.reads_cross_layer_map, run.facts.reads_cross_layer_map));
         }
+        if self.facts.reads_scroll_offset != run.facts.reads_scroll_offset {
+            found.push(format!("scroll offset: left {} / right {}", self.facts.reads_scroll_offset, run.facts.reads_scroll_offset));
+        }
         if self.facts.clips_whole_scroll_members != run.facts.clips_whole_scroll_members {
             found.push(format!(
                 "whole scroll member clipping: left {} / right {}",
@@ -596,6 +602,7 @@ pub(crate) fn replay(ctx: &Context, record: &Record, shift: &RecordShift) {
         }
         facts.clips_whole_scroll_members |= record.facts.clips_whole_scroll_members;
         facts.reads_cross_layer_map |= record.facts.reads_cross_layer_map;
+        facts.reads_scroll_offset |= record.facts.reads_scroll_offset;
         facts.read_app_values(&record.facts.app_values);
         facts.wake = min_wake(facts.wake, record.facts.wake);
         facts.opens_bar |= record.facts.opens_bar;
@@ -720,6 +727,12 @@ pub(crate) fn note_swept_toggle(ctx: &Context, toggle: SweptToggle) {
 pub(crate) fn note_input(ctx: &Context, input: Input) {
     crate::runtime::layout_memory::note_sensed(ctx, input);
     with_open(ctx, |facts| facts.inputs.insert(input));
+}
+
+/// Notes that the running code read how far its scroll area is scrolled: the record replays only at the same offset.
+pub(crate) fn note_scroll_offset(ctx: &Context) {
+    note_input(ctx, Input::Scroll);
+    with_open(ctx, |facts| facts.reads_scroll_offset = true);
 }
 
 /// Records a whole-member clipping decision that depends on the scroll viewport bounds.
