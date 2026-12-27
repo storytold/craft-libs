@@ -243,7 +243,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Text set along a path, from version 7, names its path: `Text` gains `on_path: Option<TextPath>`, with the path, the
   matrix that places it, how far along the path and from it the text lies, and whether that place is the text's start
   or its middle. Such text was straight text with the unsupported-objects warning, which it now gives only when the
-  path is not found or its place is not certain. An application that does not use `on_path` draws the text straight,
+  path is not found, is placed as one point or its place is not certain. An application that does not use `on_path` draws the text straight,
   so it warns on its own when `on_path` is `Some`. VectorCraft does that when it takes this version. Breaking for code
   that builds a `Text` with a struct literal, which adds `on_path: None`, as VectorCraft's import tests do.
 - A paragraph text whose frame was resized keeps the size of its letters: `Text::frame` holds the resized width and

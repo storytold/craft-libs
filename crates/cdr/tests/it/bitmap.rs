@@ -627,7 +627,9 @@ fn one_closed_curve_crops_a_bitmap_and_a_flat_or_open_outline_is_damage() {
     let open = [(6.0, 2.0, 0x00), (9.0, 2.0, 0x40), (9.0, 8.0, 0x40)];
     let flat = [(5.0, 2.0, 0x00), (15.0, 2.0, 0x40), (10.0, 2.0, 0x48)];
     let narrow = [(5.0, 2.0, 0x00), (5.0, 9.0, 0xc0), (5.0, 8.0, 0xc0), (5.0, 3.0, 0x88)];
-    for outline in [&[(5.0, 2.0, 0x00), (15.0, 2.0, 0x48)][..], &open, &flat, &narrow] {
+    // Its box has a width and a height, but it encloses nothing.
+    let diagonal = [(1.0, 1.0, 0x00), (2.0, 2.0, 0x40), (3.0, 3.0, 0x48)];
+    for outline in [&[(5.0, 2.0, 0x00), (15.0, 2.0, 0x48)][..], &open, &flat, &narrow, &diagonal] {
         let (image, warnings) = cropped(outline, None);
         assert!(image.clip.is_none());
         assert_eq!(warnings, vec![Warning::Damaged]);
@@ -660,6 +662,16 @@ fn a_linked_group_measures_a_triangle_crop_at_the_bitmap_edge() {
     let (kept, warnings) = cropped(&triangle, Some((move_by_5, [5.0, 10.0, 20.0, 0.0])));
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(placed_crop(&kept), [(-5.0, 20.0), (15.0, 0.0), (20.0, 0.0)]);
+}
+
+/// The curve shows only between x = 0 and 0.3, y = 3.41 and 3.59: a small part of its length.
+#[test]
+fn a_linked_group_measures_the_short_part_of_a_curve_that_shows() {
+    let curve = [(-333.0333, 0.5, 0x00), (333.6333, 3.5, 0xc0), (0.3, 6.5, 0xc0), (-1333.0333, 9.5, 0x88)];
+    let move_by_5 = [1.0, 0.0, 0.0, 1.0, 5.0, 0.0];
+    let (kept, warnings) = cropped(&curve, Some((move_by_5, [0.0, 3.59, 0.3, 3.41])));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(placed_crop(&kept)[0].0, -333.0);
 }
 
 #[test]

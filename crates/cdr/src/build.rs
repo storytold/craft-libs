@@ -18,13 +18,13 @@ use crate::links::Links;
 use crate::model::{
     Align, Arrowhead, Arrowheads, Blend, BlendChain, BlendLayer, BlendPath, BlendSteps, Blended, Color, Drawing, Flags, FountainKind, Geometry,
     Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono, Object, OpacityMask, Outline, Page, Paragraph, Path, Pixels, Pt, Raster, Run, Segment,
-    Shape, SubPath, Text, TextPath, Tiles, VectorTiles,
+    Shape, Text, TextPath, Tiles, VectorTiles,
 };
 use crate::records::{self, Fill, Loda, TileFill, TileSize, TileSource, VectorFill};
 use crate::riff::{Chunk, Index, push};
 use crate::styles::{FontEntry, Styles};
 use crate::{Error, Warning};
-use crate::{blends, cmx, links, text, text16, tiles};
+use crate::{blends, cmx, crop, links, text, text16, tiles};
 
 /// Object types (R6).
 const RECTANGLE: u32 = 1;
@@ -2069,8 +2069,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
         line
     }
 
-    /// The shape of object `list` as a path for text, or `None` for an object that is not a shape
-    /// or can't be read.
+    /// The shape of object `list` as a path for text, or `None` for an object that is not a shape,
+    /// can't be read, or is placed as one point or past what an f64 holds.
     fn text_line(&mut self, list: &'b Chunk) -> Option<TextLine> {
         let ix = self.ix;
         let loda = own_loda(ix, list).and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn))?;
@@ -2106,6 +2106,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
             }
             rect @ Geometry::Rect { .. } => (rect, true, false),
         };
+        if !tiles::carries_text(&geometry, &matrix) {
+            return None;
+        }
         Some(TextLine { geometry: Arc::new(geometry), matrix, closed, known })
     }
 
@@ -2740,8 +2743,8 @@ fn recorded_ends(bytes: &[u8], p: &Profile) -> Option<[Pt; 2]> {
 
 /// The outline that the coordinates of a bitmap object crop its bitmap to (R100), in the space of its
 /// `w` by `h` pixels, which the object lays from (`x1`, `y1`) to (`x2`, `y2`). `None` without one,
-/// for one around the whole bitmap, and, with a warning, for one that can't be read or whose box
-/// has no width or height.
+/// for one around the whole bitmap, and, with a warning, for one that can't be read, is open or
+/// encloses no area.
 fn bitmap_clip(
     coords: &[u8],
     [x1, y1, x2, y2]: [f64; 4],
@@ -2766,8 +2769,7 @@ fn bitmap_clip(
     // Points refused here are not those of the next shape.
     budget.coordinates_refused();
     let mut clip = clip?;
-    let flat = |s: &SubPath| s.segments.len() < 2 && !matches!(s.segments[..], [Segment::Cubic(..)]);
-    if clip.subpaths.iter().any(|s| !s.closed || flat(s)) || tiles::path_box(&clip).is_none_or(|[l, b, r, t]| l >= r || b >= t) {
+    if clip.subpaths.iter().any(|s| !s.closed) || !crop::encloses(&clip) {
         push(warn, Warning::Damaged);
         return None;
     }
@@ -3283,16 +3285,26 @@ mod tests {
     /// the text limit.
     #[test]
     fn a_text_chunk_read_again_is_charged_its_frames() {
-        let t =
-            crate::synth::TxText { frame: 1, artistic: true, on_path: false, frame_34: false, paras: vec![crate::synth::TxPara::plain(1, "four")] };
-        let file = crate::synth::riff(1100, &[crate::synth::chunk(b"txsm", crate::synth::txsm(crate::synth::V(1100), &t))]);
+        use crate::synth::{Tx16Text, TxPara, TxText, V, txsm, txsm16};
+        let t = TxText { frame: 1, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(1, "four")] };
+        assert_charged_its_frames(1100, txsm(V(1100), &t));
+        // From version 16 a chunk that is read has one frame.
+        for version in [1600, 2400] {
+            assert_charged_its_frames(version, txsm16(V(version), &Tx16Text::plain("four", true)));
+        }
+    }
+
+    /// Reads the `txsm` chunk `body` of `version`, which has one frame and one paragraph, until the
+    /// text limit refuses it.
+    fn assert_charged_its_frames(version: u16, body: Vec<u8>) {
+        let file = crate::synth::riff(version, &[crate::synth::chunk(b"txsm", body)]);
         let mut budget = Budget::new(crate::Limits::default());
         let mut warn = Vec::new();
         let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
         let c = ix.root().and_then(|r| ix.children(r).iter().find(|c| &c.id == b"txsm")).unwrap();
         let mut cx = Ctx {
             ix: &ix,
-            p: layout::for_version(1100).unwrap(),
+            p: layout::for_version(version).unwrap(),
             blends: BlendRead::new(budget.limits, false),
             budget: &mut budget,
             warn: &mut warn,
@@ -3331,15 +3343,15 @@ mod tests {
             outline_eq: OutlineEq::default(),
         };
         let left = cx.budget.text_left();
-        let taken = cx.txsm(c).map(|t| (t.paras.len(), t.frames, t.taken));
-        assert_eq!(taken.map(|t| (t.0, t.1)), Ok((1, 1)));
+        let taken = cx.txsm(c).map(|t| (t.paras.len() + t.styled.len(), t.frames, t.taken));
+        assert_eq!(taken.map(|t| (t.0, t.1)), Ok((1, 1)), "{version}");
         let taken = taken.map_or(0, |t| t.2);
         assert!(taken > 0);
         assert_eq!(cx.budget.text_left(), left);
         for _ in 0..2 {
-            assert_eq!(cx.txsm(c).map(|t| t.paras.len()), Ok(1));
+            assert_eq!(cx.txsm(c).map(|t| t.paras.len() + t.styled.len()), Ok(1), "{version}");
         }
-        assert_eq!(cx.budget.text_left(), left - 2);
+        assert_eq!(cx.budget.text_left(), left - 2, "{version}");
         // Once its frames and text no longer fit together, the chunk is refused at the limit
         // without parsing it, and nothing is charged, though the frames alone would fit.
         assert!(cx.budget.take_text(left - 2 - taken));
