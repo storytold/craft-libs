@@ -154,6 +154,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
   above them, as between the bar's rows and the host's.
 
+### craft-design-lint: `thread/spawn` reports threads whose start can panic
+
+- Outside test code, `test-lint` reports calls to `std::thread::spawn` and `Scope::spawn` and uses of either as a value.
+  Both panic when the system can start no more threads. `std::thread::Builder` returns the error instead.
+  A `// thread/spawn: allow(<reason>)` marker exempts a call or a whole function.
+
 ### craft-ui-panels: a right click on an icon group's grip opens the column menu
 
 - In a docked column collapsed to icons, a right click on the grip above a group opens the menu of the column's bar. A
