@@ -104,7 +104,9 @@ The file stores only the settings for the steps, which an app can use to generat
 With `read_with_blends`, a blend is left out with the unsupported-objects warning if either end
 object was left out, the link table names a different pair, or the step count falls outside 1 to
 999. It is also left out when the link table does not name it and part of the table, or of the list
-that holds it, can't be read, since its end objects are then not known. The same warning covers unsupported settings, including settings outside the defaults in
+that holds it, can't be read, since its end objects are then not known. A blend whose own number is
+there and can't be read is left out as well. A live drop shadow beside a blend does not change which
+objects the blend joins, though `read_with_blends` leaves the shadow out. The same warning covers unsupported settings, including settings outside the defaults in
 versions 9 to 22, unknown flags, and spacing or turning along a path. A missing path or one used by
 a blend inside a linked group also gives this warning. A blend whose steps are read is excluded
 from the linked group count. Both writers take the drawing and write its objects.

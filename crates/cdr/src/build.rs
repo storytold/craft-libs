@@ -232,9 +232,10 @@ struct VectorDrawing {
 struct LinkTable<'b> {
     /// The table, if the drawing has one.
     chunk: Option<&'b Chunk>,
-    /// Its links, once a blend or a text on a path has read them: `None` inside when it has more
-    /// than the chunk limit leaves.
-    links: Option<Option<Links>>,
+    /// Its links, once a text on a path or a blend has read them, for each of [`Reads`]: `None`
+    /// inside when it has more than the chunk limit left at that time. A blend that read them
+    /// earlier does not give a text links that a read without blends would refuse.
+    links: [Option<Option<Links>>; 2],
     /// The texts and paths of the links, by number, the first object with each, as the drawing and
     /// as the blends find them ([`Reads`]): each may read numbers that the other has no bytes for.
     /// They are looked for the first time a path is read.
@@ -250,7 +251,7 @@ struct LinkTable<'b> {
 impl<'b> LinkTable<'b> {
     fn new(chunk: Option<&'b Chunk>) -> Self {
         // A drawing without a table has no links that were not read.
-        let links = chunk.is_none().then(|| Some(Links { whole: true, ..Links::default() }));
+        let links = [(); 2].map(|()| chunk.is_none().then(|| Some(Links { whole: true, ..Links::default() })));
         LinkTable { chunk, links, objects: [None, None], texts: HashMap::new(), text_lines: HashMap::new(), own_places: HashMap::new() }
     }
 }
@@ -1065,12 +1066,16 @@ impl<'a, 'b> Ctx<'a, 'b> {
             parent.partial |= done.partial;
             return;
         }
-        let mut opened = false;
+        // Whether the list is a blend or a shadow, which hides no object from the ones around it.
+        let mut known = false;
         if let Some(linked) = &done.linked {
             if done.objects.is_empty() && self.dropped == linked.dropped && guides.len() == done.guides_from {
-                opened = self.blends.effects && !done.lost && self.shadow(parent, done.flags, linked.matrix).is_some();
-                opened = opened || self.blends.enabled && !done.lost && self.open_blend(parent, done.flags).is_some();
-                if !opened {
+                // A read of the blends alone looks at the shadows too: one that is known to be a shadow
+                // hides no object, and the blends beside it join the same objects in every read.
+                let whole = self.blends.enabled && !done.lost;
+                let shadow = whole && self.shadow(parent, done.flags, linked.matrix).is_some();
+                known = shadow || whole && self.open_blend(parent, done.flags).is_some();
+                if !known || shadow && !self.blends.effects {
                     self.leave_out_linked();
                 }
                 // The steps and other linked effects have no objects the placement can measure.
@@ -1088,7 +1093,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         parent.partial |= done.partial;
         if done.objects.is_empty() {
             // An open blend can still join the next object in this list.
-            parent.skipped |= (done.partial && !opened) || done.linked.is_none();
+            parent.skipped |= (done.partial && !known) || done.linked.is_none();
             return;
         }
         // A group counts toward the objects a read maps. At the limit its objects stay in the
@@ -1129,8 +1134,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 
     /// Adds the drop shadow that the linked group just read describes to the last object in `frame`
-    /// (R116). `None` for another group, for a shadow whose settings are not read, and for one of an
-    /// object that is not the last one or that linked groups with a matrix place.
+    /// (R116), when the read returns shadows. `None` for another group, for a shadow whose settings
+    /// are not read, and for one of an object that is not the last one or that linked groups with a
+    /// matrix place.
     fn shadow(&mut self, frame: &mut Frame<'b>, flags: Flags, group_matrix: Matrix) -> Option<()> {
         let list = frame.chunks.get(frame.next.checked_sub(1)?)?;
         let caster = frame.last?;
@@ -1151,6 +1157,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let offset = Matrix([a, b, c, d, 0.0, 0.0]).apply(s.offset);
         if !(offset.x.is_finite() && offset.y.is_finite()) {
             return None;
+        }
+        if !self.blends.effects {
+            return Some(());
         }
         let [a, b, c, d, _, _] = group_matrix.0;
         // The reader leaves out the perspective fade and changes to a flat shadow's shape.
@@ -1220,7 +1229,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         steps.flags = flags;
         let links = self.links(Reads::Blends)?;
         let (table_whole, empty) = (links.whole, links.blends.is_empty());
-        let link = if empty { None } else { self.number(list)?.and_then(|n| self.links(Reads::Blends)?.blends.get(&n).copied()) };
+        // A number that is there and can't be read leaves the blend out, whatever the table holds.
+        let number = self.number(list)?;
+        let link = if empty { None } else { number.and_then(|n| self.links(Reads::Blends)?.blends.get(&n).copied()) };
         let second = match link {
             Some(link) => {
                 let [a, b] = link.ends;
@@ -1282,7 +1293,12 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 let (steps, whole) = blends::settings(loda.arg(ARG_EFFECT)?, version)?;
                 Some(LinkedSettings::Blend { steps, whole })
             }
-            shadows::KIND if self.blends.effects => shadows::settings(loda.arg(ARG_EFFECT)?, &self.p, self.warn).map(LinkedSettings::Shadow),
+            shadows::KIND => {
+                // What a shadow says of its color concerns only a read that returns it.
+                let mut unused = Vec::new();
+                let warn = if self.blends.effects { &mut *self.warn } else { &mut unused };
+                shadows::settings(loda.arg(ARG_EFFECT)?, &self.p, warn).map(LinkedSettings::Shadow)
+            }
             _ => None,
         }
     }
@@ -1313,24 +1329,29 @@ impl<'a, 'b> Ctx<'a, 'b> {
         chunk
     }
 
-    /// The links of the link table, read the first time they are asked for. They are checked against
+    /// The links of the link table, read the first time `reads` asks for them. They are checked against
     /// what is left of the chunk limit without taking from it. `None`, with a warning, when the
     /// table has more, or is in a data stream that can't be read or that `reads` has no bytes for.
     fn links(&mut self, reads: Reads) -> Option<&Links> {
+        let mut slot = reads as usize;
         if let Some(chunk) = self.links.chunk {
             let data = self.ix.data_for(reads, chunk);
             if data.is_empty() && !chunk.is_empty() {
                 return None;
             }
-            if self.links.links.is_none() {
+            // The blends take the links that the drawing has read already.
+            if let [Some(Some(_)), _] = &self.links.links {
+                slot = Reads::Drawing as usize;
+            }
+            if self.links.links[slot].is_none() {
                 let links = links::read(data, &mut self.budget.clone()).ok();
                 if links.is_none() {
                     push(self.warn, Warning::TooDeep);
                 }
-                self.links.links = Some(links);
+                self.links.links[slot] = Some(links);
             }
         }
-        self.links.links.as_ref()?.as_ref()
+        self.links.links[slot].as_ref()?.as_ref()
     }
 
     /// The first object with `number`, for the texts and paths that the link table names.

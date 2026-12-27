@@ -188,6 +188,26 @@ fn a_shadow_or_a_blend_with_a_number_cut_short_is_left_out() {
     }
 }
 
+/// The number of a blend counts also when the link table names no blend, or there is no table.
+#[test]
+fn a_blend_with_a_number_cut_short_is_left_out_without_a_link() {
+    let v = V(1500);
+    let blend = |number: Vec<u8>| {
+        let Node::List(form, mut kids) = synth::blend(v, 7, &[(3000, BlendSettings::even(4).record())]) else { panic!("not a list") };
+        let spnd = kids.iter_mut().find(|kid| matches!(kid, Node::Chunk(id, _) if id == b"spnd")).expect("a number");
+        *spnd = chunk(b"spnd", number);
+        list(&form, kids)
+    };
+    let tables: [&[[u32; 3]]; 2] = [&[], &[[0x40, 3, 4]]];
+    for links in tables {
+        for (number, blends) in [(vec![7, 0, 0, 0], 1), (vec![7, 0], 0)] {
+            let objects = vec![square(v, 1, 10.0, PLAIN), blend(number), square(v, 2, 20.0, PLAIN)];
+            let d = read_with_blends(&file(1500, vec![], vec![], links, objects), Limits::default()).unwrap();
+            assert_eq!((d.blends.len(), d.drawing.left_out.linked_groups), (blends, 1 - blends), "{links:?}");
+        }
+    }
+}
+
 /// The part of the link table that was not read may name another object as the one that casts it.
 #[test]
 fn a_shadow_that_a_damaged_link_table_does_not_name_is_left_out() {
@@ -296,6 +316,36 @@ fn a_linked_blend_reads_across_a_shadow_left_out() {
     let d = with_effects(1500, &[], objects);
     assert!(d.blends.is_empty());
     assert_eq!(d.drawing.left_out.linked_groups, 2);
+}
+
+/// A shadow holds no object, so a blend beside it that the link table does not name joins the same
+/// objects whether or not the read returns the shadow.
+#[test]
+fn a_blend_beside_a_shadow_reads_the_same_without_the_shadow() {
+    let v = V(1500);
+    let flat = ShadowSettings::flat(1300, [6.0, 3.0]);
+    let blend = || synth::blend(v, 9, &[(3000, BlendSettings::even(4).record())]);
+    let shadow = |s: ShadowSettings| synth::drop_shadow(v, 7, s.record());
+    let (one, two) = (|| square(v, 1, 10.0, PLAIN), || square(v, 2, 20.0, PLAIN));
+    let link: &[[u32; 3]] = &[[0xe0, 7, 1]];
+    let unknown = ShadowSettings { kind: 5, ..flat };
+    let cases = [
+        ("a shadow after the blend", link, vec![one(), blend(), shadow(flat), two()], 1),
+        ("a shadow before the blend", link, vec![one(), shadow(flat), blend(), two()], 1),
+        ("a shadow without a link", &[], vec![one(), shadow(flat), blend(), two()], 1),
+        ("an unknown kind", link, vec![one(), blend(), shadow(unknown), two()], 0),
+    ];
+    for (what, links, objects, read) in cases {
+        let bytes = file(1500, vec![], vec![], links, objects);
+        let effects = read_with_effects(&bytes, Limits::default()).unwrap();
+        let blends = read_with_blends(&bytes, Limits::default()).unwrap();
+        assert_eq!((effects.blends.len(), effects.shadows.len()), (read, read), "{what}");
+        assert_eq!(effects.drawing.left_out.linked_groups, 2 - 2 * read, "{what}");
+        assert_eq!(blends.blends, effects.blends, "{what}");
+        assert!(blends.shadows.is_empty(), "{what}");
+        assert_eq!(blends.drawing.left_out.linked_groups, 2 - read, "{what}");
+        assert_eq!(blends.drawing.warnings, [Warning::UnsupportedObjects], "{what}");
+    }
 }
 
 #[test]
