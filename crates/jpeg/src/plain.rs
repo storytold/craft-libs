@@ -80,7 +80,12 @@ pub fn plain_jpeg(bytes: &[u8], size: (u32, u32), most: usize) -> Option<Vec<u8>
                 // Each quantisation table: its precision and number, and 64 values of one or two bytes.
                 let mut rest = body;
                 while let Some((&id, values)) = rest.split_first() {
-                    rest = values.get(if id >> 4 == 0 { 64 } else { 128 }..)?;
+                    let len = match id >> 4 {
+                        0 => 64,
+                        1 => 128,
+                        _ => return None,
+                    };
+                    rest = values.get(len..)?;
                 }
                 out.extend_from_slice(segment);
             }
@@ -227,6 +232,9 @@ mod tests {
         let file = fixture("testorig.jpg");
         assert!(plain(&with_segment(&file, 0xdd, &[0, 0])).is_some());
         assert!(plain(&with_segment(&file, 0xdd, b"\0\0SECRET")).is_none());
+        // A quantisation table of a precision that T.81 reserves.
+        let table = |precision: u8| with_segment(&file, 0xdb, &[&[precision << 4][..], &[1; 128]].concat());
+        assert!(plain(&table(1)).is_some() && plain(&table(2)).is_none());
         for marker in [0xdb, 0xc4, 0xc0] {
             let at = file.windows(2).position(|w| w == [0xff, marker]).unwrap() + 2;
             let len = usize::from(u16::from_be_bytes([file[at], file[at + 1]]));
