@@ -4689,6 +4689,11 @@ Breaking (migrate as shown):
 - Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
   could close the dialog with the value from before the edit.
 
+### craft-color-ui: the color picker dialog keeps its size
+
+- `ColorPickerDialog` has no resize grips, so a drag in the padding beside its title moves it again. The grips every
+  `Dialog::new` got took that strip.
+
 ### craft-text: the checked style options cover the rows of a paragraph style
 
 - `TextStyleOptions::checked_entries()` reports a clamped number in the three indents and the two spaces too, and
