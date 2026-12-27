@@ -26,6 +26,8 @@ pub(crate) struct Own<'a> {
     /// The node's one control carries its label as its name: the node itself has no name.
     pub names_nothing: bool,
     pub tooltip: Option<&'a str>,
+    /// The app's explanation of the focused control: read after the description.
+    pub explanation: Option<&'a str>,
     /// The tooltip of the field around a component with none of its own (`scope::field_tooltip`).
     pub field_tooltip: Option<&'a str>,
     /// The full text of the first elided run: the name when nothing else names the node, else, with no tooltip given,
@@ -340,6 +342,16 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
             Some(format!("{described}. {cut}"))
         }
         (described, cut) => described.or(cut).map(str::to_owned),
+    };
+    // An explanation that only repeats the name or the description is not read twice.
+    let explanation = own.explanation.filter(|more| {
+        let more = without_isolates(more);
+        let name = name.text.as_deref().map(without_isolates);
+        name.as_ref() != Some(&more) && !description.as_deref().is_some_and(|read| without_isolates(read).contains(&*more))
+    });
+    let description = match (description, explanation) {
+        (Some(description), Some(explanation)) => Some(format!("{description}\n{explanation}")),
+        (description, explanation) => description.or_else(|| explanation.map(str::to_owned)),
     };
     // Isolate marks place text on the screen and say nothing in speech.
     let description = description.map(|text| without_isolates(&text).into_owned());

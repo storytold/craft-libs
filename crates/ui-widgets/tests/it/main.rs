@@ -16,6 +16,7 @@ pub(crate) mod disabled_fade;
 pub(crate) mod disabled_high_contrast;
 pub(crate) mod disabled_response;
 pub(crate) mod disabled_solid;
+pub(crate) mod explain;
 pub(crate) mod field_text_centred;
 pub(crate) mod focus_ring;
 pub(crate) mod form;

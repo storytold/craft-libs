@@ -3133,7 +3133,7 @@ fn a_popup_window_of_a_palette_does_not_fade_on_windows() {
 }
 
 /// The tooltip of a control in a palette goes in the frame the pointer leaves the control on Windows, where its window
-/// cannot fade, and fades out on another platform.
+/// cannot fade, and fades out on another platform. Its window is placed clear of the pointer as it opens, and is not moved after that.
 #[trial]
 fn a_tooltips_window_goes_with_the_pointer_on_windows() {
     use craft_ui::contract::tooltip::{DELAY, attach};
@@ -3158,7 +3158,14 @@ fn a_tooltips_window_goes_with_the_pointer_on_windows() {
         frame(vec![moved(control.get().center())]);
         // The kit runs sixty frames a second.
         let rest = (DELAY * 60.0) as usize + PAST_THE_WAIT;
-        assert!(shows(&after_frames(rest, || frame(vec![]))), "{os:?}: a rest shows the tooltip");
+        let mut moves = Vec::new();
+        let rested = after_frames(rest, || {
+            let out = frame(vec![]);
+            moves.extend(out.commands.iter().filter(|(_, command)| matches!(command, ViewportCommand::OuterPosition(_))).cloned());
+            out
+        });
+        assert!(shows(&rested), "{os:?}: a rest shows the tooltip");
+        assert_eq!(moves.len(), 1, "{os:?}: the tooltip's window gets its place once and does not jump: {moves:?}");
         let left = control.get().max + Vec2::splat(100.0);
         assert_eq!(shows(&frame(vec![moved(left)])), fades, "{os:?}: whether the tooltip still shows as the pointer leaves");
         assert!(!shows(&after_frames(PAST_THE_WAIT, || frame(vec![]))), "{os:?}: the tooltip is gone in the end");

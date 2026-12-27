@@ -8,6 +8,7 @@ mod cx;
 pub(crate) mod editor;
 pub use editor::{EditorHandle, EditorStep};
 mod entry;
+pub mod explain;
 mod faces;
 pub(crate) mod footer_slot;
 pub mod ghost;

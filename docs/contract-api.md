@@ -3264,6 +3264,21 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::step_stops`: `pub fn step_stops<T>(entries: &[Entry<T>]) -> Vec<usize>`. The positions of the entries a step over a closed control stops on ([`Entry::is_stepped`]), in order.
 - `craft_ui::contract::with_draft_owner`: `pub fn with_draft_owner<R>(ctx: &egui::Context, owner: egui::Id, f: impl FnOnce() -> R) -> R`. Attributes text registered inside `f` to `owner`; nested owners take precedence within their bodies.
 
+## `craft_ui::contract::explain`
+
+`contract::explain`: a longer explanation of a control, shown in its tooltip box after a longer rest.
+
+- `craft_ui::contract::explain::Explained`: `pub struct Explained<'a> { pub key: Option<&'a str>, pub command: Option<&'a str>, pub enabled: bool }`. What a lookup is told about the control under the pointer or the keyboard.
+  - `pub fn key(key: &'a str) -> Self`. The facts of an enabled control keyed `key`.
+  - `pub fn command(mut self, command: Option<&'a str>) -> Self`. Sets the bound command's id.
+  - `pub fn enabled(mut self, enabled: bool) -> Self`. Sets whether the control can be used.
+- `craft_ui::contract::explain::Explainer`: `pub struct Explainer`. An app's explanations and the rest before they show.
+  - `pub fn new(wait: f64, lookup: impl Fn(&Explained<'_>) -> Option<String> + Send + Sync + 'static) -> Self`. Explanations from `lookup`, shown after `wait` seconds of rest.
+  - `pub fn wait(&self) -> f64`. The seconds of rest before an explanation shows.
+  - `pub fn explain(&self, control: &Explained<'_>) -> Option<String>`. The explanation of `control`, if the app has one.
+- `craft_ui::contract::explain::set_explainer`: `pub fn set_explainer(ctx: &Context, explainer: Option<Explainer>)`. Hands `ctx` the explanations its tooltips show, or takes them away with `None`.
+- `craft_ui::contract::explain::explainer`: `pub fn explainer(ctx: &Context) -> Option<Explainer>`. The explainer `ctx` was handed.
+
 ## `craft_ui::contract::ghost`
 
 The ghost layer's content (8.4, 8.5): the running drag's preview beside the pointer, the mark of the drop target that would take the payload (with the payload's name on a chip in it or beside it, for a drag that names it), and the painted pointer the cursor service settled on, which goes to the window as its cursor image instead where the window takes one.

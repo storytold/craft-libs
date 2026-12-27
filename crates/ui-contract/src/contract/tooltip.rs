@@ -27,8 +27,12 @@
 //! neither side stays at the control. A tooltip the keyboard opened hangs at the control wherever the pointer is.
 //! A component that draws its content in one part of a wider hit area hangs its own tooltip from that part
 //! (`Component::tooltip_anchor`).
+//! An app's explanation of a component ([`super::explain`]) joins the same box after its own, longer rest, counted from
+//! the pointer's or the keyboard's arrival on the component: the grace that shows a neighbour's name at once never brings
+//! an explanation early. Nor does it bring the box early: a component with a tooltip is explained once that shows.
 
 use super::cx::{Decls, PartExtras};
+use super::explain::{self, Explained, Explainer};
 use super::overlay::{self, Anchor, Layer, Overlay, Place};
 use super::{Common, Component, Cx, Props as _, Show, TipFn, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 use crate::primitives::sensing::PartDecl;
@@ -43,13 +47,14 @@ use crate::runtime::memory::{self, sub};
 use crate::runtime::motion;
 use crate::runtime::pass_state;
 use crate::runtime::tip::note_hint;
-use crate::runtime::{drag, frame, pointer};
+use crate::runtime::{drag, frame, keys, pointer};
 use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::PartRef;
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{Metrics, OwnerClass};
 use craft_theme::Stateful;
 use egui::{Rect, Ui, Vec2};
+use std::sync::Arc;
 
 /// Seconds the pointer rests on a component before its tooltip shows, unless the tooltip sets its own
 /// ([`TooltipSpec::delay`]).
@@ -58,8 +63,10 @@ pub const DELAY: f64 = 0.6;
 pub const GRACE: f64 = 0.3;
 /// A menu needs this much room on one side, in points, for a tooltip to appear beside it.
 const MIN_BESIDE: f32 = 120.0;
+/// How wide a card with an explanation wraps, in points: lines short enough to read.
+const EXPLAIN_WRAP: f32 = 300.0;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct TipState {
     since: Option<f64>,
     shown: bool,
@@ -70,9 +77,116 @@ struct TipState {
     /// Where the pointer was, on the screen, when it opened the tooltip; `None` for one the keyboard opened. Kept while
     /// the tooltip shows and fades, so the card does not follow the pointer.
     opened_at: Option<egui::Pos2>,
-    /// The subject came under a pointer that did not move, as a scrolled row does: its tooltip waits for the whole
-    /// delay, also in the grace of another one.
+    /// The subject came under a pointer that did not move, as a scrolled row does, or its explanation showed alone: its
+    /// tooltip waits for the whole delay, also in the grace of another one.
     scrolled_in: bool,
+    /// The rest on a component the app may explain; `None` while the pointer and the keyboard are off it. It stays while
+    /// the subject changes within the component.
+    rest: Option<Rest>,
+    /// The box holds the component's own tooltip, not an explanation alone; kept for its fade.
+    named: bool,
+    /// The explanation the box holds, kept for its fade.
+    explanation: Option<Arc<str>>,
+}
+
+/// What the app may explain under the pointer or the keyboard.
+struct Explain<'a> {
+    explainer: Explainer,
+    control: Explained<'a>,
+    /// The pointer or the keyboard is on a part with an action of its own, which has no explanation.
+    on_part: bool,
+    /// A press on the component or one of its parts runs.
+    pressed: bool,
+}
+
+/// The pointer's or the keyboard's rest on a component.
+#[derive(Clone)]
+struct Rest {
+    key: Option<Arc<str>>,
+    command: Option<Arc<str>>,
+    enabled: bool,
+    explainer: Explainer,
+    /// The app's answer; the outer `None` until it is asked.
+    text: Option<Option<Arc<str>>>,
+    since: f64,
+    /// A press hid the explanation until the pointer leaves the component.
+    dismissed: bool,
+}
+
+impl Rest {
+    /// The rest in this pass: `held` while it is on the same control. The app is asked once, and not while `quiet` keeps
+    /// every box hidden.
+    fn on(held: Option<Rest>, explain: &Explain<'_>, quiet: bool, now: f64) -> Rest {
+        let control = &explain.control;
+        let same_control = |rest: &Rest| rest.key.as_deref() == control.key && rest.command.as_deref() == control.command;
+        let mut rest = match held {
+            Some(rest) if same_control(&rest) && rest.enabled == control.enabled && rest.explainer.same(&explain.explainer) => rest,
+            held => Rest {
+                key: control.key.map(Arc::from),
+                command: control.command.map(Arc::from),
+                enabled: control.enabled,
+                explainer: explain.explainer.clone(),
+                text: None,
+                since: now,
+                // A click that greys a button out does not make the pointer leave it.
+                dismissed: held.is_some_and(|held| held.dismissed && same_control(&held)),
+            },
+        };
+        rest.dismissed |= explain.pressed;
+        if rest.text.is_none() && !quiet && !rest.dismissed && !explain.on_part {
+            rest.text = Some(rest.explainer.explain(control).map(Arc::from));
+        }
+        rest
+    }
+
+    /// The explanation the box shows or will show, with the moment it is due.
+    fn due(&self) -> Option<(&Arc<str>, f64)> {
+        let text = self.text.as_ref()?.as_ref().filter(|_| !self.dismissed)?;
+        Some((text, self.since + self.explainer.wait()))
+    }
+}
+
+/// Whether the part `part` has an action of its own, apart from its component's: it takes a press, or is greyed out, and
+/// it neither shows the component's value ([`value_part`](super::cx::PartBuilder::value_part)) nor covers the whole
+/// component, as a select's face does.
+fn acts_alone(core: &super::CxCore<'_>, parts: &Decls, part: PartRef) -> bool {
+    let id = (part.key, part.index);
+    let Some(result) = core.results.get(&id) else { return false };
+    let Some(decl) = parts.parts().iter().find(|decl| (decl.key, decl.index) == id) else { return false };
+    let greyed = result.inactive || core.paint.borrow().faces.iter().any(|face| face.part == part && !face.enabled);
+    (decl.sense.takes_press() || greyed) && !core.value_parts.contains(&id) && !result.rect.contains_rect(core.rect)
+}
+
+/// Whether the keyboard is on a member of the component's run (a tab) or on a part with an action of its own.
+pub(crate) fn keyboard_on_part(core: &super::CxCore<'_>, parts: &Decls) -> bool {
+    core.member_lead || core.active.is_some_and(|part| acts_alone(core, parts, part))
+}
+
+/// Whether the pointer is on a part with an action of its own, or with the pointer elsewhere (`pointed` false) the
+/// keyboard is.
+fn on_own_part(core: &super::CxCore<'_>, parts: &Decls, pointed: bool) -> bool {
+    if !pointed {
+        return keyboard_on_part(core, parts);
+    }
+    parts.parts().iter().any(|decl| {
+        let part = PartRef { key: decl.key, index: decl.index };
+        core.results.get(&(part.key, part.index)).is_some_and(|result| result.hovered) && acts_alone(core, parts, part)
+    })
+}
+
+/// Whether the box the keyboard opens on a component with rich content holds that content, not the tooltip of a part.
+pub(crate) fn keyed_box_is_rich(core: &super::CxCore<'_>, parts: &Decls) -> bool {
+    core.member_tip.is_none() && part_tip(core, parts).is_none()
+}
+
+/// Whether the component is an item of a collection (a list's row), which is not explained.
+pub(crate) fn is_item_row(core: &super::CxCore<'_>) -> bool {
+    core.env.facts_of(core.id).is_some()
+}
+
+/// Whether a component of the role `role` is a row of a menu, whose name says what it does.
+pub(crate) fn is_menu_row(role: super::Role) -> bool {
+    [super::Role::MENU_ITEM, super::Role::MENU_ITEM_CHECK_BOX, super::Role::MENU_ITEM_RADIO].contains(&role)
 }
 
 /// When the last tooltip of the context hid.
@@ -95,6 +209,8 @@ pub(crate) struct TipIn<'a> {
     pub anchor: Option<Rect>,
     /// The validity message no enclosing container shows as its status line (step 16's report).
     pub message: Option<String>,
+    /// The component is a row of a menu ([`is_menu_row`]), which is not explained.
+    pub menu_row: bool,
 }
 
 /// The text a tooltip shows for `spec`: the disabled text while disabled.
@@ -311,6 +427,22 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
             .unwrap_or_else(|| core.press.phase.is_press()),
         None => core.press.phase.is_press() || core.results.values().any(|result| result.press.phase.is_press()),
     };
+    let plain = part.is_some() || input.rich.is_none();
+    let row = input.menu_row || is_item_row(core);
+    let explainer = if hovered && input.env.tooltips && plain && !row { explain::explainer(&core.ctx) } else { None };
+    let explain = explainer.map(|explainer| {
+        Explain {
+            explainer,
+            control: Explained {
+                key: core.resolved.automation_key,
+                command: core.command.as_deref().map(|command| command.command.id.as_ref()),
+                enabled: core.resolved.enabled,
+            },
+            // A row or a tab under the pointer has an action of its own, as such a part does.
+            on_part: core.item_hovered || on_own_part(core, input.parts, pointer_on),
+            pressed: core.press.phase.is_press() || core.results.values().any(|result| result.press.phase.is_press()),
+        }
+    });
     let call = TipCall {
         ctx: &core.ctx,
         owner: core.memory.owner(),
@@ -331,6 +463,7 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         opened: core.state.flags.contains(Flags::OPEN),
         subject,
         describes: subject.is_none().then_some(core.id),
+        explain,
     };
     show_tip(call);
 }
@@ -361,6 +494,7 @@ pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
         opened: false,
         subject: None,
         describes: Some(response.id),
+        explain: None,
     };
     show_tip(call);
 }
@@ -394,6 +528,7 @@ pub fn at_pointer(ui: &Ui, owner: egui::Id, tip: Option<&Tooltip>, at: Option<eg
         opened: false,
         subject: None,
         describes: Some(owner),
+        explain: None,
     };
     show_tip(call);
 }
@@ -431,6 +566,8 @@ struct TipCall<'a> {
     subject: Option<PartRef>,
     /// The node the tooltip describes; `None` for a part's tooltip.
     describes: Option<egui::Id>,
+    /// What the app may explain here; `None` with no explainer.
+    explain: Option<Explain<'a>>,
 }
 
 fn show_tip(call: TipCall<'_>) {
@@ -452,6 +589,7 @@ fn show_tip(call: TipCall<'_>) {
         opened,
         subject,
         describes,
+        explain,
     } = call;
     let built = std::cell::OnceCell::new();
     let text = || built.get_or_init(build).as_deref().filter(|text| !text.is_empty());
@@ -466,9 +604,10 @@ fn show_tip(call: TipCall<'_>) {
     let wants_input = wants_input && (env.tooltips || independent);
     let state_id = sub(id, "tip_state");
     let wants = wants_input && (rich.is_some() || text().is_some());
+    let explain = explain.filter(|_| wants_input);
     // A component no pointer or keyboard wants a tooltip of, with no timer or fading layer left from before, has
     // nothing to advance.
-    if !wants && !store::exists::<TipState>(ctx, state_id) {
+    if !wants && explain.is_none() && !store::exists::<TipState>(ctx, state_id) {
         return;
     }
     let now = frame::clock(ctx);
@@ -487,7 +626,7 @@ fn show_tip(call: TipCall<'_>) {
             motion::end_layer(ctx, left);
             overlay::forget_layer(ctx, left, owner);
         }
-        state = TipState { subject, scrolled_in: pointer_on && !moved, ..TipState::default() };
+        state = TipState { subject, scrolled_in: pointer_on && !moved, rest: state.rest.take(), ..TipState::default() };
     }
     let when_now = spec.is_some_and(|spec| spec.when == TooltipWhen::Now);
     let to_screen = areas::layer_to_screen(ctx, rect_layer);
@@ -497,8 +636,16 @@ fn show_tip(call: TipCall<'_>) {
     } else if pressed && !at_pointer {
         state.dismissed = true;
     }
-    let suppressed =
-        pressed || opened || state.dismissed || overlay_blocks(ctx, screen.center()) || pointer::press_captured(ctx) || drag::running(ctx);
+    let blocked = pressed || opened || overlay_blocks(ctx, screen.center()) || pointer::press_captured(ctx) || drag::running(ctx);
+    let suppressed = blocked || state.dismissed;
+    state.rest = explain.as_ref().map(|explain| Rest::on(state.rest.take(), explain, blocked || explain.pressed, now));
+    if let Some(rest) = &mut state.rest
+        && !pointer_on
+        && keys::keyed(ctx)
+    {
+        rest.since = now;
+    }
+    let coming = state.rest.as_ref().filter(|_| explain.as_ref().is_some_and(|explain| !explain.on_part)).and_then(Rest::due);
     if wants {
         state.since.get_or_insert(now);
     } else {
@@ -506,26 +653,40 @@ fn show_tip(call: TipCall<'_>) {
     }
     let delay = spec.and_then(|spec| spec.delay).unwrap_or(DELAY);
     let due = state.since.map(|since| since + if when_now { 0.0 } else { delay });
+    // A name that a component gets while its explanation shows alone comes after its whole delay, also in the grace.
+    let alone = state.shown && !state.named;
+    state.scrolled_in = wants_input && (state.scrolled_in || alone);
     let in_grace = !state.scrolled_in && pass_state::with::<Grace, _>(ctx, |grace| grace.0.is_some_and(|hid| now - hid < GRACE));
     // A tooltip the grace showed early stays when the grace ends before its own delay does.
-    let show = wants && !suppressed && due.is_some_and(|due| state.shown || now >= due || in_grace);
-    if let (Some(due), true, false) = (due, wants, show)
-        && !suppressed
-        && due > now
-    {
-        repaint::request_after(ctx, pass::current_viewport(ctx), due - now);
+    let named = wants && !suppressed && due.is_some_and(|due| (state.shown && state.named) || now >= due || in_grace);
+    // With a wait shorter than the tooltip's own delay, the explanation waits for the tooltip, unless it already showed
+    // alone when the component got one.
+    let grown = !suppressed && (named || !wants || alone) && coming.is_some_and(|(_, due)| now >= due);
+    let show = named || grown;
+    // One request, for the next moment the box changes.
+    let name = due.filter(|_| wants && !named);
+    let next = [name, coming.map(|(_, due)| due)].into_iter().flatten().filter(|due| *due > now).reduce(f64::min);
+    if let Some(next) = next.filter(|_| !suppressed) {
+        repaint::request_after(ctx, pass::current_viewport(ctx), next - now);
     }
-    if state.shown && !show {
+    // A box that fades out keeps what it showed.
+    if show {
+        state.named = named;
+        state.explanation = coming.filter(|_| grown).map(|(text, _)| Arc::clone(text));
+    }
+    // An explanation alone that goes while the pointer or the keyboard stays gives its own component no grace.
+    if state.shown && !show && (state.named || !wants_input) {
         note_hidden(ctx, now);
     }
     if show && !state.shown {
         state.opened_at = if pointer_on { areas::pointer_pos(ctx) } else { None };
     }
     state.shown = show;
+    let (explanation, holds_name, opened_at) = (state.explanation.clone(), state.named, state.opened_at);
     let tip_id = tip_layer(id, subject);
     let policy = overlay::layer_motion(ctx, &Overlay::tooltip(), env.motion);
     let presence = motion::layer_presence(ctx, tip_id, owner, policy, show, overlay_motion());
-    if state.shown || state.since.is_some() || state.dismissed || presence.visible {
+    if state.shown || state.since.is_some() || state.dismissed || state.rest.is_some() || presence.visible {
         store::put(ctx, state_id, state);
     }
     if !presence.visible {
@@ -552,7 +713,7 @@ fn show_tip(call: TipCall<'_>) {
     } else {
         Place::anchored(Anchor::Rect(hang), Side::Below, Align::Start)
     };
-    let place = match state.opened_at {
+    let place = match opened_at {
         Some(at) => place.avoiding(env.get::<PointerExtent>().rect_at(ctx, at)),
         None => place,
     };
@@ -565,8 +726,17 @@ fn show_tip(call: TipCall<'_>) {
         // control takes back must not show in its layer.
         None if !env.tooltips => {}
         None => {
-            if let Some(text) = text() {
-                let tip = TipText { common: Common::default(), text }.id_salt(tip_id).show(ui);
+            let grown = explanation.as_deref().map(|more| match text().filter(|_| holds_name) {
+                Some(name) => format!("{name}\n{more}"),
+                None => more.to_owned(),
+            });
+            let shown: Option<&str> = match &grown {
+                Some(grown) => Some(grown),
+                None => text(),
+            };
+            if let Some(text) = shown {
+                let wrap = explanation.is_some().then_some(EXPLAIN_WRAP);
+                let tip = TipText { common: Common::default(), text, wrap }.id_salt(tip_id).show(ui);
                 if let Some(node) = describes {
                     // The described control's node was written earlier in the pass; the relation joins it.
                     let patch = LabelPatch::DescribedBy { node, label: tip.id };
@@ -711,11 +881,13 @@ pub(crate) struct TipText<'a> {
     #[common]
     common: Common,
     text: &'a str,
+    /// How wide the card wraps at most, in place of the room its layer offers.
+    wrap: Option<f32>,
 }
 
 impl TipText<'static> {
     fn sample() -> Self {
-        TipText { common: Common::default(), text: "Hides the layer" }
+        TipText { common: Common::default(), text: "Hides the layer", wrap: None }
     }
 }
 
@@ -738,7 +910,8 @@ impl Component for TipText<'_> {
 
     fn measure(&mut self, cx: &super::MeasureCx<'_, Self>) -> Vec2 {
         let run = TextRun::new(self.text).wrap(Wrap::Wrap);
-        cx.style.card_size(cx.room.unwrap_or(f32::INFINITY), |width| cx.layout_at(&run, width).size())
+        let room = cx.room.unwrap_or(f32::INFINITY).min(self.wrap.unwrap_or(f32::INFINITY));
+        cx.style.card_size(room, |width| cx.layout_at(&run, width).size())
     }
 
     fn sense(&self) -> craft_behavior::Sense {

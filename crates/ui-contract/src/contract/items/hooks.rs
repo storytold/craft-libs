@@ -660,6 +660,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let hover_at = under.filter(|_| outcome.hover.any());
         let over_at = under.filter(|_| outcome.contains);
         self.hovered = None;
+        cx.core.item_hovered = hover_at.is_some();
         let menu_open = self.drags.menu.is_some() && crate::contract::overlay::container_open::opened_from(&ctx, cx.core.id);
         // A double click on a column's edge fits the column to its widest cell among the rows built here, in view.
         let fit = self.header.fit.as_ref().map(|(column, _)| column.clone());

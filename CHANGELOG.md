@@ -3134,6 +3134,18 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   nothing. `decode_stages_within` is unchanged.
 - What those methods return has a capacity of at most twice its length.
 
+### craft-ui-contract: an app can explain a control after a longer rest
+
+- `contract::explain::set_explainer` hands a context a lookup from a control's automation key, command and enabled
+  state to a text, with the seconds of rest before it shows. The tooltip box that shows the control's name grows by
+  that text, never before the name is due; a control without a tooltip gets a box with the text alone, a greyed-out
+  one included. The control the keyboard is on is explained too, and the text joins its accessible description.
+- Nothing is explained while the pointer or the keyboard is on a part with an action of its own (a tab, a segment, a
+  split button's arrow), while the pointer is on a list's row that can be picked, or on a menu row. A list that has
+  the keyboard is explained as the list. A list's rows are not explained on their own. A control with rich tooltip
+  content is not explained, neither in its box nor in its accessible description. With no explainer, tooltips are as
+  before.
+
 ### craft-metafile: the writers can invert what is below a shape
 
 - `write::Op::Invert` inverts what is below a path's interior in an EMF or a WMF, as a white fill under the `R2_NOT`

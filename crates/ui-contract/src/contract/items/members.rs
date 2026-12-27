@@ -96,6 +96,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
             ui.set_clip_rect(row_clip);
             let run::MemberShown { output, tip } = run::member_show(ui, env, (member_id, row), prep, sensed, &node);
             ui.set_clip_rect(clip);
+            cx.core.member_lead |= flags.contains(crate::style::Flags::LEAD);
             if tip.is_some() {
                 cx.core.member_tip = tip;
             }
