@@ -1,0 +1,70 @@
+{
+  "schema": "craft-design-theme",
+  "schema_version": 1,
+  "id": "craft.loopcraft-charcoal",
+  "name": "LoopCraft Charcoal",
+  "version": 1,
+  "variants": "dark",
+  "contrast_intent": "standard",
+  "seeds": {
+    "accent": "#a480ff",
+    "neutral": "#272c36",
+    "status": {
+      "bad": "#f05260",
+      "good": "#6ed6be",
+      "info": "#94bcff",
+      "warn": "#f6c07a"
+    }
+  },
+  "shape": {
+    "edge": "flat",
+    "radius": {
+      "button": 3.0,
+      "control": 3.0,
+      "panel": 6.0,
+      "surface": 2.0,
+      "window": 6.0
+    }
+  },
+  "dark": {
+    "accent.indicator": "#a480ff",
+    "line.border": "#11141a",
+    "line.divider": "#1c2028",
+    "line.focus": "#c4aeff",
+    "surface.background": "#1e222a",
+    "surface.canvas": "#21252d",
+    "surface.chrome": "#2a303b",
+    "surface.control": "#39404d",
+    "surface.knob": "#3c4351",
+    "surface.lane": "#313743",
+    "surface.panel": "#272c36",
+    "surface.raised": "#2e343f",
+    "surface.sunken": "#1a1e26",
+    "surface.title": "#2e343f",
+    "text.on_accent_fill": "#160a30",
+    "data.key_white": "#e8ecf1",
+    "data.key_black": "#2c323d",
+    "data.playhead": "#ff9654",
+    "text.muted": "#b9c0cb",
+    "text.normal": "#e4e9f1",
+    "line.control_edge": "#14171e",
+    "line.button_edge": "#48505f",
+    "overlay.grid": "#0f1217"
+  },
+  "high_contrast": {
+    "dark": {
+      "accent.indicator": "#b89cff",
+      "line.border": "#949caa",
+      "surface.background": "#16191f",
+      "surface.chrome": "#1a1e25",
+      "surface.control": "#1c2028",
+      "surface.lane": "#1c2028",
+      "surface.raised": "#1c2028",
+      "text.muted": "#ced4de",
+      "text.normal": "#ffffff",
+      "line.control_edge": "#949caa",
+      "line.button_edge": "#949caa",
+      "overlay.grid": "#949caa"
+    }
+  }
+}

@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-theme: LoopCraft's Charcoal and Desk as built-in themes
+
+- `builtins()` has two more themes at its end, `craft.loopcraft-charcoal` (dark) and `craft.loopcraft-desk` (light and
+  dark), with the colours LoopCraft gives them, except muted text, which stands out a little more. An app that lists the
+  built-ins offers them after a repin and changes nothing.
+
 ### craft-draw: a transform box left at a width of 0 opens again after an undo and in other fields
 
 - A `TransformRow` that a W or H of 0 left in `TransformFields` carries the open box, and so does each undo step of a

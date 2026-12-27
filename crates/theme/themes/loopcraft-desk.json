@@ -1,0 +1,119 @@
+{
+  "schema": "craft-design-theme",
+  "schema_version": 1,
+  "id": "craft.loopcraft-desk",
+  "name": "LoopCraft Desk",
+  "version": 1,
+  "variants": "both",
+  "contrast_intent": "standard",
+  "seeds": {
+    "accent": "#a480ff",
+    "neutral": "#181b22",
+    "status": {
+      "bad": "#f05260",
+      "good": "#6ed6be",
+      "info": "#94bcff",
+      "warn": "#f6c07a"
+    }
+  },
+  "shape": {
+    "edge": "flat",
+    "radius": {
+      "button": 3.0,
+      "control": 3.0,
+      "panel": 6.0,
+      "surface": 2.0,
+      "window": 6.0
+    }
+  },
+  "light": {
+    "seeds": {
+      "accent": "#8c64ec",
+      "neutral": "#f1f3f7",
+      "status": {
+        "bad": "#c8283a",
+        "good": "#00796b",
+        "info": "#245cb4",
+        "warn": "#a0600a"
+      }
+    },
+    "accent.indicator": "#8c64ec",
+    "line.border": "#b8bec9",
+    "line.divider": "#c4cad4",
+    "line.focus": "#5428aa",
+    "surface.background": "#d3d8e0",
+    "surface.canvas": "#f7f8fa",
+    "surface.chrome": "#e2e6ec",
+    "surface.control": "#dbe0e7",
+    "surface.knob": "#cbd1da",
+    "surface.lane": "#dadfe6",
+    "surface.panel": "#f1f3f7",
+    "surface.raised": "#e5e9ef",
+    "surface.sunken": "#dee2e9",
+    "surface.title": "#e5e9ef",
+    "text.on_accent_fill": "#0e041e",
+    "data.key_white": "#fcfcfd",
+    "data.key_black": "#3a404c",
+    "data.playhead": "#bc4e12",
+    "text.muted": "#484f5b",
+    "text.normal": "#1b1f27",
+    "line.control_edge": "#b8bec9",
+    "line.button_edge": "#b8bec9",
+    "overlay.grid": "#bac0cb"
+  },
+  "dark": {
+    "accent.indicator": "#a480ff",
+    "line.border": "#06070a",
+    "line.divider": "#101217",
+    "line.focus": "#c4aeff",
+    "surface.background": "#12141a",
+    "surface.canvas": "#14171d",
+    "surface.chrome": "#1a1e25",
+    "surface.control": "#282d37",
+    "surface.knob": "#2c323d",
+    "surface.lane": "#222730",
+    "surface.panel": "#181b22",
+    "surface.raised": "#1f232b",
+    "surface.sunken": "#0f1116",
+    "surface.title": "#1f232b",
+    "text.on_accent_fill": "#160a30",
+    "data.key_white": "#dce1e8",
+    "data.key_black": "#1e222a",
+    "data.playhead": "#ff9654",
+    "text.muted": "#a5acba",
+    "text.normal": "#e4e9f1",
+    "line.control_edge": "#0c0d11",
+    "line.button_edge": "#384050",
+    "overlay.grid": "#050609"
+  },
+  "high_contrast": {
+    "light": {
+      "accent.indicator": "#8658f0",
+      "line.border": "#5c6474",
+      "surface.background": "#e8ebf0",
+      "surface.chrome": "#f0f2f6",
+      "surface.control": "#eaedf2",
+      "surface.lane": "#eceff3",
+      "surface.raised": "#eef1f5",
+      "text.muted": "#3e4654",
+      "text.normal": "#000000",
+      "line.control_edge": "#5c6474",
+      "line.button_edge": "#5c6474",
+      "overlay.grid": "#5c6474"
+    },
+    "dark": {
+      "accent.indicator": "#b89cff",
+      "line.border": "#8a92a0",
+      "surface.background": "#0c0e12",
+      "surface.chrome": "#101217",
+      "surface.control": "#16191f",
+      "surface.lane": "#13161b",
+      "surface.raised": "#14171d",
+      "text.muted": "#c6cdd8",
+      "text.normal": "#ffffff",
+      "line.control_edge": "#8a92a0",
+      "line.button_edge": "#8a92a0",
+      "overlay.grid": "#8a92a0"
+    }
+  }
+}
