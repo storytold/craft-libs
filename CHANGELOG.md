@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ipc: looking for running and installed apps never waits for a named pipe
+
+- On Unix, a named pipe in place of an instance record made `Discovery::scan` and `Discovery::publish` wait until another
+  program opened it. They remove it now without reading it, once they hold the instance's lock.
+- A named pipe in place of the launcher's `installed.json` is skipped when an app looks for another one to start.
+- An instance record or an `installed.json` of more than 4 MiB is not read. `Discovery::publish` returns
+  `LinkError::Invalid` for such a record.
+
 ### craft-update: a named pipe in place of one of its files is not waited for
 
 - `Manifest::load`, `Pins::load` and `GitHubSource::new` read only a regular file, on Unix without waiting for a named
