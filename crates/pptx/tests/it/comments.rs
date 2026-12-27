@@ -344,6 +344,74 @@ fn an_anchor_without_a_known_drawing_moniker_stays_unattached() {
     }
 }
 
+/// Two slides, each with a box of model id 9, and a comment on the second slide's box.
+fn two_boxed_slides() -> Presentation {
+    let mut p = common::deck();
+    Arc::make_mut(&mut p.slides[0]).shapes = vec![Shape { id: ShapeId(9), name: "Box".into(), ..Default::default() }];
+    let second = add_slide(&mut p);
+    second.shapes = vec![Shape { id: ShapeId(9), name: "Box".into(), ..Default::default() }];
+    second.comments = vec![Comment { author: "Ada".into(), text: "On the second box".into(), shape: Some(ShapeId(9)), ..Default::default() }];
+    p
+}
+
+/// An anchor names a shape only through the slide the comment is on. The comment on slide 2 is
+/// re-pointed at slide 1's `sldId` (256): its shape id matches a shape on slide 2, but the anchor
+/// names slide 1, so it stays unattached. Unchanged, the same comment attaches to slide 2's box.
+#[test]
+fn an_anchor_through_another_slides_id_does_not_attach() {
+    let bytes = export(&two_boxed_slides());
+    let own = import(&bytes);
+    assert_eq!(own.slides[1].comments[0].shape, Some(own.slides[1].shapes[0].id));
+
+    let cross = rewrite(
+        &bytes,
+        |_, data| {
+            let text = String::from_utf8_lossy(data);
+            Some(if text.contains("ac:deMkLst") { text.replace(r#"sldId="257""#, r#"sldId="256""#).into_bytes() } else { data.to_vec() })
+        },
+        &[],
+    );
+    let q = import(&cross);
+    assert_eq!(q.slides[1].comments.len(), 1);
+    assert_eq!(q.slides[1].comments[0].shape, None);
+}
+
+/// The target is the last child of the anchor and nothing else. A malformed, unrecognised or
+/// foreign last moniker leaves the comment unattached, even though an earlier moniker names a
+/// shape the slide has.
+#[test]
+fn a_malformed_last_moniker_is_not_replaced_by_an_earlier_one() {
+    let bytes = export(&titled_and_boxed());
+    let boxed = file_id(&bytes, "Box");
+    let chain = format!(r#"<pc:docMk/><pc:sldMk sldId="256"/><ac:spMk id="{boxed}"/>"#);
+    let trailing = [
+        format!(r#"<ac:unknownMk id="{boxed}"/>"#),
+        format!(r#"<x:spMk xmlns:x="urn:not-office" id="{boxed}"/>"#),
+        format!(r#"<ac:spMk ac:id="{boxed}"/>"#),
+        format!(r#"<pc:sldMk sldId="256" id="{boxed}"/>"#),
+    ];
+    for last in trailing {
+        let q = import(&with_hand_anchor(&bytes, &format!("{chain}{last}")));
+        assert_eq!(q.slides[0].comments[0].shape, None, "{last}");
+    }
+}
+
+/// A drawing-element moniker needs its slide moniker right before it. Without one, or with the
+/// slide moniker further back, the anchor names no shape of this slide.
+#[test]
+fn a_drawing_moniker_needs_its_slide_moniker_before_it() {
+    let bytes = export(&titled_and_boxed());
+    let boxed = file_id(&bytes, "Box");
+    for anchor in [
+        format!(r#"<ac:spMk id="{boxed}"/>"#),
+        format!(r#"<pc:docMk/><ac:spMk id="{boxed}"/>"#),
+        format!(r#"<pc:sldMk sldId="256"/><pc:docMk/><ac:spMk id="{boxed}"/>"#),
+    ] {
+        let q = import(&with_hand_anchor(&bytes, &anchor));
+        assert_eq!(q.slides[0].comments[0].shape, None, "{anchor}");
+    }
+}
+
 /// A group and a media clip (written as a picture) each anchor with their own moniker and come
 /// back on the shape they name.
 #[test]

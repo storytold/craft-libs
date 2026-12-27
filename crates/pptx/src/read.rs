@@ -643,7 +643,7 @@ fn read_slides(
             slide.notes = notes;
             slide.has_notes_slide = true;
         }
-        read_slide_comments(pkg, pres_part, &part, &mut slide, &mut owned_parts, &shape_ids);
+        read_slide_comments(pkg, pres_part, &part, &mut slide, &mut owned_parts, *file_id, &shape_ids);
         file_slide_ids.insert(*file_id, *id);
         p.slides.push(Arc::new(slide));
     }
@@ -672,6 +672,7 @@ fn read_slide_comments(
     part: &Part,
     slide: &mut Slide,
     owned: &mut HashSet<String>,
+    file_id: u32,
     shape_ids: &HashMap<u32, ShapeId>,
 ) {
     let mut parts: Vec<(Doc, bool, bool)> = vec![];
@@ -690,7 +691,7 @@ fn read_slide_comments(
         if !fresh || (has_modern && !modern) {
             continue;
         }
-        slide.comments.extend(read_comments(pkg, pres_part, &cd.root, modern, shape_ids));
+        slide.comments.extend(read_comments(pkg, pres_part, &cd.root, modern, file_id, shape_ids));
     }
 }
 
@@ -1264,32 +1265,44 @@ fn read_notes(imp: &mut Imp, part: &Part, root: &El) -> TextBody {
 /// The drawing-element monikers MS-ODRAWXML allows as the last moniker of `ac:deMkLst`.
 const DRAWING_MONIKERS: [&str; 6] = ["spMk", "grpSpMk", "graphicFrameMk", "cxnSpMk", "picMk", "inkMk"];
 
-/// Is `prefix` bound to the `ac` namespace where the nearest declaration among `scopes` (innermost
-/// first) puts it?
-fn bound_to_ac<'a>(prefix: &str, scopes: impl IntoIterator<Item = &'a El>) -> bool {
-    scopes.into_iter().find_map(|s| s.ns_decls().find(|(p, _)| *p == prefix)).is_some_and(|(_, uri)| uri == crate::write::NS_AC)
+/// Is `prefix` bound to `uri` where the nearest declaration among `scopes` (innermost first) puts it?
+fn bound_to<'a>(prefix: &str, uri: &str, scopes: impl IntoIterator<Item = &'a El>) -> bool {
+    scopes.into_iter().find_map(|s| s.ns_decls().find(|(p, _)| *p == prefix)).is_some_and(|(_, u)| u == uri)
 }
 
 /// The shape a comment's drawing-element anchor names (`ac:deMkLst`, MS-PPTX §2.16). The flat
-/// moniker list is a slide-base chain (`pc:docMk`, `pc:sldMk`) then one drawing-element moniker,
-/// which is the last direct child. The container and that moniker must be in the `ac` namespace,
-/// with a drawing-element local name, so a `pc:` moniker whose attributes collide with a shape id
-/// is never the target. `ancestors` are the comment's ancestors, innermost first, where prefixes
-/// may be declared. Its `id` is a file shape id, mapped to the model's with the slide's ids. Any
-/// other anchor, or an id the slide does not have, gives `None`: the comment stays, unattached.
-fn anchored_shape(e: &El, ancestors: &[&El], shapes: &HashMap<u32, ShapeId>) -> Option<ShapeId> {
+/// moniker list is a slide-base chain (`pc:docMk`, then `pc:sldMk`) and then one drawing-element
+/// moniker. The anchor is read strictly, and any failure leaves the comment unattached:
+/// - the container is in the `ac` namespace;
+/// - the target is the exact last direct child: a drawing-element moniker in the `ac` namespace.
+///   A malformed, unrecognised or foreign last child is not replaced by an earlier valid one;
+/// - the child just before the target is a `pc:sldMk` whose `sldId` is `file_id`, the file id of
+///   the slide that holds the comment, so an anchor naming another slide's shape does not attach;
+/// - the target's `id` is an unqualified unsigned integer naming a shape of this slide.
+///
+/// `ancestors` are the comment's ancestors, innermost first, where prefixes may be declared. The
+/// file shape id is mapped to the model's with the slide's ids.
+fn anchored_shape(e: &El, ancestors: &[&El], file_id: u32, shapes: &HashMap<u32, ShapeId>) -> Option<ShapeId> {
     let list = e.child(Local("deMkLst"))?;
-    if !bound_to_ac(list.prefix(), [list, e].into_iter().chain(ancestors.iter().copied())) {
+    let resolves = |m: &El, uri: &str| bound_to(m.prefix(), uri, [m, list, e].into_iter().chain(ancestors.iter().copied()));
+    if !bound_to(list.prefix(), crate::write::NS_AC, [list, e].into_iter().chain(ancestors.iter().copied())) {
         return None;
     }
-    let target = list
-        .elements()
-        .filter(|m| DRAWING_MONIKERS.contains(&m.local()) && bound_to_ac(m.prefix(), [*m, list, e].into_iter().chain(ancestors.iter().copied())))
-        .last()?;
-    target.attr_local("id").and_then(|id| id.parse::<u32>().ok()).and_then(|i| shapes.get(&i).copied())
+    let kids: Vec<&El> = list.elements().collect();
+    let &[.., chain_end, target] = kids.as_slice() else { return None };
+    if !DRAWING_MONIKERS.contains(&target.local()) || !resolves(target, crate::write::NS_AC) {
+        return None;
+    }
+    let names_this_slide = chain_end.local() == "sldMk"
+        && resolves(chain_end, crate::write::NS_PC)
+        && chain_end.attr("sldId").and_then(|s| s.parse::<u32>().ok()) == Some(file_id);
+    if !names_this_slide {
+        return None;
+    }
+    target.attr("id").and_then(|id| id.parse::<u32>().ok()).and_then(|i| shapes.get(&i).copied())
 }
 
-fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool, shape_ids: &HashMap<u32, ShapeId>) -> Vec<Comment> {
+fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool, file_id: u32, shape_ids: &HashMap<u32, ShapeId>) -> Vec<Comment> {
     // Authors: legacy commentAuthors.xml (numeric ids) and modern authors.xml (GUIDs).
     let mut authors: HashMap<String, (String, String)> = HashMap::new();
     for kind in ["commentAuthors", "authors"] {
@@ -1313,6 +1326,7 @@ fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool, shape_ids:
         authors: &HashMap<String, (String, String)>,
         depth: usize,
         scale: f64,
+        file_id: u32,
         shapes: &HashMap<u32, ShapeId>,
     ) -> Comment {
         let (author, initials) = e.attr_local("authorId").and_then(|a| authors.get(a).cloned()).unwrap_or_default();
@@ -1328,7 +1342,10 @@ fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool, shape_ids:
             e.child(Local("replyLst"))
                 .map(|l| {
                     let scopes: Vec<&El> = std::iter::once(l).chain(std::iter::once(e)).chain(ancestors.iter().copied()).collect();
-                    l.children(Local("reply")).take(1000).map(|r| one(r, &scopes, authors, depth + 1, scale, shapes)).collect::<Vec<Comment>>()
+                    l.children(Local("reply"))
+                        .take(1000)
+                        .map(|r| one(r, &scopes, authors, depth + 1, scale, file_id, shapes))
+                        .collect::<Vec<Comment>>()
                 })
                 .unwrap_or_default()
         } else {
@@ -1343,10 +1360,10 @@ fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool, shape_ids:
             y: pos.and_then(|p| p.attr_local("y").and_then(value::to_f64)).unwrap_or(0.0) / scale,
             resolved: e.attr_local("status") == Some("resolved"),
             replies,
-            shape: anchored_shape(e, ancestors, shapes),
+            shape: anchored_shape(e, ancestors, file_id, shapes),
         }
     }
-    root.children(Local("cm")).take(10_000).map(|c| one(c, &[root], &authors, 0, scale, shape_ids)).collect()
+    root.children(Local("cm")).take(10_000).map(|c| one(c, &[root], &authors, 0, scale, file_id, shape_ids)).collect()
 }
 
 fn read_show(sp: &El, shows: &HashMap<String, String>) -> ShowSettings {
