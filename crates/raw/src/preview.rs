@@ -4,6 +4,7 @@
 //! recommends for previews).
 
 use craft_tiff::image::chunk_bytes;
+use craft_tiff::makernote::MakerNoteKind as Kind;
 use craft_tiff::tags as t;
 use craft_tiff::{Ifd, Tiff, makernote};
 
@@ -271,6 +272,7 @@ fn jpeg_end(s: &[u8], budget: &mut usize) -> Option<usize> {
     }
 }
 
+// (a place to look added here is added to `candidate_spans` too)
 fn candidates<'a>(data: &'a [u8], ifd: &Ifd, base: u64, out: &mut Vec<&'a [u8]>, budget: &mut usize) {
     // whole JPEG files stored as an undefined-type tag value (e.g. Panasonic `JpgFromRaw` 0x002e)
     for e in &ifd.entries {
@@ -304,6 +306,63 @@ fn candidates<'a>(data: &'a [u8], ifd: &Ifd, base: u64, out: &mut Vec<&'a [u8]>,
         && is_jxl(s)
     {
         out.push(s);
+    }
+}
+
+/// The byte ranges [`preview_covering`] and [`embedded_preview_color_space`] read of a Nikon or Pentax raw besides
+/// its TIFF directories and their values: the JPEGs its directories point to (the places [`candidates`] looks), and
+/// the maker note's directory and preview directory with their values. A range found by reading a wrong byte comes
+/// with the range that byte is in, so in a partly loaded file the answer holds once every range in it is loaded.
+/// `None` when the maker note is not of a kind whose header says where its directory is.
+pub(crate) fn tagged_preview_spans(bytes: &[u8], tiff: &Tiff) -> Option<Vec<(u64, u64)>> {
+    let mut out = Vec::new();
+    for ifd in tiff.all_ifds() {
+        candidate_spans(bytes, ifd, 0, &mut out);
+    }
+    let Some(note) = tiff.exif().and_then(|e| e.get(t::MAKER_NOTE)) else { return Some(out) };
+    let make = tiff.find(t::MAKE).and_then(|e| e.value.as_str()).unwrap_or_default();
+    let mn = makernote::parse_makernote(bytes, note.offset, note.count() as u64, tiff.order, &make)?;
+    // (`crate::orf::preview` follows an Olympus CameraSettings directory, tag 0x2020, in any note)
+    if !matches!(mn.kind, Kind::NikonV1 | Kind::NikonV3 | Kind::PentaxAoc | Kind::Pentax) || mn.ifd.contains(0x2020) {
+        return None;
+    }
+    directory_spans(bytes, mn.ifd.offset, &mn, &mut out);
+    candidate_spans(bytes, &mn.ifd, mn.base, &mut out);
+    if let Some(at) = mn.ifd.u64(0x0011).map(|off| mn.base.saturating_add(off)) {
+        directory_spans(bytes, at, &mn, &mut out);
+        if let Ok((ifd, _)) = craft_tiff::parse_ifd_at(bytes, at, mn.order, mn.base, false, &Default::default()) {
+            candidate_spans(bytes, &ifd, mn.base, &mut out);
+        }
+    }
+    Some(out)
+}
+
+/// The ranges [`candidates`] may take a preview from, cut at the file's end, but for the values of `ifd` itself.
+fn candidate_spans(bytes: &[u8], ifd: &Ifd, base: u64, out: &mut Vec<(u64, u64)>) {
+    let file_len = bytes.len() as u64;
+    let mut push = |offset: u64, len: u64| out.push((offset, offset.saturating_add(len).min(file_len)));
+    if let (Some(off), Some(len)) = (ifd.u64(t::JPEG_INTERCHANGE_FORMAT), ifd.u64(t::JPEG_INTERCHANGE_FORMAT_LENGTH)) {
+        push(off.saturating_add(base), len);
+    }
+    if matches!(ifd.u16(t::COMPRESSION), Some(6 | 7 | 34892 | t::compression::JPEG_XL))
+        && let Ok(info) = ifd.image()
+        && let Some(chunk) = info.single_chunk(file_len)
+    {
+        push(chunk.offset, chunk.len);
+    }
+}
+
+/// The entry table of the maker-note directory at `at`, and each of its values.
+fn directory_spans(bytes: &[u8], at: u64, note: &makernote::MakerNote, out: &mut Vec<(u64, u64)>) {
+    let max_entries = craft_tiff::ParseOptions::default().max_entries;
+    // (the entry count is read even when the directory then turns out unusable)
+    out.push((at, at.saturating_add(2).min(bytes.len() as u64)));
+    let Ok(dir) = craft_tiff::directory_entries(bytes, at, note.order, false, max_entries) else { return };
+    for entry in dir.positions() {
+        out.push((entry as u64, (entry as u64).saturating_add(12)));
+        if let Some(value) = craft_tiff::entry_span(bytes, entry, note.order, false, note.base) {
+            out.push((value.start, value.start.saturating_add(value.len)));
+        }
     }
 }
 

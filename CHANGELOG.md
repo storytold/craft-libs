@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-raw: the preview of a NEF, NRW or PEF is read without its raw samples
+
+- `sparse::preview_plan` names the byte ranges the embedded previews of these files need, everything but the samples of
+  the raw image, in place of `HeaderPlan::Whole`. A file with a preview among its samples, or with a maker note of an
+  unknown layout, is still read whole, and so are ORF, ERF and MEF files. `sparse::header_plan` is the same as before.
+- When the plan of one of these files is ready, the buffer gives its previews, their colour space and its TIFF tags.
+  `probe_info` still needs the whole file.
+
 ### craft-metafile: CGM text is drawn for orientation vectors of any length in any extent
 
 - `parse_cgm` draws text whose CHARACTER ORIENTATION vectors have a length in points that is too large or too small for

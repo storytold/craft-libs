@@ -206,7 +206,9 @@ pub fn header_plan(bytes: &[u8], loaded: &Ranges) -> HeaderPlan {
 
 /// [`header_plan`] for a raw shown from its embedded preview (a coding not decoded yet): also what
 /// [`crate::embedded_preview`] reads — a CR3's JPEG track and preview boxes, the strips of a TIFF
-/// raw's preview images.
+/// raw's preview images. A NEF, NRW or PEF, whose header probe reads samples, is planned for its preview alone:
+/// once [`HeaderPlan::Ready`], the buffer gives the whole file's previews, their colour space and its TIFF tags, but
+/// [`probe_info`](crate::probe_info) still needs the whole file. An ORF, ERF or MEF stays [`HeaderPlan::Whole`].
 pub fn preview_plan(bytes: &[u8], loaded: &Ranges) -> HeaderPlan {
     plan(bytes, loaded, true)
 }
@@ -289,6 +291,35 @@ fn finish(len: u64, loaded: &Ranges, holes: &Ranges, meta: &Ranges, ready: impl 
     if missing.is_empty() { ready() } else { HeaderPlan::Need(missing) }
 }
 
+/// The preview of a raw whose header probe reads samples, but whose previews are all found through tags (never by
+/// a scan of the file, as an ORF's or ERF's may be): everything but the raw image's samples is read.
+fn tagged_preview_plan(bytes: &[u8], loaded: &Ranges, meta: &Ranges) -> HeaderPlan {
+    let len = bytes.len() as u64;
+    let Ok(tiff) = Tiff::parse(bytes) else { return HeaderPlan::Whole("TIFF structure") };
+    let mut spans = Vec::new();
+    for ifd in tiff.all_ifds() {
+        let Ok(info) = ifd.image() else { continue };
+        if !matches!(info.photometric, t::photometric::CFA | t::photometric::LINEAR_RAW) {
+            continue;
+        }
+        let chunks = info.chunks(len);
+        if chunks.iter().fold(0u64, |n, c| n.saturating_add(c.len)) >= BULK {
+            spans.extend(chunks.iter().map(|c| (c.offset, c.offset.saturating_add(c.len).min(len))));
+        }
+    }
+    let mut holes = Ranges::new();
+    holes.extend(spans);
+    // (all but the holes is loaded by then: what the preview readers look at and is not loaded lies in a hole)
+    finish(len, loaded, &holes, meta, || match crate::preview::tagged_preview_spans(bytes, &tiff) {
+        None => HeaderPlan::Whole("maker note"),
+        Some(spans) => {
+            let mut read = Ranges::new();
+            read.extend(spans);
+            if read.minus(loaded).is_empty() { HeaderPlan::Ready } else { HeaderPlan::Whole("preview inside sample data") }
+        }
+    })
+}
+
 fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     let len = bytes.len() as u64;
     let mut w = Want::new(bytes, loaded);
@@ -298,6 +329,9 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     };
     if let Some(plan) = w.into_plan() {
         return plan;
+    }
+    if preview && let Some(RawFormat::Nef | RawFormat::Nrw | RawFormat::Pef) = crate::probe(bytes).filter(|f| f.is_supported()) {
+        return tagged_preview_plan(bytes, loaded, &meta);
     }
     // (the Make is usually in the first kilobytes: a NEF, PEF or ORF is known before the rest is read)
     if matches!(crate::probe(bytes), Some(RawFormat::Nef | RawFormat::Nrw | RawFormat::Orf | RawFormat::Pef | RawFormat::Erf | RawFormat::Mef)) {
@@ -571,6 +605,11 @@ mod tests {
 
     /// Run a plan to its end, loading from `file` what it asks for; the buffer's unloaded bytes are `fill`.
     pub(crate) fn run(file: &[u8], prefix: usize, fill: u8) -> (HeaderPlan, Vec<u8>, Ranges) {
+        run_plan(header_plan, file, prefix, fill)
+    }
+
+    /// [`run`] for either plan.
+    fn run_plan(plan: fn(&[u8], &Ranges) -> HeaderPlan, file: &[u8], prefix: usize, fill: u8) -> (HeaderPlan, Vec<u8>, Ranges) {
         let mut buf = vec![fill; file.len()];
         let mut loaded = Ranges::new();
         let load = |buf: &mut Vec<u8>, loaded: &mut Ranges, a: u64, b: u64| {
@@ -579,7 +618,7 @@ mod tests {
         };
         load(&mut buf, &mut loaded, 0, prefix.min(file.len()) as u64);
         for _ in 0..32 {
-            match header_plan(&buf, &loaded) {
+            match plan(&buf, &loaded) {
                 HeaderPlan::Need(r) => {
                     for &(a, b) in r.spans() {
                         assert!(!loaded.overlaps(a, b), "asked again for {a}..{b}");
@@ -806,5 +845,150 @@ mod tests {
         SPAN_READ_LIMIT.with(|limit| limit.set(usize::MAX));
         assert!(!matches!(plan, HeaderPlan::Need(_)), "{plan:?}");
         assert!(SPAN_READS.with(std::cell::Cell::get) >= strips - 1, "every strip's range is merged");
+    }
+
+    /// A raw by `make` in the layout of a Nikon body: a CFA strip of bulk size, a full-size JPEG a sub-IFD points to
+    /// and a small one the maker note's preview directory points to. With it, where the parts are.
+    #[cfg(feature = "nef")]
+    struct PreviewRaw {
+        file: Vec<u8>,
+        strip: usize,
+        /// The sub-IFD's JPEG and where its offset is stored.
+        full: (std::ops::Range<usize>, usize),
+        /// The maker note's embedded TIFF header, which its offsets are relative to.
+        note: usize,
+        small: std::ops::Range<usize>,
+    }
+
+    /// In the maker note's embedded TIFF: the preview directory, the pointer to it and the offset of its JPEG.
+    #[cfg(feature = "nef")]
+    const NOTE_PREVIEW: (std::ops::Range<usize>, usize, usize) = (38..68, 18, 48);
+
+    #[cfg(feature = "nef")]
+    fn preview_raw(make: &str) -> PreviewRaw {
+        use craft_tiff::{IfdBuilder, TiffWriter, Value};
+        let jpeg = |w: u16, h: u16, n: usize| {
+            let mut j = vec![0xff, 0xd8, 0xff, 0xc0, 0, 17, 8];
+            j.extend(h.to_be_bytes().into_iter().chain(w.to_be_bytes()));
+            j.extend([3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
+            j.resize(j.len() + n, 0x55);
+            j.extend([0xff, 0xd9]);
+            j
+        };
+        let (full, small) = (jpeg(6000, 4000, 40_000), jpeg(600, 400, 4000));
+        let mut note = b"Nikon\0\x02\x10\0\0MM\0*\0\0\0\x08".to_vec();
+        let mut directory = |entries: [(u16, u16, u32); 2]| {
+            note.extend(2u16.to_be_bytes());
+            for (tag, typ, value) in entries {
+                note.extend(tag.to_be_bytes().into_iter().chain(typ.to_be_bytes()).chain(1u32.to_be_bytes()));
+                note.extend(if typ == 3 { value << 16 } else { value }.to_be_bytes());
+            }
+            note.extend([0; 4]);
+        };
+        directory([(0x0011, 4, NOTE_PREVIEW.0.start as u32), (0x001e, 3, 2)]); // the preview directory, Adobe RGB
+        directory([(t::JPEG_INTERCHANGE_FORMAT, 4, 0), (t::JPEG_INTERCHANGE_FORMAT_LENGTH, 4, small.len() as u32)]);
+        let mut exif = IfdBuilder::new();
+        exif.set(t::MAKER_NOTE, Value::Undefined(note));
+        let mut preview = IfdBuilder::new();
+        preview.set(t::JPEG_INTERCHANGE_FORMAT, Value::Long(vec![0]));
+        preview.set(t::JPEG_INTERCHANGE_FORMAT_LENGTH, Value::Long(vec![full.len() as u32]));
+        let mut raw = IfdBuilder::new();
+        raw.set(t::IMAGE_WIDTH, Value::Long(vec![1024]));
+        raw.set(t::IMAGE_LENGTH, Value::Long(vec![512]));
+        raw.set(t::BITS_PER_SAMPLE, Value::Short(vec![16]));
+        raw.set(t::COMPRESSION, Value::Short(vec![t::compression::NONE]));
+        raw.set(t::PHOTOMETRIC, Value::Short(vec![t::photometric::CFA]));
+        raw.set(t::STRIP_OFFSETS, Value::Long(vec![0]));
+        raw.set(t::STRIP_BYTE_COUNTS, Value::Long(vec![1024 * 512 * 2]));
+        let mut ifd0 = IfdBuilder::new();
+        ifd0.set(t::MAKE, Value::Ascii(make.into()));
+        ifd0.set_child(t::EXIF_IFD, exif);
+        ifd0.add_sub_ifd(preview);
+        ifd0.add_sub_ifd(raw);
+        let mut file = TiffWriter::new(ByteOrder::Big, false).write(&[ifd0]).unwrap();
+        let tiff = Tiff::parse(&file).unwrap();
+        let subs = &tiff.ifds[0].sub_ifds;
+        // the JPEGs, then the samples: offsets relative to the maker note reach both
+        let (full_at, small_at) = (file.len(), file.len() + full.len());
+        let strip = small_at + small.len();
+        let mut raw = PreviewRaw {
+            strip,
+            full: (full_at..small_at, subs[0].get(t::JPEG_INTERCHANGE_FORMAT).unwrap().offset as usize),
+            note: tiff.exif().unwrap().get(t::MAKER_NOTE).unwrap().offset as usize + 10,
+            small: small_at..strip,
+            file: Vec::new(),
+        };
+        file.extend(full);
+        file.extend(small);
+        file.resize(strip + 1024 * 512 * 2, 0x12);
+        let strip_offset = subs[1].get(t::STRIP_OFFSETS).unwrap().offset as usize;
+        raw.file = file;
+        raw.point(strip_offset, strip);
+        raw.point(raw.full.1, full_at);
+        raw.point(raw.note + NOTE_PREVIEW.2, small_at - raw.note);
+        raw
+    }
+
+    #[cfg(feature = "nef")]
+    impl PreviewRaw {
+        /// Store the offset `to` at `at`.
+        fn point(&mut self, at: usize, to: usize) {
+            self.file[at..at + 4].copy_from_slice(&(to as u32).to_be_bytes());
+        }
+
+        /// Copy `part` into the middle of the raw strip; where it is then.
+        fn copy_to_strip(&mut self, part: std::ops::Range<usize>) -> usize {
+            let to = self.strip + 512 * 1024;
+            self.file.copy_within(part, to);
+            to
+        }
+    }
+
+    /// The embedded previews of a raw whose header probe reads samples are read without its samples, and are the ones
+    /// the whole file gives at every size, whatever the skipped bytes hold. Its header plan still wants the whole file.
+    #[cfg(all(feature = "nef", feature = "pef"))]
+    #[test]
+    fn a_nef_or_pef_preview_is_read_without_the_samples() {
+        for make in ["NIKON CORPORATION", "PENTAX"] {
+            let raw = preview_raw(make);
+            let previews = |bytes: &[u8]| {
+                let sizes = [256, 2560].map(|edge| crate::embedded_preview_covering(bytes, edge));
+                (sizes, crate::embedded_preview(bytes), crate::embedded_preview_color_space(bytes))
+            };
+            let whole = previews(&raw.file);
+            assert_eq!(whole.0, [&raw.small, &raw.full.0].map(|part| Some(raw.file[part.clone()].to_vec())));
+            for fill in [0, 0xff] {
+                let (plan, buf, loaded) = run_plan(preview_plan, &raw.file, 4096, fill);
+                assert_eq!(plan, HeaderPlan::Ready, "{make}");
+                assert!(loaded.total() * 4 < raw.file.len() as u64, "read {} of {}", loaded.total(), raw.file.len());
+                assert!(previews(&buf) == whole, "{make}, fill {fill:#x}: a different preview");
+            }
+            assert!(matches!(run(&raw.file, 4096, 0).0, HeaderPlan::Whole(_)), "{make}");
+        }
+    }
+
+    /// A preview that lies among the samples, or whose directory does, would be cut or lost with them: such a file is
+    /// read whole.
+    #[cfg(feature = "nef")]
+    #[test]
+    fn a_nef_with_a_preview_among_its_samples_is_read_whole() {
+        let mut full = preview_raw("NIKON CORPORATION");
+        let at = full.copy_to_strip(full.full.0.clone());
+        full.point(full.full.1, at);
+        let mut small = preview_raw("NIKON CORPORATION");
+        let at = small.copy_to_strip(small.small.clone());
+        small.point(small.note + NOTE_PREVIEW.2, at - small.note);
+        let mut directory = preview_raw("NIKON CORPORATION");
+        let (table, pointer, _) = NOTE_PREVIEW;
+        let at = directory.copy_to_strip(directory.note + table.start..directory.note + table.end);
+        directory.point(directory.note + pointer, at - directory.note);
+        for (what, raw) in [("full-size JPEG", full), ("maker-note JPEG", small), ("maker-note preview directory", directory)] {
+            let found = [256, 2560].map(|edge| crate::embedded_preview_covering(&raw.file, edge));
+            assert!(found[0] != found[1], "{what}: the whole file still gives both previews");
+            for fill in [0, 0xff] {
+                let (plan, _, _) = run_plan(preview_plan, &raw.file, 4096, fill);
+                assert_eq!(plan, HeaderPlan::Whole("preview inside sample data"), "{what}");
+            }
+        }
     }
 }
