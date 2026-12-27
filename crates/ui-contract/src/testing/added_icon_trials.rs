@@ -180,6 +180,12 @@ fn an_added_icon_refuses_root_classes_state_classes_and_mixed_colors() {
     for parts in [r#"<rect class="fixed accent" width="2" height="2"/>"#, r#"<g class="accent"><rect class="fixed" width="2" height="2"/></g>"#] {
         assert!(AddedIcon::new(NAME, &good, &svg("", parts)).is_err_and(|error| error.contains("differing")));
     }
+    for separator in ["&#9;", "&#10;", "&#12;", "&#13;"] {
+        let shape = format!(r#"<rect class="fixed{separator}tag" width="2" height="2"/>"#);
+        let refused = AddedIcon::new(NAME, &good, &svg("", &shape));
+        // A form feed is not a character XML allows, so that drawing fails to parse.
+        assert!(refused.is_err_and(|error| separator == "&#12;" || error.contains("with spaces")), "{shape}");
+    }
 }
 
 #[trial]

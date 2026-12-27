@@ -104,6 +104,10 @@ pub(super) fn check_added(text: &str) -> Result<(), String> {
     let (mut runs, mut last) = (0, None);
     for part in &parts {
         let classes = part.class.into_iter().chain(part.descendant_classes.iter().copied());
+        // The style sheet of a color run splits class names at spaces only.
+        if classes.clone().any(|names| names.contains(|c: char| c.is_ascii_whitespace() && c != ' ')) {
+            return Err("an added icon separates class names with spaces".to_owned());
+        }
         if classes.flat_map(str::split_ascii_whitespace).any(|class| matches!(class, "on" | "off")) {
             return Err("an added icon cannot use the classes `on` or `off`".to_owned());
         }
