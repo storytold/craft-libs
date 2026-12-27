@@ -3,12 +3,13 @@
 //! Clear Override and Redefine, then Style Options, Duplicate, New and Delete. The styles, their attributes and the
 //! commands are the app's; the panel reports what the user asked for.
 
-use craft_behavior::{EditEvent, IconId, Mixed, PointerButton, Selection, SelectionChange, keyed};
+use craft_behavior::{EditEvent, IconId, Mixed, PointerButton, PressStart, Selection, SelectionChange, keyed};
+use craft_keymap::Mods;
 use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{
     ActivateOn, Bind, BindMut, BodyCx, CollectionEvent, CommandSet, Commands as _, LeadSource, ListDrag, NoValue, Outcome, Pad, Props as _,
-    Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Validity,
+    Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, ShownRow, Validity,
 };
 use craft_ui::display::Divider;
 use craft_ui::list::{List, ListRow, RowInk};
@@ -386,6 +387,26 @@ struct RowMenu(Option<u64>);
 #[derive(Clone, Debug, Default)]
 struct TogglePress(bool);
 
+/// Whether the last primary press went down on one of the list's rows: a click that ends in a release activates that row,
+/// where AccessKit's click comes with no press of its own.
+#[derive(Clone, Debug, Default)]
+struct PressedRow(bool);
+
+impl PressedRow {
+    /// Keeps whether `press`, a press of the pass, went down on one of the `shown` rows; a pass with no press leaves it.
+    fn note<K>(&mut self, press: Option<PressStart>, shown: &[ShownRow<K>]) {
+        if let Some(start) = press {
+            self.0 = start.button == PointerButton::Primary && shown.iter().any(|row| row.visible_rect.contains(start.origin));
+        }
+    }
+}
+
+/// The modifiers an activation acts by: `mods`, those of the pass's release, for a pointer click; the ones held when
+/// `held` (AccessKit's click or a key, which a release elsewhere in its pass does not speak for).
+fn acting_mods(ctx: &egui::Context, held: bool, mods: Mods) -> Mods {
+    if held { craft_ui::runtime::pointer::mods(ctx) } else { mods }
+}
+
 /// The footer's buttons: the start group from the start edge, the rest from the end edge.
 const FOOTER: [TextStyleCommand; 6] = [
     TextStyleCommand::ClearOverride,
@@ -711,7 +732,6 @@ impl<'a> TextStylesPanel<'a> {
                     .as_ref()
                     .map(|clicked| if clicked.click_mods == Default::default() { clicked.mods } else { clicked.click_mods })
                     .unwrap_or_default();
-                let released_at = clicked.as_ref().and_then(|clicked| clicked.pick_pos);
                 let released = clicked.is_some_and(|clicked| clicked.release.is_some());
                 let only_alt = layer_clicks && by.alt && !by.shift && !by.cmd && !by.ctrl;
                 let only_shift = layer_clicks && by.shift && !by.alt && !by.cmd && !by.ctrl;
@@ -772,22 +792,19 @@ impl<'a> TextStylesPanel<'a> {
                 let sole = now.items.first().copied().filter(|_| keys_act && by_key && now.items.len() == 1);
 
                 let toggling = pick_several && (mods.cmd || cx.memory::<TogglePress>().0);
-                let alt = mods.alt;
                 // A key that goes down after a release which named modifiers does not change the click; a release that names
                 // none takes the keys held at the end of the pass (`by`). AccessKit's click activates with no release, so it
                 // is no pointer click, also when a release elsewhere shares its pass: the click is a pointer click only when
-                // the release came up on the row it activated.
-                let by_pointer = released
-                    && shown_rows.activation_clicks > 0
-                    && released_at.is_some_and(|at| {
-                        events.iter().any(|event| match event {
-                            CollectionEvent::Activate(id) => shown_rows.shown.iter().any(|row| row.key == *id && row.visible_rect.contains(at)),
-                            _ => false,
-                        })
-                    });
+                // the primary press that ends in this release went down on a row. The list activates the row that was pressed,
+                // wherever the click ends within its slop, so the release's own place and button do not tell.
+                cx.memory::<PressedRow>().note(pointer.press, &shown_rows.shown);
+                let by_pointer = released && shown_rows.activation_clicks > 0 && cx.memory::<PressedRow>().0;
+                // The modifiers the activation acts by: those of the release for a pointer click, the ones held for AccessKit's
+                // click, which a release elsewhere in its pass does not speak for.
+                let acting = acting_mods(ui.ctx(), layer_clicks && released && !by_pointer, mods);
                 let plain_click = as_plain && by_pointer;
-                let plain = plain_click || (!mods.shift && !mods.cmd);
-                let alt = alt && !plain_click;
+                let plain = plain_click || (!acting.shift && !acting.cmd);
+                let alt = acting.alt && !plain_click;
                 // Whether the click applies its row: an Alt-click of the pointer applies nothing here, unless it is a plain one.
                 let applies = plain && !(only_alt && by_pointer);
                 // The list selected nothing for an Alt-click, but a double click selects the row whose options it opens.

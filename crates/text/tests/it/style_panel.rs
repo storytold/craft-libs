@@ -394,24 +394,56 @@ fn an_alt_click_that_keeps_the_overrides_acts_as_a_click() {
     assert_eq!(state.borrow().1, [TextStyleAction::apply(2, false), TextStyleAction::Options(2)]);
 }
 
-/// AccessKit's click on a row is no pointer click, also when the release of a click on no row shares its pass: with Alt
-/// held it applies and clears the overrides, as without `alt_click_keeps`, and does not take the release's Alt-click for
-/// its own.
+/// AccessKit's click on a row is no pointer click, also when the release of a click on no row shares its pass: it acts by
+/// the keys held, so with Alt held it applies and clears the overrides, as without `alt_click_keeps`, and with Alt up it
+/// applies and keeps them; it does not take the release's Alt-click for its own.
 #[trial]
 fn an_access_click_does_not_take_the_alt_release_of_a_click_elsewhere() {
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::ALT };
     for alt_keeps in [true, false] {
+        for (held, clears) in [(Modifiers::ALT, true), (Modifiers::NONE, false)] {
+            let (mut fixture, state) = layer_panel(alt_keeps);
+            let strong = fixture.by_label("Strong").expect("the row is shown");
+            let beside = strong.center() + egui::vec2(0.0, strong.rect.height() * 1.5);
+            state.borrow_mut().0 = Selection::single(1);
+            fixture.advance(1.0).hold(held);
+            fixture.frame(vec![pointer::moved(beside)]);
+            fixture.frame(vec![button(beside, true)]);
+            fixture.frame(vec![craft_ui::testing::focus::access_request_on(AccessActionKind::Click, &strong), button(beside, false)]);
+            fixture.idle(4).hold(Modifiers::NONE);
+            fixture.idle(2);
+            assert_eq!(
+                std::mem::take(&mut state.borrow_mut().1),
+                vec![TextStyleAction::apply(2, clears)],
+                "alt_click_keeps {alt_keeps}, held {held:?}"
+            );
+        }
+    }
+}
+
+/// A click that comes up a little off the row it went down on, within the click slop, is the click of that row: an
+/// Alt-click does nothing without `alt_click_keeps` and keeps the overrides with it, and a Shift-click applies.
+#[trial]
+fn a_click_released_just_off_its_row_is_still_a_click_of_that_row() {
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+    for (alt_keeps, mods, ran) in [
+        (false, Modifiers::ALT, vec![]),
+        (true, Modifiers::ALT, vec![TextStyleAction::apply(2, false)]),
+        (false, Modifiers::SHIFT, vec![TextStyleAction::apply(2, false)]),
+        (true, Modifiers::SHIFT, vec![TextStyleAction::apply(2, false)]),
+    ] {
         let (mut fixture, state) = layer_panel(alt_keeps);
         let strong = fixture.by_label("Strong").expect("the row is shown");
-        let beside = strong.center() + egui::vec2(0.0, strong.rect.height() * 1.5);
+        let (x, edge) = (strong.center().x, strong.rect.max.y);
+        let (down, up) = (egui::pos2(x, edge - 1.0), egui::pos2(x, edge + 1.0));
         state.borrow_mut().0 = Selection::single(1);
-        fixture.advance(1.0).hold(Modifiers::ALT);
-        fixture.frame(vec![pointer::moved(beside)]);
-        fixture.frame(vec![button(beside, true)]);
-        fixture.frame(vec![craft_ui::testing::focus::access_request_on(AccessActionKind::Click, &strong), button(beside, false)]);
+        fixture.advance(1.0).hold(mods);
+        fixture.frame(vec![pointer::moved(down)]);
+        fixture.frame(vec![button(down, true, mods)]);
+        fixture.frame(vec![pointer::moved(up), button(up, false, mods)]);
         fixture.idle(4).hold(Modifiers::NONE);
         fixture.idle(2);
-        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(2, true)], "alt_click_keeps {alt_keeps}");
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), ran, "alt_click_keeps {alt_keeps}, {mods:?}");
     }
 }
 
