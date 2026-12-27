@@ -1333,13 +1333,17 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let iconic = self.record.iconic.or(self.expand.then_some(self.expanded())).or(self.rail_iconic);
         let bar_id = sub(cx.core.id, BAR_MENU);
         // The bar's view replays at rest and reports its menu's opener only where it ran.
+        // A column shows no bar, and so has no menu, in a window or where the bar's band has no room (`show_bar`).
+        let bar_shown = self.bar == ColumnBar::Own && bar_slots(self.bar_rect, self.edge, cx.flow.is_rtl()).1.is_positive();
         if self.record.menu.is_some() {
             cx.core.memory.shown::<BarMenu>(bar_id).opener = self.record.menu;
+        } else if !bar_shown {
+            *cx.core.memory.shown::<BarMenu>(bar_id) = BarMenu::default();
         }
         match self.menu_request(&cx) {
             Some((Some(icon), at)) => cx.core.memory.shown::<IconMenuAsked>(sub(cx.core.id, ICON_MENU_ASKED)).0 = Some((icon, at)),
-            // A grip's: the bar's own menu opens, hanging from the grip.
-            Some((None, at)) => {
+            // A grip's: the bar's own menu opens, hanging from the grip, where the column shows its bar.
+            Some((None, at)) if bar_shown => {
                 let frame = cx.core.ctx.cumulative_frame_nr();
                 let menu = cx.core.memory.shown::<BarMenu>(bar_id);
                 menu.asked = Some((at, frame));
@@ -1347,6 +1351,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
                     Popup::open(opener, &mut cx);
                 }
             }
+            Some((None, _)) => {}
             None => {}
         }
         IconicColumnOutput {
