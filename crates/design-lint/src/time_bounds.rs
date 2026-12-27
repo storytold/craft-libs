@@ -373,15 +373,27 @@ pub fn check_time_bounds(root: &Path) -> Result<Report, Error> {
 pub(crate) struct Sources {
     /// Each file's path from the root, and its text.
     pub texts: Vec<(PathBuf, String)>,
-    /// The targets that a `Cargo.toml` names by path, and the build script of each package.
-    pub targets: HashMap<PathBuf, Target>,
+    pub targets: Targets,
     /// A `parse` finding for each file that is too large to read.
     pub report: Report,
 }
 
+/// What the `Cargo.toml` files say about targets.
+#[derive(Debug, Default)]
+pub(crate) struct Targets {
+    /// The targets named by path, the build script of each package, and the files that the programs named without a path
+    /// can have when Cargo looks for no others.
+    named: HashMap<PathBuf, Target>,
+    /// The folders of the packages whose `src/lib.rs` is no library unless named: the library has another path, or
+    /// `autolib` is off.
+    no_library: HashSet<PathBuf>,
+    /// The folders of the packages whose `src/main.rs` and `src/bin` are no programs unless named: `autobins` is off.
+    no_programs: HashSet<PathBuf>,
+}
+
 /// What a `Cargo.toml` names a file as.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Target {
+struct Target {
     test: bool,
     /// A library or a program, unlike a build script, an example or a benchmark.
     ships: bool,
@@ -569,8 +581,8 @@ pub(crate) fn parse_finding(e: &syn::Error) -> Finding {
     Finding::new(PARSE, start.line.max(1), start.column + 1, start.line.max(1), e.to_string())
 }
 
-fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> Result<HashMap<PathBuf, Target>, Error> {
-    let mut targets: HashMap<PathBuf, Target> = HashMap::new();
+fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> Result<Targets, Error> {
+    let mut targets = Targets::default();
     for path in manifests {
         let relative = normalize(path.strip_prefix(root).unwrap_or(path));
         let directory = relative.parent().unwrap_or(Path::new(""));
@@ -587,10 +599,31 @@ fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> 
         // A package in an `examples` folder is an example as a whole.
         let example = is_developer_source(&relative);
         let mut add = |path: &str, test: bool, ships: bool| {
-            let target = targets.entry(normalize(&directory.join(path))).or_default();
+            let target = targets.named.entry(normalize(&directory.join(path))).or_default();
             target.test |= test;
             target.ships |= ships && !example;
         };
+        let package = manifest.get("package");
+        let off = |key: &str| package.and_then(|package| package.get(key)).and_then(toml::Value::as_bool) == Some(false);
+        let has_path = |target: &toml::Value| target.get("path").is_some();
+        if off("autolib") || manifest.get("lib").is_some_and(has_path) {
+            targets.no_library.insert(directory.to_owned());
+        }
+        if off("autolib") && manifest.get("lib").is_some_and(|lib| !has_path(lib)) {
+            add("src/lib.rs", false, true);
+        }
+        if off("autobins") {
+            targets.no_programs.insert(directory.to_owned());
+            let package_name = package.and_then(|package| package.get("name")).and_then(toml::Value::as_str);
+            let programs = manifest.get("bin").and_then(toml::Value::as_array).into_iter().flatten().filter(|bin| !has_path(bin));
+            for name in programs.filter_map(|bin| bin.get("name").and_then(toml::Value::as_str)) {
+                add(&format!("src/bin/{name}.rs"), false, true);
+                add(&format!("src/bin/{name}/main.rs"), false, true);
+                if package_name == Some(name) {
+                    add("src/main.rs", false, true);
+                }
+            }
+        }
         let lib = manifest.get("lib").into_iter().map(|target| ("lib", target));
         let others = ["bin", "test", "bench", "example"]
             .into_iter()
@@ -600,7 +633,7 @@ fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> 
                 add(path, key == "test", matches!(key, "lib" | "bin"));
             }
         }
-        if let Some(package) = manifest.get("package") {
+        if let Some(package) = package {
             // `build = false` turns the default script off.
             if let Some(script) = package.get("build").map_or(Some("build.rs"), toml::Value::as_str) {
                 add(script, false, false);
@@ -619,18 +652,24 @@ pub(crate) fn is_developer_source(path: &Path) -> bool {
 }
 
 /// Whether Cargo takes the file at `path` as a library or a program without an entry in the manifest.
-fn is_default_target(path: &Path) -> bool {
+fn is_default_target(path: &Path, targets: &Targets) -> bool {
     let parent = path.parent().unwrap_or(Path::new(""));
-    parent.ends_with("src/bin")
-        || (parent.ends_with("src") && matches!(path.file_name().and_then(|n| n.to_str()), Some("lib.rs" | "main.rs")))
-        || (path.ends_with("main.rs") && parent.parent().is_some_and(|p| p.ends_with("src/bin")))
+    let programs =
+        [Some(parent), parent.parent().filter(|_| path.ends_with("main.rs"))].into_iter().flatten().find(|folder| folder.ends_with("src/bin"));
+    let (source_folder, replaced) = match path.file_name().and_then(|name| name.to_str()) {
+        _ if programs.is_some() => (programs.and_then(Path::parent), &targets.no_programs),
+        Some("lib.rs") => (Some(parent), &targets.no_library),
+        Some("main.rs") => (Some(parent), &targets.no_programs),
+        _ => return false,
+    };
+    source_folder.filter(|folder| folder.ends_with("src")).and_then(Path::parent).is_some_and(|package| !replaced.contains(package))
 }
 
 /// Whether a target starts at the file at `path` (from the workspace root).
-pub(crate) fn is_crate_root(path: &Path, targets: &HashMap<PathBuf, Target>) -> bool {
+pub(crate) fn is_crate_root(path: &Path, targets: &Targets) -> bool {
     let parent = path.parent().unwrap_or(Path::new(""));
-    targets.contains_key(path)
-        || is_default_target(path)
+    targets.named.contains_key(path)
+        || is_default_target(path, targets)
         || path.file_name().is_some_and(|name| name == "build.rs") && parent.parent().is_some_and(|p| p.ends_with("crates"))
 }
 
@@ -656,10 +695,10 @@ enum Reach {
 
 /// What each file is for. Attributes count from the purpose `least`: [`Purpose::TestSupport`] adds the files of test
 /// support to those of tests.
-pub(crate) fn file_uses(files: &[&FileModules], targets: &HashMap<PathBuf, Target>, least: Purpose) -> Vec<FileUse> {
+pub(crate) fn file_uses(files: &[&FileModules], targets: &Targets, least: Purpose) -> Vec<FileUse> {
     let index: HashMap<&Path, usize> = files.iter().enumerate().map(|(i, f)| (f.relative.as_path(), i)).collect();
     let test_path: Vec<bool> =
-        files.iter().map(|f| targets.get(&f.relative).is_some_and(|target| target.test) || is_test_source(&f.relative)).collect();
+        files.iter().map(|f| targets.named.get(&f.relative).is_some_and(|target| target.test) || is_test_source(&f.relative)).collect();
     let referenced: HashSet<&Path> =
         files.iter().flat_map(|f| &f.declared).flatten().flat_map(|decl| decl.candidates.iter().map(PathBuf::as_path)).collect();
     let roots = (0..files.len()).filter(|&i| !referenced.contains(files[i].relative.as_path()));
@@ -669,13 +708,12 @@ pub(crate) fn file_uses(files: &[&FileModules], targets: &HashMap<PathBuf, Targe
         let path = &files[root].relative;
         let crate_root =
             is_crate_root(path, targets) || (!referenced.contains(path.as_path()) && (is_test_source(path) || path.ends_with("main.rs")));
-        // An example can share the file of the library.
-        let ships = match targets.get(path) {
-            Some(target) => target.ships || is_default_target(path) && !is_developer_source(path),
-            None => !is_developer_source(path),
-        };
-        // A program can share the file of a test, and the walk below then takes it for both.
-        let test_only = test_path[root] && !targets.get(path).is_some_and(|target| target.ships);
+        // An example or a test can share the file of the library or of a program. The walk below takes a test's file for both.
+        let named = targets.named.get(path);
+        let named_product = named.is_some_and(|target| target.ships);
+        let default_product = is_default_target(path, targets) && !is_developer_source(path);
+        let ships = named_product || default_product || named.is_none() && !is_developer_source(path);
+        let test_only = !named_product && (is_test_source(path) || test_path[root] && !default_product);
         let reach = match (test_only || files[root].purpose >= least, ships) {
             (true, _) => Reach::Test,
             (false, true) => Reach::Shipped,

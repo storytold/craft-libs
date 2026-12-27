@@ -126,7 +126,7 @@ use self::wheel_focus::WheelFocus;
 use crate::report::{Finding, Report};
 use crate::rules::{PARSE, is_test_attr};
 use crate::time_bounds::{
-    FileModules, FileUse, FunctionLines, Marker, MarkerForm, Purpose, Sources, Target, apply_markers, bound_name, file_uses, function_lines,
+    FileModules, FileUse, FunctionLines, Marker, MarkerForm, Purpose, Sources, Targets, apply_markers, bound_name, file_uses, function_lines,
     is_crate_root, is_developer_source, is_test_harness, markers, normalize, parse_finding, render_named_check,
 };
 use crate::{Baseline, Error};
@@ -295,7 +295,7 @@ pub fn check_tests(root: &Path) -> Result<Report, Error> {
 /// declarations of every file have told which files are test code.
 fn scan_files(
     texts: &[(PathBuf, String)],
-    targets: &HashMap<PathBuf, Target>,
+    targets: &Targets,
     converts: &(dyn Fn(&Path) -> bool + Sync),
     report: &mut Report,
 ) -> std::io::Result<Vec<FileScan>> {
@@ -371,7 +371,8 @@ fn scan_files(
 pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<Finding> {
     match syn::parse_file(src) {
         Ok(tree) => {
-            let file = FileUse { test: test_file, ships: !test_file && !is_developer_source(path), crate_root: is_crate_root(path, &HashMap::new()) };
+            let crate_root = is_crate_root(path, &Targets::default());
+            let file = FileUse { test: test_file, ships: !test_file && !is_developer_source(path), crate_root };
             let mut scan = FileScan::of(src, &tree, file, path, converts);
             let asserting = Asserting::of(std::iter::once((path, std::mem::take(&mut scan.bodies))));
             scan.finish(&asserting)
@@ -425,6 +426,7 @@ impl FileScan {
             test_trait: false,
             system: usize::from(tree.attrs.iter().any(cfg_names_a_system)),
             owner: None,
+            spawn_lines: outside_tests.iter().filter(|f| f.rule == THREAD_SPAWN).map(|f| f.line).collect(),
             findings: outside_tests,
             silent: Vec::new(),
             functions: Vec::new(),
@@ -1045,6 +1047,8 @@ struct Walk<'a> {
     findings: Vec<Finding>,
     silent: Vec<(Finding, HashSet<String>)>,
     functions: Vec<FunctionLines>,
+    /// The lines of the `thread/spawn` findings.
+    spawn_lines: BTreeSet<usize>,
     spawn_functions: Vec<FunctionLines>,
     bodies: Vec<(String, Body)>,
     /// What each function does with windows; `None` when the file cannot break `test/window-os`.
@@ -1150,8 +1154,7 @@ fn is_test_code(attrs: &[Attribute]) -> bool {
 impl Walk<'_> {
     /// Notes the lines of a function that holds a `thread/spawn` finding, also in a file that is test code and ships.
     fn spawn_function(&mut self, attrs: &[Attribute], vis: &Visibility, sig: &Signature, span: Span) {
-        let lines = span.start().line..=span.end().line;
-        if self.findings.iter().any(|f| f.rule == THREAD_SPAWN && lines.contains(&f.line)) {
+        if self.spawn_lines.range(span.start().line..=span.end().line).next().is_some() {
             self.spawn_functions.push(function_lines(attrs, vis, sig, span));
         }
     }

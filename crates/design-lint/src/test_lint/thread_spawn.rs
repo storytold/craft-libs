@@ -10,8 +10,7 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Block, Expr, ExprCall, ExprClosure, ExprMethodCall, Item, Macro, Pat, Signature, Stmt, Token, Type};
 
-use self::names::{Frame, Space, is_thread_item, segments};
-use super::ui_rules::bound_names;
+use self::names::{Frame, Space, has_cfg, is_thread_item, segments};
 use super::{THREAD_SPAWN, finding, is_test_fn, peel};
 use crate::report::Finding;
 use crate::rules::is_test_support_attr;
@@ -22,7 +21,7 @@ pub(super) fn check(tree: &syn::File, crate_root: bool) -> Vec<Finding> {
     if for_tests(&tree.attrs) {
         return Vec::new();
     }
-    let file = Rc::new(Frame::of(tree.items.iter(), true));
+    let file = Rc::new(Frame::of_file(tree));
     let mut calls = Calls { frames: vec![file], crate_root, locals: Vec::new(), findings: Vec::new() };
     calls.visit_file(tree);
     calls.findings
@@ -38,15 +37,46 @@ struct Calls {
     frames: Vec<Rc<Frame>>,
     /// Whether `crate::` names the items of this file.
     crate_root: bool,
-    /// The locals in reach, the innermost last, and whether each is a scope of `std::thread::scope`.
-    locals: Vec<(String, bool)>,
+    /// The locals in reach, the innermost last.
+    locals: Vec<Local>,
     findings: Vec<Finding>,
+}
+
+struct Local {
+    name: String,
+    /// Whether it is a scope of `std::thread::scope`.
+    scope: bool,
+    /// Whether a `cfg` decides if it is there. Without it the name can stand for one from further out.
+    conditional: bool,
+}
+
+/// The locals that a pattern binds.
+struct Bound {
+    locals: Vec<Local>,
+    /// Whether a `cfg` decides if the part of the pattern being read is there.
+    conditional: bool,
+}
+
+impl<'ast> Visit<'ast> for Bound {
+    fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {
+        if !for_tests(&field.attrs) {
+            let around = self.conditional;
+            self.conditional |= has_cfg(&field.attrs);
+            visit::visit_field_pat(self, field);
+            self.conditional = around;
+        }
+    }
+
+    fn visit_pat_ident(&mut self, p: &'ast syn::PatIdent) {
+        self.locals.push(Local { name: p.ident.to_string(), scope: false, conditional: self.conditional });
+        visit::visit_pat_ident(self, p);
+    }
 }
 
 impl Calls {
     /// Whether a path names the item `name` of `std::thread`.
     fn is(&self, path: &[String], space: Space, name: &str) -> bool {
-        let local = space == Space::Values && matches!(path, [only] if self.local(only).is_some());
+        let local = space == Space::Values && matches!(path, [only] if self.locals_named(only).any(|local| !local.conditional));
         !local && is_thread_item(&self.frames, self.crate_root, path, space, name)
     }
 
@@ -74,21 +104,33 @@ impl Calls {
         self.locals.truncate(outer);
     }
 
-    /// Adds the names that a pattern binds. A single name is a scope when `scope` or the pattern's type says so.
-    fn bind(&mut self, pat: &Pat, scope: bool) {
-        let scope = scope || matches!(pat, Pat::Type(typed) if self.is_scope_type(&typed.ty));
-        match bound_name(pat) {
-            Some(name) => self.locals.push((name, scope)),
-            None => self.locals.extend(bound_names(pat).into_iter().map(|name| (name, false))),
+    /// Adds the names that a pattern binds, under the attributes of the statement or the parameter that holds it. A single
+    /// name is a scope when `scope` or the pattern's type says so.
+    fn bind(&mut self, pat: &Pat, attrs: &[Attribute], scope: bool) {
+        if for_tests(attrs) {
+            return;
         }
+        let conditional = has_cfg(attrs);
+        let scope = scope || matches!(pat, Pat::Type(typed) if self.is_scope_type(&typed.ty));
+        if let Some(name) = bound_name(pat) {
+            self.locals.push(Local { name, scope, conditional });
+            return;
+        }
+        let mut bound = Bound { locals: Vec::new(), conditional };
+        bound.visit_pat(pat);
+        self.locals.append(&mut bound.locals);
     }
 
-    fn local(&self, name: &str) -> Option<bool> {
-        self.locals.iter().rev().find(|(local, _)| local == name).map(|(_, scope)| *scope)
+    /// What a name can stand for among the locals, the innermost first: each that a `cfg` can leave out, up to one that is
+    /// always there.
+    fn locals_named(&self, name: &str) -> impl Iterator<Item = &Local> {
+        let mut hidden = false;
+        let named = self.locals.iter().rev().filter(move |local| local.name == name);
+        named.take_while(move |local| !std::mem::replace(&mut hidden, !local.conditional))
     }
 
     fn is_scope(&self, e: &Expr) -> bool {
-        matches!(peel(e), Expr::Path(p) if p.path.get_ident().is_some_and(|name| self.local(&name.to_string()) == Some(true)))
+        matches!(peel(e), Expr::Path(p) if p.path.get_ident().is_some_and(|name| self.locals_named(&name.to_string()).any(|local| local.scope)))
     }
 
     fn function(&mut self, sig: &Signature, block: &Block) {
@@ -98,7 +140,7 @@ impl Calls {
             for input in &sig.inputs {
                 if let syn::FnArg::Typed(input) = input {
                     let scope = calls.is_scope_type(&input.ty);
-                    calls.bind(&input.pat, scope);
+                    calls.bind(&input.pat, &input.attrs, scope);
                 }
             }
             calls.visit_block(block);
@@ -109,7 +151,7 @@ impl Calls {
     /// Reads a closure whose parameter is a scope when `scope` or its type says so.
     fn closure(&mut self, closure: &ExprClosure, scope: bool) {
         self.nested(|calls| {
-            closure.inputs.iter().for_each(|input| calls.bind(input, scope));
+            closure.inputs.iter().for_each(|input| calls.bind(input, pat_attrs(input), scope));
             calls.visit_expr(&closure.body);
         });
     }
@@ -162,7 +204,7 @@ impl<'ast> Visit<'ast> for Calls {
     }
 
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-        self.within(Frame::of(m.content.iter().flat_map(|(_, items)| items), true), |calls| visit::visit_item_mod(calls, m));
+        self.within(Frame::of_module(m), |calls| visit::visit_item_mod(calls, m));
     }
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
@@ -175,7 +217,7 @@ impl<'ast> Visit<'ast> for Calls {
 
     fn visit_block(&mut self, block: &'ast Block) {
         let items = block.stmts.iter().filter_map(|stmt| if let Stmt::Item(item) = stmt { Some(item) } else { None });
-        self.within(Frame::of(items, false), |calls| calls.nested(|calls| visit::visit_block(calls, block)));
+        self.within(Frame::of_block(items), |calls| calls.nested(|calls| visit::visit_block(calls, block)));
     }
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
@@ -187,13 +229,13 @@ impl<'ast> Visit<'ast> for Calls {
     fn visit_local(&mut self, local: &'ast syn::Local) {
         visit::visit_local(self, local);
         let scope = local.init.as_ref().is_some_and(|init| self.is_scope(&init.expr));
-        self.bind(&local.pat, scope);
+        self.bind(&local.pat, &local.attrs, scope);
     }
 
     // The names of `if let` and `while let` reach the rest of the condition and the block, not the `else`.
     fn visit_expr_let(&mut self, e: &'ast syn::ExprLet) {
         self.visit_expr(&e.expr);
-        self.bind(&e.pat, false);
+        self.bind(&e.pat, &[], false);
     }
 
     fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
@@ -213,7 +255,7 @@ impl<'ast> Visit<'ast> for Calls {
     fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
         self.visit_expr(&e.expr);
         self.nested(|calls| {
-            calls.bind(&e.pat, false);
+            calls.bind(&e.pat, &[], false);
             calls.visit_block(&e.body);
         });
     }
@@ -221,7 +263,7 @@ impl<'ast> Visit<'ast> for Calls {
     fn visit_arm(&mut self, arm: &'ast syn::Arm) {
         if !for_tests(&arm.attrs) {
             self.nested(|calls| {
-                calls.bind(&arm.pat, false);
+                calls.bind(&arm.pat, &[], false);
                 visit::visit_arm(calls, arm);
             });
         }
@@ -281,7 +323,7 @@ impl<'ast> Visit<'ast> for Calls {
         {
             Calls::visit_expr(self, &value);
             self.nested(|calls| {
-                calls.bind(&pattern, false);
+                calls.bind(&pattern, &[], false);
                 guard.iter().for_each(|guard| Calls::visit_expr(calls, guard));
             });
             message.iter().for_each(|arg| Calls::visit_expr(self, arg));
@@ -290,6 +332,21 @@ impl<'ast> Visit<'ast> for Calls {
         for arg in mac.parse_body_with(leading_exprs).unwrap_or_default() {
             Calls::visit_expr(self, &arg);
         }
+    }
+}
+
+/// The attributes of a closure's parameter.
+fn pat_attrs(pat: &Pat) -> &[Attribute] {
+    match pat {
+        Pat::Ident(p) => &p.attrs,
+        Pat::Paren(p) => &p.attrs,
+        Pat::Reference(p) => &p.attrs,
+        Pat::Slice(p) => &p.attrs,
+        Pat::Struct(p) => &p.attrs,
+        Pat::Tuple(p) => &p.attrs,
+        Pat::TupleStruct(p) => &p.attrs,
+        Pat::Type(p) => &p.attrs,
+        _ => &[],
     }
 }
 

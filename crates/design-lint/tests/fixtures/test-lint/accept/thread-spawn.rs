@@ -18,12 +18,11 @@ pub fn load() -> std::io::Result<()> {
 }
 
 pub fn halves(data: &mut [u8]) {
-    let (left, right) = data.split_at_mut(8);
     thread::scope(|s| {
-        if thread::Builder::new().spawn_scoped(s, || fill(left)).is_err() {
-            fill(left);
+        if thread::Builder::new().spawn_scoped(s, read).is_err() {
+            read();
         }
-        rayon::scope(|s| s.spawn(|_| fill(right)));
+        rayon::scope(|s| s.spawn(|_| fill(data)));
         for s in pools() {
             s.spawn(read);
         }
