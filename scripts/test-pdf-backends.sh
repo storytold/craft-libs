@@ -55,6 +55,8 @@ test_backend hayro-syntax --lib --features unsafe
 test_backend hayro-syntax --doc
 test_backend hayro-syntax --lib --no-default-features --features std
 cp -R "$root/vendor/krilla" "$test_root/krilla"
+# Only an example uses the dev-dependency parley, which needs the system's fontconfig, so the copy leaves it out.
+sed '/^\[dev-dependencies\.parley\]$/,/^$/d' "$root/vendor/krilla/Cargo.toml" >"$test_root/krilla/Cargo.toml"
 # The vendored backends that krilla's graph has with these features; patches_for reads the default features only.
 krilla_patches=()
 for backend in hayro-jbig2 hayro-syntax kurbo; do
