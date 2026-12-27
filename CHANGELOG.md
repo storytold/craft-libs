@@ -10,6 +10,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   dark), with the colours LoopCraft gives them, except muted text, which stands out a little more. An app that lists the
   built-ins offers them after a repin and changes nothing.
 
+### craft-font-catalog: a font whose read failed is read again by the next scan
+
+- A font file that opens but that the system then fails to read, as a network drive can for a moment, is read again by
+  each rescan until a read is whole. It stayed out of the catalog, or without some of its faces, until the file itself
+  changed. The faces read so far stay listed, and a rescan that reads no more leaves `Catalog::generation` as it is.
+- The same goes for a Mac suitcase font whose resource fork can't be looked at, or ends before the size it had when it
+  was opened. Loading a face of such a fork is a `FontFileError::Io`. It gave the fonts of the part that was read.
+- `Catalog::changes_since` lists a family as changed when a later read of the same file gives what an unread table left
+  out, such as the embedding permissions or the code pages.
+- `Catalog::add_file` returns `FontFileError::Io` for a file that can't be opened or not read whole. It returned
+  `FontFileError::NotAFont`, or added the faces of the part it could read. An app that tells the two apart can offer to
+  try again.
+- A file added with `add_file` and saved again since keeps its faces while the system fails to read a part of it. It lost
+  the faces of that part, and no later scan read them.
+- A family that `Catalog::load_family` loaded without a face whose file couldn't be read loads again after the next
+  rescan. It stayed without that face until a rescan found a change.
+
 ### craft-draw: a transform box left at a width of 0 opens again after an undo and in other fields
 
 - A `TransformRow` that a W or H of 0 left in `TransformFields` carries the open box, and so does each undo step of a
@@ -602,6 +619,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - The check that leaves out a CRW capture time before 1970 or after 2200 uses jiff, because chrono is unmaintained
   (RUSTSEC-2026-0543). `Camera::capture_unix` has the same values as before, and the public API is the same.
 
+### craft-ical: calendar times are jiff values instead of chrono ones (breaking)
+
+- Breaking: the public types are `jiff::civil::Date`, `DateTime` and `Weekday` in place of chrono's `NaiveDate`,
+  `NaiveDateTime` and `Weekday`, because chrono is unmaintained (RUSTSEC-2026-0543). They are in `When`, `Recurrence`,
+  `VTimezone`, `rrule` and `values`. The workspace is on jiff 1.1.
+- Code that formats a time calls `strftime` in place of `format`. A year is an `i16`, and a month, a day, an hour, a
+  minute and a second are `i8`. The weekdays are `Weekday::Monday` to `Weekday::Sunday`.
+- Every text is read as before and written the same. A jiff date ends at 9999-12-31, the last day iCalendar can write.
+
 ### craft-pdf: the text of a PDF date is worked out with jiff instead of chrono
 
 - `cos::pdf_date` and `cos::civil_from_days` find the day with jiff, because chrono is unmaintained (RUSTSEC-2026-0543).
@@ -1115,6 +1141,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
 
+### craft-ui: a floating window's tabs and icons open the docked menus
+
+- With `DockConfig::tab_context_menu`, a right click on a tab of a floating group opens the short tab menu a docked tab
+  has, and the icon menu of a floating window collapsed to icons ends with the host's `DockPanels::tab_rows`. The panel
+  menu button keeps the full menu. An app with the option off sees no change in these menus.
+- Show All Menu Items in the icon menu of a collapsed column shows the rows the host hid. Until now it did nothing.
+
 ### craft-barcode: Code 128 and QR Code symbols from text
 
 - New crate, `craft`'s `barcode` feature. `code128` gives the dark bars of an ASCII text and `qr` the dark modules of a
@@ -1308,6 +1341,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   results as before.
 - `mac_custom_papers` gives a space for each Unicode line or paragraph separator inside a paper's name.
 
+### craft-ui-widgets, craft-text: a press elsewhere lets go of letters in a strict number field with no report
+
+- A `NumberField` with `strict_decimal` and `cancel_rejected_submit` reports text that is no number in
+  `NumberOutput::invalid_entry` only when Enter refused it. A press on another control reported it too, though Tab did
+  not. A field with `invalid_entries` still reports both.
+- `TextOutcome::refused` tells a component that Enter met such text and the part let go of it.
+- The type bar's size field puts the size back and reports letters on Enter only in points. In another unit the text stays
+  in the field, marked invalid, as before (photocraft#28396).
+
 ### craft-draw, craft-ui-widgets: the transform fields can step by their unit, and a step no longer stalls
 
 - `TransformFields::length_steps` sets what an arrow key, a wheel notch or a scrubbed point changes X, Y and a length W
@@ -1405,6 +1447,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - A `Button` shown in the footer content of a dialog, at the start edge of the button row, has the height of the
   dialog's buttons. It used to be lower. Buttons of a footer in a column are unchanged.
+
+### craft-menu: rows with an exact letter, a shared letter or none
+
+- `MenuBarUi::fixed_mnemonics` names the exact letter of a row, or `None` for a row with no letter. Rows of one menu may
+  hold the same letter: typing it moves to the next of them, and Enter runs the row it is on.
+- `craft_keymap::mnemonic::assign_own` and `Own` assign such letters, and `MenuItem::mnemonic` takes an `Own` as well as
+  a `char`.
 
 ### craft-ui-widgets: notices with a dismiss button, and primary and loading notice actions
 
@@ -2481,6 +2530,28 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   other canvases of the set are left alone.
 - Breaking, `craft-ui-contract`: `runtime::commands::HeldDown` gains the public field `viewport` (the window its key
   went down in), so a struct literal or an exhaustive pattern of it outside the crate no longer compiles.
+
+### craft-font-manager: a recently used glyph keeps its font
+
+- The Glyphs panel draws a recently used glyph in the font it was picked from. The same character from two fonts is two
+  entries. Settings saved with plain characters still load; those entries show in the panel's font until they are used.
+- `GlyphsPanelOutput::font` and `GlyphCellMenu::font` name the font of the picked cell. A host inserts the glyph in that
+  font; one that reads only `activated` inserts a recent glyph in another font than its cell shows.
+- `GlyphsPanelOutput::recent` and `GlyphCellMenu::recent` say that the picked cell is a recent glyph with a font of its
+  own, which keeps it also where it is the panel's.
+- One click on a recent glyph selects it, a double-click or Enter inserts it once. Where the host cannot insert, a used
+  character still becomes recent.
+- One glyph is selected in the panel, in the row or in the grid, and the footer names it. The selection stays on its
+  character when the panel's font changes.
+- Breaking: `GlyphsPanelSettings::recent` holds `RecentGlyph` (character and font) instead of `String`.
+  `RecentGlyph::from("…")` is an entry without a font. An older version can't read the new list.
+
+### craft-font-manager, craft-ui-widgets: tooltips in the Glyphs panel
+
+- A glyph cell whose `GlyphSource::describe` gives a glyph id or a name has a tooltip of its glyph id, code point
+  and name; a recently used one also names its font. Any other cell keeps the character and its code point.
+- The font, style and category lists and the zoom controls have tooltips.
+- `ThumbnailSlider::tooltips` gives the slider's two buttons and its track tooltips; without it they have none, as before.
 
 ### craft-font-manager: host sets grouped in a dropdown
 
