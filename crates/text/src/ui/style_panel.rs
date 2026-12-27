@@ -429,8 +429,8 @@ fn pass_mods(ctx: &egui::Context, released: bool) -> craft_keymap::Mods {
 /// Asks the list `list` for the rename this pass wants of it: `asked` opens the field of the style Rename is on offer for.
 /// `before` are the facts of the last pass.
 fn ask_rename(ctx: &egui::Context, list: egui::Id, before: &Facts, now: &Facts, asked: bool) {
-    // A field left open would still report a name after the app turned renaming off.
-    if !before.renamable.is_empty() && now.renamable.is_empty() {
+    // A field left open would still report a name after the app turned renaming off or closed its document.
+    if (!before.renamable.is_empty() && now.renamable.is_empty()) || (!before.no_document && now.no_document) {
         cancel_rename::<u64>(ctx, list);
     }
     if let Some(id) = now.renames().filter(|_| asked) {
@@ -977,8 +977,9 @@ impl<'a> TextStylesPanel<'a> {
                     }
                 }
             });
-        // The list's keys and clicks, a rename field opened before and a command taken on the last pass's facts ask no
-        // `Facts` of this pass, so without a document what they found is dropped here.
+        // The list's keys and clicks and a command taken on the last pass's facts ask no `Facts` of this pass, so without
+        // a document what they found is dropped here. A rename field open when the document closed is cancelled in
+        // `ask_rename`, so it keeps no draft to report.
         TextStylesPanelOutput {
             response: shown.output.response,
             action: action.get().filter(|_| !no_document),

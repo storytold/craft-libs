@@ -2,7 +2,7 @@
 //! the character style None (unless the app makes character style 0 a base style); at a bare caret every attempt to
 //! apply a character style warns.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::Selection;
@@ -875,6 +875,46 @@ fn turning_renaming_off_closes_the_open_field_without_a_name() {
             assert!(commands::fire(fixture.ctx(), TextStyleCommand::Rename, FireSource::Menu));
         }
         state.borrow_mut().renamable = false;
+        fixture.idle(4);
+        assert!(!renaming(&fixture), "the field closed, Rename queued: {queued}");
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert_eq!(state.borrow().names, vec![], "Rename queued: {queued}");
+    }
+}
+
+/// An app that closes its document while the field is open gets no name from it, and the field is closed.
+#[trial]
+fn closing_the_document_closes_the_open_field_without_a_name() {
+    for queued in [false, true] {
+        let no_document = Rc::new(Cell::new(false));
+        let shared_flag = no_document.clone();
+        let state = Rc::new(RefCell::new(Renaming {
+            rows: vec![TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")],
+            renamable: true,
+            ..Renaming::default()
+        }));
+        let shared = state.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let state = &mut *shared.borrow_mut();
+            let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &state.rows, Bind::bound(&mut state.selection))
+                .current(Some(1), true)
+                .target(true)
+                .highlighting(true)
+                .renamable(state.renamable)
+                .no_document(shared_flag.get())
+                .show(ui);
+            state.actions.extend(out.action);
+            if let Some(renamed) = out.renamed {
+                state.names.push((renamed.id, renamed.name));
+            }
+        });
+        fixture.idle(10);
+        assert!(rename(&mut fixture, &state, &[2]));
+        fixture.type_text("Loud").idle(2);
+        if queued {
+            assert!(commands::fire(fixture.ctx(), TextStyleCommand::Rename, FireSource::Menu));
+        }
+        no_document.set(true);
         fixture.idle(4);
         assert!(!renaming(&fixture), "the field closed, Rename queued: {queued}");
         fixture.key(Key::Enter, Modifiers::NONE).idle(4);
