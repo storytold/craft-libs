@@ -414,7 +414,8 @@ impl WindowsScanner {
     /// or locked to clear: a device still finishing a cancelled job refuses that way for a few seconds. Such a refusal
     /// is tried again after a pause that grows from 250 ms to 2 s. The wait is one budget, counted from before the
     /// first attempt; each attempt's own opening limit of 10 seconds is cut to the budget left, and no attempt starts
-    /// once the budget is spent. A zero `wait` makes one ordinary attempt and no retry. The scanner returned keeps
+    /// once the budget is spent. A zero `wait` makes one ordinary attempt and no retry, and a `wait` over
+    /// 10 minutes is taken as 10 minutes. The scanner returned keeps
     /// `wait` for [`Self::prepare`] and acquisition, which reopen it.
     ///
     /// Only the opening is retried, and only for WIA's busy and device-locked codes, and only when the open operation
@@ -431,6 +432,7 @@ impl WindowsScanner {
     /// opening timeout when no busy refusal came first. An exhausted busy wait is never reported as `Resting` or
     /// `Offline`, and it does not touch the device's rest: a rest protects jobs, and this open sends none.
     pub fn open_with_busy_wait(id: &str, name: &str, wait: Duration, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), ScanError> {
+        let wait = wait.min(guard::MAX_BUSY_WAIT);
         let scanner = Self { id: id.to_owned(), key: format!("windows:{id}"), handle: format!("windows:{id}"), open_wait: wait };
         let _hold = settings_hold(&scanner.key, &scanner.handle)?;
         let device = OpenDevice::open_within(id, wait, &cancelled)?;
@@ -455,7 +457,7 @@ impl WindowsScanner {
     /// Give the scanner the wait that [`Self::prepare`] and acquisition use to reopen it when it is busy or locked:
     /// see [`Self::open_with_busy_wait`]. Zero makes those reopens one attempt each, with no retry.
     pub fn with_open_busy_wait(mut self, wait: Duration) -> Self {
-        self.open_wait = wait;
+        self.open_wait = wait.min(guard::MAX_BUSY_WAIT);
         self
     }
 }
@@ -491,6 +493,22 @@ fn stopped_attempt<T>(stopped_by: Option<ErrorKind>, budget: Option<Duration>, e
     }
 }
 
+/// Whether an open operation may still be started at `now`, rechecked immediately before it is started, after the
+/// setup that precedes it: setup can spend the time the guard checked. At or after the shared deadline the attempt
+/// is [`Attempt::Expired`] and the operation is not started; at or after the attempt's own `deadline` with budget
+/// left it is final, as a timeout at that limit is. `None` means start it.
+fn start_gate<T>(now: Instant, shared: Option<Instant>, deadline: Instant, budget: Option<Duration>) -> Option<Attempt<T>> {
+    if now < deadline {
+        return None;
+    }
+    let timeout = ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner.");
+    Some(if shared.is_some_and(|shared| now >= shared) {
+        Attempt::Expired(timeout)
+    } else {
+        stopped_attempt(Some(ErrorKind::Offline), budget, timeout)
+    })
+}
+
 impl OpenDevice {
     /// Open the device `id`, trying again for a busy or locked refusal within `wait`: see [`WindowsScanner::open_with_busy_wait`].
     fn open_within(id: &str, wait: Duration, cancelled: &dyn Fn() -> bool) -> Result<Self, ScanError> {
@@ -508,6 +526,10 @@ impl OpenDevice {
         let deadline = began + attempt_limit(budget);
         if let Err(error) = runtime() {
             return Attempt::Final(describe(&error).at_stage(OPENING));
+        }
+        // Setup may have spent the budget the guard checked: never start the operation at or after its deadline.
+        if let Some(stopped) = start_gate(Instant::now(), shared, deadline, budget) {
+            return stopped;
         }
         // A refusal to start the operation means it never started, so another try cannot open the device twice.
         let op = match ImageScanner::FromIdAsync(&HSTRING::from(id)) {
@@ -4832,6 +4854,24 @@ mod tests {
         assert!(poll_pause(now + Duration::from_millis(1), now) <= Duration::from_millis(1), "a millisecond left slept a whole poll");
         assert_eq!(poll_pause(now, now), Duration::ZERO, "a spent deadline still slept");
         assert!(poll_pause(now + Duration::from_secs(30), now) <= Duration::from_millis(40), "a poll slept longer than its interval");
+    }
+
+    #[test]
+    fn an_open_operation_is_not_started_at_or_after_its_deadline() {
+        let began = Instant::now();
+        let shared = began + Duration::from_secs(3);
+        // Before the deadline the operation may start.
+        assert!(start_gate::<()>(began, Some(shared), shared, Some(Duration::from_secs(3))).is_none());
+        // Setup spent the shared budget: expired, and the operation is not started.
+        let spent = start_gate::<()>(shared, Some(shared), shared, Some(Duration::from_secs(3)));
+        assert!(matches!(spent, Some(Attempt::Expired(_))), "expired work was started");
+        // Setup spent one attempt's limit with budget left: final, as that timeout is.
+        let limited = start_gate::<()>(began + OPEN_LIMIT, Some(began + Duration::from_secs(30)), began + OPEN_LIMIT, Some(Duration::from_secs(30)));
+        assert!(matches!(limited, Some(Attempt::Final(_))), "an attempt-limit timeout was treated as budget expiry");
+        // A zero configured wait has no shared deadline: its one ordinary attempt still stops at its own limit.
+        let ordinary = start_gate::<()>(began + OPEN_LIMIT, None, began + OPEN_LIMIT, None);
+        assert!(matches!(ordinary, Some(Attempt::Final(_))));
+        assert!(start_gate::<()>(began, None, began + OPEN_LIMIT, None).is_none());
     }
 
     #[test]

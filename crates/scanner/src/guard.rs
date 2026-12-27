@@ -302,6 +302,10 @@ const BUSY_PAUSE_CAP: Duration = Duration::from_secs(2);
 /// The longest sleep between two checks of the cancel callback during a pause.
 #[cfg(any(windows, test))]
 const CANCEL_CHECK: Duration = Duration::from_millis(50);
+/// The longest busy wait there is: a caller asking for longer is taken to ask for this, so an extreme `Duration`
+/// cannot overflow the deadline or hold a device for ever.
+#[cfg(any(windows, test))]
+pub(crate) const MAX_BUSY_WAIT: Duration = Duration::from_secs(600);
 
 /// One attempt of [`retry_busy`].
 #[cfg(any(windows, test))]
@@ -324,7 +328,8 @@ pub(crate) enum Attempt<T> {
 /// exactly one ordinary attempt and no retry. Between attempts it pauses as [`backoff`] gives, cut to the time left
 /// before that deadline, checking `cancelled` at least every [`CANCEL_CHECK`]; no attempt starts at or after the
 /// deadline or after a cancel came, and a positive wait already spent before the first attempt makes no attempt and
-/// returns `expired`. `now` and `sleep` are the clock, so tests can run with a fake one. Cancellation and the budget
+/// returns `expired`. A `wait` longer than [`MAX_BUSY_WAIT`] is taken as that. `now` and `sleep` are the clock, so
+/// tests can run with a fake one. Cancellation and the budget
 /// are cooperative: an attempt that cannot be interrupted is not a hard wall-clock limit, but its own polling sleeps
 /// are cut to the deadline.
 ///
@@ -340,8 +345,10 @@ pub(crate) fn retry_busy<T>(
     sleep: &dyn Fn(Duration),
     mut attempt: impl FnMut(Option<Instant>) -> Attempt<T>,
 ) -> Result<T, ScanError> {
+    let wait = wait.min(MAX_BUSY_WAIT);
     let start = now();
-    let deadline = (!wait.is_zero()).then(|| start + wait);
+    // Checked, so no caller-supplied wait can panic here: a deadline that cannot be represented is already spent.
+    let deadline = (!wait.is_zero()).then(|| start.checked_add(wait).unwrap_or(start));
     let waited_so_far = || now().saturating_duration_since(start);
     let mut last_busy: Option<ScanError> = None;
     let mut pauses: u32 = 0;
@@ -915,6 +922,17 @@ mod tests {
         );
         assert_eq!(tries, 0, "an attempt started at or after the deadline");
         assert!(result.is_err_and(|e| e.kind() == ErrorKind::Offline), "the expiry error was not the answer");
+    }
+
+    #[test]
+    fn an_extreme_wait_is_capped_and_cannot_overflow_the_deadline() {
+        let clock = FakeClock::new();
+        let mut script = vec![Attempt::Busy(busy(BUSY)), Attempt::Done("handle")].into_iter();
+        let result = retry_busy(Duration::MAX, expired(), &|| false, &|| clock.now(), &|time| clock.pass(time), |deadline| {
+            assert_eq!(deadline, Some(clock.origin + MAX_BUSY_WAIT), "an extreme wait was not capped");
+            script.next().unwrap_or(Attempt::Final(busy(OTHER)))
+        });
+        assert_eq!(result.ok(), Some("handle"));
     }
 
     #[test]

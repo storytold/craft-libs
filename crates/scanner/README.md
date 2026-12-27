@@ -73,7 +73,8 @@ process. A folder left to be removed once its driver stops, which then cannot be
   Opening a scanner that Windows refuses as busy or locked, such as one still finishing a cancelled job, is tried
   again for up to 30 seconds by default. `WindowsScanner::open_with_busy_wait` takes that wait, and
   `with_open_busy_wait` gives it to the reopen that `prepare` and acquisition make; zero makes one attempt and no
-  retry. The pauses grow from 250 ms to 2 s. The wait is one budget counted from before the first attempt, and
+  retry, and a wait over 10 minutes is taken as 10 minutes. The pauses grow from 250 ms to 2 s. The wait is one
+  budget counted from before the first attempt, and
   each attempt's own 10-second limit is cut to the budget left, so no attempt starts after the budget is spent. When
   it runs out, the last busy refusal is returned with the time waited, keeping its kind and Windows code; it is never
   reported as `Resting` or `Offline`. Cancellation is checked before each attempt, during each pause (at least every
