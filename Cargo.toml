@@ -195,6 +195,7 @@ craft-assuan = { path = "crates/assuan" }
 craft-kra = { path = "crates/kra" }
 craft-asr = { path = "crates/asr" }
 craft-layers = { path = "crates/layers" }
+craft-libvirt-xml = { path = "crates/libvirt-xml" }
 craft-audio = { path = "crates/audio" }
 craft-barcode = { path = "crates/barcode" }
 craft-latex = { path = "crates/latex" }
@@ -227,6 +228,7 @@ craft-offcrypto = { path = "crates/offcrypto" }
 craft-opc = { path = "crates/opc" }
 craft-openpgp = { path = "crates/openpgp" }
 craft-ora = { path = "crates/ora" }
+craft-ovf = { path = "crates/ovf" }
 craft-pptx = { path = "crates/pptx" }
 craft-ppt-binary = { path = "crates/ppt-binary" }
 craft-penpot = { path = "crates/penpot" }
@@ -293,6 +295,7 @@ craft-ui-test-kit = { path = "crates/ui-test-kit" }
 craft-ui-widgets = { path = "crates/ui-widgets" }
 craft-ui-macros = { path = "crates/ui-macros" }
 craft-update = { path = "crates/update" }
+craft-vbox = { path = "crates/vbox" }
 craft-vcard = { path = "crates/vcard" }
 craft-vectorcraft-format = { path = "crates/vectorcraft-format" }
 craft-vectordrawable = { path = "crates/vectordrawable" }
@@ -312,6 +315,7 @@ craft-mcp-server = { path = "crates/mcp-server" }
 craft-epub = { path = "crates/epub" }
 craft-ews = { path = "crates/ews" }
 craft-video = { path = "crates/video" }
+craft-vmx = { path = "crates/vmx" }
 craft-snappy = { path = "crates/snappy" }
 craft-web-api = { path = "crates/web-api" }
 craft-tablet = { path = "crates/tablet" }
