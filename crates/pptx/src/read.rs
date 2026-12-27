@@ -1363,7 +1363,7 @@ fn read_comments(
         depth: usize,
         scale: f64,
         file_id: Option<u32>,
-        shapes: &HashMap<u32, ShapeId>,
+        shapes: &HashMap<u32, (ShapeId, &'static str)>,
     ) -> Comment {
         let (author, initials) = e.attr_local("authorId").and_then(|a| authors.get(a).cloned()).unwrap_or_default();
         let text = if let Some(t) = e.child(Local("text")) {
