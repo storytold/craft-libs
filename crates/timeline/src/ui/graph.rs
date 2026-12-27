@@ -627,6 +627,8 @@ pub struct GraphEditor<'a> {
     /// The host puts every update of a drag into `curves`, so the curve follows the pointer. Such a host needs this on:
     /// otherwise [`GraphKeyDrag::Preview`] draws the dragged keys moved twice. An update carries the whole move since the
     /// drag began (keys) or where the handle is now; the range keeps still while the drag runs.
+    /// A host that removes the dragged key during its drag ends that drag itself: the graph may then report neither a
+    /// commit nor a cancel for it, or go on with the key that has taken its place.
     ///
     /// In an inline graph a handle then moves in time and in value, on its own side of its key and no further than the
     /// neighbour (past it, it keeps the pointer's slope), and Shift holds a handle near its key's height level until the
