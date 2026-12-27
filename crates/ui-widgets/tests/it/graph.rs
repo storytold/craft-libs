@@ -20,8 +20,8 @@ use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput,
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::frame::take_output;
 use craft_ui::style::{DataColor, StyleCx};
-use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::testing::focus::{AccessActionKind, key_release};
+use craft_ui::testing::{Fixture, input, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -837,6 +837,39 @@ fn wire_selection_stays_available_in_read_only_graphs() {
     }
 }
 
+/// The chords that toggle the focused wire toggle it once however long they are held, so the wire is not left picked or
+/// not by chance.
+#[trial]
+fn a_held_toggle_chord_toggles_the_focused_wire_once() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(240.0, 40.0)];
+    let wires = vec![Wire::new(11, port(0, 1), port(1, 0))];
+    let part = craft_behavior::PartKey::new("wire").at(11);
+    for chord in [COLLECTION_TOGGLE_CHORD, Chord::new(Mods::CMD, ChordKey::Enter)] {
+        for marked in [true, false] {
+            let mut rig = rig(Setup { wires: wires.clone(), ..Setup::cards(kinds.clone(), places.clone()) });
+            rig.fixture.os(Os::Windows).settle();
+            for _ in 0..8 {
+                if rig.fixture.focused_stop().is_some_and(|(_, focused)| focused == Some(part)) {
+                    break;
+                }
+                rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
+            }
+            assert_eq!(rig.fixture.focused_stop().and_then(|(_, focused)| focused), Some(part), "Tab reaches the wire");
+            let (key, mods) = chord.to_egui_input(craft_keymap::egui::platform(rig.fixture.ctx()));
+            let repeat = if marked { input::key_repeat(key, mods) } else { input::key_press(key, mods) };
+            rig.fixture.hold(mods).frame(vec![input::key_press(key, mods)]);
+            assert_eq!(rig.wires_selected(), [11], "{chord:?} picks the wire at its press");
+            rig.fixture.frame(vec![repeat.clone()]).settle();
+            assert_eq!(rig.wires_selected(), [11], "{chord:?} leaves a repeat out, marked: {marked}");
+            rig.fixture.frame(vec![repeat.clone(), repeat.clone()]).frame(vec![repeat]).settle();
+            assert_eq!(rig.wires_selected(), [11], "{chord:?} leaves the later repeats out, marked: {marked}");
+            rig.fixture.frame(vec![key_release(key, mods)]).hold(Modifiers::NONE).chord(chord).settle();
+            assert!(rig.wires_selected().is_empty(), "the next press of {chord:?} toggles the wire again");
+        }
+    }
+}
+
 /// A press on a wire that moves past the slop reports `Pulled` once; a node the app inserts and selects in that pass
 /// follows the pointer, as the graph's one free move, which commits once.
 #[trial]
@@ -1457,6 +1490,27 @@ fn outline_in(shapes: &[egui::Shape], around: Rect) -> Option<(usize, egui::Colo
         egui::Shape::Rect(rect) if along(rect.rect) && rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 => Some((index, rect.stroke.color)),
         _ => None,
     })
+}
+
+/// The selected node of a disabled graph keeps the edge that tells it from the others.
+#[trial]
+fn a_disabled_graph_shows_which_node_is_selected() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+    let mut rig = rig(Setup::cards(kinds, vec![Pos2::new(20.0, 20.0), Pos2::new(220.0, 20.0)]));
+    *rig.nodes.borrow_mut() = Selection::single(NodeId::new(0));
+    let mut edges = |enabled: bool| {
+        rig.enabled.set(enabled);
+        rig.fixture.settle();
+        let shapes = rig.fixture.frame_shapes();
+        ["A", "B"].map(|name| {
+            let card = rig.fixture.by_label(name).unwrap_or_else(|| panic!("{name} shows")).rect;
+            outline_in(&shapes, card).map(|(_, ink)| ink)
+        })
+    };
+    let ([selected, plain], [off_selected, off_plain]) = (edges(true), edges(false));
+    assert_ne!(selected, plain, "premise: the selected node's edge stands out");
+    assert_eq!(off_selected, selected, "the selected node of the disabled graph");
+    assert_ne!(off_selected, off_plain, "the other node of the disabled graph");
 }
 
 /// In every built-in theme's high contrast, a dimmed node's card shows darker than a plain node's, while its title,

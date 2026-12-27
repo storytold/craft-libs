@@ -21,14 +21,18 @@ struct Seen {
     edits: Vec<EditEvent<String>>,
 }
 
-/// The picker with `text` typed in its field.
-fn search(text: &str) -> (Fixture, Rc<RefCell<Seen>>) {
+/// The picker, with its field focused and nothing typed. `search_styles`: the picker searches the faces' styles too;
+/// `more`: faces added to the three of `FACES`.
+fn focused(search_styles: bool, more: &[&[u8]]) -> (Fixture, Rc<RefCell<Seen>>) {
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
     for bytes in [
         include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf").as_slice(),
         include_bytes!("../../../ui-contract/fonts/inter/Inter-SemiBold.ttf").as_slice(),
         epaint_default_fonts::HACK_REGULAR,
-    ] {
+    ]
+    .into_iter()
+    .chain(more.iter().copied())
+    {
         assert!(catalog.add_bytes(bytes.to_vec(), Source::Bundled, &Limits::default()).is_ok(), "bundled face");
     }
     catalog.rescan();
@@ -36,7 +40,7 @@ fn search(text: &str) -> (Fixture, Rc<RefCell<Seen>>) {
     let seen = Rc::new(RefCell::new(Seen::default()));
     let shown = Rc::clone(&seen);
     let mut fx = Fixture::new(move |ui| {
-        let out = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).search_styles(true).show(ui);
+        let out = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).search_styles(search_styles).show(ui);
         let mut seen = shown.borrow_mut();
         seen.edits.extend(out.edit.events);
         if let Some(family) = out.picked {
@@ -44,7 +48,14 @@ fn search(text: &str) -> (Fixture, Rc<RefCell<Seen>>) {
         }
     });
     fx.in_room(Room::Window).settle();
-    fx.key(Key::Tab, Modifiers::NONE).type_text(text).settle();
+    fx.key(Key::Tab, Modifiers::NONE);
+    (fx, seen)
+}
+
+/// The picker with `text` typed in its field.
+fn search(text: &str) -> (Fixture, Rc<RefCell<Seen>>) {
+    let (mut fx, seen) = focused(true, &[]);
+    fx.type_text(text).settle();
     (fx, seen)
 }
 
@@ -172,6 +183,42 @@ fn keys_in_one_pass_count_as_they_do_one_by_one() {
         press(&mut fx, &[Key::Enter]);
         assert!(seen.borrow().picks.iter().any(|(_, style)| style.is_some()), "{keys:?} picks a style");
         assert_eq!(seen.borrow().picks, expected.borrow().picks, "{keys:?}");
+    }
+}
+
+/// What Enter picks after `text` is typed into an open list that shows the results of `first`, and the `keys` follow: in one pass with the text, or one by one after it.
+fn picked_after(search_styles: bool, (first, text): (&str, &str), keys: &[Key], in_one_pass: bool) -> Vec<(String, Option<String>)> {
+    let (mut fx, seen) = focused(search_styles, &[epaint_default_fonts::UBUNTU_LIGHT]);
+    fx.type_text(first).settle();
+    if in_one_pass {
+        let pressed = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let events = std::iter::once(Event::Text(text.to_owned())).chain(keys.iter().map(|key| pressed(*key)));
+        fx.frame(events.collect());
+        fx.settle();
+    } else {
+        fx.type_text(text).settle();
+        press(&mut fx, keys);
+    }
+    press(&mut fx, &[Key::Enter]);
+    seen.borrow().picks.clone()
+}
+
+/// A slow pass can hold the typed text and keys that move the highlight: the first result shown does not take the
+/// highlight back from the row they reached, so Enter picks that row, as it does when the keys come one by one.
+#[trial]
+fn keys_in_the_pass_of_the_typing_are_not_undone() {
+    // "n" lists Inter and Ubuntu, and so does "nt".
+    let typed = ("n", "t");
+    let (down, up, page_down) = (Key::ArrowDown, Key::ArrowUp, Key::PageDown);
+    // One Down is enough without style search; with it the first Down only enters the results.
+    let cases =
+        [(false, vec![down]), (false, vec![down, down]), (true, vec![down, down]), (true, vec![down, down, down]), (true, vec![page_down, up])];
+    for (search_styles, keys) in cases {
+        let one_by_one = picked_after(search_styles, typed, &keys, false);
+        let label = format!("styles {search_styles}, {keys:?}");
+        assert_eq!(one_by_one.len(), 1, "{label}: one pick");
+        assert_ne!(one_by_one, picked_after(search_styles, typed, &[], false), "{label}: the keys moved on from the first row");
+        assert_eq!(picked_after(search_styles, typed, &keys, true), one_by_one, "{label}");
     }
 }
 

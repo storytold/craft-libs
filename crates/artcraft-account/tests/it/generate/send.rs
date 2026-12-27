@@ -277,13 +277,14 @@ fn a_free_picture_needs_no_credits() {
 
 #[test]
 fn a_dead_address_leaves_no_record() {
-    let studio = Studio::with(|config| config.base = Server::dead_url());
+    let closed = Server::closed();
+    let studio = Studio::with(|config| config.base = closed.url.clone());
     let kind = studio.generator.quote(&settings(), &CancelToken::new()).unwrap_err().kind;
     assert_eq!(kind, ErrorKind::Network);
     // The connection is there for the price and gone for the press.
     let online = Studio::new();
     let approval = online.approval();
-    let mut config = AccountConfig::new(Server::dead_url());
+    let mut config = AccountConfig::new(closed.url.as_str());
     config.clock = online.clock.clone();
     let offline = ArtCraftAccount::new(config).unwrap().generator(&session(), &online.records);
     let refused = offline.submit(approval, &CancelToken::new()).unwrap_err();

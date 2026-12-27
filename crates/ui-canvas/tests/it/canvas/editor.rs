@@ -488,12 +488,14 @@ fn tool_pass_editor_steps_keeps_fall_through_undo_order() {
     frame::take_output(fixture.ctx());
     steps_seen.borrow_mut().clear();
 
-    // Active focused canvas with empty Undo history: [Text("a"), Cmd+Z (fall-through Undo), Text("b")].
-    fixture.frame(vec![
+    // Active focused canvas with empty Undo history: [Text("a"), Cmd+Z (fall-through Undo), Text("b")]. The Undo waits
+    // for the frame after the typing before it, with the typing after it.
+    let events = vec![
         Event::Text("a".into()),
         Event::Key { key: Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
         Event::Text("b".into()),
-    ]);
+    ];
+    fixture.frame(events).settle();
     let undo_id = CommandRef::from(EditCommands::Undo).id;
     assert_eq!(
         *steps_seen.borrow(),

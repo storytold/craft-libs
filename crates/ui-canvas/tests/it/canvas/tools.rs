@@ -486,21 +486,26 @@ fn a_hand_pan_reports_its_document_distance_and_its_scroll_all_choice() {
             rig.fixture.hold(Modifiers::SHIFT);
         }
         rig.press(c);
-        // Shift comes up during the drag; the choice made at the press holds through the drag and the glide (with the
-        // option; a Shift press does not glide).
+        // Shift comes up during the drag; the choice made at the press holds through the drag and its release.
         rig.fixture.hold(Modifiers::NONE);
         let to = c + egui::vec2(120.0, 0.0);
         rig.drag_to(c, to, 8, FRAME);
+        let held = rig.view().center;
         rig.release(to, FRAME);
+        if expected {
+            // The release frame itself does not glide on either: the view stays where the drag left it.
+            let moved = rig.view().center - held;
+            assert!(moved.hypot() < 1e-9, "a scroll-all release moves nothing (shift {shift}, option {option}): {moved:?}");
+        }
         let dragged = rig.pans.borrow().len();
         assert!(dragged > 0, "a drag reports its pans (shift {shift}, option {option})");
         for _ in 0..10 {
             rig.tick(FRAME, Vec::new());
         }
         let pans = rig.pans.borrow().clone();
-        if shift {
-            // A Shift flick does not glide, as in the reference application (photocraft#16007).
-            assert_eq!(pans.len(), dragged, "a Shift flick does not glide (option {option})");
+        if expected {
+            // A flick that scrolls all windows does not glide, as in the reference application (photocraft#16007).
+            assert_eq!(pans.len(), dragged, "a scroll-all flick does not glide (shift {shift}, option {option})");
         } else {
             assert!(pans.len() > dragged, "the flick glide reports pans too (shift {shift}, option {option})");
         }
