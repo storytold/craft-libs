@@ -4,8 +4,8 @@ use hayro_interpret::encode::EncodedShadingPattern;
 use hayro_interpret::font::Glyph;
 use hayro_interpret::pattern::Pattern;
 use hayro_interpret::{
-    BlendMode, CacheKey, ClipPath, Device, FillRule, GlyphDrawMode, ImageData, LumaData, MaskType,
-    Paint, PathDrawMode, RgbData, SoftMask, StrokeProps,
+    BlendMode, CacheKey, ClipPath, Device, FillRule, GlyphDrawMode, ImageData, InterpreterWarning,
+    LumaData, MaskType, Paint, PathDrawMode, RgbData, SoftMask, StrokeProps, WarningSinkFn,
 };
 use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 use pic_scale::{
@@ -878,6 +878,9 @@ pub(crate) struct Renderer {
     ink: InkState,
     /// Craft patch (hard edges): how vector edges are drawn (see [`Edges`]).
     edges: Edges,
+    /// Craft patch (skipped images): the page's warning sink, shared with every renderer nested in
+    /// this one (see [`Renderer::skip_image`]).
+    warning_sink: WarningSinkFn,
 }
 
 /// Craft patch (hard edges): how this renderer draws the edges of fills, strokes, glyph outlines
@@ -1062,6 +1065,7 @@ impl Renderer {
         color_replacement: Option<ColorReplacement>,
         preview: bool,
         edges: Edges,
+        warning_sink: WarningSinkFn,
     ) -> Self {
         let mut ctx = RenderContext::new_with(width, height, settings);
         ctx.set_aliasing_threshold(edges.threshold);
@@ -1085,6 +1089,7 @@ impl Renderer {
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
             edges,
+            warning_sink,
         }
     }
 
@@ -1140,18 +1145,42 @@ impl Renderer {
         reach
     }
 
+    /// Craft patch (skipped images): logs `reason` and reports an image that is left out because it
+    /// is past one of this renderer's limits or its buffer can't be allocated, with the warning the
+    /// interpreter gives for an image past its decode limits.
+    fn skip_image(&self, reason: &str) {
+        log::warn!("{reason}; image skipped");
+        (self.warning_sink)(InterpreterWarning::ImageDecodeFailure);
+    }
+
+    /// Craft patch (skipped images): the RGB samples of `stencil` drawn in one `color`, or `None`,
+    /// reported, when they are past the limits or can't be allocated.
+    fn stencil_ink(&self, stencil: &LumaData, color: [u8; 3]) -> Option<Vec<u8>> {
+        let Some(len) = source_byte_len(stencil.width, stencil.height, 3, MAX_IMAGE_PIXELS) else {
+            self.skip_image("Stencil mask dimensions exceeded the buffer limit");
+            return None;
+        };
+        let Some(mut ink) = image_buffer(len) else {
+            self.skip_image("Stencil mask buffer could not be allocated");
+            return None;
+        };
+        ink.resize(len, color[0]);
+        if color != [color[0]; 3] {
+            ink.as_chunks_mut::<3>().0.fill(color);
+        }
+        Some(ink)
+    }
+
     fn draw_image_with_alpha_mask(&mut self, image_data: ImageData, mut alpha_data: LumaData) {
         // PdfCraft patch: mismatched masks need a dummy RGB staging image. Validate and
         // reserve it before creating/pushing any mask, so failure skips the whole image.
         let Some(len) = source_byte_len(alpha_data.width, alpha_data.height, 3, MAX_IMAGE_PIXELS)
         else {
-            log::warn!(
-                "Image alpha-mask staging dimensions exceeded the buffer limit; image skipped"
-            );
+            self.skip_image("Image alpha-mask staging dimensions exceeded the buffer limit");
             return;
         };
         let Some(mut dummy_rgb) = image_buffer(len) else {
-            log::warn!("Image alpha-mask staging buffer could not be allocated; image skipped");
+            self.skip_image("Image alpha-mask staging buffer could not be allocated");
             return;
         };
         dummy_rgb.resize(len, 0);
@@ -1198,6 +1227,7 @@ impl Renderer {
                 // Craft patch (hard edges): an image's alpha mask is drawn as an image, which keeps
                 // anti-aliased edges (and draws no strokes).
                 edges: Edges::ANTIALIASED,
+                warning_sink: self.warning_sink.clone(),
             };
             let mut mask_pix = offscreen_pixmap(self.ctx.width(), self.ctx.height(), false);
             let rgb_data = ImageData::Rgb(RgbData {
@@ -1358,7 +1388,7 @@ impl Renderer {
     /// The size an image of `width` x `height` samples is decoded at to be drawn with
     /// `transform`, or `None` if `draw_image` skips it: off the canvas (PdfCraft patch: see
     /// `may_paint_rect`; checked before decoding, so a tile no longer decodes every image on its
-    /// page), or, in a preview, covering only a few device pixels (PdfCraft patch; final renders
+    /// page), collapsed to no area, or, in a preview, covering only a few device pixels (PdfCraft patch; final renders
     /// always draw them). Both sides are the lengths of the image's axes on the device, from the
     /// transform's linear part (PdfCraft patch, #3884: mapping the corners as points took in the
     /// translation, so on a `/Rotate 90` page a corner on the device origin gave a side of 0,
@@ -1370,6 +1400,11 @@ impl Renderer {
             self.ctx.width(),
             self.ctx.height(),
         ) {
+            return None;
+        }
+        // Craft patch (skipped images): an image collapsed to a line or a point covers no area, so
+        // none of it is missing when it isn't drawn.
+        if transform.determinant() == 0.0 {
             return None;
         }
         let (x_axis, y_axis) = x_y_advances(&transform);
@@ -1410,7 +1445,7 @@ impl Renderer {
         if source_byte_len(source_width, source_height, channels, MAX_IMAGE_PIXELS)
             != Some(data_len)
         {
-            log::warn!("Image has invalid or over-limit source dimensions/data and was skipped");
+            self.skip_image("Image has invalid or over-limit source dimensions/data");
             return;
         }
         let interpolate = image_data.interpolate();
@@ -1433,7 +1468,7 @@ impl Renderer {
         let mut alpha_data = alpha_data;
         if let Some(a) = alpha_data.take() {
             if source_byte_len(a.width, a.height, 1, MAX_IMAGE_PIXELS) != Some(a.data.len()) {
-                log::warn!("Image has invalid or over-limit alpha dimensions/data and was skipped");
+                self.skip_image("Image has invalid or over-limit alpha dimensions/data");
                 return;
             }
             if a.width != source_width || a.height != source_height || a.interpolate != interpolate
@@ -1486,8 +1521,8 @@ impl Renderer {
             Some(target) => target,
             None => {
                 if image_byte_len(source_width, source_height, 4, MAX_IMAGE_PIXELS).is_none() {
-                    log::warn!(
-                        "Image resampling exceeded its buffer limit and the original resolution cannot fit the backend; image skipped"
+                    self.skip_image(
+                        "Image resampling exceeded its buffer limit and the original resolution cannot fit the backend",
                     );
                     return;
                 }
@@ -1583,12 +1618,11 @@ impl Renderer {
             (None, image, Some(alpha)) => {
                 let Some(len) = source_byte_len(source_width, source_height, 4, MAX_IMAGE_PIXELS)
                 else {
+                    self.skip_image("Image RGBA dimensions exceeded the buffer limit");
                     return;
                 };
                 let Some(mut rgba) = image_buffer(len) else {
-                    log::warn!(
-                        "Image RGBA buffer could not be allocated and the image was skipped"
-                    );
+                    self.skip_image("Image RGBA buffer could not be allocated");
                     return;
                 };
                 match image {
@@ -1639,8 +1673,8 @@ impl Renderer {
             (data, source_width, source_height)
         };
         if image_byte_len(img_width, img_height, 4, MAX_IMAGE_PIXELS).is_none() {
-            log::warn!(
-                "Image resampling failed and the original resolution cannot fit the backend; image skipped"
+            self.skip_image(
+                "Image resampling failed and the original resolution cannot fit the backend",
             );
             return;
         }
@@ -1652,10 +1686,11 @@ impl Renderer {
             data
         } else {
             let Some(len) = image_byte_len(img_width, img_height, 4, MAX_IMAGE_PIXELS) else {
+                self.skip_image("Image RGBA dimensions exceeded the buffer limit");
                 return;
             };
             let Some(mut rgba) = image_buffer(len) else {
-                log::warn!("Image RGBA buffer could not be allocated and the image was skipped");
+                self.skip_image("Image RGBA buffer could not be allocated");
                 return;
             };
             match format {
@@ -1678,16 +1713,15 @@ impl Renderer {
         if self.in_type3_glyph {
             let (Some(width), Some(height)) = (img_width.checked_add(4), img_height.checked_add(4))
             else {
+                self.skip_image("Image glyph padding overflowed its dimensions");
                 return;
             };
             let Some(len) = image_byte_len(width, height, 4, MAX_IMAGE_PIXELS) else {
-                log::warn!(
-                    "Image glyph padding exceeded its buffer limit and the image was skipped"
-                );
+                self.skip_image("Image glyph padding exceeded its buffer limit");
                 return;
             };
             let Some(mut padded) = image_buffer(len) else {
-                log::warn!("Image glyph padding could not be allocated and the image was skipped");
+                self.skip_image("Image glyph padding could not be allocated");
                 return;
             };
             let row_len = width as usize * 4; // Checked RGBA length above bounds every row.
@@ -1754,6 +1788,7 @@ impl Renderer {
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
             edges: self.edges,
+            warning_sink: self.warning_sink.clone(),
         };
         renderer.ctx.set_aliasing_threshold(self.edges.threshold);
         t.interpret(&mut renderer, initial_transform, is_stroke);
@@ -1829,6 +1864,7 @@ impl Renderer {
                 unsupported: false,
             },
             edges: self.edges,
+            warning_sink: self.warning_sink.clone(),
             knockout: Vec::new(),
             erasing: false,
             erase_groups: 0,
@@ -2411,14 +2447,10 @@ impl<'a> Device<'a> for Renderer {
                         match paint {
                             Paint::Color(c) => {
                                 let color = c.to_rgba().to_rgba8();
-                                let (rgb_bytes, alpha) = (
-                                    stencil
-                                        .data
-                                        .iter()
-                                        .flat_map(|_| [color[0], color[1], color[2]])
-                                        .collect::<Vec<u8>>(),
-                                    color[3],
-                                );
+                                let [r, g, b, alpha] = color;
+                                let Some(rgb_bytes) = self.stencil_ink(&stencil, [r, g, b]) else {
+                                    return;
+                                };
 
                                 let blend_mode = self.ctx.blend_mode();
                                 let push_layer =
@@ -2459,24 +2491,9 @@ impl<'a> Device<'a> for Renderer {
                                     stencil.width as f64,
                                     stencil.height as f64,
                                 );
-                                let Some(len) = source_byte_len(
-                                    stencil.width,
-                                    stencil.height,
-                                    3,
-                                    MAX_IMAGE_PIXELS,
-                                ) else {
-                                    log::warn!(
-                                        "Stencil mask dimensions exceeded the buffer limit; image skipped"
-                                    );
+                                let Some(white) = self.stencil_ink(&stencil, [255; 3]) else {
                                     return;
                                 };
-                                let Some(mut white) = image_buffer(len) else {
-                                    log::warn!(
-                                        "Stencil mask buffer could not be allocated; image skipped"
-                                    );
-                                    return;
-                                };
-                                white.resize(len, 255);
                                 // PdfCraft patch (30): under a clip of the stencil's device
                                 // rectangle, the pattern is painted into a layer of its own and
                                 // cut to the stencil by a layer holding the stencil, composited
@@ -2686,7 +2703,7 @@ impl<'a> Device<'a> for Renderer {
 
                 self.soft_mask_cache
                     .entry(m.cache_key())
-                    .or_insert_with(|| draw_soft_mask(&m, settings, width, height, self.preview, edges))
+                    .or_insert_with(|| draw_soft_mask(&m, settings, width, height, self.preview, edges, &self.warning_sink))
                     .clone()
             }),
             None,
@@ -2816,7 +2833,7 @@ impl<'a> Device<'a> for Renderer {
 
             self.soft_mask_cache
                 .entry(m.cache_key())
-                .or_insert_with(|| draw_soft_mask(&m, settings, width, height, self.preview, edges))
+                .or_insert_with(|| draw_soft_mask(&m, settings, width, height, self.preview, edges, &self.warning_sink))
                 .clone()
         });
         if let Some(mask) = self.cur_mask.clone() {
@@ -3007,6 +3024,7 @@ fn soft_mask_renderer(
     height: u16,
     preview: bool,
     edges: Edges,
+    warning_sink: &WarningSinkFn,
 ) -> Renderer {
     Renderer {
         ctx: RenderContext::new_with(width, height, derive_settings(settings)),
@@ -3032,6 +3050,7 @@ fn soft_mask_renderer(
         // Craft patch (hard edges): a soft mask keeps anti-aliased edges, and the page's
         // thinnest-stroke floor (see `Edges::soft_mask`).
         edges,
+        warning_sink: warning_sink.clone(),
     }
 }
 
@@ -3042,11 +3061,12 @@ fn draw_soft_mask(
     height: u16,
     preview: bool,
     edges: Edges,
+    warning_sink: &WarningSinkFn,
 ) -> Mask {
     let mut rendered_mask = if mask.mask_type() == MaskType::Luminosity && mask.is_device_cmyk() {
-        cmyk_luminosity(mask, &settings, width, height, preview, edges)
+        cmyk_luminosity(mask, &settings, width, height, preview, edges, warning_sink)
     } else {
-        let mut renderer = soft_mask_renderer(&settings, width, height, preview, edges);
+        let mut renderer = soft_mask_renderer(&settings, width, height, preview, edges, warning_sink);
 
         let bg_color = mask.background_color().to_rgba();
         let apply_bg = bg_color.to_rgba8() != BLACK.to_rgba8().to_u8_array();
@@ -3108,6 +3128,7 @@ fn cmyk_luminosity(
     height: u16,
     preview: bool,
     edges: Edges,
+    warning_sink: &WarningSinkFn,
 ) -> Mask {
     let backdrop = mask.background_color();
     let pixels = usize::from(width) * usize::from(height);
@@ -3115,7 +3136,7 @@ fn cmyk_luminosity(
     for (plate_ink, weight) in hayro_interpret::color::Ink::PROCESS.into_iter().zip([0.3, 0.59, 0.11, 1.0]) {
         let plate = mask.plate(plate_ink);
         let film = 1.0 - plate.tint(&backdrop);
-        let mut renderer = soft_mask_renderer(settings, width, height, preview, edges);
+        let mut renderer = soft_mask_renderer(settings, width, height, preview, edges, warning_sink);
         renderer.ctx.set_paint(AlphaColor::<Srgb>::new([film, film, film, 1.0]));
         renderer
             .ctx
@@ -3569,5 +3590,80 @@ mod area_shrink_tests {
         assert_eq!(area_shrink::<1>(&data, (4, 4), (0, 2)), None, "an empty side");
         assert_eq!(area_shrink::<1>(&data[1..], (4, 4), (2, 2)), None, "data shorter than the source");
         assert_eq!(area_shrink::<3>(&data, (4, 4), (2, 2)), None, "data of another channel count");
+    }
+}
+
+/// Craft patch (skipped images): an image past `MAX_IMAGE_PIXELS` is left out and reported.
+#[cfg(test)]
+mod skipped_image_tests {
+    use super::{Edges, ImageData, InterpreterWarning, LumaData, MAX_IMAGE_PIXELS, Renderer};
+    use crate::RenderCache;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn luma(data: Vec<u8>, width: u32, height: u32) -> LumaData {
+        LumaData {
+            data,
+            width,
+            height,
+            interpolate: false,
+            one_bit: false,
+            scale_factors: (1.0, 1.0),
+        }
+    }
+
+    /// An image one row past 2^28 pixels, whose sides fit a pixmap and whose data fits its size.
+    /// Its zeroed samples are never read, so the system need not back them with memory.
+    fn over_the_limit() -> LumaData {
+        let side = 1_u32 << 14;
+        let samples = side as usize * (side as usize + 1);
+        assert!(samples as u64 > MAX_IMAGE_PIXELS);
+        luma(vec![0; samples], side, side + 1)
+    }
+
+    /// How many image warnings `draw` gives on a small canvas.
+    fn image_warnings(draw: impl FnOnce(&mut Renderer)) -> usize {
+        let count = Arc::new(AtomicUsize::new(0));
+        let sink = count.clone();
+        let mut renderer = Renderer::new(
+            8,
+            8,
+            vello_cpu::RenderSettings::default(),
+            &RenderCache::new(),
+            None,
+            false,
+            Edges::ANTIALIASED,
+            Arc::new(move |warning| {
+                assert!(matches!(warning, InterpreterWarning::ImageDecodeFailure), "{warning:?}");
+                sink.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        draw(&mut renderer);
+        count.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn an_image_past_the_pixel_limit_is_reported() {
+        let source = image_warnings(|r| r.draw_image(ImageData::Luma(over_the_limit()), None));
+        assert_eq!(source, 1, "the image itself");
+
+        let small = || ImageData::Luma(luma(vec![0], 1, 1));
+        let alpha = image_warnings(|r| r.draw_image(small(), Some(over_the_limit())));
+        assert_eq!(alpha, 1, "its alpha");
+        let staging = image_warnings(|r| r.draw_image_with_alpha_mask(small(), over_the_limit()));
+        assert_eq!(staging, 1, "the staging image of its alpha mask");
+
+        let stencil = image_warnings(|r| assert_eq!(r.stencil_ink(&over_the_limit(), [1, 2, 3]), None));
+        assert_eq!(stencil, 1, "a stencil's ink");
+    }
+
+    #[test]
+    fn an_image_within_the_limits_is_not_reported() {
+        let drawn = image_warnings(|r| {
+            r.draw_image(ImageData::Luma(luma(vec![0], 1, 1)), Some(luma(vec![255], 1, 1)));
+            let ink = r.stencil_ink(&luma(vec![0, 255], 2, 1), [1, 2, 3]);
+            assert_eq!(ink, Some(vec![1, 2, 3, 1, 2, 3]));
+        });
+        assert_eq!(drawn, 0);
     }
 }
