@@ -283,6 +283,8 @@ pub use craft_machine as machine;
 pub use craft_macho as macho;
 #[cfg(feature = "markdown")]
 pub use craft_markdown as markdown;
+#[cfg(feature = "material-document")]
+pub use craft_material_document as material_document;
 #[cfg(feature = "material-graph")]
 pub use craft_material_graph as material_graph;
 #[cfg(feature = "material-source")]
