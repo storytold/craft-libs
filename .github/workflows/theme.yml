@@ -18,6 +18,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The same property test cases on every run (docs/development.md, "Property tests").
+  PROPTEST_RNG_SEED: "1592629887"
+
 jobs:
   theme:
     timeout-minutes: 15

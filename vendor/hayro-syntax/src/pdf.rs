@@ -22,17 +22,21 @@ use crate::metadata::Metadata;
 /// same stream and does use this limit, so the two paths can produce different lengths.
 /// These limits do not impose a total document memory or execution-time limit.
 ///
-/// The image limits bound one image `XObject` or mask of known size: the bytes its last Flate,
-/// LZW or RunLength filter or its JPEG 2000 decoder may produce, and the pixels the interpreter
-/// decodes, whatever its filters. Their defaults are 1 GiB and 2^28 pixels. A caller that can
-/// hold larger images raises them; where pointers are narrower than 64 bits, a raise is clamped
-/// to the default.
+/// The image limits bound one image `XObject`, inline image or mask of known size: the bytes its
+/// last Flate, LZW or RunLength filter or its JPEG 2000 decoder may produce, and the pixels the
+/// interpreter decodes, whatever its filters. Their defaults are 1 GiB and 2^28 pixels. A
+/// JPEG 2000 decoder may produce up to 64 MiB even when the byte limit is lower
+/// ([`Self::with_max_decoded_image`]). A caller that can hold larger images raises the limits;
+/// where pointers are narrower than 64 bits, a raise is clamped to the default.
 ///
 /// A caller can also raise them for the images whose encoded data is long enough
 /// ([`Self::with_decoded_image_raise`], [`Self::with_image_pixels_raise`]), so a short stream that
 /// declares a huge size keeps the lower limit, however long the rest of the file is.
 ///
-/// An inline image of a content stream has the default image limits, whatever a caller sets.
+/// An inline image of a content stream has its document's limits without a raise, in the
+/// interpreter and in `Page::operations` and `Page::typed_operations`. A content iterator that a
+/// caller makes from bytes gives its inline images the default limits until its
+/// `set_decode_limits` is called; the interpreter keeps limits set that way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecodeLimits {
     max_decoded_stream: usize,

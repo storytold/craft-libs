@@ -158,6 +158,7 @@ impl<'a, C: Component> Cx<'a, C> {
 }
 
 /// Where this pass's gesture stands, from the pass's events and the gesture slot ([`Edit::gesture`]).
+#[inline(never)]
 fn gesture_phase<V: Value>(core: &CxCore<'_>, events: &[EditEvent<V>]) -> Option<GesturePhase> {
     if let Some(phase @ (GesturePhase::Commit | GesturePhase::Cancel)) = events.last().and_then(EditEvent::phase) {
         return Some(phase);
@@ -209,6 +210,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
 
     /// [`propose`](Edit::propose), saying whether the component took the proposal: `false` when it refuses edits or
     /// the gesture was cancelled under its press.
+    #[inline(never)]
     pub(crate) fn take_proposal(&mut self, v: V) -> bool {
         if self.refuses_edits() {
             return false;
@@ -257,6 +259,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// and `cancel` do for the component's own. The composite's gesture takes a fresh id; its `Commit` and `Cancel`
     /// carry the value the gesture began with, not the latest proposal. An event with no gesture of the composite's
     /// to end is dropped.
+    #[inline(never)]
     pub(crate) fn absorb(&mut self, event: EditEvent<V>) -> Option<EditEvent<V>> {
         let dead = self.core.press_held();
         let fresh = crate::runtime::edit::next_gesture_id(&self.core.ctx);
@@ -305,6 +308,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     }
 
     /// [`Edit::set`].
+    #[inline(never)]
     pub(crate) fn set(&mut self, v: V) {
         if self.refuses_edits() {
             return;
@@ -317,6 +321,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     }
 
     /// [`Edit::begin`].
+    #[inline(never)]
     pub(crate) fn begin(&mut self) {
         if self.refuses_edits() {
             return;
@@ -334,6 +339,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     }
 
     /// [`Edit::commit`].
+    #[inline(never)]
     pub(crate) fn commit(&mut self) {
         let slot = self.gesture_slot();
         if !slot.is_running() {
@@ -351,6 +357,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     }
 
     /// [`Edit::cancel`].
+    #[inline(never)]
     pub(crate) fn cancel(&mut self, reason: CancelReason) {
         let dead = self.core.press_held();
         let slot = self.gesture_slot();
