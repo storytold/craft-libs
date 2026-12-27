@@ -4,6 +4,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
+
+- `decode`, `encode_as` and the other calls that use the worker stop it and return the "could not start" error when the
+  system can't start a thread to write its request or read its reply. They panicked, and a worker that was already being
+  sent a large file could hold the call up until it ended.
+
+### craft-ui: an item's `at` is its position in the app's source under a filter, groups or another order
+
+- `ItemCx::at` is the item's position in the source passed to `show_items`. In a `TileGrid` with groups it also counted
+  the group headers above the tile, in a filtered `List` it was the position among the rows the filter kept, and in a
+  `PadGrid` under `PadOrder::BottomUp` it was the place on screen. An app that looked up its data by `at` showed another
+  item's data there.
+- `ItemCx::row_index` still gives the position among the collection's rows in display order. It counts the headers and
+  the items of closed groups, which are not shown.
+- Views returned by `Collection::filtered` can supply caller positions with `ItemSource::given_at`. When it returns
+  `None` (the default), the collection looks up the item's key in the caller's source. A key absent from the source
+  keeps its position in the view.
+
 ### craft-platform, craft-control, craft-automation, craft-agent, craft-cloud-local: no panic when no thread can start
 
 - These crates started some threads with a call that panics when the system has no thread to give. Each now reports the
@@ -19,18 +37,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `cli::run` puts the error in `Outcome::error` and does not start the program.
 - `LocalBackend` answers a listing, read or save with a `Fault`. The jobs with a fixed answer, such as `Job::Account`,
   need no thread and are answered at once.
-
-### craft-ui: an item's `at` is its position in the app's source under a filter, groups or another order
-
-- `ItemCx::at` is the item's position in the source passed to `show_items`. In a `TileGrid` with groups it also counted
-  the group headers above the tile, in a filtered `List` it was the position among the rows the filter kept, and in a
-  `PadGrid` under `PadOrder::BottomUp` it was the place on screen. An app that looked up its data by `at` showed another
-  item's data there.
-- `ItemCx::row_index` still gives the position among the collection's rows in display order. It counts the headers and
-  the items of closed groups, which are not shown.
-- Views returned by `Collection::filtered` can supply caller positions with `ItemSource::given_at`. When it returns
-  `None` (the default), the collection looks up the item's key in the caller's source. A key absent from the source
-  keeps its position in the view.
 
 ### craft-ui-panels, craft-ui-patterns: the menu of a dock column's bar holds the host's tab rows
 
@@ -1242,6 +1248,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
 
+### craft-draw: a line's side handles change its thickness
+
+- `LineLook::with_sides` puts a handle on each side of a line shown in a `TransformBox`. A drag of one is reported as
+  `TransformBoxOutput::line_side` (`LineSideDrag`) for the host to commit, as a free end's is. With side handles, the
+  line has no round mark at its middle, and its outline no drawn-only squares.
+
 ### craft-ui-patterns: a form's range row can be empty while it is disabled
 
 - `Param::blank_when_disabled` leaves the number field of a disabled range row empty and hides its slider thumb. The row
@@ -1334,6 +1346,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `paths::keeps_own_entries` says whether a folder has its own entries. A `TokenStore` gets the folder's id, a dot and
   the account handle for them. A portable folder that is a link to the platform's suite folder is that folder.
 - An account list or a session file that grows past its size limit while it is read is refused.
+
+### craft-draw: the Curvature Pen's Alt works on finished paths
+
+- An Alt click on an anchor of a finished path toggles it between smooth and corner, as a double-click does, and an Alt
+  drag moves it as a corner. An app that maps `PathEdit::MoveCurvature` to a command of its own must read its new
+  `corner` field, or the anchor stays smooth on release. `PathEdit::move_curvature_corner` makes one.
 
 ### craft-imaging: the Magnetic Lasso drags the selection it is pressed in
 
@@ -2899,6 +2917,25 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   in `Drawing::left_out`, however many shapes it fills.
 - `write` refuses a drawing with vector tiles, and `write_cmx` leaves them out and sets `Written::left_out`.
 
+### craft-cdr: fountain fills, graded transparency and bitmap crops are read
+
+- `Shape::fountain` (`FountainFill`) holds a linear or radial fountain fill of a `.cdr` drawing from version 13, with the
+  color, offset and opacity of each stop. `Shape::fountain_ends` gives the points of the first and the last color of a
+  linear one, in the space of the shape's geometry. `Shape::fill` stays `None`. Before, these shapes read unfilled with
+  `Warning::UnsupportedFills`; the warning is now given only for the fountain fills that are not read, so a caller that
+  does not draw them checks the field. The midpoint is given and not applied to the stops.
+- `Shape::opacity_mask` (`OpacityMask`) holds a linear graded transparency of versions 13 to 15, which read as opaque with
+  `Warning::Lenses`. A caller that does not draw masks checks the field.
+- `Image::clip` holds the outline that a bitmap of version 9 or later is cropped to, in the space of its pixels. The whole
+  bitmap showed before. A linked group is placed by the part of a bitmap that shows.
+- The stops of all fountain fills count toward the new `Limits::fountain_stops`, a shared fill's once. Past it a shape
+  reads without its fountain fill or opacity mask, with `Warning::TooDeep`. A mask past the limit also gives
+  `Warning::Lenses`.
+- Breaking: `Shape`, `Image` and `Limits` gain public fields. A struct literal adds them, or starts from `Shape::new` or
+  `Limits::default()`; an `Image` literal adds `clip: None`.
+- `write` refuses a drawing with fountain fills or graded transparency, and `write_cmx` leaves them out and sets
+  `Written::left_out`.
+
 ### craft-cdr: tile fills have a memory limit of their own
 
 - The pictures of tile fills count toward the new `Limits::tile_bytes` (320 MiB, 160 MiB on wasm32) and no longer toward
@@ -3813,6 +3850,12 @@ even when the embedding binary disables defaults.
   added, and the footer's Delete gets every selected or dragged row.
 - New `CollectionProps::escape_clears` and the same setting on the collections, on by default as before. Off, Escape on
   a focused multi-select collection leaves the selection alone and reaches the app; the Paths panel turns it off.
+
+### craft-ui-patterns, craft-behavior: an app can judge New Workspace's name itself
+
+- `HostedNewWorkspace::held_ok` keeps OK enabled for any name and files the answer for the app, which accepts it or
+  refuses it with a reason. After a refusal the dialog stays open with the name selected. Without it nothing changes.
+- `WorkspaceSet::reserved` holds names the app keeps for itself; `check_name` refuses them like a built-in's name.
 
 ### craft-behavior, craft-draw: the Shape bar reports text its length fields cannot read
 
