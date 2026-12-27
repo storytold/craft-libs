@@ -31,7 +31,9 @@ pub struct ItemOpener {
 pub struct ItemCx<'a, 'r, K> {
     /// The item's key.
     pub key: &'a K,
-    /// The item's position in the source.
+    /// The item's position in the source the caller gave. A filter, another display order, and the headers and tail
+    /// rows a collection adds do not change it; `row_index` is the position among the collection's own rows. An item
+    /// the collection added, whose key the source does not hold, has its `row_index` here.
     pub at: usize,
     /// The item's rect.
     pub rect: Rect,
@@ -41,7 +43,8 @@ pub struct ItemCx<'a, 'r, K> {
     pub depth: usize,
     /// The item's place in the set.
     pub set: crate::runtime::access::SetPosition,
-    /// The row's zero-based index in the collection.
+    /// The row's zero-based index in the collection, in its display order. It counts the headers and tail rows the
+    /// collection adds and the items of a closed group.
     pub row_index: usize,
     /// The number of rows in the collection.
     pub row_count: usize,

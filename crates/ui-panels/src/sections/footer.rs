@@ -544,6 +544,8 @@ pub struct FooterButton {
     role: DialogRole,
     tag: Option<Id>,
     letter: Option<char>,
+    /// The bare letter presses nothing; only Alt with it does (`access_key`).
+    alt_only: bool,
     chord: Option<Chord>,
     enabled: bool,
     shown: bool,
@@ -596,6 +598,7 @@ impl FooterButton {
             role,
             tag: None,
             letter: None,
+            alt_only: false,
             chord: None,
             enabled: true,
             shown: true,
@@ -689,6 +692,18 @@ impl FooterButton {
     #[must_use]
     pub const fn letter(mut self, letter: char) -> Self {
         self.letter = Some(letter);
+        self.alt_only = false;
+        self
+    }
+
+    /// The letter that activates the button with Alt on Windows and Linux, as [`letter`](Self::letter) does, while the
+    /// bare letter does nothing: for a dialog whose fields take typed letters, or an answer a stray letter must not
+    /// give. The label underlines the letter while Alt is held. On macOS, where Option types characters, the button has
+    /// no letter.
+    #[must_use]
+    pub const fn access_key(mut self, letter: char) -> Self {
+        self.letter = Some(letter);
+        self.alt_only = true;
         self
     }
 
@@ -1117,7 +1132,7 @@ impl FooterBar {
                         if let Some(tip) = tip {
                             widget = widget.tooltip(TooltipSpec::new(tip.clone()).disabled_text(tip));
                         }
-                        if let Some(letter) = button.letter {
+                        if let Some(letter) = button.letter.filter(|_| !button.alt_only || os != Os::Mac) {
                             widget = widget.access_key(letter.to_ascii_uppercase());
                         }
                         if focus_at == Some(at) {
@@ -1171,7 +1186,7 @@ impl FooterBar {
                         // Windows and Linux dialogs also take Alt with the letter, as their mnemonics do; on macOS Option
                         // with a letter types a character.
                         let key = button.letter.and_then(Key::from_char);
-                        let letter = key.map(Chord::plain).filter(|_| lettered);
+                        let letter = key.map(Chord::plain).filter(|_| lettered && !button.alt_only);
                         let alt = key.map(|key| Chord::new(Mods::ALT, key)).filter(|_| chorded && os != Os::Mac);
                         let modified = button.chord.filter(|_| chorded);
                         let chords = letter.into_iter().chain(alt).chain(modified);
