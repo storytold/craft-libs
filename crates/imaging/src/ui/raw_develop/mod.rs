@@ -48,7 +48,7 @@ use craft_ui::dialog::{
 };
 use craft_ui::display::Text;
 use craft_ui::docking::tree::FrameRules;
-use craft_ui::docking::{SplitArea, SplitFramesCx as _};
+use craft_ui::docking::{DockSizes, SplitArea, SplitFramesCx as _};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase};
@@ -1615,8 +1615,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 hover = out.hover.map(|point| [point.x, point.y]);
                             });
                         };
-                        // Without room for the narrowest strip beside the preview, the preview takes it all.
-                        let room = ui.available_width() - grid::PREVIEW_MIN_WIDTH;
+                        // Without room for the narrowest strip and the divider beside the preview, the preview takes it all.
+                        let room = ui.available_width() - DockSizes::of_scope(ui).gap - grid::PREVIEW_MIN_WIDTH;
                         let beside_room = room >= grid::STRIP_WIDTHS.0;
                         let strip_shows = strip_on && (!vertical || beside_room);
                         let width = browse.borrow().strip_width_in_range();

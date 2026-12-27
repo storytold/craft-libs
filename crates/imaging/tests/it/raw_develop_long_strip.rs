@@ -298,7 +298,8 @@ fn assert_column(fixture: &Fixture, case: &str) {
     let window = Rect::from_min_size(egui::Pos2::ZERO, WIDE_ROOM);
     assert!(view.is_positive() && window.expand(0.5).contains_rect(view), "the strip stands inside the window ({case}): {view:?}");
     assert!(!in_view(fixture, STRIP).is_empty(), "the strip shows whole tiles ({case}): {built:?}");
-    assert!(built.len() < 30, "few of the tiles are built ({case}): {}", built.len());
+    let count = built_count(fixture);
+    assert!(count < 30, "few of the tiles are built, in view or not ({case}): {count}");
     for pair in built.windows(2) {
         assert!(pair[1].1.top() >= pair[0].1.bottom(), "the tiles stand one under the other ({case}): {pair:?}");
     }
@@ -385,6 +386,33 @@ fn a_long_filmstrip_down_the_side_keeps_the_photo_shown_in_view_as_its_width_cha
     fixture.idle(8);
     fixture.room(WIDE_ROOM).idle(10);
     assert!(strip_shows(&fixture).contains(&200), "shown meanwhile: {:?}", strip_shows(&fixture));
+}
+
+/// The least size of the window, along the axis `room` takes it for, in which the strip shows.
+fn least_room(fixture: &mut Fixture, room: impl Fn(f32) -> Vec2, (mut hidden, mut shows): (f32, f32)) -> f32 {
+    while shows - hidden > 1.0 {
+        let at = ((hidden + shows) / 2.0).round();
+        fixture.room(room(at)).idle(8);
+        *(if strips(fixture).is_empty() { &mut hidden } else { &mut shows }) = at;
+    }
+    shows
+}
+
+/// In the narrowest window that shows the strip, and just wider ones, the strip and the preview both have their least
+/// width: the divider between them takes its own room.
+#[trial]
+fn a_filmstrip_down_the_side_has_its_least_width_in_the_narrowest_window_that_shows_it() {
+    let (host, mut fixture) = photos(20, 0, false);
+    set(&host, &mut fixture, json!({"stripWidth": 128.0}));
+    fixture.room(WIDE_ROOM).idle(10);
+    let least = list(&fixture, STRIP).width();
+    let room = |width| Vec2::new(width, WIDE_ROOM.y);
+    let narrowest = least_room(&mut fixture, room, (700.0, WIDE_ROOM.x));
+    for wider in [0.0, 1.0, 2.0, 4.0, 8.0, 40.0] {
+        fixture.room(room(narrowest + wider)).idle(8);
+        let strip = list(&fixture, STRIP);
+        assert!(strip.width() >= least - 0.25, "{wider} over the narrowest window, {narrowest}: {} wide, not {least}", strip.width());
+    }
 }
 
 /// The lists named as the strip is.
