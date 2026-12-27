@@ -281,6 +281,7 @@ craft-artcraft-account = { workspace = true, optional = true }
 craft-artcraft-ui = { workspace = true, optional = true }
 craft-haptics = { workspace = true, optional = true }
 craft-barcode = { workspace = true, optional = true }
+craft-ai-vlm = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -367,6 +368,11 @@ ai = ["dep:craft-ai"]
 ai-local = ["ai", "craft-ai/local"]
 
 ai-core = ["dep:craft-ai-core"]
+
+ai-vlm = ["dep:craft-ai-vlm"]
+ai-vlm-download = ["ai-vlm", "craft-ai-vlm/download"]
+ai-vlm-http = ["ai-vlm", "craft-ai-vlm/http"]
+ai-vlm-local = ["ai-vlm", "craft-ai-vlm/local"]
 
 android-res = ["dep:craft-android-res"]
 
