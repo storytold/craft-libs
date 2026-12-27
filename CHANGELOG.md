@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-metadata, craft-tiff: EXIF that older PHP versions read
+
+- `write_exif` and `camera_fields::try_build` put each directory before the values it points to, as cameras do. Older
+  PHP versions (5.6.20 and 7.0.0 among them) take a value that comes before its directory from the wrong place in a JPEG,
+  so a forum or gallery on such a PHP gets garbage for the camera, exposure and date (storytold/lightcraft#4855).
+- New `TiffWriter::write_directories_first` writes that layout. `TiffWriter::write` is unchanged.
+
 ### craft-cdr: fonts by script in text of versions 7 to 15
 
 - In text of versions 7 to 15, Hebrew and Arabic letters take the font, size, weight and italic that the paragraph's style

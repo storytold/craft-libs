@@ -1,6 +1,6 @@
 use craft_tiff::image::{Layout, chunk_bytes};
 use craft_tiff::writer::{rational, srational};
-use craft_tiff::{ByteOrder, IfdBuilder, ImageData, ParseOptions, Tiff, TiffWriter, Value, parse_ifd_at, tags};
+use craft_tiff::{ByteOrder, Ifd, IfdBuilder, ImageData, ParseOptions, Tiff, TiffWriter, Value, parse_ifd_at, tags};
 use proptest::prelude::*;
 
 const ORDERS: [ByteOrder; 2] = [ByteOrder::Little, ByteOrder::Big];
@@ -95,6 +95,54 @@ fn chain_subifds_and_pointer_ifds() {
             assert_eq!(t.gps().unwrap().string(tags::GPS_LATITUDE_REF).as_deref(), Some("N"));
             // IFD0, sub0, sub0.sub, sub1, exif, interop, gps, ifd1, ifd2
             assert_eq!(t.all_ifds().len(), 9);
+        }
+    }
+}
+
+/// Every IFD of a tree as (offset, entries without the pointers and chunk offsets, which depend on the layout).
+fn contents(t: &Tiff) -> Vec<(u64, Vec<(u16, Value)>)> {
+    let placed = [tags::STRIP_OFFSETS, tags::SUB_IFDS, tags::EXIF_IFD, tags::GPS_IFD, tags::INTEROP_IFD];
+    let values = |ifd: &Ifd| ifd.entries.iter().filter(|e| !placed.contains(&e.tag)).map(|e| (e.tag, e.value.clone())).collect();
+    t.all_ifds().into_iter().map(|ifd| (ifd.offset, values(ifd))).collect()
+}
+
+/// `write_directories_first` writes the same tree as `write`, with every IFD before each value it points to.
+#[test]
+fn directories_first_holds_the_same_tree() {
+    let mut full = IfdBuilder::new();
+    for (tag, v) in all_values() {
+        full.set(tag, v);
+    }
+    let mut exif = full.clone();
+    exif.set_child(tags::INTEROP_IFD, IfdBuilder::new().with(1, Value::Ascii("R98 and more".into())));
+    let mut ifd0 = full.clone();
+    ifd0.set_child(tags::EXIF_IFD, exif);
+    ifd0.set_child(tags::GPS_IFD, IfdBuilder::new());
+    ifd0.add_sub_ifd(full.clone());
+    let mut image = IfdBuilder::new();
+    image.set(tags::ROWS_PER_STRIP, Value::Long(vec![9])); // the writer's own value replaces it
+    for (tag, v) in [(tags::IMAGE_WIDTH, 5), (tags::IMAGE_LENGTH, 6), (tags::BITS_PER_SAMPLE, 8), (tags::COMPRESSION, 1)] {
+        image.set(tag, Value::Short(vec![v]));
+    }
+    image.set_image(ImageData::Strips { rows_per_strip: 3, strips: vec![vec![1; 15], vec![2; 15]] });
+    ifd0.add_sub_ifd(image);
+    let chain = [ifd0, full];
+    for order in ORDERS {
+        for big in [false, true] {
+            let w = TiffWriter::new(order, big);
+            let (bytes, plain) = (w.write_directories_first(&chain).unwrap(), w.write(&chain).unwrap());
+            let (t, plain) = (Tiff::parse(&bytes).unwrap(), Tiff::parse(&plain).unwrap());
+            let entries = |t: &Tiff| contents(t).into_iter().map(|(_, e)| e).collect::<Vec<_>>();
+            assert_eq!(entries(&t), entries(&plain), "{order:?} big {big}");
+            assert_eq!(t.ifds[0].offset, if big { 16 } else { 8 });
+            for ifd in t.all_ifds() {
+                assert!(ifd.entries.iter().all(|e| e.offset > ifd.offset), "{order:?} big {big} IFD at {}", ifd.offset);
+                let (inline, unit) = if big { (8, 8) } else { (4, 2) };
+                let out_of_line = ifd.entries.iter().filter(|e| craft_tiff::writer::encode(order, &e.value).len() > inline).map(|e| e.offset);
+                assert!(out_of_line.chain([ifd.offset]).all(|at| at % unit == 0), "{order:?} big {big} IFD at {}", ifd.offset);
+            }
+            let chunks = t.ifds[0].sub_ifds[1].image().unwrap().chunks(bytes.len() as u64);
+            assert_eq!(chunks.iter().map(|c| chunk_bytes(&bytes, c).unwrap()).collect::<Vec<_>>(), [&[1; 15], &[2; 15]]);
         }
     }
 }

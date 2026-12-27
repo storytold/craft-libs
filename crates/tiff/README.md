@@ -27,6 +27,8 @@ on no other Craft crate.
   Sony `SR2Private` lookup).
 - `TiffWriter` writes IFD chains with strips or tiles, `SubIFDs` and pointer IFDs, in either byte order,
   classic or BigTIFF; `writer::rational` / `srational` approximate floats as rationals.
+  `write_directories_first` puts every IFD before the values it points to, as cameras write Exif, for readers
+  that expect it.
 
 ## Robustness
 
