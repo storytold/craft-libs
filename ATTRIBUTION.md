@@ -9,6 +9,14 @@
 Apache-2.0 like this repository. It was made generic over the app (the `AgentTools` and
 `AgentContext` traits) and its panel rebuilt on craft-ui components.
 
+## Shared VBA bridge
+
+The bounded process transport and portable form descriptions in `crates/vba-bridge` come from
+[GridCraft's VBA bridge](https://github.com/Matheus-TestUser1/gridcraft/tree/b899b21c158dba6420b4c164132f9d2d5f307ba2/crates/vba-bridge).
+GridCraft community contributors, MIT OR Apache-2.0. The parser tests use the original synthetic
+`examples/vba/ContainerDemo.frm` from the same revision, copied to `crates/vba-bridge/fixtures/ContainerDemo.frm`
+(SHA-256 `325832903cdd56426bf8181a00372561395999b89e4dd1c0c44e3e7931e2139f`).
+
 ## Font library data
 
 `crates/font-marks` (`craft-font-marks`) takes the stored types, face identity and marks index from
