@@ -142,6 +142,31 @@ fn a_write_after_the_folder_was_removed_makes_it_again() {
 
 // A copy written by a run that is gone is a leftover; one of a live instance (its lock held) is
 // not; discard removes copy and sidecar.
+/// The lock that marks the run as alive goes with the folder, or alone.
+#[test]
+fn a_write_after_the_lock_was_removed_still_marks_the_run_as_alive() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 1), b"one").unwrap();
+    let locks = || std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "lock"));
+    for (revision, whole_folder) in [(2, true), (3, false)] {
+        if whole_folder {
+            std::fs::remove_dir_all(&dir).unwrap();
+        } else {
+            locks().for_each(|p| std::fs::remove_file(p).unwrap());
+        }
+        first.write(1, &meta("a.psd", revision), b"more").unwrap();
+        let second = RecoveryStore::open(&dir).unwrap();
+        assert!(second.leftovers().is_empty(), "the first run is still alive, whole folder: {whole_folder}");
+    }
+    // Once the run is gone its copy is offered, and it leaves no lock behind.
+    drop(first);
+    assert_eq!(locks().count(), 0);
+    let second = RecoveryStore::open(&dir).unwrap();
+    assert_eq!(second.leftovers().into_iter().map(|e| e.meta.revision).collect::<Vec<_>>(), [3]);
+}
+
 #[test]
 fn leftovers_skip_live_instances() {
     let scratch = Scratch::new();

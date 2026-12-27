@@ -115,7 +115,7 @@ pub struct RecoveryStore {
     adopted: std::sync::Mutex<HashMap<u64, String>>,
     /// The name of this run's `instance-<session>-<pid>-<n>.lock`, recorded in every sidecar it writes.
     instance: String,
-    lock: std::fs::File,
+    lock: std::sync::Mutex<std::fs::File>,
 }
 
 // The app shares one store with its autosave jobs (`Arc<RecoveryStore>`).
@@ -143,15 +143,7 @@ impl RecoveryStore {
         // The session string is in the name: a PID namespace can hand a new run its crashed
         // predecessor's PID and counter.
         let instance = format!("instance-{nanos:x}-{pid:x}-{n:x}.lock");
-        let path = dir.join(&instance);
-        let lock = craft_atomic::open_lock_file(&path)?;
-        if let Err(e) = lock.try_lock() {
-            let _ = std::fs::remove_file(&path);
-            return Err(match e {
-                std::fs::TryLockError::Error(e) => e,
-                std::fs::TryLockError::WouldBlock => std::io::Error::new(std::io::ErrorKind::WouldBlock, "the instance lock is held"),
-            });
-        }
+        let lock = std::sync::Mutex::new(lock_instance(&dir.join(&instance))?);
         sweep_temp_files(&dir, ORPHAN_AGE);
         Ok(Self { dir, session, adopted: std::sync::Mutex::new(HashMap::new()), instance, lock })
     }
@@ -169,10 +161,12 @@ impl RecoveryStore {
     }
 
     /// Writes a copy of document `id`; call from a job. Makes the folder again if it was removed
-    /// since the store opened.
+    /// since the store opened, and this run's lock file if that is gone, so that no other run takes the
+    /// copy for a leftover.
     // pdfcraft: crates/ui-egui/src/persist/recovery.rs:215 (create_dir before the write)
     pub fn write(&self, id: u64, meta: &RecoveryMeta, bytes: &[u8]) -> std::io::Result<()> {
         create_private_dir(&self.dir)?;
+        self.keep_lock();
         let key = self.key(id);
         let mut meta = meta.clone();
         meta.extension = sanitize_extension(&meta.extension);
@@ -182,6 +176,23 @@ impl RecoveryStore {
         let json = serde_json::to_vec(&sidecar).map_err(std::io::Error::other)?;
         craft_atomic::atomic_write(&self.dir.join(format!("{key}.json")), &json)
             .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
+    }
+
+    /// Makes and locks this run's lock file again if someone removed it. A failure doesn't stop the
+    /// write (a copy without the lock is better than none); the next write tries again.
+    fn keep_lock(&self) {
+        let mut lock = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = self.dir.join(&self.instance);
+        // Another store looking for leftovers takes a file that isn't locked yet for a crash's and
+        // removes it, so the new one is looked for again.
+        for _ in 0..3 {
+            if !std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                break;
+            }
+            if let Ok(again) = lock_instance(&path) {
+                *lock = again;
+            }
+        }
     }
 
     /// Removes document `id`'s copy (saved or closed). After an error the document keeps the copy it adopted, so
@@ -305,9 +316,23 @@ impl RecoveryStore {
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for RecoveryStore {
     fn drop(&mut self) {
-        let _ = self.lock.unlock();
+        let _ = self.lock.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).unlock();
         let _ = std::fs::remove_file(self.dir.join(&self.instance));
     }
+}
+
+/// Creates the instance lock file at `path` and locks it.
+#[cfg(not(target_arch = "wasm32"))]
+fn lock_instance(path: &Path) -> std::io::Result<std::fs::File> {
+    let lock = craft_atomic::open_lock_file(path)?;
+    if let Err(e) = lock.try_lock() {
+        let _ = std::fs::remove_file(path);
+        return Err(match e {
+            std::fs::TryLockError::Error(e) => e,
+            std::fs::TryLockError::WouldBlock => std::io::Error::new(std::io::ErrorKind::WouldBlock, "the instance lock is held"),
+        });
+    }
+    Ok(lock)
 }
 
 /// The sidecar on disk: [`RecoveryMeta`] plus the lock name of the run that wrote it.
