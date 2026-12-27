@@ -171,8 +171,9 @@ fn a_picked_size_preset_with_a_shared_display_keeps_its_own_value() {
     assert_eq!(size, Some(10.34), "the clicked row's own value, not the first 10.3");
 }
 
-/// Escape closes the list and gives keyboard focus back to the chevron that opened it, instead of
-/// leaving nothing focused.
+/// A keyboard user who opens the size list from the focused chevron and presses Escape gets the
+/// list closed with focus back on that same chevron, not on the field or another widget, and
+/// nothing committed.
 #[test]
 fn escape_closes_the_list_and_returns_focus_to_the_opener() {
     let ctx = egui::Context::default();
@@ -190,25 +191,44 @@ fn escape_closes_the_list_and_returns_focus_to_the_opener() {
         full.textures_delta.clear();
         (out, full)
     };
+    let listed = |full: &egui::FullOutput, label: &str| {
+        full.platform_output.accesskit_update.as_ref().is_some_and(|u| u.nodes.iter().any(|(_, n)| n.label() == Some(label)))
+    };
+    // The size chevron's node: the ComboBox-labelled "Font Size" node, not the text field.
     let (_, full) = frame(vec![]);
-    let chevron = centre(&full, "Font Size");
-    frame(vec![egui::Event::PointerMoved(chevron), click(chevron, true)]);
-    frame(vec![click(chevron, false)]);
+    let chevron_node = full
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .and_then(|u| u.nodes.iter().find(|(_, n)| n.label() == Some("Font Size") && n.role() == egui::accesskit::Role::ComboBox).map(|(id, _)| *id))
+        .expect("the size chevron is a node");
+    // Tab until the chevron has keyboard focus.
+    let mut opener = None;
+    for _ in 0..8 {
+        let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(vec![tab]);
+        frame(vec![]);
+        if let Some(id) = ctx.memory(|m| m.focused())
+            && id.accesskit_id() == chevron_node
+        {
+            opener = Some(id);
+            break;
+        }
+    }
+    let opener = opener.expect("Tab reaches the size chevron");
+    // Enter on the focused chevron opens the size list.
+    let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    frame(vec![enter]);
     let (_, full) = frame(vec![]);
-    assert!(
-        full.platform_output
-            .accesskit_update
-            .as_ref()
-            .is_some_and(|u| u.nodes.iter().any(|(_, n)| n.label() == Some("10.5") || n.label() == Some("Georgia"))),
-        "the list is open"
-    );
+    assert!(listed(&full, "10.5"), "the size list is open with its presets");
+    // Escape closes it and gives the chevron its focus back.
     let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     let (r, _) = frame(vec![esc]);
     assert!(!r.family_changed && !r.size_changed, "Escape commits nothing");
     let (_, full) = frame(vec![]);
-    assert!(ctx.memory(|m| m.focused()).is_some(), "focus returns to the chevron that opened the list");
-    let open = full.platform_output.accesskit_update.as_ref().is_some_and(|u| u.nodes.iter().any(|(_, n)| n.label() == Some("Georgia")));
-    assert!(!open, "the list is closed");
+    assert_eq!(ctx.memory(|m| m.focused()), Some(opener), "focus returns to the chevron that opened the list");
+    assert!(!listed(&full, "10.5"), "the size list is closed");
+    assert!(!listed(&full, "Georgia"), "no other list is open");
 }
 
 #[test]
