@@ -95,7 +95,8 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   leaf. It answers closest-hit, any-hit and filtered ray casts, nearest-point queries and box
   queries. `Bvh::new` takes a `Mesh`, and `Bvh::try_from_triangles` takes loose triangles with the
   index to report for each and returns `GeomError::OutOfMemory` when the tree cannot be reserved.
-  `Bvh::write_to` can write a tree with no triangles or only part of a mesh. `Bvh::read_for` refuses
+  `Bvh::write_to` writes a tree without the corners, and `Bvh::read_for` reads it back for the
+  same mesh. `Bvh::write_to` can write a tree with no triangles or only part of a mesh. `Bvh::read_for` refuses
   those trees. It requires every triangle that `Bvh::new` keeps for the given positions and indices
   to appear exactly once, inside the bounds of its nodes. `Bvh::depth` gives the number of levels,
   for a traversal with a fixed stack.
@@ -111,8 +112,9 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   subnormal retry in `f64` runs only when the interval ends at or ahead of the origin.
   Nearest-point queries skip triangles with no area and find
   only points closer than the cutoff distance: a point exactly at the cutoff is left out, so a zero
-  or negative cutoff finds nothing. A distance that rounds to infinity finds nothing. They decide the
-  nearest triangle exactly and round the distance and barycentrics once to `f32`, comparing at
+  or negative cutoff finds nothing. A distance that rounds to infinity finds nothing. Certified
+  bounds in `f32` and then in `f64` leave out the triangles that cannot be the nearest. The queries
+  decide the nearest triangle exactly and round the distance and barycentrics once to `f32`, comparing at
   most `MAX_NEAREST_CONTENDERS` (64) triangles exactly per query. When more triangles than that
   lie within the double-precision rounding error of the nearest distance, the result is the
   triangle with the smallest double-precision squared distance whose exact distance is below

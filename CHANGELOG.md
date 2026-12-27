@@ -118,12 +118,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-mesh-ops: a tree can be stored and read back
 
+- `Bvh::write_to` writes a tree to a stream, and `Bvh::read_for` reads it back for the same mesh, so an app can keep it
+  with its files.
 - `Bvh::write_to` can write a tree with no triangles or only part of a mesh. `Bvh::read_for` refuses those trees and
   requires every triangle that `Bvh::new` keeps for the given mesh to appear exactly once, inside the tree's boxes.
   `Bvh::stored_len` gives the number of bytes.
 - `Bvh::depth` gives the number of levels of a tree, or `None` for a tree without triangles.
 - Ray casts are faster and find the same hits. A triangle that `f32` arithmetic shows to be missed skips the `f64` test.
   A box whose interval ends behind the origin skips the subnormal retry in `f64`.
+- `Bvh::nearest` is faster and finds the same distances. Certified `f32` bounds leave out most triangles before the `f64`
+  test. Boxes are now ordered by an `f32` distance, so when several triangles are exactly as near, the index and weights
+  can come from another one of them than before.
 
 ### craft-mesh-ops: a tree over loose triangles
 
