@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-imaging: Photo Filter's preset select in a dialog
+
+- In a dialog (`AdjustContext::dialog`), `PhotoFilterEditor`'s preset select stays enabled while Color is selected, and
+  picking a preset selects Filter and sets the preset's colour. The Properties panel keeps the select disabled under
+  Color (storytold/photocraft#25856).
+- The arrow keys in the select's open list preview a preset as a running edit of the value, so Escape puts the colour
+  back; before, the previewed colour stayed. A preview does not select Filter, only a pick does. This holds in the
+  Properties panel too: under Filter, hosts get `Begin`, `Update` and `Commit` or `Cancel` where each previewed preset
+  was a `Set`.
+- The "Custom" entry stays in the open list while a preview runs from a custom colour, so Enter picks the preset that
+  was previewed; before, the entries moved up one and Enter picked the next preset.
+- The adjustment editors' `edit.shown` is the restored value in the pass that cancels a gesture, not the proposal the
+  cancel withdrew.
+
 ### craft-font-catalog: a font whose read failed is read again by the next scan
 
 - A font file that opens but that the system then fails to read, as a network drive can for a moment, is read again by
