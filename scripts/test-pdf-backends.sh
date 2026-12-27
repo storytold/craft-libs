@@ -54,6 +54,14 @@ test_backend vello_common --lib pdfcraft_tests
 test_backend hayro-syntax --lib --features unsafe
 test_backend hayro-syntax --doc
 test_backend hayro-syntax --lib --no-default-features --features std
+cp -R "$root/vendor/krilla" "$test_root/krilla"
+# The vendored backends that krilla's graph has with these features; patches_for reads the default features only.
+krilla_patches=()
+for backend in hayro-jbig2 hayro-syntax kurbo; do
+  krilla_patches+=(--config "patch.crates-io.$backend.path=\"$test_root/$backend\"")
+done
+# gate-profiles: allow(a copy of a vendored crate, outside this workspace)
+cargo test --manifest-path "$test_root/krilla/Cargo.toml" --features pdf,rayon --lib "${krilla_patches[@]}" chunk_container::
 cp -R "$root/vendor/linesweeper" "$test_root/linesweeper"
 test_locked linesweeper --lib --test regression
 test_locked linesweeper --lib --test regression --features slow-asserts
