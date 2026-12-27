@@ -50,7 +50,8 @@ impl Constraint {
     /// making it a square of the drag's longer side when free, ⌥ (`centre`) drawing it from the
     /// centre. For a sized box drawn from the centre the drag is the half extent; a fixed size is
     /// positioned at `end`, centred on it with ⌥. Crop, Perspective Crop and Slice draw their
-    /// boxes with it; the marquee uses [`marquee_corners`](Self::marquee_corners).
+    /// boxes with it; the marquee, and Slice under its shorter-side rule, use
+    /// [`marquee_corners`](Self::marquee_corners).
     pub fn corners(self, start: Point, end: Point, square: bool, centre: bool) -> (Point, Point) {
         self.corners_from(start, end, square, centre, f64::max)
     }
