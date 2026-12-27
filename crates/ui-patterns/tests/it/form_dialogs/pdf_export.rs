@@ -113,6 +113,90 @@ fn the_hosted_dialog_takes_the_passwords_and_never_lists_them() {
     assert!(set(&mut host, "security.openPassword", json!("other")).is_err(), "a standard takes no password");
 }
 
+/// The fields of a list, in the order they are set.
+fn batch(fields: &[(&str, Value)]) -> Vec<(String, Value)> {
+    fields.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect()
+}
+
+/// A list whose last field is refused leaves the settings edited over the preset, the passwords, the chosen preset, the
+/// artboards, the section and the editor's draft as they were; the same list without that field applies.
+#[trial]
+fn a_refused_list_leaves_the_settings_edited_over_the_preset() {
+    let ctx = Context::default();
+    let mut host = DialogHost::new();
+    let other = PdfPreset { name: "Other".to_owned(), description: String::new(), settings: PdfSettings::default() };
+    let id = host.open(dialog().saved_presets(vec![mine(), other]).mode(PdfExportMode::PresetEditor));
+    let edits = [("marks.weight", json!(2.5)), ("security.openPassword", json!("open")), ("security.permissionsPassword", json!("own"))];
+    assert_eq!(host.set_json_fields(&ctx, id, &batch(&edits)), Ok(()));
+    let state = |host: &mut DialogHost| {
+        let settings = host.get_mut_by_id::<HostedPdfExport>(id).expect("open").settings().clone();
+        (settings, ["preset", "section", "artboards", "range", "name", "description"].map(|field| listed(host, id, field)))
+    };
+    let before = state(&mut host);
+
+    let mut list = batch(&[
+        ("preset", json!("Other")),
+        ("section", json!("security")),
+        ("artboards", json!("range")),
+        ("range", json!("2")),
+        ("name", json!("Fresh")),
+        ("description", json!("New")),
+        ("noSuchField", json!(1)),
+    ]);
+    assert!(host.set_json_fields(&ctx, id, &list).is_err(), "the unknown field refuses the list");
+    assert_eq!(state(&mut host), before, "the refused list changes nothing");
+
+    list.pop();
+    assert_eq!(host.set_json_fields(&ctx, id, &list), Ok(()), "every other field is taken");
+    for (field, value) in &list {
+        assert_eq!(listed(&host, id, field), *value, "{field}");
+    }
+    assert_eq!(host.get_mut_by_id::<HostedPdfExport>(id).expect("open").settings(), &PdfSettings::default(), "the preset's settings");
+}
+
+/// A preset the list no longer has stays the chosen one after a refused list, though no value could choose it again.
+#[trial]
+fn a_refused_list_keeps_a_chosen_preset_that_is_no_longer_listed() {
+    let ctx = Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(dialog().preset("Gone"));
+    assert!(host.set_json_fields(&ctx, id, &batch(&[("preset", json!("Mine")), ("noSuchField", json!(1))])).is_err());
+    assert_eq!(listed(&host, id, "preset"), json!("Gone"));
+}
+
+/// A password check box checked with no password typed yet stays checked through a refused list that sets a preset,
+/// which clears the boxes.
+#[trial]
+fn a_refused_list_keeps_a_password_box_checked() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let ctx = fixture.ctx().clone();
+    assert_eq!(write_field(&mut host.borrow_mut(), &ctx, id, "section", json!("security")), Ok(()));
+    fixture.idle(10);
+    let label = PdfExportWords::default().require_open_password;
+    let checked = |fixture: &Fixture| {
+        let target = fixture.by_label(label.as_str()).expect("the Security section shows the box");
+        fixture.tree().toggled_of(target.node)
+    };
+    let target = fixture.by_label(label.as_str()).expect("the Security section shows the box");
+    fixture.click(&target).idle(4);
+    let on = checked(&fixture);
+    assert_eq!(on, Some(true.into()), "the click checks the box");
+
+    let mut list = batch(&[("preset", json!("Mine")), ("noSuchField", json!(1))]);
+    assert!(host.borrow_mut().set_json_fields(&ctx, id, &list).is_err());
+    fixture.idle(4);
+    assert_eq!(checked(&fixture), on, "the refused list leaves the box checked");
+
+    list.pop();
+    assert_eq!(host.borrow_mut().set_json_fields(&ctx, id, &list), Ok(()));
+    fixture.idle(4);
+    assert_eq!(checked(&fixture), Some(false.into()), "the preset clears it");
+}
+
 /// OK files the settings for the app, which takes them once while the dialog waits for its answer.
 #[trial]
 fn ok_files_the_settings_once_for_the_app() {
