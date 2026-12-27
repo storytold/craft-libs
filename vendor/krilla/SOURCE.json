@@ -122,7 +122,7 @@
     {
       "path": "src/content.rs",
       "upstream_sha256": "9e59b2c77b73b36caedacfe80894d1cce7fd6fe6f7438ea24fda2019391a980c",
-      "sha256": "0329a47416f19cd36f8711149027d97c07a393b0025f02ff7e646d303ac384cd"
+      "sha256": "d42269fd57b62d8513d5cd99b22cdb0a55b192b92421c781969f02cf96418fcc"
     },
     {
       "path": "src/data.rs",
@@ -217,12 +217,12 @@
     {
       "path": "src/graphics/tiling_pattern.rs",
       "upstream_sha256": "e38ed5243b4b3d2d4fc23c623c6de9c7b813cceb580ec1ea4d0a5b449433d2f6",
-      "sha256": "5d5a8b2da66d7e5815bc5cd5cf9d8393380a5e527b62f5fc1cb3b4a0369f2656"
+      "sha256": "3c858220ac2dcd60212dc5d4325791c5032593a24ccc54f2b8549940cb7e06fa"
     },
     {
       "path": "src/graphics/xobject.rs",
       "upstream_sha256": "4f6db246a626d39367660e1b089bc83a828fe97ba6e69d5527bbede876ae4a66",
-      "sha256": "6daacf83c03d644121dbfbd700df8f3e3776e5aa2aaf6ea8991ade06cadf68b7"
+      "sha256": "30d6bcbc881f5bb7640ca48704839e22596942111a48be5c7d82593111ba7f21"
     },
     {
       "path": "src/interactive/action.rs",
@@ -302,7 +302,7 @@
     {
       "path": "src/page.rs",
       "upstream_sha256": "ef85a771013896b185c9393414175ee91e5541c9a3fad4760c161764088ac177",
-      "sha256": "9822a623229000c1017d636867971a9f7aa3a4cc3094ba3057786ee146ee3dcd"
+      "sha256": "ec9c8d782a797f827e0ae6e40cf62e18d6cbcc310d0e801f763400f480027265"
     },
     {
       "path": "src/pdf.rs",
@@ -322,7 +322,7 @@
     {
       "path": "src/stream.rs",
       "upstream_sha256": "a999960d2ad0ee48c24711793da86c3a33d8c0f80ac4d53c61efdbc65af2ca22",
-      "sha256": "bee8923100e491a371d3d67fd5330d6684e273c668f5d57460704e002d4eb67c"
+      "sha256": "ce11c5192ac29d68037378f199463fe6b5c6a384e559814c755dba2a92e04421"
     },
     {
       "path": "src/surface.rs",

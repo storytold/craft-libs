@@ -1,0 +1,289 @@
+diff --git a/src/content.rs b/src/content.rs
+index 09dad52698..280778f4c0 100644
+--- a/src/content.rs
++++ b/src/content.rs
+@@ -35,16 +35,24 @@ use crate::num::NormalizedF32;
+ use crate::resource;
+ use crate::resource::{Resource, ResourceDictionaryBuilder};
+ use crate::serialize::{MaybeDeviceColorSpace, SerializeContext};
+-use crate::stream::Stream;
++use crate::stream::{ContentDeflater, Stream};
+ use crate::text::group::{use_text_spanner, GlyphGroup, GlyphGrouper, GlyphSpan, GlyphSpanner};
+ use crate::text::type3::ColoredGlyph;
+ use crate::text::{Font, FontContainer, FontIdentifier, PdfFont, PDF_UNITS_PER_EM};
+ use crate::text::{Glyph, GlyphId};
+ use crate::util::{calculate_stroke_bbox, NameExt};
+ 
++/// The length at which the operators written so far are compressed and dropped. A page can hold
++/// gigabytes of them, and would otherwise be compressed only once it is finished.
++const DEFLATE_CONTENT_AT: usize = 16 << 20;
++
+ pub(crate) struct ContentBuilder {
+     pub(crate) rd_builder: ResourceDictionaryBuilder,
+     pub(crate) content: Content,
++    /// The content already compressed, which comes before `content`.
++    deflated: Option<ContentDeflater>,
++    /// The current `q` nesting depth. `content` counts only what it has itself.
++    q_depth: usize,
+     validation_errors: HashSet<ValidationError>,
+     root_transform: Transform,
+     graphics_states: GraphicsStates,
+@@ -79,6 +87,8 @@ impl ContentBuilder {
+             rd_builder: ResourceDictionaryBuilder::new(),
+             validation_errors: HashSet::new(),
+             content: sc.new_content(),
++            deflated: None,
++            q_depth: 0,
+             root_transform,
+             uses_mask: false,
+             bbox_important,
+@@ -92,20 +102,52 @@ impl ContentBuilder {
+ 
+     pub(crate) fn content_save_state(&mut self) {
+         self.content.save_state();
++        self.q_depth += 1;
+ 
+-        if self.content.state_nesting_depth() > 28 {
++        if self.q_depth > 28 {
+             self.validation_errors
+                 .insert(ValidationError::TooHighQNestingLevel);
+         }
+     }
+ 
++    fn content_restore_state(&mut self) {
++        self.content.restore_state();
++        self.q_depth = self.q_depth.saturating_sub(1);
++    }
++
++    /// Compress the operators written so far once there are enough of them. Only call this
++    /// between operators.
++    fn deflate_content(&mut self, sc: &mut SerializeContext) {
++        if self.content.len() < DEFLATE_CONTENT_AT
++            || !sc.serialize_settings().compress_content_streams
++        {
++            return;
++        }
++        let content = std::mem::replace(&mut self.content, sc.new_content());
++        let deflater = self.deflated.get_or_insert_with(ContentDeflater::new);
++        // Without the line end that `finish` takes off, the next operator would run into the last.
++        let buf = content.finish();
++        deflater.write(buf.as_slice());
++        deflater.write(b"\n");
++        sc.register_limits(buf.limits());
++    }
++
+     pub(crate) fn finish(mut self, sc: &mut SerializeContext) -> Stream {
+         optional_content::close_open_marks(&mut self, sc);
+         let buf = self.content.finish();
+         sc.register_limits(buf.limits());
+ 
++        let (content, deflated) = match self.deflated {
++            Some(mut deflater) => {
++                deflater.write(buf.as_slice());
++                (deflater.finish(), true)
++            }
++            None => (buf.into_vec(), false),
++        };
++
+         Stream::new(
+-            buf.to_vec(),
++            content,
++            deflated,
+             self.bbox
+                 .unwrap_or(Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap()),
+             self.validation_errors.into_iter().collect(),
+@@ -388,7 +430,7 @@ impl ContentBuilder {
+     }
+ 
+     pub(crate) fn pop_clip_path(&mut self) {
+-        self.content.restore_state();
++        self.content_restore_state();
+     }
+ 
+     #[allow(clippy::too_many_arguments)]
+@@ -1042,8 +1084,9 @@ impl ContentBuilder {
+ 
+         op(self, sc, chunk_container);
+ 
+-        self.content.restore_state();
++        self.content_restore_state();
+         self.restore_graphics_state();
++        self.deflate_content(sc);
+     }
+ 
+     #[allow(clippy::too_many_arguments)]
+diff --git a/src/graphics/tiling_pattern.rs b/src/graphics/tiling_pattern.rs
+index 94e640e3d4..eb009ced8e 100644
+--- a/src/graphics/tiling_pattern.rs
++++ b/src/graphics/tiling_pattern.rs
+@@ -74,14 +74,14 @@ impl TilingPattern {
+ 
+ impl Cacheable for TilingPattern {
+     fn serialize(
+-        self,
++        mut self,
+         sc: &mut SerializeContext,
+         chunk_container: &mut ChunkContainer,
+         root_ref: Ref,
+     ) {
+         let mut chunk = sc.new_chunk();
+ 
+-        for validation_error in self.stream.validation_errors {
++        for validation_error in std::mem::take(&mut self.stream.validation_errors) {
+             sc.register_validation_error(validation_error);
+         }
+ 
+@@ -89,8 +89,8 @@ impl Cacheable for TilingPattern {
+             sc.mark_transparent(root_ref);
+         }
+ 
+-        let pattern_stream = FilterStreamBuilder::new_from_content_stream(
+-            &self.stream.content,
++        let pattern_stream = FilterStreamBuilder::new_from_stream(
++            &self.stream,
+             &sc.serialize_settings(),
+         )
+         .finish(&sc.serialize_settings());
+diff --git a/src/graphics/xobject.rs b/src/graphics/xobject.rs
+index a48262e860..b76a82c352 100644
+--- a/src/graphics/xobject.rs
++++ b/src/graphics/xobject.rs
+@@ -179,8 +179,8 @@ impl Cacheable for XObject {
+             }
+         };
+ 
+-        let x_object_stream = FilterStreamBuilder::new_from_content_stream(
+-            &self.0.stream.content,
++        let x_object_stream = FilterStreamBuilder::new_from_stream(
++            &self.0.stream,
+             &serialize_settings,
+         )
+         .finish(&serialize_settings);
+diff --git a/src/page.rs b/src/page.rs
+index c5966776ed..40e517365b 100644
+--- a/src/page.rs
++++ b/src/page.rs
+@@ -358,18 +358,19 @@ impl InternalPage {
+         page_settings: PageSettings,
+         page_index: usize,
+     ) -> Self {
+-        for validation_error in stream.validation_errors {
++        for validation_error in std::mem::take(&mut stream.validation_errors) {
+             sc.register_validation_error(validation_error)
+         }
+ 
+         let stream_ref = sc.new_ref();
+         let serialize_settings = sc.serialize_settings().clone();
+         let stream_resources = std::mem::take(&mut stream.resource_dictionary);
++        let bbox = stream.bbox;
+         let mut chunk = sc.new_chunk();
+ 
+         let stream_chunk = Deferred::new(move || {
+             let page_stream =
+-                FilterStreamBuilder::new_from_content_stream(&stream.content, &serialize_settings)
++                FilterStreamBuilder::new_from_stream(&stream, &serialize_settings)
+                     .finish(&serialize_settings.clone());
+ 
+             let mut stream = chunk.stream(stream_ref, page_stream.encoded_data());
+@@ -384,7 +385,7 @@ impl InternalPage {
+             stream_ref,
+             stream_chunk,
+             struct_parent,
+-            bbox: stream.bbox,
++            bbox,
+             annotations,
+             page_settings,
+             page_index,
+diff --git a/src/stream.rs b/src/stream.rs
+index 2b8e231540..95961732ab 100644
+--- a/src/stream.rs
++++ b/src/stream.rs
+@@ -50,6 +50,8 @@ use crate::SerializeSettings;
+ #[derive(Debug, Hash, Eq, PartialEq, Clone)]
+ pub struct Stream {
+     pub(crate) content: Vec<u8>,
++    /// Whether `content` is already compressed (see [`ContentDeflater`]).
++    pub(crate) deflated: bool,
+     pub(crate) bbox: Rect,
+     // Important: Each object that uses a stream must ensure to pass on the validation
+     // errors to the `SerializeContext` at some point. Currently, only `Mask`,
+@@ -62,6 +64,7 @@ pub struct Stream {
+ impl Stream {
+     pub(crate) fn new(
+         content: Vec<u8>,
++        deflated: bool,
+         bbox: Rect,
+         validation_errors: Vec<ValidationError>,
+         resource_dictionary: ResourceDictionary,
+@@ -69,6 +72,7 @@ impl Stream {
+     ) -> Self {
+         Self {
+             content,
++            deflated,
+             bbox,
+             validation_errors,
+             resource_dictionary,
+@@ -83,6 +87,7 @@ impl Stream {
+     pub(crate) fn empty() -> Self {
+         Self {
+             content: vec![],
++            deflated: false,
+             bbox: Rect::from_xywh(0.0, 0.0, 0.0, 0.0).unwrap(),
+             validation_errors: vec![],
+             resource_dictionary: ResourceDictionaryBuilder::new().finish(),
+@@ -262,6 +267,18 @@ impl<'a> FilterStreamBuilder<'a> {
+         }
+     }
+ 
++    /// The content of `stream`, compressed as the settings ask unless it already is.
++    pub(crate) fn new_from_stream(
++        stream: &'a Stream,
++        serialize_settings: &SerializeSettings,
++    ) -> Self {
++        if stream.deflated {
++            Self::new_from_deflated(&stream.content)
++        } else {
++            Self::new_from_content_stream(&stream.content, serialize_settings)
++        }
++    }
++
+     pub(crate) fn new_from_content_stream(
+         content: &'a [u8],
+         serialize_settings: &SerializeSettings,
+@@ -443,12 +460,31 @@ fn deflate_encode_memoized(data: &[u8]) -> Vec<u8> {
+ }
+ 
+ pub(crate) fn deflate_encode(data: &[u8]) -> Vec<u8> {
+-    use std::io::Write;
++    let mut deflater = ContentDeflater::new();
++    deflater.write(data);
++    deflater.finish()
++}
+ 
+-    const COMPRESSION_LEVEL: u8 = 6;
+-    let mut e = ZlibEncoder::new(Vec::new(), Compression::new(COMPRESSION_LEVEL as u32));
+-    e.write_all(data).unwrap();
+-    e.finish().unwrap()
++/// Compresses a content stream in pieces, so that it never has to be whole in memory.
++pub(crate) struct ContentDeflater(ZlibEncoder<Vec<u8>>);
++
++impl ContentDeflater {
++    pub(crate) fn new() -> Self {
++        const COMPRESSION_LEVEL: u8 = 6;
++        Self(ZlibEncoder::new(
++            Vec::new(),
++            Compression::new(COMPRESSION_LEVEL as u32),
++        ))
++    }
++
++    pub(crate) fn write(&mut self, data: &[u8]) {
++        use std::io::Write;
++        self.0.write_all(data).unwrap();
++    }
++
++    pub(crate) fn finish(self) -> Vec<u8> {
++        self.0.finish().unwrap()
++    }
+ }
+ 
+ fn hex_encode(data: &[u8]) -> Vec<u8> {

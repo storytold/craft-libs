@@ -32,6 +32,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/21-actualtext-interword-space.patch` | Keep a mapped space between forward replacement spans | `content.rs`, `text/group.rs` |
 | `patches/22-custom-structure-types.patch` | Application-named structure types with a role-map entry | `interchange/tagging/{fmt,generated,mod,tag}.rs`, `serialize.rs` |
 | `patches/23-luma-mask-group-cs.patch` | Grayscale group color space for shading opacity soft masks | `graphics/{mask,xobject}.rs` |
+| `patches/25-compress-long-content.patch` | Compress long content streams while they are written | `content.rs`, `graphics/{tiling_pattern,xobject}.rs`, `page.rs`, `stream.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -563,3 +564,25 @@ Tests: `crates/pdf/tests/print_color.rs`
 
 Dropping the patch: remove it once Krilla writes a matching grayscale `/CS` for
 `Mask::new_from_shading`'s soft-mask group.
+
+## 25: long content streams compressed while written
+
+Upstream keeps the operators of a content stream uncompressed until the stream is finished, then
+compresses them in one call. A page with a lot of vector content holds gigabytes that way, in a
+buffer that doubles as it grows.
+
+With this patch, `ContentBuilder` checks the length after each isolated drawing operation. Once
+16 MB of operators are waiting, they go through one running zlib encoder (`ContentDeflater`) and
+are dropped. The page still has one content stream with one `/FlateDecode` filter, and its
+operators do not change. Shorter streams, and streams written with `compress_content_streams`
+off, take the old path and keep the same bytes.
+
+- A piece can end inside open clips, so the `q` nesting depth is counted by `ContentBuilder`;
+  `Content` starts again from 0 for each piece.
+- `Content::finish` ends without a separator, so a line end is written after each piece.
+- `Stream::deflated` tells the page, form XObject and tiling pattern writers that the content
+  is compressed already.
+
+Tests: `crates/pdf/tests/long_content.rs`.
+
+Dropping the patch: remove it once Krilla no longer holds a whole page's operators uncompressed.

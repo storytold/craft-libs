@@ -358,18 +358,19 @@ impl InternalPage {
         page_settings: PageSettings,
         page_index: usize,
     ) -> Self {
-        for validation_error in stream.validation_errors {
+        for validation_error in std::mem::take(&mut stream.validation_errors) {
             sc.register_validation_error(validation_error)
         }
 
         let stream_ref = sc.new_ref();
         let serialize_settings = sc.serialize_settings().clone();
         let stream_resources = std::mem::take(&mut stream.resource_dictionary);
+        let bbox = stream.bbox;
         let mut chunk = sc.new_chunk();
 
         let stream_chunk = Deferred::new(move || {
             let page_stream =
-                FilterStreamBuilder::new_from_content_stream(&stream.content, &serialize_settings)
+                FilterStreamBuilder::new_from_stream(&stream, &serialize_settings)
                     .finish(&serialize_settings.clone());
 
             let mut stream = chunk.stream(stream_ref, page_stream.encoded_data());
@@ -384,7 +385,7 @@ impl InternalPage {
             stream_ref,
             stream_chunk,
             struct_parent,
-            bbox: stream.bbox,
+            bbox,
             annotations,
             page_settings,
             page_index,

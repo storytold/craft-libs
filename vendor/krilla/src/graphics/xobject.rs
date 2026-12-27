@@ -179,8 +179,8 @@ impl Cacheable for XObject {
             }
         };
 
-        let x_object_stream = FilterStreamBuilder::new_from_content_stream(
-            &self.0.stream.content,
+        let x_object_stream = FilterStreamBuilder::new_from_stream(
+            &self.0.stream,
             &serialize_settings,
         )
         .finish(&serialize_settings);

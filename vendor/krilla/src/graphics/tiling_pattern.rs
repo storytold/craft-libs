@@ -74,14 +74,14 @@ impl TilingPattern {
 
 impl Cacheable for TilingPattern {
     fn serialize(
-        self,
+        mut self,
         sc: &mut SerializeContext,
         chunk_container: &mut ChunkContainer,
         root_ref: Ref,
     ) {
         let mut chunk = sc.new_chunk();
 
-        for validation_error in self.stream.validation_errors {
+        for validation_error in std::mem::take(&mut self.stream.validation_errors) {
             sc.register_validation_error(validation_error);
         }
 
@@ -89,8 +89,8 @@ impl Cacheable for TilingPattern {
             sc.mark_transparent(root_ref);
         }
 
-        let pattern_stream = FilterStreamBuilder::new_from_content_stream(
-            &self.stream.content,
+        let pattern_stream = FilterStreamBuilder::new_from_stream(
+            &self.stream,
             &sc.serialize_settings(),
         )
         .finish(&sc.serialize_settings());
