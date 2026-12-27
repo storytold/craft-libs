@@ -446,3 +446,109 @@ fn save_step_check_label(h: &mut Harness, label: &str) {
     h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
     assert_eq!(before, "130");
 }
+
+/// A local names the X of another fixture.
+#[trial]
+fn a_target_of_another_fixture() {
+    let mut left = harness();
+    let mut right = harness();
+    right.type_into("X position", "130");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    let field = right.target("X position");
+    assert_eq!(field.value, "130");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    let field = right.target("X position");
+    let shown = field.value;
+    assert_eq!(shown, "130");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    let field = right.target("X position");
+    assert_eq!(text_of(&field), "130");
+}
+
+/// The functions take both fixtures, and read the X of the one without the wheel.
+#[trial]
+fn functions_that_take_two_fixtures() {
+    let mut left = harness();
+    let mut right = harness();
+    right.type_into("X position", "130");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_second(&left, &right);
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_second_label(&left, &right, "X position");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_second_in_a_call(&left, &right);
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center())]);
+    step_first_check_second(&mut left, &mut right);
+}
+
+fn check_second(left: &Harness, right: &Harness) {
+    assert!(close(left.number("Width"), 2.0));
+    assert!(close(right.number("X position"), 130.0));
+}
+
+fn check_second_label(left: &Harness, right: &Harness, label: &str) {
+    assert!(close(left.number("Width"), 2.0));
+    assert!(close(right.number(label), 130.0));
+}
+
+fn check_second_in_a_call(left: &Harness, right: &Harness) {
+    assert!(close(left.number("Width"), 2.0));
+    check_x(right);
+}
+
+fn step_first_check_second(left: &mut Harness, right: &mut Harness) {
+    left.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    check_x(right);
+}
+
+/// The two parameters cannot be the same fixture.
+fn type_and_step_first_check_second(left: &mut Harness, right: &Harness) {
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(right.number("X position"), 130.0));
+}
+
+/// Nothing drives the fixture whose X the test or the function reads.
+#[trial]
+fn a_fixture_that_is_only_read() {
+    let mut left = harness();
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    let fresh = harness();
+    assert!(close(fresh.number("X position"), 0.0));
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_fresh();
+}
+
+fn check_fresh() {
+    let fresh = harness();
+    assert!(close(fresh.number("X position"), 0.0));
+}
+
+/// The value of the other fixture's X goes to the fixture with the wheel, and the function finds the text of X in the other.
+#[trial]
+fn values_and_texts_of_another_fixture() {
+    let mut left = harness();
+    let mut right = harness();
+    right.type_into("X position", "130");
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    let field = right.target("X position");
+    assert!(left.has_width(field.value));
+    left.type_into("X position", "130");
+    left.fixture.frame(vec![moved(left.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    second_shows(&left, &right, "X position");
+}
+
+fn second_shows(left: &Harness, right: &Harness, label: &str) {
+    assert!(close(left.number("Width"), 2.0));
+    assert!(right.fixture.by_label(&format!("{label}: 130")).is_some());
+}

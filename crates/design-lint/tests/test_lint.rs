@@ -9,8 +9,8 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE,
-    TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT,
+    TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -30,7 +30,7 @@ const RULES: [(&str, &str, &[usize]); 12] = [
         "wheel-focus.rs",
         &[
             10, 22, 32, 40, 50, 82, 106, 119, 122, 137, 142, 153, 191, 201, 216, 227, 237, 251, 261, 270, 273, 294, 297, 301, 324, 328, 332, 346,
-            351, 356, 372, 383, 393, 396, 417, 436, 441,
+            351, 356, 372, 383, 393, 396, 417, 436, 441, 457, 461, 466, 478, 481, 484, 488, 514, 523, 527, 543, 547,
         ],
     ),
     (RANDOM_SEED, "random-seed.rs", &[7, 8, 9, 10, 11, 11, 18, 19, 20, 21, 27, 33, 35, 42, 43, 51, 62, 62, 63, 69, 79, 87, 96, 106, 118, 131, 140]),
@@ -138,6 +138,17 @@ fn a_property_outside_test_code_is_checked() {
     let src = "pub fn key() -> u8 {\n    rand::random()\n}\n\nproptest! {\n    #[test]\n    fn t(v in 0..9) {\n        prop_assert!(accepts(v, rand::random()));\n    }\n}\n";
     assert_eq!(hits_at("crates/x/src/lib.rs", src), [(RANDOM_SEED, 8)]);
     assert_eq!(hits_at("crates/x/src/lib.rs", &src.replace("proptest!", "keys!")), []);
+}
+
+/// Clippy sees a `#[cfg(test)]` and not the `test` in `#[cfg(all(test, unix))]`, which only a run on Unix shows.
+#[test]
+fn an_unwrap_that_clippy_refuses_on_one_system_is_found() {
+    let expected = [5, 6, 12, 15, 28, 34, 43, 49, 56, 63, 68, 68, 74, 79, 84, 87, 90, 98].map(|line| (SYSTEM_UNWRAP, line));
+    let rejected = fixture("reject", "system-unwrap.rs");
+    assert_eq!(hits_at("crates/x/src/lib.rs", &rejected), expected);
+    assert_eq!(hits_at("crates/x/src/lib.rs", &fixture("accept", "system-unwrap.rs")), []);
+    // A `#[cfg(test)]` in another file declares this one.
+    assert_eq!(hits(&rejected, &[]), []);
 }
 
 const OWN: &str = "crates/font-store/src/store/own.rs";

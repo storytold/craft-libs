@@ -4,17 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-dxf and craft-dwg: large drawings are read in parts
+### craft-design-lint: `test/wheel-focus` knows which fixture a test reads, and `test/system-unwrap` is new
 
-- New `craft_dxf::parts::PartReader` reads a DXF file, ASCII or binary, from any source that can seek. It returns the
-  header, classes, tables and objects first, then the blocks and then the entities in batches, so the whole tag list is
-  never in memory. `PartOptions` sets the size of a batch and the most one part may take. The file as a whole has no
-  limit. A closure is told the progress and can cancel the read.
-- New `craft_dwg::decode_to` reads a DWG from a `Read + Seek + Send` source and writes its DXF to a writer as
-  the worker makes it. Neither process holds the DXF, so `StreamLimits` allows 8 GiB of it, where `decode` stops at 1 GiB
-  by default. It reports progress, and canceling it stops the worker. `decode` and its limits do not change.
-- The worker's messages have a new version. An app that starts another program as its worker needs both built from the
-  same craft-dwg.
+- `test/wheel-focus` no longer takes a read of another fixture for a check of the wheel when the read goes through a local
+  for a control, when a function takes both fixtures, or when the test or the function builds the other fixture and only
+  reads it.
+- `test-lint` reports an `unwrap`, `expect` or `panic!` under a `cfg` such as `#[cfg(all(test, unix))]`, which clippy
+  refuses on that system alone. Write `#[cfg(test)]` and `#[cfg(unix)]` as two attributes.
 
 ### craft-control: an app's CLI starts the closed app from inside a Flatpak
 
@@ -29,6 +25,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   loopback port.
 - A CLI on the host that inherited `FLATPAK_ID` from the program that started it now starts the app beside it.
   It used to start nothing.
+
+### craft-dxf and craft-dwg: large drawings are read in parts
+
+- New `craft_dxf::parts::PartReader` reads a DXF file, ASCII or binary, from any source that can seek. It returns the
+  header, classes, tables and objects first, then the blocks and then the entities in batches, so the whole tag list is
+  never in memory. `PartOptions` sets the size of a batch and the most one part may take. The file as a whole has no
+  limit. A closure is told the progress and can cancel the read.
+- New `craft_dwg::decode_to` reads a DWG from a `Read + Seek + Send` source and writes its DXF to a writer as
+  the worker makes it. Neither process holds the DXF, so `StreamLimits` allows 8 GiB of it, where `decode` stops at 1 GiB
+  by default. It reports progress, and canceling it stops the worker. `decode` and its limits do not change.
+- The worker's messages have a new version. An app that starts another program as its worker needs both built from the
+  same craft-dwg.
 
 ### craft-ui-panels: dialog buttons keep their size when the footer shows a message
 

@@ -102,7 +102,7 @@ network I/O and has no `unsafe` code.
   nearest, and `from_shading` estimates folds from the light and dark of the photo. Both read
   pixels through a function and stop reading with `ReliefError::Stopped` if it returns `None`.
   They reduce the picture to a grid of at most 192 samples on the longer side and give offsets
-  from -0.5 to 0.5, which the caller scales. `sample` gives the offset at a point of the photo,
+  from -8/15 to 8/15, which the caller scales. `sample` gives the offset at a point of the photo,
   and `place` gives a matching point where the flat artwork lands, possibly outside the photo.
   `place` returns `None` if it finds no match or an input is not finite.
   `reduced` and `new` make a smaller grid to save and check one that was saved. An empty or fully
