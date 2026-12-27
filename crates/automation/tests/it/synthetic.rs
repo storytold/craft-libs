@@ -1155,3 +1155,66 @@ fn a_withdrawal_keeps_the_waiters_of_input_it_did_not_drop() {
     assert!(elsewhere.try_recv().is_err(), "the other window's request still waits on its input");
     assert!(host.injected_request_queued(host.injected_last_request()), "its input is still queued");
 }
+
+/// A key still held behind a real press has not run: a cancel before the frame that delivers it cancels its reply.
+#[trial]
+fn a_key_held_behind_a_real_press_is_cancelled_before_it_runs() {
+    use craft_automation::control::ControlChannel;
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
+    let (mut rig, _) = refusing_rig(&channel, &[]);
+    rig.fx.settle();
+    let b = queue_held_key(&rig, &channel, "B");
+    let at = pos2(20.0, 20.0);
+    let press = Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+    rig.fx.frame(vec![Event::PointerMoved(at), press]);
+    assert!(b.try_recv().is_err(), "B's key waits behind the press");
+    assert!(channel.borrow_mut().cancel_input(&rig.host(), "the test cancelled it"));
+    assert_eq!(b.try_recv().expect("B is answered"), json!({"ok": false, "error": "input cancelled: the test cancelled it"}));
+}
+
+/// A withdrawal carried out in the pass that runs a request's last step drops only the stale requests: the one that
+/// ran keeps its own reply.
+#[trial]
+fn a_request_that_runs_in_the_withdrawal_s_pass_keeps_its_reply() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+    use craft_automation::synthetic::TARGET_CHANGED;
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
+    let (mut rig, _) = refusing_rig(&channel, &[Key::A]);
+    rig.fx.settle();
+    let host = rig.host();
+    let a = queue_held_key(&rig, &channel, "A");
+    let click = json!({"x": 20, "y": 20});
+    input_method("ui.click", &click, &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+    let (req, dropped) = ControlRequest::new("ui.click", click);
+    channel.borrow_mut().settle(req, Reply::after_input_request(host.injected_last_request()), None, 0.0);
+    host.withdraw_injected(ViewportId::ROOT);
+    rig.fx.frame(Vec::new());
+    assert_eq!(a.try_recv().expect("A is answered"), json!({"ok": false, "error": "A is not available", "errors": ["A is not available"]}));
+    let answer = dropped.try_recv().expect("the click is answered");
+    assert!(answer["error"].as_str().is_some_and(|error| error.contains(TARGET_CHANGED)), "{answer}");
+}
+
+/// A request that started and lost its remaining steps to a focus loss has not run: it is cancelled.
+#[trial]
+fn a_request_that_lost_its_remaining_steps_is_cancelled() {
+    use craft_automation::control::ControlChannel;
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
+    let (mut rig, running) = refusing_rig(&channel, &[]);
+    rig.fx.settle();
+    let a = queue_key(&rig, &channel, "A");
+    let host = rig.host();
+    let number = host.injected_last_request();
+    for _ in 0..32 {
+        rig.fx.frame(Vec::new());
+        if running.borrow().last().copied().flatten() == Some(number) {
+            break;
+        }
+    }
+    assert!(host.injected_request_queued(number), "the key's release is still queued");
+    rig.fx.frame(vec![Event::WindowFocused(false)]);
+    let answer = a.try_recv().expect("A is answered");
+    assert!(answer["error"].as_str().is_some_and(|error| error.contains("input cancelled")), "{answer}");
+}

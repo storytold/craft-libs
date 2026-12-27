@@ -427,14 +427,15 @@ impl ControlChannel {
     }
 
     /// At the end of a pass: the waiters whose request started and has no step left queued have
-    /// run. Read before a withdrawal or cancel drops queued steps, so a dropped request never
-    /// counts as run.
-    fn note_ran(&mut self, host: &WindowHost) {
-        if let Some(request) = host.injected_running_request() {
+    /// run. When the host has `withdrawn` input, a started request can have lost its remaining
+    /// steps, so only the request whose step the pass carries can count as run.
+    fn note_ran(&mut self, host: &WindowHost, withdrawn: bool) {
+        let running = host.injected_running_request();
+        if let Some(request) = running {
             self.note_started(request);
         }
         for waiter in self.input_waiters.iter_mut().filter(|waiter| waiter.started && !waiter.ran) {
-            waiter.ran = waiter.request.is_some_and(|request| !host.injected_request_queued(request));
+            waiter.ran = (!withdrawn || waiter.request == running) && waiter.request.is_some_and(|request| !host.injected_request_queued(request));
         }
     }
 
@@ -492,10 +493,12 @@ impl ControlChannel {
             host.repaint_in(egui::ViewportId::ROOT, -1.0);
         }
         let gone = host.take_injected_gone();
-        if host.take_injected_withdrawn() {
+        let withdrawn = host.take_injected_withdrawn();
+        // Before the withdrawal is answered: a request whose last step this pass carries has run.
+        self.note_ran(host, withdrawn);
+        if withdrawn {
             self.input_withdrawn(host, &gone.map_or_else(|| TARGET_CHANGED.to_owned(), |node| crate::synthetic::gone(&node)));
         }
-        self.note_ran(host);
         if host.injected_idle_at_pass_end() {
             self.input_processed();
         }
