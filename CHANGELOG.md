@@ -10,6 +10,39 @@ All crates share the workspace version. See [the versioning policy](docs/version
   dark), with the colours LoopCraft gives them, except muted text, which stands out a little more. An app that lists the
   built-ins offers them after a repin and changes nothing.
 
+### craft-cdr: fonts by script, gradient midpoints and bitmap crops
+
+- In text of version 16 and later, Hebrew and Arabic letters take the font and size that the style names for
+  right-to-left text, and Chinese, Japanese and Korean ones the font it names for East Asian text. They took the Latin
+  font and size, without a warning. In a Chinese, Japanese or Korean language Latin letters take the East Asian size too.
+- A fountain fill gives `Warning::UnsupportedFills` when a stop holds a midpoint other than `FountainFill::midpoint`, 50
+  and 0, or when its stops hold different ones. They were left out without a warning.
+- `FountainFill::angle` of a radial fill is that of its placement record when the two differ by more than 0.001 degrees,
+  half turns aside.
+- A linked group that holds a bitmap with a curved crop is placed by where the curve crosses the bitmap's sides and turns
+  back. Narrow parts of the crop between 16 even samples were missed.
+- The outline around a whole bitmap, which crops nothing, no longer takes points from `Limits::coordinates`.
+
+### craft-cdr: opt-in reading of drop shadows
+
+- `read_with_effects` returns the drawing, its blend chains and its live drop shadows from version 13: the object that
+  casts each one, its offset, opacity, feather, color and blend mode, and how it falls away from the object. It also gives
+  the grayscale picture that grades the transparency of a shape, in the new field `Shape::opacity_picture`. A drop shadow
+  turned into art is a shape with such a picture.
+- `read` and `read_with_blends` still leave the shadows out and return such a shape opaque, both with a warning. A caller
+  that writes out every field of a `Shape` adds `opacity_picture: None`.
+- A color bitmap fill whose record holds its tile directly is read as tiles. It was reported as damage, and the shape had
+  no fill. A bitmap of 8-bit grays stored as a mask is read too.
+
+### craft-xfl: a fill outline with a gap is traced from beside the gap
+
+- `fill_region_loops` starts chains at a vertex more segments leave than arrive at before other starts, so a loop
+  with one small gap in its outline runs round the whole outline and closing it bridges only the gap. Before, a chain
+  begun elsewhere stopped at the gap and closing it could cut across the shape, leaving part of the fill missing, and
+  the leftover piece counted as a second gap; the gap count for such an outline is now one, and open outlines chain
+  before closed ones, so loop order changes where an outline is open. A chain that reaches a vertex where an open
+  outline ends stops there, so a closed loop sharing that vertex stays a separate loop. Closed outlines are unchanged.
+
 ### craft-image-codecs: a small JPEG 2000 file can no longer take memory past `max_alloc`
 
 - The memory for the tiles, precincts, code blocks, layers and step sizes that a JPEG 2000 header asks for counts
@@ -126,6 +159,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whichever group has the focus.
 - New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
   above them, as between the bar's rows and the host's.
+
+### craft-design-lint: `thread/spawn` reports threads whose start can panic
+
+- Outside test code, `test-lint` reports calls to `std::thread::spawn` and `Scope::spawn` and uses of either as a value.
+  Both panic when the system can start no more threads. `std::thread::Builder` returns the error instead.
+  A `// thread/spawn: allow(<reason>)` marker exempts a call or a whole function.
 
 ### craft-ui-panels: a right click on an icon group's grip opens the column menu
 
@@ -3715,6 +3754,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   (with `highlighting` it still selects a range), and Alt-click do nothing, for a type target that is a whole layer.
   `alt_click_tip(false)` leaves Alt-click out of the rows' descriptions. Both keep the panel as it was unless an app
   sets them.
+- `TextStylesPanel::alt_click_keeps`, with `layer_clicks`, makes Alt-click apply the style and keep the overrides, as a
+  click does, instead of doing nothing. It is off by default.
 - `TextStylesPanel::redefine_unchanged` sets where Redefine is on offer while the text overrides nothing of its style:
   on the footer button and in the panel menu (the default, as before), in the panel menu only, or in neither.
 
