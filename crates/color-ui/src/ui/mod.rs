@@ -63,7 +63,7 @@ pub use eyedropper::{
 };
 pub use harmony::{
     GuideCell, GuideCellAt, HarmonyCommand, HarmonyMenu, HarmonyMenuAction, HarmonyPanel, HarmonyPanelOutput, HarmonyPanelState, HarmonyPicked,
-    HarmonyWheel, HarmonyWheelOutput, HarmonyWords,
+    HarmonyWheel, HarmonyWheelOutput, HarmonyWords, PlainColor,
 };
 pub use hex::{HexPair, HexPairField, PairCodec};
 pub use hud::{ColorHud, ColorHudOutput, HudGeometry};

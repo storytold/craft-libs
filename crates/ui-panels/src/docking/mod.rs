@@ -33,10 +33,12 @@ pub mod native;
 
 pub use config::{DockConfig, DockMenuOrder, DockSides, DropMarks};
 #[doc(hidden)]
-pub use drop::{Arrangement, end_replaced_drags, float_follow_ups};
+pub use drop::{Arrangement, end_replaced_drags, float_follow_ups, released_in_place};
 pub use drop::{DockDrag, DockDropTarget, DockDropped, DragUnit, float_drop, resolve_drop, start_group_drag, start_icon_drag};
 pub use event::{DockEvent, FloatSpace, HidePanels};
-pub use group::{DockGripMarks, DockGroup, DockGroupOutput, DockGroupStyle, GroupGrip, GroupGripOutput, GroupGripStyle, HeaderHook, MenuRows};
+pub use group::{
+    BehindRows, DockGripMarks, DockGroup, DockGroupOutput, DockGroupStyle, GroupGrip, GroupGripOutput, GroupGripStyle, HeaderHook, MenuRows,
+};
 
 pub use floating::{FloatingGroup, FloatingGroupLook, FloatingGroupOutput, FloatingGroupStyle, WindowColumn};
 pub use panels::{DockPanels, HeaderPlace, HeaderShare, PanelSpecs, SpecSource, open_panel_menu, request_actions};

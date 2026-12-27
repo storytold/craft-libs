@@ -678,6 +678,12 @@ impl Overlay {
         self
     }
 
+    /// Whether a saved size is fitted to the current room: the layer opted in, and it sizes from a size the user can
+    /// keep (a resizable one, or one capped from its content).
+    pub(crate) fn fits_saved_size_to_room(&self) -> bool {
+        self.fit_saved_layer_size_to_room && matches!(self.fit, OverlayFit::Resizable | OverlayFit::ContentCapped(_))
+    }
+
     /// Places the layer at `rect` in its parent's space. The container reports the moves and resizes the user makes
     /// as `PlacementChange`s to `Container::placement_changed`; the caller decides the next rect. A placed rect wins
     /// over a saved placement.

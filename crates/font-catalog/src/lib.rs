@@ -46,10 +46,11 @@ mod single_face;
 mod suitcase;
 pub mod system;
 mod visual_order;
+mod watch;
 
 pub use catalog::{
-    Catalog, Changes, FontData, FontFileError, Limits, Lister, LoadedFace, Match, Watch, is_private_family, open_font_file, read_faces,
-    read_single_face, read_suitcase_fonts,
+    Catalog, Changes, FontData, FontFileError, Limits, Lister, LoadedFace, Match, is_private_family, open_font_file, read_faces, read_single_face,
+    read_suitcase_fonts,
 };
 pub use embedding::{SubsetEmbedding, subset_embedding};
 pub use env::{FontEnv, Os, font_dirs, font_store_dir, office_font_dirs};
@@ -66,13 +67,14 @@ pub use scan::{FaceInfo, LocalizedName, Outlines, Source, is_font_file, style_it
 pub use segments::SegmentBoundary;
 pub use shape::{RunGlyph, RunInput, ShapeRunError, shape_run};
 pub use visual_order::{VisualGlyph, visual_order};
+pub use watch::Watch;
 
 /// The font files the platform lists outside its font folders ([`font_dirs`]): the font service's
 /// (with the `system` feature) and, on Windows, the full paths the registry lists. Sorted, without
 /// repeats. For an app that scans the folders with its own catalog; a [`Catalog`] reads these
 /// itself. `refresh` asks the font service again instead of reusing its last list.
 pub fn listed_font_files(refresh: bool) -> Vec<std::path::PathBuf> {
-    let mut files = system::font_files(refresh);
+    let mut files = system::list_fonts(refresh).files;
     files.extend(registry::registered_font_files());
     files.sort();
     files.dedup();

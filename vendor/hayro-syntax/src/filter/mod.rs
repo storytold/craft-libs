@@ -97,7 +97,9 @@ impl Filter {
     /// `max_pixels` the most pixels a CCITT, JBIG2 or JPEG 2000 image may decode to (the document's
     /// [`DecodeLimits::max_image_pixels`](crate::DecodeLimits::max_image_pixels)), and
     /// `rows` the `/Height` of the image whose samples it produces, when it is an image's last
-    /// filter.
+    /// filter. Craft patch (cut images): `cut` carries a cut in the input through to the output
+    /// unless the filter succeeds and reaches its explicit end. It also records cuts made by this
+    /// filter's limits, including JBIG2 globals, even if the filter fails.
     pub(crate) fn apply(
         &self,
         data: &[u8],
@@ -107,34 +109,34 @@ impl Filter {
         #[cfg_attr(not(feature = "images"), allow(unused))] max_pixels: u64,
         control: Option<&crate::cancel::Control>,
         rows: Option<usize>,
+        cut: &mut bool,
     ) -> Result<FilterResult<'static>, DecodeFailure> {
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
+        let input_cut = *cut;
+        #[cfg(feature = "images")]
+        let mut codec_cut = false;
         let res = match self {
-            Self::AsciiHexDecode => (if control.is_some() { ascii_hex::decode_into_controlled(data, control) } else { ascii_hex::decode(data) })
+            Self::AsciiHexDecode => ascii_hex::decode_into_noting_cut(data, control, cut)
                 .map(FilterResult::from_data)
                 .ok_or(DecodeFailure::StreamDecode),
-            Self::Ascii85Decode => (if control.is_some() { ascii_85::decode_controlled(data, limit, control) } else { ascii_85::decode(data, limit) })
+            Self::Ascii85Decode => ascii_85::decode_controlled(data, limit, control, cut)
                 .map(FilterResult::from_data)
                 .ok_or(DecodeFailure::StreamDecode),
-            Self::RunLengthDecode => (if control.is_some() { run_length::decode_controlled(data, limit, control) } else { run_length::decode(data, limit) })
+            Self::RunLengthDecode => run_length::decode_controlled(data, limit, control, cut)
                 .map(FilterResult::from_data)
                 .ok_or(DecodeFailure::StreamDecode),
-            Self::LzwDecode => (if control.is_some() { lzw_flate::lzw::decode_controlled(data, params, limit, control) } else { lzw_flate::lzw::decode(data, params, limit) })
+            Self::LzwDecode => lzw_flate::lzw::decode_controlled(data, params, limit, control, cut)
                 .map(FilterResult::from_data)
                 .ok_or(DecodeFailure::StreamDecode),
-            Self::FlateDecode => (if control.is_some() {
-                lzw_flate::flate::decode_controlled(data, params, limit, control, rows)
-            } else {
-                lzw_flate::flate::decode(data, params, limit, rows)
-            })
+            Self::FlateDecode => lzw_flate::flate::decode_controlled(data, params, limit, control, rows, cut)
                 .map(FilterResult::from_data)
                 .ok_or(DecodeFailure::StreamDecode),
             #[cfg(feature = "images")]
             Self::DctDecode => dct::decode(data, params, image_params).ok_or(DecodeFailure::ImageDecode),
             #[cfg(feature = "images")]
-            Self::CcittFaxDecode => ccitt::decode(data, params, image_params, limit, max_pixels).ok_or(DecodeFailure::ImageDecode),
+            Self::CcittFaxDecode => ccitt::decode(data, params, image_params, limit, max_pixels, &mut codec_cut).ok_or(DecodeFailure::ImageDecode),
             #[cfg(feature = "images")]
-            Self::Jbig2Decode => jbig2::decode(data, params, image_params, limit, max_pixels).ok_or(DecodeFailure::ImageDecode),
+            Self::Jbig2Decode => jbig2::decode_noting_cut(data, params, image_params, limit, max_pixels, &mut codec_cut).ok_or(DecodeFailure::ImageDecode),
             #[cfg(feature = "images")]
             Self::JpxDecode => jpx::decode(data, image_params, limit, max_pixels).ok_or(DecodeFailure::ImageDecode),
             #[cfg(not(feature = "images"))]
@@ -146,7 +148,16 @@ impl Filter {
             Self::Crypt => Ok(FilterResult::from_data(data.to_vec())),
         };
 
-        crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
+        #[cfg(feature = "images")]
+        {
+            *cut |= codec_cut;
+        }
+        let canceled = crate::cancel::check(control).is_none();
+        // Craft patch (cut images): a failed filter cannot clear a cut in its input.
+        *cut |= input_cut && (canceled || res.is_err());
+        if canceled {
+            return Err(DecodeFailure::StreamDecode);
+        }
         if res.is_err() {
             warn!("failed to apply filter {}", self.debug_name());
         }

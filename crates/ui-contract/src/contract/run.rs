@@ -103,7 +103,8 @@ pub(crate) struct Measuring<'a, 's> {
 }
 
 /// What differs by shape. The item step grows through the defaulted hooks at steps 4, 7, 8, 9, 11 and 17 (F6), and
-/// the body step through `content` and `host` (F5).
+/// the body step through `content` and `host` (F5). The methods that reach the component are `#[inline(never)]`, so crates
+/// that show the same component can share them (see `typed`).
 pub(crate) trait ShapeHooks<C: Component> {
     fn shape(&self) -> ShapeKind;
 
@@ -143,12 +144,14 @@ pub(crate) trait ShapeHooks<C: Component> {
 
     /// Whether the root takes all the width the flow offers: in a content-sized column it then counts at its
     /// measured width and never sets the column's.
+    #[inline(never)]
     fn fills_width(&self, comp: &C) -> bool {
         comp.fills() == Some(craft_behavior::Axis::X)
     }
 
     /// Whether the root, shown in flow, fills its width and the body around it gives it that width: a container that
     /// fills takes its content's width in a body sized from its content. `place` is as in `sized`.
+    #[inline(never)]
     fn takes_given_width(&self, comp: &C, _place: &Env) -> bool {
         self.fills_width(comp)
     }
@@ -175,6 +178,7 @@ pub(crate) trait ShapeHooks<C: Component> {
 
     /// Whether the root fills the width alone: a root that fills both axes takes the room of a `Content` grid column
     /// and sets its width.
+    #[inline(never)]
     fn fills_width_only(&self, comp: &C) -> bool {
         comp.fills() == Some(craft_behavior::Axis::X)
     }
@@ -334,6 +338,7 @@ impl<C: Component> ShapeHooks<C> for LeafHooks {
 
     fn content(&mut self, _: &mut C, _: &mut Ui, _: &Env, _: &mut Cx<'_, C>, _: &AppValues) {}
 
+    #[inline(never)]
     fn read(&mut self, _: &mut C, stage: &mut MemoryStage, id: Id, _: &Env) {
         if let Some(scope) = self.scope.filter(|_| !stage.is_peek()) {
             commands::register_instance(stage.ctx(), scope, id);
@@ -344,11 +349,13 @@ impl<C: Component> ShapeHooks<C> for LeafHooks {
         self.scope
     }
 
+    #[inline(never)]
     fn focus(&self, comp: &C) -> Option<crate::runtime::focus::FocusPolicy> {
         let scope = comp.focus_scope();
         (scope != crate::runtime::focus::FocusPolicy::NONE).then_some(scope)
     }
 
+    #[inline(never)]
     fn sized(&self, comp: &C, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2 {
         use craft_behavior::Axis;
         let room = crate::layout::leaf_fill_room(ui, place);
@@ -470,6 +477,7 @@ fn blank_core<'a>(
         editor: None,
         editor_inputs: Vec::new(),
         text_invalid: false,
+        text_misread: false,
         text_unparsed: None,
         text_takes_pointer: false,
         grid: crate::runtime::access::GridPlace::default(),
@@ -2332,14 +2340,19 @@ fn measure_step(
         ShowAt::Flow => !steps::guard(size, shape, facts.caret()),
     };
     if inert && size != Vec2::ZERO {
-        let now = crate::runtime::frame::clock(ctx);
-        let log = stage.shown::<SizeLog>(sub(id, "size_log"));
-        if now - log.0 >= 1.0 || log.0 > now {
-            log.0 = now;
-            log::debug!("{} measured the size {size:?} and shows nothing", facts.name);
-        }
+        log_shows_nothing(begun, size, stage);
     }
     Sizes { room, measured, uncapped, size, inert, dropped }
+}
+
+/// Logs, at most once a second, that a component measured a size and shows nothing.
+fn log_shows_nothing(begun: &Begun, size: Vec2, stage: &mut MemoryStage) {
+    let now = crate::runtime::frame::clock(&begun.ctx);
+    let log = stage.shown::<SizeLog>(sub(begun.id, "size_log"));
+    if now - log.0 >= 1.0 || log.0 > now {
+        log.0 = now;
+        log::debug!("{} measured the size {size:?} and shows nothing", begun.facts.name);
+    }
 }
 
 /// Steps 6 to 17 under the run's one `CxCore`, which this frame owns: a sizing child that recurses inside step 5

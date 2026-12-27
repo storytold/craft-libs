@@ -228,7 +228,7 @@ impl FontClass {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FontPreviewSize {
-    /// No sample in the rows.
+    /// No sample and no format badge in the rows.
     None,
     /// A small sample.
     Small,
@@ -1037,6 +1037,13 @@ struct Typing {
     rows_width: Option<f32>,
     /// The fixed menu controls and a usable minimum list height measured on the last shown pass.
     popup_floor: Option<egui::Vec2>,
+    /// The open list no longer brings the current row into view: its height stands, or a search began. False while it
+    /// is closed.
+    current_shown: bool,
+    /// How high the list was in the last pass that brought the current row into view.
+    list_height: f32,
+    /// The stamp of the search results whose first row was brought into view. None without a query.
+    search_shown: Option<u64>,
     /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
     expanded: Arc<Vec<String>>,
@@ -1256,8 +1263,8 @@ pub trait FontPickerStore {
 /// family and selects the name, whereas in `Plain` only a click that focuses the field selects the name without opening
 /// the list (subsequent clicks place the caret), unless [`NameClick::OpensList`] opens it there too. The chevron and Alt+Down open the list on every family, and Alt+Up
 /// closes it. Rows: a star, the
-/// family name in the interface face, the sample text (the preview text, else "Sample") in the family's own face at the
-/// preview size and the class mark.
+/// family name in the interface face, the sample text (the chosen one of `sample_texts`, the first while none is chosen,
+/// or "Sample" without any) in the family's own face at the preview size and the class mark.
 /// Recent families form a group at the top. Up, Down and Page keys move the keyboard row, which previews, Enter or a
 /// click on a row picks it, Enter on a typed name that is a family picks that family, Escape closes the list and
 /// restores the field, and Tab picks the keyboard row and moves on. While an input method composes, Enter, Escape
@@ -1286,11 +1293,12 @@ pub struct FontPicker<'a> {
     rested: Option<String>,
     preview: Preview<String>,
     preview_style: Option<String>,
-    /// The preview banner's text and every row's sample (the sample word when not given).
+    /// The preview banner's text. When not given, the library list's banner shows the sample word and the plain list has
+    /// no banner. The rows do not show it.
     #[prop]
     preview_text: Option<&'a str>,
     /// The sample texts the Sample Text dropdown offers, beside the preview size in the `Chips` layout; the chosen one
-    /// takes the place of `preview_text`. Empty: no dropdown.
+    /// shows in every row and takes the place of `preview_text` in the banner. Empty: no dropdown.
     #[prop]
     sample_texts: &'a [SampleText<'a>],
     /// Families the host can fetch but that are not installed, listed with the served mark.
