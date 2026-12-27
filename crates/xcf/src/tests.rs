@@ -425,6 +425,7 @@ fn corrupted_files_never_panic() {
                 b[i] ^= (state >> 24) as u8 | 1;
             }
             let _ = read_all(&b);
+            let _ = Xcf::parse_salvaging_attachments(&b, &|| true);
         }
     }
 }

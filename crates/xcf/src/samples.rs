@@ -285,7 +285,7 @@ impl<'a> Xcf<'a> {
         if !keep_going() {
             return Err(Error::Cancelled);
         }
-        let layer = self.image.layers.get(index).ok_or_else(|| invalid("no such layer"))?;
+        let layer = self.drawable_layer(index)?;
         if layer.hierarchy == 0 {
             return Ok(None);
         }
@@ -321,7 +321,7 @@ impl<'a> Xcf<'a> {
         if !keep_going() {
             return Err(Error::Cancelled);
         }
-        let layer = self.image.layers.get(index).ok_or_else(|| invalid("no such layer"))?;
+        let layer = self.drawable_layer(index)?;
         if layer.mask == 0 {
             return Ok(None);
         }

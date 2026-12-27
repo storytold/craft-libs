@@ -46,6 +46,12 @@ is not decided here. There is no writer, layer-effect evaluator or native text l
   the image header. Masks, channels and floating selections set `transfer_is_assumed`.
   In RGB and indexed images, a gray-alpha layer must be the first layer and
   point to a channel or another layer's mask as its floating attachment.
+  For partial recovery, call `Xcf::parse_salvaging_attachments` and check
+  `unresolved_floating_layers()` for zero-based indices. The recovery path
+  checks same-model floating targets too. Affected layers keep their floating
+  flag and bounded raw properties. Their pixel and mask reads fail before
+  spending pixel budget. Other layers remain readable. Truncated record
+  framing still fails parsing. The default parser has no recovery mode.
   Matching a pointer alone does not establish the transfer curve.
   Only `Xcf::parse_with_source_precision` accepts version 12 code 675
   (perceptual float). Use `source_precision().transfer` for colour interpretation.

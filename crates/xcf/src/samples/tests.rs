@@ -2933,3 +2933,121 @@ fn a_failed_outer_visit_keeps_the_successful_nested_name_and_both_pixel_charges(
     assert_eq!(channel.name, "Selection");
     assert_eq!(reader.meta_budget.get(), 0);
 }
+
+fn salvage_fixture(version: u32, case: &str) -> (W, usize, usize) {
+    use crate::tests::{TestImage, TestLayer};
+    let width = if version >= 11 { 8 } else { 4 };
+    let mut image = TestImage::rgb8(1, 1);
+    image.version = version;
+    let mut first = TestLayer::rgba("Floating", 1, 1, vec![64, 192]);
+    first.kind = 3;
+    let len = match case {
+        "short" => width - 1,
+        "long" => width + 1,
+        _ => width,
+    };
+    first.props.push((5, vec![0; len]));
+    if matches!(case, "duplicate" | "conflict") {
+        first.props.push((5, vec![0; width]));
+    }
+    if case == "own-mask" {
+        first.mask = Some(vec![45]);
+    }
+    image.layers.push(first);
+    let mut healthy = TestLayer::rgba("Healthy", 1, 1, vec![255; 4]);
+    healthy.mask = Some(vec![73]);
+    image.layers.push(healthy);
+    image.channels.push(("Saved", vec![55], false));
+    let mut file = W { out: image.write(), wide: version >= 11 };
+    let slots = floating_slots(&file);
+    let slot = slots.payload;
+    match case {
+        "past-end" => file.out[slot..slot + width].fill(255),
+        "unknown" => file.patch(slot, 1),
+        "ordinary-layer" => file.patch(slot, slots.owner),
+        "valid" | "own-mask" => file.patch(slot, slots.mask),
+        "duplicate" | "conflict" => {
+            file.patch(slot, slots.mask);
+            file.patch(slot + width + 8, if case == "duplicate" { slots.mask } else { slots.channel });
+        }
+        _ => {}
+    }
+    (file, slot, len)
+}
+
+#[test]
+fn salvage_preserves_metadata_and_reserves_pixels_for_healthy_layers() {
+    use crate::records::{Budget, Limits};
+    for version in [10, 26] {
+        for case in ["null", "past-end", "unknown", "ordinary-layer", "short", "long", "duplicate", "conflict", "own-mask", "valid"] {
+            let (file, slot, len) = salvage_fixture(version, case);
+            let bytes = &file.out;
+            let reader = Xcf::parse_salvaging_attachments(bytes, GO).unwrap();
+            if case == "valid" {
+                let strict = Xcf::parse(bytes).unwrap();
+                assert_eq!(strict.image(), reader.image());
+                assert!(reader.unresolved_floating_layers().is_empty());
+                let info = reader.visit_layer_tiles(0, SampleOptions::default(), &mut 2, GO, |_| Ok(())).unwrap().unwrap();
+                assert!(info.transfer_is_assumed);
+                continue;
+            }
+            assert!(Xcf::parse(bytes).is_err(), "{case}");
+            assert_eq!(reader.unresolved_floating_layers(), &[0], "{case}");
+            assert!(reader.image().layers[0].floating_selection);
+            let limited = reader.layer_properties(0, Limits::default(), &mut Budget::new(0, 0), GO).unwrap();
+            assert!(limited.stopped.is_some() && limited.records.is_empty());
+            let props = reader.layer_properties(0, Limits::default(), &mut Budget::default(), GO).unwrap();
+            let raw: Vec<_> = props.records.iter().filter(|p| p.kind == 5).map(|p| p.payload).collect();
+            assert_eq!(raw[0], &bytes[slot..slot + len]);
+            assert_eq!(raw.len(), if matches!(case, "duplicate" | "conflict") { 2 } else { 1 });
+            let metadata = reader.meta_budget.get();
+            let mut budget = 25;
+            assert!(reader.layer_pixels(0, &mut budget, GO).is_err());
+            assert!(reader.layer_mask(0, &mut budget, GO).is_err());
+            assert!(reader.visit_layer_tiles(0, SampleOptions::default(), &mut budget, GO, |_| panic!("damaged layer")).is_err());
+            assert!(reader.visit_layer_mask_tiles(0, SampleOptions::default(), &mut budget, GO, |_| panic!("damaged mask")).is_err());
+            assert_eq!(budget, 25);
+            assert_eq!(reader.meta_budget.get(), metadata);
+            assert_eq!(reader.image().layers[1].name, "Healthy");
+            assert_eq!(reader.layer_pixels(1, &mut budget, GO).unwrap().unwrap().data, [1.0; 4]);
+            assert_eq!(reader.layer_mask(1, &mut budget, GO).unwrap().unwrap().1.data, [73.0 / 255.0]);
+            reader
+                .visit_layer_tiles(1, SampleOptions::default(), &mut budget, GO, |tile| {
+                    assert_eq!(tile.data, [255; 4]);
+                    Ok(())
+                })
+                .unwrap()
+                .unwrap();
+            reader
+                .visit_layer_mask_tiles(1, SampleOptions::default(), &mut budget, GO, |tile| {
+                    assert_eq!(tile.data, [73]);
+                    Ok(())
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(budget, 0);
+            assert!(Xcf::parse_salvaging_attachments(&bytes[..slot + len - 1], GO).is_err());
+            assert!(matches!(Xcf::parse_salvaging_attachments(bytes, &|| false), Err(Error::Cancelled)));
+        }
+    }
+}
+
+#[test]
+fn salvage_reports_multiple_unresolved_layers_in_file_order() {
+    use crate::tests::{TestImage, TestLayer};
+    let mut image = TestImage::rgb8(1, 1);
+    image.version = 26;
+    for name in ["First", "Second"] {
+        let mut layer = TestLayer::rgba(name, 1, 1, vec![255; 4]);
+        layer.props.push((5, vec![0; 8]));
+        image.layers.push(layer);
+    }
+    let bytes = image.write();
+    let reader = Xcf::parse_salvaging_attachments(&bytes, GO).unwrap();
+    assert_eq!(reader.unresolved_floating_layers(), &[0, 1]);
+    let mut budget = 32;
+    for index in 0..2 {
+        assert!(reader.layer_pixels(index, &mut budget, GO).is_err());
+    }
+    assert_eq!(budget, 32);
+}
