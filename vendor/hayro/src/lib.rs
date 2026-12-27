@@ -1313,6 +1313,15 @@ mod skipped_image_tests {
             let (_, warnings) = render_page(&content, "/XObject << /Im0 5 0 R >>", vec![gray(WIDE, BLACK, "")]);
             assert!(warnings.is_empty(), "{cm}: {warnings:?}");
         }
+        // A slanted line across the page. Dividing its matrix by three rows rounds, which leaves
+        // the axes not quite parallel.
+        let dict = format!(
+            "/Type /XObject /Subtype /Image /Width {WIDE} /Height 3 /ColorSpace /DeviceGray /BitsPerComponent 8"
+        );
+        let image = stream(&dict, &vec![BLACK; WIDE * 3]);
+        let content = "655360 458752 1310720 917504 0 0 cm /Im0 Do";
+        let (_, warnings) = render_page(content, "/XObject << /Im0 5 0 R >>", vec![image]);
+        assert!(warnings.is_empty(), "slanted line: {warnings:?}");
     }
 
     /// A half-opaque black image over a red rectangle, both in a knockout group on a white page:
