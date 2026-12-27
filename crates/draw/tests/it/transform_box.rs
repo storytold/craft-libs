@@ -2059,6 +2059,32 @@ fn a_lines_side_handle_reports_its_drag_for_the_host_to_commit() {
     }
 }
 
+/// A side drag that began still reports its release when the host takes the side handles away mid-drag.
+#[trial]
+fn a_side_drag_ends_when_the_host_removes_the_side_handles() {
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    let middle = from.midpoint(to);
+    let across = kurbo_vec(12.0, 18.0);
+    let handle = middle - across;
+    let look = LineLook::new(from, to).ends(LineEnds::Free);
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.reference_point = false;
+        config.zone = RotateZone::Band;
+        config.line = Some(look.with_sides(Some([handle, middle + across])));
+    });
+    let (start, end) = (h.screen(handle), h.screen(handle + kurbo_vec(5.0, 9.0)));
+    frame(&mut h, vec![pointer::moved(start)]);
+    frame(&mut h, vec![pointer::press(start)]);
+    frame(&mut h, vec![pointer::moved(start + (end - start) * 0.5)]);
+    frame(&mut h, vec![pointer::moved(end)]);
+    h.config.borrow_mut().line = Some(look);
+    frame(&mut h, vec![pointer::release(end)]);
+    frame(&mut h, Vec::new());
+    let phases: Vec<GesturePhase> = h.host.borrow().line_sides.iter().map(|drag| drag.phase).collect();
+    assert_eq!(phases.first(), Some(&GesturePhase::Begin), "{phases:?}");
+    assert_eq!(phases.last(), Some(&GesturePhase::Commit), "the release still reports: {phases:?}");
+}
+
 /// The reference point snaps to the turned box's nine points and to nothing else, with the canvas's snapping on or
 /// off: 2 units off the guide at 160 it stays put.
 #[trial]

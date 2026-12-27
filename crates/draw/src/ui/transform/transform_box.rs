@@ -719,11 +719,14 @@ struct EndGrip {
     /// From the press to the control, in document units: it keeps it, so a press off its point does not jump.
     offset: DocVec,
     began: bool,
+    /// Where the control was at the press or at the last report: the place a cancel reports once the host no longer
+    /// shows the control.
+    at: Point,
 }
 
 impl Default for EndGrip {
     fn default() -> Self {
-        EndGrip { grip: LineGrip::End(LineEnd::From), offset: DocVec::ZERO, began: false }
+        EndGrip { grip: LineGrip::End(LineEnd::From), offset: DocVec::ZERO, began: false, at: Point::ZERO }
     }
 }
 
@@ -1619,20 +1622,33 @@ impl<'a> TransformBox<'a> {
     /// (`Begin` with its first position once the press passes the slop, `Update`, `Commit` on the release, `Cancel`
     /// when the press is cancelled) with its point snapped through the canvas's snap, and leaves the box's value
     /// alone: the host changes the line. A click moves nothing.
-    fn run_line_grips(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, line: &LineLook) {
+    ///
+    /// A press that already began runs to its release or cancel when the line no longer has its control (the host
+    /// took the side handles away, or the line) or the box has become `read_only`; `read_only` only refuses a new
+    /// press and the cursor.
+    fn run_line_grips(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, line: Option<&LineLook>, read_only: bool) {
         let snap = canvas_snap(&cx.env);
         let mut held: Option<EndGrip> = *cx.press_slot::<EndGrip>();
-        for (control, at) in line.grips() {
+        let mut grips: Vec<(LineGrip, Point)> = line.into_iter().flat_map(LineLook::grips).collect();
+        if let Some(grip) = held
+            && !grips.iter().any(|(control, _)| *control == grip.grip)
+        {
+            // The open press reads on after its control stops being declared.
+            grips.push((grip.grip, grip.at));
+        }
+        for (control, at) in grips {
             let Some(result) = cx.part_if_declared(control.part()) else { continue };
             let (press, hovered) = (result.press, result.hovered);
             let mods = self.mods.unwrap_or(press.mods);
-            if hovered && held.is_none() {
+            if hovered && held.is_none() && !read_only {
                 cx.cursor(Cursor::System(CursorIcon::Move), CursorPriority::Part);
             }
             let ours = held.filter(|grip| grip.grip == control);
             let (phase, pos, grip) = match (press.phase, ours) {
                 (PressPhase::Down { start, .. }, _) if start.button == PointerButton::Primary => {
-                    held = Some(EndGrip { grip: control, offset: at - space.view.to_doc(start.origin), began: false });
+                    if !read_only {
+                        held = Some(EndGrip { grip: control, offset: at - space.view.to_doc(start.origin), began: false, at });
+                    }
                     continue;
                 }
                 (PressPhase::DragStart { pos, .. }, Some(grip)) => (GesturePhase::Begin, pos, grip),
@@ -1660,7 +1676,7 @@ impl<'a> TransformBox<'a> {
             };
             self.report.snapped = lines;
             self.report.line_grip(control, phase, to, mods);
-            held = (phase != GesturePhase::Commit).then_some(EndGrip { began: true, ..grip });
+            held = (phase != GesturePhase::Commit).then_some(EndGrip { began: true, at: to, ..grip });
             cx.cursor(Cursor::System(CursorIcon::Move), CursorPriority::Drag);
         }
         *cx.press_slot::<EndGrip>() = held;
@@ -2334,9 +2350,12 @@ impl Component for TransformBox<'_> {
         if self.report.at_press.is_none() {
             self.report.at_press = cx.press_slot::<AtPress>().clone();
         }
-        // These drags go to the host, past the box's value, so a read-only box takes none.
-        if let Some(line) = self.line.filter(|_| !cx.resolved.read_only) {
-            self.run_line_grips(cx, &space, &line);
+        // These drags go to the host, past the box's value, so a read-only box takes no new one; one already begun
+        // still reports its release or cancel.
+        if self.line.is_some() || cx.press_slot::<EndGrip>().is_some() {
+            let read_only = cx.resolved.read_only;
+            let line = self.line;
+            self.run_line_grips(cx, &space, line.as_ref(), read_only);
         }
         self.pivot_held = cx.press_slot::<Grip>().is_some_and(|grip| grip.part == BoxPart::Pivot);
         self.dragging = cx.press_slot::<Grip>().is_some_and(|grip| grip.began);
