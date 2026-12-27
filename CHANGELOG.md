@@ -4,6 +4,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-catalog: a font whose read failed is read again by the next scan
+
+- A font file that opens but that the system then fails to read, as a network drive can for a moment, is read again by
+  each rescan until a read is whole. It stayed out of the catalog, or without some of its faces, until the file itself
+  changed. The faces read so far stay listed, and a rescan that reads no more leaves `Catalog::generation` as it is.
+- The same goes for a Mac suitcase font whose resource fork can't be looked at, or ends before the size it had when it
+  was opened. Loading a face of such a fork is a `FontFileError::Io`. It gave the fonts of the part that was read.
+- `Catalog::changes_since` lists a family as changed when a later read of the same file gives what an unread table left
+  out, such as the embedding permissions or the code pages.
+- `Catalog::add_file` returns `FontFileError::Io` for a file that can't be opened or not read whole. It returned
+  `FontFileError::NotAFont`, or added the faces of the part it could read. An app that tells the two apart can offer to
+  try again.
+- A file added with `add_file` and saved again since keeps its faces while the system fails to read a part of it. It lost
+  the faces of that part, and no later scan read them.
+- A family that `Catalog::load_family` loaded without a face whose file couldn't be read loads again after the next
+  rescan. It stayed without that face until a rescan found a change.
+
 ### craft-draw: a transform box left at a width of 0 opens again after an undo and in other fields
 
 - A `TransformRow` that a W or H of 0 left in `TransformFields` carries the open box, and so does each undo step of a
@@ -336,6 +353,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   returned no error.
 - A `texture_file` for a point cloud without a UV for every point is an error, as it is for faces. An app that writes
   such a cloud passes `None`.
+
+### craft-ui-panels: the empty tab row has the tab menu
+
+- With `DockConfig::tab_context_menu`, a right click on the empty room of a docked group's tab row, right of the last tab,
+  opens the shown tab's menu. It opened nothing.
 
 ### craft-dxf: a table style keeps its true colors
 
@@ -1910,6 +1932,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A bar takes its lane and takes presses only along an axis whose content overflows. The horizontal bar of a body
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
+
+### craft-draw: a click outside the artboards hands over to the app's move tool
+
+- Under `ArtboardRules::move_by_label`, a click of the `ArtboardTool` outside the boards reports the new
+  `ArtboardEvent::HandOffClick`, with the clicked point and the modifiers. It used to report nothing. While a board is
+  being placed the click still places it, and a drag still draws.
 
 ### craft-draw: Delete Anchor's ⌥ drag from an anchor copies its subpath
 

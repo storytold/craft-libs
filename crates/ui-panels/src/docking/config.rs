@@ -159,6 +159,7 @@ pub struct DockConfig {
     /// Close rows `close_menu_items` shows, the Minimize row `group_order_items` shows, a separator, and the column's
     /// Collapse to Icons and Auto-Collapse Iconic Panels rows, with the host's [`tab_rows`] rows after them.
     /// A tab group in a row under the canvas gets the same menu without Collapse to Icons.
+    /// A right click on the empty room of the group's tab row, right of the last tab, opens the shown tab's menu.
     /// The menu of a collapsed column's icon, docked or in a floating window, gets the host's `tab_rows` rows after its
     /// own too. The panel menu button keeps the full menu either way; accordion sections and
     /// the shown tab of an iconic flyout keep the panel menu on a right click. The flyout's tabs behind the shown one get
