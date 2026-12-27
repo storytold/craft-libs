@@ -90,6 +90,17 @@ fn a_damaged_sequence_is_an_error_not_a_panic() {
     assert!(matches!(read_metadata(&empty), Err(Error::Unsupported(_))));
     #[cfg(feature = "metadata")]
     assert_eq!(crate::items::read(&empty), read_metadata(&empty));
+    // An entry past the number a table declares is none of the track's: the third chunk, the first
+    // run of chunks, the first sample entry.
+    let fifth = build_sequence(&SequenceSpec { first_sync: Some(5), ..sequence() });
+    assert!(decode(&fifth, &options).is_ok());
+    for (table, declared) in [(b"stco", 2), (b"stsc", 0), (b"stsd", 0)] {
+        let mut fewer = fifth.clone();
+        let count = fewer.windows(4).position(|w| w == table).unwrap() + 8;
+        fewer[count..count + 4].copy_from_slice(&u32::to_be_bytes(declared));
+        assert!(decode(&fewer, &options).is_err(), "{}", String::from_utf8_lossy(table));
+        assert!(probe(&fewer).is_err(), "{}", String::from_utf8_lossy(table));
+    }
     // Tables that claim far more samples than they hold, all of one size.
     let at = bytes.windows(4).position(|w| w == b"stsz").unwrap() + 8;
     let runs = bytes.windows(4).position(|w| w == b"stsc").unwrap() + 16;

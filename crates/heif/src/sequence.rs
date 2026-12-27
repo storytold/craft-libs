@@ -66,10 +66,20 @@ fn be32(b: &[u8], at: usize) -> Option<u32> {
     b.get(at..)?.first_chunk().map(|b| u32::from_be_bytes(*b))
 }
 
-/// The `n`th entry, of `len` bytes, of a table that starts at `from`.
+/// The `n`th entry, of `len` bytes, of a table that starts at `from`, right after the number of its
+/// entries. What a damaged table holds past that number is none of them.
 fn entry(table: &[u8], from: usize, len: usize, n: usize) -> Option<&[u8]> {
+    if n >= be32(table, from.checked_sub(4)?)? as usize {
+        return None;
+    }
     let at = n.checked_mul(len)?.checked_add(from)?;
     table.get(at..at.checked_add(len)?)
+}
+
+/// The sample entries that `stsd` declares, up to the first damaged one.
+fn sample_entries(stsd: &[u8]) -> impl Iterator<Item = BoxHeader<'_>> {
+    let declared = be32(stsd, 4).unwrap_or(0) as usize;
+    BoxIter::new(stsd.get(8..).unwrap_or_default()).map_while(Result::ok).take(declared)
 }
 
 /// A track of HEVC pictures.
@@ -77,7 +87,7 @@ struct Track<'a> {
     /// Quarter turns counter-clockwise, as `irot` has them, from the track's matrix.
     turns: u8,
     samples: BoxHeader<'a>,
-    /// The sample entries: `stsd` past its count.
+    /// `stsd`, the sample entries.
     entries: &'a [u8],
 }
 
@@ -90,8 +100,8 @@ impl<'a> Track<'a> {
             return None;
         }
         let samples = child(&child(&media, b"minf")?, b"stbl")?;
-        let entries = child(&samples, b"stsd")?.payload.get(8..)?;
-        let first = BoxIter::new(entries).next()?.ok()?;
+        let entries = child(&samples, b"stsd")?.payload;
+        let first = sample_entries(entries).next()?;
         (first.is(b"hvc1") || first.is(b"hev1")).then_some(())?;
         Some(Track { turns: child(track, b"tkhd").map_or(0, |b| quarter_turns(b.payload)), samples, entries })
     }
@@ -158,7 +168,7 @@ impl<'a> Track<'a> {
         let (start, len, description) = self.first_picture().ok_or_else(bad)?;
         let start = usize::try_from(start).map_err(|_| bad())?;
         let data = file.get(start..start.checked_add(len as usize).ok_or_else(bad)?).ok_or_else(bad)?;
-        let sample_entry = BoxIter::new(self.entries).map_while(Result::ok).nth(description).ok_or_else(bad)?;
+        let sample_entry = sample_entries(self.entries).nth(description).ok_or_else(bad)?;
         let (width, height) = be16(sample_entry.payload, 24).zip(be16(sample_entry.payload, 26)).ok_or_else(bad)?;
         let boxes = || BoxIter::new(sample_entry.payload.get(VISUAL_ENTRY..).unwrap_or_default()).map_while(Result::ok);
 
