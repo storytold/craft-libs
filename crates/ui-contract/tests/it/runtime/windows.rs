@@ -9680,6 +9680,27 @@ fn a_size_refused_before_a_limit_is_forgotten_after_the_limit_resized_the_window
     }
 }
 
+/// A limit can resize a focused window by less than counts as a resize. The size sent before the limit, which the window
+/// refused, still has only half a second to come. The limit's small step does not add to a later one by the user.
+#[trial]
+fn a_size_refused_before_a_limit_is_forgotten_after_a_limit_that_hardly_resizes_the_window() {
+    // The size the window reports last, and when.
+    for (size, time, stays) in [(200.0, 1.7, true), (200.0, 1.9, false), (299.6, 1.9, true)] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(200.0))));
+        over.own_pass(1.1, 0.0, 300.0);
+        over.raise();
+        over.main_pass(Some(ViewportCommand::MaxInnerSize(Vec2::splat(299.8))));
+        over.own_pass(1.3, 0.0, 299.8);
+        assert_eq!(over.front(), Some(over.raised), "resized by the limit");
+        over.own_pass(time, 0.0, size);
+        let expected = if stays { over.raised } else { over.focused };
+        assert_eq!(over.front(), Some(expected), "at {size} at {time} seconds");
+    }
+}
+
 /// A focused window shown inside a deferred window's pass comes in front of a window raised before that pass when the user
 /// moves it, also before the main window's next pass. A window raised in that pass stays in front.
 #[trial]

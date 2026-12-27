@@ -12,7 +12,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   move the window without resizing it. So does a corner after the user began to resize the window from an edge that
   leaves its corner in place. A window raised in between stays in front.
 - A size limit sent while an earlier size is on its way also counts as the app's when it resizes the window from the size
-  it has. The earlier size then has half a second more to arrive.
+  it has. The earlier size then has half a second more to arrive, also when the limit resizes the window by less than
+  half a unit.
 - An app that sends a window the same place in every frame no longer keeps a size it sent before on its way, so a
   resize by the user to that size puts the window in front. Apps change nothing.
 

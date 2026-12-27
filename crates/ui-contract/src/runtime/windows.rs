@@ -358,8 +358,7 @@ impl FocusedAt {
 
     /// Whether the corner and size stayed or reached a sent place, with at least one reaching a sent place.
     /// Drops each reached place and those sent before it. After any other move or resize, at `at` seconds, a corner or size
-    /// that stayed can still come to the places it was sent to, for [`SentPlaces::SETTLE_WAIT`]. Once the size is the one a
-    /// limit gives a window that refused another, those sent before the limit have that long too.
+    /// that stayed can still come to the places it was sent to, for [`SentPlaces::SETTLE_WAIT`].
     fn follows(self, before: Self, sent: &mut SentPlaces, at: f64) -> bool {
         let near = |by: Vec2| by.abs().max_elem() <= Self::SLACK;
         let corner_by = match self.corner.zip(before.corner) {
@@ -380,15 +379,11 @@ impl FocusedAt {
         let corner_stayed = near(corner_by);
         let corner_follows = corner_stayed || to_corner.is_some() || (to_size.is_some() && foot_stayed);
         let follows = corner_follows && (size_stayed || to_size.is_some()) && (to_corner.is_some() || to_size.is_some());
-        let until = at + SentPlaces::SETTLE_WAIT;
         if follows {
-            let limited_in = to_size.map(|at| &sent.sizes[at]).filter(|size| size.if_refused).map(|size| size.sent_in);
             sent.corners.drain(..to_corner.map_or(0, |at| at + 1));
             sent.sizes.drain(..to_size.map_or(0, |at| at + 1));
-            if let Some(limited_in) = limited_in {
-                Sent::wait_until(sent.sizes.iter_mut().filter(|size| size.sent_in <= limited_in), until);
-            }
         } else {
+            let until = at + SentPlaces::SETTLE_WAIT;
             Sent::after_user(&mut sent.corners, corner_stayed, to_corner, until);
             Sent::after_user(&mut sent.sizes, size_stayed, to_size, until);
         }
@@ -447,6 +442,13 @@ impl<T> Sent<T> {
     }
 }
 
+impl Sent<[Vec2; 2]> {
+    /// Whether it is the size a limit gives a window that refused another, and a window at `place` has it.
+    fn is_limit_reached(&self, place: FocusedAt) -> bool {
+        self.if_refused && self.to.iter().any(|size| place.has_size(*size, FocusedAt::SLACK))
+    }
+}
+
 /// Where the app sent a window that has not come there yet, oldest first, in units of the desktop the app's windows share.
 #[derive(Default)]
 struct SentPlaces {
@@ -493,6 +495,16 @@ impl SentPlaces {
         self.sizes.insert(self.sizes.len().saturating_sub(1), sent);
         self.sizes.drain(..self.sizes.len().saturating_sub(Self::MOST));
         self.at_last_since = None;
+    }
+
+    /// Once a window at `place` has the size a limit gives it if it refused another, gives that size and those not sent
+    /// after the limit [`SentPlaces::SETTLE_WAIT`] from `at` to come. The step to that size can be too small to count as a
+    /// resize.
+    fn wait_after_limit(&mut self, place: FocusedAt, at: f64) {
+        let limited_in = self.sizes.iter().filter(|size| size.is_limit_reached(place)).map(|size| size.sent_in).max();
+        if let Some(limited_in) = limited_in {
+            Sent::wait_until(self.sizes.iter_mut().filter(|size| size.sent_in <= limited_in), at + Self::SETTLE_WAIT);
+        }
     }
 
     fn same_sizes(one: &[Vec2; 2], other: &[Vec2; 2]) -> bool {
@@ -869,11 +881,25 @@ impl Record {
         recreated
     }
 
+    /// Drops the places the window did not come to by `now`. When that ends the wait after a limit, the window's last step
+    /// to the limit's size was the app's, also one too small to count as a resize.
+    fn expire_sent_places(&mut self, now: f64) {
+        let ended = |size: &Sent<[Vec2; 2]>| size.until.is_some_and(|until| now >= until);
+        let limited = |place: &FocusedAt| self.sent_places.sizes.iter().any(|size| ended(size) && size.is_limit_reached(*place));
+        if let Some(place) = self.own_place.filter(limited) {
+            self.counted_place = Some(place);
+        }
+        self.sent_places.expire(now);
+    }
+
     /// Records the window's latest place and counts user moves and resizes from the last measured place.
     /// Returns the remaining wait for a sent place to settle.
     fn follow_place(&mut self, now: Option<FocusedAt>, at: f64) -> Option<f64> {
+        self.expire_sent_places(at);
         self.own_place = now;
-        self.sent_places.expire(at);
+        if let Some(place) = now {
+            self.sent_places.wait_after_limit(place, at);
+        }
         if let Some((before, current)) = self.counted_place.zip(now) {
             if current.moved(before) {
                 self.counted_place = now;
@@ -900,7 +926,7 @@ impl Record {
     /// Keeps where the app sends the window at `now` seconds, in the window's points: a window that comes to lie there was
     /// not moved by the user.
     fn note_sent_places(&mut self, corners: impl IntoIterator<Item = Pos2>, sizes: impl IntoIterator<Item = viewports::SentSize>, now: f64) {
-        self.sent_places.expire(now);
+        self.expire_sent_places(now);
         self.sent_places.sendings += 1;
         // Commands that reach the window together leave it where the last of them puts it.
         let sizes_before = self.own_place.map(|place| {
