@@ -9,12 +9,12 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER,
-    THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE,
+    TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
-const RULES: [(&str, &str, &[usize]); 11] = [
+const RULES: [(&str, &str, &[usize]); 12] = [
     (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
     (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 38, 43]),
     (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
@@ -33,6 +33,7 @@ const RULES: [(&str, &str, &[usize]); 11] = [
             351, 356, 372, 383, 393, 396, 417, 436, 441,
         ],
     ),
+    (RANDOM_SEED, "random-seed.rs", &[7, 8, 9, 10, 11, 11, 18, 19, 20, 21, 27, 33, 35, 42, 43, 51, 62, 62, 63, 69, 79, 87, 96, 106, 118, 131, 140]),
 ];
 
 fn fixture(dir: &str, name: &str) -> String {
@@ -129,6 +130,14 @@ fn a_save_key_outside_tests_is_checked() {
 /// The rule and line of every finding in the file at `path`, which is not test code.
 fn hits_at(path: &str, src: &str) -> Vec<(&'static str, usize)> {
     analyze_tests(src, Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+}
+
+/// The functions in a `proptest!` are tests, also where nothing around it says so.
+#[test]
+fn a_property_outside_test_code_is_checked() {
+    let src = "pub fn key() -> u8 {\n    rand::random()\n}\n\nproptest! {\n    #[test]\n    fn t(v in 0..9) {\n        prop_assert!(accepts(v, rand::random()));\n    }\n}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), [(RANDOM_SEED, 8)]);
+    assert_eq!(hits_at("crates/x/src/lib.rs", &src.replace("proptest!", "keys!")), []);
 }
 
 const OWN: &str = "crates/font-store/src/store/own.rs";

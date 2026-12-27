@@ -64,6 +64,12 @@
 //!   After a click on another control, only `number(..)` and an assertion read it, until the test types into it again. A
 //!   read on one branch counts for a wheel before the branches, and not for a wheel on another one. A read of another
 //!   fixture does not count when the function built both fixtures in locals and drove both;
+//! - `test/random-seed`: test code that uses a generator of `rand` seeded by the system (`thread_rng()`, `rand::rng()`,
+//!   `rand::random()`, `from_entropy()`, `from_os_rng()`, `OsRng`), whose test gets other input on every run, or a
+//!   `TestRunner` with a seed or generator that `PROPTEST_RNG_SEED` does not replace: `TestRunner::deterministic()`,
+//!   `TestRunner::new_with_rng(..)`, or `rng_seed: ..` in a function that makes a runner and does not read the variable.
+//!   In `proptest!` the variable replaces the config's seed, so any config passes there. `getrandom` passes too, since the
+//!   tests use it for names of folders and sockets;
 //! - `atomic/unflushed`: a call of an atomic write of `craft_atomic` outside test code, in a function that names neither
 //!   `written_but_not_flushed` nor a helper with `unflushed` or `not_flushed` in its name. Such a write also fails when the
 //!   file is in place and only its folder could not be flushed, so its caller reports a failed save. `let _ = ..` passes,
@@ -92,6 +98,7 @@
 //! that has no reason or covers nothing.
 
 mod held_folder;
+mod random_seed;
 mod thread_spawn;
 mod ui_rules;
 mod unflushed;
@@ -148,6 +155,8 @@ pub const VISIBLE_CENTER: &str = "test/visible-center";
 pub const WINDOW_OS: &str = "test/window-os";
 /// Rule id of a wheel over a number field while another one has the focus and takes it.
 pub const WHEEL_FOCUS: &str = "test/wheel-focus";
+/// Rule id of test input that differs on every run, or that `PROPTEST_RNG_SEED` cannot reach.
+pub const RANDOM_SEED: &str = "test/random-seed";
 /// Rule id of an atomic write whose caller takes a failed folder flush for a failed write.
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
@@ -158,7 +167,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 14] = [
+const FORMS: [MarkerForm; 15] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -171,11 +180,12 @@ const FORMS: [MarkerForm; 14] = [
     MarkerForm { prefix: "test/visible-center: allow", rule: TEST_MARKER, covers: "test/visible-center finding" },
     MarkerForm { prefix: "test/window-os: allow", rule: TEST_MARKER, covers: "test/window-os finding" },
     MarkerForm { prefix: "test/wheel-focus: allow", rule: TEST_MARKER, covers: "test/wheel-focus finding" },
+    MarkerForm { prefix: "test/random-seed: allow", rule: TEST_MARKER, covers: "test/random-seed finding" },
     MarkerForm { prefix: "atomic/unflushed: allow", rule: TEST_MARKER, covers: "atomic/unflushed finding" },
     MarkerForm { prefix: "thread/spawn: allow", rule: TEST_MARKER, covers: "thread/spawn finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 14] = [
+const RULES: [&str; 15] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -188,6 +198,7 @@ const RULES: [&str; 14] = [
     VISIBLE_CENTER,
     WINDOW_OS,
     WHEEL_FOCUS,
+    RANDOM_SEED,
     UNFLUSHED,
     THREAD_SPAWN,
 ];
@@ -381,7 +392,7 @@ struct FileScan {
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
-    markers: [Vec<Marker>; 14],
+    markers: [Vec<Marker>; 15],
     functions: Vec<FunctionLines>,
     /// The functions outside test code that hold a `thread/spawn` finding, for the markers of that rule.
     spawn_functions: Vec<FunctionLines>,
@@ -423,9 +434,12 @@ impl FileScan {
             wheel_focus: ["wheel", "MouseWheel", "trackpad"].iter().any(|word| src.contains(word)).then(|| WheelFocus::of(tree)),
         };
         walk.visit_file(tree);
-        let Walk { mut findings, silent, functions, spawn_functions, bodies, window_uses, wheel_focus, .. } = walk;
+        let Walk { mut findings, silent, mut functions, spawn_functions, bodies, window_uses, wheel_focus, .. } = walk;
         findings.extend(window_uses.iter().flat_map(|uses| window_os::check(uses)));
         findings.extend(wheel_focus.into_iter().flat_map(WheelFocus::findings));
+        let (random, properties) = random_seed::check(src, tree, test > 0);
+        findings.extend(random);
+        functions.extend(properties);
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
         Self { path: path.to_owned(), findings, silent, markers, functions, spawn_functions, bodies }
     }
