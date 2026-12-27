@@ -28,6 +28,9 @@ impl Bvh {
     /// Writes the tree for [`Bvh::read_for`]: the node count and the triangle count as `u64`, each
     /// node as in [`Bvh::nodes`], then the original index of each triangle in tree order. All values
     /// are little-endian. The corners are not written.
+    ///
+    /// A tree with no triangles or only part of a mesh can be written, but [`Bvh::read_for`]
+    /// refuses it. Reading requires every triangle that [`Bvh::new`] keeps for the mesh.
     pub fn write_to(&self, out: &mut impl Write) -> io::Result<()> {
         out.write_all(&(self.nodes.len() as u64).to_le_bytes())?;
         out.write_all(&(self.order.len() as u64).to_le_bytes())?;
@@ -65,16 +68,16 @@ impl Bvh {
             .and_then(|nodes| nodes.checked_add(triangle_count.checked_mul(TRIANGLE_BYTES)?))
             .and_then(|body| body.checked_add(HEADER_BYTES));
 
-        let (corners, _) = indices.as_chunks::<3>();
-        let corners = corners.get(..MAX_BVH_TRIANGLES).unwrap_or(corners);
-        let kept = corners.iter().filter(|triangle| finite_corners(positions, triangle).is_some()).count();
-        if triangle_count != kept as u64 || kept == 0 {
-            return Err(invalid("the stored tree is for another mesh"));
-        }
-
         // A binary tree whose leaves all hold triangles has fewer than twice as many nodes as triangles.
         if node_count == 0 || node_count >= triangle_count.saturating_mul(2) || expected != Some(len) {
             return Err(invalid("the stored tree's size does not match its counts"));
+        }
+
+        let (corners, _) = indices.as_chunks::<3>();
+        let corners = corners.get(..MAX_BVH_TRIANGLES).unwrap_or(corners);
+        let kept = corners.iter().filter(|triangle| finite_corners(positions, triangle).is_some()).count();
+        if triangle_count != kept as u64 {
+            return Err(invalid("the stored tree is for another mesh"));
         }
 
         let mut nodes = reserved(node_count as usize)?;
@@ -258,6 +261,14 @@ mod tests {
         assert_eq!(read.triangles(), built.triangles());
     }
 
+    fn two_leaf_tree() -> (Bvh, Mesh) {
+        let triangle = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        let mesh = Mesh { positions: triangle.to_vec(), indices: vec![0, 1, 2, 0, 1, 2], ..Mesh::default() };
+        let leaf = Node { lo: Vec3A::ZERO, hi: Vec3A::new(1.0, 1.0, 0.0), first: 0, count: 1 };
+        let nodes = vec![Node { first: 1, count: 0, ..leaf }, leaf, Node { first: 1, ..leaf }];
+        (Bvh { nodes, tris: vec![triangle; 2], order: vec![0, 1] }, mesh)
+    }
+
     #[test]
     fn a_stored_tree_reads_back_as_it_was_built() {
         let mesh = primitives::material_ball().unwrap();
@@ -278,11 +289,39 @@ mod tests {
     }
 
     #[test]
+    fn writing_returns_the_error_from_a_stream_that_fails_partway() {
+        struct LimitedWriter(usize);
+
+        impl Write for LimitedWriter {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.0 == 0 {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "test stream closed"));
+                }
+                let written = self.0.min(bytes.len());
+                self.0 -= written;
+                Ok(written)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (bvh, _) = two_leaf_tree();
+        let mut writer = LimitedWriter(node_offset(0) + 1);
+        let error = bvh.write_to(&mut writer).unwrap_err();
+        assert_eq!(writer.0, 0);
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(error.to_string(), "test stream closed");
+    }
+
+    #[test]
     fn a_stored_tree_leaves_out_the_triangles_the_build_leaves_out() {
         let mut mesh = primitives::plane(2.0, 4);
         mesh.positions[0] = Vec3::new(f32::NAN, 0.0, 0.0);
         let last = mesh.indices.len() - 1;
         mesh.indices[last] = mesh.positions.len() as u32;
+        mesh.indices.push(0);
         let built = Bvh::new(&mesh);
         assert!(built.triangles().1.len() < mesh.triangle_count());
         let mut bytes = stored(&built);
@@ -299,13 +338,25 @@ mod tests {
         let mesh = primitives::plane(2.0, 4);
         let bytes = stored(&Bvh::new(&mesh));
         assert!(refusal(&bytes[..bytes.len() - 4], &mesh).contains("size"));
-        // The length is right and the stream ends early.
-        let cut = Bvh::read_for(&mesh.positions, &mesh.indices, &mut &bytes[..bytes.len() - 4], bytes.len() as u64);
-        assert_eq!(cut.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
         // A length without room for the counts leaves what follows in the stream unread.
         let mut input = &bytes[..];
         assert!(Bvh::read_for(&mesh.positions, &mesh.indices, &mut input, HEADER_BYTES - 1).is_err());
         assert_eq!(input.len(), bytes.len());
+    }
+
+    #[test]
+    fn an_early_end_with_the_right_length_is_unexpected_eof() {
+        let (bvh, mesh) = two_leaf_tree();
+        let bytes = stored(&bvh);
+        for end in [node_offset(0) - 1, node_offset(1) - 1, bytes.len() - WORD_BYTES] {
+            let error = Bvh::read_for(&mesh.positions, &mesh.indices, &mut &bytes[..end], bvh.stored_len()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof, "stream ends at byte {end}");
+        }
+    }
+
+    #[test]
+    fn a_reservation_that_cannot_fit_returns_out_of_memory() {
+        assert_eq!(reserved::<Node>(usize::MAX).unwrap_err().kind(), io::ErrorKind::OutOfMemory);
     }
 
     #[test]
@@ -339,7 +390,7 @@ mod tests {
         let some = Bvh::try_from_triangles((0..3).map(|t| (t, mesh.tri(t as usize).unwrap().map(|i| mesh.positions[i])))).unwrap();
         assert!(refusal(&stored(&some), &mesh).contains("another mesh"));
         let empty = Mesh::default();
-        assert!(refusal(&stored(&Bvh::new(&empty)), &empty).contains("another mesh"));
+        assert!(refusal(&stored(&Bvh::new(&empty)), &empty).contains("size"));
     }
 
     #[test]
@@ -365,6 +416,21 @@ mod tests {
         let order = node_offset(nodes as usize);
         bytes.splice(order..order, [0; NODE]);
         assert!(refusal(&bytes, &mesh).contains("nothing points to"));
+    }
+
+    #[test]
+    fn overlapping_leaves_are_refused() {
+        let (mut bvh, mesh) = two_leaf_tree();
+        bvh.nodes[2].first = bvh.nodes[1].first;
+        assert_eq!(refusal(&stored(&bvh), &mesh), "the stored leaves overlap");
+    }
+
+    #[test]
+    fn a_finite_child_box_that_extends_past_its_parent_is_refused() {
+        let (mut bvh, mesh) = two_leaf_tree();
+        // The larger box still holds the same triangle.
+        bvh.nodes[1].hi += Vec3A::Z;
+        assert_eq!(refusal(&stored(&bvh), &mesh), "a stored node's bounds miss its children");
     }
 
     #[test]

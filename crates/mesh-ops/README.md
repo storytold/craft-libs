@@ -94,20 +94,21 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   leaf. It answers closest-hit, any-hit and filtered ray casts, nearest-point queries and box
   queries. `Bvh::new` takes a `Mesh`, and `Bvh::try_from_triangles` takes loose triangles with the
   index to report for each and returns `GeomError::OutOfMemory` when the tree cannot be reserved.
-  `Bvh::write_to` writes a tree to a stream, and `Bvh::read_for` reads it back for the same positions
-  and indices. It returns an error unless the tree holds every triangle that `Bvh::new` keeps
-  exactly once, inside the bounds of its nodes. `Bvh::depth` gives the number of levels, for a
-  traversal with a fixed stack.
+  `Bvh::write_to` can write a tree with no triangles or only part of a mesh. `Bvh::read_for` refuses
+  those trees. It requires every triangle that `Bvh::new` keeps for the given positions and indices
+  to appear exactly once, inside the bounds of its nodes. `Bvh::depth` gives the number of levels,
+  for a traversal with a fixed stack.
   `closest_where` and `occluded_where` pass each candidate `WideHit` with its `f64` ray parameter
   and barycentric weights to a test. They report each box they open, so a
   caller can count and stop the search. `signed_volume` tells on which side of a triangle's plane a
   point lies, with an exact sign. `plane_order` tells which of two triangles' planes a line meets
   first, exactly. Ray and triangle tests run in double precision and sum a
   value exactly when it is too close to zero for its rounding error, so the edge-function signs that decide whether the ray
-  crosses the triangle are exact and a ray nearly along a triangle keeps its hit distance. A triangle
-  that single precision shows to be missed, whatever its rounding error, is not tested further. Slab
-  intervals include a floating-point rounding margin, and subnormal intervals are
-  checked again in double precision. Nearest-point queries skip triangles with no area and find
+  crosses the triangle are exact and a ray nearly along a triangle keeps its hit distance. The `f32`
+  rejection skips the `f64` triangle test only when two edge functions have opposite signs and
+  both magnitudes exceed the `f32` error bound. Slab intervals include a rounding margin. The
+  subnormal retry in `f64` runs only when the interval ends at or ahead of the origin.
+  Nearest-point queries skip triangles with no area and find
   only points closer than the cutoff distance: a point exactly at the cutoff is left out, so a zero
   or negative cutoff finds nothing. A distance that rounds to infinity finds nothing. They decide the
   nearest triangle exactly and round the distance and barycentrics once to `f32`, comparing at
