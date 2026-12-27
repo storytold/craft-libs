@@ -4,6 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-cdr: opt-in reading of blend chains
+
+- `read` is unchanged. It returns the end objects in their usual lists and counts each blend
+  in `left_out.linked_groups` with the unsupported-objects warning.
+- Call `read_with_blends` to get the drawing and its blend chains. Each chain locates consecutive
+  objects in the drawing and gives the step count, rotation, accelerations, color settings and
+  path when available. Blends that are read are excluded from the linked group count.
+
+### craft-cdr: a bitmap whose crop outlines cancel shows nothing
+
+- `Image::clip` is a path without subpaths when the crop's outlines cancel each other by the even-odd rule. The whole
+  bitmap was shown, with the damaged warning.
+- A crop that is not kept, such as one around the whole bitmap, takes no points from the curves of the drawing.
+- Text along a path in linked groups keeps the path when the groups bring it to a size that can be used. The path was
+  checked where its own object places it.
+- Text whose path lost its transform to damage or a limit is straight, with the unsupported-objects warning. The path
+  was used without its transform.
+- A list too short for its form type is lost alone, with the damaged warning. In files other than packages of versions
+  16 and later, the objects after it in the same list were lost too.
+
 ### craft-design-lint: `test/random-seed` reports test input that differs on every run
 
 - `test-lint` reports a generator of `rand` that the system seeds in test code, and a `TestRunner` whose seed
