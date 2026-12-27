@@ -85,6 +85,34 @@ fn read_tr(v: &Value) -> Option<(Tick, Tick)> {
     Some((read_rt(v.get("start_time")?)?, read_rt(v.get("duration")?)?))
 }
 
+/// How long an OTIO item lasts: its `source_range`, else all it has (OTIO's `available_range`): a
+/// clip's media, a track's items end to end (transitions overlap them and add nothing), a stack's
+/// longest child. `None` when the document does not say.
+fn duration_of(v: &Value) -> Option<Tick> {
+    if let Some((_, duration)) = v.get("source_range").and_then(read_tr) {
+        return Some(duration);
+    }
+    let children = || v.get("children").and_then(Value::as_array).into_iter().flatten().filter_map(duration_of);
+    match schema_name(v) {
+        "Clip" => media_ref_of(v).get("available_range").and_then(read_tr).map(|r| r.1),
+        "Track" => Some(children().fold(Tick::ZERO, |sum, d| sum + d)),
+        "Stack" => children().max(),
+        _ => None,
+    }
+}
+
+/// A clip's active media reference (`Clip.2`), or its only one (`Clip.1`).
+fn media_ref_of(c: &Value) -> &Value {
+    match c.get("media_references") {
+        Some(refs) => {
+            let key = c.get("active_media_reference_key").and_then(Value::as_str).unwrap_or("DEFAULT_MEDIA");
+            refs.get(key).or_else(|| refs.as_object().and_then(|o| o.values().next()))
+        }
+        None => c.get("media_reference"),
+    }
+    .unwrap_or(&Value::Null)
+}
+
 fn schema(v: &Value) -> &str {
     v.get("OTIO_SCHEMA").and_then(Value::as_str).unwrap_or("")
 }
@@ -1051,14 +1079,7 @@ impl Imp<'_, '_, '_> {
     }
 
     fn clip(&mut self, c: &Value, kind: TrackKind, pos: Tick) -> Option<TrackItem> {
-        let mref = match c.get("media_references") {
-            Some(refs) => {
-                let key = c.get("active_media_reference_key").and_then(Value::as_str).unwrap_or("DEFAULT_MEDIA");
-                refs.get(key).or_else(|| refs.as_object().and_then(|o| o.values().next()))
-            }
-            None => c.get("media_reference"),
-        }
-        .unwrap_or(&Value::Null);
+        let mref = media_ref_of(c);
         let name = name_of(c);
         let avail = mref.get("available_range").and_then(read_tr);
         let (src_in, dur) = c.get("source_range").and_then(read_tr).or(avail)?;
@@ -1079,7 +1100,9 @@ impl Imp<'_, '_, '_> {
     }
 
     fn nested(&mut self, c: &Value, kind: TrackKind, pos: Tick) -> Option<TrackItem> {
-        let (src_in, dur) = c.get("source_range").and_then(read_tr)?;
+        // without a source_range the item shows all of the nested stack
+        let all = || duration_of(c).filter(|d| *d > Tick::ZERO).map(|d| (Tick::ZERO, d));
+        let (src_in, dur) = c.get("source_range").and_then(read_tr).or_else(all)?;
         let meta = self.meta(c);
         let key = format!("stack:{}", meta.and_then(|m| m.get("item")).and_then(Value::as_u64).map(|i| i.to_string()).unwrap_or_else(|| name_of(c)));
         let item = match self.b.find_media(&key) {

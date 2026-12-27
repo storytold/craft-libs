@@ -671,6 +671,37 @@ fn relative_target_urls_are_percent_decoded() {
     assert_eq!(media_key(p, clip.item), "/proj/media/Clip A.mov");
 }
 
+/// `source_range` is optional in OTIO: a stack nested without one shows all of its contents, so it
+/// takes its time in the track and the clips after it stay where they were.
+#[trial]
+fn a_nested_stack_without_a_source_range_plays_whole() {
+    let clip = |name: &str, range: Option<String>| {
+        let range = range.unwrap_or_else(|| "null".into());
+        let media =
+            format!(r#"{{"OTIO_SCHEMA": "ExternalReference.1", "target_url": "file:///m/{name}.mov", "available_range": {}}}"#, tr(0.0, 20.0, 24.0));
+        format!(r#"{{"OTIO_SCHEMA": "Clip.1", "name": "{name}", "source_range": {range}, "media_reference": {media}}}"#)
+    };
+    let track = |children: &[String]| {
+        format!(r#"{{"OTIO_SCHEMA": "Track.1", "kind": "Video", "source_range": null, "children": [{}]}}"#, children.join(", "))
+    };
+    let dissolve = format!(r#"{{"OTIO_SCHEMA": "Transition.1", "in_offset": {0}, "out_offset": {0}}}"#, rt(3.0, 24.0));
+    // the longer track, 48 + 20 frames (one clip as long as its media), says how long the stack is
+    let longer = track(&[clip("a", Some(tr(0.0, 48.0, 24.0))), dissolve, clip("b", None)]);
+    let shorter = track(&[clip("c", Some(tr(0.0, 10.0, 24.0)))]);
+    let nested = format!(r#"{{"OTIO_SCHEMA": "Stack.1", "name": "Scene", "source_range": null, "children": [{longer}, {shorter}]}}"#);
+    let doc = format!(
+        r#"{{"OTIO_SCHEMA": "Timeline.1", "name": "T", "tracks": {{"OTIO_SCHEMA": "Stack.1", "children": [{}]}}}}"#,
+        track(&[clip("before", Some(tr(0.0, 24.0, 24.0))), nested, clip("after", Some(tr(0.0, 24.0, 24.0)))])
+    );
+    let (imp, rep) = import(doc.as_bytes(), Format::Otio, None).unwrap();
+    assert!(!rep.has_warnings(), "{rep}");
+    let r = FrameRate::FPS_24;
+    let items = &imp.project.sequence(only_seq(&imp)).unwrap().video_tracks[0].items;
+    let got: Vec<_> = items.iter().map(|i| (i.name.as_str(), i.start, i.end())).collect();
+    assert_eq!(got, [("before", r.tick_of(0), r.tick_of(24)), ("Scene", r.tick_of(24), r.tick_of(92)), ("after", r.tick_of(92), r.tick_of(116))]);
+    assert_eq!(imp.project.sequence(items[1].item).unwrap().video_tracks.len(), 2);
+}
+
 #[trial]
 fn optional_report_limit_bounds_distinct_otio_diagnostics_without_changing_default() {
     let children: Vec<_> = (0..10).map(|i| serde_json::json!({"OTIO_SCHEMA": format!("Unsupported{i}.1")})).collect();
