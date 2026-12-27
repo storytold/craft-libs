@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
+
+- `decode`, `encode_as` and the other calls that use the worker stop it and return the "could not start" error when the
+  system can't start a thread to write its request or read its reply. They panicked, and a worker that was already being
+  sent a large file could hold the call up until it ended.
+
 ### craft-behavior, craft-draw: a Crop ratio field takes a number with a length unit
 
 - A ratio field of the Crop bar takes text such as `400 px` or `10 cm` and keeps the number as typed. Before, the entry
