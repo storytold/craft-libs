@@ -15,6 +15,8 @@ permissions:
 env:
   CRAFT_HOSTILE_DIVISOR: "8"
   PROPTEST_CASES: "64"
+  # The same property test cases on every run (docs/development.md, "Property tests").
+  PROPTEST_RNG_SEED: "1592629887"
 
 concurrency:
   group: shared-video-${{ github.ref }}
@@ -42,7 +44,7 @@ jobs:
       # Each feature on its own, so code that needs another feature fails here.
       - name: Clippy, each feature alone
         run: |
-          for f in "" dnx vp8 prores h264 hevc vp9 vp9-decode vp9-encode av1 threads; do
+          for f in "" dnx vp8 prores h264 hevc vp9 vp9-decode vp9-encode av1 mjpeg threads; do
             echo "::group::features: ${f:-none}"
             cargo clippy -p craft-video --all-targets --locked --no-default-features ${f:+--features "$f"} -- -D warnings
             echo "::endgroup::"

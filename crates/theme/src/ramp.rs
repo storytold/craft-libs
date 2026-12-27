@@ -3,7 +3,7 @@
 use super::color::{Oklch, Rgba};
 
 /// Light or dark appearance; selects the lightness curve of a ramp.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub enum Mode {
     /// Light backgrounds, dark text.
     Light,

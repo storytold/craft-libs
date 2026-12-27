@@ -1618,7 +1618,6 @@ impl<'a> LinedScript<'a> {
         let draw = ui.draw();
         let sizes = geometry.sizes;
         let muted = draw.role(|c| c.text.muted);
-        let visible = geometry.visible_rows();
         let dragged = match &self.pass.grab {
             Some(Grab::Mark { take, mark, row }) => Some((*take, *mark, *row)),
             _ => None,
@@ -1631,6 +1630,7 @@ impl<'a> LinedScript<'a> {
             }
             let (shift, group) = self.shift_of(place, geometry);
             let dy = if group { shift } else { 0.0 };
+            let visible = geometry.visible_rows_moved(dy);
             let x = column.x;
             let selected = self.selection.take == Some(span.take);
             let height = |row: usize| geometry.row_span(row).map_or(0.0, |(top, bottom)| (bottom - top).max(0.0));
@@ -1639,14 +1639,16 @@ impl<'a> LinedScript<'a> {
             } else {
                 sizes.cap.min(height(span.first)).min(height(span.last))
             };
+            // A selected candle's outline runs around the whole candle, so no line crosses it where rows meet.
+            if selected && let (Some((top, _)), Some((_, bottom))) = (geometry.row_span(span.first), geometry.row_span(span.last)) {
+                let whole = Rect::from_min_max(pos2(x - sizes.halo / 2.0, top + dy), pos2(x + sizes.halo / 2.0, bottom + dy));
+                draw.stroke_placed(&PaintShape::Rect(whole, CornerRadius::ZERO), StrokePlace::Outside, StrokeWidth::Thin, muted);
+            }
             for row in visible.start.max(span.first)..visible.end.min(span.last + 1) {
                 let Some((top, bottom)) = geometry.row_span(row) else { continue };
                 let (top, bottom) = (top + dy, bottom + dy);
                 let halo = Rect::from_min_max(pos2(x - sizes.halo / 2.0, top), pos2(x + sizes.halo / 2.0, bottom));
                 draw.fill(&PaintShape::Rect(halo, CornerRadius::ZERO), muted);
-                if selected {
-                    draw.stroke_placed(&PaintShape::Rect(halo, CornerRadius::ZERO), StrokePlace::Outside, StrokeWidth::Thin, muted);
-                }
                 let candle =
                     PaintShape::Rect(Rect::from_min_max(pos2(x - sizes.candle / 2.0, top), pos2(x + sizes.candle / 2.0, bottom)), CornerRadius::ZERO);
                 let color = take.row_colors.iter().find(|(at, _)| *at == row).map_or(take.color, |(_, color)| *color);

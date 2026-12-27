@@ -52,7 +52,7 @@ impl Default for EncodeOptions {
 }
 
 /// SDR reference white used when converting linear float input to HDR PQ, in cd/m².
-pub const HDR_REFERENCE_WHITE_NITS: f32 = 203.0;
+pub const HDR_REFERENCE_WHITE_NITS: f32 = craft_color::REFERENCE_WHITE_NITS as f32;
 
 /// Encode a still image to JPEG XL.
 ///
@@ -173,24 +173,15 @@ fn pixel_to_rgba(pixel: &[f32], layout: Layout) -> ([f32; 3], f32) {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "encode"))]
 fn pq_sample(value: f32) -> u16 {
-    let linear_nits = (if value.is_finite() { value.max(0.0) } else { 0.0 }) * HDR_REFERENCE_WHITE_NITS;
-    (pq_encode(linear_nits) * 65535.0).round().clamp(0.0, 65535.0) as u16
+    // The clamped encode: light past PQ's peak is written as the peak, negative and
+    // non-finite light as black.
+    let signal = craft_color::linear_to_pq(value);
+    (signal * 65535.0).round().clamp(0.0, 65535.0) as u16
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "encode"))]
 fn alpha_sample(value: f32) -> u16 {
     ((if value.is_finite() { value.clamp(0.0, 1.0) } else { 1.0 }) * 65535.0).round() as u16
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "encode"))]
-fn pq_encode(nits: f32) -> f32 {
-    const M1: f32 = 2610.0 / 16384.0;
-    const M2: f32 = 2523.0 / 4096.0 * 128.0;
-    const C1: f32 = 3424.0 / 4096.0;
-    const C2: f32 = 2413.0 / 4096.0 * 32.0;
-    const C3: f32 = 2392.0 / 4096.0 * 32.0;
-    let y = (nits / 10_000.0).clamp(0.0, 1.0).powf(M1);
-    ((C1 + C2 * y) / (1.0 + C3 * y)).powf(M2)
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "encode"))]
@@ -213,7 +204,7 @@ fn run(pixels: &Pixels, width: usize, height: usize, options: EncodeOptions, met
             Effort::Normal => Speed::Fast,
         });
     if options.colour == JxlColour::Rec2020Pq {
-        config = config.with_intensity_target(10_000.0);
+        config = config.with_intensity_target(craft_color::PQ_PEAK_NITS as f32);
     }
     if options.lossless
         && let Some(icc) = &metadata.icc

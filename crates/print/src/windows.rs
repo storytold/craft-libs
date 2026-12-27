@@ -248,6 +248,27 @@ pub(crate) fn paper_catalog(name: &str) -> Option<crate::WindowsPaperCatalog> {
     Some(crate::WindowsPaperCatalog { default_key: default_media_key(&device), papers })
 }
 
+/// The sizes the queue `name`'s driver lists ([`ticket::paper_sizes::paper_sizes`]): one query of
+/// its capabilities, and one of the user's default settings when it has a custom size.
+pub(crate) fn paper_sizes(name: &str) -> Option<Vec<crate::WindowsPaperSize>> {
+    let device = select_device(PrinterDevice::all().ok()?, Some(name), None).ok()?;
+    let xml = {
+        let _provider = print_ticket_provider();
+        PrintCapabilities::fetch_xml_for_ticket(&device, None).ok()?
+    };
+    ticket::paper_sizes::paper_sizes(std::str::from_utf8(&xml).ok()?, || {
+        let ticket = {
+            let _provider = print_ticket_provider();
+            // This user's Printing Preferences, or the printer's defaults when Windows gives none for
+            // the user (winprint makes that choice). An error here is the driver not answering for
+            // those settings. The custom size is then left out: `default_for` could give the size
+            // of other settings.
+            PrintTicket::user_default(&device).ok()?
+        };
+        String::from_utf8(ticket.get_xml().to_vec()).ok()
+    })
+}
+
 fn catalog_paper(device: &PrinterDevice, media: PageMediaSize, ask_margins: bool) -> crate::WindowsPaper {
     let size = media.size();
     let (width, height) = (size.width_in_micron(), size.height_in_micron());
@@ -642,25 +663,26 @@ pub(crate) fn submit_observing(
         let mut offers = None;
         // The capabilities are read when the ticket lacks a requested value: they tell a driver
         // that dropped it from one that never had the feature. Unreadable stays strict. A
-        // driver can accept a collation choice it cannot perform, so read the capabilities
-        // for either order whenever collation matters.
+        // driver can accept a copy count or a collation choice it cannot perform, so read the
+        // capabilities whenever the job has copies.
         let checked = ticket::verify_job_options(xml, job, count, ticket::Offered::default());
-        let ordered = ticket::ordered_copies(job, count);
-        if checked.is_err() || ordered {
+        if checked.is_err() || job.copies > 1 {
             let offered = driver_offers(&device);
             offers = Some(offered);
-            keep_one_job = ordered && offered.software_copies;
-            if keep_one_job || (ordered && offered.collate == Some(false)) {
+            keep_one_job = job.copies > 1 && offered.software_copies;
+            if ticket::arranges_copies(xml, job, count, offered) {
                 let single = Job { copies: 1, ..job.clone() };
                 (ticket, paper, neutral_content_only) = driver_ticket(&device, &single, form, first, landscape)?;
                 let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
                 ticket::verify_job_options(xml, &single, count, offered)?;
                 ticket_job = Cow::Owned(single);
-                // Two-sided as the driver will print it, the queue's default included.
+                // Two-sided as the driver will print it, the queue's default included. A driver
+                // that only lacks collation and names no sides is taken as one-sided.
                 let copies = job.copies.clamp(1, 999);
-                match ticket::one_job_sides(xml, keep_one_job && offered.duplex != Some(false)) {
+                let collation_only = !keep_one_job && count > 1 && offered.collate == Some(false);
+                match ticket::one_job_sides(xml, !collation_only && offered.duplex != Some(false)) {
                     Some(two_sided) => repeat = Some(sheets::Repeat { copies, two_sided, collate: job.collate }),
-                    None if job.collate && !keep_one_job => jobs = copies,
+                    None if (job.collate || count == 1) && !keep_one_job => jobs = copies,
                     None => return Err(copy_order_refusal(keep_one_job)),
                 }
             } else if checked.is_err() {
@@ -682,7 +704,7 @@ pub(crate) fn submit_observing(
         if let Some(r) = repeat {
             updated = read.repeated(&edits, r)?;
             if updated.is_none() {
-                if !r.collate || keep_one_job {
+                if (!r.collate && count > 1) || keep_one_job {
                     return Err(copy_order_refusal(keep_one_job));
                 }
                 (repeat, jobs) = (None, r.copies);
@@ -725,6 +747,8 @@ pub(crate) fn submit_observing(
             // first progress report (on the GDI route, before its ticket hook), which releases
             // the guard.
             let mut provider = first.take().or_else(|| Some(print_ticket_provider()));
+            // The page of the file that is being printed, for the errors that have no page number.
+            let mut printing = None;
             let printer = match &printer {
                 RoutePrinter::Xps(printer) => printer,
                 RoutePrinter::Gdi(printer) => {
@@ -733,12 +757,14 @@ pub(crate) fn submit_observing(
                         ticket.clone(),
                         || drop(provider.take()),
                         |processed, total| {
+                            printing = windows_route::page_after(processed, total);
                             let (processed, total) = (processed as usize, total as usize);
                             let _ = sender.send((copy * total + processed, jobs * total));
                         },
                     );
-                    if let Err(e) = result {
-                        return Err(windows_route::gdi_failure(gdi_stage(&e), error_chain(&e), gdi_status(&e), copy, jobs));
+                    if let Err(mut e) = result {
+                        let place = name_gdi_page(&mut e, printing, count, repeat);
+                        return Err(windows_route::gdi_failure(gdi_stage(&e), place + &error_chain(&e), gdi_status(&e), copy, jobs));
                     }
                     continue;
                 }
@@ -750,6 +776,7 @@ pub(crate) fn submit_observing(
                 ticket.clone(),
                 |processed, total| {
                     drop(provider.take());
+                    printing = windows_route::page_after(processed, total);
                     // Page acceptance is distinct from terminal job success. The callback
                     // drains on the submitter's thread, so it can retain non-Send UI state.
                     let (processed, total) = (processed as usize, total as usize);
@@ -770,9 +797,9 @@ pub(crate) fn submit_observing(
                 },
             );
             let latest = latest.lock().unwrap_or_else(PoisonError::into_inner).take().map(|(_, receipt)| receipt);
-            if let Err(e) = result {
+            if let Err(mut e) = result {
                 let status = native_status(&e).or_else(|| latest.as_ref().and_then(|receipt| receipt.status));
-                let message = error_chain(&e);
+                let message = name_page(&mut e, printing, count, repeat) + &error_chain(&e);
                 let receipt = latest.filter(|receipt| receipt.job_id.is_some()).or(accepted);
                 return Err(if receipt.is_some() || copy > 0 {
                     let receipt =
@@ -815,7 +842,7 @@ fn copy_order_refusal(keep_one_job: bool) -> Failure {
             "the printer's driver does not reliably order copies and the copies could not be arranged in one job; nothing was sent",
         );
     }
-    Failure::not_submitted("the printer's driver has no collation control and the job could not be arranged in uncollated order; nothing was sent")
+    Failure::not_submitted("the printer's driver can't print these copies and the job could not be arranged in uncollated order; nothing was sent")
 }
 
 fn queue_receipt(status: JobStatus) -> Receipt {
@@ -857,6 +884,40 @@ fn native_status(error: &WinPdfPrinterError) -> Option<NativeStatus> {
 enum RoutePrinter {
     Xps(WinPdfPrinter),
     Gdi(GdiPdfPrinter),
+}
+
+/// Give the page that `error` names its number in the caller's document of `pages` pages, and
+/// return the text that goes before the message ([`windows_route::document_page`]). A page's error
+/// that has no number of its own is one of the page `printing`
+/// ([`windows_route::unnumbered_page`]). Empty for an error that is not a page's.
+fn name_page(error: &mut WinPdfPrinterError, printing: Option<u32>, pages: usize, repeat: Option<sheets::Repeat>) -> String {
+    let page = match error {
+        WinPdfPrinterError::RenderAtResolution { page, .. } => page,
+        WinPdfPrinterError::RenderError(_) | WinPdfPrinterError::PageSize { .. } => {
+            return windows_route::unnumbered_page(printing, pages, repeat);
+        }
+        _ => return String::new(),
+    };
+    let (number, place) = windows_route::document_page(page.saturating_sub(1), pages, repeat);
+    *page = number;
+    place
+}
+
+/// [`name_page`] for the GDI route, whose errors count the file's pages from 0. The number they
+/// have afterwards counts from 1, as on the XPS route.
+fn name_gdi_page(error: &mut GdiPdfPrinterError, printing: Option<u32>, pages: usize, repeat: Option<sheets::Repeat>) -> String {
+    let page = match error {
+        GdiPdfPrinterError::UnusableSize(page)
+        | GdiPdfPrinterError::AllocationFailed(page, _)
+        | GdiPdfPrinterError::StartPageFailed(page, ..)
+        | GdiPdfPrinterError::DrawFailed(page, ..)
+        | GdiPdfPrinterError::EndPageFailed(page, ..) => page,
+        GdiPdfPrinterError::RenderError(_) => return windows_route::unnumbered_page(printing, pages, repeat),
+        _ => return String::new(),
+    };
+    let (number, place) = windows_route::document_page(*page, pages, repeat);
+    *page = number;
+    place
 }
 
 /// An error's message followed by each of its sources' messages, separated by `: `.
@@ -1005,6 +1066,46 @@ pub(crate) mod tests {
         assert_eq!(gdi_stage(&GdiPdfPrinterError::JobUnconfirmed { job_id: 8, status: 0 }), GdiStage::InJob(Some(8)));
         assert_eq!(gdi_stage(&GdiPdfPrinterError::JobStalled { job_id: 9, status: 0x8 }), GdiStage::InJob(Some(9)));
         assert_eq!(gdi_stage(&GdiPdfPrinterError::UnusableSize(0)), GdiStage::InJob(None));
+    }
+
+    #[trial]
+    fn a_failed_page_of_arranged_copies_is_named_by_its_page_and_copy_on_both_routes() {
+        let repeat = Some(sheets::Repeat { copies: 3, two_sided: false, collate: true });
+        // Page 4 of the file is page 2 of the second copy of a document of two pages.
+        for (repeat, message) in [(repeat, "Copy 2 of 3: Page 2 could not be drawn"), (None, "Page 4 could not be drawn")] {
+            let mut error = WinPdfPrinterError::RenderAtResolution {
+                page: 4,
+                step: winprint::printer::PageStep::EndDraw,
+                render_dpi: (300, 300),
+                render_size_px: (2550, 3300),
+                source: std::io::Error::from_raw_os_error(5).into(),
+            };
+            let text = name_page(&mut error, Some(3), if repeat.is_some() { 2 } else { 4 }, repeat) + &error_chain(&error);
+            assert!(text.starts_with(message), "{text}");
+        }
+        // The GDI route counts from 0.
+        let gdi = |repeat, pages| {
+            let mut error = GdiPdfPrinterError::UnusableSize(3);
+            name_gdi_page(&mut error, Some(3), pages, repeat) + &error_chain(&error)
+        };
+        assert_eq!(gdi(repeat, 2), "Copy 2 of 3: Unusable page or printer size for page 2");
+        assert_eq!(gdi(None, 4), "Unusable page or printer size for page 4");
+        // An error of the whole job keeps its message.
+        let mut error = GdiPdfPrinterError::JobStalled { job_id: 9, status: 0x8 };
+        assert_eq!(name_gdi_page(&mut error, Some(3), 2, repeat), "");
+    }
+
+    #[trial]
+    fn a_page_error_without_a_number_is_named_by_the_page_being_printed_on_both_routes() {
+        let repeat = Some(sheets::Repeat { copies: 3, two_sided: false, collate: true });
+        let failed = || std::io::Error::from_raw_os_error(5).into();
+        for (printing, repeat, place) in [(Some(3), repeat, "Copy 2 of 3: Page 2: "), (Some(1), None, "Page 2: "), (None, repeat, "")] {
+            assert_eq!(name_page(&mut WinPdfPrinterError::RenderError(failed()), printing, 2, repeat), place);
+            assert_eq!(name_page(&mut WinPdfPrinterError::PageSize { dips: 1.0, scale: 1.0 }, printing, 2, repeat), place);
+            assert_eq!(name_gdi_page(&mut GdiPdfPrinterError::RenderError(failed()), printing, 2, repeat), place);
+        }
+        // Opening the document is not a page's failure.
+        assert_eq!(name_page(&mut WinPdfPrinterError::FailedToOpenDocument(failed()), Some(3), 2, repeat), "");
     }
 
     #[trial]

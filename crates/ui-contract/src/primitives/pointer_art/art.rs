@@ -1,16 +1,22 @@
 //! A painted pointer's art as data: marks in points around the hotspot, drawn either on the ghost painter or into the
-//! image a window shows as its cursor. Both come from the one list, so the two look the same.
+//! image a window shows as its cursor. Both come from the one list; painted solids use a bounded raster density.
 
 use crate::primitives::SvgIcon;
-use crate::runtime::cursor::{CursorArt, CursorBitmap};
+use crate::runtime::cursor::{CursorArt, CursorBitmap, MAX_SIDE};
+use crate::runtime::egui::memory::Service;
 use craft_svg::tree::draw::tiny_skia;
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use std::sync::Arc;
 
 /// How far past a mark's geometry its antialiasing reaches, in device pixels.
 const FRINGE_PX: f32 = 1.0;
-/// The share of a quarter circle's radius a cubic Bézier's control points lie along its tangents.
-const ARC_HANDLE: f32 = 0.552_284_8;
+/// The longest painted raster side before edge rounding, leaving room below `MAX_SIDE`.
+const MAX_PAINT_SIDE: f32 = 512.0;
+/// The middle of a raster pixel, where a painted solid's raster has the hotspot.
+const RASTER_ORIGIN: Pos2 = Pos2::new(0.5, 0.5);
+/// How many painted solids a context keeps rasterized: the halo and the mark of two pointers, so the open and the closed
+/// hand, or one pointer on displays of two densities, are kept together.
+const KEPT_RASTERS: usize = 4;
 
 /// One mark, in points from the hotspot.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,15 +32,26 @@ pub(crate) enum Mark {
     Frame(Rect, Stroke),
     /// A filled circle.
     Disc(Vec2, f32, Color32),
-    /// A filled rectangle with corners rounded by the radius.
-    Block(Rect, f32, Color32),
+    /// A filled rectangle.
+    Block(Rect, Color32),
     /// A filled convex polygon with its outline.
     Polygon(Vec<Vec2>, Color32, Stroke),
+    /// A filled polygon that need not be convex, with the triangles that cover it as indices into its points. It is filled
+    /// in one piece, so no seam shows where the triangles meet; a line drawn over its edge smooths it.
+    Fill(Vec<Vec2>, &'static [[usize; 3]], Color32),
     /// A line through the points, closed when the flag is set.
     Path(Vec<Vec2>, bool, Stroke),
+    /// Closed outlines filled as one shape, less the closed outlines of the second list: the color is laid once where
+    /// outlines overlap, so a translucent one is even.
+    Solid(Vec<Outline>, Vec<Outline>, Color32),
+    /// Paint a group everywhere except the given rectangle, so later translucent marks can use that space.
+    Cutout(Art, Rect),
     /// A catalog icon in a colour, centred in a square.
     Icon(Rect, SvgIcon, Color32),
 }
+
+/// The points of a closed outline that does not cross itself.
+pub(crate) type Outline = Vec<Vec2>;
 
 impl Mark {
     /// The mark `factor` times its size about the hotspot, its lines included.
@@ -42,16 +59,40 @@ impl Mark {
         let line = |stroke: Stroke| Stroke::new(stroke.width * factor, stroke.color);
         let rect = |rect: Rect| Rect::from_min_max((rect.min.to_vec2() * factor).to_pos2(), (rect.max.to_vec2() * factor).to_pos2());
         let points = |points: Vec<Vec2>| points.into_iter().map(|p| p * factor).collect();
+        let outlines = |outlines: Vec<Outline>| outlines.into_iter().map(points).collect();
         match self {
             Mark::Line(a, b, stroke) => Mark::Line(a * factor, b * factor, line(stroke)),
             Mark::Rule(a, b, stroke) => Mark::Rule(a * factor, b * factor, line(stroke)),
             Mark::Ring(centre, radius, stroke) => Mark::Ring(centre * factor, radius * factor, line(stroke)),
             Mark::Frame(r, stroke) => Mark::Frame(rect(r), line(stroke)),
             Mark::Disc(centre, radius, color) => Mark::Disc(centre * factor, radius * factor, color),
-            Mark::Block(r, round, color) => Mark::Block(rect(r), round * factor, color),
+            Mark::Block(r, color) => Mark::Block(rect(r), color),
             Mark::Polygon(p, fill, stroke) => Mark::Polygon(points(p), fill, line(stroke)),
+            Mark::Fill(p, triangles, color) => Mark::Fill(points(p), triangles, color),
             Mark::Path(p, closed, stroke) => Mark::Path(points(p), closed, line(stroke)),
-            Mark::Icon(r, icon, color) => Mark::Icon(rect(r), icon, color),
+            Mark::Solid(shape, cuts, color) => Mark::Solid(outlines(shape), outlines(cuts), color),
+            Mark::Cutout(art, hole) => Mark::Cutout(art.scaled(factor), rect(hole)),
+            Mark::Icon(r, icon, color) => Mark::Icon(rect(r), icon.scaled(factor), color),
+        }
+    }
+
+    /// The mark moved by `by`.
+    fn moved(self, by: Vec2) -> Self {
+        let points = |points: Vec<Vec2>| points.into_iter().map(|p| p + by).collect();
+        let outlines = |outlines: Vec<Outline>| outlines.into_iter().map(points).collect();
+        match self {
+            Mark::Line(a, b, stroke) => Mark::Line(a + by, b + by, stroke),
+            Mark::Rule(a, b, stroke) => Mark::Rule(a + by, b + by, stroke),
+            Mark::Ring(centre, radius, stroke) => Mark::Ring(centre + by, radius, stroke),
+            Mark::Frame(r, stroke) => Mark::Frame(r.translate(by), stroke),
+            Mark::Disc(centre, radius, color) => Mark::Disc(centre + by, radius, color),
+            Mark::Block(r, color) => Mark::Block(r.translate(by), color),
+            Mark::Polygon(p, fill, stroke) => Mark::Polygon(points(p), fill, stroke),
+            Mark::Fill(p, triangles, color) => Mark::Fill(points(p), triangles, color),
+            Mark::Path(p, closed, stroke) => Mark::Path(points(p), closed, stroke),
+            Mark::Solid(shape, cuts, color) => Mark::Solid(outlines(shape), outlines(cuts), color),
+            Mark::Cutout(art, hole) => Mark::Cutout(art.moved(by), hole.translate(by)),
+            Mark::Icon(r, icon, color) => Mark::Icon(r.translate(by), icon, color),
         }
     }
 
@@ -67,7 +108,10 @@ impl Mark {
             Mark::Frame(rect, stroke) => rect.expand(stroke.width / 2.0),
             Mark::Disc(centre, radius, _) => Rect::from_center_size(centre.to_pos2(), Vec2::splat(2.0 * radius)),
             Mark::Block(rect, ..) | Mark::Icon(rect, ..) => *rect,
+            Mark::Fill(points, ..) => around(points, &Stroke::NONE),
             Mark::Polygon(points, _, stroke) | Mark::Path(points, _, stroke) => around(points, stroke),
+            Mark::Solid(shape, ..) => around(&shape.concat(), &Stroke::NONE),
+            Mark::Cutout(art, _) => art.bounds().unwrap_or(Rect::NOTHING),
         }
     }
 }
@@ -76,6 +120,12 @@ impl Mark {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Art {
     marks: Vec<Mark>,
+}
+
+impl<const N: usize> From<[Mark; N]> for Art {
+    fn from(marks: [Mark; N]) -> Self {
+        Self { marks: Vec::from(marks) }
+    }
 }
 
 impl Art {
@@ -92,13 +142,21 @@ impl Art {
         Art { marks: self.marks.into_iter().map(|mark| mark.scaled(factor)).collect() }
     }
 
+    /// The art moved by `by`.
+    pub(crate) fn moved(self, by: Vec2) -> Self {
+        Art { marks: self.marks.into_iter().map(|mark| mark.moved(by)).collect() }
+    }
+
     /// The rect the marks cover, around the hotspot at the origin; `None` for art with no marks.
     pub(crate) fn bounds(&self) -> Option<Rect> {
         self.marks.iter().map(Mark::bounds).reduce(|a, b| a.union(b))
     }
 
-    /// Paints the art with its hotspot at `at`.
+    /// Paints the art with solid hotspots centered on the display pixel at `at`, bounding the raster size at one shared
+    /// density from all solids' bounds.
     pub(crate) fn paint(&self, painter: &Painter, at: Pos2) {
+        let bounds = self.marks.iter().filter(|mark| matches!(mark, Mark::Solid(..))).map(Mark::bounds).reduce(|a, b| a.union(b));
+        let ppp = painter.pixels_per_point().min(bounds.map_or(f32::INFINITY, |bounds| MAX_PAINT_SIDE / bounds.size().max_elem()));
         let path = |points: &[Vec2]| points.iter().map(|p| at + *p).collect::<Vec<_>>();
         for mark in &self.marks {
             match mark {
@@ -125,14 +183,55 @@ impl Art {
                 Mark::Disc(centre, radius, color) => {
                     painter.circle_filled(at + *centre, *radius, *color);
                 }
-                Mark::Block(rect, round, color) => {
-                    painter.rect_filled(rect.translate(at.to_vec2()), *round, *color);
+                Mark::Block(rect, color) => {
+                    painter.rect_filled(rect.translate(at.to_vec2()), 0.0, *color);
                 }
                 Mark::Polygon(points, fill, stroke) => {
                     painter.add(Shape::convex_polygon(path(points), *fill, *stroke));
                 }
+                Mark::Fill(points, triangles, color) => {
+                    let mut mesh = Mesh::default();
+                    for at in path(points) {
+                        mesh.colored_vertex(at, *color);
+                    }
+                    mesh.indices = triangles.iter().flatten().map(|&i| i as u32).collect();
+                    painter.add(mesh);
+                }
                 Mark::Path(points, closed, stroke) => {
                     painter.add(if *closed { Shape::closed_line(path(points), *stroke) } else { Shape::line(path(points), *stroke) });
+                }
+                Mark::Solid(shape, cuts, color) => {
+                    if ppp.is_finite()
+                        && ppp > 0.0
+                        && let Some(mut mesh) = Service::<Rasters>::run(painter.ctx(), |rasters| rasters.mesh(shape, cuts, *color, ppp))
+                    {
+                        // Place the raster origin on the center of the hotspot's display pixel.
+                        let display_ppp = painter.pixels_per_point();
+                        let hotspot = Pos2::new((at.x * display_ppp).floor() + 0.5, (at.y * display_ppp).floor() + 0.5) / display_ppp;
+                        mesh.translate(hotspot - RASTER_ORIGIN / ppp);
+                        painter.add(mesh);
+                    }
+                }
+                Mark::Cutout(art, hole) => {
+                    let bounds = painter.clip_rect();
+                    let hole = hole.translate(at.to_vec2()).intersect(bounds);
+                    if hole.is_positive() {
+                        // Four disjoint clips keep the art outside the badge, including at its corners.
+                        let [l, t, r, b] = [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y];
+                        let [x0, y0, x1, y1] = [hole.min.x, hole.min.y, hole.max.x, hole.max.y];
+                        for clip in [
+                            Rect::from_min_max(Pos2::new(l, t), Pos2::new(x0, b)),
+                            Rect::from_min_max(Pos2::new(x1, t), Pos2::new(r, b)),
+                            Rect::from_min_max(Pos2::new(x0, t), Pos2::new(x1, y0)),
+                            Rect::from_min_max(Pos2::new(x0, y1), Pos2::new(x1, b)),
+                        ] {
+                            if clip.is_positive() {
+                                art.paint(&painter.with_clip_rect(clip), at);
+                            }
+                        }
+                    } else {
+                        art.paint(painter, at);
+                    }
                 }
                 Mark::Icon(rect, icon, color) => icon.paint(painter, rect.translate(at.to_vec2()), *color),
             }
@@ -171,6 +270,154 @@ impl Art {
             .collect();
         Some(CursorBitmap { rgba: Arc::from(rgba), size: [side, side], hotspot: [hot, hot] })
     }
+}
+
+/// The painted solids a context drew last, by shape, cuts, color and raster density, the most recent one last: a pointer
+/// that only moves is not rasterized again.
+#[derive(Default)]
+struct Rasters {
+    kept: Vec<Raster>,
+    /// How many were rasterized so far.
+    #[cfg(feature = "testing")]
+    builds: u64,
+}
+
+/// A painted solid and its mesh, in points from the corner of the raster pixel the hotspot lies in.
+struct Raster {
+    shape: Vec<Outline>,
+    cuts: Vec<Outline>,
+    color: Color32,
+    pixels_per_point: f32,
+    mesh: Mesh,
+}
+
+impl Rasters {
+    /// The mesh of `shape` less `cuts` in `color` at `pixels_per_point`, rasterized when none of the kept ones is of the
+    /// same; the least recent one makes room past [`KEPT_RASTERS`]. `None`, and nothing kept, where [`Coverage::of`] has
+    /// none.
+    fn mesh(&mut self, shape: &[Outline], cuts: &[Outline], color: Color32, pixels_per_point: f32) -> Option<Mesh> {
+        let same = |kept: &Raster| kept.pixels_per_point == pixels_per_point && kept.color == color && kept.shape == shape && kept.cuts == cuts;
+        let raster = match self.kept.iter().position(same) {
+            Some(at) => self.kept.remove(at),
+            None => {
+                #[cfg(feature = "testing")]
+                {
+                    self.builds += 1;
+                }
+                let mesh = Coverage::of(shape, cuts, pixels_per_point, RASTER_ORIGIN)?.mesh(color, pixels_per_point);
+                if self.kept.len() >= KEPT_RASTERS {
+                    self.kept.remove(0);
+                }
+                Raster { shape: shape.to_vec(), cuts: cuts.to_vec(), color, pixels_per_point, mesh }
+            }
+        };
+        let mesh = raster.mesh.clone();
+        self.kept.push(raster);
+        Some(mesh)
+    }
+}
+
+/// How many painted solids `ctx` has rasterized: a pass rasterizes one only when its shape, its color or the raster
+/// density differs from those of every solid the context keeps.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn raster_builds(ctx: &egui::Context) -> u64 {
+    Service::<Rasters>::run(ctx, |rasters| rasters.builds)
+}
+
+/// How much of each raster pixel a shape covers, from 0 to 255, row by row from the pixel at `min`.
+struct Coverage {
+    min: [i64; 2],
+    size: [usize; 2],
+    alpha: Vec<u8>,
+}
+
+impl Coverage {
+    /// The coverage of `shape` filled as one shape, less `cuts`, at `scale` raster pixels per point with point (0, 0) at
+    /// the raster position `origin`. `None` for no outline, a position or size that is not finite, or a side over
+    /// [`MAX_SIDE`] pixels; the side is checked before anything is allocated.
+    fn of(shape: &[Outline], cuts: &[Outline], scale: f32, origin: Pos2) -> Option<Self> {
+        let device = shape.iter().flatten().map(|p| origin + *p * scale);
+        let bounds = device.fold(Rect::NOTHING, |bounds, p| bounds.union(Rect::from_min_max(p, p)));
+        let (min, max) = (bounds.min.floor(), bounds.max.ceil());
+        let side = max - min;
+        if !min.is_finite() || !side.is_finite() || side.min_elem() < 1.0 || side.max_elem() > f32::from(MAX_SIDE) {
+            return None;
+        }
+        // Subtract before averaging so a cut beside a shape does not reduce its coverage.
+        // Keep the finer masks within the same side limit as the output mask.
+        let samples = if cuts.is_empty() { 1 } else { (f32::from(MAX_SIDE) / side.max_elem()).floor().clamp(1.0, 4.0) as usize };
+        let [width, height] = [side.x as usize, side.y as usize];
+        let fine = samples as f32;
+        let transform = tiny_skia::Transform::from_row(scale * fine, 0.0, 0.0, scale * fine, (origin.x - min.x) * fine, (origin.y - min.y) * fine);
+        let filled = |outlines: &[Outline]| {
+            let mut mask = tiny_skia::Mask::new((width * samples) as u32, (height * samples) as u32)?;
+            if let Some(path) = union_path(outlines) {
+                mask.fill_path(&path, tiny_skia::FillRule::Winding, true, transform);
+            }
+            Some(mask.take())
+        };
+        let mut alpha = filled(shape)?;
+        if !cuts.is_empty() {
+            for (alpha, cut) in alpha.iter_mut().zip(filled(cuts)?) {
+                *alpha = alpha.saturating_sub(cut);
+            }
+        }
+        if samples > 1 {
+            let mut averaged = vec![0; width * height];
+            let count = (samples * samples) as u32;
+            for (y, row) in averaged.chunks_mut(width).enumerate() {
+                for (x, pixel) in row.iter_mut().enumerate() {
+                    let sum: u32 = (0..samples)
+                        .flat_map(|dy| {
+                            let start = ((y * samples + dy) * width + x) * samples;
+                            alpha[start..start + samples].iter().copied().map(u32::from)
+                        })
+                        .sum();
+                    *pixel = ((sum + count / 2) / count) as u8;
+                }
+            }
+            alpha = averaged;
+        }
+        Some(Coverage { min: [min.x as i64, min.y as i64], size: [width, height], alpha })
+    }
+
+    /// The covered pixels in `color` as rects on whole raster pixels, one for each run of equal pixels in a row.
+    fn mesh(&self, color: Color32, pixels_per_point: f32) -> egui::Mesh {
+        let mut mesh = egui::Mesh::default();
+        for (row, pixels) in self.alpha.chunks(self.size[0]).enumerate() {
+            let top = (self.min[1] + row as i64) as f32;
+            let mut left = self.min[0] as f32;
+            for run in pixels.chunk_by(|a, b| a == b) {
+                let right = left + run.len() as f32;
+                if let Some(&alpha) = run.first()
+                    && alpha > 0
+                {
+                    let rect = Rect::from_min_max(Pos2::new(left, top) / pixels_per_point, Pos2::new(right, top + 1.0) / pixels_per_point);
+                    mesh.add_colored_rect(rect, color.gamma_multiply_u8(alpha));
+                }
+                left = right;
+            }
+        }
+        mesh
+    }
+}
+
+/// `outlines` as one path whose winding fill is their union: every outline runs the same way round.
+fn union_path(outlines: &[Outline]) -> Option<tiny_skia::Path> {
+    let mut builder = tiny_skia::PathBuilder::new();
+    for outline in outlines {
+        let next = outline.iter().cycle().skip(1);
+        let area: f32 = outline.iter().zip(next).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
+        let mut points: Vec<Vec2> = outline.clone();
+        if area < 0.0 {
+            points.reverse();
+        }
+        if let Some(path) = polyline(&points, true) {
+            builder.push_path(&path);
+        }
+    }
+    builder.finish()
 }
 
 fn paint_of(color: Color32) -> tiny_skia::Paint<'static> {
@@ -215,28 +462,6 @@ fn rect_path(rect: Rect) -> Option<tiny_skia::Path> {
     tiny_skia::Rect::from_ltrb(rect.min.x, rect.min.y, rect.max.x, rect.max.y).map(tiny_skia::PathBuilder::from_rect)
 }
 
-/// A rect with corners rounded by `round` (at most half its shorter side), as egui rounds a filled rect.
-fn rounded_path(rect: Rect, round: f32) -> Option<tiny_skia::Path> {
-    let r = round.clamp(0.0, rect.width().min(rect.height()) / 2.0);
-    if r <= 0.0 {
-        return rect_path(rect);
-    }
-    let k = r * (1.0 - ARC_HANDLE);
-    let (l, t, rr, b) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
-    let mut builder = tiny_skia::PathBuilder::new();
-    builder.move_to(l + r, t);
-    builder.line_to(rr - r, t);
-    builder.cubic_to(rr - k, t, rr, t + k, rr, t + r);
-    builder.line_to(rr, b - r);
-    builder.cubic_to(rr, b - k, rr - k, b, rr - r, b);
-    builder.line_to(l + r, b);
-    builder.cubic_to(l + k, b, l, b - k, l, b - r);
-    builder.line_to(l, t + r);
-    builder.cubic_to(l, t + k, l + k, t, l + r, t);
-    builder.close();
-    builder.finish()
-}
-
 /// `width` device pixels as the nearest odd whole number, at least one: a rule of odd width is centred on a pixel, so
 /// rules of different widths on one line (a stem and its halo) share one centre and the halo is even on both sides.
 fn odd_pixels(width: f32) -> f32 {
@@ -272,11 +497,12 @@ fn draw(pixmap: &mut tiny_skia::Pixmap, mark: &Mark, transform: tiny_skia::Trans
         }
         Mark::Frame(rect, stroke) => stroke_path(pixmap, rect_path(*rect), *stroke, transform),
         Mark::Disc(centre, radius, color) => fill_path(pixmap, tiny_skia::PathBuilder::from_circle(centre.x, centre.y, *radius), *color, transform),
-        Mark::Block(rect, round, color) => fill_path(pixmap, rounded_path(*rect, *round), *color, transform),
+        Mark::Block(rect, color) => fill_path(pixmap, rect_path(*rect), *color, transform),
         Mark::Polygon(points, fill, stroke) => {
             fill_path(pixmap, polyline(points, true), *fill, transform);
             stroke_path(pixmap, polyline(points, true), *stroke, transform);
         }
+        Mark::Fill(points, _, color) => fill_path(pixmap, polyline(points, true), *color, transform),
         Mark::Path(points, closed, stroke) => stroke_path(pixmap, polyline(points, *closed), *stroke, transform),
         Mark::Icon(rect, icon, color) => {
             let side = rect.width().min(rect.height());
@@ -285,15 +511,47 @@ fn draw(pixmap: &mut tiny_skia::Pixmap, mark: &Mark, transform: tiny_skia::Trans
             // On whole pixels, centred as the painted icon is.
             let left = (origin + rect.center().x * scale - w as f32 / 2.0).round() as i64;
             let top = (origin + rect.center().y * scale - h as f32 / 2.0).round() as i64;
-            composite(pixmap, &mask, left, top, *color);
+            composite(pixmap, mask.size, |at| mask.pixels[at].a(), [left, top], *color);
+        }
+        Mark::Cutout(art, hole) => draw_cutout(pixmap, art, *hole, transform, scale, origin),
+        Mark::Solid(shape, cuts, color) => {
+            if let Some(coverage) = Coverage::of(shape, cuts, scale, Pos2::new(origin, origin)) {
+                composite(pixmap, coverage.size, |at| coverage.alpha[at], coverage.min, *color);
+            }
         }
     }
 }
 
-/// `mask`'s alpha in `color` over the pixmap, its top left at pixel (`left`, `top`).
-fn composite(pixmap: &mut tiny_skia::Pixmap, mask: &egui::ColorImage, left: i64, top: i64, color: Color32) {
+/// Draw the group to a layer, then composite it only outside the badge rectangle.
+fn draw_cutout(pixmap: &mut tiny_skia::Pixmap, art: &Art, hole: Rect, transform: tiny_skia::Transform, scale: f32, origin: f32) {
+    let (width, height) = (pixmap.width(), pixmap.height());
+    let bounds = Rect::from_min_max(Pos2::ZERO, Pos2::new(width as f32, height as f32));
+    let device = |point: Pos2| (point.to_vec2() * scale + Vec2::splat(origin)).to_pos2();
+    let hole = Rect::from_min_max(device(hole.min), device(hole.max)).intersect(bounds);
+    let (Some(outer), Some(inner)) = (rect_path(bounds), rect_path(hole)) else {
+        for mark in &art.marks {
+            draw(pixmap, mark, transform, scale, origin);
+        }
+        return;
+    };
+    let mut builder = tiny_skia::PathBuilder::new();
+    builder.push_path(&outer);
+    builder.push_path(&inner);
+    if let (Some(path), Some(mut mask), Some(mut layer)) =
+        (builder.finish(), tiny_skia::Mask::new(width, height), tiny_skia::Pixmap::new(width, height))
+    {
+        mask.fill_path(&path, tiny_skia::FillRule::EvenOdd, true, tiny_skia::Transform::identity());
+        for mark in &art.marks {
+            draw(&mut layer, mark, transform, scale, origin);
+        }
+        pixmap.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), Some(&mask));
+    }
+}
+
+/// `color` over the pixmap where a mask of `size` covers it: `cover` is the mask's alpha by pixel, row by row, its first
+/// pixel at `left`, `top`.
+fn composite(pixmap: &mut tiny_skia::Pixmap, [mw, mh]: [usize; 2], cover: impl Fn(usize) -> u8, [left, top]: [i64; 2], color: Color32) {
     let (width, height) = (i64::from(pixmap.width()), i64::from(pixmap.height()));
-    let [mw, mh] = mask.size;
     let pixels = pixmap.pixels_mut();
     let src = color.to_array();
     for my in 0..mh {
@@ -303,7 +561,7 @@ fn composite(pixmap: &mut tiny_skia::Pixmap, mask: &egui::ColorImage, left: i64,
         }
         for mx in 0..mw {
             let x = left + mx as i64;
-            let cover = u32::from(mask.pixels[my * mw + mx].a());
+            let cover = u32::from(cover(my * mw + mx));
             if cover == 0 || !(0..width).contains(&x) {
                 continue;
             }

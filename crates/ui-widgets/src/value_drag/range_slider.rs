@@ -455,7 +455,12 @@ impl Component for RangeSlider<'_> {
             .active_part()
             .filter(|part| part.key == LOWER || part.key == UPPER || (self.form == RangeSliderForm::Span && part.key == TRACK))
             .map(|part| part.key == UPPER);
-        let wheel = cx.take_wheel().filter(|_| !running);
+        let wheel = if running {
+            let _ = cx.take_wheel();
+            None
+        } else {
+            cx.take_value_wheel()
+        };
         let lower_key = if self.form == RangeSliderForm::Span { TRACK } else { LOWER };
         while let Some(request) = cx.intents().take_access_where(|request| {
             matches!(request.action, AccessAction::Increment | AccessAction::Decrement)
@@ -603,7 +608,7 @@ impl Component for RangeSlider<'_> {
         };
         let draw = ui.draw();
         let thumbs = [(LOWER, lower, &pair.0), (UPPER, upper, &pair.1)]
-            .map(|(key, value, end)| (key, Pos2::new(along.at(scale.position(value)), along.area.center().y), end.same().is_some()));
+            .map(|(key, value, end)| (key, along.centre(scale.position(value)), end.same().is_some()));
         if !faced {
             let reach = |centre: Pos2| (centre.x - flow.start_x()).abs();
             let both = thumbs[0].2 && thumbs[1].2;

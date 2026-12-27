@@ -43,6 +43,40 @@ fn tracker_agrees_with_decoder() {
     }
 }
 
+/// `snapshot` parses each frame's header without committing it: every frame of a real stream
+/// snapshots successfully (renormalised bool context, bit offset inside the first partition,
+/// repeatable), and a snapshot of the key frame alone does not make the next inter frame
+/// acceptable — only `observe` commits.
+#[test]
+fn snapshot_matches_observe_without_mutating() {
+    for name in ["default", "altref_2pass", "temporal_layers"] {
+        let f = common::fixture(name);
+        let Some((ivf, _)) = common::ensure(f) else { return };
+        let data = std::fs::read(&ivf).unwrap();
+        let frames = common::ivf_frames(&data);
+        let mut tracker = HeaderTracker::new();
+        for (i, frame) in frames.iter().enumerate() {
+            let snap = tracker.snapshot(frame).unwrap_or_else(|e| panic!("{name}: frame {i} snapshot: {e}"));
+            assert_eq!(snap.tag.key_frame, craft_video::vp8::is_keyframe(frame), "{name}: frame {i}");
+            assert!(
+                snap.bit_offset <= snap.tag.first_part_size * 8,
+                "{name}: frame {i} offset {} past partition {}",
+                snap.bit_offset,
+                snap.tag.first_part_size
+            );
+            assert!(snap.bool_context.range >= 128, "{name}: frame {i} unrenormalised range {}", snap.bool_context.range);
+            let again = tracker.snapshot(frame).unwrap();
+            assert_eq!((snap.bit_offset, snap.bool_context), (again.bit_offset, again.bool_context), "{name}: frame {i} snapshot not repeatable");
+            assert_eq!(snap.header.quant.y_ac, again.header.quant.y_ac, "{name}: frame {i}");
+            if i == 0 {
+                // peeking at the key frame must not commit it: the inter frame is still refused
+                assert!(tracker.snapshot(frames[1]).is_err(), "{name}: snapshot committed the key frame");
+            }
+            tracker.observe(frame).unwrap();
+        }
+    }
+}
+
 /// A fresh (or reset) tracker holds no reference frame: an inter frame is an error to observe
 /// and is never disposable. A failed observe changes nothing, and parity resumes from the next
 /// key frame.

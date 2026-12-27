@@ -7,7 +7,8 @@
 //! the track to page by one view minus 16 screen points. With overscroll on, the extent also takes in the pasteboard
 //! around the document, as in the reference application: at either end of a track [`KEPT_IN_VIEW`] points of the document stay in view at
 //! the opposite edge, whether the document is larger or smaller than the window. With overscroll off the app clamps the
-//! view before it draws ([`CanvasScrollbars::clamp`]).
+//! view before it draws ([`CanvasScrollbars::clamp`]); with it on, the bars' range is also the limit of a Hand drag
+//! ([`CanvasScrollbars::clamp_overscroll`]).
 //! With [`ScrollBounds::Image`], an upright image overflowing either axis uses that range on both axes with overscroll off.
 //!
 //! A thumb drag keeps the extent it began with and follows the pointer from the press: the thumb stays under the
@@ -515,6 +516,48 @@ impl<'a> CanvasScrollbars<'a> {
         Self::clamp_with_margin(view, doc, margin, one_axis)
     }
 
+    /// Keeps a turned view inside the Overscroll-on range of a Hand pan: the rule of [`clamp_overscroll`](Self::clamp_overscroll)
+    /// applied to the screen-aligned bounds of the turned document, so [`KEPT_IN_VIEW`] points of those bounds (all of
+    /// shorter ones) stay in view on each screen axis (photocraft#18745). An upright view is left to
+    /// [`clamp_overscroll`](Self::clamp_overscroll). True when the view moved.
+    pub(crate) fn clamp_rotated_overscroll(view: &mut CanvasView, doc: DocRect) -> bool {
+        let size = view.rect.size();
+        if !doc.is_finite()
+            || doc.width() <= 0.0
+            || doc.height() <= 0.0
+            || !view.rect.is_finite()
+            || !size.is_finite()
+            || size.x <= 0.0
+            || size.y <= 0.0
+            || !view.rotation.is_finite()
+            || view.rotation.abs() < 1e-8
+            || !view.zoom.is_finite()
+            || view.zoom <= 0.0
+        {
+            return false;
+        }
+        let image = Rect::from_points(&view.quad(doc));
+        if !image.is_finite() || !image.size().is_finite() || !image.is_positive() {
+            return false;
+        }
+        // Smaller bounds stay wholly visible; a view smaller than the margin keeps at most its own size.
+        let kept = vec2(
+            KEPT_IN_VIEW.min(f64::from(image.width())).min(f64::from(size.x)) as f32,
+            KEPT_IN_VIEW.min(f64::from(image.height())).min(f64::from(size.y)) as f32,
+        );
+        let offset = view.rect.center() - image.min;
+        let low = kept - size * 0.5;
+        // Binary32 rounding can invert equal-size bounds, including subnormal extents.
+        let high = (image.size() + size * 0.5 - kept).max(low);
+        let wanted = offset.clamp(low, high) - offset;
+        let delta = view.unmap_vec(wanted);
+        if !delta.is_finite() || wanted == Vec2::ZERO {
+            return false;
+        }
+        view.center += delta;
+        true
+    }
+
     /// Keeps an upright view inside the pasteboard range the scroll bars expose with Overscroll on.
     pub(crate) fn clamp_overscroll(view: &mut CanvasView, doc: DocRect) -> bool {
         if !(view.rotation.abs() < 1e-8 && view.rect.width() > 0.0 && view.rect.height() > 0.0 && doc.width() > 0.0 && doc.height() > 0.0) {
@@ -537,6 +580,11 @@ impl<'a> CanvasScrollbars<'a> {
             }
             let scroll = ScrollSpan::new(content, span.v0..span.v1);
             let range = craft_behavior::scroll::shifted(&scroll, 0.0);
+            // A span already inside the range keeps its center: recomputing it from the range's ends can round it to
+            // a neighboring value, which would move an axis that no pan or limit touched.
+            if range.start == scroll.visible.start {
+                continue;
+            }
             let next = moved(view, doc, axis, &range);
             if next.center.x.is_finite() && next.center.y.is_finite() && next.center != view.center {
                 *view = next;
@@ -638,6 +686,9 @@ impl<'a> CanvasScrollbars<'a> {
 impl Component for CanvasScrollbars<'_> {
     const ROLE: Role = Role::GROUP;
     const KEYS: KeyUse = KeyUse::CANVAS;
+    // The binding is the canvas's view, as the navigator's is: the bars are not a value control that takes the wheel
+    // over the whole canvas once pressed, so the wheel keeps reaching the canvas under them.
+    const BINDS_VIEW: bool = true;
     type Style = ScrollbarsStyle;
     type Output = CanvasScrollbarsOutput;
 
