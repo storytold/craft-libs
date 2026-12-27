@@ -248,6 +248,46 @@ fn an_alt_click_does_not_count_for_the_cancel_of_the_next_delete_workspace() {
     assert!(matches!(host.take::<HostedDeleteWorkspace<u32>>(), Some(DialogResult::Cancel)));
 }
 
+// The Cancel of a dialog another one replaced is stored before the replaced dialog's `cancelled` runs at the next pass.
+#[trial]
+fn an_alt_click_does_not_count_for_the_cancel_of_a_replaced_delete_workspace() {
+    let (host, mut fixture) = hosted_delete();
+    fixture.hold(Modifiers::ALT);
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).hold(Modifiers::NONE).idle(10);
+    host.borrow_mut().open(HostedDeleteWorkspace::new(&workspaces()));
+    fixture.idle(10);
+    host.borrow_mut().open(HostedDeleteWorkspace::new(&workspaces()));
+    let mut host = host.borrow_mut();
+    assert!(!HostedDeleteWorkspace::<u32>::take_alt_click(&mut host));
+    assert!(matches!(host.take::<HostedDeleteWorkspace<u32>>(), Some(DialogResult::Cancel)));
+}
+
+// Two payload types share the dialog's id in one host, each with its own answer waiting.
+#[trial]
+fn an_alt_click_is_read_only_by_the_payload_type_of_its_delete_workspace() {
+    type Alt = HostedDeleteWorkspace<u32>;
+    type Plain = HostedDeleteWorkspace<u64>;
+    let (host, mut fixture) = hosted_delete();
+    fixture.hold(Modifiers::ALT);
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).hold(Modifiers::NONE).idle(10);
+    let ctx = fixture.ctx().clone();
+    let mut other = WorkspaceSet::<u64>::new(vec![NamedWorkspace::new("essentials", "Essentials", Workspace::default())]);
+    for name in ["Review", "Mine"] {
+        other.save(name, Workspace::default(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    }
+    host.borrow_mut().open(Plain::new(&other));
+    fixture.idle(10);
+    assert!(host.borrow_mut().confirm::<Plain>(&ctx));
+    fixture.idle(10);
+    let mut host = host.borrow_mut();
+    assert!(!Plain::take_alt_click(&mut host), "the plain answer was not clicked with Alt");
+    assert_eq!(host.take::<Plain>().and_then(DialogResult::ok), Some("review".to_owned()));
+    assert!(Alt::take_alt_click(&mut host), "the other type keeps its own");
+    assert_eq!(host.take::<Alt>().and_then(DialogResult::ok), Some("review".to_owned()));
+}
+
 #[trial]
 fn enter_with_an_alt_release_elsewhere_in_the_same_pass_is_no_alt_click() {
     let (host, mut fixture) = hosted_delete();

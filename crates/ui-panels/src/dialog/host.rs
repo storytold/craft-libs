@@ -490,8 +490,8 @@ pub struct DialogHost {
     /// Dialogs [`close_by_id`](DialogHost::close_by_id) asked to close, closed by the next `run`
     /// (which has the `Context` a close needs).
     closing: Vec<u64>,
-    /// Actions of dialogs that closed before the app took them, by dialog id, in the order raised.
-    kept_actions: Vec<(DialogId, Vec<Value>)>,
+    /// Actions of dialogs that closed before the app took them, by dialog id and result type, in the order raised.
+    kept_actions: Vec<(DialogId, TypeId, Vec<Value>)>,
     /// The layer the dialogs opened now are opened from ([`opened_from`](DialogHost::opened_from)).
     opening_from: Option<egui::Id>,
     /// App values the dialogs of a key show with over the app's ([`key_env`](DialogHost::key_env)).
@@ -1339,7 +1339,7 @@ impl DialogHost {
     /// or its parent closing), so the app drains them before it settles the dialog's result.
     pub fn take_actions(&mut self, id: DialogId) -> Vec<Value> {
         let mut actions = Vec::new();
-        self.kept_actions.retain_mut(|(kept, list)| {
+        self.kept_actions.retain_mut(|(kept, _, list)| {
             if *kept == id {
                 actions.append(list);
             }
@@ -1351,11 +1351,29 @@ impl DialogHost {
         actions
     }
 
+    /// [`take_actions`](DialogHost::take_actions) for the dialogs of type `D` only: the actions of other types that
+    /// share the id stay for their own app code, and each action stays with the type that raised it.
+    pub fn take_actions_of<D: StackDialog>(&mut self, id: DialogId) -> Vec<Value> {
+        let type_id = TypeId::of::<D>();
+        let mut actions = Vec::new();
+        self.kept_actions.retain_mut(|(kept, kept_type, list)| {
+            let own = *kept == id && *kept_type == type_id;
+            if own {
+                actions.append(list);
+            }
+            !own
+        });
+        if let Some(dialog) = self.open.iter_mut().find(|dialog| dialog.id() == id && dialog.result_type() == type_id) {
+            actions.extend(dialog.take_actions());
+        }
+        actions
+    }
+
     /// Moves what a dialog leaving the host still holds for the app into `kept_actions`.
     fn keep_actions(&mut self, dialog: &mut dyn AnyStackDialog) {
         let actions = dialog.take_actions();
         if !actions.is_empty() {
-            self.kept_actions.push((dialog.id(), actions));
+            self.kept_actions.push((dialog.id(), dialog.result_type(), actions));
         }
     }
 

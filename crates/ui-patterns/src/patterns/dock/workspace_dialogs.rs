@@ -429,12 +429,13 @@ pub struct HostedDeleteWorkspace<P> {
 /// held. Each one that closes leaves its own, so the last tells about the answer the host keeps.
 const ALT_CLICK: &str = "altClick";
 
-impl<P> HostedDeleteWorkspace<P> {
-    /// Whether OK of the last Delete Workspace was clicked with Alt held
+impl<P: Clone + Eq + Hash + Send + 'static> HostedDeleteWorkspace<P> {
+    /// Whether OK of the last Delete Workspace over `P` was clicked with Alt held
     /// ([`DeleteWorkspaceDialogOutput::alt_click`]), once. Read it before [`DialogHost::take`] takes the answer. An
-    /// earlier dialog whose answer was never taken does not count.
+    /// earlier dialog whose answer was never taken does not count, nor does one of another payload type `P` in the
+    /// same host: each type reads and keeps its own.
     pub fn take_alt_click(host: &mut DialogHost) -> bool {
-        host.take_actions(dialog_id(DELETE_KEY)).last().is_some_and(|action| action[ALT_CLICK] == true)
+        host.take_actions_of::<Self>(dialog_id(DELETE_KEY)).last().is_some_and(|action| action[ALT_CLICK] == true)
     }
 }
 
@@ -483,14 +484,11 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
         }
     }
 
-    /// The host closed the dialog as a Cancel from outside: no OK was clicked, so the action it leaves says no Alt-click
-    /// and an earlier dialog's untaken one does not outlast it.
-    fn cancelled(&mut self, _: &egui::Context) {
-        self.alt_click = Some(false);
-    }
-
+    /// The one action each closing leaves, `true` only for OK clicked with Alt held. The host takes it as the dialog
+    /// leaves, whichever way that is (OK, Cancel, `confirm`, `cancel`, a replacing open, its parent closing), so an
+    /// earlier dialog's untaken action never outlasts the result of a later one. A dialog still open says `false`.
     fn take_actions(&mut self) -> Vec<serde_json::Value> {
-        self.alt_click.take().map(|alt| serde_json::json!({ ALT_CLICK: alt })).into_iter().collect()
+        vec![serde_json::json!({ ALT_CLICK: self.alt_click.take().unwrap_or(false) })]
     }
 
     fn key(&self) -> Option<&str> {
@@ -499,9 +497,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
 
     /// The answer OK gives: the picked id while it is a saved workspace the set lets go, or All Saved Workspaces.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
-        let answer = can_pick(&self.set, self.all_saved, &self.value).then(|| self.value.clone())?;
-        self.alt_click = Some(false);
-        Some(answer)
+        can_pick(&self.set, self.all_saved, &self.value).then(|| self.value.clone())
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
