@@ -3040,7 +3040,7 @@ fn an_open_curve_that_turns_around_inside_a_shape_cuts_it() {
 fn an_open_path_that_turns_and_meets_nothing_keeps_its_loop() {
     // An ellipse drawn as an open path that ends where it starts, there twice.
     let mut path = shapes::ellipse(Rect::new(42.0, 20.0, 58.0, 50.0));
-    let first = path.subpaths[0].anchors[0].clone();
+    let first = path.subpaths[0].anchors[0];
     path.subpaths[0].closed = false;
     path.subpaths[0].anchors.push(first);
     let loops = [Shape::new(path.clone(), FillRule::NonZero, 1), Shape::new(path, FillRule::NonZero, 2)];
