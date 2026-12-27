@@ -68,3 +68,42 @@ trait Owned {
         self.metadata().unwrap().uid()
     }
 }
+
+/// Clippy allows these in what runs while the crate compiles.
+#[cfg(all(test, unix))]
+mod constants {
+    const LINKS: NonZeroU8 = NonZeroU8::new(1).unwrap();
+    static MODE: NonZeroU8 = NonZeroU8::new(6).expect("not zero");
+    const _: () = if LINKS.get() > MODE.get() { panic!("too many") };
+
+    impl Owned for Child {
+        const OWNER: NonZeroU8 = NonZeroU8::new(1).unwrap();
+    }
+
+    trait Linked {
+        const LINKS: NonZeroU8 = NonZeroU8::new(1).unwrap();
+    }
+
+    fn links() -> NonZeroU8 {
+        const { NonZeroU8::new(2).unwrap() }
+    }
+}
+
+/// The group holds the lint.
+#[cfg(all(test, unix))]
+#[allow(clippy::restriction, reason = "tests")]
+fn group(path: &Path) -> u32 {
+    path.metadata().unwrap().gid()
+}
+
+#[cfg(all(test, unix))]
+fn sizes(path: &Path) -> Sizes {
+    Sizes {
+        #[allow(clippy::unwrap_used, reason = "tests")]
+        all: [path.metadata().unwrap().len()],
+        links: [
+            #[allow(clippy::unwrap_used, reason = "tests")]
+            path.symlink_metadata().unwrap().len(),
+        ],
+    }
+}

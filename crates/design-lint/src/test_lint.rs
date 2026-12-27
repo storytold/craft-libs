@@ -76,8 +76,9 @@
 //! - `test/system-unwrap`: `unwrap`, `unwrap_err`, `expect`, `expect_err` or `panic!` under a `cfg` with `test` inside
 //!   `all(..)` that also names a system, such as `#[cfg(all(test, unix))]`. The settings of clippy that allow them in tests
 //!   do not see that `test`, so clippy refuses them, and only on that system. A `#[test]` function passes, and so does code
-//!   with a `#[cfg(test)]` of its own around it or with an `allow` of the clippy lint in the file. A file that such an item
-//!   declares is not read, and neither are integration tests and the lint levels of the crate's root;
+//!   with a `#[cfg(test)]` of its own around it, with an `allow` of the clippy lint or of `clippy::restriction` in the
+//!   file, or in the value of a constant, where clippy allows it. A file that such an item declares is not read, and
+//!   neither are integration tests and the lint levels of the crate's root;
 //! - `atomic/unflushed`: a call of an atomic write of `craft_atomic` outside test code, in a function that names neither
 //!   `written_but_not_flushed` nor a helper with `unflushed` or `not_flushed` in its name. Such a write also fails when the
 //!   file is in place and only its folder could not be flushed, so its caller reports a failed save. `let _ = ..` passes,

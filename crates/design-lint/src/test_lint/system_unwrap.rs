@@ -4,15 +4,21 @@
 //! for an attribute that is `#[cfg(test)]` and nothing more. A `test` inside `all(..)` is not seen, so clippy refuses the
 //! `unwrap` of a helper there, and only on the systems where the `cfg` holds. The rule does not look at whether the crate
 //! denies the lint: two attributes are right in every crate.
+//!
+//! It reads the usual forms and is no second clippy. `Option::unwrap(value)`, the span of a `quote_spanned!` and a `deny`
+//! inside an `allow` are left to clippy.
 
 use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
-use syn::{Arm, Attribute, Expr, ExprMethodCall, ImplItemFn, Item, Macro, Meta, MetaList, Stmt, Token, TraitItemFn};
+use syn::{
+    Arm, Attribute, Expr, ExprMethodCall, FieldValue, ImplItemConst, ImplItemFn, Item, Macro, Meta, MetaList, Pat, Stmt, Token, TraitItemConst,
+    TraitItemFn,
+};
 
 use super::{SYSTEM_UNWRAP, Words, finding, is_test_fn, macro_args};
 use crate::report::Finding;
-use crate::time_bounds::{item_attrs, stmt_attrs};
+use crate::time_bounds::{expr_attrs, item_attrs, stmt_attrs};
 
 /// The findings of a file that is not test code as a whole.
 pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
@@ -27,6 +33,8 @@ struct Calls {
     system_tests: bool,
     /// The names in the `allow` and `expect` attributes around the current node.
     allowed: Vec<String>,
+    /// Whether the current node runs only while the crate compiles, where clippy allows the calls.
+    constant: bool,
     findings: Vec<Finding>,
 }
 
@@ -45,9 +53,17 @@ impl Calls {
         self.allowed.truncate(outer.1);
     }
 
-    /// Notes a call of `name`, which the clippy lint `lint` refuses outside test code.
+    /// Runs a walk over what has the attributes `attrs` and is, or is not, a constant.
+    fn evaluated(&mut self, constant: bool, attrs: &[Attribute], walk: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.constant, constant);
+        self.under(attrs, walk);
+        self.constant = outer;
+    }
+
+    /// Notes a call of `name`, which the clippy lint `lint` of the group `restriction` refuses outside test code.
     fn call(&mut self, name: &syn::Ident, lint: &str) {
-        if self.system_tests && !self.allowed.iter().any(|allowed| allowed == lint) {
+        let allowed = self.allowed.iter().any(|allowed| allowed == lint || allowed == "restriction");
+        if self.system_tests && !self.constant && !allowed {
             let message = format!(
                 "clippy does not see `test` inside `all(..)`, so a crate that denies clippy::{lint} fails on this `{name}`, on the systems of the `cfg` alone; \
                  write `#[cfg(test)]` and the `cfg` of the system as two attributes"
@@ -80,9 +96,30 @@ fn names_a_system(condition: &Meta) -> bool {
     ["unix", "windows", "target_os", "target_family", "target_vendor", "target_env"].iter().any(|name| words.has(name))
 }
 
+/// The expressions in the arguments of `matches!(value, pattern if guard)`.
+fn matched(input: ParseStream) -> syn::Result<Vec<Expr>> {
+    let mut args = vec![input.parse()?];
+    input.parse::<Token![,]>()?;
+    Pat::parse_multi_with_leading_vert(input)?;
+    if input.parse::<Option<Token![if]>>()?.is_some() {
+        args.push(input.parse()?);
+    }
+    input.parse::<Option<Token![,]>>()?;
+    Ok(args)
+}
+
 impl<'ast> Visit<'ast> for Calls {
     fn visit_item(&mut self, item: &'ast Item) {
-        self.under(item_attrs(item), |calls| visit::visit_item(calls, item));
+        let constant = matches!(item, Item::Const(_) | Item::Static(_));
+        self.evaluated(constant, item_attrs(item), |calls| visit::visit_item(calls, item));
+    }
+
+    fn visit_impl_item_const(&mut self, c: &'ast ImplItemConst) {
+        self.evaluated(true, &c.attrs, |calls| visit::visit_impl_item_const(calls, c));
+    }
+
+    fn visit_trait_item_const(&mut self, c: &'ast TraitItemConst) {
+        self.evaluated(true, &c.attrs, |calls| visit::visit_trait_item_const(calls, c));
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast ImplItemFn) {
@@ -99,6 +136,20 @@ impl<'ast> Visit<'ast> for Calls {
 
     fn visit_arm(&mut self, arm: &'ast Arm) {
         self.under(&arm.attrs, |calls| visit::visit_arm(calls, arm));
+    }
+
+    fn visit_field_value(&mut self, field: &'ast FieldValue) {
+        self.under(&field.attrs, |calls| visit::visit_field_value(calls, field));
+    }
+
+    fn visit_expr(&mut self, e: &'ast Expr) {
+        let constant = match e {
+            Expr::Const(_) => true,
+            // A constant can hold a closure that runs later.
+            Expr::Closure(_) => false,
+            _ => self.constant,
+        };
+        self.evaluated(constant, expr_attrs(e), |calls| visit::visit_expr(calls, e));
     }
 
     fn visit_expr_method_call(&mut self, e: &'ast ExprMethodCall) {
@@ -126,7 +177,8 @@ impl<'ast> Visit<'ast> for Calls {
             input.parse::<Token![;]>()?;
             Ok(vec![value, input.parse()?])
         });
-        for arg in repeated.unwrap_or_else(|_| macro_args(mac)) {
+        let args = || if name == "matches" { mac.parse_body_with(matched).unwrap_or_default() } else { macro_args(mac) };
+        for arg in repeated.unwrap_or_else(|_| args()) {
             Calls::visit_expr(self, &arg);
         }
     }

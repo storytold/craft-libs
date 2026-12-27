@@ -143,7 +143,7 @@ fn a_property_outside_test_code_is_checked() {
 /// Clippy sees a `#[cfg(test)]` and not the `test` in `#[cfg(all(test, unix))]`, which only a run on Unix shows.
 #[test]
 fn an_unwrap_that_clippy_refuses_on_one_system_is_found() {
-    let expected = [5, 6, 12, 15, 28, 34, 43, 49, 56, 63].map(|line| (SYSTEM_UNWRAP, line));
+    let expected = [5, 6, 12, 15, 28, 34, 43, 49, 56, 63, 68, 68, 74, 79, 84, 87, 90, 98].map(|line| (SYSTEM_UNWRAP, line));
     let rejected = fixture("reject", "system-unwrap.rs");
     assert_eq!(hits_at("crates/x/src/lib.rs", &rejected), expected);
     assert_eq!(hits_at("crates/x/src/lib.rs", &fixture("accept", "system-unwrap.rs")), []);

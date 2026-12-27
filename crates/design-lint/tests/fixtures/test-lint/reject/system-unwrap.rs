@@ -62,3 +62,38 @@ fn configure(mode: Mode) {
 fn owners(path: &Path) -> Vec<u32> {
     vec![path.metadata().unwrap().uid(); 2]
 }
+
+#[cfg(all(test, unix))]
+fn is_link(path: &Path) -> bool {
+    matches!(path.read_link().unwrap(), link if link == other(path).canonicalize().unwrap())
+}
+
+/// The closures in these constants run later.
+impl Child {
+    #[cfg(all(test, unix))]
+    const READ: fn(&Path) -> PathBuf = |path| path.read_link().unwrap();
+}
+
+trait Reader {
+    #[cfg(all(test, unix))]
+    const READ: fn(&Path) -> PathBuf = |path| path.read_link().unwrap();
+}
+
+fn child() -> io::Result<Child> {
+    #[cfg(all(test, windows))]
+    fake().unwrap().start()?;
+    Ok(Child {
+        #[cfg(all(test, windows))]
+        before_start: fake().unwrap(),
+        names: [
+            #[cfg(all(test, windows))]
+            fake().unwrap().name,
+        ],
+    })
+}
+
+/// A call of a `const fn` can run in the tests.
+#[cfg(all(test, unix))]
+const fn half(mode: u32) -> u32 {
+    mode.checked_div(2).unwrap()
+}
