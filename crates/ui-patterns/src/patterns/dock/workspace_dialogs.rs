@@ -487,6 +487,12 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
     /// The one action each closing leaves, `true` only for OK clicked with Alt held. The host takes it as the dialog
     /// leaves, whichever way that is (OK, Cancel, `confirm`, `cancel`, a replacing open, its parent closing), so an
     /// earlier dialog's untaken action never outlasts the result of a later one. A dialog still open says `false`.
+    /// Each closing's action states only whether that OK was an Alt-click, so the host keeps the newest one and an app
+    /// that never reads it ([`take_alt_click`](HostedDeleteWorkspace::take_alt_click)) holds one entry at most.
+    fn latest_actions_only(&self) -> bool {
+        true
+    }
+
     fn take_actions(&mut self) -> Vec<serde_json::Value> {
         vec![serde_json::json!({ ALT_CLICK: self.alt_click.take().unwrap_or(false) })]
     }

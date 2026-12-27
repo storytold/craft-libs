@@ -263,6 +263,28 @@ fn an_alt_click_does_not_count_for_the_cancel_of_a_replaced_delete_workspace() {
     assert!(matches!(host.take::<HostedDeleteWorkspace<u32>>(), Some(DialogResult::Cancel)));
 }
 
+// An app that never reads the Alt-click holds only the newest closing's action, however the dialogs close.
+#[trial]
+fn the_host_keeps_one_alt_click_action_of_the_delete_workspaces_nobody_read() {
+    type Hosted = HostedDeleteWorkspace<u32>;
+    let (host, mut fixture) = hosted_delete();
+    let ctx = fixture.ctx().clone();
+    for _ in 0..3 {
+        assert!(host.borrow_mut().confirm::<Hosted>(&ctx));
+        host.borrow_mut().open(Hosted::new(&workspaces()));
+        fixture.idle(10);
+        host.borrow_mut().open(Hosted::new(&workspaces()));
+        fixture.idle(10);
+        assert!(host.borrow_mut().cancel::<Hosted>(&ctx));
+        host.borrow_mut().open(Hosted::new(&workspaces()));
+        fixture.idle(10);
+    }
+    let id = craft_ui::dialog::dialog_id("workspace.delete");
+    let kept = host.borrow_mut().take_actions(id);
+    assert_eq!(kept.len(), 2, "the newest closing's action, and the open dialog's: {kept:?}");
+    assert!(host.borrow_mut().take_actions(id).len() <= 1, "each is delivered once");
+}
+
 // Two payload types share the dialog's id in one host, each with its own answer waiting.
 #[trial]
 fn an_alt_click_is_read_only_by_the_payload_type_of_its_delete_workspace() {
