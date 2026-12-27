@@ -131,7 +131,8 @@ pub struct EditPath {
     /// with [`alt_takes_subpath`](super::BezierOverlay::alt_takes_subpath)) drags a copy of the subpath
     /// ([`PathEdit::DuplicateSubpath`]) instead of the subpath itself. The host turns it off for a path whose subpaths
     /// are not copied that way (PhotoCraft: the pen draft and Type Paths, where Direct Selection's drag moves the
-    /// subpath and Convert Point's does nothing).
+    /// subpath and Convert Point's does nothing). It also allows the ⌥ drag from an anchor under Add Anchor and Delete
+    /// Anchor, which does nothing without it.
     pub copies: bool,
     /// Whether Direct Selection with only the command modifier (Command on macOS, Ctrl elsewhere)
     /// selects and drags the pressed subpath ([`PathEdit::MoveSubpath`]). Off by default; the host enables it only for eligible
@@ -424,9 +425,9 @@ pub enum PathEdit {
         t: f64,
         /// How far the point at `t` moves, in document units.
         by: Vec2,
-        /// Keep the two facing handles on their original rays, without changing opposite handles
-        /// or anchors. Straight segments, retracted handles and near-anchor parameters keep the
-        /// ordinary bend. False for the existing [`bend_segment`](Self::bend_segment) constructor.
+        /// Change only the lengths of the two facing handles along their own lines, whatever `t` is; a handle can pass
+        /// through its anchor and a retracted one stays retracted. Straight segments keep the ordinary bend. False for
+        /// the [`bend_segment`](Self::bend_segment) constructor.
         constrain: bool,
     },
     /// Convert Point: `None` makes a corner with retracted handles; `Some(out)` a smooth point
@@ -513,9 +514,9 @@ pub enum PathEdit {
         /// The toggled anchor.
         knot: KnotRef,
     },
-    /// An ⌥ drag on a segment, or on an anchor under Add Anchor: a copy of subpath `subpath` goes last in the path and
-    /// moves, with its handles, by `by`; the source stays. The reference application names the step "Drag Path" for a
-    /// segment and "Duplicate Paths" for an anchor (`grabbed`).
+    /// An ⌥ drag on a segment, or on an anchor under Add Anchor or Delete Anchor: a copy of subpath `subpath` goes last
+    /// in the path and moves, with its handles, by `by`; the source stays. The reference application names the step
+    /// "Drag Path" for a segment and "Duplicate Paths" for an anchor (`grabbed`).
     #[non_exhaustive]
     DuplicateSubpath {
         /// The path's host key.
@@ -569,9 +570,9 @@ impl PathEdit {
         PathEdit::BendSegment { path, segment, t, by, constrain: false }
     }
 
-    /// Bend a curved segment by changing only the lengths of its two facing handles along
-    /// their original rays. Anchors, opposite handles and smooth flags stay unchanged. Straight,
-    /// retracted-handle and near-anchor cases retain [`bend_segment`](Self::bend_segment)'s result.
+    /// Bend a curved segment by changing only the lengths of its two facing handles along their own lines; a drag can
+    /// take a handle through its anchor to the other side. Anchors, opposite handles and smooth flags stay unchanged,
+    /// and `t` makes no difference. A straight segment moves as with [`bend_segment`](Self::bend_segment).
     pub fn bend_segment_constrained(path: u64, segment: KnotRef, t: f64, by: Vec2) -> Self {
         PathEdit::BendSegment { path, segment, t, by, constrain: true }
     }
