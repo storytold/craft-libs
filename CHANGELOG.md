@@ -792,6 +792,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   minute and a second are `i8`. The weekdays are `Weekday::Monday` to `Weekday::Sunday`.
 - Every text is read as before and written the same. A jiff date ends at 9999-12-31, the last day iCalendar can write.
 
+### craft-pdf: an image cut at a decode limit is reported
+
+- An image or mask that lacks samples because a filter stopped at one of the `DecodeLimits` is reported as
+  `InterpreterWarning::ContentTruncated` each time it is drawn, so `Diagnostics::content_truncated` is set. It gave no
+  warning. What was decoded is still drawn.
+- An image that cannot be decoded because a limit cut its data is reported as `ContentTruncated` instead of
+  `ImageDecodeFailure`.
+
 ### craft-pdf: the text of a PDF date is worked out with jiff instead of chrono
 
 - `cos::pdf_date` and `cos::civil_from_days` find the day with jiff, because chrono is unmaintained (RUSTSEC-2026-0543).
