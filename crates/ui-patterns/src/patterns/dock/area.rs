@@ -33,6 +33,7 @@ use crate::runtime::drag;
 use crate::runtime::env::{BodyMode, Env, Label, RevealEdge, ShellCx, ShellEntry, in_room};
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::memory::{Facts, Remember as _};
+use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{ResizeEdge, WindowHost};
 use crate::sections::{HeaderAction, Panel};
 use crate::style::{ComponentStyle, StyleCx};
@@ -1052,7 +1053,7 @@ impl<'s, P: Clone + Eq + Hash> Scene<'s, P> {
     /// Whether a double-click on this docked panel's title can return it to a floating window.
     fn title_floats(&self, panel: &P, look: Look) -> bool {
         let rights = self.permissions(panel);
-        self.config.title_double_docks && !look.in_window && !look.flyout && rights.movable && rights.floatable
+        self.config.title_double_docks && !look.in_window && look.flyout.is_none() && rights.movable && rights.floatable
     }
 
     fn panel(&self, key: PanelKey) -> Option<&P> {
@@ -1242,8 +1243,9 @@ struct Look {
     minimized: bool,
     section: Option<bool>,
     in_window: bool,
-    /// The group shows in an iconic column's flyout, a popup of its own: it draws there, never apart from the tree.
-    flyout: bool,
+    /// The group shows in the flyout of an iconic column at this edge, a popup of its own: it draws there, never apart
+    /// from the tree.
+    flyout: Option<DockEdge>,
     /// The group is the lone one of a floating window whose title row names its panel ([`named_by_window`]): it shows
     /// no header of its own.
     named: bool,
@@ -1447,6 +1449,8 @@ struct Pass<'s, P> {
     /// The view the groups shown now scroll in, while a column whose groups are taller than it shows them: it cuts the
     /// host views of those groups shown apart from the tree.
     scroll_clip: Option<Rect>,
+    /// The double arrow of the flyout's group shown last was pressed; [`Pass::column`] takes it for the group's column.
+    flyout_collapsed: bool,
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
@@ -1980,6 +1984,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         apart_depth: crate::runtime::open_depth(ctx),
         revealing_dock: false,
         scroll_clip: None,
+        flyout_collapsed: false,
     };
 
     let key = GeometryKey { view: scene.view, sizes, config };
@@ -2522,7 +2527,7 @@ fn behind_tab_menu_rows<P: Clone + Eq + Hash>(
     if !rows.is_empty() {
         rows.push(PanelRow::Separator);
     }
-    if !flyout && matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) {
+    if !flyout && in_column(scene, panel) {
         let collapse = DockCommands::CollapseToIcons;
         let state = menu_states(scene, panels, panel).into_iter().find(|(command, _)| *command == collapse).map(|(_, state)| state);
         let name = Label::from(words.panel_collapse_to_icons.as_str().to_owned());
@@ -2612,7 +2617,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     body,
                     members,
                     *active,
-                    Look { id: None, minimized: false, section: None, in_window: false, flyout: false, named: false, bare: false },
+                    Look { id: None, minimized: false, section: None, in_window: false, flyout: None, named: false, bare: false },
                     GroupAt::Show(rect),
                 );
             }
@@ -2635,7 +2640,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                             minimized: !entry.open,
                             section: Some(entry.open),
                             in_window: false,
-                            flyout: false,
+                            flyout: None,
                             named: false,
                             bare: false,
                         };
@@ -2981,7 +2986,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 });
                 let titles = Titles::clone(&titles);
                 let hosted = !panels.borrow_mut().panel_rows(shown).is_empty();
-                let tab = if scene.config.tab_context_menu && !look.flyout && has_tab_menu(scene, shown) {
+                let tab = if scene.config.tab_context_menu && look.flyout.is_none() && has_tab_menu(scene, shown) {
                     panel_tab_menu_rows(scene, &mut **panels.borrow_mut(), &words, shown)
                 } else {
                     Vec::new()
@@ -3045,10 +3050,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // In a locked workspace the click still shows the tab first: a docked group then opens the shown panel's
             // menu, and a flyout switches to the tab. A flyout's shown tab keeps the panel menu; only its tabs behind
             // have a tab menu. In a floating window too the click shows the tab first.
-            let behind = if look.flyout { scene.config.tab_context_menu } else { !tab.is_empty() && !look.in_window };
+            let behind = if look.flyout.is_some() { scene.config.tab_context_menu } else { !tab.is_empty() && !look.in_window };
             if behind && !scene.locked {
                 group = group.behind_menu(move |key| {
-                    scene.panel(key).map_or_else(Vec::new, |panel| behind_tab_menu_rows(scene, &mut **panels.borrow_mut(), words, panel, look.flyout))
+                    scene
+                        .panel(key)
+                        .map_or_else(Vec::new, |panel| behind_tab_menu_rows(scene, &mut **panels.borrow_mut(), words, panel, look.flyout.is_some()))
                 });
             }
             if let Some(id) = look.id {
@@ -3057,8 +3064,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if look.in_window {
                 group = group.in_window();
             }
-            if look.flyout && floats_out {
+            if look.flyout.is_some() && floats_out {
                 group = group.float_button();
+            }
+            if scene.config.flyout_collapse_button && !look.in_window {
+                group = group.collapse_button(look.flyout);
             }
             if scene.config.current_outline && scene.current_panel == Some(&members[at]) {
                 group = group.current();
@@ -3138,7 +3148,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let (strip, view) = if grip > 0.0 { rect.split_top_bottom_at_y(rect.top() + grip.min(rect.height())) } else { (Rect::NOTHING, rect) };
         // A docked group whose host view shows apart from the tree: the tree reserves its rect and the area shows the
         // view after the tree (`Pass::group_apart`), so a pointer the view follows runs the view and not the tree.
-        let apart = !self.revealing_dock && !look.in_window && !look.flyout && panels.borrow().group_view_apart(members, active);
+        let apart = !self.revealing_dock && !look.in_window && look.flyout.is_none() && panels.borrow().group_view_apart(members, active);
         let slot = self.dock.with(("apart", PanelKey::of(anchor)));
         let apart_depth = self.apart_depth;
         if apart && reports {
@@ -3347,6 +3357,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .into(),
             );
         }
+        // The double arrow of a flyout's group: `body` is the flyout's, and its column takes the close as it takes
+        // Escape's, so no layout action is made.
+        if output.collapse {
+            body.request_close_as(CloseReason::Activated);
+            self.flyout_collapsed = true;
+        }
         // The Float button of a flyout's group: the shown panel floats at the flyout's rect, a toolbar at its steps' size
         // from the flyout's corner as far as the float area has room, and the flyout closes once the panel is out of its
         // collapsed column ([`AreaMemory::in_flyout`]).
@@ -3390,7 +3406,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
 
     /// A group of a column, docked or in a floating window (`in_window`), in its column or in an iconic column's
     /// flyout (`flyout`).
-    fn group_of(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, group: &Group<P>, at: GroupAt, in_window: bool, flyout: bool) -> Option<f32> {
+    fn group_of(
+        &mut self,
+        ui: &mut Ui,
+        body: &mut BodyCx<'_>,
+        group: &Group<P>,
+        at: GroupAt,
+        in_window: bool,
+        flyout: Option<DockEdge>,
+    ) -> Option<f32> {
         let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout, named: false, bare: false };
         self.group(ui, body, &group.panels, group.active, look, at)
     }
@@ -4020,7 +4044,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let mut width = column.panels().map(|panel| scene.spec(panel).limits.min.x).fold(0.0_f32, f32::max);
         for group in &column.groups {
             let named = named_by_window(scene.config, column);
-            let look = Look { id: None, minimized: group.minimized, section: None, in_window: true, flyout: false, named, bare: false };
+            let look = Look { id: None, minimized: group.minimized, section: None, in_window: true, flyout: None, named, bare: false };
             width = width.max(self.group(ui, body, &group.panels, group.active, look, GroupRun::Ideal)?);
         }
         let room = scene.bounds.size() - Vec2::new(0.0, chrome);
@@ -4097,7 +4121,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let mut height = 0.0;
         let named = in_window && named_by_window(self.scene.config, column);
         for group in &column.groups {
-            let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout: false, named, bare };
+            let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout: None, named, bare };
             height += self.group(ui, body, &group.panels, group.active, look, GroupAt::Measure(width)).unwrap_or(0.0);
         }
         let least = if in_window { stacked_saved_height } else { stacked_height };
@@ -4214,6 +4238,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let footer = scene.rail_footer.filter(|panel| mode == IconicMode::Rail && column.panels().any(|item| item == *panel));
             let pass = RefCell::new(&mut *self);
             let draw = |ui: &mut Ui, rect: Rect, open: Option<P>| {
+                let collapsed = Cell::new(false);
                 let open = Bind::given(open);
                 // A rail opens no flyout, so it asks nothing of the host's check.
                 let flyout_check = scene.flyout_check.as_ref().filter(|_| column.iconic && mode == IconicMode::Flyouts);
@@ -4233,7 +4258,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .framed(scene.config.flush_docks && !in_window)
                     .pointer_keeps_focus(scene.config.flyout_pointer_keeps_focus)
                     .icon_menu(&icon_rows)
-                    .icon_command_enabled(&icon_runs);
+                    .icon_command_enabled(&icon_runs)
+                    .collapse_pressed(&collapsed);
                 let shown = if scene.config.tab_context_menu { shown.icon_menu_after(&icon_after) } else { shown };
                 // The rail look is a docked rail's, as `framed` and the rail mode are: a floating window's icons keep
                 // the look around the dock.
@@ -4245,7 +4271,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     Some(place) => shown.card(place),
                     None => shown,
                 };
-                shown.show_flyouts_at(ui, rect, |group, at, ui, body| pass.borrow_mut().group_of(ui, body, group, at, in_window, true))
+                shown.show_flyouts_at(ui, rect, |group, at, ui, body| {
+                    let mut pass = pass.borrow_mut();
+                    let height = pass.group_of(ui, body, group, at, in_window, Some(edge));
+                    if std::mem::take(&mut pass.flyout_collapsed) {
+                        collapsed.set(true);
+                    }
+                    height
+                })
             };
             let icons = IconicSizes::of_scope(ui).icons_height(column);
             let shown = match footer {
@@ -4352,7 +4385,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         minimized: group.minimized,
                         section: None,
                         in_window,
-                        flyout: false,
+                        flyout: None,
                         named,
                         bare,
                     };
