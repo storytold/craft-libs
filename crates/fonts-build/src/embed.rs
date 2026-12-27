@@ -815,8 +815,13 @@ fn packed_table(faces: &[Face], dir: &Path) -> Result<String, Error> {
     let mut sources = std::collections::BTreeMap::new();
     for paths in paths.chunks(PACKING_THREADS) {
         let packed: Vec<(&Path, Result<String, Error>)> = std::thread::scope(|scope| {
-            let threads: Vec<_> = paths.iter().map(|&path| (path, scope.spawn(move || crate::packed::pack_into(path, dir)))).collect();
-            let joined = threads.into_iter().map(|(path, thread)| (path, thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))));
+            let start = |path| std::thread::Builder::new().name("font-pack".into()).spawn_scoped(scope, move || crate::packed::pack_into(path, dir));
+            let threads: Vec<_> = paths.iter().map(|&path| (path, start(path))).collect();
+            let joined = threads.into_iter().map(|(path, thread)| match thread {
+                Ok(thread) => (path, thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))),
+                // The system can start no more threads, so this one packs the file.
+                Err(_) => (path, crate::packed::pack_into(path, dir)),
+            });
             joined.collect()
         });
         for (path, source) in packed {
