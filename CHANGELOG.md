@@ -13,6 +13,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   but a file. The three crates look at a lock with it.
 - `open_lock_file` and `open_lock_file_with` open without waiting on every Unix system. On those other than Apple's,
   Linux, Android and FreeBSD they checked the name first and could wait.
+- New `craft_atomic::is_named_by` says whether a name still leads to an open lock file.
+- craft-ipc: `Discovery::scan` deletes the files of an instance only while it holds that instance's lock. It could delete
+  the record and the socket of an instance that started at that moment. `Server` takes the lock before it binds its
+  socket, and `Discovery::publish` tries a held lock again for a moment before it returns `Busy`.
+- craft-platform: `RecoveryStore::open` takes another lock file when a second run removed its new one. The second run
+  later offered the copies of the running one as leftovers.
+- craft-platform: the log of a side-by-side instance stays when its lock file cannot be opened for lack of permission.
 
 ### craft-cdr: fonts by script in text of versions 7 to 15
 

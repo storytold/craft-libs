@@ -3541,3 +3541,22 @@ fn a_lock_file_keeps_its_content_and_shows_its_other_names() {
         assert!(is_only_name(&other, &file));
     }
 }
+
+/// A lock file that was replaced under its name is told from the one that is open.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_replaced_lock_file_is_not_the_open_one() {
+    let d = TempDir::new("lock_file_replaced");
+    let (lock, other, link) = (d.0.join("a.lock"), d.0.join("other.lock"), d.0.join("link.lock"));
+    let file = open_lock_file(&lock).unwrap();
+    assert!(is_named_by(&lock, &file));
+    if link_to(&lock, &link) {
+        assert!(is_named_by(&link, &file), "a link leads to the file");
+    }
+    std::fs::rename(&lock, &other).unwrap();
+    assert!(!is_named_by(&lock, &file), "nothing is at the name");
+    let replaced = open_lock_file(&lock).unwrap();
+    assert!(!is_named_by(&lock, &file), "another file is at the name");
+    assert!(is_named_by(&lock, &replaced));
+    assert!(is_named_by(&other, &file));
+}

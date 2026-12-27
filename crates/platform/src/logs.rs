@@ -433,7 +433,8 @@ fn prune_instance_logs(dir: &Path, names: LogNames, protected: Option<&Path>) {
         let lock_path = dir.join(names.instance_lock(pid));
         let running = match craft_atomic::open_existing_lock_file(OpenOptions::new().write(true), &lock_path) {
             Ok(lock) => !try_hold(&HeldFile(lock).0).unwrap_or(false),
-            Err(_) => false,
+            // A lock file is there that this process may not open, so its state is unknown.
+            Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
         };
         // A restart marker younger than a minute means a Unix `exec` replacement is about to reopen
         // the log; its lock is released until then. An older marker was left by a handover whose

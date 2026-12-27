@@ -117,6 +117,40 @@ pub fn is_only_name(path: &Path, file: &File) -> bool {
     crate::still_at_name(path, file).is_ok()
 }
 
+/// Whether `path` leads to the open `file`, through links or not. `false` when that cannot be read. On a system other
+/// than Unix and Windows, only whether regular files are at the name and open.
+///
+/// Where a lock file is deleted once nobody needs it, a process can lock a file that was deleted after it opened it,
+/// while another one locks a new file of the same name. So whoever takes such a lock asks this after the lock is taken,
+/// opens the file again when the answer is `false`, and deletes the file only while it holds the lock.
+pub fn is_named_by(path: &Path, file: &File) -> bool {
+    same_file(path, file).unwrap_or(false)
+}
+
+fn same_file(path: &Path, file: &File) -> io::Result<bool> {
+    let (named, opened) = (std::fs::metadata(path)?, file.metadata()?);
+    if !named.is_file() || !opened.is_file() {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok((named.dev(), named.ino()) == (opened.dev(), opened.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // No access right is needed to read the identity.
+        let named = OpenOptions::new().access_mode(0).open(path)?;
+        let named = winapi_util::file::information(winapi_util::HandleRef::from_file(&named))?;
+        let opened = winapi_util::file::information(winapi_util::HandleRef::from_file(file))?;
+        let id = |i: &winapi_util::file::Information| (i.volume_serial_number(), i.file_index());
+        Ok(crate::same_file_id(id(&named), id(&opened)))
+    }
+    #[cfg(not(any(unix, windows)))]
+    Ok(true)
+}
+
 fn lock_name(canonical: &Path) -> String {
     use sha2::{Digest, Sha256};
     use std::fmt::Write;
