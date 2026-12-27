@@ -2352,6 +2352,15 @@ fn a_switch_part_the_host_names_name_keeps_the_key_to_itself() {
         let tree = panel.fixture.tree();
         assert_eq!(tree.find_key(&format!("timeline.track.{track}.name")), [mute.node], "{track}");
     }
+
+    // the first part named for a column is the one its cells have: a later `name` takes the key from nothing
+    panel.set(|sequence| sequence.switch_parts = vec![(stack::MUTE, "mute"), (stack::MUTE, "name")]);
+    let row = panel.row("A1");
+    let mute = panel.in_row("Mute Track", row);
+    let tree = panel.fixture.tree();
+    assert_eq!(tree.find_key("timeline.track.A1.mute"), [mute.node]);
+    let name = tree.find_key("timeline.track.A1.name");
+    assert!(name.len() == 1 && name != [mute.node], "the header keeps its own key: {name:?}");
 }
 
 /// Escape cancels a lane move, a trim and a marquee: the gestures report their cancel, the release after it commits

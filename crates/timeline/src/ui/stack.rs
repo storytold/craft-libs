@@ -1005,11 +1005,13 @@ impl<'a> TrackStack<'a> {
         if !labelled {
             columns.extend(name.take());
         }
+        // The first part a host names for a column is the one its cells have.
+        let part = |key: &ColumnKey| header.switch_parts.iter().find(|(column, _)| column == key).map(|(_, part)| *part);
         let switch = |key: &ColumnKey| {
             let name = switch_name(words, key);
             let width = ColumnWidth::Fixed(header.switch_width(key));
-            let toggle = match header.switch_parts.iter().find(|(column, _)| column == key) {
-                Some((_, part)) => ToggleColumn::sweepable().automation_part(part),
+            let toggle = match part(key) {
+                Some(part) => ToggleColumn::sweepable().automation_part(part),
                 None => ToggleColumn::sweepable(),
             };
             ColumnSpec::new(key.clone(), name, width).kind(ColumnKind::Toggle(toggle))
@@ -1036,12 +1038,7 @@ impl<'a> TrackStack<'a> {
             scroll: None,
             cursor: None,
             alt_wheel: AltWheel::Zoom,
-            name_switches: header
-                .switch_parts
-                .iter()
-                .filter(|(column, part)| *part == "name" && header.switches.contains(column))
-                .map(|(column, _)| column.clone())
-                .collect(),
+            name_switches: header.switches.iter().filter(|column| part(column) == Some("name")).cloned().collect(),
             shown: None,
             ringed: false,
             activated: None,
