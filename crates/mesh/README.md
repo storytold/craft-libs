@@ -88,7 +88,8 @@ material. PLY does not carry scene hierarchy or per-part materials.
 **glTF and GLB.** The default scene's node tree (matrix or TRS); `TRIANGLES`, `TRIANGLE_STRIP` and
 `TRIANGLE_FAN`, indexed or not; POSITION, NORMAL, every TEXCOORD_n (up to 8), COLOR_0, JOINTS_0,
 WEIGHTS_0 in any component type the specification or `KHR_mesh_quantization` allows; strided
-buffer views; accessors without a buffer view (zeros); sparse accessors; materials with their
+buffer views; buffer views compressed with `EXT_meshopt_compression` (all modes and filters) when
+the file requires it; accessors without a buffer view (zeros); sparse accessors; materials with their
 texture slots, UV set, sampler wrap modes and `KHR_texture_transform`, `KHR_materials_emissive_strength`,
 `KHR_materials_unlit`, `KHR_materials_pbrSpecularGlossiness` (diffuse colour and texture, no
 metal, roughness from the glossiness); textures whose image is in `EXT_texture_webp`; images embedded
@@ -124,7 +125,6 @@ their textures (the package part's bytes as `Image::data`, tile styles as wrap m
 components in another model part (the production extension), composite materials,
 multi-properties, slices and beam lattices; the first three are named in a warning.
 
-Not read: sparse accessors and required geometry extensions (Draco, meshopt) are
 **FBX.** Binary files (32-bit record offsets before 7.5, 64-bit from it; every property type;
 arrays plain or zlib-compressed) and ASCII files give the same record tree, which
 `fbx::read_document` returns as it is. From it: `Geometry` meshes with whole polygons and the
@@ -139,10 +139,10 @@ FBX 6.x files (a `Model` holds its mesh, `Properties60`, objects connected by na
 geometry, transforms, the hierarchy and materials. Not read: FBX 5 and older, 6.x textures,
 animation, skin deformers, blend shapes, cameras, lights, NURBS.
 
-Not read (glTF): required geometry extensions (Draco, meshopt) are `Error::Unsupported`. Points
-and lines are left out and counted in a warning, as are the morph targets of a mesh with more than
-`max_morph_targets`; scenes other than the default are named in one; animations of morph target
-weights are passed over.
+Not read (glTF): other required geometry extensions (Draco, `KHR_meshopt_compression`) are
+`Error::Unsupported`. Points and lines are left out and counted in a warning, as are the morph
+targets of a mesh with more than `max_morph_targets`; scenes other than the default are named in
+one; animations of morph target weights are passed over.
 Not written: animations, cameras, lights, tangents (and so the tangent offsets of morph targets),
 and `.gltf` with separate files.
 
@@ -163,7 +163,7 @@ mutations of every byte of good files.
 | `max_materials` | 100 000 | materials; images; OBJ material libraries; 3MF base materials and textures together |
 | `max_nodes` | 100 000 | nodes, and node visits when the hierarchy is walked (ends cycles); 3MF placed objects, build items and components |
 | `max_depth` | 64 | node nesting; 3MF component nesting (ends cycles) |
-| `max_data_bytes` | 1 GiB | buffers and material libraries taken from the resolver; embedded image bytes (in buffer views and `data:` URIs); skin and animation values; morph targets and their offsets (8 bytes per value); the binary chunk `write_glb` builds; what a 3MF package inflates to, and its textures; an FBX file's meshes, image bytes and parsed values (binary: 8 bytes per array element, and other values are not counted; ASCII: `size_of::<Prop>()` per value, each array element included, plus string bytes; record names and the overhead of records and their containers are not counted) |
+| `max_data_bytes` | 1 GiB | buffers and material libraries taken from the resolver; embedded image bytes (in buffer views and `data:` URIs); what compressed glTF buffer views unpack to; skin and animation values; morph targets and their offsets (8 bytes per value); the binary chunk `write_glb` builds; what a 3MF package inflates to, and its textures; an FBX file's meshes, image bytes and parsed values (binary: 8 bytes per array element, and other values are not counted; ASCII: `size_of::<Prop>()` per value, each array element included, plus string bytes; record names and the overhead of records and their containers are not counted) |
 | `max_extras` | 10 000 | skins, animations, cameras, lights, buffers (each); channels of one animation |
 | `max_morph_targets` | 256 | morph targets of one glTF mesh; a mesh with more is read in its base shape with a warning, not refused |
 
