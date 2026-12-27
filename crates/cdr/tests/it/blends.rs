@@ -97,25 +97,63 @@ fn a_blend_joins_the_objects_around_it() {
 }
 
 #[test]
-fn an_unreadable_link_table_keeps_adjacent_blends_and_warns() {
+fn a_link_table_that_is_not_whole_leaves_out_a_blend_it_does_not_name() {
     let v = V(1600);
     let table = |words: &[u32]| chunk(b"lnkt", words.iter().flat_map(|word| word.to_le_bytes()).collect());
     let cases = [
-        (synth::link_table::<5>(&[]), vec![]),
-        (synth::link_table(&[[0x40, 3, 4, 0, 0]]), vec![]),
-        (table(&[8, 1]), vec![Warning::UnsupportedObjects]),
-        (table(&[12, 1, 40]), vec![Warning::UnsupportedObjects]),
-        (table(&[12, 1, 12]), vec![Warning::UnsupportedObjects]),
-        // An entry that ends before its second object.
-        (table(&[32, 1, 12, 20, 32, 0x10, 7, 1]), vec![Warning::UnsupportedObjects]),
+        ("no links", synth::link_table::<5>(&[]), true),
+        ("another link", synth::link_table(&[[0x40, 3, 4, 0, 0]]), true),
+        ("a short header", table(&[8, 1]), false),
+        ("a table past the end", table(&[12, 1, 40]), false),
+        ("no offsets", table(&[12, 1, 12]), false),
+        ("an entry without its second object", table(&[32, 1, 12, 20, 32, 0x10, 7, 1]), false),
+        // Two links stated, and an offset for the one that names the blend.
+        ("the blend among the links read", table(&[32, 2, 12, 16, 0x10, 7, 1, 2]), true),
     ];
-    for (links, warnings) in cases {
+    for (what, links, joined) in cases {
         let objects = vec![square(v, 1, 10.0), blend(v, 7, BlendSettings::even(4)), square(v, 2, 30.0)];
         let bytes = file_with_link_table(v.0, Some(links), Vec::new(), objects);
         let d = read_with_blends(&bytes, Limits::default()).unwrap();
-        assert_eq!(blended(&d, 0).0, [10, 30]);
-        assert_eq!(only_steps(&d), &BlendSteps::new(4));
-        assert_eq!((d.drawing.warnings, d.drawing.left_out), (warnings, LeftOut::default()));
+        if !joined {
+            assert_left_out(&d, &[10, 30], what);
+            continue;
+        }
+        assert_eq!(blended(&d, 0).0, [10, 30], "{what}");
+        assert_eq!(only_steps(&d), &BlendSteps::new(4), "{what}");
+        assert_eq!((d.drawing.warnings, d.drawing.left_out), (vec![], LeftOut::default()), "{what}");
+    }
+}
+
+/// The blends read a link table in a data stream of its own without the bytes the drawing may
+/// inflate, up to as many bytes again.
+#[test]
+fn a_link_table_takes_no_inflated_bytes_from_the_drawing() {
+    let v = V(1700);
+    for (links, joined) in [(1, true), (2000, false)] {
+        let mut links = vec![[0xd0, 3, 4, 0, 0]; links];
+        links[0] = [0x10, 7, 1, 2, 0];
+        let objects = vec![square(v, 1, 10.0), blend(v, 7, BlendSettings::even(4)), square(v, 2, 30.0)];
+        let body = [
+            chunk(b"vrsn", v.0.to_le_bytes().to_vec()),
+            list(b"doc ", vec![list(b"filt", vec![chunk(b"fild", v.fill(1, &synth::color(5, [0, 0, 255, 0])))])]),
+            list(b"lnks", vec![synth::link_table(&links)]),
+            synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", objects)]),
+        ];
+        let members = synth::package16_members(v.0, &body, true, &[]);
+        let inflated = members.iter().filter(|m| m.name != "content/data/lnks.dat").map(|m| m.data.len()).sum();
+        let (bytes, limits) = (synth::zip(&members, b""), Limits { inflated, ..Limits::default() });
+        let plain = read(&bytes, limits).unwrap();
+        assert_eq!(plain.warnings, [Warning::UnsupportedObjects]);
+        let d = read_with_blends(&bytes, limits).unwrap();
+        assert_eq!(d.drawing.pages, plain.pages);
+        if joined {
+            assert_eq!(blended(&d, 0).0, [10, 30]);
+            assert_eq!(d.drawing.warnings, []);
+        } else {
+            assert!(d.blends.is_empty());
+            assert_eq!(d.drawing.left_out, plain.left_out);
+            assert!(d.drawing.warnings.contains(&Warning::TooDeep), "{:?}", d.drawing.warnings);
+        }
     }
 }
 
@@ -341,6 +379,66 @@ fn a_blend_without_its_objects_is_left_out() {
     assert_eq!(d.drawing.left_out, LeftOut { linked_groups: 1, ..LeftOut::default() });
 }
 
+/// Where an object lost to damage lay is not known, so a blend that the link table does not name has
+/// no objects in the list that lost it.
+#[test]
+fn a_lost_object_breaks_blend_adjacency() {
+    let v = V(1600);
+    let b = || blend(v, 7, BlendSettings::even(4));
+    // A list too short to say what it holds.
+    let lost = || chunk(b"LIST", vec![0; 2]);
+    let (one, two) = (|| square(v, 1, 10.0), || square(v, 2, 30.0));
+    let cases = [
+        vec![one(), lost(), b(), two()],
+        vec![one(), b(), lost(), two()],
+        vec![one(), list(b"gobj", vec![lost()]), b(), two()],
+        vec![list(b"gobj", vec![lost(), one(), b(), two()])],
+        vec![lost(), one(), list(b"gobj", vec![b(), two()])],
+        vec![lost(), list(b"gobj", vec![one(), b()]), two()],
+    ];
+    for (i, objects) in cases.into_iter().enumerate() {
+        let d = read_file(1600, &[], objects.clone());
+        assert!(d.blends.is_empty(), "{i}");
+        assert_eq!(d.drawing.left_out.linked_groups, 1, "{i}");
+        assert!(d.drawing.warnings.contains(&Warning::Damaged), "{i}: {:?}", d.drawing.warnings);
+        let d = read_file(1600, &[[0x10, 7, 1, 2, 0]], objects);
+        assert_eq!(blended(&d, 0).0, [10, 30], "{i}");
+    }
+    // A list that lost nothing says which of its objects are next to each other.
+    let d = read_file(1600, &[], vec![lost(), list(b"gobj", vec![one(), b(), two()])]);
+    assert_eq!(blended(&d, 0).0, [10, 30]);
+    // In a group, and in a blend's own list, which then is no group without objects.
+    let grouped = list(b"grp ", vec![chunk(b"flgs", vec![0, 0, 0, 0x10]), one(), b(), two(), lost()]);
+    assert!(read_file(1600, &[], vec![grouped]).blends.is_empty());
+    for inside in [lost(), list(b"gobj", vec![list(b"gobj", vec![lost()])])] {
+        let Node::List(form, mut kids) = b() else { panic!("not a list") };
+        kids.push(inside);
+        let d = read_file(1600, &[[0x10, 7, 1, 2, 0]], vec![one(), list(&form, kids), two()]);
+        assert!(d.blends.is_empty());
+        assert_eq!(d.drawing.left_out.linked_groups, 1);
+    }
+}
+
+/// The path of a blend may be in a data stream that the drawing has no bytes left to inflate.
+#[test]
+fn a_blend_reads_the_path_of_a_page_that_the_drawing_could_not() {
+    let v = V(1700);
+    let page = |objects| synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", objects)]);
+    let body = [
+        chunk(b"vrsn", v.0.to_le_bytes().to_vec()),
+        list(b"doc ", vec![synth::link_table(&[[0x20, 7, 1, 2, 5]])]),
+        page(vec![square(v, 1, 10.0), blend(v, 7, BlendSettings::even(4)), square(v, 2, 30.0)]),
+        page(vec![square(v, 5, 200.0)]),
+    ];
+    let members = synth::package16_members(v.0, &body, true, &[]);
+    // All but the last page.
+    let inflated = members.iter().rev().skip(1).map(|m| m.data.len()).sum();
+    let d = read_with_blends(&synth::zip(&members, b""), Limits { inflated, ..Limits::default() }).unwrap();
+    assert!(d.drawing.pages[1].layers[0].objects.is_empty());
+    let path = only_steps(&d).path.as_ref().unwrap();
+    assert!(matches!(path.geometry, Geometry::Rect { w, .. } if w > 150.0), "{path:?}");
+}
+
 #[test]
 fn an_empty_group_breaks_blend_adjacency() {
     let v = V(1600);
@@ -404,6 +502,20 @@ fn a_blend_follows_the_path_the_link_table_names() {
     let d = read_file(900, &links, vec![square(v, 1, 10.0), blend(v, 7, even), square(v, 2, 30.0), other]);
     assert!(blended(&d, 0).1[0].path.is_none());
     assert_eq!(d.drawing.left_out, LeftOut { other: 1, ..LeftOut::default() });
+}
+
+/// A path whose transform is past the depth limit has no place, so the blend has no path.
+#[test]
+fn a_blend_path_without_its_transform_is_left_out() {
+    let v = V(1600);
+    let objects = vec![square(v, 1, 10.0), blend(v, 7, BlendSettings::even(4)), square(v, 2, 30.0), square(v, 5, 200.0)];
+    let bytes = file(1600, &[[0x20, 7, 1, 2, 5]], Vec::new(), objects);
+    // A page, a layer, an object, its `lgob` list and the `trfl` list in it.
+    for (depth, has_path) in [(5, true), (4, false)] {
+        let d = read_with_blends(&bytes, Limits { depth, ..Limits::default() }).unwrap();
+        assert_eq!(blended(&d, 0).0, [10, 30], "{depth}");
+        assert_eq!(only_steps(&d).path.is_some(), has_path, "{depth}");
+    }
 }
 
 /// The path of a blend in a clipped group may be in that group too.
@@ -547,6 +659,9 @@ fn chains_follow_retained_master_layers() {
         let [chain] = d.blends.as_slice() else { panic!("{:?}", d.blends) };
         assert_eq!(chain.layer, location);
         assert_eq!(blended(&d, 0).0, [10, 30]);
+        // The blend of the grid layer, which is not kept.
+        assert_eq!(d.drawing.left_out, LeftOut { linked_groups: 1, ..LeftOut::default() });
+        assert_eq!(d.drawing.warnings, vec![Warning::UnsupportedObjects]);
     }
 }
 

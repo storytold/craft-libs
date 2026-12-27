@@ -3956,6 +3956,48 @@ fn text_on_a_path_placed_as_a_point_is_straight() {
     }
 }
 
+/// Text whose path lost its transform at the depth limit is straight, since the path has no place.
+#[test]
+fn text_on_a_path_without_its_transform_is_straight() {
+    let objects = vec![text_along(1300, 30.0, 0.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0])];
+    let file = text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], objects);
+    // A page, a layer, an object, its `lgob` list and the `trfl` list in it.
+    for (depth, on_path) in [(5, true), (4, false)] {
+        let d = read(&file, Limits { depth, ..Limits::default() }).unwrap();
+        assert_eq!(texts(&d)[0].on_path.is_some(), on_path, "{depth}");
+        assert_eq!(d.warnings.contains(&Warning::UnsupportedObjects), !on_path, "{depth}: {:?}", d.warnings);
+    }
+}
+
+/// The path of a text in a linked group is checked where the group places it, not where its own
+/// object does.
+#[test]
+fn a_linked_group_brings_a_path_to_a_size_that_can_be_used() {
+    let v = V(1300);
+    let drawn = |objects| read(&text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], objects), Limits::default()).unwrap();
+    let inside = || vec![text_along(1300, 30.0, 0.0), guide_curve(1300, [1e307, 0.0, 0.0, 1e307, 0.0, 0.0])];
+    assert_eq!(texts(&drawn(inside()))[0].on_path, None);
+    let d = drawn(vec![synth::linked_group(v, 15, Some([1e-307, 0.0, 0.0, 1e-307, 0.0, 0.0]), None, inside())]);
+    let [Object::Group { objects, .. }] = d.pages[0].layers[0].objects.as_slice() else { panic!("{d:?}") };
+    let [Object::Text(text), Object::Shape(_)] = objects.as_slice() else { panic!("{objects:?}") };
+    assert!(same_matrix(text.on_path.as_ref().unwrap().matrix, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), "{:?}", text.on_path);
+}
+
+/// A linked group without a matrix leaves the path of its texts where it is, and checking it there
+/// again takes nothing from the limit of points.
+#[test]
+fn a_linked_group_without_a_matrix_does_not_measure_the_paths_of_its_texts() {
+    let texts = [text_along(1300, 30.0, 0.0), synth::numbered(text_along(1300, 40.0, 0.0), 3)];
+    let inside = texts.into_iter().chain([guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0])]).collect();
+    let file =
+        text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2], [0x40, 3, 2]])], vec![synth::linked_group(V(1300), 15, None, None, inside)]);
+    let d = read(&file, Limits { coordinates: 3, ..Limits::default() }).unwrap();
+    let [Object::Group { objects, .. }] = d.pages[0].layers[0].objects.as_slice() else { panic!("{d:?}") };
+    let [Object::Text(first), Object::Text(second), Object::Shape(_)] = objects.as_slice() else { panic!("{objects:?}") };
+    assert!(first.on_path.is_some() && second.on_path.is_some());
+    assert_eq!(d.warnings, []);
+}
+
 /// Fields of the path record whose meaning is not known give the warning when they hold what no
 /// sample file holds, and the text keeps its path.
 #[test]

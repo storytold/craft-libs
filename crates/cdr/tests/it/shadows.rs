@@ -139,6 +139,80 @@ fn a_shadow_without_a_link_needs_its_object_just_before_it() {
     assert!(d.shadows.is_empty());
 }
 
+/// An object that was lost may be the one that casts a shadow the link table does not name, and a
+/// matrix that was lost may turn the offset.
+#[test]
+fn a_shadow_beside_lost_chunks_needs_its_link_and_the_matrix_of_its_object() {
+    let v = V(1500);
+    let shadow = || synth::drop_shadow(v, 7, ShadowSettings::flat(1300, [6.0, 3.0]).record());
+    // A list too short to say what it holds.
+    let lost = || chunk(b"LIST", vec![0; 2]);
+    for objects in [vec![square(v, 1, 10.0, PLAIN), lost(), shadow()], vec![lost(), square(v, 1, 10.0, PLAIN), shadow()]] {
+        let d = with_effects(1500, &[], objects.clone());
+        assert!(d.shadows.is_empty());
+        assert_eq!(d.drawing.left_out.linked_groups, 1);
+        assert_eq!(only(&with_effects(1500, &[[0xe0, 7, 1]], objects)).object, 0);
+    }
+
+    let args = [(20, 1u32.to_le_bytes().to_vec()), (30, v.rect(10.0, 10.0, 0.0))];
+    let Node::List(form, mut kids) = synth::numbered(synth::object(v, 1, &args, None), 1) else { panic!("not a list") };
+    let whole = list(&form, kids.clone());
+    kids.push(lost());
+    for (caster, shadows) in [(whole, 1), (list(&form, kids), 0)] {
+        let d = with_effects(1500, &[[0xe0, 7, 1]], vec![caster, shadow()]);
+        assert_eq!((d.shadows.len(), d.drawing.left_out.linked_groups), (shadows, 1 - shadows));
+    }
+}
+
+/// A number that is cut short may be one that the link table gives another object.
+#[test]
+fn a_shadow_or_a_blend_with_a_number_cut_short_is_left_out() {
+    let v = V(1500);
+    let shadow = synth::drop_shadow(v, 7, ShadowSettings::flat(1300, [6.0, 3.0]).record());
+    let blend = synth::blend(v, 7, &[(3000, BlendSettings::even(4).record())]);
+    for (effect, links, what) in [(shadow, [[0xe0, 7, 2, 0]], "a shadow"), (blend, [[0x10, 7, 1, 3]], "a blend")] {
+        let Node::List(form, mut kids) = effect else { panic!("not a list") };
+        for kid in &mut kids {
+            if matches!(&*kid, Node::Chunk(id, _) if id == b"spnd") {
+                *kid = chunk(b"spnd", vec![7, 0]);
+            }
+        }
+        let objects = vec![square(v, 1, 10.0, PLAIN), list(&form, kids), square(v, 2, 20.0, PLAIN)];
+        let d = read_with_effects(&file(1500, vec![], vec![], &links, objects), Limits::default()).unwrap();
+        assert_eq!((d.shadows.len(), d.blends.len(), d.drawing.left_out.linked_groups), (0, 0, 1), "{what}");
+    }
+}
+
+/// The part of the link table that was not read may name another object as the one that casts it.
+#[test]
+fn a_shadow_that_a_damaged_link_table_does_not_name_is_left_out() {
+    let v = V(1500);
+    let table = |words: &[u32]| chunk(b"lnkt", words.iter().flat_map(|word| word.to_le_bytes()).collect());
+    // Two links stated, and an offset for the first of them.
+    let cases =
+        [("a short header", vec![8, 1], 0), ("another link", vec![28, 2, 12, 16, 0x40, 3, 4], 0), ("its link", vec![28, 2, 12, 16, 0xe0, 7, 1], 1)];
+    for (what, words, shadows) in cases {
+        let fill = chunk(b"fild", v.fill(1, &synth::color(5, [0, 0, 255, 0])));
+        let doc = list(b"doc ", vec![synth::mcfg(v, 612.0, 792.0), list(b"filt", vec![fill]), table(&words)]);
+        let objects = vec![square(v, 1, 10.0, PLAIN), synth::drop_shadow(v, 7, ShadowSettings::flat(1300, [6.0, 3.0]).record())];
+        let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", objects)]);
+        let d = read_with_effects(&synth::file_of(1500, vec![doc, page]), Limits::default()).unwrap();
+        assert_eq!((d.shadows.len(), d.drawing.left_out.linked_groups), (shadows, 1 - shadows), "{what}");
+    }
+}
+
+/// A grid layer of a master page is not kept, and its shadows are counted.
+#[test]
+fn shadows_of_a_grid_layer_are_counted() {
+    let v = V(1500);
+    let objects = || vec![square(v, 1, 10.0, PLAIN), synth::drop_shadow(v, 7, ShadowSettings::flat(1300, [6.0, 3.0]).record())];
+    let layers = vec![synth::layer_of_type(v, [0, 0, 0, 0x98], 11, "Grid", objects()), synth::layer(v, [0, 0, 0, 0x98], "Master", objects())];
+    let bytes = synth::file_of(1500, vec![synth::page(true, layers), synth::page(false, vec![])]);
+    let d = read_with_effects(&bytes, Limits::default()).unwrap();
+    assert_eq!(only(&d).layer, BlendLayer::Master(0));
+    assert_eq!(d.drawing.left_out, LeftOut { linked_groups: 1, ..LeftOut::default() });
+}
+
 /// Where a linked group's matrix places the object, the shadow's offset is not certain.
 #[test]
 fn a_shadow_that_a_linked_groups_matrix_moves_is_left_out() {

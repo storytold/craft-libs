@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use craft_cdr::model::{Arrowheads, Drawing, Object, Pt, Segment, Shape};
 use craft_cdr::synth::{self, Pen, V, chunk, color, color3, list};
-use craft_cdr::{Limits, Warning, WriteError, read, write, write_cmx};
+use craft_cdr::{Limits, Warning, WriteError, read, read_with_blends, write, write_cmx};
 use proptest::prelude::*;
 
 /// Every layout of the records: version 3, whose objects hold their outlines, versions 4 and 5,
@@ -189,6 +189,42 @@ fn arrowheads_that_no_line_names_are_not_looked_at() {
         assert_eq!(d.warnings, warnings, "{ids:?}");
         assert_eq!(shapes(&d).len(), 1, "{ids:?}");
     }
+}
+
+/// The path of a blend is looked for once every page is read, so the objects it looks at take no
+/// inflated bytes that the arrowheads of a later page need.
+#[test]
+fn the_search_for_a_blend_path_leaves_later_pages_their_arrowheads() {
+    let v = V(1700);
+    let art = Art { ids: [7, 0], ..Art::new(1700) };
+    let outline = v.arrowed(v.outline(1, art.pen(), &color(5, [0, 0, 255, 0]), &[3, 1]), 2, art.ids);
+    let rect = |number| synth::numbered(synth::object(v, 1, &[(30, v.rect(20.0, 10.0, 0.0))], None), number);
+    // The number of the last page's object is in the page's data stream, since it is longer than a
+    // redirect record can hold.
+    let synth::Node::List(form, mut kids) = rect(9) else { panic!("not a list") };
+    kids[0] = chunk(b"spnd", [9u32.to_le_bytes(), [0; 4], [0; 4]].concat());
+    let page = |objects| synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "Art", objects)]);
+    let blend = synth::blend(v, 8, &[(3000, synth::BlendSettings::even(4).record())]);
+    let body = [
+        chunk(b"vrsn", 1700u16.to_le_bytes().to_vec()),
+        list(b"doc ", vec![synth::link_table(&[[0x20, 8, 1, 2, 5]]), list(b"otlt", vec![chunk(b"outl", outline)])]),
+        list(b"arrt", [heads(1700, false), vec![chunk(b"othr", vec![0; 1 << 12])]].concat()),
+        page(vec![rect(1), blend, rect(2)]),
+        page(vec![synth::numbered(art.line(), 5)]),
+        page(vec![list(&form, kids)]),
+    ];
+    let members = synth::package16_members(1700, &body, true, &[]);
+    // All but the last page.
+    let inflated = members.iter().rev().skip(1).map(|m| m.data.len()).sum();
+    let (file, limits) = (synth::zip(&members, b""), Limits { inflated, ..Limits::default() });
+    let plain = read(&file, limits).unwrap();
+    let [Object::Shape(line)] = plain.pages[1].layers[0].objects.as_slice() else { panic!("{:?}", plain.pages[1]) };
+    assert!(line.arrowheads.start.is_some());
+    assert!(plain.pages[2].layers[0].objects.is_empty());
+    let d = read_with_blends(&file, limits).unwrap();
+    assert_eq!(d.drawing.pages, plain.pages);
+    let [chain] = d.blends.as_slice() else { panic!("{:?}", d.blends) };
+    assert!(chain.steps[0].path.is_some());
 }
 
 #[test]
