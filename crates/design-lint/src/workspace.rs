@@ -196,6 +196,9 @@ const NO_GLOBAL_STATE: &[(&str, &str)] = &[
     ("crates/ui-contract/src/fonts/on_demand.rs", FS),
     // Environment fact: the icon-set registry, filled at app start before the first pass.
     ("crates/ui-contract/src/primitives/svg_set.rs", "APPS"),
+    // Settled fact: each thread's cache of the names that registry resolves, keyed by the name; a found entry never
+    // changes, and a name not found is not kept.
+    ("crates/ui-contract/src/primitives/svg_set.rs", "RESOLVED"),
     // Settled fact: the thumbnail texture cache, keyed by its content.
     ("crates/ui-contract/src/primitives/textures/thumbnails.rs", "MADE"),
     // Settled fact: the log-once set of unknown token names; it has no effect on output.

@@ -179,7 +179,7 @@ pub enum DialogHeaderLook {
     /// A flat title strip: the title row across the dialog's top edge, `size.bar.dialog_title` high, on a strip of
     /// the title surface (`surface.title`), with no rule, its title the dialog's padding less a tight gap in from the
     /// start edge and centred on the close x, which stands unframed in a square in the top end corner that turns red
-    /// under the pointer (`caption.dialog_close`, `TitleActionLook::Corner`): PhotoCraft's.
+    /// under the pointer (`TitleActionLook::Corner`): PhotoCraft's.
     Flat,
 }
 
@@ -262,12 +262,13 @@ fn flat_strip(ui: &Ui) {
 /// close action.
 #[doc(hidden)]
 pub fn header(ui: &mut Ui, cx: &mut BodyCx<'_>, actions: &[HeaderAction], note: Option<&Label>, icon: Option<&craft_behavior::IconId>) {
-    header_in(ui, cx, actions, note, icon, None);
+    let _ = header_in(ui, cx, actions, note, icon, None, 0.0);
 }
 
 /// [`header`], on the title band of [`DialogHeaderLook::Band`] when the app asks for it and the shell is padded by
 /// `band`'s tier. The title row is a title bar, as high as its close x's part, so the x stands no farther from the
-/// dialog's top edge than from its end edge.
+/// dialog's top edge than from its end edge. With a `room` wider than zero the row keeps that much room before the
+/// close action ([`TitleRow::end_room`]) and returns where it stands.
 pub(crate) fn header_in(
     ui: &mut Ui,
     cx: &mut BodyCx<'_>,
@@ -275,7 +276,8 @@ pub(crate) fn header_in(
     note: Option<&Label>,
     icon: Option<&craft_behavior::IconId>,
     band: Option<Pad>,
-) {
+    room: f32,
+) -> Option<egui::Rect> {
     let env = crate::runtime::env::Env::of(ui);
     let align = match env.get::<DialogTitleAlign>() {
         DialogTitleAlign::Start => TitleAlign::Start,
@@ -306,10 +308,11 @@ pub(crate) fn header_in(
     if let Some(note) = note {
         row = row.note(note.clone());
     }
-    let shown = row.actions(actions.iter().copied()).show(ui);
+    let shown = row.actions(actions.iter().copied()).end_room(room).show(ui);
     if shown.action == Some(HeaderAction::Close) {
         cx.request_close();
     }
+    shown.room
 }
 
 /// Fills the footer region: the caller's content closure in a footer bar, and under it the dialog buttons, whose
@@ -352,7 +355,8 @@ pub(crate) fn footer_in(
         }
         None => buttons,
     };
-    let shown = if record_labels { buttons.iter().map(|button| button.label().clone()).collect() } else { Vec::new() };
+    let shown =
+        if record_labels { buttons.iter().filter(|button| button.is_shown()).map(|button| button.label().clone()).collect() } else { Vec::new() };
     let mut close = None;
     let show_content = |ui: &mut Ui, cx: &mut BodyCx<'_>, content: &mut Option<FooterFn<'_>>, close: &mut Option<CloseReason>| {
         if let Some(content) = content.as_mut() {
@@ -363,7 +367,7 @@ pub(crate) fn footer_in(
             bar.show(ui, |ui, bar| content(ui, &mut FooterCx { bar, dialog: cx, close }));
         }
     };
-    if buttons.is_empty() {
+    if buttons.iter().all(|button| !button.is_shown()) {
         show_content(ui, cx, content, &mut close);
     } else {
         let mut bar = FooterBar::buttons(buttons.iter().cloned()).id(cx.resolved.id.with("footer buttons")).enter_activates(enter);
@@ -535,7 +539,7 @@ impl Container for DialogFrame<'_> {
     }
 
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        header_in(ui, cx, close_action(self.closable && close_button(ui.ctx())), None, None, Some(self.props.pad));
+        let _ = header_in(ui, cx, close_action(self.closable && close_button(ui.ctx())), None, None, Some(self.props.pad), 0.0);
     }
 
     fn footer(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {

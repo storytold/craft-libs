@@ -88,6 +88,24 @@ impl<'a, K> RowMarks<'a, K> {
     }
 }
 
+/// The function of a [`RowDrawn`].
+type DrawnFn<'a, K> = dyn Fn(&K) -> Option<Srgba> + 'a;
+
+/// The color the cell of a key draws in place of its entry's: `SwatchTable::drawn`.
+pub struct RowDrawn<'a, K>(Box<DrawnFn<'a, K>>);
+
+impl<'a, K> RowDrawn<'a, K> {
+    /// The colors `drawn` gives.
+    pub fn new(drawn: impl Fn(&K) -> Option<Srgba> + 'a) -> Self {
+        RowDrawn(Box::new(drawn))
+    }
+
+    /// The color the cell of `key` draws; `None` for its entry's.
+    pub fn of(&self, key: &K) -> Option<Srgba> {
+        (self.0)(key)
+    }
+}
+
 /// What a [`SwatchTable`] reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -448,6 +466,10 @@ pub struct SwatchTable<'a> {
     /// The marks of each cell, by index, given to the cell's `Swatch::marks`.
     #[prop(func = "Fn(&usize) -> CellMarks")]
     marks: Option<RowMarks<'a, usize>>,
+    /// The color each shown cell draws, by index, given to the cell's `Swatch::drawn`; `None` draws the entry's own. It
+    /// is not asked for the trailing cell. The names, the accessible values and the selection keep the entries' colors.
+    #[prop(func = "Fn(&usize) -> Option<Srgba>")]
+    drawn: Option<RowDrawn<'a, usize>>,
     /// Only the cells of the first `n` rows at the laid-out column count are items; the rest are not shown.
     #[prop]
     max_rows: Option<usize>,
@@ -462,6 +484,10 @@ pub struct SwatchTable<'a> {
     arrangement: SwatchArrangement,
     /// The icon cell after the entries: its name and glyph.
     trailing: Option<(Label, IconId)>,
+    /// Keys each entry for automation as `prefix` followed by its index (`menu.color5` for a prefix `menu.color`), so
+    /// a script finds and picks a colour cell by key, as it does any other control.
+    #[prop(into, must_use)]
+    cell_keys: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> SwatchTable<'a> {
@@ -492,10 +518,12 @@ impl<'a> SwatchTable<'a> {
             follow_width: false,
             spacing: SwatchSpacing::Touching,
             marks: None,
+            drawn: None,
             max_rows: None,
             room_for: 0,
             arrangement: SwatchArrangement::default(),
             trailing: None,
+            cell_keys: None,
         }
         .label(label)
     }
@@ -550,8 +578,10 @@ impl<'a> SwatchTable<'a> {
     /// Shows the table.
     pub fn show_all(mut self, ui: &mut Ui) -> SwatchTableOutput {
         let (swatches, tips, wells) = (self.swatches, self.tips, self.wells);
+        let cell_keys = self.cell_keys.take();
         let shape = if self.arrangement == SwatchArrangement::Honeycomb { SwatchShape::Hexagon } else { SwatchShape::Square };
         let marks = self.marks.take();
+        let drawn = self.drawn.take();
         // A clone, not a take: `ideal_width` reads the trailing cell while the table shows.
         let trailing = self.trailing.clone();
         let rows = match &trailing {
@@ -569,6 +599,14 @@ impl<'a> SwatchTable<'a> {
             let cell = if wells { cell.well() } else { cell };
             let cell = match &marks {
                 Some(marks) => cell.marks(marks.of(key)),
+                None => cell,
+            };
+            let cell = match &cell_keys {
+                Some(prefix) if *key < swatches.len() => cell.automation_key(format!("{prefix}{key}")),
+                _ => cell,
+            };
+            let cell = match drawn.as_ref().filter(|_| *key < swatches.len()).and_then(|drawn| drawn.of(key)) {
+                Some(color) => cell.drawn(color),
                 None => cell,
             };
             if tips { cell.tooltip(name) } else { cell }
@@ -742,7 +780,7 @@ impl Collection for SwatchTable<'_> {
     /// Where the table takes its width from its content it asks for every cell in one row, or its count per row: the
     /// room it is offered then wraps the cells, as it does where it is given the width. With `follow_width` it asks
     /// for one cell and wraps to the width the host's other content sets.
-    fn ideal_width(&self, _item: Option<Vec2>, _line: f32, cx: &StyleCx<'_>) -> f32 {
+    fn ideal_width(&self, _item: Option<Vec2>, _line: crate::contract::Line, cx: &StyleCx<'_>) -> f32 {
         let cells = self.cells();
         if self.arrangement == SwatchArrangement::Honeycomb {
             return HoneycombLayout::new(cells, self.cell(cx)).columns() as f32 * self.cell(cx) + 0.5;

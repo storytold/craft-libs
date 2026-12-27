@@ -101,6 +101,30 @@ fn write_pack(packs: &std::path::Path, locale: &str, files: &[(&str, &[u8])]) ->
     dir
 }
 
+fn assert_dutch_dictionary_actions_clear_spelling_range(nl: ProofLang) {
+    let mark = |word: &str| check_text(word, &[(0..word.len(), nl)]).into_iter().find(|issue| issue.kind == IssueKind::Spelling);
+    let custom = "’s-Zqstad";
+    let issue = mark(custom).unwrap();
+    let range = &custom[issue.start..issue.end];
+    assert_eq!(range, custom);
+    add_word(range);
+    let custom_clears = mark(custom).is_none();
+    assert!(remove_word(custom));
+    assert!(custom_clears, "adding the highlighted range clears its spelling mark");
+    assert!(mark(custom).is_some());
+
+    let bare = custom.trim_start_matches('’');
+    add_word(bare);
+    let bare_clears = mark(custom).is_none();
+    assert!(remove_word(bare));
+    assert!(bare_clears, "existing bare dictionary entries still clear the spelling mark");
+
+    let ignored = "’t-Zqdorp";
+    let issue = mark(ignored).unwrap();
+    ignore_word(&ignored[issue.start..issue.end]);
+    assert!(mark(ignored).is_none(), "ignoring the highlighted range clears its spelling mark");
+}
+
 /// CP4.2: a language with no tools of its own (Dutch) is spell-checked, given suggestions and
 /// hyphenated from its installed Language pack; removed, it is unchecked again; English is
 /// unaffected. No grammar rules for it.
@@ -137,6 +161,8 @@ fn a_pack_proofs_a_language_without_its_own_tools() {
     assert_eq!(issues.len(), 1, "{issues:?}");
     assert_eq!((issues[0].kind, &text[issues[0].start..issues[0].end], issues[0].lang), (IssueKind::Spelling, "fietz", nl));
     assert_eq!(issues[0].message, "Mogelijke spelfout", "the language's own message");
+
+    assert_dutch_dictionary_actions_clear_spelling_range(nl);
     assert_eq!((missing_dictionary(Some("nl-NL")), unreadable_dictionary(Some("nl-NL"))), (None, None));
     let missing_fr = missing_dictionary(Some("fr-FR"));
     assert!(missing_fr.is_none_or(|n| n == "fr_FR"), "{missing_fr:?}");
@@ -525,6 +551,53 @@ fn ellipses_do_not_start_sentences() {
         let capitals: Vec<_> = check_grammar(text).into_iter().filter(|issue| issue.message == "Capitalize the first word of a sentence").collect();
         assert_eq!(capitals.len(), 1, "{text}: {capitals:?}");
         assert_eq!(capitals[0].suggestions, ["A"], "{text}");
+    }
+}
+
+/// #3725: the full stop of "e.g." or "i.e." (also written "eg." and "ie.") ends no sentence, so
+/// the word after it needs no capital, also before a closing quote. "IE." in capitals (the
+/// browser) still ends one, and so do a question mark after that full stop and a full stop after
+/// a closing quote, which isn't the abbreviation's own.
+#[test]
+fn the_full_stop_of_e_g_or_i_e_ends_no_sentence() {
+    let capitals = |text: &str| -> Vec<String> {
+        check_grammar(text)
+            .into_iter()
+            .filter(|i| i.message == "Capitalize the first word of a sentence")
+            .filter_map(|i| text.get(i.start..i.end).map(str::to_string))
+            .collect()
+    };
+    for text in [
+        "Any part of it (e.g. answers to questions) may be in another language.",
+        "Keep it short, i.e. one line.",
+        "E.g. answers come first.",
+        "Some forms, eg. this one, differ.",
+        "Abbreviations like \"i.e.\" need no capital after them.",
+    ] {
+        assert!(capitals(text).is_empty(), "{text}: {:?}", capitals(text));
+    }
+    for text in ["It works in Chrome but not IE. we need a fix.", "Should it be e.g.? we use both.", "The label says \"ie\". we kept it."] {
+        assert_eq!(capitals(text), ["we"], "{text}");
+    }
+}
+
+/// #3725: a web or e-mail address (`https://…`, `www.…`, `someone@example.org`) isn't the first
+/// word of a sentence, at the start of a paragraph or after a sentence end, in every language
+/// whose grammar asks for a capital there. An ordinary lower-case word there still gets the mark.
+#[test]
+fn an_address_is_not_the_first_word_of_a_sentence_in_any_language() {
+    for lang in [ProofLang::En, ProofLang::Hr, ProofLang::It, ProofLang::Pl, ProofLang::Pt, ProofLang::Ru, ProofLang::Tr] {
+        // Whether a grammar issue starts at byte `at` of `text`.
+        let marked = |text: &str, at: usize| check_grammar_in(text, lang).iter().any(|i| i.start == at);
+        assert!(marked("ccc ddd", 0) && marked("Aaa bbb. ccc ddd", 9), "{lang:?}: a lower-case sentence start is marked");
+        for address in ["https://example.org/page", "www.example.org", "someone@example.org"] {
+            assert!(!marked(address, 0), "{lang:?}: {address}");
+            let text = format!("Aaa bbb. {address}");
+            assert!(!marked(&text, 9), "{lang:?}: {text}");
+        }
+        let text = "“www.example.test”. next step.";
+        let flagged: Vec<_> = check_grammar_in(text, lang).into_iter().map(|i| &text[i.start..i.end]).collect();
+        assert_eq!(flagged, ["next"], "{lang:?}: {text}");
     }
 }
 

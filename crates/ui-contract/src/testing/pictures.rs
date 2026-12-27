@@ -2,7 +2,7 @@
 //! brush preview shows, so a story shows what its component shows in an app without a document or an engine.
 //!
 //! - [`StoryPictures`]: a key's photo painted into a thumbnail, through the one thumbnail store
-//!   ([`Thumbnails`]) and a [`FakeThumbSource`] whose pictures are opaque.
+//!   ([`Thumbnails`]) and a [`FakeThumbSource`] whose pictures are opaque, one store entry per photo and side.
 //! - [`sample_picture`]: the same photo as an image, for a component that takes pixels rather than a source.
 //! - [`paint_tip`], [`paint_wave`] and [`stamped_stroke`]: brush tips, a stroke drawn as a wave and a stroke
 //!   stamped with round dabs, as a brush engine renders them.
@@ -14,13 +14,18 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use craft_behavior::PixelSize;
 use egui::{Color32, ColorImage, Context, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
-use crate::primitives::textures::{FakeThumbSource, Priority, ThumbFit, ThumbPaint, ThumbRequest, ThumbnailOptions, Thumbnails, fake_thumb_image};
+use crate::primitives::textures::{
+    FakeThumbSource, Priority, Revision, ThumbFit, ThumbPaint, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails, fake_thumb_image,
+};
 use crate::primitives::{ContentPainterCx, StrokeWidth};
 
 /// The photos of the stories in one context, keyed by a number: the same key shows the same picture everywhere.
+///
+/// The store is keyed by photo and side: a store holds one picture per key, so two views showing one photo at two
+/// sizes (a grid and its filmstrip) would replace each other's picture in every pass that runs both.
 #[derive(Clone)]
 pub struct StoryPictures {
-    thumbs: Thumbnails<u64>,
+    thumbs: Thumbnails<(u64, u32)>,
 }
 
 impl StoryPictures {
@@ -35,9 +40,22 @@ impl StoryPictures {
         move |cx, rect| {
             let ctx = cx.painter.ctx().clone();
             let request = ThumbRequest::for_cell(rect.width().max(rect.height()), ctx.pixels_per_point());
-            let state = thumbs.state(&ctx, &FakeThumbSource::<u64>::new().opaque(true), &key, &request, Priority::VISIBLE);
+            let state = thumbs.state(&ctx, &Photos(FakeThumbSource::new().opaque(true)), &(key, request.side), &request, Priority::VISIBLE);
             thumbs.paint(cx, rect, &state, &ThumbPaint::default().fit(ThumbFit::Cover).checker(false));
         }
+    }
+}
+
+/// The photos of [`StoryPictures`], keyed by photo and side: the fake source's picture of the photo.
+struct Photos(FakeThumbSource<u64>);
+
+impl ThumbSource<(u64, u32)> for Photos {
+    fn revision(&self, (key, _): &(u64, u32), request: &ThumbRequest) -> Revision {
+        self.0.revision(key, request)
+    }
+
+    fn render(&self, (key, _): &(u64, u32), request: &ThumbRequest) -> ThumbRender {
+        self.0.render(key, request)
     }
 }
 

@@ -35,6 +35,9 @@ xpm = []
 # Opt in to threaded AVIF encoding without enabling AVIF (or assembly) by itself.
 threads = ["ravif?/threading", "rav1e?/threading"]
 sgi = []
+# Browser builds only (no effect on other targets): read and write only PNG, JPEG, WebP, GIF and
+# BMP, to keep the page small; the other formats are unsupported there (`WEB_LEAN`).
+web-lean = []
 sunraster = []
 avif = ["image/avif", "dep:ravif", "dep:rav1e", "dep:avif-serialize"]
 heif = ["dep:craft-heif"]

@@ -7,19 +7,28 @@ use std::sync::Arc;
 
 pub use crate::runtime::egui::fixture::{FullOutput, RawInput, dragged_id, record_input_hooks};
 
-pub use craft_window::system::{FakeSystem, HeldButtons, NoWindows};
+pub use craft_window::system::{DesktopPointer, FakeSystem, HeldButtons, NoWindows};
 
 /// An install spec for the running build's shell and a system with no OS services, with the stories' command sets.
 /// Background work runs inline, so what a pass asks for lands in the next pass on every machine and a settled frame
 /// is the same on every run.
 pub fn install_spec() -> InstallSpec {
-    InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).stories().jobs(Arc::new(InlineJobs))
+    let mut spec = InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).stories().jobs(Arc::new(InlineJobs));
+    spec.machine_shell = true;
+    spec
 }
 
 /// Makes the shell of `ctx` run on `os`, for a test of the OS matrix: the key table, the chords shown, the chrome,
 /// the capabilities of a native build and egui's own OS all follow it.
 pub fn set_os(ctx: &egui::Context, os: craft_host::target::Os) {
     crate::runtime::windows::set_os(ctx, os);
+}
+
+/// Makes the main window of `ctx` one of X11 whose window manager keeps the app's floating document windows above it, with
+/// no X server: from the next pass of such a window on, it is marked as belonging to the main window. As with an X server,
+/// a window gets the mark only while it reports its inner rect and its scale (`ViewportInfo::native_pixels_per_point`).
+pub fn own_windows_on_x11(ctx: &egui::Context) {
+    crate::runtime::windows::script_x11_root(ctx);
 }
 
 /// The window actions the platform applies out of reach of egui's commands (`SetOpacity`) since the last call.

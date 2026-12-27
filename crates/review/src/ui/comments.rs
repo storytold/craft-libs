@@ -21,7 +21,9 @@ use std::collections::BTreeMap;
 
 use craft_behavior::{IconId, Selection, Value};
 use craft_i18n::{DateLength, DateStyle, DateTime, TimePrecision, TimeZone};
-use craft_ui::contract::{Bind, CollectionEvent, Entry, NoValue, Outcome, Pattern, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft_ui::contract::{
+    Bind, CollectionEvent, Entry, NoValue, Outcome, Pattern, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::notices::{Notice, NoticeIcon, NoticeLayout};
@@ -111,7 +113,7 @@ craft_ui::words! {
         cancelled: "comments.cancelled" = "Cancelled";
         completed: "comments.completed" = "Completed";
         empty: "comments.empty" = "No comments yet.";
-        empty_hint: "comments.emptyHint" = "Pick an annotation tool, or type above.";
+        empty_hint: "comments.emptyHint" = "Write a comment or add an annotation.";
         sort_heading: "comments.sortHeading" = "Sort by";
     }
 }
@@ -265,9 +267,13 @@ pub enum CommentEdit {
 }
 
 /// "5 min ago" under a week, then the date; nothing for `then` 0, a message or version that carries no date.
+/// When `now <= 0` (the caller passed no current clock), falls back to the local date instead of "Just now".
 pub(crate) fn age_text(env: &EnvView<'_>, then: i64, now: i64) -> String {
     if then == 0 {
         return String::new();
+    }
+    if now <= 0 {
+        return env.dates().format(DateTime::from_unix(then, TimeZone::Local), DateStyle::DATE);
     }
     let age = now.saturating_sub(then).max(0).unsigned_abs();
     if age < AGE_SHOWN_AS_DATE {
@@ -704,6 +710,7 @@ impl<H: Value> CommentsPanel<'_, H> {
             if !read_only && form == CommentsForm::Full {
                 let field = TextField::new(words.add_comment.clone(), Bind::bound(&mut state.new_comment))
                     .placeholder(words.add_comment.clone())
+                    .sizing(Sizing::FillWidth)
                     .submits()
                     .show(ui);
                 let text = state.new_comment.trim().to_owned();

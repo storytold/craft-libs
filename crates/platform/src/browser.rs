@@ -8,6 +8,12 @@ thread_local! {
     static PACER: std::cell::RefCell<Pacer> = const { std::cell::RefCell::new(Pacer::new()) };
 }
 
+/// Lets the next download click at once, as the first one on a page does. Tests share the page and its pacer.
+#[cfg(test)]
+pub(crate) fn reset_pacer() {
+    PACER.with(|pacer| *pacer.borrow_mut() = Pacer::new());
+}
+
 /// Object-URL lifetime for a requested download; the default is 60 seconds.
 #[derive(Clone, Copy, Debug)]
 pub struct DownloadOptions {

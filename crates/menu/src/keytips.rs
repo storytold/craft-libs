@@ -379,13 +379,13 @@ impl Component for Keytips<'_> {
     fn style(cx: &StyleCx<'_>, _: KeytipsStyleKey) -> KeytipsStyle {
         let colors = &cx.tokens.color;
         let pad = cx.tokens.space.pad.chip;
-        let badge = SurfaceLook::new(Stateful::new(cx.color(colors.accent.solid)))
+        let badge = SurfaceLook::new(Stateful::new(cx.color(colors.accent.fill)))
             .radius(UiTokens::corner(cx.tokens.shape.radius.sm))
             .border(Stateful::new(cx.color(colors.overlay.halo)), cx.tokens.stroke.thin);
         KeytipsStyle {
             metrics: Metrics::new().padding(Insets::new(pad, pad, pad, pad)),
             badge,
-            text: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.on_accent))),
+            text: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.on_accent_fill))),
         }
     }
 

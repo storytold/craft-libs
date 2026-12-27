@@ -11,6 +11,10 @@ description = "Crash-safe atomic file writing and replacement for the Craft suit
 [lints]
 workspace = true
 
+[dependencies]
+# Names the lock file of a destination by a hash of its canonical path (`WriteLock`).
+sha2 = { version = "0.10", default-features = false }
+
 # Plain fsync where F_FULLFSYNC is refused, and the replaced file's extended attributes (`fs`), with
 # explicit size queries (`fgetxattr_query`).
 

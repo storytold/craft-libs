@@ -5,13 +5,14 @@
 //! the pointer during a gesture paint here too, for the pass that asks.
 
 use crate::primitives::pointer_art::{Art, is_compact, pointer_art, sized_art};
-use crate::primitives::{Draw, DrawEnv, IconSpec, PaintRecord, PaintShape, RuleKind, Span, TextRun, outline};
-use crate::runtime::drag::{self, DragPreview, DropMark};
+use crate::primitives::{Draw, DrawEnv, IconSpec, PaintRecord, PaintShape, RuleKind, Span, StrokeWidth, TextLayout, TextRun, outline};
+use crate::runtime::drag::{self, DragBadgeLook, DragPreview, DropMark};
 use crate::runtime::egui::areas;
-use crate::runtime::env::{Env, EnvView, Label};
+use crate::runtime::env::{Env, EnvValue, EnvView, Label};
 use crate::runtime::{cursor, pointer};
-use crate::style::{Corners, Ink, RuleWidth, SurfaceKind, UiTokens, rule_look};
-use craft_behavior::Flow;
+use crate::style::{Corners, Ink, RuleWidth, StyleColor, SurfaceKind, UiTokens, rule_look, surface_style};
+use craft_behavior::{Flow, IconId};
+use craft_theme::variant::Tone;
 use egui::{Context, CornerRadius, Pos2, Rect, Vec2, vec2};
 use std::cell::RefCell;
 
@@ -27,13 +28,83 @@ pub fn paint(ctx: &Context) {
     }
 }
 
-/// Paints rows of a label and a value beside the pointer at `at`, on the ghost layer, in `env`'s tokens, words and
-/// direction: the env of the region that asks, for this pass only. It sits toward the lower end side of the pointer
-/// (the lower right, mirrored under right-to-left), flips to the other side where the window has no room and stays
-/// inside the window. Labels start at the reading start and values end at the reading end, the widest label and the
-/// widest value a section gap apart. A row with an empty label reserves only its value's width, with no section gap.
-/// Labels are in the muted ink and values in the normal one. No rows paint nothing.
+/// Where a value readout sits from the pointer: beside it, toward the lower end side (the lower right, mirrored under
+/// right-to-left) at `size.pointer_tip`'s offset, or at one of its four corners on screen, `size.pointer_tip.corner`
+/// away across and up or down (Show Transformation Values' choice of corner). Either way the readout flips to the other
+/// side where the window has no room across and stays inside the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ReadoutCorner {
+    /// Toward the lower end side of the pointer: the library's own place.
+    #[default]
+    Beside,
+    /// Above the pointer, to its left.
+    TopLeft,
+    /// Above the pointer, to its right.
+    TopRight,
+    /// Below the pointer, to its left.
+    BottomLeft,
+    /// Below the pointer, to its right.
+    BottomRight,
+}
+
+/// What a row of a value readout starts with: a label, or an icon that stands for one.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ReadoutLead {
+    /// Text; an empty label leaves the value alone in its row.
+    Label(Label),
+    /// An icon of the catalogue or of an app's own set.
+    Icon(IconId),
+}
+
+impl From<Label> for ReadoutLead {
+    fn from(label: Label) -> Self {
+        ReadoutLead::Label(label)
+    }
+}
+
+impl From<IconId> for ReadoutLead {
+    fn from(icon: IconId) -> Self {
+        ReadoutLead::Icon(icon)
+    }
+}
+
+/// Paints rows of a label and a value beside the pointer at `at` ([`ReadoutCorner::Beside`]); see [`readout_at`].
 pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)]) {
+    readout_at(ctx, env, at, rows, ReadoutCorner::Beside);
+}
+
+/// Paints rows of a label and a value at `corner` of the pointer at `at`, on the ghost layer, in `env`'s tokens, words
+/// and direction: the env of the region that asks, for this pass only. Labels start at the reading start and values end
+/// at the reading end, the widest label and the widest value a section gap apart. A row with an empty label reserves
+/// only its value's width, with no section gap. Labels are in the muted ink and values in the normal one. No rows paint
+/// nothing.
+pub fn readout_at(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)], corner: ReadoutCorner) {
+    let rows: Vec<(ReadoutLead, String)> = rows.iter().map(|(label, value)| (label.clone().into(), value.clone())).collect();
+    readout_rows_at(ctx, env, at, &rows, corner);
+}
+
+/// A laid out [`ReadoutLead`].
+enum LeadLayout {
+    None,
+    Label(TextLayout),
+    Icon(IconSpec<'static>, f32),
+}
+
+impl LeadLayout {
+    fn size(&self) -> Option<Vec2> {
+        match self {
+            LeadLayout::None => None,
+            LeadLayout::Label(label) => Some(label.size()),
+            LeadLayout::Icon(_, side) => Some(Vec2::splat(*side)),
+        }
+    }
+}
+
+/// [`readout_at`] for rows that start with a label or an icon. An icon takes its label's place, at the small icon size and
+/// in the muted ink.
+pub fn readout_rows_at(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(ReadoutLead, String)], corner: ReadoutCorner) {
     if rows.is_empty() {
         return;
     }
@@ -43,50 +114,74 @@ pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, Strin
     let painter = painter(ctx);
     let record = RefCell::new(PaintRecord::default());
     let draw = Draw::new(&painter, &record, DrawEnv { tokens, direction, ink: Ink::OnPanel, mark: env.get::<crate::primitives::FlagMark>() });
-    let runs: Vec<(String, String)> = rows.iter().map(|(label, value)| (env.resolve(label).as_str().to_owned(), value.clone())).collect();
-    let layouts: Vec<_> = runs
+    let layouts: Vec<_> = rows
         .iter()
-        .map(|(label, value)| {
-            let label = (!label.is_empty()).then(|| draw.layout(&TextRun::spans(vec![Span::new(label.as_str()).muted()]), f32::INFINITY));
-            (label, draw.layout(&TextRun::new(value), f32::INFINITY))
+        .map(|(lead, value)| {
+            let lead = match lead {
+                ReadoutLead::Label(label) => {
+                    let label = env.resolve(label);
+                    if label.as_str().is_empty() {
+                        LeadLayout::None
+                    } else {
+                        LeadLayout::Label(draw.layout(&TextRun::spans(vec![Span::new(label.as_str()).muted()]), f32::INFINITY))
+                    }
+                }
+                ReadoutLead::Icon(icon) => LeadLayout::Icon(IconSpec::svg(icon.clone()).ink(Ink::Muted), tokens.size.icon.sm),
+            };
+            (lead, draw.layout(&TextRun::new(value), f32::INFINITY))
         })
         .collect();
     let space = &tokens.space;
     let pad = vec2(space.gap.stack, space.gap.row);
-    let label_width = layouts.iter().filter_map(|(label, _)| label.as_ref()).fold(0.0f32, |widest, label| widest.max(label.size().x));
-    let content_width = layouts.iter().fold(0.0f32, |widest, (label, value)| {
-        let before = if label.is_some() { label_width + space.gap.section } else { 0.0 };
+    let lead_width = layouts.iter().filter_map(|(lead, _)| lead.size()).fold(0.0f32, |widest, size| widest.max(size.x));
+    let content_width = layouts.iter().fold(0.0f32, |widest, (lead, value)| {
+        let before = if lead.size().is_some() { lead_width + space.gap.section } else { 0.0 };
         widest.max(before + value.size().x)
     });
     let width = 2.0 * pad.x + content_width;
-    let heights: Vec<f32> =
-        layouts.iter().map(|(label, value)| label.as_ref().map_or(value.size().y, |label| label.size().y.max(value.size().y))).collect();
+    let heights: Vec<f32> = layouts.iter().map(|(lead, value)| lead.size().map_or(value.size().y, |size| size.y.max(value.size().y))).collect();
     let height = 2.0 * pad.y + heights.iter().sum::<f32>() + tokens.stroke.thin * (heights.len() - 1) as f32;
-    let tip = tokens.size.pointer_tip;
     let rtl = direction.is_rtl();
-    let outer = readout_place(at, vec2(tip.x, tip.y), vec2(width, height), rtl, ctx.content_rect());
+    let tip = tokens.size.pointer_tip;
+    let outer = readout_place(at, corner, (vec2(tip.x, tip.y), tip.corner), vec2(width, height), rtl, ctx.content_rect());
     draw.surface(outer, SurfaceKind::Popup, Corners::All);
     let mut y = outer.min.y + pad.y;
-    for ((label, value), row_height) in layouts.iter().zip(&heights) {
-        if let Some(label) = label {
-            let label_x = if rtl { outer.max.x - pad.x - label.size().x } else { outer.min.x + pad.x };
-            draw.galley(Pos2::new(label_x, y), label);
-        }
+    for ((lead, value), row_height) in layouts.iter().zip(&heights) {
+        let lead_x = |width: f32| if rtl { outer.max.x - pad.x - width } else { outer.min.x + pad.x };
         let value_x = if rtl { outer.min.x + pad.x } else { outer.max.x - pad.x - value.size().x };
-        draw.galley(Pos2::new(value_x, y), value);
+        let mut value_y = y;
+        match lead {
+            LeadLayout::None => {}
+            LeadLayout::Label(label) => draw.galley(Pos2::new(lead_x(label.size().x), y), label),
+            // The icon and the value share the row's middle, whichever is taller.
+            LeadLayout::Icon(icon, side) => {
+                draw.icon(Rect::from_min_size(Pos2::new(lead_x(*side), y + (row_height - side) / 2.0), Vec2::splat(*side)), icon);
+                value_y += (row_height - value.size().y) / 2.0;
+            }
+        }
+        draw.galley(Pos2::new(value_x, value_y), value);
         y += row_height + tokens.stroke.thin;
     }
 }
 
-/// The readout's rect for a pointer at `at`: `offset` toward the reading end and down, on the other side of the pointer
-/// where it would leave `window` across, and shifted to stay inside `window`.
-fn readout_place(at: Pos2, offset: Vec2, size: Vec2, rtl: bool, window: Rect) -> Rect {
-    let beside = |toward_end: bool| {
-        let left = if toward_end != rtl { at.x + offset.x } else { at.x - offset.x - size.x };
-        Rect::from_min_size(Pos2::new(left, at.y + offset.y), size)
+/// The readout's rect for a pointer at `at`: at `corner` of the pointer (beside it, `beside`'s offset toward the
+/// reading end and down; at a corner, `gap` away across and up or down), on the other side of the pointer where it
+/// would leave `window` across, and shifted to stay inside `window`.
+fn readout_place(at: Pos2, corner: ReadoutCorner, (beside, gap): (Vec2, f32), size: Vec2, rtl: bool, window: Rect) -> Rect {
+    let (offset, right, above) = match corner {
+        ReadoutCorner::Beside => (beside, !rtl, false),
+        ReadoutCorner::TopLeft => (Vec2::splat(gap), false, true),
+        ReadoutCorner::TopRight => (Vec2::splat(gap), true, true),
+        ReadoutCorner::BottomLeft => (Vec2::splat(gap), false, false),
+        ReadoutCorner::BottomRight => (Vec2::splat(gap), true, false),
+    };
+    let place = |right: bool| {
+        let left = if right { at.x + offset.x } else { at.x - offset.x - size.x };
+        let top = if above { at.y - offset.y - size.y } else { at.y + offset.y };
+        Rect::from_min_size(Pos2::new(left, top), size)
     };
     let fits = |rect: Rect| rect.min.x >= window.min.x && rect.max.x <= window.max.x;
-    let rect = if fits(beside(true)) || !fits(beside(false)) { beside(true) } else { beside(false) };
+    let rect = if fits(place(right)) || !fits(place(!right)) { place(right) } else { place(!right) };
     let dx = (window.min.x - rect.min.x).max(0.0) - (rect.max.x - window.max.x).max(0.0);
     let dy = (window.min.y - rect.min.y).max(0.0) - (rect.max.y - window.max.y).max(0.0);
     rect.translate(vec2(dx, dy))
@@ -107,12 +202,16 @@ pub fn painter(ctx: &Context) -> egui::Painter {
 /// mark on that canvas: the whole outline goes to the window only while it lies inside the region with no layer above
 /// the region's over it. Otherwise its ring paints on the region's layer clipped to the region, under the panels,
 /// menus and dialogs above it, and the window takes its marks as a too large tip's.
+///
+/// With [`cursor::BrushTipMarks::WithRing`] the window takes no marks: both cases paint the whole tip in one place, with
+/// the marks it asks for. Only a pointer that has itself left the region (a drag onto a panel) still gives the window the
+/// marks, since the region would clip them away.
 fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
     use craft_behavior::{Cursor, PaintedCursor};
     let Some(at) = areas::pointer_pos(ctx) else { return };
     let Some(Cursor::Painted(cursor)) = cursor::current(ctx).filter(|_| cursor::paints(ctx)) else { return };
-    // The hand closes while the primary or the middle button is down: a middle-button pan holds the view too.
-    let closed = pointer::frame_raw(ctx).buttons.intersects(craft_behavior::Buttons::PRIMARY | craft_behavior::Buttons::MIDDLE);
+    // The hand stays open while the primary button pans; it closes only for a middle-button pan.
+    let closed = pointer::frame_raw(ctx).buttons.contains(craft_behavior::Buttons::MIDDLE);
     let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. } | PaintedCursor::SmallTip { .. });
     let compact = is_compact(env, &cursor);
     // The compact art is fitted to the pixels of the image it goes into: the window's, or on macOS one per point, as winit
@@ -138,22 +237,26 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
             None => art.paint(painter, at),
         }
     };
+    let with_ring = tip
+        && env.get::<cursor::BrushTipMarks>() == cursor::BrushTipMarks::WithRing
+        && confined.as_ref().is_none_or(|region| shows_at(ctx, region, Rect::from_min_max(at, at)));
     if let Some(target) = target {
         if confined.is_none() && cursor::show_image(ctx, &whole, target) {
             return;
         }
-        if tip && cursor::show_image(ctx, &pointer_art(env, &cursor, closed, true), target) {
+        if tip && !with_ring && cursor::show_image(ctx, &pointer_art(env, &cursor, closed, true), target) {
             ring(painter);
             return;
         }
     }
     match confined {
+        Some(region) if with_ring => paint_in_region(ctx, region, &whole, at),
         Some(_) => {
             ring(painter);
             pointer_art(env, &cursor, closed, true).paint(painter, at);
         }
-        // A compact pointer lies on the window's pixels, as its image does.
-        None if compact => {
+        // Keep the compact art and the anchor badge's cutout aligned to the same device pixels as the window image.
+        None if compact || matches!(cursor, PaintedCursor::AnchorSelection { .. }) => {
             let whole = if target.is_some_and(|target| target.scale != pixels_per_point) {
                 sized_art(env, &cursor, closed, factor, pixels_per_point)
             } else {
@@ -174,6 +277,11 @@ fn pixel_center(at: Pos2, pixels_per_point: f32) -> Pos2 {
 /// Whether `art` at the pointer `at` lies inside `region` with no layer above the region's layer over it.
 fn shows_whole(ctx: &Context, region: &cursor::CursorRegion, art: &Art, at: Pos2) -> bool {
     let Some(bounds) = art.bounds().map(|bounds| bounds.translate(at.to_vec2())) else { return true };
+    shows_at(ctx, region, bounds)
+}
+
+/// Whether `bounds` lies inside `region` with no layer above the region's layer over it.
+fn shows_at(ctx: &Context, region: &cursor::CursorRegion, bounds: Rect) -> bool {
     region.clip.contains_rect(bounds) && !areas::rects_over(ctx, region.layer, &[]).iter().any(|over| over.intersects(bounds))
 }
 
@@ -200,12 +308,14 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
                 (Some(beside), mark) => {
                     let line = match mark {
                         DropMark::Line { from, to } => Some([from, to]),
-                        DropMark::Region { line, .. } => line,
+                        DropMark::Region { line, .. } | DropMark::Slot { line, .. } | DropMark::Tabs { line, .. } => line,
                         _ => None,
                     };
                     chip.show_beside(beside.clear, line);
                 }
-                (None, DropMark::Region { area, line }) => chip.show_in(area, line),
+                (None, DropMark::Region { area, line } | DropMark::Slot { area, line } | DropMark::Tabs { area, line, .. }) => {
+                    chip.show_in(area, line)
+                }
                 (None, _) => {}
             }
         }
@@ -220,7 +330,7 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
     match &session.preview {
         DragPreview::Badge(label) => {
             let label = env.view().resolve(label);
-            paint_drag_badge(draw, env, at, label.as_str());
+            paint_drag_badge(draw, env, at, label.as_str(), session.mark.is_some());
         }
         DragPreview::Frame { size, label } => {
             let frame = Rect::from_center_size(at, *size);
@@ -234,8 +344,40 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
                 draw.galley(at.min, &layout);
             }
         }
+        DragPreview::Item { picture, label } => paint_item((painter, draw), env, at, *picture, label, session.would_take),
         _ => {}
     }
+}
+
+/// The item ghost by the pointer `at`: `picture` at the thumbnail size, faded as a moving item is, or `label` in a chip
+/// on the popup surface when there is no picture; and on its trailing bottom corner the verdict mark on the panel
+/// surface, the `target` glyph where a drop would be taken and `ban` in the bad tone where not. The verdict is the one
+/// the cursor shows (`drag::Ghost::would_take`). The ghost paints only while the drag runs: `drag::ghost` gives none
+/// once the release was seen.
+fn paint_item((painter, draw): (&egui::Painter, &Draw<'_>), env: &Env, at: Pos2, picture: Option<egui::TextureId>, label: &Label, would_take: bool) {
+    let tokens = &env.tokens;
+    let space = &tokens.space;
+    let start = at + Vec2::splat(space.gap.inline);
+    let body = match picture {
+        Some(picture) => {
+            let rect = Rect::from_min_size(start, Vec2::splat(tokens.size.thumb.md));
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            let tint = crate::primitives::textures::UNTINTED.gamma_multiply(craft_theme::Opacity::MOVING);
+            crate::runtime::egui::textures::paint(painter, picture, rect, uv, tint, CornerRadius::ZERO);
+            rect
+        }
+        // The verdict mark says whether a release would drop: the chip keeps the popup surface's own edge.
+        None => paint_drag_badge(draw, env, at, env.view().resolve(label).as_str(), false),
+    };
+    let corner = if env.direction.is_rtl() { body.left_bottom() } else { body.right_bottom() };
+    let mark = Rect::from_center_size(corner, Vec2::splat(tokens.size.icon.md));
+    draw.surface(mark, SurfaceKind::Panel, Corners::All);
+    let icon = if would_take {
+        IconSpec::svg(IconId::new("target"))
+    } else {
+        IconSpec::svg(IconId::new("ban")).color(StyleColor(crate::style::rgba_color(Tone::Bad.ink(tokens))))
+    };
+    draw.icon(Rect::from_center_size(mark.center(), Vec2::splat(tokens.size.icon.sm)), &icon);
 }
 
 /// The payload's name on one line of a solid chip, after its icon when it shows one. It paints in the mark's tokens,
@@ -399,14 +541,23 @@ impl<'a> NameChip<'a> {
     }
 }
 
-fn paint_drag_badge(draw: &Draw<'_>, env: &Env, at: Pos2, text: &str) {
+/// The badge beside the pointer at `at`: `text` on the popup surface; the rect it took. Under
+/// [`DragBadgeLook::Status`] its edge is the accent while the drag `lands` on a target, so the badge itself says whether
+/// a release would drop; otherwise it keeps the popup surface's own edge.
+fn paint_drag_badge(draw: &Draw<'_>, env: &Env, at: Pos2, text: &str, lands: bool) -> Rect {
     let space = &env.tokens.space;
     let run = TextRun::new(text);
     let layout = draw.layout(&run, f32::INFINITY);
     let pad = Vec2::splat(space.pad.control);
     let outer = Rect::from_min_size(at + Vec2::splat(space.gap.inline), layout.size() + pad * 2.0);
     draw.surface(outer, SurfaceKind::Popup, Corners::All);
+    if lands && env.get::<DragBadgeLook>() == DragBadgeLook::Status {
+        // The popup surface's own corners, so the accent edge lies over the surface's border.
+        let radius = surface_style(&env.tokens, SurfaceKind::Popup).radius;
+        draw.stroke(&PaintShape::Rect(outer, radius), StrokeWidth::Thin, draw.role(|color| color.accent.indicator));
+    }
     draw.galley(outer.min + pad, &layout);
+    outer
 }
 
 /// The drop mark's band width and halo in points at the window's scale.
@@ -420,9 +571,32 @@ fn mark_half(tokens: &UiTokens, ppp: f32) -> f32 {
     width / 2.0 + halo
 }
 
+/// The line from `from` to `to`, moved across its direction to lie inside `inner` (`window` shrunk by the mark's reach);
+/// its ends stay as they are. A line that lies outside `window` itself belongs to another window's space: it stays
+/// where it is, for the painter to clip.
+fn shifted_into(window: Rect, inner: Rect, from: Pos2, to: Pos2) -> (Pos2, Pos2) {
+    // `max` before `min`: a window too small for the band has its edges crossed, which `clamp` would panic on.
+    if (to.x - from.x).abs() >= (to.y - from.y).abs() {
+        if from.y < window.top() || from.y > window.bottom() {
+            return (from, to);
+        }
+        let y = from.y.max(inner.top()).min(inner.bottom());
+        (Pos2::new(from.x, y), Pos2::new(to.x, y))
+    } else {
+        if from.x < window.left() || from.x > window.right() {
+            return (from, to);
+        }
+        let x = from.x.max(inner.left()).min(inner.right());
+        (Pos2::new(x, from.y), Pos2::new(x, to.y))
+    }
+}
+
 /// The drop mark: bands of the drop rule on a halo of the panel surface one thin stroke wide, so the mark reads over
 /// any content. An area mark is the same band along the inside of its rect; a region is also washed with the rule's
-/// colour, so the area the payload takes reads as one piece, and carries its line band.
+/// colour, so the area the payload takes reads as one piece, and carries its line band. A slot paints its line alone,
+/// moved in from the window's edge so the whole band shows (a line outside the window stays where it is and is
+/// clipped); a tab join paints the group's outline, its tab strip tinted
+/// with the rule's colour, and its line.
 fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
     let look = rule_look(tokens, RuleKind::DropMark);
     let ppp = painter.ctx().pixels_per_point();
@@ -439,6 +613,16 @@ fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
             painter.rect_filled(area, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::WASH));
             outline(area).chain(line.map(|[from, to]| (from, to))).collect()
         }
+        DropMark::Slot { line, .. } => {
+            let window = painter.ctx().content_rect();
+            let inner = window.shrink(half);
+            line.map(|[from, to]| shifted_into(window, inner, from, to)).into_iter().collect()
+        }
+        DropMark::Tabs { area, strip, line } => {
+            painter.rect_filled(strip, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::TINT));
+            outline(area).chain(line.map(|[from, to]| (from, to))).collect()
+        }
+        DropMark::None => return,
     };
     let band = |(from, to): (Pos2, Pos2), half: f32| Rect::from_two_pos(from, to).expand(half);
     // Every halo before any band, so the halo of one side never covers the band of the side before it.
