@@ -608,7 +608,9 @@ fn one_closed_curve_crops_a_bitmap_and_a_flat_or_open_outline_is_damage() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(placed_crop(&image), [(5.0, 2.0), (15.0, 2.0)]);
     let open = [(6.0, 2.0, 0x00), (9.0, 2.0, 0x40), (9.0, 8.0, 0x40)];
-    for outline in [&[(5.0, 2.0, 0x00), (15.0, 2.0, 0x48)][..], &open] {
+    let flat = [(5.0, 2.0, 0x00), (15.0, 2.0, 0x40), (10.0, 2.0, 0x48)];
+    let narrow = [(5.0, 2.0, 0x00), (5.0, 9.0, 0xc0), (5.0, 8.0, 0xc0), (5.0, 3.0, 0x88)];
+    for outline in [&[(5.0, 2.0, 0x00), (15.0, 2.0, 0x48)][..], &open, &flat, &narrow] {
         let (image, warnings) = cropped(outline, None);
         assert!(image.clip.is_none());
         assert_eq!(warnings, vec![Warning::Damaged]);

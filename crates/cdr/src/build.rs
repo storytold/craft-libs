@@ -2159,7 +2159,8 @@ fn recorded_ends(bytes: &[u8], p: &Profile) -> Option<[Pt; 2]> {
 
 /// The outline that the coordinates of a bitmap object crop its bitmap to (R100), in the space of its
 /// `w` by `h` pixels, which the object lays from (`x1`, `y1`) to (`x2`, `y2`). `None` without one,
-/// for one around the whole bitmap, and, with a warning, for one that can't be read.
+/// for one around the whole bitmap, and, with a warning, for one that can't be read or whose box
+/// has no width or height.
 fn bitmap_clip(
     coords: &[u8],
     [x1, y1, x2, y2]: [f64; 4],
@@ -2184,9 +2185,8 @@ fn bitmap_clip(
     // Points refused here are not those of the next shape.
     budget.coordinates_refused();
     let mut clip = clip?;
-    // A closed curve may hold an area on its own; a line back to its start does not.
     let flat = |s: &SubPath| s.segments.len() < 2 && !matches!(s.segments[..], [Segment::Cubic(..)]);
-    if clip.subpaths.is_empty() || clip.subpaths.iter().any(|s| !s.closed || flat(s)) {
+    if clip.subpaths.iter().any(|s| !s.closed || flat(s)) || tiles::path_box(&clip).is_none_or(|[l, b, r, t]| l >= r || b >= t) {
         push(warn, Warning::Damaged);
         return None;
     }

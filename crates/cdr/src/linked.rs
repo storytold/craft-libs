@@ -4,7 +4,7 @@ use crate::Warning;
 use crate::limits::Budget;
 use crate::model::{Geometry, Guideline, Matrix, Object, Path, Pt, Segment};
 use crate::riff::push;
-use crate::tiles::{cubic, path_box, path_reach, reach};
+use crate::tiles::{cubic, path_box, path_reach, reach, subpath_box};
 
 /// A linked group.
 pub(crate) struct Linked {
@@ -141,10 +141,7 @@ fn boxes(objects: &[Object], then: &[Matrix; 4], budget: &mut Budget) -> Result<
                 let matrices = then.map(|m| m.after(&i.matrix));
                 if let Some(clip) = &i.clip {
                     take_path(clip, budget)?;
-                    let Some([x0, y0, x1, y1]) = path_box(clip) else { continue };
-                    if x0.max(0.0) >= x1.min(w) || y0.max(0.0) >= y1.min(h) {
-                        continue;
-                    }
+                    let Some([x0, y0, x1, y1]) = path_box(clip).filter(|&b| overlaps_pixels(b, w, h)) else { continue };
                     if x0 >= 0.0 && y0 >= 0.0 && x1 <= w && y1 <= h {
                         for (b, m) in out.iter_mut().zip(&matrices) {
                             b.add_box(path_reach(clip, m));
@@ -187,10 +184,15 @@ fn take_path(path: &Path, budget: &mut Budget) -> Result<(), PastLimit> {
     if within { Ok(()) } else { Err(PastLimit) }
 }
 
-/// Flattens each subpath and clips it to the pixel rectangle. Each cubic contributes 16 lines,
-/// so the work is bounded by the segments counted by `take_path`.
+/// Whether a box shares area with the pixel rectangle.
+fn overlaps_pixels([x0, y0, x1, y1]: [f64; 4], w: f64, h: f64) -> bool {
+    x0.max(0.0) < x1.min(w) && y0.max(0.0) < y1.min(h)
+}
+
+/// Flattens subpaths whose boxes share area with the pixel rectangle and clips them to it. Each
+/// cubic contributes 16 lines.
 fn cropped_points(path: &Path, w: f64, h: f64) -> impl Iterator<Item = Pt> + '_ {
-    path.subpaths.iter().flat_map(move |sub| {
+    path.subpaths.iter().filter(move |sub| subpath_box(sub).is_some_and(|b| overlaps_pixels(b, w, h))).flat_map(move |sub| {
         let mut from = sub.start;
         let ends = sub.segments.iter().flat_map(move |&seg| {
             let at = from;
@@ -304,6 +306,18 @@ mod tests {
 
     fn by(x: f64) -> Matrix {
         Matrix([1.0, 0.0, 0.0, 1.0, x, 0.0])
+    }
+
+    #[test]
+    fn a_crop_subpath_that_only_touches_the_pixel_rectangle_contributes_no_points() {
+        let rect = |left, right| SubPath {
+            start: Pt { x: left, y: 1.0 },
+            segments: vec![Segment::Line(Pt { x: right, y: 1.0 }), Segment::Line(Pt { x: right, y: 2.0 }), Segment::Line(Pt { x: left, y: 2.0 })],
+            closed: true,
+        };
+        let path = Path { subpaths: vec![rect(-1.0, 0.0), rect(2.0, 4.0)] };
+        let points: Vec<_> = cropped_points(&path, 3.0, 3.0).collect();
+        assert!(!points.is_empty() && points.iter().all(|p| (2.0..=3.0).contains(&p.x)), "{points:?}");
     }
 
     fn shape(geometry: Geometry, matrix: Matrix) -> Object {

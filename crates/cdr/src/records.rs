@@ -674,10 +674,10 @@ pub(crate) struct Transparency {
 /// u32 version, a u32 length and a body, and the body of version 1300 is the transparency's; before,
 /// the whole argument is. VectorCraft reads the stored f64 as the transparency in percent, 0
 /// opaque and 100 clear. Versions 13 to 15 also store a linear grayscale mask in the same body
-/// when byte 29 is 1 and the type at 37 is 1 (R103): the endpoints at bytes 41 and 49 are the mask's
-/// opaque end first, in the object's own space, with 0 and 100 at bytes 61 and 69. `None` for any
-/// other argument, such as a lens, for a version whose layout no source gives, and for a value out
-/// of range or a merge mode without a VectorCraft blend mode.
+/// when the u32 at byte 29 is 1 (R103). The reader requires a u32 of 1 at byte 9 and a u16 type of 1
+/// at byte 37. The endpoints at bytes 41 and 49 are in the object's own space, opaque end first,
+/// with 0 and 100 at bytes 61 and 69. `None` for an unsupported mask, a lens, a version with no
+/// known layout, a value out of range, or a merge mode without a VectorCraft blend mode.
 pub(crate) fn transparency(b: &[u8], p: &Profile) -> Option<Transparency> {
     let at = p.transparency?;
     let body = if p.tagged { transparency_body(b)? } else { b };
@@ -691,8 +691,8 @@ pub(crate) fn transparency(b: &[u8], p: &Profile) -> Option<Transparency> {
     }
     let blend = blend(*body.get(at.merge)?)?;
     let fill = Rd::at(body, at.fill).u32()?;
-    if p.graded_mask && Rd::at(body, 29).u32()? == 1 && Rd::at(body, 37).u16()? == 1 {
-        if Rd::at(body, 9).u32()? != 1 || percent != 0.0 || Rd::at(body, 69).f64()? != 100.0 {
+    if p.graded_mask && Rd::at(body, 29).u32()? == 1 {
+        if Rd::at(body, 37).u16()? != 1 || Rd::at(body, 9).u32()? != 1 || percent != 0.0 || Rd::at(body, 69).f64()? != 100.0 {
             return None;
         }
         let mut points = Rd::at(body, 41);

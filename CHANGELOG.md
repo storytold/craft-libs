@@ -2794,7 +2794,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `Image::clip` holds the outline that a bitmap of version 9 or later is cropped to, in the space of its pixels. The whole
   bitmap showed before. A linked group is placed by the part of a bitmap that shows.
 - The stops of all fountain fills count toward the new `Limits::fountain_stops`, a shared fill's once. Past it a shape
-  reads without its fill, with `Warning::TooDeep`.
+  reads without its fountain fill or opacity mask, with `Warning::TooDeep`. A mask past the limit also gives
+  `Warning::Lenses`.
 - Breaking: `Shape`, `Image` and `Limits` gain public fields. A struct literal adds them, or starts from `Shape::new` or
   `Limits::default()`; an `Image` literal adds `clip: None`.
 - `write` refuses a drawing with fountain fills or graded transparency, and `write_cmx` leaves them out and sets

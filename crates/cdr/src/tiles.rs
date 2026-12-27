@@ -4,7 +4,7 @@
 
 use crate::Warning;
 use crate::geometry::{corner_radii, turns};
-use crate::model::{Geometry, Matrix, Object, Path, Pt, Raster, Segment};
+use crate::model::{Geometry, Matrix, Object, Path, Pt, Raster, Segment, SubPath};
 use crate::records::{Part, TileSize};
 use crate::riff::push;
 
@@ -123,7 +123,7 @@ pub(crate) fn reach(g: &Geometry, m: &Matrix) -> Option<[f64; 4]> {
 fn measure(g: &Geometry, m: &Matrix) -> Bounds {
     let mut b = Bounds::default();
     match g {
-        Geometry::Path(p) => path_bounds(p, m, &mut b),
+        Geometry::Path(p) => path_bounds(&p.subpaths, m, &mut b),
         Geometry::Rect { w, h, radii } => {
             // Away from the rectangle, along x and along y, at the sides with x = w and y = h.
             let (right, top) = (1f64.copysign(*w), 1f64.copysign(*h));
@@ -197,15 +197,22 @@ pub(crate) fn path_box(p: &Path) -> Option<[f64; 4]> {
     path_reach(p, &Matrix::IDENTITY)
 }
 
-/// [`reach`] for a path.
-pub(crate) fn path_reach(p: &Path, m: &Matrix) -> Option<[f64; 4]> {
+/// The box of `sub` in its own space.
+pub(crate) fn subpath_box(sub: &SubPath) -> Option<[f64; 4]> {
     let mut b = Bounds::default();
-    path_bounds(p, m, &mut b);
+    path_bounds(std::slice::from_ref(sub), &Matrix::IDENTITY, &mut b);
     b.sides
 }
 
-fn path_bounds(p: &Path, m: &Matrix, b: &mut Bounds) {
-    for sp in &p.subpaths {
+/// [`reach`] for a path.
+pub(crate) fn path_reach(p: &Path, m: &Matrix) -> Option<[f64; 4]> {
+    let mut b = Bounds::default();
+    path_bounds(&p.subpaths, m, &mut b);
+    b.sides
+}
+
+fn path_bounds(subpaths: &[SubPath], m: &Matrix, b: &mut Bounds) {
+    for sp in subpaths {
         let mut at = m.apply(sp.start);
         b.add(at);
         for s in &sp.segments {
@@ -215,9 +222,14 @@ fn path_bounds(p: &Path, m: &Matrix, b: &mut Bounds) {
                     let (c1, c2, to) = (m.apply(c1), m.apply(c2), m.apply(to));
                     // Without its control points there is no telling where the curve turns back.
                     b.too_far |= [c1.x, c1.y, c2.x, c2.y].iter().any(|v| !v.is_finite());
-                    for t in turns([at.x, c1.x, c2.x, to.x]).into_iter().chain(turns([at.y, c1.y, c2.y, to.y])) {
+                    for t in turns([at.x, c1.x, c2.x, to.x]) {
                         if t > 0.0 && t < 1.0 {
-                            b.add(Pt { x: cubic(at.x, c1.x, c2.x, to.x, t), y: cubic(at.y, c1.y, c2.y, to.y, t) });
+                            b.add(Pt { x: cubic(at.x, c1.x, c2.x, to.x, t), y: at.y });
+                        }
+                    }
+                    for t in turns([at.y, c1.y, c2.y, to.y]) {
+                        if t > 0.0 && t < 1.0 {
+                            b.add(Pt { x: at.x, y: cubic(at.y, c1.y, c2.y, to.y, t) });
                         }
                     }
                     to
@@ -237,7 +249,7 @@ pub(crate) fn cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Pixels, SubPath};
+    use crate::model::Pixels;
 
     fn pt(x: f64, y: f64) -> Pt {
         Pt { x, y }

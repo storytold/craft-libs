@@ -103,11 +103,12 @@ pub struct Written {
     /// open as, or off its own look where its own look would not.
     pub merged_looks: bool,
     /// The drawing held what the file does not hold: hidden layers, groups or shapes, guide and
-    /// grid layers, guidelines, master layers, bitmaps and text (left out), opacity below 1 or a blend mode
-    /// (written opaque and normal), clipping (written unclipped), locked layers, groups or shapes
-    /// (written unlocked), a fill of tiles (written unfilled), arrowheads (written without them), art on a desktop layer (written on a drawing layer), shapes whose paths
-    /// have no segments (left out) or a layer with nothing on it (written, and left out by the
-    /// reader).
+    /// grid layers, guidelines, master layers, bitmaps and text (left out), opacity below 1, a blend
+    /// mode or graded transparency (written opaque and normal), clipping (written unclipped), locked
+    /// layers, groups or shapes (written unlocked), tile or fountain fills (written unfilled),
+    /// arrowheads (written without them), art on a desktop layer (written on a drawing layer),
+    /// shapes whose paths have no segments (left out) or an empty layer (written and left out by
+    /// the reader).
     pub left_out: bool,
 }
 

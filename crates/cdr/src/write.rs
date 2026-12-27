@@ -129,8 +129,8 @@ const GUIDE_STEPS: i32 = 128;
 /// spot color without a name, at a tint that rounds to 0 percent or at a tint too low for its look
 /// to read back within one step of 1/255; objects on the master page's grid layer; a guideline at
 /// the edge of the coordinate range with no room for a second point on it whose rounded
-/// coordinates lie within 1 degree of its angle; fills of tiles; arrowheads;
-/// bitmaps; text.
+/// coordinates lie within 1 degree of its angle; fills of tiles; fountain fills; graded
+/// transparency; arrowheads; bitmaps; text.
 pub fn write(drawing: &Drawing, limits: Limits) -> Result<Vec<u8>, Error> {
     // Every package holds two members (R64).
     if limits.members < 2 {

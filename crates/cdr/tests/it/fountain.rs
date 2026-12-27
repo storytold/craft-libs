@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use craft_cdr::model::{Blend, Color, FountainKind, Object, Pt, Shape};
-use craft_cdr::synth::{self, Node, Style, V, chunk, list};
+use craft_cdr::synth::{self, Bitmap, Node, Style, V, chunk, list};
 use craft_cdr::{Drawing, Limits, Warning, WriteError, read, write, write_cmx};
 use proptest::prelude::*;
 
@@ -52,9 +52,9 @@ fn shape(v: V, fill: Option<u32>, style: Option<u32>) -> Node {
     synth::object(v, 1, &args, None)
 }
 
-fn drawing(v: V, records: Vec<Vec<u8>>, shapes: Vec<Node>, styles: Option<Node>) -> Vec<u8> {
+fn drawing(v: V, records: Vec<Vec<u8>>, shapes: Vec<Node>, extra: Option<Node>) -> Vec<u8> {
     let mut chunks = vec![list(b"filt", records.into_iter().map(|bytes| chunk(b"fild", bytes)).collect())];
-    chunks.extend(styles);
+    chunks.extend(extra);
     let doc = list(b"doc ", chunks);
     let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", shapes)]);
     synth::file_of(v.0, vec![doc, page])
@@ -367,7 +367,7 @@ fn shape_with(v: V, fill: u32, extra: &[(u32, Vec<u8>)]) -> Node {
 fn a_graded_object_transparency_is_a_separate_mask_from_the_fill() {
     let v = V(1500);
     let ends = [(10.0, 5.0), (50.0, 25.0)];
-    let (arg_id, arg) = graded_mask(v, 2, ends, 0);
+    let (arg_id, arg) = graded_mask(v, 2, ends, 9);
     let file = drawing(v, vec![record(1, &fountain_body(1, &red_blue()), &[]), mask_fill(2)], vec![shape_with(v, 1, &[(arg_id, arg)])], None);
     let d = read(&file, Limits::default()).unwrap();
     assert!(d.warnings.is_empty(), "{:?}", d.warnings);
@@ -380,9 +380,34 @@ fn a_graded_object_transparency_is_a_separate_mask_from_the_fill() {
     for (got, want) in mask.ends.iter().zip([Pt { x: ends[0].0, y: ends[0].1 }, Pt { x: ends[1].0, y: ends[1].1 }]) {
         assert!((got.x - want.x).abs() < 1e-3 && (got.y - want.y).abs() < 1e-3, "{got:?} != {want:?}");
     }
-    assert_eq!((shape.opacity, shape.blend, shape.fountain.as_ref().unwrap().stops.len()), (1.0, Blend::Normal, 2));
+    assert_eq!((shape.opacity, shape.blend, shape.fountain.as_ref().unwrap().stops.len()), (1.0, Blend::Multiply, 2));
     assert_eq!(write(&d, Limits::default()), Err(WriteError::Unwritable("graded transparency")));
+}
+
+#[test]
+fn cmx_reports_an_opacity_mask_left_out() {
+    let v = V(1500);
+    let arg = graded_mask(v, 2, [(10.0, 5.0), (50.0, 25.0)], 0);
+    let file = drawing(v, vec![mask_fill(2)], vec![shape_with(v, 0, &[arg])], None);
+    let mut d = read(&file, Limits::default()).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
     assert!(write_cmx(&d, Limits::default()).unwrap().left_out);
+    let Object::Shape(shape) = &mut d.pages[0].layers[0].objects[0] else { panic!("expected a shape") };
+    assert!(shape.opacity_mask.take().is_some());
+    assert!(!write_cmx(&d, Limits::default()).unwrap().left_out);
+}
+
+#[test]
+fn a_bitmap_with_a_graded_mask_reads_opaque_with_a_warning() {
+    let v = V(1500);
+    let bitmap = Bitmap { model: 5, bpp: 8, width: 2, height: 1, palette: vec![], rows: vec![vec![0, 255]] };
+    let arg = graded_mask(v, 2, [(0.0, 0.0), (2.0, 0.0)], 9);
+    let object = synth::bitmap_object_with(v, 1, (0.0, 1.0), (2.0, 0.0), None, &[arg]);
+    let file = drawing(v, vec![mask_fill(2)], vec![object], Some(synth::bmp(v, 1, &bitmap, None)));
+    let d = read(&file, Limits::default()).unwrap();
+    assert_eq!(d.warnings, vec![Warning::Lenses]);
+    let [Object::Image(image)] = d.pages[0].layers[0].objects.as_slice() else { panic!("expected one image") };
+    assert_eq!((image.opacity, image.blend), (1.0, Blend::Normal));
 }
 
 #[test]
@@ -412,7 +437,11 @@ fn a_graded_transparency_in_an_unverified_layout_is_not_applied() {
     {
         let body = 8;
         match why {
-            "radial type" => bad[body + 37..body + 39].copy_from_slice(&2u16.to_le_bytes()),
+            "radial type" => {
+                bad[body + 37..body + 39].copy_from_slice(&2u16.to_le_bytes());
+                bad[body + 77] = 9;
+                bad[body + 105..body + 109].copy_from_slice(&0u32.to_le_bytes());
+            }
             "reverse amounts" => {
                 bad[body + 61..body + 69].copy_from_slice(&100f64.to_le_bytes());
                 bad[body + 69..body + 77].copy_from_slice(&0f64.to_le_bytes());
@@ -433,7 +462,9 @@ fn a_graded_transparency_in_an_unverified_layout_is_not_applied() {
             file(bad)
         };
         let d = read(&f, Limits::default()).unwrap();
-        assert!(shapes(&d)[0].opacity_mask.is_none(), "{why}");
+        let s = shapes(&d)[0];
+        assert!(s.opacity_mask.is_none(), "{why}");
+        assert_eq!((s.opacity, s.blend), (1.0, Blend::Normal), "{why}");
         assert!(d.warnings.contains(&Warning::Lenses), "{why}: {:?}", d.warnings);
     }
     // Version 16+ records with this version-15 layout are not guessed.

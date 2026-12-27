@@ -186,8 +186,12 @@ pub(crate) fn linear_ends(f: &FountainFill, g: &Geometry, m: &Matrix, recorded: 
         // A mirrored object holds the angle with its sign turned.
         let angle = if mirrors(m) { -f.angle } else { f.angle };
         let (sin, cos) = angle.to_radians().sin_cos();
+        let length = (w * cos).abs() + (h * sin).abs();
+        if length <= 1e-12 * w.max(h) {
+            return None;
+        }
         let share = 1.0 - 2.0 * f64::from(f.edge_offset.clamp(0, 49)) / 100.0;
-        let length = ((w * cos).abs() + (h * sin).abs()) * share;
+        let length = length * share;
         Pt { x: cos * length / 2.0, y: sin * length / 2.0 }
     };
     let ends = [Pt { x: center.x - half.x, y: center.y - half.y }, Pt { x: center.x + half.x, y: center.y + half.y }];
@@ -327,6 +331,7 @@ mod tests {
             assert!(linear_ends(&linear(0.0, frame), &flat, &Matrix::IDENTITY, None).is_some());
         }
         assert_eq!(linear_ends(&linear(90.0, Some([0.0, 1.0, -1.0, 0.0])), &flat, &Matrix::IDENTITY, None), None);
+        assert_eq!(linear_ends(&linear(90.0, None), &flat, &Matrix::IDENTITY, None), None);
         let mut radial = linear(0.0, None);
         radial.kind = FountainKind::Radial;
         assert_eq!(linear_ends(&radial, &WIDE, &Matrix::IDENTITY, None), None);

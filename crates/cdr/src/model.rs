@@ -207,8 +207,8 @@ pub struct FountainFill {
     /// Where between two stops their colors mix half and half, in percent from the first one. It is
     /// not applied to the stops.
     pub midpoint: u8,
-    /// The share of the fill, in percent, that keeps the end color at each end. It is not applied to
-    /// the stops; [`Shape::fountain_ends`] has it applied.
+    /// The share of the fill, in percent, that keeps the end color at each end.
+    /// [`Shape::fountain_ends`] applies it only when the ends come from the angle.
     pub edge_offset: i16,
     /// At least two, by increasing offset; stops at the same offset keep their order in the file.
     pub stops: Box<[FountainStop]>,
