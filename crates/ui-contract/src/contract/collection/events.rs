@@ -104,7 +104,8 @@ pub struct ToggleEdit<K> {
     pub column: ColumnKey,
     /// The new value.
     pub on: bool,
-    /// The modifiers held at the press that flipped it (the first press of a sweep).
+    /// The modifiers held at the press that flipped it (the first press of a sweep). None when a key of the collection
+    /// flipped it.
     pub mods: craft_keymap::Mods,
 }
 
@@ -146,18 +147,26 @@ pub struct ContextMenuRequest<K> {
     /// The column the press landed in (a toggle, a text or the label column); `None` from the keyboard and in a list
     /// without columns.
     pub column: Option<ColumnKey>,
-    /// The part of the item under the pointer (a thumbnail); `None` on the item's own area and from the keyboard.
+    /// The part of the item under the pointer (a thumbnail), or from the keyboard the item's focused part; `None` on the
+    /// item's own area and from the keyboard on the item itself.
     pub part: Option<PartRef>,
     /// Where the pointer was when its click asked for the menu, on the screen; `None` from the keyboard and from
     /// assistive technology. A menu its caller hangs itself opens here, as a context menu opens at the pointer.
     pub pointer: Option<Pos2>,
+    /// A secondary click asked for the menu, pressed and released on the same item and column, so a host that acts on a
+    /// secondary click as on a click may act on `key`. The release is where the button went up, not where the pointer
+    /// ended the pass; the press, the release and the request all name the same item and column. `false` when they
+    /// differ (within click slop, a press and a release on different items or columns, or a pointer that ends the
+    /// pass on another one), when the release is farther than click slop from the press or was added by the host for
+    /// a lost button, and for a request that no secondary click made.
+    pub click: bool,
 }
 
 impl<K> ContextMenuRequest<K> {
     /// A request for the menu of `key` that opens at `at`, from the item itself: no column and no part. A component
     /// that hosts its own parts builds its requests here, since the struct is `non_exhaustive`.
     pub fn new(key: K, at: Pos2) -> Self {
-        ContextMenuRequest { key, at, column: None, part: None, pointer: None }
+        ContextMenuRequest { key, at, column: None, part: None, pointer: None, click: false }
     }
 }
 
@@ -208,6 +217,19 @@ pub enum ColumnEvent {
     },
 }
 
+/// A step of a drag of an end of a collection's scroll bar thumb, which zooms its rows: how many times as tall as at the
+/// press they are to be. The end away from the pointer stays where it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum BarZoom {
+    /// The drag runs.
+    Update(f32),
+    /// The drag ended here.
+    Commit(f32),
+    /// The drag was cancelled: the rows go back to their heights at the press.
+    Cancel,
+}
+
 /// What a collection reports, in drawing order.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -216,9 +238,9 @@ pub enum CollectionEvent<K, E> {
     Selection {
         /// What changed.
         change: SelectionChange<K>,
-        /// What made the change: `Pointer` for a pick on press or release, `Keys` for a key.
+        /// What made the change: `Pointer` for a pick on press or release, `Keys` for a key or an access action.
         by: LeadSource,
-        /// The modifiers of the pick; `Mods::NONE` for a key.
+        /// The modifiers of the pick; `Mods::NONE` for a key or an access action.
         mods: craft_keymap::Mods,
     },
     /// A click or Space press on an item that left the selection as it was: the pick selects the item alone and it
@@ -227,7 +249,10 @@ pub enum CollectionEvent<K, E> {
     Picked {
         /// The item.
         key: K,
-        /// The modifiers of the click.
+        /// What made the pick: `Pointer` for a click, `Keys` for Space or an access action.
+        by: LeadSource,
+        /// The modifiers held when the click ended, which can hold Shift or Cmd/Ctrl pressed after the button went down;
+        /// `Mods::NONE` for Space or an access action.
         mods: craft_keymap::Mods,
     },
     /// The lead moved, by keys or by the pointer.
@@ -316,6 +341,8 @@ pub enum CollectionEvent<K, E> {
         /// The pointer the zoom is about.
         about: Pos2,
     },
+    /// A drag of an end of the scroll bar's thumb (`CollectionProps::bar_zooms`).
+    BarZoom(BarZoom),
     /// A rename started, committed or was cancelled.
     Rename(EditEvent<Rename<K>>),
     /// A toggle column's cell flipped.

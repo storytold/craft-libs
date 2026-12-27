@@ -9,11 +9,12 @@ use craft_ui::contract::{
     Show as _, Trigger,
 };
 use craft_ui::runtime::commands::{self, CommandRef};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, RootEnv};
 use craft_ui::runtime::focus::Initial;
+use craft_ui::runtime::frame::{FrameInput, set_input};
 use craft_ui::runtime::sampler;
 use craft_ui::style::StyleCx;
-use craft_ui::testing::focus::is_focused;
+use craft_ui::testing::focus::{is_focused, key_release};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{middle, moved, wheel, zoom_wheel};
 use craft_ui::testing::{Frames, trial};
@@ -57,6 +58,7 @@ struct Surface<'a> {
     common: Common,
     took: &'a RefCell<Took>,
     outside: Option<CanvasGesture>,
+    rect: Rect,
 }
 
 impl Component for Surface<'_> {
@@ -69,7 +71,7 @@ impl Component for Surface<'_> {
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
-        CANVAS.size()
+        self.rect.size()
     }
 
     fn sense(&self) -> Sense {
@@ -229,6 +231,8 @@ impl Component for ChildDialog<'_> {
 /// The scene: the canvas and the dialog's opener.
 struct Scene {
     canvas: RefCell<Took>,
+    /// Where the canvas lies.
+    canvas_rect: Cell<Rect>,
     leaf: RefCell<Seen>,
     armer_id: Cell<Id>,
     open: Cell<bool>,
@@ -251,6 +255,7 @@ impl Scene {
     fn new(arm: Arm) -> Self {
         Scene {
             canvas: RefCell::default(),
+            canvas_rect: Cell::new(CANVAS),
             leaf: RefCell::default(),
             armer_id: Cell::new(Id::NULL),
             open: Cell::new(false),
@@ -270,7 +275,9 @@ impl Scene {
         self.dialog.shown.set(false);
         self.child_dialog.shown.set(false);
         let canvas = self.canvas.borrow().id.unwrap_or(Id::NULL);
-        let shown = Surface { common: Common::new(), took: &self.canvas, outside: self.outside.get() }.id_salt("canvas").show_at(ui, CANVAS);
+        let shown = Surface { common: Common::new(), took: &self.canvas, outside: self.outside.get(), rect: self.canvas_rect.get() }
+            .id_salt("canvas")
+            .show_at(ui, self.canvas_rect.get());
         // A holder on the canvas's layer, inside the canvas, as a tool slot drawn on the canvas holds its command.
         commands::holds(ui.ctx(), shown.layer_id, HELD, &Arc::from([CommandRef::new(HELD_COMMAND)]), Label::from("Slot"));
         // The host's entry for its running tool, as `ToolHost::run` calls it each pass.
@@ -404,6 +411,42 @@ fn a_kept_view_passes_the_wheel_and_the_middle_pan_and_blocks_the_primary_press(
     assert!(scene.canvas.borrow().wheels == 0 && !scene.took(PointerButton::Middle), "the canvas is blocked");
 }
 
+/// Releasing Space while a system dialog takes input ends the canvas's temporary pan, even if its own dialog stays open.
+#[trial]
+fn releasing_space_behind_a_system_dialog_ends_the_canvas_pan_hold() {
+    let mut frames = Frames::new();
+    let scene = Scene::new(Arm::View);
+    scene.open_dialog(&mut frames);
+    let at = CANVAS.center();
+    let by = Vec2::new(40.0, 10.0);
+
+    scene.frame(&mut frames, vec![moved(at)]);
+    scene.frame(&mut frames, vec![key_press(Key::Space, Modifiers::NONE)]);
+    scene.drag(&mut frames, at, by);
+    assert!(scene.took(PointerButton::Primary), "Space gives the canvas the primary press");
+    scene.forget_canvas();
+
+    set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(true));
+    frames.frame_without_input(vec![key_release(Key::Space, Modifiers::NONE)], |ui| scene.show(ui));
+    scene.drag(&mut frames, at, by);
+    scene.assert_dialog_holds(&frames);
+    assert!(!scene.took(PointerButton::Primary), "a bare primary press stays blocked when the system dialog closes");
+
+    set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(true));
+    frames.frame_without_input(vec![], |ui| scene.show(ui));
+    scene.frame(&mut frames, vec![key_press(Key::Space, Modifiers::NONE)]);
+    scene.drag(&mut frames, at, by);
+    assert!(scene.took(PointerButton::Primary), "a fresh Space press works without moving the pointer");
+    scene.frame(&mut frames, vec![key_release(Key::Space, Modifiers::NONE)]);
+    scene.forget_canvas();
+
+    set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(true));
+    frames.frame_without_input(vec![moved(OPENER.center())], |ui| scene.show(ui));
+    scene.frame(&mut frames, vec![key_press(Key::Space, Modifiers::NONE)]);
+    scene.drag(&mut frames, at, by);
+    assert!(!scene.took(PointerButton::Primary), "Space pressed after the pointer left the canvas stays out of the canvas");
+}
+
 /// A modal opened from a dialog that keeps the canvas, and keeping the same canvas (a Color Picker opened from a color
 /// row), leaves the canvas clear of both covers: no scrim dims it, and the wheel and the middle pan reach it. Once the
 /// child keeps nothing, the canvas is dimmed and blocked again.
@@ -437,14 +480,19 @@ fn a_modal_over_a_dialog_that_keeps_the_same_canvas_leaves_it_clear_of_both_cove
     assert_eq!(scene.canvas.borrow().wheels, 0, "the wheel stays blocked");
 }
 
-/// A focused field in the dialog takes the wheel wherever the pointer is in the dialog, but over the canvas the dialog
-/// keeps open the wheel goes by position: the canvas scrolls and the field keeps its value.
+/// A field the user focused in the dialog takes the wheel wherever the pointer is in the dialog, but over the canvas the
+/// dialog keeps open the wheel goes by position: the canvas scrolls and the field keeps its value.
 #[trial]
 fn the_wheel_over_a_kept_canvas_scrolls_it_while_a_field_in_the_dialog_has_focus() {
     let mut frames = Frames::new();
     let scene = Scene::new(Arm::View);
     *scene.field.borrow_mut() = Some(Some(5.0));
     scene.open_dialog(&mut frames);
+    // Tab away and back, so the field holds focus the user gave it, not the focus it got when the dialog opened.
+    scene.frame(&mut frames, vec![key_press(Key::Tab, Modifiers::NONE)]);
+    scene.settle(&mut frames, 2);
+    scene.frame(&mut frames, vec![key_press(Key::Tab, Modifiers::SHIFT)]);
+    scene.settle(&mut frames, 2);
     let in_dialog = frames.ctx.read_response(scene.armer_id.get()).expect("the armer shows").rect.center();
     scene.frame(&mut frames, vec![moved(in_dialog)]);
     scene.frame(&mut frames, vec![wheel(-40.0)]);
@@ -583,4 +631,30 @@ fn a_press_the_kept_canvas_takes_does_not_nudge_the_dialog() {
     assert!(!CANVAS.contains(beside) && !OPENER.contains(beside) && !rest[0].contains(beside), "the point lies beside dialog and canvas");
     assert!(moved_by_press(&mut frames, beside), "a press beside the dialog and the canvas nudges it");
     assert!(scene.dialog.shown.get(), "the press beside leaves the dialog open");
+}
+
+/// The first click on a dialog that keeps the canvas, over the canvas, reaches the dialog's control though no pass ran
+/// between the one that first showed the dialog and the click: an app left idle after a dialog opened by shortcut.
+#[trial]
+fn the_first_click_on_a_dialog_over_its_kept_canvas_reaches_the_dialog() {
+    let mut frames = Frames::new();
+    let scene = Scene::new(Arm::View);
+    // A canvas that fills the window, so the dialog stands over it.
+    scene.canvas_rect.set(Rect::from_min_size(Pos2::ZERO, Vec2::splat(4000.0)));
+    scene.settle(&mut frames, 3);
+    scene.open.set(true);
+    while !scene.dialog.shown.get() {
+        scene.frame(&mut frames, vec![]);
+        scene.open.set(false);
+    }
+    // The dialog's first pass measures its body; the next one is the first to keep the canvas, and the click follows it.
+    scene.frame(&mut frames, vec![]);
+    let at = frames.ctx.read_response(scene.armer_id.get()).expect("the armer shows").rect.center();
+    assert!(scene.canvas_rect.get().contains(at), "the armer stands over the canvas");
+    let press = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    scene.frame(&mut frames, vec![press(true)]);
+    scene.frame(&mut frames, vec![press(false)]);
+    scene.settle(&mut frames, 2);
+    assert!(scene.leaf.borrow().presses > 0, "the first press reached the dialog's control");
+    assert!(!scene.took(PointerButton::Primary), "and not the canvas");
 }

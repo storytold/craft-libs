@@ -198,7 +198,7 @@ craft_ui::words! {
         /// `{version}`.
         warn_plaintext_version: template "pdfExportDialog.warnPlaintextVersion" = "{version} encryption covers the metadata too: plaintext metadata needs PDF 1.5 or later";
         /// `{version}`.
-        warn_weak_key: template "pdfExportDialog.warnWeakKey" = "{version} encrypts with a 40-bit key, which can be searched in minutes: choose PDF 1.6 or later for stronger protection";
+        warn_weak_key: template "pdfExportDialog.warnWeakKey" = "{version} encrypts with 40-bit RC4: anyone with the file can find its key in minutes and open it, or lift its permissions, without a password. Choose PDF 1.6 or later for stronger protection";
         warn_pdfa_intent: "pdfExportDialog.warnPdfaIntent" = "PDF/A files carry their own output intent: the output intent and Trapped entries are left out";
         /// `{name}`.
         warn_intent_not_embedded: template "pdfExportDialog.warnIntentNotEmbedded" = "No profile is called “{name}”: the output intent names it without embedding it";

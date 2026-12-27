@@ -5,7 +5,7 @@
 //! No `unsafe` here: craft-win32 holds the subclassing and handle calls, and winsafe wraps the rest.
 
 use crate::Button;
-use crate::native::{CaptionEvent, Hits, hit_code, near_origin};
+use crate::native::{CaptionEvent, Hits, ORIGIN_SLOP, hit_code, near_origin};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use winsafe::{self as w, co};
@@ -14,6 +14,8 @@ use winsafe::{self as w, co};
 const HT_MAX_BUTTON: usize = 9;
 /// `HTCAPTION`, the `wParam` of the non-client messages over the drag area.
 const HT_CAPTION: usize = 2;
+/// `MA_NOACTIVATE`, the `WM_MOUSEACTIVATE` result that delivers the press and leaves the window inactive.
+const MA_NO_ACTIVATE: isize = 3;
 
 /// A window of this process by its handle value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -53,9 +55,6 @@ static ROUTED: LazyLock<Mutex<HashMap<isize, Routed>>> = LazyLock::new(Default::
 fn routed<R>(f: impl FnOnce(&mut HashMap<isize, Routed>) -> R) -> R {
     f(&mut ROUTED.lock().unwrap_or_else(PoisonError::into_inner))
 }
-
-/// How far, in physical pixels, a window's client origin may lie from the one the app reported.
-const ORIGIN_SLOP: u32 = 2;
 
 /// The window of this thread titled `title` that is not routed yet. With `client_origin` (physical screen pixels) it
 /// must be the only such window whose client area starts within [`ORIGIN_SLOP`] of it; without, the only one. `None`
@@ -321,6 +320,7 @@ fn answer(window: &w::HWND, message: co::WM, wparam: usize, lparam: isize) -> Op
             }
             None
         }
+        co::WM::MOUSEACTIVATE if !hits.activates() => Some(MA_NO_ACTIVATE),
         co::WM::NCHITTEST => {
             let zone = hits.zone_at(client_of(window, lparam)?);
             hit_code(zone).and_then(|code| isize::try_from(code).ok())

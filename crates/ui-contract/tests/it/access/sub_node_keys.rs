@@ -23,6 +23,7 @@ const TYPED: f64 = 9.0;
 /// What the owner saw this run.
 struct Seen {
     opened: Cell<usize>,
+    selected: RefCell<Vec<craft_keymap::Mods>>,
     knobs: RefCell<[f64; 2]>,
     root: Cell<Id>,
 }
@@ -33,6 +34,7 @@ struct Pair {
     #[common]
     common: Common,
     seen: Rc<Seen>,
+    selection: bool,
 }
 
 impl Component for Pair {
@@ -70,6 +72,14 @@ impl Component for Pair {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.selection {
+            assert!(cx.take_part_key_activation(PartKey::new("missing")).is_none(), "undeclared parts cannot take selection input");
+            assert!(cx.take_part_key_activation(KNOB.at(1)).is_none(), "an inactive part cannot steal the header's input");
+            if let Some(activation) = cx.take_part_key_activation(HEAD) {
+                self.seen.selected.borrow_mut().push(activation.mods);
+            }
+            assert!(cx.take_part_key_activation(HEAD).is_none(), "selection input is consumed once");
+        }
         if cx.part_activated(HEAD).is_some() {
             self.seen.opened.set(self.seen.opened.get() + 1);
         }
@@ -99,14 +109,36 @@ impl Component for Pair {
 }
 
 fn pair() -> (Fixture, Rc<Seen>) {
-    let seen = Rc::new(Seen { opened: Cell::new(0), knobs: RefCell::new(START), root: Cell::new(Id::NULL) });
+    pair_with_selection(false)
+}
+
+fn pair_with_selection(selection: bool) -> (Fixture, Rc<Seen>) {
+    let seen = Rc::new(Seen { opened: Cell::new(0), selected: RefCell::new(Vec::new()), knobs: RefCell::new(START), root: Cell::new(Id::NULL) });
     let shown = seen.clone();
     let mut fixture = Fixture::new(move |ui| {
-        let response = Pair { common: Common::new(), seen: shown.clone() }.label("Pair").show(ui);
+        let response = Pair { common: Common::new(), seen: shown.clone(), selection }.label("Pair").read_only(selection).show(ui);
         shown.root.set(response.id);
     });
     fixture.settle();
     (fixture, seen)
+}
+
+/// Selection consumes only the active part's key, preserves its modifiers, and leaves edit activation empty.
+#[trial]
+fn a_read_only_part_consumes_selection_input_once_without_activating() {
+    let (mut fixture, seen) = pair_with_selection(true);
+    for _ in 0..4 {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        if fixture.focused_stop().is_some_and(|(_, part)| part == Some(HEAD.into())) {
+            break;
+        }
+    }
+    assert_eq!(fixture.focused_stop().and_then(|(_, part)| part), Some(HEAD.into()));
+    fixture.key(Key::Enter, Modifiers::SHIFT).settle();
+    assert_eq!(seen.selected.borrow().as_slice(), [craft_keymap::Mods::SHIFT]);
+    assert_eq!(seen.opened.get(), 0, "selection is separate from edit activation");
+    fixture.key(Key::Tab, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(seen.selected.borrow().len(), 1, "input on a different part cannot select the header");
 }
 
 #[trial]

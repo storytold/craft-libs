@@ -30,7 +30,7 @@ use craft_behavior::{
 };
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Rgba;
-use egui::{Color32, Pos2, Rect, Response, Vec2};
+use egui::{Color32, Mesh, Pos2, Rect, Response, Shape, Vec2};
 
 /// How guide positions are read: from the ruler zero or from the bounds' centre.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,6 +94,28 @@ impl GuideCommands {
     }
 }
 
+/// The selected guide: pure blue in both modes, whatever colour the guides have, so it stands apart from them
+/// (PhotoCraft's, photocraft#19592).
+const SELECTED_GUIDE: Rgba = Rgba::rgb(0x00, 0x00, 0xff);
+/// The line under the pointer while a guide is dragged, under [`GuideDragLine::Dark`]: dark grey in both modes
+/// (PhotoCraft's, photocraft#19591).
+const DARK_DRAG_LINE: Rgba = Rgba::rgb(0x33, 0x33, 0x33);
+/// The least contrast of the drag line's outline on the line, so the line reads over artwork and the pasteboard.
+const DRAG_OUTLINE_MIN: f64 = 4.5;
+
+/// The colour of the line that follows the pointer while a guide is dragged, app-wide. An app sets it once at its root
+/// (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum GuideDragLine {
+    /// Dark grey in every theme and mode, apart from any guide colour: PhotoCraft's.
+    #[default]
+    Dark,
+    /// The guides' own colour (`overlay.guide`), so the dragged guide looks as it will once dropped: FilmCraft's.
+    GuideColor,
+}
+
 /// The style of the guides.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -106,6 +128,8 @@ pub struct GuideStyle {
     selected: StyleColor,
     /// The line that follows the pointer while a guide is dragged.
     drag: StyleColor,
+    /// The outline that keeps the drag line visible over artwork and the pasteboard.
+    drag_outline: StyleColor,
     focus: FocusLook,
     /// The width of a guide line.
     width: f32,
@@ -151,8 +175,8 @@ struct HeldGuide;
 /// - A press on a guide selects it, so [`GuidesOutput::select`] reports the key. A press on the canvas background
 ///   (one that reaches the canvas's tool) clears the selection, reported as `Some(None)`. A guide a ruler drag
 ///   creates is not selected.
-/// - While a drag moves or creates a guide, a hairline in the drag colour follows the pointer across the canvas, and
-///   the guides draw as they were when the drag began: a moved guide stays at its old place until the release.
+/// - While a drag moves or creates a guide, a hairline with a contrasting outline follows the pointer across the canvas.
+///   The guides draw as they were when the drag began: a moved guide stays at its old place until the release.
 /// - The units, the zero point and the ruler a guide is placed in come from the canvas
 ///   ([`Canvas::rulers`](crate::canvas::Canvas::rulers)).
 /// - The guide a ruler drag is creating shows and commits through [`ruler_guide`](crate::canvas::ruler_guide): the canvas
@@ -181,6 +205,10 @@ pub struct Guides<'a> {
     /// Where guides may live, in document units; a guide released outside is removed. Without bounds, the canvas.
     #[prop]
     bounds: Option<DocRect>,
+    /// Draw straight dashed guides in device pixels, with the supplied gap colour outside this document rectangle.
+    /// Gaps over the document remain transparent. Slanted guides use the themed dash pattern.
+    #[prop]
+    pixel_dash_gap: Option<(DocRect, Color32)>,
     /// Reads guide positions from the ruler or the bounds' centre.
     #[prop]
     readout: GuideReadout,
@@ -212,6 +240,7 @@ impl<'a> Guides<'a> {
             interactive: false,
             moves_with_command: false,
             bounds: None,
+            pixel_dash_gap: None,
             readout: GuideReadout::Ruler,
             step: NUDGE,
             big_step: NUDGE_FAR,
@@ -221,9 +250,9 @@ impl<'a> Guides<'a> {
         .id(guides_id(canvas))
     }
 
-    /// `position` snapped: to the ruler's minor ticks with Shift, otherwise by the canvas's snap.
+    /// Snap to minor ruler ticks with Shift when the master Snap switch is on.
     fn snapped(space: &CanvasSpace, snap: Option<&Snap>, along: Axis, position: f64, mods: Mods) -> f64 {
-        if mods.shift {
+        if mods.shift && snap.is_none_or(|snap| snap.options().on) {
             let zoom = place::zoom_across(&space.view, along);
             let (ruler, zero) = space.rulers().across(along);
             ruler.units.snap_to_tick(position, zero, zoom, LABEL_STEP_MIN)
@@ -541,11 +570,16 @@ impl Component for Guides<'_> {
     fn style(cx: &StyleCx<'_>, _: GuidesStyleKey) -> GuideStyle {
         let tokens = cx.tokens;
         let focus = cx.focus_look();
+        let drag = match cx.env::<GuideDragLine>() {
+            GuideDragLine::GuideColor => tokens.color.overlay.guide,
+            _ => DARK_DRAG_LINE,
+        };
         GuideStyle {
             metrics: Metrics::new(),
             line: cx.color(tokens.color.overlay.guide),
-            selected: cx.color(tokens.color.overlay.guide_selected),
-            drag: cx.color(tokens.color.overlay.guide_drag),
+            selected: cx.color(SELECTED_GUIDE),
+            drag: cx.color(drag),
+            drag_outline: cx.color(craft_theme::ensure_contrast(tokens.color.overlay.handle_fill, drag, DRAG_OUTLINE_MIN)),
             focus,
             width: tokens.stroke.thin,
             key_width: tokens.stroke.medium,
@@ -637,7 +671,20 @@ impl Component for Guides<'_> {
             let look = RuleLook { color, width: RuleWidth::Points(width) };
             match guide.line {
                 GuideLine::Solid => painter.painter.extend(Rule::shapes(&look, a, b, ppp)),
-                GuideLine::Dashed => painter.dashed(&[a, b], Dashes::new(style.dash, style.gap), StrokeWidth::Thin, color),
+                GuideLine::Dashed => {
+                    let pixel_dashes = self.pixel_dash_gap.and_then(|(image, gap)| {
+                        let screen = Rect::from_two_pos(
+                            space.view.to_screen(Point::new(image.x0, image.y0)),
+                            space.view.to_screen(Point::new(image.x1, image.y1)),
+                        );
+                        pixel_dashes([a, b], screen, color, gap, ppp)
+                    });
+                    if let Some(mesh) = pixel_dashes {
+                        painter.painter.add(Shape::mesh(mesh));
+                    } else {
+                        painter.dashed(&[a, b], Dashes::new(style.dash, style.gap), StrokeWidth::Thin, color);
+                    }
+                }
                 GuideLine::Dots => painter.painter.extend(Rule::dotted(&look, a, b, style.gap, ppp)),
             }
             if focused == Some(guide.key.get()) && (b - a).length() > 0.0 {
@@ -648,7 +695,11 @@ impl Component for Guides<'_> {
         if let Some(live) = live
             && let Some([a, b]) = place::segment(&space.view, live.along, live.position, None, cx.rect)
         {
-            painter.painter.extend(Rule::shapes(&RuleLook { color: style.drag.egui(), width: RuleWidth::Hairline }, a, b, ppp));
+            // One physical pixel of outline on each side of the hairline, at every display scale.
+            let outline = RuleLook { color: style.drag_outline.egui(), width: RuleWidth::Points(3.0 / ppp) };
+            let line = RuleLook { color: style.drag.egui(), width: RuleWidth::Hairline };
+            painter.painter.extend(Rule::shapes(&outline, a, b, ppp));
+            painter.painter.extend(Rule::shapes(&line, a, b, ppp));
         }
     }
 
@@ -677,5 +728,72 @@ impl Component for Guides<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> GuidesOutput {
         let Report { select, clicked, double_clicked, context } = self.report;
         GuidesOutput { edit: cx.edit_response(), select, clicked, double_clicked, context }
+    }
+}
+
+/// One mesh of pixel-aligned quads avoids the faded endpoints of one-pixel antialiased strokes.
+/// The segment is already clipped, and anchoring the pairs to screen pixels preserves their phase across clips.
+fn pixel_dashes([a, b]: [Pos2; 2], image: Rect, color: Color32, gap: Color32, ppp: f32) -> Option<Mesh> {
+    let horizontal = a.y == b.y;
+    if !(ppp.is_finite() && ppp > 0.0 && a.is_finite() && b.is_finite() && (horizontal || a.x == b.x)) {
+        return None;
+    }
+    let along = |p: Pos2| if horizontal { p.x } else { p.y };
+    let point = |along: f32, across: f32| if horizontal { Pos2::new(along, across) } else { Pos2::new(across, along) };
+    let (a, b) = (a * ppp, b * ppp);
+    let (lo, hi) = (along(a).min(along(b)).round() as i64, along(a).max(along(b)).round() as i64);
+    let across = (if horizontal { a.y } else { a.x }).floor();
+    let mut mesh = Mesh::default();
+    for pixel in lo..hi {
+        let at = pixel as f32;
+        let fill = if pixel.rem_euclid(2) == 0 {
+            color
+        } else if !image.contains(point(at + 0.5, across + 0.5) / ppp) {
+            gap
+        } else {
+            continue;
+        };
+        mesh.add_colored_rect(Rect::from_min_max(point(at, across) / ppp, point(at + 1.0, across + 1.0) / ppp), fill);
+    }
+    Some(mesh)
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod trials {
+    use super::{Color32, Pos2, Rect, pixel_dashes};
+    use crate::testing::trial;
+
+    /// Two probe colours the trial tells apart: the dash ink and the pasteboard gap. Any two distinct colours do.
+    const INK: Color32 = Color32::from_rgb(0, 255, 0);
+    const GAP: Color32 = Color32::from_rgb(0, 0, 0);
+
+    #[trial]
+    fn pixel_guides_leave_image_gaps_clear_and_paint_pasteboard_gaps() {
+        assert_eq!(check_pixel_guide_dashes(), Ok(()));
+    }
+
+    fn check_pixel_guide_dashes() -> Result<(), String> {
+        for ppp in [1.0, 2.0] {
+            for vertical in [false, true] {
+                let point = |along, across| if vertical { Pos2::new(across, along) } else { Pos2::new(along, across) };
+                let image = Rect::from_two_pos(point(2.0, 0.0) / ppp, point(6.0, 4.0) / ppp);
+                let mesh = pixel_dashes([point(8.0, 2.0) / ppp, point(0.0, 2.0) / ppp], image, INK, GAP, ppp)
+                    .ok_or_else(|| format!("No guide mesh at {ppp} pixels per point with vertical={vertical}"))?;
+                let (quads, _) = mesh.vertices.as_chunks::<4>();
+                let drawn: Vec<_> = quads
+                    .iter()
+                    .map(|quad| {
+                        let rect = quad.iter().fold(Rect::NOTHING, |r, v| r.union(Rect::from_min_max(v.pos, v.pos)));
+                        (rect.min, rect.max, quad[0].color)
+                    })
+                    .collect();
+                let (ink, gap) = (INK, GAP);
+                let expected = [(0, ink), (1, gap), (2, ink), (4, ink), (6, ink), (7, gap)]
+                    .map(|(at, fill)| (point(at as f32, 2.0) / ppp, point((at + 1) as f32, 3.0) / ppp, fill));
+                assert_eq!(drawn, expected);
+            }
+        }
+        assert!(pixel_dashes([Pos2::ZERO, Pos2::new(6.0, 4.0)], Rect::NOTHING, INK, GAP, 1.0).is_none());
+        Ok(())
     }
 }

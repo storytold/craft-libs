@@ -56,23 +56,31 @@ pub const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-ind
 /// `rev = "<rev>"` where `rev` is a full commit hash: `git+<url>?rev=<rev>#<rev>`, with `url` written
 /// as Cargo writes it. For `http` and `https` that is the scheme and host in lowercase, without the
 /// default port, and with the `.` and `..` segments of the path resolved:
-/// `https://github.com:443/o/./r` becomes `https://github.com/o/r`.
+/// `https://github.com:443/o/./r` becomes `https://github.com/o/r`. In the path and query of any URL a
+/// space, a control character, a non-ASCII character and the few others Cargo encodes are
+/// percent-encoded: `/my repo` becomes `/my%20repo`. `?rev=` keeps the case of `rev`, and the commit
+/// after the `#` is in lowercase.
 pub fn git_source(url: &str, rev: &str) -> String {
-    format!("git+{}?rev={rev}#{rev}", cargo_url(url))
+    format!("git+{}?rev={rev}#{}", cargo_url(url), rev.to_ascii_lowercase())
 }
 
-/// `url` as Cargo writes it in a `source`: the scheme in lowercase, the `.` and `..` segments of the
-/// path resolved, and, for `http` and `https`, the host in lowercase (an IPv6 host compressed as
+/// `url` as Cargo writes it in a `source`: without spaces and control characters at its ends or tabs
+/// and line breaks inside it, the scheme in lowercase, the `.` and `..` segments of the
+/// path resolved, the path and query percent-encoded, and, for `http` and `https`, the host in lowercase (an IPv6 host compressed as
 /// [`ipv6_text`] writes it), a port of digits written as its
 /// number, an empty port or the scheme's default port (80 or 443) left out, and `/` for an empty
 /// path. Other URLs keep their authority as
 /// written.
 fn cargo_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else { return url.to_owned() };
+    let url: String = url.trim_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let Some((scheme, rest)) = url.split_once("://") else { return url };
     let scheme = scheme.to_ascii_lowercase();
     let (authority, tail) = rest.split_at_checked(rest.find(['/', '?', '#']).unwrap_or(rest.len())).unwrap_or((rest, ""));
     let (path, query) = tail.split_at_checked(tail.find(['?', '#']).unwrap_or(tail.len())).unwrap_or((tail, ""));
-    let path = if path.is_empty() { String::new() } else { resolve_dot_segments(path) };
+    let path = if path.is_empty() { String::new() } else { percent_encode(&resolve_dot_segments(path), b"\"<>`{}") };
+    let (query, fragment) = query.split_at_checked(query.find('#').unwrap_or(query.len())).unwrap_or((query, ""));
+    let query_set: &[u8] = if matches!(scheme.as_str(), "http" | "https" | "file" | "ftp" | "ws" | "wss") { b"\"<>'" } else { b"\"<>" };
+    let query = percent_encode(query, query_set) + fragment;
     let default_port: u16 = match scheme.as_str() {
         "http" => 80,
         "https" => 443,
@@ -113,7 +121,21 @@ fn cargo_url(url: &str) -> String {
         out.push('/');
     }
     out.push_str(&path);
-    out.push_str(query);
+    out.push_str(&query);
+    out
+}
+
+/// `text` with each control character, space, byte of a non-ASCII character and byte in `set` written
+/// as `%` and two uppercase hex digits. A `%` is kept, so text that is already encoded is unchanged.
+fn percent_encode(text: &str, set: &[u8]) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_graphic() && !set.contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
     out
 }
 
@@ -147,6 +169,9 @@ fn ipv6_text(addr: &std::net::Ipv6Addr) -> String {
 /// longer than `/`, then, when the scheme contains no `+`, one trailing `.git` is removed. Removing
 /// `.git` writes each `%` in the last segment as `%25`, and a last segment left as `.` or `..` is
 /// dropped, keeping at least `/` as the path. The host, query and fragment are unchanged.
+///
+/// Cargo leaves a scheme with a `+` alone since 1.96. Cargo 1.95 treats it like the others; see
+/// `src/cargo/util/canonical_url.rs` in <https://github.com/rust-lang/cargo>.
 fn repo_identity(url: &str) -> String {
     let (repo, tail) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
     let host_start = repo.find("://").map_or(0, |i| i + 3);
@@ -302,7 +327,7 @@ pub struct OneCommit<'a> {
 pub struct Extra<'a> {
     /// The package name.
     pub name: &'a str,
-    /// The full commit hash.
+    /// The full commit hash, in either case.
     pub rev: &'a str,
 }
 
@@ -552,7 +577,7 @@ pub fn check_commits(metadata_json: &[u8], rules: &[OneCommit<'_>], limits: &Lim
         for (package, &name) in packages.iter().zip(&names) {
             let Some(source) = package.get("source").and_then(Value::as_str) else { continue };
             let Some(commit) = git_commit(source, &url)? else { continue };
-            if rule.extra.iter().any(|extra| extra.name == name && extra.rev == commit) {
+            if rule.extra.iter().any(|extra| extra.name == name && extra.rev.eq_ignore_ascii_case(commit)) {
                 continue;
             }
             commits.entry(commit).or_default().insert(name);
@@ -820,6 +845,10 @@ const POLL: Duration = Duration::from_millis(10);
 /// once it exits the output must reach its end within [`DRAIN`]. Standard error is read on another
 /// thread to its end, so a command that writes a lot there does not stop on a full pipe; its first
 /// `stderr_limit` bytes are kept, waiting at most [`DRAIN`] after a failing exit.
+///
+/// A thread whose pipe another process still holds after that wait is left to end when the pipe
+/// closes or this process exits: the standard library cannot interrupt a blocked read. What such a
+/// thread keeps in memory stays within `limit` or `stderr_limit`.
 fn output(cmd: Command, command: &str, limit: usize, stderr_limit: usize) -> Result<Vec<u8>, Error> {
     output_with(cmd, command, limit, stderr_limit, Instant::now, Head::finish)
 }
@@ -1073,6 +1102,55 @@ mod tests {
         assert_eq!(git_source("https://host/o/.../r.", "abc"), "git+https://host/o/.../r.?rev=abc#abc");
     }
 
+    /// The expected text is what the `url` crate Cargo uses writes for each URL.
+    #[test]
+    fn git_sources_percent_encode_the_path_and_query_as_cargo_does() {
+        assert_eq!(git_source("https://host/my repo", "abc"), "git+https://host/my%20repo?rev=abc#abc");
+        assert_eq!(git_source("ssh://git@Host/my repo", "abc"), "git+ssh://git@Host/my%20repo?rev=abc#abc");
+        assert_eq!(git_source("file:///C:/my repo", "abc"), "git+file:///C:/my%20repo?rev=abc#abc");
+        assert_eq!(git_source("https://host/é/\"<>`{}\u{7f}", "abc"), "git+https://host/%C3%A9/%22%3C%3E%60%7B%7D%7F?rev=abc#abc");
+        // Text that is encoded already, and characters Cargo leaves alone in a path, are kept.
+        assert_eq!(git_source("https://host/my%20repo/%c3/a'b|c[d]^~", "abc"), "git+https://host/my%20repo/%c3/a'b|c[d]^~?rev=abc#abc");
+        assert_eq!(git_source("https://host/r?x='a b'`", "abc"), "git+https://host/r?x=%27a%20b%27`?rev=abc#abc");
+        assert_eq!(git_source("file:///r?x='a b'", "abc"), "git+file:///r?x=%27a%20b%27?rev=abc#abc");
+        assert_eq!(git_source("ssh://host/r?x='a b'", "abc"), "git+ssh://host/r?x='a%20b'?rev=abc#abc");
+        assert_eq!(git_source(" https://host/o/\t.\n./r ", "abc"), "git+https://host/r?rev=abc#abc");
+    }
+
+    #[test]
+    fn git_sources_write_the_commit_in_lowercase_and_keep_the_reference() {
+        assert_eq!(git_source("https://host/r", "ABCdef0"), "git+https://host/r?rev=ABCdef0#abcdef0");
+    }
+
+    #[test]
+    fn a_pin_with_a_space_and_an_uppercase_rev_accepts_only_its_own_source() {
+        let expected = git_source("https://host/my repo", "ABC1");
+        let check_source = |source: &str| {
+            let m = json!({"packages": [{"name": "p", "version": "1.0.0", "source": source}]});
+            let pins = [Pin { name: "p", version: "1.0.0", source: &expected, features: FeatureRule::Ignore }];
+            check(&bytes(&m), &Policy { pins: &pins, ..Policy::default() }, &Limits::default())
+        };
+        assert!(check_source("git+https://host/my%20repo?rev=ABC1#abc1").is_ok());
+        for wrong in [
+            "git+https://host/my%20repo?rev=ABC1#abc2",
+            "git+https://host/my%20repo?rev=ABC2#abc1",
+            "git+https://host/my%20repo?branch=ABC1#abc1",
+            "git+https://host/my%2520repo?rev=ABC1#abc1",
+            "git+https://host/myrepo?rev=ABC1#abc1",
+            "git+https://other/my%20repo?rev=ABC1#abc1",
+        ] {
+            assert!(matches!(violation(check_source(wrong)), Violation::Source { .. }), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_rule_url_with_a_space_finds_a_second_commit() {
+        let m = libs_metadata(&[("a", "git+https://host/my%20repo?rev=aaa#aaa"), ("b", "git+https://host/my%20repo?rev=bbb#bbb")]);
+        let check_url = |url| check_commits(&bytes(&m), &[OneCommit { url, extra: &[] }], &Limits::default());
+        assert!(matches!(violation(check_url("https://host/my repo")), Violation::Commits { .. }));
+        assert!(check_url("https://host/my other repo").is_ok());
+    }
+
     #[test]
     fn git_sources_compress_an_ipv6_host_as_cargo_does() {
         assert_eq!(git_source("https://[0:0:0:0:0:0:0:1]/r", "abc"), "git+https://[::1]/r?rev=abc#abc");
@@ -1153,6 +1231,8 @@ mod tests {
         let dtd = git_source(LIBS, "ddd");
         let m = libs_metadata(&[("craft-xml", &main), ("craft-zip", &main), ("craft-xml", &dtd)]);
         assert!(check_libs(&m, &[Extra { name: "craft-xml", rev: "ddd" }]).is_ok());
+        assert!(check_libs(&m, &[Extra { name: "craft-xml", rev: "DDD" }]).is_ok(), "a hash is the same commit in either case");
+        assert!(matches!(violation(check_libs(&m, &[Extra { name: "craft-xml", rev: "DDE" }])), Violation::Commits { .. }));
         // The extra names one package at one commit: another package there is still a second commit.
         let m = libs_metadata(&[("craft-xml", &main), ("craft-xml", &dtd), ("craft-zip", &dtd)]);
         assert!(matches!(violation(check_libs(&m, &[Extra { name: "craft-xml", rev: "ddd" }])), Violation::Commits { .. }));
@@ -1860,7 +1940,8 @@ mod tests {
                         let mut out = std::io::stdout().lock();
                         let _ = writeln!(out, "{READY}").and_then(|()| out.flush());
                     }
-                    let _ = file.lock();
+                    // Blocks until the test lets go of the file; the result is not needed, the child exits either way.
+                    let _locked = file.lock();
                     std::process::exit(0);
                 }
                 "host" => println!("rustc 1.0.0\nhost: fake-target\nrelease: 1.0.0"),

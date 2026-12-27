@@ -7,7 +7,7 @@
 //! running the command its answer is for stay the app's: an answer waits for the app's `DialogHost::take` as a
 //! click's would.
 
-use craft_ui::dialog::{DialogHost, DialogId, HeldOk, StandardPrompt};
+use craft_ui::dialog::{DialogHost, DialogId, HeldOk, Opening, StandardPrompt};
 use egui::Context;
 use serde_json::{Value, json};
 
@@ -20,8 +20,8 @@ pub const MAX_DIALOG_FIELDS: usize = 256;
 /// The open dialogs, one row per id in stack order, the top one last, matching what `"top"` names:
 /// `{id, parent, key, fields}`, `null` for a missing parent, key or fields. Each row uses the first open dialog with
 /// that id, as the by-id methods do. Ids are 64-bit hashes, so they are listed as decimal strings, which every JSON
-/// reader keeps exact. A dialog whose held OK the app accepted is not listed, nor are the dialogs over it: the host's
-/// next run closes them ([`open_ids`]).
+/// reader keeps exact. The list omits openings that the next host pass closes with an accepted answer and their
+/// descendants ([`open_ids`]).
 pub fn inspect(host: &DialogHost) -> Value {
     let dialogs = host.open_dialogs();
     open_ids(host)
@@ -38,37 +38,47 @@ pub fn inspect(host: &DialogHost) -> Value {
         .collect()
 }
 
-/// The dialogs of `host`'s stack that the `ui.dialog.*` methods reach, in stack order, the top one last: every open
-/// dialog but one whose held OK the app accepted ([`HeldOk::Accepted`]) and the dialogs opened over it, which the
-/// host's next [`DialogHost::run`] closes with the accepted answer. Empty when no dialog is open to automation.
+/// Lists the ids that `ui.dialog.*` can reach in stack order, with the top one last. The methods address the first
+/// opening of each id. The list omits openings that the next [`DialogHost::run`] finishes with an accepted answer or
+/// cancels when an ancestor finishes.
 pub fn open_ids(host: &DialogHost) -> Vec<DialogId> {
-    split(host).0
+    let dialogs = host.openings();
+    let closing = closing(&dialogs);
+    // The by-id methods reach the first open dialog of an id.
+    host.stack().ids().filter(|&id| dialogs.iter().find(|dialog| dialog.id == id).is_some_and(|first| !closing.contains(&first.serial))).collect()
 }
 
-/// The stack's dialogs in stack order as `(open, closing)`: [`open_ids`], and the accepted dialogs with the dialogs
-/// over them.
-fn split(host: &DialogHost) -> (Vec<DialogId>, Vec<DialogId>) {
-    let stack = host.stack();
-    let (mut open, mut closing) = (Vec::new(), Vec::new());
-    // A child is on the stack after its parent, so one pass in stack order sees each parent first.
-    for id in stack.ids() {
-        if host.held_state(id) == Some(HeldOk::Accepted) || stack.parent(id).is_some_and(|parent| closing.contains(&parent)) {
-            closing.push(id);
-        } else {
-            open.push(id);
+/// Collects the serials of the openings that finish with an accepted answer and their descendants.
+fn closing(dialogs: &[Opening]) -> Vec<u64> {
+    let accepted = dialogs.iter().filter(|dialog| dialog.finishes_accepted).map(|dialog| dialog.serial).collect();
+    with_dialogs_over(dialogs, accepted)
+}
+
+/// `serials` and the serials of every dialog opened over one of them, by the opening each child was opened from, so a
+/// dialog that shares an id with another goes with its own parent.
+fn with_dialogs_over(dialogs: &[Opening], mut serials: Vec<u64>) -> Vec<u64> {
+    // A child opened before its parent is listed before it, so the pass repeats until no dialog joins.
+    loop {
+        let before = serials.len();
+        for dialog in dialogs {
+            if !serials.contains(&dialog.serial) && dialog.parent_serial.is_some_and(|parent| serials.contains(&parent)) {
+                serials.push(dialog.serial);
+            }
+        }
+        if serials.len() == before {
+            return serials;
         }
     }
-    (open, closing)
 }
 
-/// Whether a dialog that [`open_ids`] leaves out is over `id`: `id` is its parent, or the parent of a dialog it is
-/// over. [`dialog_method`] refuses a confirm or cancel of such a dialog; an app that sets fields before answering checks
-/// this first. The walk up the parent chain stops after as many steps as the stack has dialogs.
+/// Checks whether a descendant of the first opening of `id` is set to close on the next host pass.
+/// The host finishes accepted answers in `show` or through confirm and cancels their descendants.
+/// [`dialog_method`] uses this check before confirming or canceling `id`.
 pub fn closing_over(host: &DialogHost, id: DialogId) -> bool {
-    let stack = host.stack();
-    let depth = stack.ids().count();
-    let (_, closing) = split(host);
-    closing.into_iter().any(|over| std::iter::successors(stack.parent(over), |&parent| stack.parent(parent)).take(depth).any(|parent| parent == id))
+    let dialogs = host.openings();
+    let Some(first) = dialogs.iter().find(|dialog| dialog.id == id) else { return false };
+    let closing = closing(&dialogs);
+    with_dialogs_over(&dialogs, vec![first.serial]).into_iter().any(|over| over != first.serial && closing.contains(&over))
 }
 
 /// Runs a `ui.dialog.*` method on `host`; `None` when `method` is not one of them.
@@ -81,8 +91,7 @@ pub fn closing_over(host: &DialogHost, id: DialogId) -> bool {
 /// - `ui.dialog.cancel {dialog}` closes the dialog as Escape would: a standard prompt with a button for its Escape
 ///   answer gives that answer, with its tag; any other dialog closes with its children with Cancel.
 ///
-/// A confirm or cancel of a dialog that has a dialog over it whose held OK the app accepted is refused until the
-/// host's next run closes that dialog.
+/// The method refuses a confirm or cancel while the next host pass is set to close a descendant with an accepted answer.
 pub fn dialog_method(host: &mut DialogHost, ctx: &Context, method: &str, params: &Value) -> Option<Result<Value, String>> {
     let fields: &[&str] = match method {
         "ui.dialog.set" => &["dialog", "field", "value", "fields"],

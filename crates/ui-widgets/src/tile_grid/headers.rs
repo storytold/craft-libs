@@ -133,6 +133,13 @@ impl<K: Clone + PartialEq> DisplayOrder<K> for Outline<'_, K> {
 }
 
 impl<K: Clone + PartialEq> ItemSource<K> for Outline<'_, K> {
+    fn given_at(&self, at: usize) -> Option<usize> {
+        match self.slot(at) {
+            Slot::Tile(tile) => Some(tile),
+            Slot::Header(_) | Slot::Tail(_) => None,
+        }
+    }
+
     fn size_hint(&self, at: usize) -> SizeHint {
         match self.slot(at) {
             Slot::Header(_) | Slot::Tail(_) => SizeHint::Auto,

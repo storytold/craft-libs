@@ -136,6 +136,27 @@ impl BugReportDialog {
         }
         ctx.request_repaint();
     }
+
+    /// Posts the sent toast to the shell window `env` is in, or the main window outside a shell.
+    fn post_sent(ctx: &Context, env: &Env) {
+        let shell = env.get::<ShellEntry>().0;
+        let window = shell.map_or_else(WindowKey::main, |shell| shell.window().clone());
+        toast::post(ctx, &window, Toast::new(env.words::<BugReportWords>().sent.clone()).tone(Tone::Good));
+    }
+
+    /// [`StackDialog::confirm`] with the words and shell of `env`: finishes an accepted report, or files the draft.
+    fn confirm_with_env(&mut self, ctx: &Context, env: &Env) -> Option<()> {
+        if self.held.finish().is_some() {
+            Self::post_sent(ctx, env);
+            return Some(());
+        }
+        if !self.held.is_waiting() && !self.draft.description.trim().is_empty() {
+            self.held.file(self.draft.clone());
+            let words = env.words::<BugReportWords>();
+            announce(ctx, words.sending.as_str(), Politeness::Polite);
+        }
+        None
+    }
 }
 
 impl StackDialog for BugReportDialog {
@@ -202,9 +223,7 @@ impl StackDialog for BugReportDialog {
         });
 
         if output.accepted.is_some() {
-            let shell = env.get::<ShellEntry>().0;
-            let window = shell.map_or_else(WindowKey::main, |shell| shell.window().clone());
-            toast::post(ui.ctx(), &window, Toast::new(words.sent.clone()).tone(Tone::Good));
+            Self::post_sent(ui.ctx(), &env);
             Some(DialogResult::Ok(()))
         } else {
             if !waiting && self.held.is_waiting() {
@@ -215,12 +234,15 @@ impl StackDialog for BugReportDialog {
     }
 
     fn confirm(&mut self, ctx: &Context) -> Option<()> {
-        if !self.held.is_waiting() && !self.draft.description.trim().is_empty() {
-            self.held.file(self.draft.clone());
-            let words = Env::of_root(ctx).words::<BugReportWords>();
-            announce(ctx, words.sending.as_str(), Politeness::Polite);
-        }
-        None
+        self.confirm_with_env(ctx, &Env::of_root(ctx))
+    }
+
+    fn confirm_in(&mut self, ui: &Ui) -> Option<()> {
+        self.confirm_with_env(ui.ctx(), &Env::of(ui))
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
     }
 
     fn held_state(&self) -> Option<HeldOk> {

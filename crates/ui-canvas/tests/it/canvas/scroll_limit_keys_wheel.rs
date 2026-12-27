@@ -56,10 +56,8 @@ fn image(view: CanvasView) -> Rect {
 
 #[trial]
 fn page_keys_and_their_shift_variants_stop_at_the_retained_strip_at_every_zoom() {
-    for (os, command) in [
-        (craft_host::target::Os::Mac, Modifiers::MAC_CMD | Modifiers::COMMAND),
-        (craft_host::target::Os::Windows, Modifiers::CTRL | Modifiers::COMMAND),
-    ] {
+    for os in [craft_host::target::Os::Mac, craft_host::target::Os::Windows] {
+        let command = craft_keymap::Mods::CMD.to_egui(os);
         for zoom in [0.39, 1.0, 4.0] {
             for (key, direction) in [(Key::PageUp, -1.0), (Key::PageDown, 1.0)] {
                 for sideways in [false, true] {

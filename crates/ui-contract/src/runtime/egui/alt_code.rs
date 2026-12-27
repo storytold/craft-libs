@@ -1,9 +1,10 @@
 //! Alt+numpad code entry, folded into the input events in the raw-input step.
 //!
 //! Digits typed with Alt as the only modifier held collect into a decimal code; letting go of Alt types the character
-//! the code names (`craft_codepage::alt_code_char`: `0233` is é in Windows-1252, `233` is Θ in OEM 437). The digits'
-//! presses and their own text (Linux sends it with Alt held) reach nothing. The step runs before the IME and key
-//! stages, so every field and the canvas read the result as typed text, and only the first pass of a frame gets the
+//! the code names (`craft_codepage::alt_code_char`: `0233` is é in Windows-1252, `233` is Θ in OEM 437). Entry takes
+//! its digits' presses and their own text (Linux sends it with Alt held). Eligible top-row hold shortcuts keep their
+//! presses instead. The step runs before the IME and key stages, so every field and the canvas read the result as
+//! typed text, and only the first pass of a frame gets the
 //! frame's events, so each one is folded once.
 
 use crate::runtime::env::{AltCodeKeys, AltCodePages};
@@ -13,19 +14,44 @@ use egui::{Event, Key, Modifiers};
 /// A code past seven significant digits names nothing (U+10FFFF is 1114111): the entry stops growing there.
 const MAX_DIGITS: usize = 8;
 
+/// Who takes an Alt+digit press when it can reach the key hook.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum DigitOwner {
+    Entry,
+    Chord,
+    Hold,
+}
+
+/// Linux can send text alongside an Alt+digit key press. A code owns its text, and a hold owns just the one digit.
+enum DigitText {
+    Entry,
+    Hold(char),
+}
+
+impl DigitText {
+    fn takes(self, text: &str) -> bool {
+        match self {
+            Self::Entry => true,
+            Self::Hold(digit) => text.len() == 1 && text.starts_with(digit),
+        }
+    }
+}
+
 /// The Alt+numpad entry in progress in one viewport.
 #[derive(Default)]
 pub(crate) struct AltCodeEntry {
     /// The digits typed while Alt is held.
     code: String,
+    /// The owner of each physical digit press, kept until release even if command state changes.
+    owners: std::collections::HashMap<Key, DigitOwner>,
     /// A digit of the code came from the top row (its physical key is `Num0`…`Num9`, a keypad digit's is
     /// `Numpad0`…`Numpad9`). Windows composes keypad codes only, so it sends no character of its own for this code.
     top_row: bool,
     /// A digit was typed in this Alt hold, also when the code was then dropped (a focus loss): the Alt release is no
     /// lone Alt, since the key stage never saw the digits.
     digits_typed: bool,
-    /// The last digit press's own text, which comes after it, is not typed.
-    swallow_text: bool,
+    /// The last digit press's own text, which comes after it, goes to the code or hold.
+    digit_text: Option<DigitText>,
     /// What the last code typed, for the character a platform composes itself and sends after it.
     echo: Option<Echo>,
     /// The key of the press that carries the platform's composed character, whose release is left out with it.
@@ -71,17 +97,17 @@ impl Echo {
 /// or one a focus loss dropped), so the key stage does not take it for a lone Alt. The caller does not call it on macOS, where Option+digit types its own characters.
 ///
 /// `claimed` tells whether the key stage takes a press as a chord the key target claims (the focused component, or with
-/// nothing focused the window's document canvas) or a capture holds: such an Alt+digit is its owner's, as an app's
-/// shortcut goes before Alt-code entry, and it ends the entry like any other key. With `AltCodeKeys::Keypad` a keypad
-/// digit starts or extends a code even when a chord claims it or a capture holds it, and only the top-row digits stay
-/// the owner's.
+/// nothing focused the window's document canvas), a capture holds, or a configured hold uses on the top row. An
+/// Alt+digit that belongs to a shortcut ends the entry like any other key. With `AltCodeKeys::Keypad` a keypad digit
+/// starts or extends a code even when a chord claims it or a capture holds it, and only the top-row digits stay the
+/// owner's. The original physical press chooses the owner; repeats retain it until release or focus loss.
 pub(crate) fn fold(
     entry: &mut AltCodeEntry,
     events: &mut Vec<Event>,
     pages: AltCodePages,
     keys: AltCodeKeys,
     os: Os,
-    claimed: &dyn Fn(&Event) -> bool,
+    claimed: &dyn Fn(&Event) -> DigitOwner,
 ) -> bool {
     let composes = os == Os::Windows;
     let mut ended = false;
@@ -104,7 +130,7 @@ pub(crate) fn fold(
                 continue;
             }
             Event::Key { key, physical_key, pressed: true, repeat, modifiers, .. } => {
-                entry.swallow_text = false;
+                entry.digit_text = None;
                 entry.echo = None;
                 // A carrier whose release never came (the platform dropped it with the held physical key's) does not
                 // take the release of a key pressed after it.
@@ -112,30 +138,48 @@ pub(crate) fn fold(
                     entry.carrier = None;
                 }
                 // Under `Keypad` a claimed chord or a capture keeps only the top-row digits, which start no code there.
-                let code_digit = || alt_only(modifiers) && starts(keys, *physical_key) && (keys == AltCodeKeys::Keypad || !claimed(&event));
-                match digit(*key).filter(|_| code_digit()) {
-                    Some(d) => {
+                let code_digit = digit(*key).filter(|_| alt_only(modifiers));
+                let starts_code = code_digit.is_some() && starts(keys, *physical_key);
+                let identity = physical_key.unwrap_or(*key);
+                let selected =
+                    || if code_digit.is_some() && (keys != AltCodeKeys::Keypad || !starts_code) { claimed(&event) } else { DigitOwner::Entry };
+                let owner = if *repeat {
+                    entry.owners.get(&identity).copied().unwrap_or_else(selected)
+                } else {
+                    let owner = selected();
+                    if code_digit.is_some() {
+                        entry.owners.insert(identity, owner);
+                    }
+                    owner
+                };
+                match code_digit {
+                    Some(d) if starts_code && owner == DigitOwner::Entry => {
                         // A held digit's auto-repeat adds nothing, as on Windows.
                         if !*repeat && entry.code.len() < MAX_DIGITS {
                             entry.code.push(d);
                         }
                         entry.top_row |= physical_key.is_some_and(|physical| digit(physical).is_some());
                         entry.digits_typed = true;
-                        entry.swallow_text = true;
+                        entry.digit_text = Some(DigitText::Entry);
                         continue;
                     }
                     // Another key (Alt itself, a letter, a digit with Ctrl or Shift) ends the entry unfinished.
-                    None => {
+                    digit => {
+                        entry.digit_text = digit.filter(|_| owner == DigitOwner::Hold).map(DigitText::Hold);
                         entry.code.clear();
                         entry.top_row = false;
                         // A new Alt hold starts clean: a release that went to another window ended the last one.
                         if matches!(key, Key::AltLeft | Key::AltRight) && !*repeat {
                             entry.digits_typed = false;
+                            entry.owners.clear();
                         }
                     }
                 }
             }
-            Event::Text(_) if std::mem::take(&mut entry.swallow_text) => continue,
+            Event::Key { key, physical_key, pressed: false, .. } => {
+                entry.owners.remove(&physical_key.unwrap_or(*key));
+            }
+            Event::Text(text) if entry.digit_text.take().is_some_and(|digit| digit.takes(text)) => continue,
             Event::Text(text) => {
                 if let Some(echo) = entry.echo.take() {
                     if echo.typed == *text {
@@ -167,9 +211,10 @@ pub(crate) fn fold(
             Event::WindowFocused(false) => {
                 entry.code.clear();
                 entry.top_row = false;
-                entry.swallow_text = false;
+                entry.digit_text = None;
                 entry.echo = None;
                 entry.carrier = None;
+                entry.owners.clear();
             }
             _ => {}
         }
@@ -177,15 +222,15 @@ pub(crate) fn fold(
         out.push(event);
         let mut top_row = false;
         if released {
+            entry.owners.clear();
             ended |= std::mem::take(&mut entry.digits_typed);
             top_row = std::mem::take(&mut entry.top_row);
+            // Text after Alt goes up belongs to the platform's composed character or to the next input.
+            entry.digit_text = None;
         }
         if released && !entry.code.is_empty() {
             let code = std::mem::take(&mut entry.code);
             let native = composes && !top_row;
-            // A digit's own text comes with its press, before Alt is let go: text after this is the platform's
-            // composed character or what is typed next. A digit that sent no text must not cost the next one.
-            entry.swallow_text = false;
             if let Some(c) = craft_codepage::alt_code_char(&code, pages.ansi, pages.oem) {
                 entry.echo = Some(Echo::new(c, &code, pages, native));
                 out.push(Event::Text(c.to_string()));
@@ -271,5 +316,85 @@ fn alt_released(event: &Event) -> bool {
         Event::Key { key: Key::AltLeft | Key::AltRight, pressed: false, .. } => true,
         Event::ModifiersChanged(modifiers) => !modifiers.alt,
         _ => false,
+    }
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod ownership_tests {
+    use super::{AltCodeEntry, AltCodeKeys, AltCodePages, DigitOwner, Event, Key, Modifiers, Os, fold};
+    use crate::testing::trial;
+
+    fn press(repeat: bool) -> Event {
+        Event::Key { key: Key::Num1, physical_key: Some(Key::Num1), pressed: true, repeat, modifiers: Modifiers::ALT }
+    }
+
+    fn fold_as(entry: &mut AltCodeEntry, events: &mut Vec<Event>, owner: DigitOwner) {
+        fold(entry, events, AltCodePages::new(1252, 437), AltCodeKeys::AllDigits, Os::Linux, &|_| owner);
+    }
+
+    #[trial]
+    fn alt_digit_repeats_keep_the_original_owner_until_release() {
+        for (first, changed) in [(DigitOwner::Entry, DigitOwner::Hold), (DigitOwner::Hold, DigitOwner::Entry), (DigitOwner::Chord, DigitOwner::Hold)]
+        {
+            let mut entry = AltCodeEntry::default();
+            let mut events = vec![press(false), Event::Text("1".into())];
+            fold_as(&mut entry, &mut events, first);
+            let mut events = vec![press(true), Event::Text("1".into())];
+            fold_as(&mut entry, &mut events, changed);
+            assert_eq!(events.is_empty(), first == DigitOwner::Entry, "only entry consumes the key");
+            assert_eq!(events.iter().any(|e| matches!(e, Event::Text(_))), first == DigitOwner::Chord, "entry and hold consume digit text");
+            let mut release = press(false);
+            if let Event::Key { pressed, .. } = &mut release {
+                *pressed = false;
+            }
+            fold_as(&mut entry, &mut vec![release], changed);
+            let mut released = vec![Event::ModifiersChanged(Modifiers::NONE)];
+            fold_as(&mut entry, &mut released, changed);
+            assert_eq!(released.contains(&Event::Text("☺".into())), first == DigitOwner::Entry, "the original entry still composes its character");
+            let mut fresh = vec![press(false), Event::Text("1".into())];
+            fold_as(&mut entry, &mut fresh, changed);
+            assert_eq!(fresh.is_empty(), changed == DigitOwner::Entry, "a new press chooses its current owner");
+        }
+    }
+
+    #[trial]
+    fn alt_digit_without_physical_identity_keeps_its_owner() {
+        let mut entry = AltCodeEntry::default();
+        let logical = |repeat| Event::Key { key: Key::Num1, physical_key: None, pressed: true, repeat, modifiers: Modifiers::ALT };
+        fold_as(&mut entry, &mut vec![logical(false)], DigitOwner::Entry);
+        let mut repeated = vec![logical(true), Event::Text("1".into())];
+        fold_as(&mut entry, &mut repeated, DigitOwner::Hold);
+        assert!(repeated.is_empty(), "an unmapped physical key still keeps entry ownership");
+        let mut released = vec![Event::ModifiersChanged(Modifiers::NONE)];
+        fold_as(&mut entry, &mut released, DigitOwner::Hold);
+        assert!(released.contains(&Event::Text("☺".into())), "the code still composes after the repeat");
+    }
+
+    #[trial]
+    fn alt_digit_owners_distinguish_keypad_and_top_row() {
+        let mut entry = AltCodeEntry::default();
+        let keypad = |repeat| Event::Key { key: Key::Num1, physical_key: Some(Key::Numpad1), pressed: true, repeat, modifiers: Modifiers::ALT };
+        fold_as(&mut entry, &mut vec![press(false)], DigitOwner::Hold);
+        fold_as(&mut entry, &mut vec![keypad(false)], DigitOwner::Entry);
+        let mut top = vec![press(true), Event::Text("1".into())];
+        fold_as(&mut entry, &mut top, DigitOwner::Entry);
+        assert_eq!(top, [press(true)], "the held top-row key keeps only its key event");
+        let mut pad = vec![keypad(true), Event::Text("1".into())];
+        fold_as(&mut entry, &mut pad, DigitOwner::Hold);
+        assert!(pad.is_empty(), "the keypad repeat remains entry-owned");
+    }
+
+    #[trial]
+    fn alt_digit_ownership_ends_on_release_or_focus_loss() {
+        let release = Event::Key { key: Key::Num1, physical_key: Some(Key::Num1), pressed: false, repeat: false, modifiers: Modifiers::ALT };
+        let alt = Event::Key { key: Key::AltLeft, physical_key: Some(Key::AltLeft), pressed: true, repeat: false, modifiers: Modifiers::ALT };
+        for end in [release, alt, Event::ModifiersChanged(Modifiers::NONE), Event::WindowFocused(false)] {
+            let mut entry = AltCodeEntry::default();
+            fold_as(&mut entry, &mut vec![press(false)], DigitOwner::Hold);
+            fold_as(&mut entry, &mut vec![end], DigitOwner::Hold);
+            let mut events = vec![press(true), Event::Text("1".into())];
+            fold_as(&mut entry, &mut events, DigitOwner::Entry);
+            assert!(events.is_empty(), "a missing original press uses current eligibility after reset");
+        }
     }
 }

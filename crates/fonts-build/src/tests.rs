@@ -47,6 +47,37 @@ fn run(embed: Embed, dir: Option<&Path>, required: Option<&str>) -> Run {
 }
 
 #[test]
+fn collecting_write_preserves_cargo_lines_and_writes_the_table() {
+    let scratch = Scratch::new("collecting");
+    let out = scratch.0.join("fonts.rs");
+    let mut cargo = vec!["caller line".to_owned()];
+    let faces = Embed::new().dir(fixture()).required(true).scripts(&["Jpan"]).write_collecting(&out, &mut cargo).unwrap();
+    assert!(!faces.is_empty());
+    assert_eq!(cargo[0], "caller line");
+    assert_eq!(cargo[1], "cargo::rerun-if-env-changed=CRAFT_FONTS_DIR");
+    assert_eq!(cargo[2], "cargo::rerun-if-env-changed=CRAFT_FONTS_REQUIRED");
+    assert!(cargo.iter().any(|line| line.starts_with("cargo::rerun-if-changed=") && line.ends_with("SansJP-Regular.ttf")));
+    assert!(std::fs::read_to_string(&out).unwrap().contains("SansJP-Regular.ttf"));
+}
+
+#[test]
+fn collecting_write_keeps_warnings_and_instructions_on_failures() {
+    let scratch = Scratch::new("collecting-errors");
+    let missing = scratch.0.join("missing-checkout");
+    let out = scratch.0.join("fonts.rs");
+    let mut cargo = Vec::new();
+    let faces = Embed::new().dir(&missing).required(false).write_collecting(&out, &mut cargo).unwrap();
+    assert!(faces.is_empty());
+    assert!(cargo.iter().any(|line| line.starts_with("cargo::warning=building without craft-fonts:")));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "&[]\n");
+    let mut required_lines = Vec::new();
+    assert!(Embed::new().dir(&missing).required(true).write_collecting(&out, &mut required_lines).is_err());
+    assert_eq!(required_lines[0], "cargo::rerun-if-env-changed=CRAFT_FONTS_DIR");
+    assert_eq!(required_lines[1], "cargo::rerun-if-env-changed=CRAFT_FONTS_REQUIRED");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "&[]\n");
+}
+
+#[test]
 fn embedded_face_new_starts_at_index_zero() {
     const SCRIPTS: &[&str] = &["Jpan", "Latn"];
     const FACE: EmbeddedFace = EmbeddedFace::new("Sans JP", "Bold", SCRIPTS, b"font");

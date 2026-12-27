@@ -40,8 +40,9 @@ fn resolve_named(name: &str, mode: Mode, contrast: Contrast) -> UiTokens {
     assert!(index.is_some(), "no built-in theme {id}");
     let index = index.unwrap_or_default();
     let appearance = Appearance { mode, contrast, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
-    let resolved = resolve(&builtins()[index], appearance, None);
-    UiTokens::new(Arc::new(resolved.tokens), contrast, Size::Compact)
+    let theme = &builtins()[index];
+    let resolved = resolve(theme, appearance, None);
+    UiTokens::new(Arc::new(resolved.tokens), theme.variants.mode_for(mode), contrast, Size::Compact)
 }
 
 /// Every built-in theme in each mode it has, at `contrast`, as (`<theme>.<mode>`, tokens). Built once per thread and
@@ -167,6 +168,28 @@ pub fn report_os_contrast(ctx: &Context, contrast: craft_theme::Contrast) {
 /// [`crate::runtime::env::system_text_scale`] answers it.
 pub fn report_os_text_scale(ctx: &Context, scale: Option<f32>) {
     crate::runtime::env::system::report_text_scale(ctx, scale);
+}
+
+/// Reports `blink` as the OS's caret blink on `ctx` (`None`: no setting), as a desktop source would; the next frame's
+/// carets follow it.
+pub fn report_os_caret_blink(ctx: &Context, blink: Option<crate::runtime::env::CaretBlink>) {
+    crate::runtime::env::system::report_caret_blink(ctx, blink);
+}
+
+/// Counts calls to `set_active(true)` on the context's system reader.
+pub fn os_activation_count(ctx: &Context) -> u64 {
+    crate::runtime::env::system::activation_count(ctx)
+}
+
+/// Reports whether an X11 window's scale carries the OS's text scale on `ctx`, as GNOME's and Cinnamon's settings
+/// daemons put it there ([`craft_platform::appearance::SystemReader::text_in_window`]).
+pub fn report_os_text_in_window(ctx: &Context, carried: bool) {
+    crate::runtime::env::system::report_text_in_window(ctx, carried);
+}
+
+/// Reports `reduced` as the OS's reduced-motion preference on `ctx`, as a desktop source would.
+pub fn report_os_reduced_motion(ctx: &Context, reduced: bool) {
+    crate::runtime::env::system::report_reduced_motion(ctx, reduced);
 }
 
 /// Reports `dark` as the OS's colour scheme on `ctx` through the host's reader, as a desktop source would; the

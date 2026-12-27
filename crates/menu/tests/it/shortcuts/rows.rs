@@ -337,6 +337,136 @@ fn area_tabs_are_named_show() {
     assert_eq!(rig.names_with(Role::TAB_LIST, ""), ["Show:"]);
 }
 
+/// The table takes its share of a dialog that its footer makes wider than the page: with only a few short entries as
+/// tabs over it, and with a column heading that makes the table the widest part of the page.
+#[trial]
+fn the_table_takes_its_share_of_the_dialog_under_a_few_short_tabs() {
+    let table = |tabs: bool, count: usize, heading: Option<&'static str>| {
+        let rig = Rig::tuned(Platform::Mac, |options| {
+            options.area_tabs = tabs;
+            options.own_areas = true;
+            let tools = Area::new("tools", "Tools", is_tool);
+            let tools = match heading {
+                Some(heading) => tools.heading(heading),
+                None => tools,
+            };
+            options.areas = vec![tools, Area::new("menu", "Menu", |def| !is_tool(def))];
+            options.areas.truncate(count);
+        });
+        assert_eq!(rig.names_with(Role::TAB, "").len(), if tabs { count } else { 0 });
+        (rig.named("Commands", Role::TABLE).rect, rig.fixture.by_role(Role::DIALOG).first().expect("the dialog").rect, rig)
+    };
+    let (beside_select, ..) = table(false, 1, None);
+    let long = "Tool Panel Commands and Their Hidden Tools";
+    for (tabs, count, heading) in [(true, 1, None), (true, 2, None), (false, 1, Some(long))] {
+        let (shown, dialog, rig) = table(tabs, count, heading);
+        assert!(shown.width() > 0.55 * dialog.width(), "{count} areas, tabs {tabs}: the table takes its share: {shown:?} in {dialog:?}");
+        assert!((shown.width() - beside_select.width()).abs() < 1.0, "as under the Show select: {shown:?} against {beside_select:?}");
+        assert!(rig.has("Marquee Tool: M"), "the row has room for its shortcut");
+        let add = rig.find("Add a shortcut to Marquee Tool").rect;
+        assert!(shown.contains_rect(add) && add.width() >= 16.0, "and for its add button: {add:?} in {shown:?}");
+    }
+}
+
+/// With `keep_empty_areas`, Show lists an app's own entry even when it holds no catalog entry, and its table says that
+/// category has no commands yet. Without it the entry is left out, and the dialog opens on the entry that has rows.
+#[trial]
+fn keep_empty_areas_lists_the_apps_empty_category_and_says_so() {
+    let tune = |keep: bool| {
+        move |options: &mut craft_menu::shortcuts::Options| {
+            options.area_tabs = true;
+            options.own_areas = true;
+            options.areas = vec![Area::new("taskspaces", "Taskspaces", |_| false), Area::new("tools", "Tools", is_tool)];
+            options.keep_empty_areas = keep;
+        }
+    };
+
+    let rig = Rig::tuned(Platform::Mac, tune(true));
+    assert_eq!(rig.names_with(Role::TAB, ""), ["Taskspaces", "Tools"], "the empty category stays in Show");
+    assert_eq!(area(&rig), "taskspaces", "and the dialog opens on the first of them");
+    assert!(rig.names_with(Role::ROW, "").is_empty(), "its table has no rows");
+    assert!(
+        rig.has("No commands in this category yet"),
+        "the empty table says the category has no commands yet; labels {:?}",
+        rig.names_with(Role::LABEL, "")
+    );
+
+    let rig = Rig::tuned(Platform::Mac, tune(false));
+    assert_eq!(rig.names_with(Role::TAB, ""), ["Tools"], "by default an empty category is left out");
+    assert_eq!(area(&rig), "tools", "so the dialog opens on the entry that has rows");
+    assert!(!rig.has("No commands in this category yet"), "and nothing says so for a listed category");
+}
+
+/// A search that finds nothing in a category that has commands still says there are no matching commands, not that the
+/// category is empty.
+#[trial]
+fn a_search_that_finds_nothing_still_says_no_matching_commands() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| {
+        options.area_tabs = true;
+        options.own_areas = true;
+        options.areas = vec![Area::new("taskspaces", "Taskspaces", |_| false), Area::new("tools", "Tools", is_tool)];
+        options.keep_empty_areas = true;
+    });
+    rig.click("Tools");
+    assert_eq!(area(&rig), "tools", "the search runs in the category the user chose");
+    let field = rig.find("Search:");
+    rig.fixture.click(&field);
+    rig.fixture.type_text("elliptical");
+    rig.fixture.idle(2);
+    assert!(rig.names_with(Role::ROW, "").iter().any(|row| row.contains("Elliptical Marquee")), "its row shows");
+    rig.fixture.type_text(" nothing matches this");
+    rig.fixture.idle(2);
+    assert!(rig.names_with(Role::ROW, "").is_empty(), "the search leaves no row");
+    assert!(rig.has("No matching commands"), "the list says the search found nothing");
+    assert!(!rig.has("No commands in this category yet"), "not that the category is empty");
+}
+
+/// `area_label` names the Show dropdown and, with tabs, the tab strip; unset, both keep the framework word.
+#[trial]
+fn area_label_names_the_show_dropdown_and_the_tabs() {
+    let rig = Rig::tuned(Platform::Mac, |options| options.area_label = Some("Shortcuts For:".to_owned()));
+    let boxes = rig.names_with(Role::COMBO_BOX, "");
+    assert!(boxes.iter().any(|name| name.contains("Shortcuts For")), "the dropdown reads the app's label: {boxes:?}");
+    assert!(!boxes.iter().any(|name| name.contains("Show")), "and not the framework word: {boxes:?}");
+
+    let rig = Rig::tuned(Platform::Mac, |options| {
+        options.area_label = Some("Shortcuts For:".to_owned());
+        options.area_tabs = true;
+    });
+    assert_eq!(rig.names_with(Role::TAB_LIST, ""), ["Shortcuts For:"], "the tabs carry it too");
+
+    let rig = Rig::tuned(Platform::Mac, |_| {});
+    let boxes = rig.names_with(Role::COMBO_BOX, "");
+    assert!(boxes.iter().any(|name| name.contains("Show")), "unset: the framework word: {boxes:?}");
+}
+
+/// An app's own entry with a heading and a search hint names the command column and the search field's placeholder
+/// while it is shown; switching to an entry without them brings back the dialog's "Command" and no placeholder.
+#[trial]
+fn an_entrys_heading_and_search_hint_follow_the_shown_entry() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| {
+        options.area_tabs = true;
+        options.own_areas = true;
+        options.areas = vec![
+            Area::new("tools", "Tools", is_tool).heading("Tool Panel Command").search_hint("Search in Tools"),
+            Area::new("menu", "Menu Commands", |def| !is_tool(def)),
+        ];
+    });
+    let placeholders = |rig: &Rig| -> Vec<String> {
+        rig.fixture.tree().update().nodes.iter().filter_map(|(_, node)| node.placeholder().map(str::to_owned)).collect()
+    };
+    assert_eq!(area(&rig), "tools");
+    assert!(rig.has_role(Role::COLUMN_HEADER, "Tool Panel Command"), "the entry names the command column");
+    assert!(!rig.has_role(Role::COLUMN_HEADER, "Command"), "in place of the dialog's word");
+    assert!(placeholders(&rig).iter().any(|hint| hint == "Search in Tools"), "the search field says where it searches");
+
+    rig.click("Menu Commands");
+    assert_eq!(area(&rig), "menu");
+    assert!(rig.has_role(Role::COLUMN_HEADER, "Command"), "an entry without a heading keeps the dialog's word");
+    assert!(!rig.has_role(Role::COLUMN_HEADER, "Tool Panel Command"), "the other entry's heading is gone");
+    assert!(!placeholders(&rig).iter().any(|hint| hint == "Search in Tools"), "and so is its search hint");
+}
+
 /// A dialog opened with a command selected, with Show listing only the app's entries, opens on the entry that lists it.
 #[trial]
 fn own_areas_open_on_the_selected_commands_entry() {
