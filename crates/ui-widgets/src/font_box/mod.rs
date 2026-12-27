@@ -297,13 +297,12 @@ fn clear_pending(ui: &mut Ui, buf_id: Id, edited_id: Id) {
     });
 }
 
-/// One rounded field with the chevron inside. Returns the committed text and whether it was picked
-/// from the list (Enter, a list pick or
-/// leaving the field after typing).
-#[allow(clippy::too_many_arguments)]
 /// A committed field value: the text, and whether it was picked from the list.
 type Committed = (String, bool);
 
+/// One rounded field with the chevron inside. Returns the committed text and whether it was picked
+/// from the list (Enter, a list pick or leaving the field after typing).
+#[allow(clippy::too_many_arguments)]
 fn field(
     ui: &mut Ui,
     id: Id,
