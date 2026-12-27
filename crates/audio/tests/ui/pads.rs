@@ -179,9 +179,10 @@ fn a_bottom_up_pad_reads_its_position_in_the_source() {
             built.push((*key, cx.at, cx.row_index));
             Pad::new(format!("{key}"))
         });
-        *held.borrow_mut() = built;
+        held.borrow_mut().extend(built);
     });
     fixture.room(vec2(360.0, 480.0)).settle();
+    // What every frame reads counts, also in a pass that only measures the pads.
     let mut seen = seen.borrow().clone();
     seen.sort_unstable();
     seen.dedup();

@@ -3973,13 +3973,12 @@ fn a_filtered_row_reads_its_position_in_the_source() {
             built.push((*key, cx.at, cx.row_index));
             ListRow::new(format!("Row {key}"))
         });
-        *held.borrow_mut() = built;
+        held.borrow_mut().extend(built);
     });
     fixture.room(Vec2::new(300.0, 200.0));
     fixture.settle();
     let mut seen = seen.borrow().clone();
-    // A pass may measure a row before it shows it, so a row can be built more than once.
-    seen.dedup();
+    // What every frame reads counts. A pass may measure a row before it shows it, so a row can be built more than once.
     seen.sort_unstable();
     seen.dedup();
     assert_eq!(seen, [(10, 0, 0), (12, 2, 1)], "the key, the position in the source and the row shown");
