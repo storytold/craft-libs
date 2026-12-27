@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use craft_behavior::Selection;
 use craft_timeline::ui::{
-    GraphCurve, GraphEditor, GraphKey, GraphKeyDrag, GraphKeyMove, GraphLayout, GraphMode, GraphRange, HandleMove, KeyframeId, KeyframeInterpolation,
-    TimelineView,
+    DragEvent, GraphCurve, GraphEditor, GraphKey, GraphKeyDrag, GraphKeyMove, GraphLayout, GraphMode, GraphRange, HandleMove, KeyframeId,
+    KeyframeInterpolation, TimelineView,
 };
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, format_time};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -30,6 +30,8 @@ struct Seen {
     /// Each output's key whose menu is open; the key's menu hangs from the editor while it is reported.
     held: Vec<Option<KeyframeId>>,
     range_events: usize,
+    /// Each end of a key drag, true for a cancel.
+    key_ends: Vec<bool>,
 }
 
 struct Model {
@@ -81,6 +83,9 @@ fn graph(layout: GraphLayout) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>
             seen.range_events += out.range.events.len();
             if let Some(value) = out.keys_moved.as_ref().and_then(|event| event.value()) {
                 seen.keys.push(*value);
+            }
+            if let Some(end @ (DragEvent::Commit(_) | DragEvent::Cancel)) = &out.keys_moved {
+                seen.key_ends.push(matches!(end, DragEvent::Cancel));
             }
             if let Some(value) = out.handle_moved.as_ref().and_then(|event| event.value()) {
                 seen.handles.push(*value);
@@ -286,7 +291,7 @@ fn a_flat_curve_stands_mid_graph() {
     );
 }
 
-/// [`graph`] inline, whose host puts each update of a drag into the curves.
+/// [`graph`] inline and live. With [`Model::follows`] set, its host puts each update of a handle drag into the curves.
 fn live_graph() -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
     let (mut fixture, model, seen) = graph(GraphLayout::Inline);
     model.borrow_mut().live = true;
@@ -525,6 +530,47 @@ fn a_live_key_drag_follows_the_host_and_holds_the_range() {
     fixture.frame(Vec::new());
     fixture.frame(Vec::new());
     assert!(model.borrow().range.high > 900.0, "after the drag it shows the whole curve");
+}
+
+/// A live host moves the key, so a drag can take it out of the plot. The drag goes on, and still ends by its release or
+/// by Escape.
+#[trial]
+fn a_live_key_drag_that_leaves_the_plot_still_ends() {
+    for escape in [false, true] {
+        let (mut fixture, model, seen) = live_graph();
+        let start = target(&fixture, "").center();
+        let (changing, captured) = (model.clone(), seen.clone());
+        fixture.drag_at_pausing(start, vec2(0.0, -300.0), |fixture| {
+            let moved = captured.borrow().keys.last().expect("key drag").delta_value;
+            changing.borrow_mut().curves[0].keys[0].value = 30.0 + moved;
+            fixture.frame(Vec::new());
+            fixture.frame(vec![self::moved(start + vec2(0.0, -320.0))]);
+            assert!(captured.borrow().keys.last().expect("key drag").delta_value > moved, "the drag goes on");
+            if escape {
+                fixture.key(Key::Escape, Modifiers::NONE);
+            }
+        });
+        fixture.frame(Vec::new());
+        assert_eq!(seen.borrow().key_ends, [escape]);
+    }
+}
+
+/// A neighbour at the far end of time does not overflow the handle's segment.
+#[trial]
+fn a_handle_drag_takes_a_neighbour_at_the_end_of_time() {
+    for live in [false, true] {
+        let (mut fixture, model, seen) = graph(GraphLayout::Inline);
+        {
+            let mut model = model.borrow_mut();
+            model.live = live;
+            model.curves[0].keys.push(GraphKey::new(KeyframeId::new(3), Tick(i64::MIN), 30.0, KeyframeInterpolation::Linear));
+        }
+        fixture.settle();
+        let handle = target(&fixture, " incoming handle");
+        fixture.drag(&handle, vec2(-10.0, 0.0));
+        let last = *seen.borrow().handles.last().expect("handle drag");
+        assert!(last.time < secs(2.0) && last.influence <= 1.0, "live: {live}, {last:?}");
+    }
 }
 
 /// A graph whose range is held shows it as it is while its curves change, and widens once it is let go.

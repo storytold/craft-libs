@@ -627,6 +627,8 @@ pub struct GraphEditor<'a> {
     /// The host puts every update of a drag into `curves`, so the curve follows the pointer. Such a host needs this on:
     /// otherwise [`GraphKeyDrag::Preview`] draws the dragged keys moved twice. An update carries the whole move since the
     /// drag began (keys) or where the handle is now; the range keeps still while the drag runs.
+    /// A host that removes the dragged key during its drag ends that drag itself: the graph may then report neither a
+    /// commit nor a cancel for it, or go on with the key that has taken its place.
     ///
     /// In an inline graph a handle then moves in time and in value, on its own side of its key and no further than the
     /// neighbour (past it, it keeps the pointer's slope), and Shift holds a handle near its key's height level until the
@@ -847,13 +849,13 @@ impl<'a> GraphEditor<'a> {
             let at = |dt: Tick, dv: f64| {
                 let proposed = grab_time + dt;
                 let direction = if side == 0 { -1 } else { 1 };
-                let segment = neighbour.map(|neighbour| Tick((neighbour - key_time).0.abs())).filter(|segment| segment.0 > 0);
+                let segment = neighbour.map(|neighbour| Tick((neighbour - key_time).0.saturating_abs())).filter(|segment| segment.0 > 0);
                 let inline = self.layout == GraphLayout::Inline;
                 let (time, value, influence) = if inline && self.live {
                     // on its own side of the key, as near as a pointer gets it, or as near as it was
                     let point = (axis.tick_at(left + 1.0, left) - axis.tick_at(left, left)).0;
-                    let nearest = point.min((grab_time - key_time).0 * direction).max(1);
-                    let away = (proposed - key_time).0 * direction;
+                    let nearest = point.min((grab_time - key_time).0.saturating_mul(direction)).max(1);
+                    let away = (proposed - key_time).0.saturating_mul(direction);
                     let length = segment.map_or(away.max(nearest), |segment| away.max(nearest).min(segment.0));
                     let mut value = grab_value + dv;
                     // a speed graph's handle has the pointer's speed wherever it ends
