@@ -3,6 +3,7 @@
 use super::{Assembly, Choice, Error, Graph, Group, Input, InputGui, Limits, Output, Preset, PresetValue, Usage, Value, ValueType};
 use crate::xml::{child_element, children_named};
 use roxmltree::Node;
+use std::collections::HashSet;
 
 /// Read the description at `path` of the archive. The archive reader has already applied [`Limits::description_bytes`].
 pub(super) fn read(path: &str, bytes: &[u8], limits: &Limits) -> Result<Assembly, Error> {
@@ -26,7 +27,7 @@ fn assembly(path: &str, bytes: &[u8], limits: &Limits) -> Result<Assembly, Strin
         path: path.to_string(),
         format_version: required(root, "formatversion")?,
         uid: number(root, "asmuid")?,
-        global_inputs: child_element(root, "global").map_or(Ok(Vec::new()), |global| list(global, "inputs", "input", input))?,
+        global_inputs: child_element(root, "global").map_or(Ok(Vec::new()), inputs)?,
         graphs: list(root, "graphs", "graph", graph)?,
     })
 }
@@ -52,10 +53,33 @@ fn graph(node: Node<'_, '_>) -> Result<Graph, String> {
         primary_input: text(node, "primaryinput"),
         hidden_in_library: attribute(node, "hideinlibrary") == Some("on"),
         groups: list(node, "guigroups", "guigroup", group)?,
-        inputs: list(node, "inputs", "input", input)?,
-        outputs: list(node, "outputs", "output", output)?,
+        inputs: inputs(node)?,
+        outputs: outputs(node)?,
         presets: list(node, "sbspresets", "sbspreset", preset)?,
     })
+}
+
+fn inputs(node: Node<'_, '_>) -> Result<Vec<Input>, String> {
+    let inputs = list(node, "inputs", "input", input)?;
+    unique_uids("input", inputs.iter().map(|input| input.uid))?;
+    Ok(inputs)
+}
+
+fn outputs(node: Node<'_, '_>) -> Result<Vec<Output>, String> {
+    let outputs = list(node, "outputs", "output", output)?;
+    unique_uids("output", outputs.iter().map(|output| output.uid))?;
+    Ok(outputs)
+}
+
+/// Refuse a list in which two `item` elements have the same uid.
+fn unique_uids(item: &str, uids: impl Iterator<Item = u32>) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for uid in uids {
+        if !seen.insert(uid) {
+            return Err(format!("more than one <{item}> has the uid {uid}"));
+        }
+    }
+    Ok(())
 }
 
 fn group(node: Node<'_, '_>) -> Result<Group, String> {
@@ -73,11 +97,11 @@ fn input(node: Node<'_, '_>) -> Result<Input, String> {
             None | Some("") => Vec::new(),
             Some(uids) => uids.split(',').map(|uid| uid.trim().parse().map_err(|_| invalid(node, "alteroutputs"))).collect::<Result<_, _>>()?,
         },
-        gui: child_element(node, "inputgui").map(input_gui).transpose()?,
+        gui: child_element(node, "inputgui").map(|gui| input_gui(gui, value_type)).transpose()?,
     })
 }
 
-fn input_gui(node: Node<'_, '_>) -> Result<InputGui, String> {
+fn input_gui(node: Node<'_, '_>, value_type: ValueType) -> Result<InputGui, String> {
     let mut gui = InputGui {
         widget: text(node, "widget"),
         label: text(node, "label").unwrap_or_default(),
@@ -91,8 +115,8 @@ fn input_gui(node: Node<'_, '_>) -> Result<InputGui, String> {
         ..InputGui::default()
     };
     if let Some(range) = child_element(node, "guislider").or_else(|| child_element(node, "guiangle")) {
-        gui.min = floats(range, "min")?;
-        gui.max = floats(range, "max")?;
+        gui.min = bound(range, "min", value_type)?;
+        gui.max = bound(range, "max", value_type)?;
         gui.step = match floats(range, "step")?.as_slice() {
             [] => None,
             [step] => Some(*step),
@@ -113,6 +137,16 @@ fn input_gui(node: Node<'_, '_>) -> Result<InputGui, String> {
         }
     }
     Ok(gui)
+}
+
+/// Read the limit `name` of a slider or an angle: nothing, one number for all components, or one for each.
+/// A type without a known number of components takes any count.
+fn bound(node: Node<'_, '_>, name: &str, value_type: ValueType) -> Result<Vec<f32>, String> {
+    let numbers = floats(node, name)?;
+    match components(value_type) {
+        Some(count) if numbers.len() > 1 && numbers.len() != count => Err(invalid(node, name)),
+        _ => Ok(numbers),
+    }
 }
 
 fn labels(node: Node<'_, '_>) -> Vec<String> {
@@ -179,22 +213,25 @@ fn value_type(node: Node<'_, '_>) -> Result<Option<ValueType>, String> {
     }))
 }
 
+/// The number of components of a numeric type.
+fn components(value_type: ValueType) -> Option<usize> {
+    match value_type {
+        ValueType::Float | ValueType::Integer => Some(1),
+        ValueType::Float2 | ValueType::Integer2 => Some(2),
+        ValueType::Float3 => Some(3),
+        ValueType::Float4 => Some(4),
+        ValueType::Image | ValueType::Text | ValueType::Other(_) => None,
+    }
+}
+
 /// Read the value in the attribute `name`, with as many components as its type has.
 fn value(node: Node<'_, '_>, name: &str, value_type: ValueType) -> Result<Value, String> {
     let text = attribute(node, name).ok_or_else(|| missing(node, name))?;
-    let (components, integer) = match value_type {
-        ValueType::Float => (1, false),
-        ValueType::Float2 => (2, false),
-        ValueType::Float3 => (3, false),
-        ValueType::Float4 => (4, false),
-        ValueType::Integer => (1, true),
-        ValueType::Integer2 => (2, true),
-        ValueType::Image | ValueType::Text | ValueType::Other(_) => return Ok(Value::Text(text.to_string())),
-    };
-    if text.split(',').count() != components {
+    let Some(count) = components(value_type) else { return Ok(Value::Text(text.to_string())) };
+    if text.split(',').count() != count {
         return Err(invalid(node, name));
     }
-    if integer {
+    if matches!(value_type, ValueType::Integer | ValueType::Integer2) {
         let numbers = text.split(',').map(|number| number.trim().parse().map_err(|_| invalid(node, name)));
         Ok(Value::Integers(numbers.collect::<Result<_, _>>()?))
     } else {

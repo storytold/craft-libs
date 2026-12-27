@@ -147,6 +147,63 @@ fn a_malformed_value_is_an_error_that_names_it() {
 }
 
 #[test]
+fn a_uid_is_used_once_in_each_list_of_inputs_or_outputs() {
+    let input = r#"<input uid="7" identifier="a" type="0"/>"#;
+    let output = r#"<output uid="7" identifier="a"/>"#;
+    let graph = |inputs: &str, outputs: &str| format!(r#"<graph pkgurl="a"><inputs>{inputs}</inputs><outputs>{outputs}</outputs></graph>"#);
+    assert_eq!(reason(&graph(&input.repeat(2), "")), "more than one <input> has the uid 7");
+    assert_eq!(reason(&graph("", &output.repeat(2))), "more than one <output> has the uid 7");
+
+    let read = |global: &str, graphs: &str| {
+        let xml =
+            format!(r#"<sbsdescription formatversion="2.1"><global><inputs>{global}</inputs></global><graphs>{graphs}</graphs></sbsdescription>"#);
+        description::read("a.xml", xml.as_bytes(), &Limits::default())
+    };
+    let repeated = Error::Description { path: "a.xml".into(), reason: "more than one <input> has the uid 7".into() };
+    assert_eq!(read(&input.repeat(2), ""), Err(repeated));
+
+    // Each list has its own uids, so the same number may appear once in every one of them.
+    let assembly = read(input, &graph(input, output).repeat(2)).expect("lists that do not repeat a uid");
+    assert_eq!(assembly.global_inputs[0].uid, 7);
+    let uids: Vec<_> = assembly.graphs.iter().map(|graph| (graph.inputs[0].uid, graph.outputs[0].uid)).collect();
+    assert_eq!(uids, [(7, 7), (7, 7)]);
+}
+
+#[test]
+fn the_range_of_a_control_has_one_number_or_one_for_each_component() {
+    let graph = |value_type: u32, control: &str, range: &str| {
+        format!(
+            r#"<graph pkgurl="a"><inputs><input uid="1" identifier="a" type="{value_type}"><inputgui><{control} {range}/></inputgui></input></inputs></graph>"#
+        )
+    };
+    let bounds = |value_type: u32, control: &str, range: &str| {
+        let xml = format!("<sbsdescription formatversion=\"2.1\"><graphs>{}</graphs></sbsdescription>", graph(value_type, control, range));
+        let mut assembly = description::read("a.xml", xml.as_bytes(), &Limits::default()).expect("a valid range");
+        let gui = assembly.graphs[0].inputs[0].gui.take().expect("a control");
+        (gui.min, gui.max)
+    };
+    for control in ["guislider", "guiangle"] {
+        for (value_type, range, name) in [
+            (0, r#"min="0,1" max="2,3""#, "min"),
+            (0, r#"min="0" max="2,3""#, "max"),
+            (1, r#"min="0,0,0""#, "min"),
+            (2, r#"max="1,1""#, "max"),
+            (3, r#"min="0,0,0""#, "min"),
+            (4, r#"max="1,2""#, "max"),
+            (8, r#"min="1,2,3""#, "min"),
+        ] {
+            let expected = format!("the {name} of <{control}> \"\" is not valid");
+            assert_eq!(reason(&graph(value_type, control, range)), expected, "type {value_type}, {range}");
+        }
+        assert_eq!(bounds(2, control, ""), (vec![], vec![]));
+        assert_eq!(bounds(2, control, r#"min="0" max="1,2,3""#), (vec![0.0], vec![1.0, 2.0, 3.0]));
+        assert_eq!(bounds(8, control, r#"min="1,2" max="9""#), (vec![1.0, 2.0], vec![9.0]));
+        // The number of components of this type is not known, so any count is kept.
+        assert_eq!(bounds(77, control, r#"min="0,1" max="2,3,4""#), (vec![0.0, 1.0], vec![2.0, 3.0, 4.0]));
+    }
+}
+
+#[test]
 fn a_document_type_may_name_a_dtd_but_not_declare_entities() {
     let read = |doctype: &str| {
         let xml = format!("\u{feff}<?xml version=\"1.0\"?><!-- a --> {doctype}\n<sbsdescription formatversion=\"2.1\"/>");

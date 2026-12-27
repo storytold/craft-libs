@@ -286,7 +286,7 @@ pub enum Value {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Input {
-    /// A numeric identifier unique among the inputs of this graph.
+    /// A numeric identifier unique among the inputs of this graph, or among [`Assembly::global_inputs`].
     pub uid: u32,
     /// The name of the input. Names that start with `$`, such as `$outputsize`, are set by the host.
     pub identifier: String,
