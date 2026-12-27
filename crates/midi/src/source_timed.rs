@@ -1379,6 +1379,21 @@ mod tests {
     }
 
     #[test]
+    fn polyphonic_aftertouch_is_left_out_and_counted_not_read_as_a_bank_select() {
+        // Bank 1, program 5, then a note with two aftertouch messages while it sounds.
+        let keys = [0x00, 0xB0, cc::BANK, 1, 0x00, 0xC0, 5, 0x00, 0x90, 60, 100, 0x30, 0xA0, 60, 80, 0x10, 60, 90, 0x20, 0x80, 60, 0];
+        // A track that holds nothing else.
+        let only = [0x00, 0xA1, 60, 80];
+        let bytes = file(1, 96, &[&keys, &only]);
+        let smf = read(&bytes).unwrap();
+        assert_eq!(smf.tracks.len(), 1, "{:?}", smf.tracks);
+        assert_eq!(smf.tracks[0].notes, [note(0, 96, 60, 100, 0)]);
+        assert_eq!(smf.tracks[0].changes.iter().map(|c| (c.what, c.value)).collect::<Vec<_>>(), [(What::Control(cc::BANK), 1), (What::Program, 5)]);
+        assert_eq!(smf.warnings, ["3 polyphonic aftertouch messages were left out"]);
+        assert_eq!(read_legacy(&bytes).unwrap(), smf, "both readers agree");
+    }
+
+    #[test]
     fn a_file_of_any_size_is_read_into_a_bounded_number_of_events() {
         // Three bytes a note-on under running status: more notes than are read, none of them ended.
         let mut body = vec![0x00, 0x90, 60, 100];
