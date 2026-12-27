@@ -1914,6 +1914,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
 
+### craft-draw: a click outside the artboards hands over to the app's move tool
+
+- Under `ArtboardRules::move_by_label`, a click of the `ArtboardTool` outside the boards reports the new
+  `ArtboardEvent::HandOffClick`, with the clicked point and the modifiers. It used to report nothing. While a board is
+  being placed the click still places it, and a drag still draws.
+
 ### craft-draw: Delete Anchor's ⌥ drag from an anchor copies its subpath
 
 - Under `BezierTool::DeleteAnchor` a drag from an anchor with only ⌥ held moves a copy of the anchor's subpath, on a path
