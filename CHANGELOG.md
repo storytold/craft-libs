@@ -8,7 +8,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `agents::launcher` starts the app through `flatpak-spawn --host flatpak run` when the app file is beside the CLI in a
   Flatpak's `/app`, using the CLI's architecture and branch. It names the user's or the system's installation when the
-  CLI's path looks like one of them. For another installation, Flatpak looks for the app. If it finds a different copy
+  CLI runs from its usual folder. For another installation, Flatpak looks for the app. If it finds a different copy
   than the CLI's in any of these cases, the call returns an error asking the caller to open the app by hand. An agent's
   call used to fail with "this install can't start it from here".
 - The package needs `--talk-name=org.freedesktop.Flatpak`, which the shared updater needs too. Without it, without
