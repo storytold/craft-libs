@@ -11,6 +11,112 @@ All crates share the workspace version. See [the versioning policy](docs/version
   degrees. Existing point-source routes between 1 and 22.5 degrees can sound different. `surround_gains` is unchanged.
 - It now writes only `out[..layout.len()]`, as documented; it used to zero up to 16 entries.
 
+### craft-design-lint: `test/wheel-focus` knows which fixture a test reads, and `test/system-unwrap` is new
+
+- `test/wheel-focus` no longer takes a read of another fixture for a check of the wheel when the read goes through a local
+  for a control, when a function takes both fixtures, or when the test or the function builds the other fixture and only
+  reads it.
+- `test-lint` reports an `unwrap`, `expect` or `panic!` under a `cfg` such as `#[cfg(all(test, unix))]`, which clippy
+  refuses on that system alone. Write `#[cfg(test)]` and `#[cfg(unix)]` as two attributes.
+
+### craft-control: an app's CLI starts the closed app from inside a Flatpak
+
+- `agents::launcher` starts the app through `flatpak-spawn --host flatpak run` when the app file is beside the CLI in a
+  Flatpak's `/app`, using the CLI's architecture and branch. It names the user's or the system's installation when the
+  CLI runs from its usual folder. For another installation, Flatpak looks for the app. If it finds a different copy
+  than the CLI's in any of these cases, the call returns an error asking the caller to open the app by hand. An agent's
+  call used to fail with "this install can't start it from here".
+- The package needs `--talk-name=org.freedesktop.Flatpak`, which the shared updater needs too. Without it, without
+  `flatpak-spawn`, or when the host doesn't have the app, the call's error gives the reason.
+  The CLI and app run in separate sandboxes, so the package also needs `--share=network` for the CLI to reach the app's
+  loopback port.
+- A CLI on the host that inherited `FLATPAK_ID` from the program that started it now starts the app beside it.
+  It used to start nothing.
+
+### craft-ui-panels: dialog buttons keep their size when the footer shows a message
+
+- The buttons of a dialog keep their size when a message appears in the footer. After a refused Apply in the
+  preferences window, OK, Cancel and Apply were not painted and took no clicks.
+
+### craft-ui-contract: the window under a point after a user move that follows a raise or a sent size
+
+- A focused window shown inside a deferred window's pass is listed in front of a window raised over it as soon as the
+  user moves or resizes it. A move right after the raise left it listed behind.
+- A size that the app sent a window still counts as the app's when it arrives up to half a second after the user began to
+  move the window without resizing it. So does a corner after the user began to resize the window from an edge that
+  leaves its corner in place. A window raised in between stays in front.
+- A size limit sent while an earlier size is on its way also counts as the app's when it resizes the window from the size
+  it has. The earlier size then has half a second more to arrive, also when the limit resizes the window by less than
+  half a unit.
+- An app that sends a window the same place in every frame no longer keeps a size it sent before on its way, so a
+  resize by the user to that size puts the window in front.
+- A corner and a size sent together can arrive one after the other when one of them is a unit from the window's own. The
+  second no longer counts as the user's.
+- Small steps by which the user moves a window add up also while a size the app sent arrives or is given up. Apps change
+  nothing.
+
+### craft-ipc: looking for running and installed apps never waits for a named pipe
+
+- On Unix, a named pipe in place of an instance record made `Discovery::scan` and `Discovery::publish` wait until another
+  program opened it. They remove it now without reading it, once they hold the instance's lock.
+- A named pipe in place of the launcher's `installed.json` is skipped when an app looks for another one to start.
+- An instance record or an `installed.json` of more than 4 MiB is not read. `Discovery::publish` returns
+  `LinkError::Invalid` for such a record.
+
+### craft-update: a named pipe in place of one of its files is not waited for
+
+- `Manifest::load`, `Pins::load` and `GitHubSource::new` read only a regular file, on Unix without waiting for a named
+  pipe, and up to a size: 64 MiB for the manifest and the saved release answers, 1 MiB for the version choices. Anything
+  else reads as a missing file does, with a warning in the log. `Manifest::save` and `Pins::save` return an error for
+  more than that and keep the file that is there.
+- The record of the last self-update (4 KiB) and the menu entries on Linux and FreeBSD (1 MiB) are read the same way.
+- `sha256_file` returns an error for anything but a regular file.
+
+### craft-mesh-ops: the check before MikkTSpace takes less exact arithmetic
+
+- `Mesh::compute_tangents` and `compute_tangents_split` check each triangle before MikkTSpace gets it. That check computes
+  the exact UV gradients only where rounding could change a direction. An ordinary triangle takes one exact sum there
+  instead of eight. The tangents are the same.
+
+### craft-mesh-ops: best-effort extrusion, and shapes without tangents
+
+- `outline::extrude_best_effort` and `outline::extrude_surfaces_best_effort` build a mesh from outlines that
+  `outline::extrude` rejects: contours that cross, touch or repeat points, and bevels too wide for the outline, such as
+  those of small text. `triangulate::triangulate_best_effort` does the same for one polygon. Where the strict functions
+  succeed, the result is the same. The limits on points, contours and output size and the checks for finite values still
+  apply. Past the work limit, caps become fans of triangles instead of an error.
+- `outline::group_contours_best_effort` groups overlapping contours by the first point of each, and groups many
+  overlapping contours that take `outline::group_largest_contours` past the work limit.
+- `primitives::try_shape_with` takes `primitives::ShapeOptions`: `without_tangents` skips the tangents, which take most of
+  the time of a shape, and `allow_degenerate` accepts sizes of 0 and a torus tube as wide as its radius or wider.
+
+### craft-atomic: opening a lock file never waits
+
+- On Unix, a named pipe in place of a lock file no longer holds up the app. craft-artcraft-account waited for one when it
+  looked whether a picture is being worked on. craft-ipc and craft-platform checked the type before the open, so a pipe
+  put there in between made them wait.
+- New `craft_atomic::open_existing_lock_file` opens a lock file that is there, without creating it, and refuses anything
+  but a file. The three crates look at a lock with it.
+- `open_lock_file` and `open_lock_file_with` open without waiting on every Unix system. On those other than Apple's,
+  Linux, Android and FreeBSD they checked the name first and could wait.
+- New `craft_atomic::is_named_by` says whether a name still leads to an open lock file.
+- craft-ipc: `Discovery::scan` deletes the files of an instance only while it holds that instance's lock. It could delete
+  the record and the socket of an instance that started at that moment. `Server` takes the lock before it binds its
+  socket, and `Discovery::publish` tries a held lock again for a moment before it returns `Busy`.
+- craft-platform: `RecoveryStore::open` takes another lock file when a second run removed its new one. The second run
+  later offered the copies of the running one as leftovers.
+- craft-platform: the log of a side-by-side instance stays when its lock file cannot be opened for lack of permission.
+
+### craft-draw: a flat transform box keeps its mirrored side when the app turns it, and opens after an undo
+
+- `TransformFields` keeps a negative W or H on its own side when the app turns a box left at a W or H of 0 past a quarter
+  turn. A box mirrored in W could read as mirrored in H, with the angle half a turn off.
+- An app that keeps only `state` and `skew_v` can move, turn or scale a flat box, show another box, and then undo back to
+  the flat one: a new W or H opens it there. The fields used to forget where the app had moved it. An app that keeps the
+  whole `TransformRow` had this already.
+- `TransformSession::parts` reads a box left at a W or H of 0 as the fields show it. After a turn past a quarter turn, it
+  could give the other side as mirrored, with the angle half a turn off.
+
 ### craft-metafile: CGM text is drawn for orientation vectors of any length in any extent
 
 - `parse_cgm` draws text whose CHARACTER ORIENTATION vectors have a length in points that is too large or too small for
@@ -87,6 +193,39 @@ All crates share the workspace version. See [the versioning policy](docs/version
   back. Narrow parts of the crop between 16 even samples were missed.
 - The outline around a whole bitmap, which crops nothing, no longer takes points from `Limits::coordinates`.
 
+### craft-raster3d: a ray-traced render of a prepared scene
+
+- With the new `ray-trace` feature (`raster3d-ray-trace` in `craft`), `try_ray_trace` renders a `Scene` with rays into
+  the `Target` that `try_render` gives. Shadows of every light come from rays, so `try_shadow_maps` is not needed.
+  `RayTraceOptions` sets the samples per pixel, the size of the lights for soft shadows, how far casters darken ambient
+  light, and the seed. A callback reports progress and can cancel the render.
+- `RenderError` has the new variants `BadRayTraceOption` and `Canceled`, and `Limits` the new field `max_ray_work`.
+- The rasterizer's output is unchanged.
+
+### craft-mesh-ops: a tree can be stored and read back
+
+- `Bvh::write_to` writes a tree to a stream, and `Bvh::read_for` reads it back for the same mesh, so an app can keep it
+  with its files.
+- `Bvh::write_to` can write a tree with no triangles or only part of a mesh. `Bvh::read_for` refuses those trees and
+  requires every triangle that `Bvh::new` keeps for the given mesh to appear exactly once, inside the tree's boxes.
+  `Bvh::stored_len` gives the number of bytes.
+- `Bvh::depth` gives the number of levels of a tree, or `None` for a tree without triangles.
+- Ray casts are faster and find the same hits. A triangle that `f32` arithmetic shows to be missed skips the `f64` test.
+  A box whose interval ends behind the origin skips the subnormal retry in `f64`.
+- `Bvh::nearest` is faster. Certified `f32` bounds leave out most triangles before the `f64`
+  test. Boxes are now ordered by a distance computed in `f32`, or in `f64` when that overflows. When several triangles
+  are exactly as near, the index and weights can come from another one of them than before. The same holds for a query
+  that finds more than `MAX_NEAREST_CONTENDERS` triangles too close to tell apart in `f64`, where the distance can change
+  within that rounding.
+
+### craft-mesh-ops: a tree over loose triangles
+
+- `Bvh::try_from_triangles` builds a tree without a `Mesh` and returns `GeomError::OutOfMemory` when memory for it cannot
+  be reserved. `Bvh::closest_where` and `Bvh::occluded_where` pass a `WideHit` with a double-precision ray parameter
+  and barycentric weights to the caller for acceptance, and let the caller count or stop the search.
+- `signed_volume` tells on which side of a triangle's plane a point lies, with an exact sign. `plane_order` tells which
+  of two triangles' planes a line meets first, exactly.
+
 ### craft-cdr: opt-in reading of drop shadows
 
 - `read_with_effects` returns the drawing, its blend chains and its live drop shadows from version 13: the object that
@@ -154,6 +293,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `test-lint` reports a generator of `rand` that the system seeds in test code, and a `TestRunner` whose seed
   `PROPTEST_RNG_SEED` does not replace. `// test/random-seed: allow(<reason>)` exempts a test that needs one.
 
+### craft-mesh-ops: a triangle with a far corner keeps its normal in every corner order
+
+- `auto_unwrap` and `Mesh::compute_normals` took a triangle's normal from the edges at its first corner. When that corner
+  was very far from the other two, both edges rounded to one direction, so the unwrap projected the triangle along +Z and
+  its smooth normal was +Y. They now use the triangle's own normal. Triangles whose smallest angle is
+  above about 1e-9 radians give the same bits as before.
+
 ### craft-font-catalog: fonts a font manager turns on or off are noticed while an app runs
 
 - `Catalog::watch` hears from the system when fonts change, so a font that a font manager turns on or off without
@@ -174,6 +320,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   lister leaves it out. It stayed until the file changed.
 - The `system` feature depends on `notify`, and on macOS on `craft-appkit`, whose new `fonts` module has
   `available_font_files` and `observe_font_changes`. `craft-font-os-windows` has `watch_font_changes`.
+
+### craft-font-info: the numeric Windows IDs of languages convert to tags and back
+
+- `authored_names::windows_language` gives the language tag of a numeric Windows ID in a naming table, and
+  `authored_names::windows_language_id` gives the ID of a tag. Both use the list that `write_name_table` and
+  `write_name_records` write with, so a name read by its ID goes back under the same ID.
 
 ### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 
@@ -343,6 +495,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FullWindowCanvas::cancel` ends the gesture on a full-window canvas, with the momentary tools the canvas keeps. An app
   that calls `ToolHost::cancel` with the id of a `FullWindowCanvas` should call it instead.
 
+### craft-texture: offsets that lay artwork on a photographed surface
+
+- `relief::SurfaceOffsets::from_height` reads a depth picture and `from_shading` the light and dark of a photo. The
+  result says how far each point of flat artwork moves to follow the surface. `place` gives a matching point where
+  the artwork lands, possibly outside the photo, or `None` if no point matches or an input is not finite. This is
+  PhotoCraft's mockup surface mapping, for any app that maps artwork onto a photo.
+
 ### craft-ui-contract: right-to-left text keeps its first letter at the right edge
 
 - In a right-to-left interface, text as wide as its column could lose its first letter at the right edge: the longest
@@ -388,6 +547,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   reference point along it. It used to stay flat.
 - After an undo or a redo to any of the last 32 boxes left flat, the box opens with its own size and angle. The fields
   remembered the last one only.
+
+### craft-markdown: a quoted sublist stays in its item
+
+- Markdown export: a quoted sublist of an item outside the quote had its quote at the margin and its indent inside it,
+  so it was read back as indented code after the list. The quote is now at the item's text, and the sublist starts at the
+  quote's edge.
+- An item whose parent item is missing, or is in a quote that has ended, was indented for its level and read back as code
+  too. It is now a list item at the edge of what it is in.
+- An empty sublist item right under its parent's text was read back as part of that text, and a bullet made the text a
+  heading. An empty line now keeps them apart.
 
 ### craft-markdown, craft-flow, craft-html, craft-odf: a quoted list item keeps its further paragraphs
 
@@ -3743,6 +3912,21 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
+
+### craft-behavior, craft-ui-patterns, craft-ui-contract: characters a workspace name cannot have
+
+- `WorkspaceSet::check_name` refuses a name with `&`, `/`, `:` or `\` (`WorkspaceError::SpecialCharacters`) or a period
+  (`WorkspaceError::Period`), so `save` and `rename` do too. New Workspace says why under the name.
+- A name keeps the spaces around it. A name of only spaces is still refused.
+- `WorkspaceSet::save_stored` saves a workspace from old settings under a name `check_name` would refuse today.
+- `ListManager::exact_names` and `HostedListManager::exact_names` tell names apart that differ by more than case, such
+  as in accents or the spaces around them, and keep those spaces in a rename. Edit Workspaces uses it.
+- The `name` field of the hosted Delete Workspace and Edit Workspaces takes the workspace with exactly that name before
+  one with that id (Edit Workspaces: then a title, then an id), since a name with spaces around it can hold another's id.
+- New `craft_ui::runtime::ime::is_composing(ctx)` says whether the editor that owns the input method in the viewport is
+  composing. A text field drops a select-all asked for during a composition.
+- New Workspace, when the app judges the name, waits for a composition in the name field to end before it selects a
+  refused name, so typing replaces the name.
 
 ### craft-ui-shell: a docked options bar's grip stands on the controls' line
 

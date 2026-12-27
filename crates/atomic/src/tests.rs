@@ -3466,6 +3466,60 @@ fn a_link_in_place_of_a_lock_file_is_refused() {
     assert!(!missing.exists(), "the open must not create the file a link names");
 }
 
+/// Every Unix system opens a lock file without waiting, so a named pipe put at the name just before the open does not
+/// hold it up.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_is_opened_without_waiting() {
+    use rustix::fs::{OFlags, fcntl_getfl};
+    let d = TempDir::new("lock_file_pipe");
+    let (lock, pipe) = (d.0.join("a.lock"), d.0.join("b.lock"));
+    let made = open_lock_file(&lock).unwrap();
+    assert!(fcntl_getfl(&made).unwrap().contains(OFlags::NONBLOCK));
+    let found = open_existing_lock_file(OpenOptions::new().write(true), &lock).unwrap();
+    assert!(fcntl_getfl(&found).unwrap().contains(OFlags::NONBLOCK));
+
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    // The opens run in a thread, so that one that waits fails the test instead of holding up the run.
+    let (sender, opened) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let kinds = [
+            open_lock_file(&pipe),
+            open_existing_lock_file(OpenOptions::new().write(true), &pipe),
+            open_existing_lock_file(OpenOptions::new().read(true), &pipe),
+        ]
+        .map(|opened| opened.map(drop).map_err(|e| e.kind()));
+        let _ = sender.send(kinds);
+    });
+    let kinds = opened.recv_timeout(std::time::Duration::from_secs(60)).expect("an open waited for the named pipe");
+    assert_eq!(kinds, [Err(io::ErrorKind::InvalidInput); 3]);
+}
+
+/// The open that only looks at a lock file neither creates nor changes one, and refuses a folder.
+#[cfg(any(unix, windows))]
+#[test]
+fn an_existing_lock_file_is_opened_as_it_is() {
+    let d = TempDir::new("lock_file_existing");
+    let (lock, link) = (d.0.join("a.lock"), d.0.join("b.lock"));
+    let kind = |path: &Path| open_existing_lock_file(OpenOptions::new().write(true), path).unwrap_err().kind();
+    assert_eq!(kind(&lock), io::ErrorKind::NotFound);
+    assert!(!lock.exists(), "the open must not create the file");
+    assert_eq!(kind(&d.0), io::ErrorKind::InvalidInput);
+    std::fs::write(&lock, ORIGINAL).unwrap();
+    let holder = open_lock_file(&lock).unwrap();
+    holder.lock().unwrap();
+    let is_held = |path: &Path| {
+        let file = open_existing_lock_file(OpenOptions::new().write(true), path).unwrap();
+        matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+    };
+    assert!(is_held(&lock));
+    if link_to(&lock, &link) {
+        assert!(is_held(&link), "a lock can be held through a link");
+    }
+    drop(holder);
+    assert_eq!(std::fs::read(&lock).unwrap(), ORIGINAL);
+}
+
 /// Opening a lock file that is there keeps its content, and a second name of it is seen.
 #[cfg(any(unix, windows))]
 #[test]
@@ -3486,4 +3540,23 @@ fn a_lock_file_keeps_its_content_and_shows_its_other_names() {
         assert!(!is_only_name(&lock, &file));
         assert!(is_only_name(&other, &file));
     }
+}
+
+/// A lock file that was replaced under its name is told from the one that is open.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_replaced_lock_file_is_not_the_open_one() {
+    let d = TempDir::new("lock_file_replaced");
+    let (lock, other, link) = (d.0.join("a.lock"), d.0.join("other.lock"), d.0.join("link.lock"));
+    let file = open_lock_file(&lock).unwrap();
+    assert!(is_named_by(&lock, &file));
+    if link_to(&lock, &link) {
+        assert!(is_named_by(&link, &file), "a link leads to the file");
+    }
+    std::fs::rename(&lock, &other).unwrap();
+    assert!(!is_named_by(&lock, &file), "nothing is at the name");
+    let replaced = open_lock_file(&lock).unwrap();
+    assert!(!is_named_by(&lock, &file), "another file is at the name");
+    assert!(is_named_by(&lock, &replaced));
+    assert!(is_named_by(&other, &file));
 }

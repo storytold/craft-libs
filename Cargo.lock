@@ -4001,6 +4001,7 @@ dependencies = [
  "mikktspace",
  "rayon",
  "serde",
+ "smallvec",
  "thiserror 2.0.21",
 ]
 
@@ -4708,6 +4709,7 @@ dependencies = [
 name = "craft-raster3d"
 version = "0.1.0"
 dependencies = [
+ "craft-mesh-ops",
  "craft-pbr",
  "craft-wasm",
  "rayon",
