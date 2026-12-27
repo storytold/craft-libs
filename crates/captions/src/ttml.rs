@@ -54,6 +54,9 @@ const CANONICAL: craft_xml::Canonical<'static> = craft_xml::Canonical::new(&[
     ("ttm", NS_TTM),
     ("ttm10", NS_TTM_DRAFT),
     ("ttm04", NS_TTM_DRAFT_APRIL),
+    ("ttp", NS_TTP),
+    ("ttp10", "http://www.w3.org/2006/10/ttaf1#parameter"),
+    ("ttp04", "http://www.w3.org/2006/04/ttaf1#parameter"),
     ("tts", NS_TTS),
     ("tts10", "http://www.w3.org/2006/10/ttaf1#style"),
     ("tts10s", "http://www.w3.org/2006/10/ttaf1#styling"),
@@ -530,9 +533,15 @@ fn speaker(n: &El, names: &HashMap<String, String>) -> Option<String> {
     })
 }
 
+/// A timing parameter on `tt`, from one of the TTML parameter namespaces before an attribute
+/// without one. The same name in another namespace is a different attribute.
+fn parameter<'a>(root: &'a El, name: &str) -> Option<&'a str> {
+    ["ttp", "ttp10", "ttp04"].into_iter().find_map(|p| root.attr(&format!("{p}:{name}"))).or_else(|| root.attr(name)).map(str::trim)
+}
+
 /// `ttp:dropMode` on `tt`.
 fn drop_mode(root: &El) -> Option<&str> {
-    attr(root, "dropMode").map(str::trim)
+    parameter(root, "dropMode")
 }
 
 fn timing(root: &El, line: usize) -> Result<Timing> {
@@ -556,7 +565,7 @@ fn timing(root: &El, line: usize) -> Result<Timing> {
     };
     // dropNTSC skips two labels at 30 frames a second, four at 60
     let drop = if drop_mode(root) == Some("dropNTSC") { base / 30 * 2 } else { 0 };
-    let smpte_drop = (attr(root, "timeBase").map(str::trim) == Some("smpte")).then_some(drop);
+    let smpte_drop = (parameter(root, "timeBase") == Some("smpte")).then_some(drop);
     Ok(Timing { rate, base, sub_frame_rate: sub, tick_rate, smpte_drop })
 }
 

@@ -47,3 +47,22 @@ fn an_unsupported_drop_mode_is_reported() {
     let doc = read(r#"ttp:frameRate="30" ttp:timeBase="smpte" ttp:dropMode="dropPAL""#, "00:00:01:00", "00:00:02:00");
     assert!(doc.warnings.iter().any(|w| w.contains("dropPAL")), "{:?}", doc.warnings);
 }
+
+/// Only the parameter namespace's `timeBase` and `dropMode` select time codes; an extension's
+/// attributes of those names do not, whichever comes first.
+#[test]
+fn a_foreign_time_base_or_drop_mode_is_ignored() {
+    let ntsc = FrameRate::FPS_29_97;
+    let foreign = r#"xmlns:x="urn:example" x:timeBase="smpte" x:dropMode="dropNTSC""#;
+    let doc = read(&format!("{foreign} {NTSC}"), "01:00:00:00", "02:00:00:00");
+    assert_eq!(doc.cues[0].start, Tick(3600 * TICKS_PER_SECOND));
+    let doc = read(
+        &format!(r#"xmlns:x="urn:example" x:timeBase="media" x:dropMode="dropNTSC" {NTSC} ttp:timeBase="smpte" ttp:dropMode="nonDrop""#),
+        "01:00:00:00",
+        "02:00:00:00",
+    );
+    assert_eq!(doc.cues[0].start, ntsc.tick_of(108_000));
+    // the drafts' parameter namespace counts too
+    let xml = r#"<tt xmlns="http://www.w3.org/2006/10/ttaf1" xmlns:p="http://www.w3.org/2006/10/ttaf1#parameter" p:frameRate="30" p:frameRateMultiplier="1000 1001" p:timeBase="smpte"><body><div><p begin="01:00:00:00" end="02:00:00:00">Hello</p></div></body></tt>"#;
+    assert_eq!(parse(xml.as_bytes(), Format::Ttml).unwrap().cues[0].start, ntsc.tick_of(108_000));
+}
