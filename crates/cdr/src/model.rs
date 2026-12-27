@@ -598,8 +598,11 @@ impl DropShadow {
     }
 }
 
-/// How a shadow falls away from its object, in the object's own space before its matrix.
-/// [`DropShadow::offset`] is in the drawing's space. The reader leaves out the fade.
+/// How a shadow falls away from its object, as the file stores it: in the object's own space, before
+/// the transform the file gives the object. For a shape that is the space before its matrix. For a
+/// bitmap or text it is not: an [`Image`]'s matrix also fits the pixels into their rectangle, and a
+/// text's can leave out the scale of its frame. [`DropShadow::offset`] is in the drawing's space.
+/// The reader leaves out the fade.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowPerspective {
     /// The edge of the object that the shadow starts from.
