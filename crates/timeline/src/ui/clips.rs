@@ -1579,6 +1579,13 @@ impl<'a> ClipLane<'a> {
                 .pointer_only("the active body drag belongs to the original lane until release");
         }
         let cuts = (trims && !self.locked && !self.edges_inside).then(|| CutOwners::new(&self.clips));
+        // Where the clips that move whole lie, left to right: a neighbour's edge zone stops at them.
+        let mut whole: Vec<Rect> = if trims && !self.locked {
+            self.clips.iter().filter(|clip| geometry.moves_whole(clip)).map(|clip| geometry.whole(clip)).collect()
+        } else {
+            Vec::new()
+        };
+        whole.sort_by(|a, b| a.left().total_cmp(&b.left()));
         for clip in &self.clips {
             let Some(body) = geometry.body(clip) else { continue };
             let part = cx.part(CLIP.at(clip.id.0), body).sense(sense).priority(CLIP_PRIORITY).nudges().inactive(!clip.enabled);
@@ -1600,9 +1607,8 @@ impl<'a> ClipLane<'a> {
             if !trims || self.locked {
                 continue;
             }
-            // A trim that makes its clip short keeps the handle its press holds.
-            let trimmed = matches!(cx.press_slot::<Pressed>(), Some(Pressed { grab: Grab::Edge { clip: held, .. }, .. }) if held == clip.id);
-            if geometry.moves_whole(clip) && !trimmed {
+            // A press already on its edge goes on without the part, so a trim that makes its clip short is not lost.
+            if geometry.moves_whole(clip) {
                 continue;
             }
             let Some(zone) = edge_zone(body.width(), &look.zones) else { continue };
@@ -1619,6 +1625,19 @@ impl<'a> ClipLane<'a> {
                     (ClipEdge::In, true) => (0.0, zone),
                     (ClipEdge::Out, true) => (zone, 0.0),
                     _ => (zone, zone),
+                };
+                // Past the edge, the zone reaches into a gap only, not into a clip that moves whole.
+                let (before, after) = match edge {
+                    ClipEdge::In => {
+                        let left = whole.partition_point(|other| other.right() <= at);
+                        let room = left.checked_sub(1).and_then(|i| whole.get(i)).map_or(before, |other| at - other.right());
+                        (before.min(room), after)
+                    }
+                    ClipEdge::Out => {
+                        let right = whole.partition_point(|other| other.left() < at);
+                        let room = whole.get(right).map_or(after, |other| other.left() - at);
+                        (before, after.min(room))
+                    }
                 };
                 let mut area = Rect::from_min_max(pos2(at - before, lane.top()), pos2(at + after, lane.bottom())).intersect(lane);
                 // The edge being dragged stays declared where the preview carries it out of the lane's view, so the

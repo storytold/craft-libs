@@ -1156,20 +1156,54 @@ fn a_clip_too_short_for_edge_handles_is_picked_up_whole_when_the_app_asks() {
     }
 }
 
-/// A trim whose preview makes the clip too short for edge handles goes on to its release.
+/// A longer clip's edge zone reaches into a gap, not into a short clip past it: the pointer shows no resize there, a
+/// click picks the short clip and a drag moves it, while the gap itself still trims the longer one.
 #[trial]
-fn a_trim_goes_on_when_it_makes_its_clip_too_short_for_edge_handles() {
+fn a_longer_neighbours_edge_stops_at_a_clip_picked_up_whole() {
+    let (long, short) = (ClipId(1), ClipId(3));
+    for short_is_later in [true, false] {
+        let mut panel = panel();
+        // Two points of the panel's scale lie between the two clips.
+        let (short_at, inward) = if short_is_later { (span(12.1, 13.1), 1.0) } else { (span(0.9, 1.9), -1.0) };
+        panel.set(|sequence| {
+            sequence.clips = vec![(long, V1, span(2.0, 12.0)), (short, V1, short_at)];
+            sequence.move_short_clips = true;
+        });
+        let facing = if short_is_later { short_at.start } else { short_at.end() };
+        let inside = panel.at(V1, facing.seconds()) + Vec2::new(inward, 0.0);
+        let gap = panel.at(V1, if short_is_later { 12.0 } else { 2.0 }) + Vec2::new(inward, 0.0);
+        panel.fixture.frame(vec![moved(gap)]);
+        panel.fixture.frame(Vec::new());
+        let resize = panel.fixture.cursor_icon();
+        assert_eq!(resize, CursorIcon::ResizeHorizontal, "the gap trims the long clip (later {short_is_later})");
+        panel.fixture.frame(vec![moved(inside)]);
+        panel.fixture.frame(Vec::new());
+        assert_ne!(panel.fixture.cursor_icon(), resize, "no resize over the short clip (later {short_is_later})");
+        panel.fixture.click_at(inside);
+        assert_eq!(panel.selection(), vec![short], "a click picks the short clip (later {short_is_later})");
+        panel.clear();
+        panel.fixture.drag_at(inside, Vec2::new(inward * TRIM_TRAVEL, 0.0));
+        assert_eq!(panel.committed_move(), Some(vec![short]), "a drag moves it (later {short_is_later})");
+    }
+}
+
+/// A clip of one frame is short, not zoomed out: it keeps its edge handles.
+#[trial]
+fn a_clip_of_one_frame_keeps_its_edge_handles() {
     let mut panel = panel();
-    panel.set(|sequence| sequence.move_short_clips = true);
-    let edge = panel.at(V1, 6.0) - Vec2::new(EDGE_INSET, 0.0);
-    panel.fixture.drag_hold_at(edge, Vec2::new(-TRIM_TRAVEL, 0.0));
-    // The host's preview leaves less of the clip than its handles need.
-    panel.set(|sequence| sequence.clips[0].2 = span(CLIP_START_SECONDS, CLIP_START_SECONDS + 0.2));
-    let end = edge - Vec2::new(2.0 * TRIM_TRAVEL, 0.0);
-    panel.fixture.frame(vec![moved(end)]);
-    panel.fixture.release_at(end);
-    let last = panel.clip_events().into_iter().next_back();
-    assert!(matches!(&last, Some(EditEvent::Commit { after: ClipEdit::Trim { .. }, .. })), "the trim commits: {last:?}");
+    let start = secs(CLIP_START_SECONDS);
+    let frame = TimeRange::from_bounds(start, start + RATE.frame_duration());
+    panel.set(|sequence| {
+        // Zoomed in until one frame is wide enough to aim at, and still short on screen.
+        sequence.view = TimeView::new(secs(1.0), 8.0 * RATE.as_f64());
+        sequence.clips = vec![(ClipId(1), V1, frame)];
+        sequence.move_short_clips = true;
+    });
+    panel.fixture.idle(ZOOM_EASE_FRAMES);
+    let edge = panel.at(V1, frame.end().seconds()) - Vec2::new(1.0, 0.0);
+    panel.fixture.drag_at(edge, Vec2::new(TRIM_TRAVEL, 0.0));
+    let first = panel.clip_events().iter().find_map(|event| event.value().cloned());
+    assert!(first.as_ref().and_then(started).is_some(), "its end trims: {first:?}");
 }
 
 /// A click on an edge picks its edit point (Shift adds), a wobble inside the click threshold is still a click and
