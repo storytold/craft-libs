@@ -153,7 +153,7 @@ fn only_a_blend_charges_link_entries_to_the_chunk_limit() {
 
 #[test]
 fn versions_1_and_2_return_no_blend_chains() {
-    for marker in [b'e', b'l', b'm'] {
+    for marker in *b"elm" {
         let bytes = synth::wl_sample(marker);
         let d = read_with_blends(&bytes, Limits::default()).unwrap();
         assert!(d.blends.is_empty());
