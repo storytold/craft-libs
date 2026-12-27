@@ -272,6 +272,30 @@ fn uncertain_section_words_do_not_exceed_the_limits() {
     assert!(matches!(parts(&chinese, options), Err(PartError::TooLarge { limit: 128 })));
 }
 
+/// The first bytes that are not UTF-8 can be in a line over the limit, or after it. They decide whether
+/// an earlier record ends the drawing.
+#[test]
+fn a_line_over_the_limit_counts_for_the_encoding() {
+    let file = |layer: &[u8], after: &[u8]| {
+        let start = &b"0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\nx\n0\nEOF\xc2\xa0\n0\nLINE\n8\n"[..];
+        [CHINESE, start, layer, b"\n", after, b"0\nENDSEC\n0\nEOF\n"].concat()
+    };
+    let mut options = smallest();
+    options.max_bytes = 128;
+    let long = b"y".repeat(200);
+    for chinese in [file(&[b"\xb1\xda", &long[..]].concat(), b""), file(&long, b"0\nLINE\n8\n\xb1\xda\n")] {
+        assert!(matches!(parts(&chinese, options), Err(PartError::TooLarge { limit: 128 })));
+    }
+    // In UTF-8 the record ends the drawing. The line is longer than the reader's buffer, which cuts
+    // one of its characters for some of these starts.
+    for start in ["", "y", "yy"] {
+        let utf8 = file((start.to_string() + &"壁".repeat(400_000)).as_bytes(), b"");
+        let (parts, damaged) = parts(&utf8, options).unwrap();
+        let count = |name: &str| parts.iter().flat_map(Part::tags).filter(|tag| tag.str_ref() == Some(name)).count();
+        assert_eq!((count("TEXT"), count("LINE"), damaged), (1, 0, None), "{start:?}");
+    }
+}
+
 #[test]
 fn the_limits_are_for_one_part_and_not_for_the_file() {
     let mut text = "0\nSECTION\n2\nENTITIES\n".to_string();

@@ -414,6 +414,16 @@ impl AsciiScan {
         self.header = line != b"ENDSEC";
     }
 
+    /// Whether every line so far is valid UTF-8.
+    pub(crate) fn is_utf8(&self) -> bool {
+        self.utf8
+    }
+
+    /// Takes note of text that is not valid UTF-8 in a line that [`Self::line`] does not get.
+    pub(crate) fn leave_utf8(&mut self) {
+        (self.utf8, self.ascii) = (false, false);
+    }
+
     /// Decodes a group code or section word during the scan.
     pub(crate) fn word<'a>(&mut self, bytes: &'a [u8]) -> Cow<'a, str> {
         decode_word(bytes, || self.legacy_decoder())

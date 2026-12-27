@@ -257,6 +257,29 @@ impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> Input<R, W> {
         Ok(true)
     }
 
+    /// Whether the rest of the file is valid UTF-8. Reads up to the first bytes that are not, and keeps
+    /// no more than one buffer of them.
+    fn rest_is_utf8(&mut self) -> Result<bool> {
+        // The bytes not checked yet, after a character that the end of the buffer cut.
+        let mut bytes = Vec::new();
+        loop {
+            let chunk = self.chunk()?;
+            if chunk.is_empty() {
+                return Ok(bytes.is_empty());
+            }
+            bytes.extend_from_slice(chunk);
+            let n = chunk.len();
+            self.consume(n);
+            match std::str::from_utf8(&bytes) {
+                Ok(_) => bytes.clear(),
+                Err(cut) if cut.error_len().is_none() => {
+                    bytes.drain(..cut.valid_up_to());
+                }
+                Err(_) => return Ok(false),
+            }
+        }
+    }
+
     /// Adds `n` bytes to `out`; [`DxfError::Eof`] when the file has fewer.
     fn bytes(&mut self, mut n: usize, out: &mut Vec<u8>) -> Result<()> {
         while n > 0 {
@@ -529,6 +552,7 @@ impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> PartReader<R, W>
     /// A damaged ASCII file is read up to the damage ([`Self::damaged`]). Text decoding is based
     /// on the lines read up to that point or through the `EOF` record. The reading for it goes on
     /// after an `EOF` record that is not plain ASCII, since another encoding can read it differently.
+    /// From a line over the limit after such a word, every byte to the end of the file counts.
     /// A group code padded with a space that needs a code page the header has yet to declare
     /// counts as damage or returns [`DxfError::BadCode`].
     ///
@@ -745,9 +769,19 @@ fn scan_ascii<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>>(
     // Until a word that is not plain ASCII: what it says depends on the encoding of the whole file.
     let mut certain = true;
     loop {
+        let start = input.pos;
         let pair = match lines.next(input, |bytes, _| scan.word(bytes)) {
             // The line can be after the end of the drawing. If not, the next search returns the error.
-            Err(PartError::TooLarge { .. }) if !certain => break,
+            // Its bytes and those after it still count for how the file is encoded.
+            Err(PartError::TooLarge { .. }) if !certain => {
+                if scan.is_utf8() {
+                    input.seek_to(start)?;
+                    if !input.rest_is_utf8()? {
+                        scan.leave_utf8();
+                    }
+                }
+                break;
+            }
             next => next?,
         };
         let code = match pair {
