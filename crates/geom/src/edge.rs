@@ -128,6 +128,11 @@ fn pow2_below_exp(m: f64) -> (f64, i32) {
     (f64::from_bits(1u64 << top), top - 1074)
 }
 
+/// The power of two `2^e` for `e` in the exponent range of `f64`.
+fn pow2(e: i32) -> f64 {
+    if e >= -1022 { f64::from_bits(((e + 1023) as u64) << 52) } else { f64::from_bits(1u64 << (e + 1074).max(0) as u32) }
+}
+
 /// A double-double: a high part and the low part the rounded high drops. The edge geometry is
 /// kept in `f64`, so the few places that would lose an offset to a long edge (the projection, the
 /// along ordering) carry the low part for the length of one computation.
@@ -168,6 +173,16 @@ impl Dd {
         let r = self.add(other.mul(Self::of(-q)));
         let (hi, lo) = two_sum(q, (r.0 + r.1) / other.0);
         Dd(hi, lo)
+    }
+
+    /// `self * s` for a power of two `s`: exact unless a part leaves the range.
+    fn mul_pow(self, s: f64) -> Self {
+        Dd(self.0 * s, self.1 * s)
+    }
+
+    /// `self / s` for a power of two `s`: exact unless a part leaves the range.
+    fn div_pow(self, s: f64) -> Self {
+        Dd(self.0 / s, self.1 / s)
     }
 
     /// The nearest `f64`.
@@ -350,21 +365,20 @@ impl EdgeLine {
         let ey = Dd::diff(self.to.y, self.from.y);
         let dx = Dd::diff(p.x, self.from.x);
         let dy = Dd::diff(p.y, self.from.y);
-        let len2 = ex.mul(ex).add(ey.mul(ey));
-        if len2.0 >= f64::MIN_POSITIVE && len2.0.is_finite() {
-            let t = ex.mul(dx).add(ey.mul(dy)).div(len2);
-            let qx = Dd::of(self.from.x).add(ex.mul(t));
-            let qy = Dd::of(self.from.y).add(ey.mul(t));
-            return Point::new(qx.get(), qy.get());
-        }
-        // A subnormal or tiny edge: its squared length underflows, so the edge's own unit
-        // direction carries the offset instead.
-        let (px, px_low) = two_diff(p.x, self.from.x);
-        let (py, py_low) = two_diff(p.y, self.from.y);
-        let (along, along_low) = dot2_parts([self.dir.x, self.dir.y], [0.0, 0.0], [px, py], [px_low, py_low]);
-        let (sx, sx_err) = two_sum(self.from.x, self.dir.x * along);
-        let (sy, sy_err) = two_sum(self.from.y, self.dir.y * along);
-        Point::new(sx + (sx_err + self.dir.x * along_low), sy + (sy_err + self.dir.y * along_low))
+        // The edge vector and the offset are each divided by their own power of two first, so
+        // their products and squared length stay in the normal range whatever their magnitudes:
+        // with `e' = e / 2^b` and `d' = d / 2^a`, the fraction is `t = 2^(a - b) (d'·e')/(e'·e')`
+        // and the rebuild is `from + 2^a e' (d'·e')/(e'·e')`.
+        let (_, ea) = pow2_below_exp(dx.0.abs().max(dy.0.abs()));
+        let (_, eb) = pow2_below_exp(ex.0.abs().max(ey.0.abs()));
+        let (sa, sb) = (pow2(ea), pow2(eb));
+        let (exs, eys) = (ex.div_pow(sb), ey.div_pow(sb));
+        let (dxs, dys) = (dx.div_pow(sa), dy.div_pow(sa));
+        let len2 = exs.mul(exs).add(eys.mul(eys));
+        let t = exs.mul(dxs).add(eys.mul(dys)).div(len2);
+        let qx = Dd::of(self.from.x).add(exs.mul(t).mul_pow(sa));
+        let qy = Dd::of(self.from.y).add(eys.mul(t).mul_pow(sa));
+        Point::new(qx.get(), qy.get())
     }
 }
 
@@ -464,20 +478,21 @@ fn along_order(e: &EdgeLine, p: (f64, f64), q: (f64, f64)) -> f64 {
     if value.is_finite() && (value != 0.0 || (dx == 0.0 && dy == 0.0)) {
         return value;
     }
-    // The products overflowed or underflowed. Each axis is brought to its own power of two and
-    // the two products are then put on a common exponent: one shared scale would let a huge
-    // perpendicular component flush the small contributing one to zero.
-    let term = |a: f64, b: f64| -> Option<(f64, i32)> {
-        if a == 0.0 || b == 0.0 || !a.is_finite() || !b.is_finite() {
+    // The products overflowed or underflowed. Each axis is brought to its own power of two — its
+    // low part included — and the two products are put on a common exponent with compensation,
+    // so neither a huge perpendicular component nor a tiny contributing one is lost.
+    let term = |a: Dd, b: Dd| -> Option<(Dd, i32)> {
+        if a.0 == 0.0 || b.0 == 0.0 || !a.0.is_finite() || !b.0.is_finite() {
             return None;
         }
-        let (sa, ea) = pow2_below_exp(a.abs());
-        let (sb, eb) = pow2_below_exp(b.abs());
-        Some(((a / sa) * (b / sb), ea + eb))
+        let (sa, ea) = pow2_below_exp(a.0.abs());
+        let (sb, eb) = pow2_below_exp(b.0.abs());
+        Some((a.div_pow(sa).mul(b.div_pow(sb)), ea + eb))
     };
-    let (tx, ex2) = term(dx, px).unwrap_or((0.0, i32::MIN));
-    let (ty, ey2) = term(dy, py).unwrap_or((0.0, i32::MIN));
-    if tx == 0.0 && ty == 0.0 {
+    let zero = Dd(0.0, 0.0);
+    let (tx, ex2) = term(Dd(dx, ex), Dd(px, exx)).unwrap_or((zero, i32::MIN));
+    let (ty, ey2) = term(Dd(dy, ey), Dd(py, eyy)).unwrap_or((zero, i32::MIN));
+    if tx.0 == 0.0 && ty.0 == 0.0 {
         return 0.0;
     }
     let top = ex2.max(ey2);
@@ -486,9 +501,9 @@ fn along_order(e: &EdgeLine, p: (f64, f64), q: (f64, f64)) -> f64 {
         if e == i32::MIN || d < -1074 {
             return 0.0;
         }
-        if d >= -1022 { f64::from_bits(((d + 1023) as u64) << 52) } else { f64::from_bits(1u64 << (d + 1074)) }
+        pow2(d)
     };
-    tx * shift(ex2) + ty * shift(ey2)
+    tx.mul_pow(shift(ex2)).add(ty.mul_pow(shift(ey2))).get()
 }
 
 impl EdgeDistances {
@@ -1210,6 +1225,13 @@ mod tests {
         let e = EdgeLine::new(Point::new(-1e16, -1e16), Point::new(0.0, 0.0)).expect("a long diagonal edge");
         assert_eq!(e.project(Point::new(-1.0, -1.0)), Point::new(-1.0, -1.0));
         assert_eq!(e.project(Point::new(0.0, 0.0)), Point::new(0.0, 0.0));
+        // A tiny along offset against a tiny edge and against a huge one: the fraction and the
+        // products stay in range because the edge and the offset are scaled on their own.
+        for far_end in [1e-150, 1e150] {
+            let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(far_end, 0.0)).expect("a horizontal edge");
+            let q = e.project(Point::new(1e-200, 1.0));
+            assert!((q.x - 1e-200).abs() < 1e-215 && q.y.abs() < 1e-9, "the foot keeps the tiny offset: {q:?}");
+        }
     }
 
     /// A long difference, an exact difference of opposite signs, an overflowing perpendicular
@@ -1318,6 +1340,13 @@ mod tests {
         let measured = EdgeDistances::measure(&[(0.0, 1e100, 0.2), (5e-324, -1e100, 0.8)], &[sub, sub]);
         let ext = measured.extrema(0).expect("finite samples");
         assert_eq!(ext.end.0, 5e-324, "the later sample stays the end: {ext:?}");
+        // Two scaled products that cancel almost entirely keep their order: the products
+        // underflow to zero, and the scaled terms keep the residual that decides the sign.
+        let s = 2f64.powi(-600);
+        let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(s, 3.0 * s)).expect("a tiny diagonal edge");
+        let measured = EdgeDistances::measure(&[(0.0, 0.0, 0.1), (-30000000000000008.0 * s, 10000000000000002.0 * s, 0.9)], &[e, e]);
+        let ext = measured.extrema(0).expect("finite samples");
+        assert_eq!(ext.start.2, 0.9, "the second sample becomes the start: {ext:?}");
     }
 
     #[test]
