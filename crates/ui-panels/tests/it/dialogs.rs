@@ -4072,22 +4072,28 @@ fn a_replaced_dialog_retries_its_refused_window_after_host_cancellation() {
     let (windows, mut host) = setup();
     let out = windows.frame(vec![], vec![], |ui| host.run(ui));
     let child = out.builders.iter().find(|(_, spec)| spec.title.as_deref() == Some("Not saved")).expect("the alert opened").0;
-    let (windows, mut host) = setup();
-    windows.refuse(child);
-    for _ in 0..4 {
-        windows.frame(vec![], vec![], |ui| host.run(ui));
-    }
-    assert_eq!(windows.refused_attempts(child), 1);
-    let mut replace = true;
-    windows.frame(vec![], vec![], |ui| {
-        if std::mem::take(&mut replace) {
-            assert!(host.cancel::<HostedAlert>(ui.ctx()));
-            host.take::<HostedAlert>();
-            host.open(alert());
+    for before_layer in [false, true] {
+        let (windows, mut host) = setup();
+        windows.refuse(child);
+        if before_layer {
+            windows.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
         }
-        host.run(ui);
-    });
-    assert_eq!(windows.refused_attempts(child), 2, "the replacement starts a fresh opening");
+        let frames = if before_layer { 1 } else { 4 };
+        for _ in 0..frames {
+            windows.frame(vec![], vec![], |ui| host.run(ui));
+        }
+        assert_eq!(windows.refused_attempts(child), 1);
+        let mut replace = true;
+        windows.frame(vec![], vec![], |ui| {
+            if std::mem::take(&mut replace) {
+                assert!(host.cancel::<HostedAlert>(ui.ctx()));
+                host.take::<HostedAlert>();
+                host.open(alert());
+            }
+            host.run(ui);
+        });
+        assert_eq!(windows.refused_attempts(child), 2, "the replacement starts a fresh opening, before_layer: {before_layer}");
+    }
 }
 
 /// A dialog sized by its content opens at that size in a window of its own and keeps it, also when it is shown from a
@@ -4558,4 +4564,24 @@ fn page_keys_on_a_footer_button_scroll_the_dialogs_body() {
     fixture.key(egui::Key::Tab, Modifiers::NONE).settle();
     assert_ne!(fixture.tree().focused_key(), done, "Tab moves on to the header's Close");
     assert_eq!(press(&mut fixture, egui::Key::PageDown), [false, false], "Page Down on the header's button scrolls the body too");
+}
+
+/// An explicit window spec keeps the dialog's natural opening and minimum size, even without a preceding viewport request.
+#[trial]
+fn an_explicit_window_spec_keeps_the_dialog_sized_to_its_content() {
+    use craft_ui::runtime::windows::WindowSpec;
+
+    for prepared in [true, false] {
+        let windows = craft_ui_test_kit::windows::Windows::new();
+        let first = windows.frame(vec![], vec![], |ui| {
+            let dialog = Dialog::new("Options").resizable(true);
+            let dialog = if prepared { dialog.viewport() } else { dialog };
+            dialog.viewport_with(WindowSpec::dialog()).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+                ui.allocate_exact_size(WINDOW_CONTENT, egui::Sense::hover());
+            });
+        });
+        let (_, builder) = first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened");
+        assert!(builder.inner_size.is_some_and(holds_the_content), "opening size with prior viewport request {prepared}: {:?}", builder.inner_size);
+        assert!(builder.min_inner_size.is_some_and(holds_the_content), "the minimum size keeps the content and footer visible");
+    }
 }

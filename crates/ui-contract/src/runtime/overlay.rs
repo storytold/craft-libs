@@ -1402,8 +1402,8 @@ pub fn end_stack_dialog_in(ctx: &Context, viewport: ViewportId, dialog: Id) {
         pass.current.retain(|entry| entry.dialog != Some(dialog));
         shown
     });
+    crate::runtime::windows::clear_dialog_fallbacks(ctx, viewport, dialog);
     for id in shown {
-        crate::runtime::windows::clear_fallback(ctx, id);
         crate::runtime::memory::end_shown(ctx, id);
         crate::runtime::memory::forget(ctx, crate::runtime::memory::open_slot(id));
         crate::runtime::focus::end_scope(ctx, viewport, id);

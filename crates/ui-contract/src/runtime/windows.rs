@@ -104,6 +104,13 @@ const HIDDEN_FOCUS_WAIT: f64 = 1.0;
 /// focus, or a lifted window's focus that waits for the app to be active ([`follow_activity`]).
 const ACTIVE_POLL_SECONDS: f64 = 2.0;
 
+/// A preferred window refused by the host. Its dialog may close before the fallback layer can draw.
+struct FailedWindow {
+    id: Id,
+    owner: Option<(ViewportId, Id)>,
+    shown: u64,
+}
+
 /// Install-time inputs and the cross-window records of one context.
 #[derive(Default)]
 pub(crate) struct Shared {
@@ -148,7 +155,7 @@ pub(crate) struct Shared {
     /// Containers whose viewport the OS asked to close in this root frame.
     close_requests: Vec<Id>,
     /// Preferred windows that failed to open, with the root frame their fallback was last shown in.
-    failed_windows: Vec<(Id, u64)>,
+    failed_windows: Vec<FailedWindow>,
     /// Where a root close that found a text field in focus stands.
     close_commit: CloseCommit,
     /// When the placement store was last written ([`flush_store`]).
@@ -1652,7 +1659,8 @@ pub(crate) fn fall_back_to_layer(ctx: &Context, id: Id) -> bool {
         return false;
     }
     let frame = pass::root_frame_nr(ctx);
-    shared(ctx, |shared| shared.failed_windows.push((id, frame)));
+    let owner = overlay::running_dialog(ctx).map(|dialog| (pass::current_viewport(ctx), dialog));
+    shared(ctx, |shared| shared.failed_windows.push(FailedWindow { id, owner, shown: frame }));
     crate::runtime::egui::sizing::request_discard(ctx, crate::runtime::egui::sizing::Rerun::Layout);
     ctx.request_repaint();
     true
@@ -1662,15 +1670,20 @@ pub(crate) fn fall_back_to_layer(ctx: &Context, id: Id) -> bool {
 pub(crate) fn keep_fallback(ctx: &Context, id: Id) {
     let frame = pass::root_frame_nr(ctx);
     shared(ctx, |shared| {
-        if let Some((_, shown)) = shared.failed_windows.iter_mut().find(|(window, _)| *window == id) {
-            *shown = frame;
+        if let Some(window) = shared.failed_windows.iter_mut().find(|window| window.id == id) {
+            window.shown = frame;
         }
     });
 }
 
 /// A new dialog may reuse the same id before the next frame can retire the closed one's fallback.
 pub(crate) fn clear_fallback(ctx: &Context, id: Id) {
-    shared(ctx, |shared| shared.failed_windows.retain(|(window, _)| *window != id));
+    shared(ctx, |shared| shared.failed_windows.retain(|window| window.id != id));
+}
+
+/// A host can cancel a dialog on the last pass of a frame, before any layer has registered its id.
+pub(crate) fn clear_dialog_fallbacks(ctx: &Context, viewport: ViewportId, dialog: Id) {
+    shared(ctx, |shared| shared.failed_windows.retain(|window| window.owner != Some((viewport, dialog))));
 }
 
 /// Whether container `id`'s viewport mount, opening as `spec` says, shows in an OS window of its own this pass: OS
@@ -1683,7 +1696,7 @@ pub(crate) fn clear_fallback(ctx: &Context, id: Id) {
 /// It reads only this pass's facts, so the mount, the body (which runs inside the child's pass) and the window steps
 /// agree within a pass.
 pub(crate) fn mount_window(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> bool {
-    if spec.is_none() && shared(ctx, |shared| shared.failed_windows.iter().any(|(window, _)| *window == id)) {
+    if spec.is_none() && shared(ctx, |shared| shared.failed_windows.iter().any(|window| window.id == id)) {
         return false;
     }
     if spec.is_some_and(|spec| spec.over_full_screen) {
@@ -2081,7 +2094,7 @@ pub(crate) fn end(ctx: &Context) {
     let frame = pass::root_frame_nr(ctx);
     shared(ctx, |shared| {
         shared.close_requests.clear();
-        shared.failed_windows.retain(|(_, shown)| *shown == frame);
+        shared.failed_windows.retain(|window| window.shown == frame);
     });
     lift::drop_closed_owners(ctx);
     keep_left_out(ctx);

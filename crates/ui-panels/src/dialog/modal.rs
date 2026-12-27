@@ -246,10 +246,7 @@ impl<'a> Dialog<'a> {
     fn request_viewport(mut self, spec: Option<windows::WindowSpec>) -> Self {
         self.props.restore_layer();
         self.props.mount = match std::mem::take(&mut self.props.mount) {
-            Mount::Layer(layer) => match spec {
-                Some(spec) => Mount::viewport_with(layer, spec),
-                None => Mount::viewport(layer.window_from_content()),
-            },
+            Mount::Layer(layer) => Mount::Viewport { fallback: layer.window_from_content(), spec },
             Mount::Viewport { fallback, spec: current } => Mount::Viewport { fallback, spec: spec.or(current) },
             explicit => explicit,
         };
