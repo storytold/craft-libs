@@ -41,8 +41,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// Opens the rename field of the item at `at`, with the draft the collection gives for it, else the item's text.
+    /// Opens the rename field of the item at `at`, with the draft the collection gives for it, else the item's text. A
+    /// disabled collection opens none: its field would be disabled too, and nothing could end the rename.
     pub(super) fn begin_rename(&mut self, comp: &C, cx: &mut Cx<'_, C>, at: usize) {
+        if !cx.core.resolved.enabled {
+            return;
+        }
         let key = self.source.key(at);
         let text = self.rename_name(comp, at);
         let proposal = comp.rename_draft(&key);
@@ -77,21 +81,28 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
+    /// Ends the open rename, if any, without a rename, for a change the host made; `refocus` gives the focus back to the
+    /// collection.
+    fn cancel_open_rename(&mut self, refocus: bool) {
+        if let Some(key) = self.renaming.key.take() {
+            let before = Rename { key, name: self.renaming.draft.clone() };
+            self.events.push(CollectionEvent::Rename(EditEvent::cancel(
+                self.renaming.gesture,
+                craft_behavior::CancelReason::HostChanged,
+                Some(Mixed::Same(before)),
+            )));
+            self.renaming.close();
+            self.ended_rename = true;
+            self.refocus = refocus;
+        }
+    }
+
     /// A rename requested from outside (`request_rename`): the lead moves to the item, the item is revealed and its
-    /// rename field opens. A request for an item that is not shown does nothing.
+    /// rename field opens. A request for an item that is not shown, or to a disabled collection, does nothing. A
+    /// collection disabled while a rename is open ends it without a rename, unless the host commits it in that pass.
     pub(super) fn requested_rename(&mut self, comp: &C, cx: &mut Cx<'_, C>, layout: &C::ItemLayout) {
         if request::take_cancel_rename::<C::Key>(&cx.core.ctx, cx.core.id) {
-            if let Some(key) = self.renaming.key.take() {
-                let before = Rename { key, name: self.renaming.draft.clone() };
-                self.events.push(CollectionEvent::Rename(EditEvent::cancel(
-                    self.renaming.gesture,
-                    craft_behavior::CancelReason::HostChanged,
-                    Some(Mixed::Same(before)),
-                )));
-                self.renaming.close();
-                self.ended_rename = true;
-                self.refocus = true;
-            }
+            self.cancel_open_rename(cx.core.resolved.enabled);
             return;
         }
         // A host's commit (`commit_rename`) ends the rename with the typed name, as Enter does, even when the item is
@@ -122,9 +133,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
                 self.renaming.close();
                 self.ended_rename = true;
-                // The field that held the focus goes: the focus comes back to the collection, as on a cancel or Enter.
-                self.refocus = true;
+                // The field that held the focus goes: the focus comes back to the collection, as on a cancel or Enter,
+                // unless the host disabled it.
+                self.refocus = cx.core.resolved.enabled;
             }
+        }
+        if !cx.core.resolved.enabled {
+            let _ = request::take_rename::<C::Key>(&cx.core.ctx, cx.core.id);
+            self.cancel_open_rename(false);
+            return;
         }
         let Some((key, picks)) = request::take_rename::<C::Key>(&cx.core.ctx, cx.core.id) else { return };
         // The app applies the commit after this pass, and the field shown now holds the edit it ended. A start of the
