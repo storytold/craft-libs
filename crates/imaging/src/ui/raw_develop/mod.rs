@@ -809,7 +809,11 @@ impl RawDevelopWorkspace {
     }
 
     /// Gives the other raws the settings a history step holds, reporting each that changed.
-    fn restore_items(&mut self, items: Arc<Vec<Option<RawDevelopSettings>>>) -> Vec<RawDevelopEvent> {
+    fn restore_items(&mut self, mut items: Arc<Vec<Option<RawDevelopSettings>>>) -> Vec<RawDevelopEvent> {
+        // A step from before a raw joined the filmstrip (`push_item`) holds nothing for it: that raw keeps its settings.
+        if let Some(joined) = self.items.get(items.len()..).filter(|joined| !joined.is_empty()) {
+            Arc::make_mut(&mut items).extend_from_slice(joined);
+        }
         let changed: Vec<usize> =
             (0..items.len().max(self.items.len())).filter(|index| *index != self.current && items.get(*index) != self.items.get(*index)).collect();
         self.items = items;
@@ -846,6 +850,14 @@ impl RawDevelopWorkspace {
             .selected_count
             .fill(&[("k", format.integer(selected as u64).as_str()), ("count", format.integer(self.filmstrip.len() as u64).as_str())]);
         announce(ctx, text, Politeness::Polite);
+    }
+
+    /// Adds `item` as the last tile of the filmstrip, for a raw that finished loading while the workspace is open;
+    /// `save_input` is what the file names of Save Images read from it. The raw shown, the selection and the history stay.
+    pub fn push_item(&mut self, item: RawFilmItem, save_input: NameInput) {
+        Arc::make_mut(&mut self.items).push(item.settings.clone());
+        self.filmstrip.push(item);
+        self.save_inputs.push(save_input);
     }
 
     /// Sets the picture of filmstrip tile `index` and whether the raw is edited.

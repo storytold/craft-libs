@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use craft_behavior::{PixelSize, Selection};
 use craft_imaging::raw::{Demosaic, RawDevelopSettings};
+use craft_imaging::save_images::NameInput;
 use craft_imaging::scopes::ClippingMask;
 use craft_imaging::ui::raw_develop::{
     RawDevelopEvent, RawDevelopOpen, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawFilmstrip, RawPreviewRequest, RawTarget,
@@ -251,6 +252,26 @@ fn an_edit_with_several_selected_changes_each_and_one_undo_restores_each() {
 
     harness.fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).idle(4);
     assert_eq!(reported(&harness.events(), 1).map(|s| s.exposure), Some(shown), "redo applies it to them again");
+}
+
+#[trial]
+fn a_raw_that_joins_later_keeps_its_settings_through_undo() {
+    let mut harness = Harness::new(open());
+    harness.set("exposure", json!(1.0)).expect("exposure");
+    let late = RawFilmItem::new("IMG_0005.CR3").settings(settings(0.7, 5.0)).demosaic(Demosaic::Ahd);
+    harness.with(|hosted| hosted.workspace_mut().push_item(late, NameInput::new("IMG_0005.CR3")));
+    harness.fixture.idle(4);
+    assert!(harness.shows("IMG_0001.CR3 (1 of 5)"), "the title counts it, the raw shown stays");
+    assert_eq!(harness.selected(), vec![0], "it is not selected");
+
+    let held = |harness: &Harness| harness.with(|hosted| hosted.workspace().item_settings(4).cloned());
+    harness.focus_canvas();
+    for (modifiers, exposure) in [(Modifiers::COMMAND, 0.0), (Modifiers::COMMAND | Modifiers::SHIFT, 1.0)] {
+        harness.fixture.key(Key::Z, modifiers).idle(4);
+        assert_eq!(harness.with(|hosted| hosted.workspace().session().exposure), exposure, "the step from before it joined runs");
+        assert_eq!(held(&harness), Some(settings(0.7, 5.0)), "and leaves its settings alone");
+        assert!(reported(&harness.events(), 4).is_none());
+    }
 }
 
 #[trial]
