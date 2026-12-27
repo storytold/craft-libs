@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
-use craft_behavior::{IconId, Selection};
+use craft_behavior::{EditEvent, IconId, Selection};
 use craft_host::Section;
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
@@ -171,7 +171,8 @@ pub struct CellInfo {
 /// cells a face has. Apps plug in their own. Besides the panel's face it is asked for the faces of the recent glyphs.
 pub trait GlyphSource: Send + Sync {
     /// The cells of a category: characters in code point order, then unencoded glyphs. `"Entire Font"` is every
-    /// cell; any other id is a [`CATEGORIES`] id or one of the source's [`categories`](GlyphSource::categories).
+    /// cell; any other id is one the source [offers](GlyphSource::category_groups), except `"Recently Used"`, which the
+    /// panel answers from its recent glyphs.
     fn cells(&self, family: &str, style: &str, category: &str) -> Vec<GlyphCell>;
     /// The glyph of a character or glyph id in the face, `px` pixels tall, as an image for a texture; `None` when
     /// the face lacks it. The panel tints the image with the text colour, so a glyph is white with its coverage in
@@ -191,6 +192,15 @@ pub trait GlyphSource: Send + Sync {
         let _ = (family, style);
         Vec::new()
     }
+    /// The category list in groups of (id, shown name), with a separator between two groups. Read on every pass. It
+    /// always holds `"Entire Font"`, which the panel shows while the list lacks the chosen category. `"Recently Used"`
+    /// is the panel's own: it shows the recent glyphs and never asks [`cells`](GlyphSource::cells) for it, so a source
+    /// that lists it gets that meaning; a face-specific filter needs another id.
+    /// One group unless the source overrides it: [`CATEGORIES`], then [`categories`](GlyphSource::categories).
+    fn category_groups(&self, words: &GlyphsWords, family: &str, style: &str) -> Vec<Vec<(String, String)>> {
+        let shared = CATEGORIES.iter().map(|id| ((*id).to_owned(), words.category_name(id).to_owned()));
+        vec![shared.chain(self.categories(family, style)).collect()]
+    }
     /// Glyph id and name, a note line, dimmed, alternates; called for shown cells only. A cell with a glyph
     /// id or a name has a tooltip of its id, code point and name; any other shows its character and code point.
     fn describe(&self, family: &str, style: &str, cell: GlyphCell) -> CellInfo {
@@ -209,7 +219,7 @@ pub trait GlyphSource: Send + Sync {
 #[serde(default)]
 #[non_exhaustive]
 pub struct GlyphsPanelSettings {
-    /// The chosen category, one of [`CATEGORIES`] or a category the source offers.
+    /// The chosen category, one the source [offers](GlyphSource::category_groups).
     pub category: String,
     /// The cell size as a multiple of the medium thumbnail, within [`ZOOM`]; a missing or unusable value is the
     /// zoom's default.
@@ -443,6 +453,10 @@ struct CellsCache {
     revision: u64,
     cells: Arc<Vec<GlyphCell>>,
 }
+
+/// The category the arrow keys or the wheel show before it is picked: the grid follows it, the settings do not.
+#[derive(Clone, Default)]
+struct CategoryPreview(Option<String>);
 
 /// The recents row shows its start in the next pass: a glyph of the grid was used and is the first of them now. A glyph
 /// used in the row itself leaves the row where it is, under the pointer.
@@ -962,7 +976,9 @@ impl<'a> GlyphsPanel<'a> {
             let recent = Arc::new(recent_cells(&state.recent, recent_face));
             let recent_chars: Vec<GlyphCell> = recent.iter().map(|(cell, _)| *cell).collect();
             let mut marked = cx.memory::<Marked>().clone();
-            marked.follow(&state.category, &recent, recent_face);
+            // The category the selections count in is the one shown, which the face's list decides below.
+            let counted_in = marked.category.clone();
+            marked.follow(&counted_in, &recent, recent_face);
             let to_start = std::mem::take(cx.memory::<RecentToStart>()).0;
             let mut activated: Option<(GlyphCell, GlyphFont)> = None;
             let strip = || {
@@ -1055,46 +1071,69 @@ impl<'a> GlyphsPanel<'a> {
             }
             let face = (face_family.as_str(), face_style.as_str());
 
-            // A category the face no longer offers shows the whole font.
-            let extra = source.categories(face.0, face.1);
-            if !CATEGORIES.contains(&state.category.as_str()) && !extra.iter().any(|(id, _)| *id == state.category) {
-                state.category = CATEGORIES[0].to_owned();
+            // A category the face does not offer shows the whole font. The choice is kept for a face that offers it.
+            let groups = source.category_groups(&words, face.0, face.1);
+            let offers = |category: &str| groups.iter().flatten().any(|(id, _)| id == category);
+            let shown = if offers(&state.category) { state.category.clone() } else { CATEGORIES[0].to_owned() };
+            if shown != state.category && marked.category == state.category {
                 // Not a pick of another category: the selection goes along to the whole font.
-                marked.category.clone_from(&state.category);
+                marked.category.clone_from(&shown);
             }
-            let mut category = state.category.clone();
+            let mut preview = std::mem::take(cx.memory::<CategoryPreview>()).0;
+            let mut picked_category = None;
             let mut category_controls = |ui: &mut Ui| {
                 Text::new(words.show.clone()).show(ui);
-                let entries: Vec<Entry<String>> = CATEGORIES
-                    .iter()
-                    .map(|name| Entry::new((*name).to_owned(), words.category_name(name).to_owned()))
-                    .chain(extra.iter().map(|(id, name)| Entry::new(id.clone(), name.clone())))
-                    .collect();
-                Select::new(words.category.clone(), Bind::bound(&mut category), &entries)
+                let mut entries: Vec<Entry<String>> = Vec::new();
+                for group in groups.iter().filter(|group| !group.is_empty()) {
+                    if !entries.is_empty() {
+                        entries.push(Entry::separator());
+                    }
+                    entries.extend(group.iter().map(|(id, name)| Entry::new(id.clone(), name.clone())));
+                }
+                let edit = Select::new(words.category.clone(), Bind::given(shown.clone()), &entries)
                     .id(picker_ids.with("category"))
                     .tooltip(words.set_category.clone())
                     .sizing(Sizing::FillWidth)
                     .show(ui);
+                for event in edit.events.iter() {
+                    match event {
+                        EditEvent::Update { value, .. } => preview = Some(value.clone()),
+                        EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
+                            preview = None;
+                            picked_category = Some(after.clone());
+                        }
+                        EditEvent::Cancel { .. } => preview = None,
+                        _ => {}
+                    }
+                }
             };
             if compact {
                 Stack::new().id(picker_ids.with("category-controls")).fill_width().show(ui, |ui, _| category_controls(ui));
             } else {
                 Row::new().id(picker_ids.with("category-controls")).fill_width().show(ui, |ui, _| category_controls(ui));
             }
-            state.category = category;
+            // Only a pick is saved, also one of the entry shown in place of a category the face lacks.
+            // The host can change the face under an open list: a preview or pick the new face lacks no longer counts.
+            let preview = preview.filter(|id| offers(id));
+            let picked_category = picked_category.filter(|id| offers(id));
+            let category = preview.clone().or_else(|| picked_category.clone()).unwrap_or(shown);
+            *cx.memory::<CategoryPreview>() = CategoryPreview(preview);
+            if let Some(picked) = picked_category {
+                state.category = picked;
+            }
 
             // The recents and the selections again, for a font or a category picked in this pass.
             let recent = if font_changed { Arc::new(recent_cells(&state.recent, face)) } else { recent };
-            marked.follow(&state.category, &recent, face);
+            marked.follow(&category, &recent, face);
 
             // The grid. One revision read serves the pass: a menu cell is stamped with the revision its list was read
             // at, so a source that moves on mid-pass cannot give an old glyph id the new revision.
             let revision = source.revision();
-            let shows_recent = state.category == RECENT_CATEGORY;
+            let shows_recent = category == RECENT_CATEGORY;
             let cells = if shows_recent {
                 Arc::new(recent.iter().map(|(cell, _)| *cell).collect())
             } else {
-                category_cells(cx.memory::<CellsCache>(), source, revision, face.0, face.1, &state.category)
+                category_cells(cx.memory::<CellsCache>(), source, revision, face.0, face.1, &category)
             };
             if !shows_recent {
                 marked.follow_cells(&cells, face, revision);
@@ -1121,7 +1160,7 @@ impl<'a> GlyphsPanel<'a> {
                         .caption(CaptionPlace::None)
                         .select(SelectMode::Single)
                         .selection(Bind::bound(&mut marked.selection))
-                        .rows_stamp(list_stamp(&state.category, &recent).wrapping_add(marked.grid_turn));
+                        .rows_stamp(list_stamp(&category, &recent).wrapping_add(marked.grid_turn));
                     let marked_at = marked_at.filter(|_| reveal_cell == marked_cell);
                     if let Some(at) = marked_at.or_else(|| reveal_cell.and_then(index_of)) {
                         grid = grid.reveal(at);
