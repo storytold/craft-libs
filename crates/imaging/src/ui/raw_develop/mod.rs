@@ -19,6 +19,7 @@ pub(crate) mod controls;
 pub(crate) mod filmstrip;
 mod grid;
 mod mixer;
+mod presets;
 mod preview;
 mod save_images;
 pub(crate) mod scopes;
@@ -361,6 +362,7 @@ enum Footer {
 
 /// A change the passes ask of the workspace, applied after the dialog has been shown.
 enum Action {
+    Preset(Option<usize>),
     /// An edit of the settings from the panel or the scope's tone zones.
     Edit(Box<EditEvent<RawDevelopSettings>>),
     /// The Auto button.
@@ -416,6 +418,7 @@ enum Action {
 /// automation surface queued (`set_json_field`) is reported once, by the first pass that runs after it.
 #[derive(Pattern)]
 pub struct RawDevelopWorkspace {
+    presets: Option<presets::Chooser>,
     subject: String,
     size: PixelSize,
     target: RawTarget,
@@ -503,6 +506,7 @@ impl RawDevelopWorkspace {
         }
         let items: Arc<Vec<Option<RawDevelopSettings>>> = Arc::new(open.filmstrip.iter().map(|item| item.settings.clone()).collect());
         Self {
+            presets: None,
             subject: open.subject,
             size: open.size,
             target: open.target,
@@ -690,6 +694,9 @@ impl RawDevelopWorkspace {
     ///
     /// The raw shown before keeps its settings and demosaic in the filmstrip, and `current` is selected alone.
     pub fn show_item(&mut self, current: usize, settings: RawDevelopSettings, original: RawDevelopSettings, demosaic: Option<Demosaic>) {
+        if let Some(presets) = &mut self.presets {
+            presets.clear();
+        }
         let left = self.current;
         let items = Arc::make_mut(&mut self.items);
         if let Some(slot) = items.get_mut(left) {
@@ -1229,67 +1236,76 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let (before, floating_now) = (w.shows_before(), w.floating);
                 let (at, has_selection) = (w.hover, source.has_selection());
                 let (offers_save, save_on, progress) = (!w.save_formats.is_empty(), w.save_enabled(RawDevelopCommands::SaveImages), w.save_progress);
+                let mut chooser = w.presets.take();
                 FullWindowSide::new(words.settings.clone()).headerless().unscrolled().fill_rest().show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
-                        if offers_save && save_images::save_button(ui, &save_words, save_on) {
-                            actions.borrow_mut().push(Action::Save(RawDevelopCommands::SaveImages));
-                        }
-                        sync::settings_button(ui, &words);
-                    });
-                    if let Some(progress) = progress
-                        && save_images::progress_row(ui, progress, &save_words)
-                    {
-                        actions.borrow_mut().push(Action::StopSaving);
-                    }
-                    let mut floating = floating_now;
-                    if let Some(state) = w.scope.as_mut()
-                        && !floating_now
-                    {
-                        let region = state.settings.selected_region;
-                        let mut out = None;
-                        source.scope(before, region, at, &mut |frame| {
-                            let strip = RawScopeStrip::new(&mut *state, frame.as_ref(), Bind::given(settings.clone()))
-                                .floating(Bind::bound(&mut floating))
-                                .has_selection(has_selection)
-                                .show(ui);
-                            out = Some(strip);
+                    let mut show_settings = |ui: &mut Ui| {
+                        Row::new().show(ui, |ui, _| {
+                            if offers_save && save_images::save_button(ui, &save_words, save_on) {
+                                actions.borrow_mut().push(Action::Save(RawDevelopCommands::SaveImages));
+                            }
+                            sync::settings_button(ui, &words);
                         });
-                        // A source that shows no frame still gets its strip.
-                        let strip = out.unwrap_or_else(|| {
-                            RawScopeStrip::new(&mut *state, None, Bind::given(settings.clone()))
-                                .floating(Bind::bound(&mut floating))
-                                .has_selection(has_selection)
-                                .show(ui)
+                        if let Some(progress) = progress
+                            && save_images::progress_row(ui, progress, &save_words)
+                        {
+                            actions.borrow_mut().push(Action::StopSaving);
+                        }
+                        let mut floating = floating_now;
+                        if let Some(state) = w.scope.as_mut()
+                            && !floating_now
+                        {
+                            let region = state.settings.selected_region;
+                            let mut out = None;
+                            source.scope(before, region, at, &mut |frame| {
+                                let strip = RawScopeStrip::new(&mut *state, frame.as_ref(), Bind::given(settings.clone()))
+                                    .floating(Bind::bound(&mut floating))
+                                    .has_selection(has_selection)
+                                    .show(ui);
+                                out = Some(strip);
+                            });
+                            // A source that shows no frame still gets its strip.
+                            let strip = out.unwrap_or_else(|| {
+                                RawScopeStrip::new(&mut *state, None, Bind::given(settings.clone()))
+                                    .floating(Bind::bound(&mut floating))
+                                    .has_selection(has_selection)
+                                    .show(ui)
+                            });
+                            actions.borrow_mut().extend(strip.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
+                        }
+                        // Scroll only the controls so the docked histogram stays in view. The wheel and a trackpad scroll
+                        // them and never move a value, focused or not (photocraft#23834).
+                        let controls = Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                            with_env(
+                                ui,
+                                |set| set.wheel = Some(WheelScope::Scroll),
+                                |ui| {
+                                    let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()));
+                                    if let Some(demosaic) = demosaic {
+                                        panel = panel.demosaic(demosaic);
+                                    }
+                                    panel.show(ui)
+                                },
+                            )
                         });
-                        actions.borrow_mut().extend(strip.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
-                    }
-                    // Scroll only the controls so the docked histogram stays in view. The wheel and a trackpad scroll
-                    // them and never move a value, focused or not (photocraft#23834).
-                    let controls = Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
-                        with_env(
-                            ui,
-                            |set| set.wheel = Some(WheelScope::Scroll),
-                            |ui| {
-                                let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()));
-                                if let Some(demosaic) = demosaic {
-                                    panel = panel.demosaic(demosaic);
-                                }
-                                panel.show(ui)
-                            },
-                        )
-                    });
-                    if let Some(out) = controls.inner {
-                        let mut queued = actions.borrow_mut();
-                        queued.extend(out.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
-                        if out.auto {
-                            queued.push(Action::Auto);
+                        if let Some(out) = controls.inner {
+                            let mut queued = actions.borrow_mut();
+                            queued.extend(out.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
+                            if out.auto {
+                                queued.push(Action::Auto);
+                            }
+                            if let Some(next) = out.demosaic {
+                                queued.push(Action::Demosaic(next));
+                            }
                         }
-                        if let Some(next) = out.demosaic {
-                            queued.push(Action::Demosaic(next));
-                        }
+                        w.floating = floating;
+                    };
+                    if let Some(presets) = &mut chooser {
+                        presets.show(ui, &words, &settings, &actions, show_settings);
+                    } else {
+                        show_settings(ui);
                     }
-                    w.floating = floating;
                 });
+                w.presets = chooser;
             })
             .show(ui, |ui, cx| {
                 let mut guard = ws.borrow_mut();
@@ -1619,6 +1635,16 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             match action {
                 Action::Edit(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.name.as_str()))),
                 Action::Demosaic(demosaic) => events.extend(self.set_demosaic(demosaic)),
+                Action::Preset(index) => {
+                    let message = match self.choose_preset(&words, index) {
+                        Ok(()) => index
+                            .and_then(|i| self.presets.as_ref()?.names.get(i).cloned())
+                            .unwrap_or_else(|| words.remove_preset.as_str().to_owned()),
+                        Err(e) => e,
+                    };
+                    announce(&ctx, message, Politeness::Polite);
+                    ctx.request_repaint();
+                }
                 Action::Auto => self.run_auto(source, Arc::from(words.auto.as_str())),
                 Action::Show(index) => events.push(RawDevelopEvent::Show(index)),
                 Action::Settings(command) => self.run_settings(&ctx, command, &words),

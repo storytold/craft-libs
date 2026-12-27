@@ -562,3 +562,28 @@ fn a_tone_zone_drag_moves_exposure_from_where_it_started() {
     let moved = exposure(&host);
     assert!((moved - 3.0).abs() < 0.01, "the drag counts from the press, a rerun pass inside a frame included: {moved}");
 }
+
+#[trial]
+fn user_presets_compare_without_stacking_and_restore_the_original() {
+    let mut start = RawDevelopSettings::default();
+    start.contrast = 12.;
+    let mut w = RawDevelopWorkspace::new(RawDevelopOpen::new("Test", PixelSize::new(4, 4), RawTarget::Filter, start.clone()));
+    w.set_presets(vec!["One".into(), "Two".into(), "Broken".into()], |i, base| {
+        let mut next = base.clone();
+        match i {
+            0 => next.exposure = 1.,
+            1 => next.contrast = -7.,
+            _ => return Err("bad preset".into()),
+        }
+        Ok((next, vec![]))
+    });
+    let words = craft_imaging::ui::raw_develop::RawDevelopWords::default();
+    w.choose_preset(&words, Some(0)).unwrap();
+    assert_eq!(w.session().exposure, 1.);
+    assert!(w.choose_preset(&words, Some(2)).is_err());
+    assert_eq!(w.session().exposure, 1.);
+    w.choose_preset(&words, Some(1)).unwrap();
+    assert_eq!((w.session().exposure, w.session().contrast), (start.exposure, -7.));
+    w.choose_preset(&words, None).unwrap();
+    assert_eq!(w.session(), &start);
+}

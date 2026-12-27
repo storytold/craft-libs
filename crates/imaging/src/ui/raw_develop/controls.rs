@@ -140,7 +140,7 @@ pub(super) const GRADING_TAIL: &[Slider] = &[slider!(grade_blending: blending, 0
 const CALIBRATION: &[Slider] = &[slider!(shadow_tint, -100.0, 100.0)];
 
 /// Every table of plain rows.
-const TABLES: [&[Slider]; 9] = [LIGHT, COLOR, EFFECTS, VIGNETTE, GRAIN, CURVE_REGIONS, DETAIL, GRADING_TAIL, CALIBRATION];
+pub(super) const TABLES: [&[Slider]; 9] = [LIGHT, COLOR, EFFECTS, VIGNETTE, GRAIN, CURVE_REGIONS, DETAIL, GRADING_TAIL, CALIBRATION];
 
 /// The label word of the one row that edits the settings field `field` (its serde name, as the automation surface
 /// writes it); `None` for a field no one row edits.
