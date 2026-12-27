@@ -474,22 +474,29 @@ fn main() -> ExitCode {
     }
     let done: Vec<Mutex<Option<Done>>> = jobs.iter().map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
+    let render = || {
+        // Checked valid above, on the main thread.
+        let _ = craft_ui_gallery::registry().install_story_sets();
+        let env = root_env(&options);
+        let mut renderer = Renderer::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(job) = jobs.get(at) else { break };
+            let result = run(job, &mut renderer, &env, &options);
+            if let Ok(mut slot) = done[at].lock() {
+                *slot = Some(result);
+            }
+        }
+    };
     std::thread::scope(|scope| {
-        for _ in 0..options.threads.max(1).min(jobs.len()) {
-            scope.spawn(|| {
-                // Checked valid above, on the main thread.
-                let _ = craft_ui_gallery::registry().install_story_sets();
-                let env = root_env(&options);
-                let mut renderer = Renderer::new();
-                loop {
-                    let at = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(job) = jobs.get(at) else { break };
-                    let result = run(job, &mut renderer, &env, &options);
-                    if let Ok(mut slot) = done[at].lock() {
-                        *slot = Some(result);
-                    }
+        for started in 0..options.threads.max(1).min(jobs.len()) {
+            // The threads that did start render every story, or this one does when none did.
+            if std::thread::Builder::new().spawn_scoped(scope, render).is_err() {
+                if started == 0 {
+                    render();
                 }
-            });
+                break;
+            }
         }
     });
     let done: Vec<Option<Done>> = done.into_iter().map(|slot| slot.into_inner().ok().flatten()).collect();

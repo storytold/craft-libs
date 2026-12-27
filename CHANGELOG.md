@@ -19,6 +19,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   be reserved. `Bvh::closest_where` and `Bvh::occluded_where` pass a `WideHit` with a double-precision ray parameter
   and barycentric weights to the caller for acceptance, and let the caller count or stop the search.
 
+### craft-image-codecs: a PNG is written when no worker thread can start
+
+- `encode` and `encode_to` to PNG, `encode_rgba8` and `PngRows` compress a large image on the calling thread, and on the
+  workers that did start, when the system can't start another thread. They panicked.
+- A finished band is no longer shrunk with `shrink_to_fit`, which ends the process when there is no memory for the
+  smaller buffer. The band keeps its larger buffer. The list of finished bands grows with `try_reserve`.
+
 ### craft-cdr: fonts by script, gradient midpoints and bitmap crops
 
 - In text of version 16 and later, Hebrew and Arabic letters take the font and size that the style names for
@@ -168,6 +175,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whichever group has the focus.
 - New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
   above them, as between the bar's rows and the host's.
+
+### craft-design-lint: `thread/spawn` reports threads whose start can panic
+
+- Outside test code, `test-lint` reports calls to `std::thread::spawn` and `Scope::spawn` and uses of either as a value.
+  Both panic when the system can start no more threads. `std::thread::Builder` returns the error instead.
+  A `// thread/spawn: allow(<reason>)` marker exempts a call or a whole function.
 
 ### craft-ui-panels: a right click on an icon group's grip opens the column menu
 
@@ -3757,6 +3770,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   (with `highlighting` it still selects a range), and Alt-click do nothing, for a type target that is a whole layer.
   `alt_click_tip(false)` leaves Alt-click out of the rows' descriptions. Both keep the panel as it was unless an app
   sets them.
+- `TextStylesPanel::alt_click_keeps`, with `layer_clicks`, makes Alt-click apply the style and keep the overrides, as a
+  click does, instead of doing nothing. It is off by default.
 - `TextStylesPanel::redefine_unchanged` sets where Redefine is on offer while the text overrides nothing of its style:
   on the footer button and in the panel menu (the default, as before), in the panel menu only, or in neither.
 
