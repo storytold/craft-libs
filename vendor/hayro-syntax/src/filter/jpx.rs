@@ -128,14 +128,7 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_
     if bpc != 8 {
         // PdfCraft patch: the rescaled buffer can be larger than the 8-bit bitmap (up to 32 bits
         // per component), so bound it, with alpha, by the same output limit, before decoding.
-        let bits_per_row = (width as usize)
-            .checked_mul(usize::from(cs.num_components()))?
-            .checked_mul(usize::from(bpc))?;
-        let scaled_len = bits_per_row
-            .div_ceil(8)
-            .checked_mul(height as usize)?
-            .checked_mul(if has_alpha { 2 } else { 1 })?;
-        if scaled_len > output_limit {
+        if repacked_len(width, height, cs.num_components(), bpc, has_alpha)? > output_limit {
             return None;
         }
     }
@@ -147,7 +140,7 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_
     let mut context = hayro_jpeg2000::DecoderContext::default();
     image.decode_into(&mut bitmap, &mut context).ok()?;
 
-    let (mut data, mut alpha) = if !has_alpha {
+    let (mut data, alpha) = if !has_alpha {
         (bitmap, None)
     } else {
         // Extract the alpha channel.
@@ -167,10 +160,9 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_
     };
 
     // The decoded image is always 8-bit, so if necessary we have to rescale
-    // ourselves.
+    // ourselves. Craft patch: the alpha channel keeps its 8-bit samples (see `ImageData::alpha`).
     if bpc != 8 {
         data = scale(&data, bpc, cs.num_components(), width, height)?;
-        alpha = alpha.and_then(|alpha| scale(&alpha, bpc, cs.num_components(), width, height));
     }
 
     Some(FilterResult {
@@ -183,6 +175,15 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams, limit: usize, max_
             height,
         }),
     })
+}
+
+/// Craft patch: the bytes of a `width` x `height` image whose color samples are repacked to `bpc`
+/// bits, in rows of whole bytes, with one 8-bit alpha sample for each pixel when `has_alpha`.
+fn repacked_len(width: u32, height: u32, num_components: u8, bpc: u8, has_alpha: bool) -> Option<usize> {
+    let (width, height) = (width as usize, height as usize);
+    let bits_per_row = width.checked_mul(usize::from(num_components))?.checked_mul(usize::from(bpc))?;
+    let alpha_per_row = if has_alpha { width } else { 0 };
+    bits_per_row.div_ceil(8).checked_add(alpha_per_row)?.checked_mul(height)
 }
 
 /// PdfCraft patch: (PdfCraft #3184) whether JP2 file `data` has a palette box (`pclr`) in its
@@ -334,7 +335,7 @@ fn scale(
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_LIMIT, decode, image_area_offset, scale, without_refused_enumerated_colour};
+    use super::{MIN_LIMIT, decode, image_area_offset, repacked_len, scale, without_refused_enumerated_colour};
     use crate::bit_reader::{BitReader, bit_mask};
     use crate::object::stream::{ImageColorSpace, ImageDecodeParams};
     use alloc::vec::Vec;
@@ -644,26 +645,35 @@ mod tests {
     /// the image (there is no lower resolution to decode); with some, a small target decodes it
     /// up to 2^`levels` times smaller on each side.
     fn jp2_with_size(xsiz: u32, ysiz: u32, levels: u8) -> Vec<u8> {
+        jp2_with_components(xsiz, ysiz, levels, 1)
+    }
+
+    /// [`jp2_with_size`]'s file with `components` one-bit components. Its color specification is
+    /// sRGB, so the decoder takes the last of four as alpha.
+    fn jp2_with_components(xsiz: u32, ysiz: u32, levels: u8, components: u8) -> Vec<u8> {
         let jp2_box = |kind: &[u8], body: &[u8]| {
             let mut b = ((8 + body.len()) as u32).to_be_bytes().to_vec();
             b.extend_from_slice(kind);
             b.extend_from_slice(body);
             b
         };
-        let mut codestream = alloc::vec![0xff, 0x4f, 0xff, 0x51, 0, 41, 0, 0];
+        let mut codestream = alloc::vec![0xff, 0x4f, 0xff, 0x51, 0, 38 + 3 * components, 0, 0];
         // Xsiz, Ysiz, XOsiz, YOsiz, XTsiz, YTsiz, XTOsiz, YTOsiz: one tile spans the whole image.
         for value in [xsiz, ysiz, 0, 0, xsiz, ysiz, 0, 0] {
             codestream.extend_from_slice(&value.to_be_bytes());
         }
-        codestream.extend_from_slice(&[0, 1, 0, 1, 1]);
+        codestream.extend_from_slice(&[0, components]);
+        for _ in 0..components {
+            codestream.extend_from_slice(&[0, 1, 1]);
+        }
         // COD: Scod, LRCP order, one layer, no MCT, `levels`, 64 x 64 code blocks, 5/3 wavelet.
         codestream.extend_from_slice(&[0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, levels, 4, 4, 0, 1]);
         // QCD: no quantization, one exponent per subband (3 per level and the lowest band).
         let subbands = 3 * usize::from(levels) + 1;
         codestream.extend_from_slice(&[0xff, 0x5c, 0, (3 + subbands) as u8, 0x40]);
         codestream.extend(core::iter::repeat_n(0x40, subbands));
-        // One tile part holding an empty packet (one zero byte) per resolution level.
-        let packets = usize::from(levels) + 1;
+        // One tile part holding an empty packet (one zero byte) per resolution level and component.
+        let packets = (usize::from(levels) + 1) * usize::from(components);
         codestream.extend_from_slice(&[0xff, 0x90, 0, 10, 0, 0]);
         codestream.extend_from_slice(&((14 + packets) as u32).to_be_bytes());
         codestream.extend_from_slice(&[0, 1, 0xff, 0x93]);
@@ -671,7 +681,7 @@ mod tests {
         codestream.extend_from_slice(&[0xff, 0xd9]);
         let mut ihdr = ysiz.to_be_bytes().to_vec();
         ihdr.extend_from_slice(&xsiz.to_be_bytes());
-        ihdr.extend_from_slice(&[0, 1, 0, 7, 0, 0]);
+        ihdr.extend_from_slice(&[0, components, 0, 7, 0, 0]);
         let mut header = jp2_box(b"ihdr", &ihdr);
         header.extend(jp2_box(b"colr", &[1, 0, 0, 0, 0, 0, 16]));
         let mut out = alloc::vec![0, 0, 0, 12, b'j', b'P', b' ', b' ', 0x0d, 0x0a, 0x87, 0x0a];
@@ -745,6 +755,39 @@ mod tests {
         assert_eq!(at_16_bits(side), None);
         #[cfg(feature = "std")]
         assert_eq!(super::DECODES.get(), 1, "only the small image reaches the decoder");
+    }
+
+    #[test]
+    fn repacked_samples_are_counted_with_one_alpha_byte_per_pixel() {
+        assert_eq!(repacked_len(4, 3, 3, 16, false), Some(72));
+        assert_eq!(repacked_len(4, 3, 3, 16, true), Some(72 + 12));
+        // A row of nine 1-bit samples takes two bytes.
+        assert_eq!(repacked_len(3, 5, 3, 1, true), Some(10 + 15));
+        assert_eq!(repacked_len(u32::MAX, u32::MAX, 4, 32, true), None);
+    }
+
+    /// The color samples of an RGB image with alpha are repacked to the depth in the dictionary,
+    /// and its alpha stays at 8 bits, which is what the interpreter reads for `/SMaskInData 1`.
+    /// The color samples of the larger image fit the output limit, but not with its alpha.
+    #[test]
+    fn alpha_keeps_eight_bit_samples_at_every_depth() {
+        let decoded = |width: u32, height: u32, bpc| {
+            let params = ImageDecodeParams { width, height, bpc: Some(bpc), num_components: Some(3), ..ImageDecodeParams::default() };
+            let result = decode(&jp2_with_components(width, height, 0, 4), &params, 0, 1 << 28)?;
+            Some((result.data.len(), result.image_data?.alpha?))
+        };
+        #[cfg(feature = "std")]
+        super::DECODES.set(0);
+        let (len, alpha) = decoded(4, 3, 8).unwrap();
+        assert_eq!((len, alpha.len()), (36, 12));
+        assert_eq!(decoded(4, 3, 1), Some((6, alpha.clone())));
+        assert_eq!(decoded(4, 3, 16), Some((72, alpha)));
+        let side = 3200;
+        let pixels = side as usize * side as usize;
+        assert!(pixels * 6 <= MIN_LIMIT && pixels * 7 > MIN_LIMIT);
+        assert_eq!(decoded(side, side, 16), None);
+        #[cfg(feature = "std")]
+        assert_eq!(super::DECODES.get(), 3, "only the small images reach the decoder");
     }
 
     /// The size check uses the full-resolution size, not the target's. With four decomposition
