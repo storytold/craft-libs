@@ -36,18 +36,37 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Styles (`LIST stlt`, versions 7 to 15) that objects name | the fill and outline of an object that has none of its own |
 | Bitmaps from version 6 (object type 5 and the `bmp ` chunk it names): RGB, CMYK, grayscale, 1-bit, indexed and L\*a\*b\* pixels, and the transparency mask | images: the pixels from the top row down (1-bit pixels as stored, one bit each), the mask as alpha, the box the object places them in, its transform, and the object's fill and outline; on a 1-bit bitmap the outline's color shows the black pixels and the fill the white ones. From version 9 the outline a bitmap is cropped to is a path in the space of its pixels, and the pixels outside it are kept. A bitmap that several objects show is read once |
 | Artistic and paragraph text of versions 7 to 15 (`txsm`), with the fonts (`font`) and the font, size and alignment each paragraph's style gives | text from a point, or in a frame of its width and height; paragraphs with their alignment; runs of characters with their font name, size, weight, italic, fill and outline |
+| Artistic and paragraph text of version 16 and later (`txsm`, whose paragraph and character styles are JSON texts) | the same text, from the font, size, weight, italic, fill and outline of each character's style entry over its paragraph's, the paragraph's alignment, and its line spacing as a fraction of the font's line height (`Paragraph::line_spacing`) |
+| Text set along a path, from version 7, with the link (`lnkt`) that names the path | the text, with the path as its object places it, how far along it and from it the text lies, and whether that place is the text's start or its middle (`Text::on_path`) |
 
 In text, a byte reads in the code page of its font's character set, and a carriage return becomes
 a line break. The symbol set (2) reads its bytes from 0x80 as the private-use characters U+F080 to
 U+F0FF. The multibyte sets (Japanese, Korean and Chinese) are not decoded: their bytes from 0x80
 read as Windows-1252, with the unsupported-objects warning, also in a font name before version 12.
-A size that is not above 0, in a character style or a paragraph style, is damage. Paragraph spacing
-and the case (all capitals, small capitals) are not read and not reported. Tabs, bullets,
-hyphenation, drop caps, indents, underlines, overlines, strikethrough, superscript and subscript
-are not read and are reported with the unsupported-objects warning. Text set along a path is read
-as straight text, and characters that their style turns or shifts are read in place, with the
-unsupported-objects warning; a text object whose list holds no `txsm` chunk is left out with that
-warning.
+In versions 7 to 15, a size that is not above 0 in a character or paragraph style is damage.
+Paragraph spacing and the case (all capitals, small capitals) are not read or reported in those
+versions. Tabs, bullets, hyphenation, drop caps, indents, underlines, overlines, strikethrough,
+superscript and subscript are not read and give the unsupported-objects warning. Characters that
+their style turns or shifts are read in place with that warning. A text object whose list holds
+no `txsm` chunk is left out with the same warning.
+
+Text set along a path keeps the matrix it has without the path, and an application that does not use
+`Text::on_path` draws it straight. The reader leaves `on_path` empty, with the unsupported-objects
+warning, when it does not find or cannot read the path, and when the path is placed as one point or
+past what a number holds. The same warning comes with an `on_path` whose place is not certain: on a rectangle, a polygon, an arc or a path of several parts, for text that is
+centered, aligned right or justified, and for fields that hold values no sample file shows.
+
+The scale of a paragraph text's transform sizes its frame without stretching the letters. A scale
+that flattens a side stays in the matrix.
+
+In text of version 16 and later, spacing between characters and words, indents, bullets, drop caps,
+hyphenation, tab characters, dashed text outlines, underlines, shifted or turned characters and colors
+with a palette or a tint are not read and give the unsupported-objects warning. A color in a model
+that is not read shows black with the unknown-colors warning. Text in more than one frame
+or with a nonzero value after its paragraphs is left out and counted. A size that is not above 0 is
+passed over. The reader returns percentage line spacing as a fraction (1.0 is 100 %). The
+application applies it to the line height of the run's font. The fonts named for East Asian and
+right-to-left text are not read.
 
 The midpoint of a fountain fill is given and not applied to its stops. Conical and square fountain
 fills, fills that sweep the hue, radial fills whose axes are not square to each other, and fountain
@@ -73,7 +92,7 @@ The reader looks up an arrowhead only for a shape with an outline and an open su
 does not hold it, the shape is read without it, with the arrowheads warning. The `.cdr` writer
 refuses a drawing with arrowheads, and the `.cmx` writer leaves them out and reports it.
 
-Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
+Text before version 7, bitmaps before version 6 and in other color models,
 linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, fountain
 fills before version 13, PostScript fills, pattern and texture fills before version 6, lenses,
 transparency other than uniform transparency of version 7 and later and the linear graded

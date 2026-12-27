@@ -25,7 +25,8 @@ pub struct Limits {
     /// after it. Past them a curve or an arrowhead is left out, with the [`Warning::TooDeep`]
     /// warning. The objects and curve segments the reader measures to place linked groups are
     /// counted apart, up to the same number; past it a linked group's matrix is not applied, with a
-    /// warning.
+    /// warning. So are the points of the paths text is set along, each path once; past them the text
+    /// is straight, with a warning.
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub coordinates: usize,
@@ -72,6 +73,8 @@ pub struct Limits {
     pub fountain_stops: usize,
     /// Paragraphs, characters and character styles of all text together, counted before they are
     /// read, a text's counted again for every container that names the clipped group holding it.
+    /// From version 16, each JSON text counts one plus one for each KiB, and a text left out
+    /// counts what was read of it.
     /// A record that is parsed again instead of reused is also charged its frames, from the second
     /// time on. Past them a text object is left out, with a warning.
     pub text: usize,
@@ -141,6 +144,8 @@ pub(crate) struct Budget {
     fountain_stops: usize,
     text: usize,
     measured: usize,
+    /// The points of the paths text is set along, which `coordinates` doesn't count.
+    text_paths: usize,
     /// A request for coordinates was refused since [`Budget::coordinates_refused`] last asked.
     refused: bool,
 }
@@ -160,6 +165,7 @@ impl Budget {
             fountain_stops: 0,
             text: 0,
             measured: 0,
+            text_paths: 0,
             refused: false,
         }
     }
@@ -254,6 +260,13 @@ impl Budget {
                 false
             }
         }
+    }
+
+    /// Makes [`Budget::take_coordinates`] count the points of a path text is set along, until the
+    /// next call makes it count the drawing's shapes again. The path's own object counts its points
+    /// among those, so reading it for its text leaves the shapes as many as before.
+    pub(crate) fn swap_text_paths(&mut self) {
+        std::mem::swap(&mut self.coordinates, &mut self.text_paths);
     }
 
     /// `n` more objects or curve segments measured to place linked groups, or `false` past the

@@ -3,7 +3,7 @@
 //! packages of versions 14 on with their data streams, then pages, layers, guidelines, groups,
 //! curves, rectangles, ellipses, arcs and polygons with uniform fills and outlines, arrowheads from
 //! version 3, pattern (vector ones included) and texture fills and bitmaps from version 6 with their transparency masks,
-//! linear and radial fountain fills from version 13, and the artistic and paragraph text of versions 7 to 15. It also reads `.cmx` exchange files with
+//! linear and radial fountain fills from version 13, and the artistic and paragraph text of versions 7 and later. It also reads `.cmx` exchange files with
 //! 32-bit coordinates ([`read_cmx`]): their pages, layers, groups and curves with uniform fills,
 //! outlines and arrowheads. [`preview()`] gives the picture a `.cdr` file keeps of its drawing,
 //! without reading the drawing.
@@ -29,6 +29,7 @@ mod crop;
 mod fountain;
 mod geometry;
 mod inline;
+mod json;
 mod layout;
 mod limits;
 mod linked;
@@ -43,6 +44,7 @@ pub mod synth;
 #[cfg(any(test, feature = "synth"))]
 pub mod synth_cmx;
 mod text;
+mod text16;
 mod tiles;
 mod wl;
 mod write;
