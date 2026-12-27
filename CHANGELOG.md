@@ -1301,6 +1301,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   the account handle for them. A portable folder that is a link to the platform's suite folder is that folder.
 - An account list or a session file that grows past its size limit while it is read is refused.
 
+### craft-draw: the Curvature Pen's Alt works on finished paths
+
+- An Alt click on an anchor of a finished path toggles it between smooth and corner, as a double-click does, and an Alt
+  drag moves it as a corner. An app that maps `PathEdit::MoveCurvature` to a command of its own must read its new
+  `corner` field, or the anchor stays smooth on release. `PathEdit::move_curvature_corner` makes one.
+
 ### craft-imaging: the Magnetic Lasso drags the selection it is pressed in
 
 - With no outline open, a plain New press inside the selection drags it as the Lasso's does, and a click there is a zero
