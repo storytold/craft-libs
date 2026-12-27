@@ -151,6 +151,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `RenderError` has the new variants `BadRayTraceOption` and `Canceled`, and `Limits` the new field `max_ray_work`.
 - The rasterizer's output is unchanged.
 
+### craft-mesh-ops: a tree can be stored and read back
+
+- `Bvh::write_to` writes a tree to a stream, and `Bvh::read_for` reads it back for the same mesh, so an app can keep it
+  with its files.
+- `Bvh::write_to` can write a tree with no triangles or only part of a mesh. `Bvh::read_for` refuses those trees and
+  requires every triangle that `Bvh::new` keeps for the given mesh to appear exactly once, inside the tree's boxes.
+  `Bvh::stored_len` gives the number of bytes.
+- `Bvh::depth` gives the number of levels of a tree, or `None` for a tree without triangles.
+- Ray casts are faster and find the same hits. A triangle that `f32` arithmetic shows to be missed skips the `f64` test.
+  A box whose interval ends behind the origin skips the subnormal retry in `f64`.
+- `Bvh::nearest` is faster. Certified `f32` bounds leave out most triangles before the `f64`
+  test. Boxes are now ordered by a distance computed in `f32`, or in `f64` when that overflows. When several triangles
+  are exactly as near, the index and weights can come from another one of them than before. The same holds for a query
+  that finds more than `MAX_NEAREST_CONTENDERS` triangles too close to tell apart in `f64`, where the distance can change
+  within that rounding.
+
 ### craft-mesh-ops: a tree over loose triangles
 
 - `Bvh::try_from_triangles` builds a tree without a `Mesh` and returns `GeomError::OutOfMemory` when memory for it cannot
