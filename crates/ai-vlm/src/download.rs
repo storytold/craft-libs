@@ -16,6 +16,11 @@
 //! `.craft-ai-vlm-part.{name}.{pid}.{attempt}.part` temporary file in the folder, whatever
 //! manifest entry it belonged to, because the lock guarantees no live install owns any of them;
 //! a listing or removal error is ignored, so a leftover may stay.
+//!
+//! The lock file honours the creating process's umask. Targets that are neither Unix nor Windows
+//! have no atomic no-follow open, so they refuse an existing lock file with an `Unsupported`
+//! error: a first install there can create the lock, but later installs cannot reuse it and a
+//! readiness check reports the folder as `Incomplete` rather than corrupt.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -225,8 +230,10 @@ fn open_lock_for_lock(dir: &Path) -> Result<std::fs::File, DownloadError> {
 
 /// Open an existing lock file without following a symlink substituted after the create attempt:
 /// on unix `O_NOFOLLOW` refuses it atomically and on Windows `FILE_FLAG_OPEN_REPARSE_POINT`
-/// opens the entry itself, whose reparse-point attribute is then refused; other platforms check
-/// the path before the open.
+/// opens the entry itself, whose reparse-point attribute is then refused. Targets with neither
+/// have no atomic no-follow open, so they refuse an existing lock file (an `Unsupported` error,
+/// not a corrupt model): the first install there can create the lock, but reusing it is not
+/// supported.
 fn open_existing_lock(path: &Path) -> Result<std::fs::File, DownloadError> {
     #[cfg(unix)]
     {
@@ -264,8 +271,20 @@ fn open_existing_lock(path: &Path) -> Result<std::fs::File, DownloadError> {
     {
         // No atomic no-follow open exists on this platform, so an existing lock file is refused
         // rather than opened through a path a substitution could have changed after a check.
-        Err(DownloadError::UnsafeDestination(format!("{} (this platform cannot open a lock file without following links)", path.display())))
+        // The error is `Unsupported`, not `UnsafeDestination`, so a readiness check reports the
+        // folder as `Incomplete` (a limitation of the platform) rather than corrupt model data.
+        Err(unsupported_lock_reuse(path))
     }
+}
+
+/// The error for an existing lock file on a target with no atomic no-follow open.
+#[cfg(not(any(unix, windows)))]
+fn unsupported_lock_reuse(path: &Path) -> DownloadError {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        format!("{}: this platform cannot reuse an existing lock file without following links", path.display()),
+    )
+    .into()
 }
 
 impl DirectoryLock {
@@ -339,7 +358,7 @@ fn open_lock_read_only(dir: &Path) -> Result<std::fs::File, DownloadError> {
     #[cfg(not(any(unix, windows)))]
     {
         // Fail closed: without an atomic no-follow open this branch would race a substitution.
-        Err(DownloadError::UnsafeDestination(format!("{} (this platform cannot open a lock file without following links)", path.display())))
+        Err(unsupported_lock_reuse(&path))
     }
 }
 

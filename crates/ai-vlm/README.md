@@ -54,8 +54,10 @@ assert!(answer.contains("Pens"));
   verifies size and digest, then renames. Temporary files live in the installer's own hidden
   `.craft-ai-vlm-part.{name}.{pid}.{attempt}.part` namespace; the next install attempts (best
   effort — listing or removal errors are ignored) to reclaim any file in that namespace,
-  whatever manifest entry it belonged to, and leaves every other name alone. No weights are
-  committed.
+  whatever manifest entry it belonged to, and leaves every other name alone. The lock file
+  honours the creating process's umask; on targets with no atomic no-follow open an existing
+  lock file is refused (`Unsupported`), so later installs there cannot reuse it and the folder
+  reads as incomplete. No weights are committed.
 - `TABLE_PROMPT` asks for one JSON object (`headerDetected`, rectangular `rows`); `MATH_PROMPT`
   asks for one LaTeX expression. Both instruct "no prose, no markdown".
 
