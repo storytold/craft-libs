@@ -2958,6 +2958,25 @@ fn joining_turns_keeps_pins_at_the_far_ends() {
 }
 
 #[test]
+fn joining_turns_keeps_both_edges_of_a_loop() {
+    let points = [Point::ZERO, Point::new(1.0, 0.0)];
+    let ends = [[0, 1], [1, 0]];
+    let mut edges = Vec::from(ends.map(|pair| turn_edge(&points, pair, 0)));
+    edges[1].segs[0] = Seg { c: CubicBez::new(points[1], (1.0, 1.0), (0.0, 1.0), points[0]), line: false };
+    map::join_turns(&mut edges, &points, &[], 0.1, 0.1);
+    assert_eq!(edges.iter().map(|e| e.ends).collect::<Vec<_>>(), ends);
+}
+
+#[test]
+fn follows_checks_an_extreme_between_samples() {
+    // The cubic reaches x = 400/9 at t = 1/3.
+    let cubic = [Seg { c: CubicBez::new(Point::ZERO, (100.0, 0.0), Point::ZERO, Point::ZERO), line: false }];
+    let line_to = |x| [Seg::line(Point::ZERO, Point::new(x, 0.0))];
+    assert!(!map::follows(&cubic, &line_to(44.0), 0.1));
+    assert!(map::follows(&cubic, &line_to(45.0), 0.1));
+}
+
+#[test]
 fn an_open_curve_that_turns_around_inside_a_shape_cuts_it() {
     let curves = [
         [(10.0, 90.0), (90.0, 10.0), (50.0, 40.0), (30.0, 45.0)],
@@ -2967,6 +2986,12 @@ fn an_open_curve_that_turns_around_inside_a_shape_cuts_it() {
         [(10.0, 90.0), (90.0, 10.0), (50.0, 40.0), (20.0, 35.5)],
         [(10.0, 90.0), (90.0, 10.0), (50.0, 40.0), (30.0, 46.0)],
     ];
+    let inputs = [rect(40.0, 10.0, 60.0, 90.0, 0), curve(curves[0], 1)];
+    let divided = crate::pathfinder_with(crate::PathfinderOp::Divide, &inputs, 1e-5);
+    assert_eq!(divided.len(), 2);
+    let total_area: f64 = divided.iter().map(|p| p.path.to_bezpath().area().abs()).sum();
+    assert!((total_area - 1600.0).abs() < 0.1, "{total_area}");
+
     let turns = [
         Affine::IDENTITY,
         Affine::FLIP_X,

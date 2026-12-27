@@ -408,8 +408,8 @@ fn sweep_graph(
         between.entry(key).or_default().push(edges.len());
         edges.push(Edge { segs, ends, sources, pinned });
     }
-    // Pinning can move a copy by up to a stub. Honor finer precision down to the sweep tolerance.
-    join_turns(&mut edges, &points, inputs, stub_y, stub_x.min(precision).max(tol));
+    // Honor finer precision down to stub_y (4 * eps), the most the sweep moves a point.
+    join_turns(&mut edges, &points, inputs, stub_y, stub_x.min(precision).max(stub_y));
     Some((points, edges))
 }
 
@@ -514,8 +514,8 @@ fn same_course(a: &[Seg], b: &[Seg], apart: f64) -> bool {
     follows(a, b, apart) && follows(b, a, apart)
 }
 
-/// Are the interior samples and end of each segment in `a` within `apart` of `b`?
-fn follows(a: &[Seg], b: &[Seg], apart: f64) -> bool {
+/// Checks the eighths, end, and x and y extremes of each segment in `a` against `b` within `apart`.
+pub(super) fn follows(a: &[Seg], b: &[Seg], apart: f64) -> bool {
     /// How many stretches the measured points divide a segment into.
     const STRETCHES: u32 = 8;
     let near = |p: Point| {
@@ -524,7 +524,10 @@ fn follows(a: &[Seg], b: &[Seg], apart: f64) -> bool {
             hull.inflate(apart, apart).contains(p) && kurbo::ParamCurveNearest::nearest(&s.c, p, 1e-9).distance_sq <= apart * apart
         })
     };
-    a.iter().all(|s| (1..=STRETCHES).all(|k| near(s.c.eval(f64::from(k) / f64::from(STRETCHES)))))
+    a.iter().all(|s| {
+        let samples = (1..=STRETCHES).map(|k| f64::from(k) / f64::from(STRETCHES));
+        samples.chain(kurbo::ParamCurveExtrema::extrema(&s.c)).all(|t| near(s.c.eval(t)))
+    })
 }
 
 impl Map {
