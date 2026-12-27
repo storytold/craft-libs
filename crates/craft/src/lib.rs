@@ -83,6 +83,8 @@ pub use craft_crs as crs;
 pub use craft_crw as crw;
 #[cfg(feature = "csv")]
 pub use craft_csv as csv;
+#[cfg(feature = "cutout")]
+pub use craft_cutout as cutout;
 #[cfg(feature = "dav")]
 pub use craft_dav as dav;
 #[cfg(feature = "dds")]
@@ -283,8 +285,12 @@ pub use craft_machine as machine;
 pub use craft_macho as macho;
 #[cfg(feature = "markdown")]
 pub use craft_markdown as markdown;
+#[cfg(feature = "material-document")]
+pub use craft_material_document as material_document;
 #[cfg(feature = "material-graph")]
 pub use craft_material_graph as material_graph;
+#[cfg(feature = "material-nodes")]
+pub use craft_material_nodes as material_nodes;
 #[cfg(feature = "material-source")]
 pub use craft_material_source as material_source;
 #[cfg(feature = "materialx")]
