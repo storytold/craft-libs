@@ -321,7 +321,9 @@ pub struct Text {
     /// Places the text, as [`Shape::matrix`] places a shape. Paragraph text's holds no scale: the
     /// file's scales the frame and not the letters, and is in `frame` (R114).
     pub matrix: Matrix,
-    /// The path the text is set along. `matrix` places the text as it is without the path.
+    /// The path the text is set along. `matrix` places the text as it is without the path. The read
+    /// gives no warning for a path it is sure of, so an application that draws the text straight
+    /// reports it.
     pub on_path: Option<TextPath>,
     pub paragraphs: Vec<Paragraph>,
     /// 1 opaque, 0 clear.

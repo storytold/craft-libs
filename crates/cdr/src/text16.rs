@@ -25,6 +25,8 @@ const FRAMES_AT: usize = 0x29;
 /// Most bytes (or UTF-16 units, in version 16) of one JSON text, and most values it may hold.
 const MAX_JSON: usize = 1 << 20;
 const MAX_NODES: usize = 1 << 16;
+/// Most bytes read from a style's number or color text.
+const MAX_STYLE_TEXT: usize = 256;
 /// The smallest paragraph (R108): a style of `{}`, three counts, the path byte.
 const MIN_PARAGRAPH: usize = 4 + 2 + 4 + 4 + 4 + 1;
 /// The smallest style entry (R109): the u16 count, two u16 flags, a JSON length and `{}`.
@@ -112,7 +114,11 @@ impl Count {
 }
 
 fn num(v: Option<&Value>) -> Option<f64> {
-    v?.as_str()?.trim().parse::<f64>().ok().filter(|n| n.is_finite())
+    let text = v?.as_str()?;
+    if text.len() > MAX_STYLE_TEXT {
+        return None;
+    }
+    text.trim().parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
 fn nonzero(v: Option<&Value>) -> bool {
@@ -296,6 +302,9 @@ fn css_weight(w: f64) -> u16 {
 /// A color written `MODEL,PALETTE,values...,tint,id` (R111), with whether its palette is the user's
 /// and its tint 100.
 fn color(text: &str) -> Option<(Color, bool)> {
+    if text.len() > MAX_STYLE_TEXT {
+        return None;
+    }
     let mut parts = text.split(',');
     let model = parts.next()?;
     let palette = parts.next()?;
@@ -405,6 +414,20 @@ mod tests {
         assert_eq!(color("CMYK,USER,0,0,0,100,50,x").map(|c| c.1), Some(false));
         for bad in ["", "RGB255", "LAB,USER,1,2,3,100", "RGB255,USER,1,2", "RGB255,USER,a,2,3,100"] {
             assert_eq!(color(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn paragraph_style_limits_number_and_color_text() {
+        let entry = Value::Obj(Vec::new());
+        for (padding, reads) in [(" ".repeat(MAX_STYLE_TEXT), false), (String::new(), true)] {
+            let style = format!(
+                r#"{{"character":{{"latin":{{"size":"{padding}1000"}},"fill":{{"type":"1","primaryColor":"RGB255,USER,{padding}255,0,0,100,x"}}}}}}"#
+            );
+            let style = json::parse(&style, MAX_NODES).unwrap();
+            let look = look(&style, &entry);
+            assert_eq!(look.size.is_some(), reads);
+            assert_eq!(look.unknown_color, !reads);
         }
     }
 
