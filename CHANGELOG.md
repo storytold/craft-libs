@@ -7,16 +7,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-control: an app's CLI starts the closed app from inside a Flatpak
 
 - `agents::launcher` starts the app through `flatpak-spawn --host flatpak run` when the app file is beside the CLI in a
-  Flatpak's `/app`, using the CLI's architecture and branch when available. It names the user's or the system's
-  installation when the CLI's path looks like one of them. For another installation, Flatpak looks for the app. If it
-  finds a different copy than the CLI's in any of these cases, the call returns an error asking the caller to open the
-  app by hand. An agent's call used to fail with "this install can't start it from here".
+  Flatpak's `/app`, using the CLI's architecture and branch. It names the user's or the system's installation when the
+  CLI's path looks like one of them. For another installation, Flatpak looks for the app. If it finds a different copy
+  than the CLI's in any of these cases, the call returns an error asking the caller to open the app by hand. An agent's
+  call used to fail with "this install can't start it from here".
 - The package needs `--talk-name=org.freedesktop.Flatpak`, which the shared updater needs too. Without it, without
   `flatpak-spawn`, or when the host doesn't have the app, the call's error gives the reason.
   The CLI and app run in separate sandboxes, so the package also needs `--share=network` for the CLI to reach the app's
   loopback port.
 - A CLI on the host that inherited `FLATPAK_ID` from the program that started it now starts the app beside it.
   It used to start nothing.
+
+### craft-ipc: looking for running and installed apps never waits for a named pipe
+
+- On Unix, a named pipe in place of an instance record made `Discovery::scan` and `Discovery::publish` wait until another
+  program opened it. They remove it now without reading it, once they hold the instance's lock.
+- A named pipe in place of the launcher's `installed.json` is skipped when an app looks for another one to start.
+- An instance record or an `installed.json` of more than 4 MiB is not read. `Discovery::publish` returns
+  `LinkError::Invalid` for such a record.
 
 ### craft-update: a named pipe in place of one of its files is not waited for
 
@@ -157,6 +165,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `RenderError` has the new variants `BadRayTraceOption` and `Canceled`, and `Limits` the new field `max_ray_work`.
 - The rasterizer's output is unchanged.
 
+### craft-mesh-ops: a tree can be stored and read back
+
+- `Bvh::write_to` writes a tree to a stream, and `Bvh::read_for` reads it back for the same mesh, so an app can keep it
+  with its files.
+- `Bvh::write_to` can write a tree with no triangles or only part of a mesh. `Bvh::read_for` refuses those trees and
+  requires every triangle that `Bvh::new` keeps for the given mesh to appear exactly once, inside the tree's boxes.
+  `Bvh::stored_len` gives the number of bytes.
+- `Bvh::depth` gives the number of levels of a tree, or `None` for a tree without triangles.
+- Ray casts are faster and find the same hits. A triangle that `f32` arithmetic shows to be missed skips the `f64` test.
+  A box whose interval ends behind the origin skips the subnormal retry in `f64`.
+- `Bvh::nearest` is faster. Certified `f32` bounds leave out most triangles before the `f64`
+  test. Boxes are now ordered by a distance computed in `f32`, or in `f64` when that overflows. When several triangles
+  are exactly as near, the index and weights can come from another one of them than before. The same holds for a query
+  that finds more than `MAX_NEAREST_CONTENDERS` triangles too close to tell apart in `f64`, where the distance can change
+  within that rounding.
+
 ### craft-mesh-ops: a tree over loose triangles
 
 - `Bvh::try_from_triangles` builds a tree without a `Mesh` and returns `GeomError::OutOfMemory` when memory for it cannot
@@ -259,6 +283,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   lister leaves it out. It stayed until the file changed.
 - The `system` feature depends on `notify`, and on macOS on `craft-appkit`, whose new `fonts` module has
   `available_font_files` and `observe_font_changes`. `craft-font-os-windows` has `watch_font_changes`.
+
+### craft-font-info: the numeric Windows IDs of languages convert to tags and back
+
+- `authored_names::windows_language` gives the language tag of a numeric Windows ID in a naming table, and
+  `authored_names::windows_language_id` gives the ID of a tag. Both use the list that `write_name_table` and
+  `write_name_records` write with, so a name read by its ID goes back under the same ID.
 
 ### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 

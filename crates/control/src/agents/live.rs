@@ -418,10 +418,12 @@ fn read_token(path: &Path) -> Result<String, String> {
 /// Flatpak app to start.
 ///
 /// A CLI with an app file beside it in a Flatpak's `/app` starts that Flatpak through the host
-/// (`flatpak-spawn --host flatpak run`), using the CLI's architecture and branch when available.
+/// (`flatpak-spawn --host flatpak run`), using the CLI's architecture and branch.
 /// It names the user's or the system's installation when the CLI's path looks like one of them. For
 /// another installation, Flatpak looks for the app. If it finds a different copy than the CLI's in
-/// any of these cases, the call returns an error asking the caller to open the app by hand.
+/// any of these cases, the call returns an error asking the caller to open the app by hand. That
+/// check comes just before the start: a sandbox can't see the name of another installation, so a
+/// copy the user installs between the two is the one that starts.
 ///
 /// The launcher gives the host up to 10 seconds to find the app. A missing `flatpak-spawn`, a
 /// package without `--talk-name=org.freedesktop.Flatpak`, and a removed app are errors that give
@@ -434,7 +436,7 @@ pub fn launcher(cli: &Path, exe: &str) -> Option<LaunchFn> {
     let resolved = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let install = Install {
         platform: Platform::current(),
-        flatpak_info: flatpak_info(),
+        flatpak_info: if cfg!(target_os = "linux") { flatpak_info(Path::new(FLATPAK_INFO)) } else { None },
         appimage: env("APPIMAGE"),
         appdir: env("APPDIR").map(|d| resolved(Path::new(&d)).into_os_string()),
         system_root: env("SystemRoot"),
@@ -460,8 +462,10 @@ fn start(launch: &Launch, check_timeout: Duration, start_wait: Duration) -> Resu
     }
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     detach(&mut c);
-    let ended = reap(c.spawn().map_err(|e| e.to_string())?);
-    if host_check.is_some() { started_on_host(&ended, start_wait) } else { Ok(()) }
+    let mut child = c.spawn().map_err(|e| e.to_string())?;
+    let started = if host_check.is_some() { started_on_host(&mut child, start_wait) } else { Ok(()) };
+    reap(child);
+    started
 }
 
 /// How long the host gets to answer whether it has the Flatpak. With [`LAUNCH_TIMEOUT`] and
@@ -502,13 +506,8 @@ fn ask_host(mut asked: std::process::Command, timeout: Duration) -> Result<Strin
     let answered = reader.map_err(failed).and_then(|_| {
         let late = || format!("Flatpak on the host didn't answer within {} s. Open it yourself, then try again.", timeout.as_secs());
         let text = answer.recv_timeout(timeout).map_err(|_| late())?;
-        loop {
-            match child.try_wait().map_err(failed)? {
-                Some(status) => return Ok((status, text)),
-                None if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(5)),
-                None => return Err(late()),
-            }
-        }
+        let status = ended_within(&mut child, started, timeout).map_err(failed)?.ok_or_else(late)?;
+        Ok((status, text))
     });
     if answered.is_err() {
         let _ = child.kill();
@@ -519,14 +518,26 @@ fn ask_host(mut asked: std::process::Command, timeout: Duration) -> Result<Strin
     if status.success() { Ok(text) } else { Err(host_refusal(&text, &status.to_string())) }
 }
 
-/// An error when the start through the host whose exit `ended` gives failed within `wait`. One
-/// that still runs, or that ended without a failure (a running app took over), has started. The
-/// error has the exit status only: the app's output is not read, since the app outlives the CLI
-/// and would then write to a closed pipe.
-fn started_on_host(ended: &std::sync::mpsc::Receiver<std::process::ExitStatus>, wait: Duration) -> Result<(), String> {
-    match ended.recv_timeout(wait) {
-        Ok(status) if !status.success() => Err(format!("Flatpak on the host ended at once ({status}). Open it yourself, then try again.")),
-        _ => Ok(()),
+/// The exit status of `child`, or `None` when it still runs `timeout` after `started`. It asks on
+/// the calling thread, so the answer never depends on whether another thread could start.
+fn ended_within(child: &mut std::process::Child, started: Instant, timeout: Duration) -> std::io::Result<Option<std::process::ExitStatus>> {
+    loop {
+        match child.try_wait()? {
+            None if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(5)),
+            ended => return Ok(ended),
+        }
+    }
+}
+
+/// An error when `child`, the start through the host, failed within `wait`, or can't be watched.
+/// One that still runs, or that ended without a failure (a running app took over), has started.
+/// The error has the exit status only: the app's output is not read, since the app outlives the
+/// CLI and would then write to a closed pipe.
+fn started_on_host(child: &mut std::process::Child, wait: Duration) -> Result<(), String> {
+    match ended_within(child, Instant::now(), wait) {
+        Ok(Some(status)) if !status.success() => Err(format!("Flatpak on the host ended at once ({status}). Open it yourself, then try again.")),
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("flatpak-spawn: {e}")),
     }
 }
 
@@ -550,14 +561,12 @@ const FLATPAK_INFO: &str = "/.flatpak-info";
 /// The largest [`FLATPAK_INFO`] read; it is a few kilobytes.
 const MAX_FLATPAK_INFO: u64 = 1 << 20;
 
-/// The text of [`FLATPAK_INFO`]; `None` outside a Flatpak. One that can't be read, or is larger
-/// than [`MAX_FLATPAK_INFO`], is empty text: a Flatpak that names no app.
-fn flatpak_info() -> Option<String> {
+/// The text of the file at `path` ([`FLATPAK_INFO`]); `None` when there is none, outside a Flatpak.
+/// One that can't be read, or is larger than [`MAX_FLATPAK_INFO`], is empty text: a Flatpak that
+/// names no app.
+fn flatpak_info(path: &Path) -> Option<String> {
     use std::io::Read;
-    if !cfg!(target_os = "linux") {
-        return None;
-    }
-    let file = match std::fs::File::open(FLATPAK_INFO) {
+    let file = match std::fs::File::open(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         file => file,
     };
@@ -608,22 +617,28 @@ fn unescaped(value: &str) -> Option<String> {
 }
 
 /// Starts the Flatpak that `info` (the text of [`FLATPAK_INFO`]) describes through the host, on the
-/// installation it runs from, with its architecture and branch when `info` has them. An installation
-/// whose path looks like neither the user's nor the system's has no name here: Flatpak looks for the
-/// app. The path of another installation can look like the user's too, so
-/// [`HostCheck::same_install`] always checks that Flatpak finds this copy. `None` when `info` doesn't
-/// name an app and its path, or a name in it isn't one Flatpak allows.
+/// installation it runs from, with its architecture and branch. An installation whose path looks like
+/// neither the user's nor the system's has no name here: Flatpak looks for the app. The path of
+/// another installation can look like the user's too, so [`HostCheck::same_install`] always checks
+/// that Flatpak finds this copy. `None` when `info` doesn't name an app and the path of its deployed
+/// files, or a name in it isn't one Flatpak allows.
 fn flatpak_launch(info: &str) -> Option<Launch> {
     let id = key_file_value(info, "Application", "name").filter(|id| is_flatpak_id(id))?;
-    let named = |key| match key_file_value(info, "Instance", key) {
-        Some(value) if is_ref_part(value) => Some(Some(value)),
-        Some(_) => None,
-        None => Some(None),
-    };
-    let (arch, branch) = (named("arch")?, named("branch")?);
     // The app's path on the host. The user's installation can't be looked up from in here, where
     // XDG_DATA_HOME points into ~/.var/app.
-    let app_path = key_file_value(info, "Instance", "app-path").and_then(unescaped).filter(|path| !path.is_empty())?;
+    let app_path = key_file_value(info, "Instance", "app-path").and_then(unescaped)?;
+    // `<installation>/app/<id>/<arch>/<branch>/<commit>/files`: an update changes the commit.
+    let deployed = Path::new(&app_path).ancestors().nth(2)?.to_path_buf();
+    let mut parts = deployed.iter().rev().map(OsStr::to_str);
+    let (path_branch, path_arch) = (parts.next()??, parts.next()??);
+    let is_deployment = app_path.starts_with('/') && app_path.ends_with("/files") && parts.next()?? == id && parts.next()?? == "app";
+    if !is_deployment {
+        return None;
+    }
+    // Always named, from the path when `info` leaves one out: without a branch `flatpak info` and
+    // `flatpak run` could each choose another one.
+    let named = |key, in_path| Some(key_file_value(info, "Instance", key).unwrap_or(in_path)).filter(|part| is_ref_part(part));
+    let (arch, branch) = (named("arch", path_arch)?, named("branch", path_branch)?);
     let scope = if app_path.contains("/.local/share/flatpak/app/") {
         Some("--user")
     } else if app_path.starts_with("/var/lib/flatpak/app/") {
@@ -634,11 +649,11 @@ fn flatpak_launch(info: &str) -> Option<Launch> {
     let command = |verb: &str| {
         let mut args: Vec<OsString> = ["--host", "flatpak", verb].map(OsString::from).into();
         args.extend(scope.map(OsString::from));
-        args.extend(arch.map(|a| OsString::from(format!("--arch={a}"))));
+        args.push(format!("--arch={arch}").into());
         args
     };
     let mut args = command("run");
-    args.extend(branch.map(|b| OsString::from(format!("--branch={b}"))));
+    args.push(format!("--branch={branch}").into());
     args.push(id.into());
     // `flatpak info` takes the branch after the id.
     let mut check = command("info");
@@ -646,9 +661,7 @@ fn flatpak_launch(info: &str) -> Option<Launch> {
     check.insert(1, "--watch-bus".into());
     check.push("--show-location".into());
     check.push(id.into());
-    check.extend(branch.map(OsString::from));
-    // `<installation>/app/<id>/<arch>/<branch>/<commit>/files`: an update changes the commit.
-    let deployed = Path::new(&app_path).ancestors().nth(2)?.to_path_buf();
+    check.push(branch.into());
     let host_check = Some(HostCheck { args: check, deployed });
     Some(Launch { program: PathBuf::from("flatpak-spawn"), args, host_check })
 }
@@ -671,15 +684,11 @@ fn is_ref_part(part: &str) -> bool {
 /// Waits for `child` on a thread of its own, so a start helper that exits (`open`, Explorer) or an
 /// app that quits before the CLI does is reaped rather than left a zombie until the MCP client
 /// ends; the app keeps running on its own either way. Without a thread the child is dropped, as
-/// before. The receiver gets the exit status when `child` ends.
-fn reap(mut child: std::process::Child) -> std::sync::mpsc::Receiver<std::process::ExitStatus> {
-    let (give, ended) = std::sync::mpsc::channel();
+/// before.
+fn reap(mut child: std::process::Child) {
     let _ = std::thread::Builder::new().name("app-start-reaper".into()).spawn(move || {
-        if let Ok(status) = child.wait() {
-            let _ = give.send(status);
-        }
+        let _ = child.wait();
     });
-    ended
 }
 
 /// What [`launch_command`] needs to know about the install, from the environment.
@@ -862,17 +871,20 @@ mod tests {
         assert_eq!(check, "--host --watch-bus flatpak info --user --arch=x86_64 --show-location ai.storyteller.photocraft stable");
         let system = USER_FLATPAK.replace("/home/a/.local/share/", "/var/lib/");
         assert!(flatpak(&system).unwrap().0.starts_with("--host flatpak run --system "));
-        // Another installation, and a Flatpak that writes no architecture and branch.
+        // Another installation, and a Flatpak that writes no architecture and branch: the path has them.
         let other =
             "[Instance]\napp-path=/srv/apps/app/ai.storyteller.photocraft/x86_64/stable/0f/files\n[Application]\nname=ai.storyteller.photocraft\n";
         let (run, check) = flatpak(other).unwrap();
-        assert_eq!(run, "--host flatpak run ai.storyteller.photocraft");
-        assert_eq!(check, "--host --watch-bus flatpak info --show-location ai.storyteller.photocraft");
+        assert_eq!(run, "--host flatpak run --arch=x86_64 --branch=stable ai.storyteller.photocraft");
+        assert_eq!(check, "--host --watch-bus flatpak info --arch=x86_64 --show-location ai.storyteller.photocraft stable");
         // Without the installation's name, only the copy the CLI runs from starts, also after an update.
         let check = flatpak_launch(other).unwrap().host_check.unwrap();
         assert_eq!(check.same_install("a warning\n/srv/apps/app/ai.storyteller.photocraft/x86_64/stable/1a"), Ok(()));
         assert!(check.same_install("/var/lib/flatpak/app/ai.storyteller.photocraft/x86_64/stable/0f").is_err());
         assert!(check.same_install("").is_err());
+        assert_eq!(check.same_install("/srv/apps/app/ai.storyteller.photocraft/x86_64/stable/active/\r\n"), Ok(()));
+        assert!(check.same_install("/srv/apps/app/ai.storyteller.photocraft/x86_64/beta/0f").is_err());
+        assert!(check.same_install("/srv/apps/app/ai.storyteller.photocraft/x86_64/stable").is_err());
         // The user's and the system's copies start, also after an update.
         let deployed_check = |info: &str| flatpak_launch(info).unwrap().host_check.unwrap();
         let users_copy = "/home/a/.local/share/flatpak/app/ai.storyteller.photocraft/x86_64/stable/1a";
@@ -887,6 +899,41 @@ mod tests {
         assert_eq!(client, None);
         let cli_only = plan("/app/bin/photocraft-cli", Platform::Other, true, None, None, false);
         assert_eq!(cli_only, None);
+        assert_eq!(plan("/apple/bin/photocraft-cli", Platform::Other, true, None, None, true), None);
+        // `/app` on the host, with no `/.flatpak-info`, is a folder like any other.
+        let host = plan("/app/bin/photocraft-cli", Platform::Other, false, None, None, true);
+        assert_eq!(host, Some((PathBuf::from("/app/bin/photocraft"), Vec::new())));
+    }
+
+    #[test]
+    fn an_app_path_that_is_no_deployment_of_the_app_starts_nothing() {
+        let with_path =
+            |path: &str| flatpak(&USER_FLATPAK.replace("/home/a/.local/share/flatpak/app/ai.storyteller.photocraft/x86_64/stable/0f/files", path));
+        let whole = "/srv/app/ai.storyteller.photocraft/x86_64/stable/0f/files";
+        assert!(with_path(whole).is_some());
+        assert_eq!(with_path(&whole[1..]), None, "a relative path");
+        assert_eq!(with_path("/srv/build/files"), None, "the folder of a build");
+        assert_eq!(with_path("/files"), None);
+        assert_eq!(with_path(&whole.replace("/files", "")), None);
+        assert_eq!(with_path(&whole.replace("photocraft", "other")), None, "another app's files");
+        assert_eq!(with_path(&whole.replace("/app/", "/runtime/")), None);
+        // A branch only the path has follows the same rules as one of its own key.
+        let odd = USER_FLATPAK.replace("branch=stable\n", "").replace("/stable/", "/--user/");
+        assert_eq!(flatpak(&odd), None);
+    }
+
+    #[test]
+    fn a_missing_flatpak_info_is_no_flatpak_and_an_odd_one_names_no_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("info");
+        assert_eq!(flatpak_info(&file), None);
+        std::fs::write(&file, USER_FLATPAK).unwrap();
+        assert_eq!(flatpak_info(&file).as_deref(), Some(USER_FLATPAK));
+        std::fs::write(&file, b"[Application]\nname=\xff\n").unwrap();
+        assert_eq!(flatpak_info(&file).as_deref(), Some(""), "not UTF-8");
+        std::fs::write(&file, "#".repeat(MAX_FLATPAK_INFO as usize + 1)).unwrap();
+        assert_eq!(flatpak_info(&file).as_deref(), Some(""), "too large");
+        assert_eq!(flatpak_info(dir.path()).as_deref(), Some(""), "a folder");
     }
 
     #[test]
@@ -926,6 +973,7 @@ mod tests {
     fn a_host_that_refuses_gives_its_reason() {
         let denied = host_refusal("Portal call failed: org.freedesktop.DBus.Error.ServiceUnknown: x", "exit status: 1");
         assert!(denied.contains("--talk-name=org.freedesktop.Flatpak"), "{denied}");
+        assert_eq!(host_refusal("org.freedesktop.DBus.Error.AccessDenied: x", "exit status: 1"), denied);
         assert!(host_refusal("error: app not installed", "exit status: 1").ends_with("error: app not installed"));
         assert!(host_refusal("", "exit status: 1").ends_with("exit status: 1"));
         assert!(host_refusal(&"é".repeat(9000), "").chars().count() < 600);
@@ -985,14 +1033,19 @@ mod tests {
     #[test]
     fn a_start_through_the_host_that_fails_at_once_is_an_error() {
         let wait = Duration::from_secs(300);
-        let error = started_on_host(&reap(sh("exit 3").spawn().unwrap()), wait).unwrap_err();
+        let error = started_on_host(&mut sh("exit 3").spawn().unwrap(), wait).unwrap_err();
         assert!(error.contains('3'), "{error}");
         // A running app took over.
-        assert_eq!(started_on_host(&reap(sh("exit 0").spawn().unwrap()), wait), Ok(()));
-        // Still running: the sender is there and has sent nothing.
-        let (still, ended) = std::sync::mpsc::channel();
-        assert_eq!(started_on_host(&ended, Duration::ZERO), Ok(()));
-        drop(still);
+        assert_eq!(started_on_host(&mut sh("exit 0").spawn().unwrap(), wait), Ok(()));
+        // Still running: the shell reads until the test closes the pipe.
+        let (input, held) = std::io::pipe().unwrap();
+        let mut waits = sh("read answer");
+        waits.stdin(input);
+        let mut child = waits.spawn().unwrap();
+        assert_eq!(started_on_host(&mut child, Duration::ZERO), Ok(()));
+        assert_eq!(child.try_wait().unwrap(), None);
+        drop(held);
+        child.wait().unwrap();
     }
 
     #[cfg(unix)]
