@@ -126,9 +126,10 @@ impl Component for GraphResize<'_> {
             _ => {}
         }
         // a set value aimed at the grip's node does not reach `divider::keys`
-        // The height shown is no edit: a host would save a drag's height that Escape can still take back.
+        // The height shown is no edit: a host would save a drag's height that Escape can still take back. That is the
+        // height now: a drag may have moved it in this same pass.
         let asked = cx.intents().take_set_value_at(GRIP.at(0)).filter(|set| set.is_finite()).map(|set| (set as f32).clamp(low, high));
-        if let Some(asked) = asked.filter(|&asked| asked != height) {
+        if let Some(asked) = asked.filter(|asked| cx.value() != Some(asked)) {
             cx.set(asked);
         }
         let step = cx.style.control / 4.0;

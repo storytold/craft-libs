@@ -10,6 +10,7 @@ pub(crate) mod fcp7;
 pub(crate) mod fcpxml;
 pub(crate) mod features;
 pub(crate) mod graph;
+pub(crate) mod graph_resize;
 pub(crate) mod grid;
 pub(crate) mod header_layout;
 pub(crate) mod lanes;

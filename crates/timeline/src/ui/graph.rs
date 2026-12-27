@@ -570,13 +570,13 @@ pub struct GraphEditor<'a> {
     /// The playhead time, drawn as a vertical line.
     #[prop]
     playhead: Tick,
+    /// The height of an inline graph in points, instead of the standard one for its mode ([`GraphResize`] changes it).
+    #[prop(into, quantity = "points")]
+    plot_height: Option<f32>,
     /// How the editor is laid out.
     #[style_key]
     #[prop]
     layout: GraphLayout,
-    /// The height of an inline graph in points, instead of the standard one for its mode ([`GraphResize`] changes it).
-    #[prop(into, quantity = "points")]
-    plot_height: Option<f32>,
     picked: Option<SelectionChange<KeyframeId>>,
     keys: Option<DragEvent<GraphKeyMove>>,
     handle: Option<DragEvent<HandleMove>>,
@@ -601,8 +601,8 @@ impl<'a> GraphEditor<'a> {
             selection,
             reference: &[],
             playhead: Tick::ZERO,
-            layout: GraphLayout::Full,
             plot_height: None,
+            layout: GraphLayout::Full,
             picked: None,
             keys: None,
             handle: None,
