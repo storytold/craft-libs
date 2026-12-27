@@ -4827,6 +4827,8 @@ Breaking (migrate as shown):
 
 - `ColorPickerDialog` has no resize grips, so a drag in the padding beside its title moves it again. The grips every
   `Dialog::new` got took that strip.
+- A `Dialog::new` that is `resizable(false)` no longer restores a size saved while it had grips, so the picker opens at
+  its content's size; the saved position is still restored.
 
 ### craft-text: the checked style options cover the rows of a paragraph style
 

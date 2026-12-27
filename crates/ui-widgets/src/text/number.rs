@@ -1889,7 +1889,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             }
             let Some((notches, mut scale)) = self.move_step(mv, mods, keyed, key_fine) else { continue };
             let plain = vertical && !(mods.fine || ctrl);
-            let own = self.arrow_step.filter(|step| plain && step.is_finite() && *step > 0.0);
+            // A stepper reads the scale as the modifiers gave it, so the override leaves its field alone.
+            let own = self.arrow_step.filter(|step| plain && self.stepper.is_none() && step.is_finite() && *step > 0.0);
             if let Some(step) = own {
                 scale = step * if mods.extend { LARGE_STEPS } else { 1.0 } / self.rule().step;
             }
