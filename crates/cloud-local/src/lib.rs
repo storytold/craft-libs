@@ -17,9 +17,11 @@
 //! capability this backend cannot honour would be the broken window the
 //! contract's own docs warn about.
 //!
-//! Every job answers on its own [`std::thread`]. [`CloudBackend::submit`]
-//! must return before the file is opened, let alone read, or a twenty
-//! megabyte document would freeze the window that called it.
+//! Every job that touches the folder runs on its own [`std::thread`].
+//! [`CloudBackend::submit`] must return before the file is opened, let alone
+//! read, or a twenty megabyte document would freeze the window that called it.
+//! When the system has no thread to give, the job is not run and its answer is
+//! a [`Fault`]. The other jobs have a fixed answer, which is sent at once.
 //!
 //! # The no-escape policy
 //!
@@ -65,8 +67,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use cap_std::fs::{Dir, OpenOptions};
 use craft_atomic::{RenameRetry, retry_rename};
@@ -80,6 +82,13 @@ pub struct LocalBackend {
     root: PathBuf,
     /// Shown in the account badge. Nothing else reads it.
     display: String,
+    /// Runs a job on a thread of its own, or gives the error when none can
+    /// start; the job is then dropped without having run.
+    start: fn(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+}
+
+fn start_thread(work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    std::thread::Builder::new().name("craft-cloud-local".to_owned()).spawn(work).map(drop)
 }
 
 impl LocalBackend {
@@ -90,7 +99,7 @@ impl LocalBackend {
     /// into existence itself, the same way a first Save As does not require
     /// the destination folder to already be there.
     pub fn new(root: PathBuf) -> LocalBackend {
-        LocalBackend { root, display: "Local disk".to_owned() }
+        LocalBackend { root, display: "Local disk".to_owned(), start: start_thread }
     }
 
     /// Name shown in the account badge, in place of the default "Local disk".
@@ -98,10 +107,23 @@ impl LocalBackend {
         self.display = display.into();
         self
     }
-}
 
-impl CloudBackend for LocalBackend {
-    fn submit(&self, job: Job, post: Post) {
+    /// Sends what `work` answers from a thread of its own, or `failed` with
+    /// the reason when no thread can start.
+    fn answer_from_thread(
+        &self,
+        send: impl Fn(Event) + Clone + Send + 'static,
+        work: impl FnOnce() -> Event + Send + 'static,
+        failed: impl FnOnce(Fault) -> Event,
+    ) {
+        let worker_send = send.clone();
+        if let Err(error) = (self.start)(Box::new(move || worker_send(work()))) {
+            send(failed(io_fault(&error)));
+        }
+    }
+
+    /// [`CloudBackend::submit`], with the answer given to `send`.
+    fn run(&self, job: Job, send: impl Fn(Event) + Clone + Send + 'static) {
         let root = self.root.clone();
         match job {
             // Nothing is saved between runs and nothing was ever signed into,
@@ -109,44 +131,56 @@ impl CloudBackend for LocalBackend {
             // this job; CloudFiles::sign_out clears its own state regardless
             // of whether anything ever arrives.
             Job::SignOut => {}
-            Job::Account | Job::SignIn => {
-                let display = self.display.clone();
-                std::thread::spawn(move || post.send(Event::Account(Ok(account(display)))));
-            }
+            Job::Account | Job::SignIn => send(Event::Account(Ok(account(self.display.clone())))),
             // There is no browser round trip: a local folder is already
             // "linked" the moment it exists. Reporting that immediately,
             // rather than inventing a URL nobody needs to visit, is what the
             // contract calls honest.
-            Job::LinkStart | Job::LinkPoll(_) => {
-                std::thread::spawn(move || post.send(Event::Linked(Ok(true))));
-            }
+            Job::LinkStart | Job::LinkPoll(_) => send(Event::Linked(Ok(true))),
             Job::List(path) => {
-                std::thread::spawn(move || post.send(Event::Listed { entries: list(&root, &path), path }));
+                let asked = path.clone();
+                self.answer_from_thread(
+                    send,
+                    move || Event::Listed { entries: list(&root, &path), path },
+                    |fault| Event::Listed { entries: Err(fault), path: asked },
+                );
             }
-            Job::SharedWithMe => {
-                std::thread::spawn(move || post.send(Event::Shared(Ok(Vec::new()))));
-            }
+            Job::SharedWithMe => send(Event::Shared(Ok(Vec::new()))),
             Job::Read { entry, into } => {
-                std::thread::spawn(move || match read(&root, &entry) {
-                    Ok((entry, bytes)) => post.send(Event::Read { entry, into, bytes: Ok(bytes) }),
-                    Err(fault) => post.send(Event::Read { entry, into, bytes: Err(fault) }),
-                });
+                let asked = entry.clone();
+                self.answer_from_thread(
+                    send,
+                    move || match read(&root, &entry) {
+                        Ok((entry, bytes)) => Event::Read { entry, into, bytes: Ok(bytes) },
+                        Err(fault) => Event::Read { entry, into, bytes: Err(fault) },
+                    },
+                    |fault| Event::Read { entry: asked, into, bytes: Err(fault) },
+                );
             }
-            Job::Write { uid, entry, bytes } => {
-                std::thread::spawn(move || post.send(Event::Saved { uid, entry: write(&root, &entry, &bytes) }));
-            }
-            Job::Create { uid, folder, name, bytes } => {
-                std::thread::spawn(move || post.send(Event::Saved { uid, entry: create(&root, &folder, &name, &bytes) }));
-            }
+            Job::Write { uid, entry, bytes } => self.answer_from_thread(
+                send,
+                move || Event::Saved { uid, entry: write(&root, &entry, &bytes) },
+                |fault| Event::Saved { uid, entry: Err(fault) },
+            ),
+            Job::Create { uid, folder, name, bytes } => self.answer_from_thread(
+                send,
+                move || Event::Saved { uid, entry: create(&root, &folder, &name, &bytes) },
+                |fault| Event::Saved { uid, entry: Err(fault) },
+            ),
             // No sharing, no accounts beyond this one, and so nowhere for a
             // conversation to live. A reference backend that invented one
             // would be lying about what a folder on disk can do.
             Job::Conversation(_) => {
-                std::thread::spawn(move || {
-                    post.send(Event::Conversation(Err(Fault::Refused("this reference backend has no shared workspace to converse in".to_owned()))))
-                });
+                send(Event::Conversation(Err(Fault::Refused("this reference backend has no shared workspace to converse in".to_owned()))));
             }
         }
+    }
+}
+
+impl CloudBackend for LocalBackend {
+    fn submit(&self, job: Job, post: Post) {
+        let post = Arc::new(post);
+        self.run(job, move |event| post.send(event));
     }
 }
 
@@ -1325,6 +1359,40 @@ mod tests {
         for ordinary in ["console.txt", "NULLABLE.md", "COM10"] {
             assert!(confine_name(ordinary).is_ok(), "{ordinary} only resembles a reserved name");
         }
+    }
+
+    #[test]
+    fn a_job_that_gets_no_thread_answers_with_a_fault_and_leaves_the_folder_alone() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("Note.txt"), b"original").unwrap();
+        let mut backend = LocalBackend::new(root.path().to_path_buf());
+        backend.start = |_| Err(io::Error::other("no thread left"));
+        let answer = |job: Job| {
+            let (tx, rx) = mpsc::channel();
+            backend.run(job, move |event| tx.send(event).unwrap());
+            let event = rx.try_recv().unwrap();
+            assert!(rx.try_recv().is_err(), "one answer");
+            event
+        };
+        let failed = |fault: &Fault| matches!(fault, Fault::Unreachable(why) if why.contains("no thread left"));
+
+        let Event::Listed { path, entries: Err(fault) } = answer(Job::List("/Folder".to_owned())) else { panic!("not a failed listing") };
+        assert!(path == "/Folder" && failed(&fault), "{path}: {fault:?}");
+        let note = entry_for("/Note.txt");
+        let Event::Read { entry, into: Some(3), bytes: Err(fault) } = answer(Job::Read { entry: note.clone(), into: Some(3) }) else {
+            panic!("not a failed read")
+        };
+        assert!(entry.id == note.id && failed(&fault), "{}: {fault:?}", entry.id);
+        let Event::Saved { uid: 4, entry: Err(fault) } = answer(Job::Write { uid: 4, entry: note, bytes: b"edited".to_vec() }) else {
+            panic!("not a failed save")
+        };
+        assert!(failed(&fault), "{fault:?}");
+        let create = Job::Create { uid: 5, folder: String::new(), name: "New.txt".to_owned(), bytes: b"new".to_vec() };
+        let Event::Saved { uid: 5, entry: Err(fault) } = answer(create) else { panic!("not a failed save") };
+        assert!(failed(&fault), "{fault:?}");
+
+        assert_eq!(std::fs::read(root.path().join("Note.txt")).unwrap(), b"original");
+        assert!(!root.path().join("New.txt").exists());
     }
 
     #[test]

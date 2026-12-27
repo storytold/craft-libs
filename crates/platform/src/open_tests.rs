@@ -237,6 +237,43 @@ fn a_launcher_that_refuses_is_reported_with_its_message() {
     });
 }
 
+/// When the system has no thread to give, the launch is an error and the launcher is not started, whichever of the two
+/// threads is the one that can't start. The one already started ends.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_launch_without_its_threads_is_an_error_and_starts_nothing() {
+    use crate::open::run_launcher_on;
+    use std::cell::Cell;
+    use std::process::Command;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    let temp = crate::temp::TempDir::new("craft-launch-threads-").unwrap();
+    for can_start in [0, 1] {
+        let (ended_tx, ended) = channel::<()>();
+        let left = Cell::new(can_start);
+        let start = |work: Box<dyn FnOnce() + Send>| {
+            if left.get() == 0 {
+                return Err(std::io::Error::other("no thread left"));
+            }
+            left.set(left.get() - 1);
+            let ended = ended_tx.clone();
+            std::thread::Builder::new()
+                .spawn(move || {
+                    work();
+                    let _ = ended.send(());
+                })
+                .map(drop)
+        };
+        // The launcher doesn't exist, so an attempt to start it would be reported as that instead.
+        let error = run_launcher_on(Command::new(temp.path().join("no-such-launcher")), Duration::from_secs(60), start).unwrap_err();
+        assert!(error.to_string().contains("no thread left"), "{can_start} started: {error}");
+        for _ in 0..can_start {
+            ended.recv_timeout(Duration::from_secs(20)).expect("the started thread ends");
+        }
+    }
+}
+
 /// A launcher's standard error is read to its end but kept only from its start: a short refusal comes through whole,
 /// and a log far longer than the kept part is cut down.
 #[cfg(not(target_arch = "wasm32"))]
