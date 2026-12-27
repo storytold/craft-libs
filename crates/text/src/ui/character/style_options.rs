@@ -3,6 +3,7 @@
 //! Language rows take input while the style does not define them; the OpenType row's boxes always take input and never
 //! report [`StyleOptionsChange::Include`].
 
+use std::borrow::Cow;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -119,14 +120,16 @@ pub enum StyleAttribute {
     UprightRoman,
     /// Vertical scale, a whole percentage. A scale has no include check: its field is blank while the style does not
     /// define it, takes input all the same; a committed value reports the attribute as included first, and emptying
-    /// it reports the attribute as no longer included. In a row list, Vertical scale, Horizontal scale and Baseline
-    /// shift share one line when they follow each other.
+    /// it reports the attribute as no longer included. With [`TextStyleOptions::unchecked`] or
+    /// [`TextStyleOptions::blank_unset`] a committed value is reported alone: the app includes the attribute with it.
+    /// In a row list, Vertical scale, Horizontal scale and Baseline shift share one line when they follow each other.
     VerticalScale,
     /// Horizontal scale, as [`VerticalScale`](Self::VerticalScale).
     HorizontalScale,
     /// Language, below a line. It has no include check and takes input while the style does not define it: the list
-    /// then reads "Multiple"; a language picked reports the attribute as included first. The row shows once
-    /// [`TextStyleOptions::languages`] is given.
+    /// then reads "Multiple"; a language picked reports the attribute as included first. With
+    /// [`TextStyleOptions::unchecked`] or [`TextStyleOptions::blank_unset`] a language picked is reported alone: the
+    /// app includes the attribute with it. The row shows once [`TextStyleOptions::languages`] is given.
     Language,
     /// Ten OpenType features as checkboxes in two columns. They have no include check: a box is ticked while its tag is
     /// in [`CharacterValues::opentype`], and a click reports [`CharacterChange::OpenType`]. An app whose text has a
@@ -196,7 +199,8 @@ pub enum StyleOptionsChange {
     Rename(String),
     /// An include check switched; or a scale field was emptied (`on` false), or a scale value or a language was
     /// committed while the style did not define it (`on` true, reported before the value's change), the rows that have
-    /// no check.
+    /// no check. With [`TextStyleOptions::unchecked`] or [`TextStyleOptions::blank_unset`] no `on` true comes before a
+    /// value's change. [`TextStyleOptions::blank_unset`] also reports `on` false for other attributes, as it says.
     #[non_exhaustive]
     Include {
         /// The attribute.
@@ -285,7 +289,9 @@ fn shares_line(row: StyleAttribute, next: StyleAttribute) -> bool {
 /// the inherited value while not included, and take input; a value typed or picked there is reported after the change
 /// that includes the attribute. The [`StyleAttribute::OpenType`] row has no check either: its boxes, one per feature,
 /// always take input, whether or not [`StyleOptionValues::included`] holds the row, and never report
-/// [`StyleOptionsChange::Include`]. With [`unchecked`](Self::unchecked) no row has an include check.
+/// [`StyleOptionsChange::Include`]. With [`unchecked`](Self::unchecked) no row has an include check, and with
+/// [`blank_unset`](Self::blank_unset) no character row has one; under either, a value typed or picked is reported
+/// alone, with no change before it that includes the attribute.
 #[must_use = "show the editor with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct TextStyleOptions<'a> {
@@ -325,13 +331,15 @@ pub struct TextStyleOptions<'a> {
     languages: Option<&'a [(String, String)]>,
     /// The character rows have no include check, and an attribute the style does not define looks unset instead of
     /// showing the inherited value (photocraft#28095): an empty field, Normal, no tick, or a white well with a question
-    /// mark. Every field takes input, and an edit alone includes its attribute: the app sets it with the change.
-    /// Emptying the size, the tracking or the baseline shift reports [`StyleOptionsChange::Include`] with `on` false;
-    /// emptying the kerning sets Metrics, and emptying the leading, or passing it empty with Tab, sets Auto; a Tab that
-    /// leaves text the field refuses sets nothing. An edit of an unset size, leading, kerning, tracking or baseline
-    /// shift reports the attribute not included as its value from before, so a cancelled one leaves it out. So does the
-    /// [`EditEvent::Update`] of an unset one that is empty again while still being edited. The four switches are
-    /// checkboxes with their names.
+    /// mark. Every field takes input, and an edit alone includes its attribute: the app sets it with the change. That
+    /// goes for the scale and Language rows too: no [`StyleOptionsChange::Include`] with `on` true comes before their
+    /// value, unlike without this option, so an app that keeps the included attributes adds the attribute when it
+    /// applies the value. Emptying the size, the tracking, the baseline shift or a scale reports
+    /// [`StyleOptionsChange::Include`] with `on` false; emptying the kerning sets Metrics, and emptying the leading, or
+    /// passing it empty with Tab, sets Auto; a Tab that leaves text the field refuses sets nothing. An edit of an unset
+    /// size, leading, kerning, tracking, baseline shift or scale reports the attribute not included as its value from
+    /// before, so a cancelled one leaves it out. So does the [`EditEvent::Update`] of an unset one that is empty again
+    /// while still being edited. The four switches are checkboxes with their names.
     /// The style list takes input once the style defines a family, and shows [`CharacterValues::style`] as given, so an
     /// app leaves it `None` for a style that defines none. The paragraph rows keep their checks.
     #[prop(flag)]
@@ -378,8 +386,8 @@ impl<'a> TextStyleOptions<'a> {
         let checked = self.checked_entries;
         let languages = self.languages;
         let blank = self.blank_unset;
-        let shown_character = if blank { without_unset(values) } else { values.character.clone() };
-        let c = &shown_character;
+        let shown_character = if blank { Cow::Owned(without_unset(values)) } else { Cow::Borrowed(&values.character) };
+        let c: &CharacterValues = &shown_character;
         #[cfg(feature = "font-picker")]
         let mut picker = self.picker;
         #[cfg(feature = "font-picker")]
