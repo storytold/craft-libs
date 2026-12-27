@@ -634,6 +634,64 @@ fn a_blocked_draft_disables_ok_and_shows_its_reason_in_the_footer() {
     assert!(closed.get(), "an applied OK closes the window");
 }
 
+/// A page of rows the host draws, over a draft whose Apply is counted and always refused with a message.
+struct Refusing {
+    applies: Rc<Cell<usize>>,
+    message: &'static str,
+}
+
+impl PreferencesModel for Refusing {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        vec![PageSpec::new("general", "General", vec![RowSpec::new("general.rows", "Rows", RowKind::CustomRows)])]
+    }
+    fn set(&mut self, _: &str, _: PrefValue) {}
+    fn custom_row(&mut self, ui: &mut Ui, _: &str) -> bool {
+        let _ = Text::new("Row").show(ui);
+        false
+    }
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn reset_page(&mut self, _: &str) {}
+}
+
+impl PreferencesDraft for Refusing {
+    fn differs(&self) -> bool {
+        true
+    }
+    fn apply(&mut self) -> Result<(), String> {
+        self.applies.set(self.applies.get() + 1);
+        Err(self.message.to_owned())
+    }
+    fn cancel(&mut self) {}
+}
+
+/// The message of a refused Apply stands beside the footer's buttons, and they take the next click.
+#[trial]
+fn the_buttons_take_clicks_beside_the_message_of_a_refused_apply() {
+    let long = "Alt+Shift+LMB is already the shortcut of Zoom at the pointer";
+    let mut lost = Vec::new();
+    for message in [REFUSED, long] {
+        let applies = Rc::new(Cell::new(0));
+        let mut model = Refusing { applies: Rc::clone(&applies), message };
+        let mut state = PreferencesState::default();
+        let mut fixture = Fixture::new(move |ui| {
+            PreferencesWindow::new(Bind::bound(&mut state)).embedded().show(ui, &mut model);
+        });
+        fixture.room(Vec2::new(1600.0, 960.0)).settle();
+        let ok = CommonWords::default().ok.as_str().to_owned();
+        for click in 1..=2 {
+            let button = fixture.by_label(&ok).expect("the OK button");
+            fixture.click(&button).settle();
+            assert!(fixture.texts().iter().any(|run| run.text == message), "the refused Apply shows its message: {message}");
+            if applies.get() != click {
+                lost.push((message, click));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "clicks on OK that did not reach it: {lost:?}");
+}
+
 /// Why the trial's one disabled language can't be picked.
 const NO_FONT: &str = "No font on this system can show this language";
 

@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: footer buttons stay beside a message
+
+- The buttons of a dialog keep their size when a message appears beside them in the footer. After a refused Apply in the
+  preferences window, OK, Cancel and Apply were not painted and took no clicks.
+
 ### craft-atomic: opening a lock file never waits
 
 - On Unix, a named pipe in place of a lock file no longer holds up the app. craft-artcraft-account waited for one when it

@@ -2,6 +2,7 @@
 
 use craft_behavior::{Metrics, MotionMode, PartKey, Sense};
 use craft_host::target::{Os, WindowChrome};
+use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, UnfocusedEscape, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
@@ -12,6 +13,7 @@ use craft_ui::dialog::{
     RecoveryDialog, StackDialog, StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
 };
 use craft_ui::display::Text;
+use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, EditCommands};
 use craft_ui::runtime::env::{Direction, Label};
@@ -3778,6 +3780,46 @@ fn a_dialog_that_gains_a_footer_button_beside_its_footer_content_keeps_its_butto
             }
             assert_eq!(fixture.passes(), 1, "{os:?}, a button more {step}: the footer comes to rest");
             assert!(!fixture.repaint_requested(), "{os:?}, a button more {step}: the footer at rest asks for no repaint");
+        }
+    }
+}
+
+/// A message that appears in the footer beside the buttons, on one line or wrapped onto more, leaves each button the
+/// size it had, inside the dialog and clear of the message.
+#[trial]
+fn a_message_in_a_dialogs_footer_leaves_its_buttons_their_size() {
+    let short = "The name can't be applied.";
+    let long = "This shortcut is already the shortcut of Zoom at the pointer. ".repeat(5);
+    for (direction, message) in [(Direction::Ltr, short), (Direction::Rtl, short), (Direction::Ltr, &long), (Direction::Rtl, &long)] {
+        let refused = Rc::new(Cell::new(false));
+        let (shown, words) = (Rc::clone(&refused), message.to_owned());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            Dialog::new("Preset Manager")
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+                .footer(|ui, _| {
+                    if shown.get() {
+                        Notice::new(Tone::Bad, words.clone()).layout(NoticeLayout::Inline).show(ui);
+                    }
+                })
+                .show(ui, |ui, _| {
+                    Text::new("Presets").show(ui);
+                });
+        });
+        fixture.os(Os::Linux).direction(direction).room(vec2(900.0, 700.0)).settle();
+        let buttons = |fixture: &Fixture| ["OK", "Cancel"].map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("{label} button")).rect);
+        let before = buttons(&fixture);
+        refused.set(true);
+        fixture.settle();
+        let dialog = fixture.by_role(Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+        let start = message.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
+        let text = fixture.texts().iter().find(|run| run.text.starts_with(&start)).expect("the message is painted").rect;
+        for (button, before) in buttons(&fixture).into_iter().zip(before) {
+            let sized = (button.size() - before.size()).length() < 1.0;
+            assert!(sized, "{direction:?}, {message}: a button went from {before:?} to {button:?}");
+            assert!(dialog.contains_rect(button), "{direction:?}, {message}: {button:?} lies outside the dialog {dialog:?}");
+            assert!(!text.intersects(button), "{direction:?}, {message}: {button:?} stands over the message {text:?}");
         }
     }
 }
