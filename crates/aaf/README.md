@@ -7,7 +7,7 @@ composition model.
 |---|---|
 | `model` | `Document`: compositions (tracks of fillers, source clips and overlapping transitions; clip gain, constant or keyframed; markers; start timecode), nested compositions, and the media `Source`s they reference (file path or embedded PCM, picture size and rate, sound channels / rate / bits, start timecode, markers). Times are exact `craft_timeline::Tick`s. |
 | `aaf` | `read`, `write`, `sniff`: AAF Edit Protocol in structured storage (`craft-cfb`). |
-| `omf` | `read`, `write`, `sniff`: OMF Interchange 2.0 in a Bento container. Sound only. |
+| `omf` | `read`, `read_strict`, `write`, `sniff`: OMF Interchange 2.0 in a Bento container. Sound only. |
 
 The caller supplies the input bytes or a seekable AAF reader. Media references are strings. An application maps its own
 timeline onto `model` once and gets both formats. Embedded audio is PCM in the model; the WAVE and
@@ -70,6 +70,17 @@ keys are refused, a storage owned twice is an error, nesting of segments and of 
 bounded, times are clamped to about three days. `src/aaf/hostile_tests.rs` and
 `src/roundtrip_tests.rs` (truncation at every 97th byte, 400 random 8-byte corruptions per format)
 cover them.
+
+Use `omf::read_strict` for edits that must fail when traversal is incomplete.
+It reports an OMF parse error with the object ID on a cycle in an active segment
+path, a source chain over 16 edges or a segment path over 32 edges. Discovery
+allows 64 edges and 65,536 visits. Composition expansion, source lookups and
+gain automation share a separate 1,048,576 visits per document. Lists reserve
+their complete declared references before any key is resolved, including
+lookups that stop at the first match. Missing optional references are allowed.
+If Bento cannot decode a present reference, list or reference table, the error
+names the owning object. Shared edits retain file order and
+multiplicity. The default `omf::read` keeps its existing recovery policy.
 
 ## Origin
 

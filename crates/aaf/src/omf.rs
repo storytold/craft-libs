@@ -38,6 +38,14 @@ pub fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
     read::read(bytes, report)
 }
 
+/// Read an OMF file, failing with an [`Error::Parse`](crate::Error::Parse) on
+/// traversal cycles, limits or undecodable reference values that would otherwise
+/// yield an incomplete edit.
+/// Unsupported media and missing sources retain [`fn@read`]'s gap policy.
+pub fn read_strict(bytes: &[u8], report: &mut Report) -> Result<Document> {
+    read::read_strict(bytes, report)
+}
+
 /// Whether `bytes` end with a Bento container label (OMF files do).
 pub fn sniff(bytes: &[u8]) -> bool {
     bento::sniff(bytes)
@@ -45,3 +53,6 @@ pub fn sniff(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod traversal_tests;
