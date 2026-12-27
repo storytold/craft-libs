@@ -343,7 +343,8 @@ fn a_spacious_page_uses_the_title_search_instead_of_drawing_a_second_field() {
     let close = fixture.by_label("Close").expect("the title row's close button");
     assert!(search.rect.y_range().contains(close.rect.center().y), "the field stays in the title row");
     let tree = fixture.tree();
-    assert_eq!(tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("Search settings")).count(), 1);
+    let fields: Vec<_> = fixture.by_role(Role::TEXT_INPUT).iter().map(|field| tree.name_of(field.node)).collect();
+    assert_eq!(fields, [Some("Search settings")]);
     fixture.click(&search).type_text("snap").settle();
     assert!(fixture.by_label("Snap").is_some() && fixture.by_label("General").is_none(), "the title field filters the page list");
 }
