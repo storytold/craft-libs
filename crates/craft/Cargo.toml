@@ -291,6 +291,9 @@ craft-http-server = { workspace = true, optional = true }
 craft-qmp = { workspace = true, optional = true }
 craft-vt100 = { workspace = true, optional = true }
 craft-osinfo = { workspace = true, optional = true }
+craft-vdi = { workspace = true, optional = true }
+craft-vhd = { workspace = true, optional = true }
+craft-vmdk = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -1145,9 +1148,13 @@ vbox = ["dep:craft-vbox"]
 
 vcard = ["dep:craft-vcard"]
 
+vdi = ["dep:craft-vdi"]
+
 vectorcraft-format = ["dep:craft-vectorcraft-format"]
 
 vectordrawable = ["dep:craft-vectordrawable"]
+
+vhd = ["dep:craft-vhd"]
 
 video = ["dep:craft-video"]
 video-apv = ["video", "craft-video/apv"]
@@ -1193,6 +1200,8 @@ video-vp8-encode = ["video", "craft-video/vp8-encode"]
 video-vp9 = ["video", "craft-video/vp9"]
 video-vp9-decode = ["video", "craft-video/vp9-decode"]
 video-vp9-encode = ["video", "craft-video/vp9-encode"]
+
+vmdk = ["dep:craft-vmdk"]
 
 vmx = ["dep:craft-vmx"]
 

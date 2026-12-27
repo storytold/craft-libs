@@ -300,6 +300,8 @@ craft-ui-macros = { path = "crates/ui-macros" }
 craft-update = { path = "crates/update" }
 craft-vbox = { path = "crates/vbox" }
 craft-vcard = { path = "crates/vcard" }
+craft-vdi = { path = "crates/vdi" }
+craft-vhd = { path = "crates/vhd" }
 craft-vectorcraft-format = { path = "crates/vectorcraft-format" }
 craft-vectordrawable = { path = "crates/vectordrawable" }
 craft-vt100 = { path = "crates/vt100" }
@@ -319,6 +321,7 @@ craft-mcp-server = { path = "crates/mcp-server" }
 craft-epub = { path = "crates/epub" }
 craft-ews = { path = "crates/ews" }
 craft-video = { path = "crates/video" }
+craft-vmdk = { path = "crates/vmdk" }
 craft-vmx = { path = "crates/vmx" }
 craft-snappy = { path = "crates/snappy" }
 craft-web-api = { path = "crates/web-api" }

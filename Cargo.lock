@@ -2036,9 +2036,12 @@ dependencies = [
  "craft-usd",
  "craft-vbox",
  "craft-vcard",
+ "craft-vdi",
  "craft-vectorcraft-format",
  "craft-vectordrawable",
+ "craft-vhd",
  "craft-video",
+ "craft-vmdk",
  "craft-vmx",
  "craft-vt100",
  "craft-wasm",
@@ -5570,6 +5573,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-vdi"
+version = "0.1.0"
+dependencies = [
+ "craft-testkit",
+ "proptest",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-vectorcraft-format"
 version = "0.1.0"
 dependencies = [
@@ -5589,6 +5602,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-vhd"
+version = "0.1.0"
+dependencies = [
+ "craft-testkit",
+ "proptest",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-video"
 version = "0.1.0"
 dependencies = [
@@ -5599,6 +5622,18 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "rav1e",
  "rayon",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-vmdk"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "proptest",
+ "rust-fs-core",
+ "rust-img-vmdk",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -12167,6 +12202,27 @@ dependencies = [
  "libsqlite3-sys",
  "smallvec",
  "sqlite-wasm-rs",
+]
+
+[[package]]
+name = "rust-fs-core"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0d24900983564472f0aa60cebc90523f75e25c6386aa4404d0c135a090bfc8a"
+dependencies = [
+ "serde",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "rust-img-vmdk"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56f28c54d9be04f8aa1518a5c12f861c99f232437de895d20777c360e7ced228"
+dependencies = [
+ "flate2",
+ "rust-fs-core",
+ "serde",
 ]
 
 [[package]]
