@@ -47,6 +47,12 @@ craft_ui::words! {
         new_character: "textStyles.newCharacter" = "Create a character style";
         /// The four-button footer's Delete for character styles.
         delete_character: "textStyles.deleteCharacter" = "Delete the character style";
+        /// The four-button footer's Redefine for paragraph styles.
+        redefine_paragraph: "textStyles.redefineParagraph" = "Update the paragraph style with the text's overrides";
+        /// The four-button footer's New for paragraph styles.
+        new_paragraph: "textStyles.newParagraph" = "Create a paragraph style";
+        /// The four-button footer's Delete for paragraph styles.
+        delete_paragraph: "textStyles.deleteParagraph" = "Delete the paragraph style";
         /// The row menu's accessible name.
         row_menu: "textStyles.rowMenu" = "Style";
         menu_duplicate: "textStyles.menuDuplicate" = "Duplicate Style";
@@ -230,6 +236,8 @@ struct Facts {
     /// Whether style 0 is a base style the user edits: paragraph style 0, or character style 0 with
     /// [`TextStylesPanel::base_character_style`].
     base: bool,
+    /// [`TextStylesPanel::no_document`].
+    no_document: bool,
     target: bool,
     overridden: bool,
     redefine_unchanged: RedefineUnchanged,
@@ -272,6 +280,7 @@ impl Facts {
         let editable = self.picked.filter(|id| *id != 0 || self.base);
         let several = self.selected.len() > 1;
         match command {
+            _ if self.no_document => None,
             TextStyleCommand::ClearOverride
             | TextStyleCommand::Redefine
             | TextStyleCommand::New
@@ -298,7 +307,7 @@ impl Facts {
 
     /// The style Rename edits the name of: the picked one while at most one row is selected.
     fn renames(&self) -> Option<u64> {
-        self.picked.filter(|id| self.selected.len() < 2 && self.renamable.contains(id))
+        self.picked.filter(|id| !self.no_document && self.selected.len() < 2 && self.renamable.contains(id))
     }
 
     /// Whether `command` is on offer.
@@ -319,7 +328,7 @@ impl Facts {
     /// the overrides where a click would apply it (`applies`); the rest act as the footer's.
     fn row_action(&self, row: u64, command: TextStyleCommand, applies: bool) -> Option<TextStyleAction> {
         match command {
-            TextStyleCommand::ClearOverride => (applies && !self.only_deletes()).then_some(TextStyleAction::apply(row, true)),
+            TextStyleCommand::ClearOverride => (applies && !self.no_document && !self.only_deletes()).then_some(TextStyleAction::apply(row, true)),
             command => {
                 let redefine_unchanged = RedefineUnchanged::Everywhere;
                 Facts { current: Some(row), picked: Some(row), redefine_unchanged, ..self.clone() }.action(command)
@@ -420,8 +429,8 @@ fn pass_mods(ctx: &egui::Context, released: bool) -> craft_keymap::Mods {
 /// Asks the list `list` for the rename this pass wants of it: `asked` opens the field of the style Rename is on offer for.
 /// `before` are the facts of the last pass.
 fn ask_rename(ctx: &egui::Context, list: egui::Id, before: &Facts, now: &Facts, asked: bool) {
-    // A field left open would still report a name after the app turned renaming off.
-    if !before.renamable.is_empty() && now.renamable.is_empty() {
+    // A field left open would still report a name after the app turned renaming off or closed its document.
+    if (!before.renamable.is_empty() && now.renamable.is_empty()) || (!before.no_document && now.no_document) {
         cancel_rename::<u64>(ctx, list);
     }
     if let Some(id) = now.renames().filter(|_| asked) {
@@ -542,10 +551,15 @@ pub struct TextStylesPanel<'a> {
     #[prop]
     duplicate_none: bool,
     /// The footer has four buttons, Clear Override, Redefine, New and Delete, with a circular arrow on Clear Override and
-    /// a square plus on New. In a Character Styles panel the last three say what they do to a character style. Style
-    /// Options and Duplicate stay in the panel menu and the row menu.
+    /// a square plus on New. The last three say what they do to a style of the panel's kind. Style Options and Duplicate
+    /// stay in the panel menu and the row menu.
     #[prop]
     four_button_footer: bool,
+    /// There is no document to hold styles: every command is disabled, in the footer and in the menus, and the rows the
+    /// app still lists report nothing for a click, a key, a rename or a drop on the footer, whatever selection the app
+    /// still holds.
+    #[prop]
+    no_document: bool,
     /// The clicks for a type target that is a whole layer: Shift-click applies the style and keeps the overrides, as a
     /// click does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click neither applies the
     /// style nor selects the row. Keys, AccessKit's click, double clicks and several modifiers held together act as
@@ -615,6 +629,7 @@ impl<'a> TextStylesPanel<'a> {
             renamable: false,
             duplicate_none: false,
             four_button_footer: false,
+            no_document: false,
             layer_clicks: false,
             alt_click_tip: true,
             redefine_unchanged: RedefineUnchanged::default(),
@@ -647,6 +662,7 @@ impl<'a> TextStylesPanel<'a> {
             renamable,
             duplicate_none,
             four_button_footer,
+            no_document,
             layer_clicks,
             alt_click_tip,
             redefine_unchanged,
@@ -673,10 +689,10 @@ impl<'a> TextStylesPanel<'a> {
         let shown_facts = RefCell::new(Facts::default());
         let buttons: &[TextStyleCommand] = if four_button_footer { &FOUR_BUTTON_FOOTER } else { &FOOTER };
         let (clear_icon, new_icon) = if four_button_footer { ("reset", "square_plus") } else { ("ban", "plus") };
-        let (redefine_text, new_text, delete_text) = if four_button_footer && !paragraph {
-            (&words.redefine_character, &words.new_character, &words.delete_character)
-        } else {
-            (&words.redefine, &words.new_style, &words.delete)
+        let (redefine_text, new_text, delete_text) = match (four_button_footer, paragraph) {
+            (true, true) => (&words.redefine_paragraph, &words.new_paragraph, &words.delete_paragraph),
+            (true, false) => (&words.redefine_character, &words.new_character, &words.delete_character),
+            (false, _) => (&words.redefine, &words.new_style, &words.delete),
         };
         let footer = |ui: &mut Ui, _: &mut craft_ui::contract::BodyCx<'_>| {
             let facts = shown_facts.borrow().clone();
@@ -692,11 +708,11 @@ impl<'a> TextStylesPanel<'a> {
                 let button = FooterAction::new(IconId::new(icon), text.clone()).enabled(facts.button_action(command).is_some());
                 match command {
                     TextStyleCommand::New => button.takes_drops_disabled(true).accepts_drops::<ListDrag<u64>>(move |drag| {
-                        drag.list == list_id && drag.keys.iter().any(|id| *id != 0 || base || duplicate_none)
+                        !no_document && drag.list == list_id && drag.keys.iter().any(|id| *id != 0 || base || duplicate_none)
                     }),
                     TextStyleCommand::Delete => button
                         .takes_drops_disabled(true)
-                        .accepts_drops::<ListDrag<u64>>(move |drag| drag.list == list_id && drag.keys.iter().any(|id| *id != 0)),
+                        .accepts_drops::<ListDrag<u64>>(move |drag| !no_document && drag.list == list_id && drag.keys.iter().any(|id| *id != 0)),
                     _ => button,
                 }
             });
@@ -741,6 +757,7 @@ impl<'a> TextStylesPanel<'a> {
                 let picked = held.lead.or(current);
                 let facts = Facts {
                     base,
+                    no_document,
                     target,
                     overridden,
                     redefine_unchanged,
@@ -960,11 +977,14 @@ impl<'a> TextStylesPanel<'a> {
                     }
                 }
             });
+        // The list's keys and clicks and a command taken on the last pass's facts ask no `Facts` of this pass, so without
+        // a document what they found is dropped here. A rename field open when the document closed is cancelled in
+        // `ask_rename`, so it keeps no draft to report.
         TextStylesPanelOutput {
             response: shown.output.response,
-            action: action.get(),
-            renamed: renamed.into_inner(),
-            status: hint.get().then(|| StatusMessage::new(words.select_text.clone()).tone(Tone::Warn)),
+            action: action.get().filter(|_| !no_document),
+            renamed: renamed.into_inner().filter(|_| !no_document),
+            status: (hint.get() && !no_document).then(|| StatusMessage::new(words.select_text.clone()).tone(Tone::Warn)),
         }
     }
 }
