@@ -1493,12 +1493,14 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
     state.frame = frame + 1;
     state.hand_on_orphaned_openers();
     state.note_hidden_windows(frame);
-    let mut acts = state.apply_press(focused, on_app_widget);
     // A layer that appeared in this pass took focus already, and a component that asked for it in this pass has it: the
-    // press of the pass does not take it back.
-    if state.entered || state.asked {
-        acts.clear();
-    }
+    // press of the pass does not take it back, and an opener that keeps the focus still hands the next Tab over.
+    let mut acts = if state.entered || state.asked {
+        state.pass_over_press();
+        Vec::new()
+    } else {
+        state.apply_press(focused, on_app_widget)
+    };
     if acts.is_empty() {
         acts = match state.restored_focus(focused) {
             Some(rec) => state.give_back(rec),
