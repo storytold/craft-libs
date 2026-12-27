@@ -533,13 +533,17 @@ fn span(i: usize, out: usize, len: usize) -> (usize, usize) {
 /// keys are scanned up to `project` (writers put the thumbnail before it). `None` when the bytes
 /// are not a FilmCraft project (missing or mismatched `format`), have no thumbnail there, or it
 /// cannot be read; never an error. `bytes` may be cut off anywhere after `format` and `thumbnail`.
+/// Because it stops as soon as `format` and `thumbnail` have been seen, a file with a repeated
+/// `thumbnail` key may return the first one, whereas [`crate::decode`] drops repeated `thumbnail`
+/// keys.
 pub fn scan_thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
     find_decoded(bytes, false).map(|(thumbnail, _)| thumbnail)
 }
 
 /// The thumbnail of a whole project file, wherever its key is: like [`scan_thumbnail`], but a file
 /// whose thumbnail (or `format`) follows `project` (rewritten by another tool) keeps it too. The
-/// project is skipped, not built.
+/// project is skipped, not built. Like [`scan_thumbnail`], early exit means a repeated `thumbnail`
+/// key may return a thumbnail here whereas [`crate::decode`] drops it.
 pub fn find_thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
     find_decoded(bytes, true).map(|(thumbnail, _)| thumbnail)
 }

@@ -71,7 +71,8 @@ struct EnvelopeWithThumbnail<'a, P, V> {
 }
 
 /// Parsed envelope. View and thumbnail parsing remain optional to preserve forward compatibility;
-/// an unreadable or out-of-limits thumbnail is dropped (`None`) rather than failing a load.
+/// through [`decode`], an unreadable or out-of-limits thumbnail (including out-of-range numbers
+/// or deeply nested values) is dropped (`None`) rather than failing a load.
 pub struct EnvelopeIn<P> {
     pub generator: Option<String>,
     pub project: P,
@@ -218,6 +219,32 @@ pub fn encode_with_thumbnail<P: Serialize, V: Serialize>(
     result.unwrap_or_default()
 }
 
+/// Parse a JSON object as [`Value`] while skipping any top-level `thumbnail` key via `IgnoredAny`.
+fn parse_value_ignoring_thumbnail(bytes: &[u8]) -> Result<Value, serde_json::Error> {
+    struct RootIgnoringThumbnail;
+    impl<'de> serde::de::Visitor<'de> for RootIgnoringThumbnail {
+        type Value = Value;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut obj = serde_json::Map::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if key == THUMBNAIL_KEY {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                } else {
+                    obj.insert(key, map.next_value::<Value>()?);
+                }
+            }
+            Ok(Value::Object(obj))
+        }
+    }
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let value = serde::Deserializer::deserialize_map(&mut de, RootIgnoringThumbnail)?;
+    de.end()?;
+    Ok(value)
+}
+
 /// Decode an envelope, migrating older documents while retaining the current-version fast path.
 pub fn decode<P: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<(EnvelopeIn<P>, u32), FormatError> {
     let found = detect_bytes(bytes)?;
@@ -235,7 +262,10 @@ pub fn decode<P: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<(EnvelopeI
             }
         }
     }
-    let doc: Value = serde_json::from_slice(bytes).map_err(|e| FormatError::Corrupt(e.to_string()))?;
+    let doc: Value = match serde_json::from_slice(bytes) {
+        Ok(doc) => doc,
+        Err(first_err) => parse_value_ignoring_thumbnail(bytes).map_err(|_| FormatError::Corrupt(first_err.to_string()))?,
+    };
     let doc = migrate_with(MIGRATIONS, doc, found)?;
     let env = serde_json::from_value(doc).map_err(|e| FormatError::Corrupt(format!("after upgrading from schema v{found}: {e}")))?;
     Ok((env, found))
@@ -799,5 +829,23 @@ mod tests {
         let overflow_project =
             format!(r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"project":{{"items":{{}},"root":{{}},"bad":1e400}}}}"#);
         assert!(matches!(decode::<Value>(overflow_project.as_bytes()), Err(FormatError::Corrupt(_))));
+
+        // Older schema migration path also drops `1e400` and deeply nested thumbnails without failing.
+        let prev_schema = SCHEMA_VERSION - 1;
+        let nested = format!("{}null{}", "[".repeat(130), "]".repeat(130));
+        for bad_thumb in ["1e400".to_owned(), format!(r#"{{"format":"jpeg","width":1e400,"height":2,"data":"{thumb_b64}"}}"#), nested] {
+            let legacy = format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{prev_schema},"thumbnail":{bad_thumb},"project":{{"items":{{}},"root":{{}}}}}}"#
+            );
+            let (env, version): (EnvelopeIn<Value>, _) = decode(legacy.as_bytes()).unwrap();
+            assert_eq!(version, prev_schema);
+            assert_eq!(env.thumbnail, None, "{bad_thumb}");
+            assert_eq!(env.project, project);
+        }
+
+        // Out-of-range numbers in `project` still fail decode on older schemas.
+        let legacy_bad_project =
+            format!(r#"{{"format":"{FORMAT_ID}","schema_version":{prev_schema},"project":{{"items":{{}},"root":{{}},"bad":1e400}}}}"#);
+        assert!(matches!(decode::<Value>(legacy_bad_project.as_bytes()), Err(FormatError::Corrupt(_))));
     }
 }
