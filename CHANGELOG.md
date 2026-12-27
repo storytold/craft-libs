@@ -10,6 +10,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `Warning::UnsupportedObjects`. It opened as one column from the top without a warning, and still opens that way.
 - New `synth::txsm16_framed` writes a test drawing's text with the members of the frame's own style.
 
+### craft-material-document: a shared model for procedural materials
+
+- New crate with the packages, graphs, nodes, connections, exposed inputs and typed parameters of a procedural material,
+  moved from MaterialCraft with its tests. It reads no files and evaluates no graphs.
+
+### craft-sbs: read compiled packages
+
+- `sbsar::Package::read` opens a compiled SBS package (`.sbsar`) and gives its graphs with their labels, categories,
+  keywords, icons, inputs, outputs and presets. It also gives the bytes of every file in the archive, the compiled graphs
+  included. It does not evaluate them.
+- `sbsar::Limits` bounds the file size, the number of files, the unpacked size, the expansion and the size of the XML
+  description. An encrypted or oversized archive gives an error, and so does damage that breaks a checksum or the
+  structure of the archive. Changed bytes in a stored block without a checksum are not detected.
+
 ### craft-cdr: fonts by script in text of versions 7 to 15
 
 - In text of versions 7 to 15, Hebrew and Arabic letters take the font, size, weight and italic that the paragraph's style

@@ -1826,6 +1826,7 @@ dependencies = [
  "craft-crs",
  "craft-crw",
  "craft-csv",
+ "craft-cutout",
  "craft-dav",
  "craft-dds",
  "craft-deckcraft-format",
@@ -1927,6 +1928,7 @@ dependencies = [
  "craft-machine",
  "craft-macho",
  "craft-markdown",
+ "craft-material-document",
  "craft-material-graph",
  "craft-material-source",
  "craft-materialx",
@@ -2562,6 +2564,13 @@ version = "0.1.0"
 dependencies = [
  "memchr",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-cutout"
+version = "0.1.0"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]
@@ -3799,6 +3808,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-material-document"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-material-graph"
 version = "0.1.0"
 dependencies = [
@@ -4755,6 +4773,7 @@ dependencies = [
  "craft-xml",
  "craft-zip",
  "flate2",
+ "lzma-rust2",
  "quick-xml 0.41.0",
  "roxmltree 0.21.2",
  "sha2 0.10.9",
