@@ -33,6 +33,25 @@ fn smpte_time_codes_land_on_the_frames_they_name() {
     }
 }
 
+/// A time code and the frame count it stands for are the same time, also at a rate whose frames do
+/// not fall on whole ticks.
+#[test]
+fn a_time_code_is_the_time_of_its_frame_count() {
+    for multiplier in ["1000 1001", "999 1000"] {
+        for (drop, label, count) in [
+            ("nonDrop", "00:00:01:01", "31f"),
+            ("nonDrop", "00:00:59:29", "1799f"),
+            ("nonDrop", "01:00:00:12", "108012f"),
+            ("dropNTSC", "00:01:00:03", "1801f"),
+        ] {
+            let params = format!(r#"ttp:frameRate="30" ttp:frameRateMultiplier="{multiplier}" ttp:timeBase="smpte" ttp:dropMode="{drop}""#);
+            let start = |begin: &str| read(&params, begin, "02:00:00:00").cues.first().map(|c| c.start);
+            assert!(start(count).is_some());
+            assert_eq!(start(label), start(count), "{params} {label}");
+        }
+    }
+}
+
 /// A label too far out for a tick count is reported, not placed at the end of time.
 #[test]
 fn an_overflowing_time_code_is_a_bad_time() {

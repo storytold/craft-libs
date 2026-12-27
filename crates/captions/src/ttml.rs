@@ -601,33 +601,32 @@ fn parse_time(s: &str, tm: Timing) -> Option<Tick> {
         if m >= 60 || seconds >= 60 {
             return None;
         }
-        let mut t = match tm.smpte_drop {
+        let (frames, sub) = match parts.get(3) {
+            Some(fp) => {
+                let (fi, fs) = fp.split_once('.').unwrap_or((fp, ""));
+                (num(fi)?, if fs.is_empty() { 0 } else { num(fs)? })
+            }
+            None => (0, 0),
+        };
+        if parts.len() > 4 || frames >= i128::from(tm.base) || sub >= i128::from(tm.sub_frame_rate) {
+            return None;
+        }
+        // frames at the effective rate; sub-frames divide a frame
+        let ft = tm.rate.tick_of(1).0 as i128;
+        let t = match tm.smpte_drop {
             // a label counts frames, so at 23.976 or 29.97 non-drop an hour of labels lasts 3603.6 s;
             // TTML gives a fraction of a second no meaning here, so it stays real time
             Some(drop) if sf.is_empty() => {
                 let minutes = h * 60 + m;
-                let labels = (minutes * 60 + seconds) * i128::from(tm.base);
+                // one count to one tick: seconds and frames rounded apart can miss the frame's tick
+                let labels = (minutes * 60 + seconds) * i128::from(tm.base) + frames;
                 let skipped = (minutes - minutes / 10) * i128::from(drop);
                 let at = tm.rate.tick_of(i64::try_from(labels - skipped).ok()?);
                 // tick_of saturates, as for `f` below
                 i128::from(Some(at).filter(|at| at.0 != i64::MAX)?.0)
             }
-            _ => (h * 3600 + m * 60) * tps + decimal_ticks(si, sf, tps)?,
-        };
-        if let Some(fp) = parts.get(3) {
-            if parts.len() > 4 {
-                return None;
-            }
-            let (fi, fs) = fp.split_once('.').unwrap_or((fp, ""));
-            let frames = num(fi)?;
-            let sub: i128 = if fs.is_empty() { 0 } else { num(fs)? };
-            if frames >= i128::from(tm.base) || sub >= i128::from(tm.sub_frame_rate) {
-                return None;
-            }
-            // frames at the effective rate; sub-frames divide a frame
-            let ft = tm.rate.tick_of(1).0 as i128;
-            t += frames * ft + sub * ft / tm.sub_frame_rate.max(1) as i128;
-        }
+            _ => (h * 3600 + m * 60) * tps + decimal_ticks(si, sf, tps)? + frames * ft,
+        } + sub * ft / i128::from(tm.sub_frame_rate.max(1));
         return i64::try_from(t).ok().map(Tick);
     }
     let unit_start = s.find(|c: char| c.is_ascii_alphabetic())?;
