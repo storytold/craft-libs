@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use super::*;
-use crate::tests::{font, linux_env, spec, temp, write};
+use crate::tests::{RemoveOnDrop, font, linux_env, spec, temp, write};
 use crate::{FontEnv, Lister, Os};
 
 /// Longer than any test runs, so a look comes from a notice.
@@ -201,6 +201,7 @@ fn store_refresh(catalog: &Arc<Catalog>) -> (Arc<crate::app::Refresh>, Receiver<
 #[test]
 fn a_store_watch_reloads_for_the_store_alone() {
     let root = temp("store-scope");
+    let _remove = RemoveOnDrop(root.clone());
     let service = Service::default();
     let cat = catalog(&root, &service);
     cat.rescan();
@@ -245,6 +246,7 @@ fn until_time_moves_from(folder: &Path, probe: &Path) {
 #[test]
 fn an_app_hears_installs_and_removals_in_its_font_store() {
     let root = temp("store-notices");
+    let _remove = RemoveOnDrop(root.clone());
     let store = store_in(&root);
     write(&store.join("ofl/kept/Kept.ttf"), font(&spec("Kept", "Regular", 400)));
     let cat = catalog(&root, &Service::default());
@@ -265,6 +267,7 @@ fn an_app_hears_installs_and_removals_in_its_font_store() {
 #[test]
 fn a_store_watch_hears_its_font_store_being_made() {
     let root = temp("store-made");
+    let _remove = RemoveOnDrop(root.clone());
     let store = store_in(&root);
     std::fs::create_dir_all(root.join("home")).unwrap();
     let cat = catalog(&root, &Service::default());
@@ -287,6 +290,7 @@ fn a_store_watch_hears_its_font_store_being_made() {
 #[test]
 fn a_store_watch_follows_a_parent_made_before_the_first_watch() {
     let root = temp("store-parent-made");
+    let _remove = RemoveOnDrop(root.clone());
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let cat = catalog(&root, &Service::default());
@@ -323,6 +327,7 @@ fn wait_for_store_notice(cat: &Catalog, worker: &mut Worker<impl Fn(&Catalog)>, 
 #[test]
 fn an_install_during_an_activations_rescan_is_read_after_it() {
     let root = temp("store-while-running");
+    let _remove = RemoveOnDrop(root.clone());
     let cat = catalog(&root, &Service::default());
     cat.rescan();
     let (reached, callbacks) = mpsc::channel();
@@ -357,6 +362,7 @@ fn an_install_during_an_activations_rescan_is_read_after_it() {
 #[test]
 fn a_store_watch_ends_with_what_started_it() {
     let root = temp("store-dropped");
+    let _remove = RemoveOnDrop(root.clone());
     let cat = catalog(&root, &Service::default());
     cat.rescan();
     let (refresh, _changes) = store_refresh(&cat);
@@ -365,6 +371,22 @@ fn a_store_watch_ends_with_what_started_it() {
     drop(refresh);
     cat.tell_watches(|| Notice::Scanned);
     assert_eq!(cat.watch_count(), 0);
+}
+
+#[test]
+fn the_thread_of_a_dropped_store_watch_ends() {
+    let root = temp("store-thread");
+    let _remove = RemoveOnDrop(root.clone());
+    let cat = catalog(&root, &Service::default());
+    cat.rescan();
+    // The thread holds the sender until it ends. The store does not change, so nothing is sent.
+    let (held, ended) = mpsc::channel::<()>();
+    let watch = start_store(&cat, HOUR, move |_| {
+        let _ = held.send(());
+    });
+    assert_eq!(ended.try_recv(), Err(mpsc::TryRecvError::Empty));
+    drop(watch);
+    assert_eq!(ended.recv_timeout(Duration::from_secs(60)), Err(RecvTimeoutError::Disconnected));
 }
 
 /// The first scan can have asked the font service before the change.
