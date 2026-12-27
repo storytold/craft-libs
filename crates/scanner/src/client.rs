@@ -21,6 +21,56 @@ const MAX_DOCUMENTS: usize = 512;
 /// The longest one status read may take.
 const STATUS_READ: Duration = Duration::from_secs(2);
 
+/// The threads a scan starts beside its requests, each named for what it watches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Worker {
+    CreateWatchdog,
+    Monitor,
+    Status,
+    HeaderWatchdog,
+}
+
+impl Worker {
+    fn thread_name(self) -> &'static str {
+        match self {
+            Self::CreateWatchdog => "scanner-create-watchdog",
+            Self::Monitor => "scanner-cancel-monitor",
+            Self::Status => "scanner-status",
+            Self::HeaderWatchdog => "scanner-edge-watchdog",
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    // Every spawn of a scan happens on the calling thread, so a test's injected failure stays on that test's thread.
+    static FAIL_WORKER_START: std::cell::Cell<Option<Worker>> = const { std::cell::Cell::new(None) };
+}
+
+/// Makes the next scan on this thread fail to start `worker`, or, with `None`, stops that.
+#[cfg(test)]
+pub(crate) fn fail_worker_start(worker: Option<Worker>) {
+    FAIL_WORKER_START.with(|fail| fail.set(worker));
+}
+
+/// Start a scoped thread for `worker`, or say why it could not start. Nothing runs on a thread that did not start.
+fn start_worker<'scope, 'env, T>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    worker: Worker,
+    work: impl FnOnce() -> T + Send + 'scope,
+) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, T>>
+where
+    T: Send + 'scope,
+{
+    #[cfg(test)]
+    {
+        if FAIL_WORKER_START.with(|fail| fail.get()) == Some(worker) {
+            return Err(std::io::Error::new(std::io::ErrorKind::Other, "injected worker start failure"));
+        }
+    }
+    std::thread::Builder::new().name(worker.thread_name().into()).spawn_scoped(scope, work)
+}
+
 /// The retry window's edge while a document request in it runs. ureq gives the name lookup and the connection each
 /// their own budget, counted from the end of the phase before, and the edge watchdog cannot interrupt a connect in
 /// progress. So the transfer agent's resolver and connector share this one deadline: together they never run past it,
@@ -798,7 +848,7 @@ impl Scanner {
                     let interrupt = transfer.agent.clone();
                     // Without its watchdog a cancel could not interrupt creating the job, so a thread that cannot
                     // start ends the scan before anything is submitted.
-                    let watchdog = match std::thread::Builder::new().name("scanner-create-watchdog".into()).spawn_scoped(scope, move || {
+                    let watchdog = match start_worker(scope, Worker::CreateWatchdog, move || {
                         while stop.recv_timeout(Duration::from_millis(50)) == Err(RecvTimeoutError::Timeout) {
                             if cancelled() {
                                 interrupt.shutdown();
@@ -893,18 +943,15 @@ impl Scanner {
                 let (finished, stop) = mpsc::channel::<()>();
                 let (current, stopped) = (&job, &cancelled);
                 let interrupt = transfer.agent.clone();
-                let monitor = std::thread::Builder::new()
-                    .name("scanner-cancel-monitor".into())
-                    .spawn_scoped(scope, move || {
-                        while matches!(stop.recv_timeout(Duration::from_millis(100)), Err(RecvTimeoutError::Timeout)) {
-                            if stopped() {
-                                interrupt.shutdown();
-                                return Some(release());
-                            }
+                let monitor = start_worker(scope, Worker::Monitor, move || {
+                    while matches!(stop.recv_timeout(Duration::from_millis(100)), Err(RecvTimeoutError::Timeout)) {
+                        if stopped() {
+                            interrupt.shutdown();
+                            return Some(release());
                         }
-                        None
-                    })
-                    .ok();
+                    }
+                    None
+                });
                 // Query only our job while a scanner buffers pages. A slow status endpoint must
                 // never occupy the cancellation monitor or prevent it from releasing the feeder.
                 let (status_done, status_stop) = mpsc::channel::<()>();
@@ -913,33 +960,51 @@ impl Scanner {
                 let active = &accepting_status;
                 let polled = &polled_images;
                 // Both acquisition calls poll for feeder faults; only the image count is optional.
-                let status_worker = std::thread::Builder::new()
-                    .name("scanner-status".into())
-                    .spawn_scoped(scope, move || {
-                        while matches!(status_stop.recv_timeout(Duration::from_millis(850)), Err(RecvTimeoutError::Timeout)) && !stopped() {
-                            if let Ok(xml) = control.xml_with_timeout("ScannerStatus", Duration::from_millis(1200)) {
-                                let state = read_status(&xml, Some(current), feeder);
-                                // The count is kept before a fault is acted on, so the fault does not hide what was scanned;
-                                // it is reported only once the fault, if any, has stopped the job.
-                                let raised = state.images.filter(|n| *n > polled.fetch_max(*n, std::sync::atomic::Ordering::AcqRel));
-                                if let Some(message) = state.problem {
-                                    if !active.swap(false, std::sync::atomic::Ordering::AcqRel) {
-                                        break;
-                                    }
-                                    fault.store(true, std::sync::atomic::Ordering::Release);
-                                    status_interrupt.shutdown();
-                                    return Some((message, release()));
+                let status_worker = start_worker(scope, Worker::Status, move || {
+                    while matches!(status_stop.recv_timeout(Duration::from_millis(850)), Err(RecvTimeoutError::Timeout)) && !stopped() {
+                        if let Ok(xml) = control.xml_with_timeout("ScannerStatus", Duration::from_millis(1200)) {
+                            let state = read_status(&xml, Some(current), feeder);
+                            // The count is kept before a fault is acted on, so the fault does not hide what was scanned;
+                            // it is reported only once the fault, if any, has stopped the job.
+                            let raised = state.images.filter(|n| *n > polled.fetch_max(*n, std::sync::atomic::Ordering::AcqRel));
+                            if let Some(message) = state.problem {
+                                if !active.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                                    break;
                                 }
-                                if let Some(n) = raised
-                                    && let Some(report) = image_count
-                                {
-                                    report(n);
-                                }
+                                fault.store(true, std::sync::atomic::Ordering::Release);
+                                status_interrupt.shutdown();
+                                return Some((message, release()));
+                            }
+                            if let Some(n) = raised
+                                && let Some(report) = image_count
+                            {
+                                report(n);
                             }
                         }
-                        None
-                    })
-                    .ok();
+                    }
+                    None
+                });
+                // Both workers are needed: without the monitor a blocked request cannot be interrupted promptly, and
+                // without the status worker the scanned-image count is lost, so a feeder that scanned paper could be
+                // taken for an empty one. The transfer therefore does not start when either cannot start.
+                let monitor_failed =
+                    monitor.as_ref().err().map(|error| format!("The scan could not start a thread to watch for cancellation: {error}."));
+                let status_failed =
+                    status_worker.as_ref().err().map(|error| format!("The scan could not start a thread to read the job's status: {error}."));
+                let monitor = monitor.ok();
+                let status_worker = status_worker.ok();
+                if let Some(message) = monitor_failed.or(status_failed) {
+                    // Dropping both senders stops whichever worker did start: it exits at its next check, and is joined
+                    // here, so a cancel it heard keeps its release. The job is released as after any other way out, and
+                    // nothing else is sent: the scan returns this error, so no glass job or retry follows it.
+                    drop(status_done);
+                    drop(finished);
+                    let cleanup = monitor.and_then(|monitor| monitor.join().ok()).flatten();
+                    if let Some(status_worker) = status_worker {
+                        let _ = status_worker.join();
+                    }
+                    return (Err(ScanError::new(ErrorKind::Other, message)), Some(cleanup.unwrap_or_else(release)), None);
+                }
                 let mut limits = limits;
                 if feeder && caps.model.split(|c: char| c.is_whitespace() || c == ',').any(|word| word.eq_ignore_ascii_case("MFC-L2710DW")) {
                     limits.inter_document = Duration::from_secs(1);
@@ -949,8 +1014,9 @@ impl Scanner {
                 accepting_status.store(false, std::sync::atomic::Ordering::Release);
                 drop(status_done);
                 drop(finished);
-                // A worker that could not start, or that failed, heard no fault and released nothing: the job is
-                // released below as if it had not stopped it, and the transfer's own timeouts still bound the scan.
+                // A worker that failed while it ran heard no fault and released nothing: the job is released below as if
+                // it had not stopped it, and the transfer's own timeouts still bound the scan. A worker that could not
+                // start ended the transfer above instead.
                 let fault = status_worker.and_then(|worker| worker.join().ok()).flatten();
                 let cleanup = monitor.and_then(|monitor| monitor.join().ok()).flatten();
                 (result, cleanup, fault)
@@ -1191,22 +1257,26 @@ impl Scanner {
                 self.edge.set(Some(edge));
                 let _open = EdgeOpen(&self.edge);
                 let phase = HeaderPhase::default();
-                let (response, answered) = std::thread::scope(|scope| {
+                let (response, answered) = std::thread::scope(|scope| -> Result<_, ScanError> {
                     let (done, finished) = mpsc::channel::<()>();
                     let phase = &phase;
-                    // Without its watchdog the request's own timeouts still bound it, and a reply past the edge is
-                    // not read either way.
-                    let _watchdog = std::thread::Builder::new().name("scanner-edge-watchdog".into()).spawn_scoped(scope, move || {
+                    // The watchdog shuts the request down at the window's edge, which its own timeouts only approximate, so
+                    // the request is not sent without it: a watchdog that cannot start ends the transfer, and the caller
+                    // releases the job.
+                    let _watchdog = start_worker(scope, Worker::HeaderWatchdog, move || {
                         if finished.recv_timeout(edge.saturating_duration_since(Instant::now())) == Err(RecvTimeoutError::Timeout) && phase.expired()
                         {
                             self.agent.clone().shutdown();
                         }
-                    });
+                    })
+                    .map_err(|error| {
+                        ScanError::new(ErrorKind::Other, format!("The scan could not start a thread to watch the retry deadline: {error}."))
+                    })?;
                     let response = request.call();
                     let answered = phase.answered(Instant::now(), edge);
                     drop(done);
-                    (response, answered)
-                });
+                    Ok((response, answered))
+                })?;
                 // The watchdog stopped this request at the edge, so even a reply that just arrived is not read: the
                 // final check decides.
                 if !answered {
