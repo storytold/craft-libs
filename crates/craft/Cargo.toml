@@ -87,6 +87,7 @@ craft-cfb = { workspace = true, optional = true }
 craft-codepage = { workspace = true, optional = true }
 craft-crs = { workspace = true, optional = true }
 craft-csv = { workspace = true, optional = true }
+craft-cutout = { workspace = true, optional = true }
 craft-dav = { workspace = true, optional = true }
 craft-designcraft-format = { workspace = true, optional = true }
 craft-doc-binary = { workspace = true, optional = true }
@@ -480,6 +481,8 @@ crs = ["dep:craft-crs"]
 crw = ["dep:craft-crw"]
 
 csv = ["dep:craft-csv"]
+
+cutout = ["dep:craft-cutout"]
 
 dav = ["dep:craft-dav"]
 
