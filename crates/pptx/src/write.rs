@@ -17,8 +17,8 @@ use craft_xml::{Local, Writer};
 use crate::text::{ListStyle, Paragraph, TextBody};
 use crate::theme::Theme;
 use crate::{
-    Background, Comment, CommentExport, Defaults, Error, Layout, LayoutId, Master, MediaId, PhType, Placeholder, Presentation, Shape, ShapeId,
-    ShapeKind, Slide, SlideId,
+    Background, Comment, CommentExport, Defaults, Error, Layout, LayoutId, Master, MediaId, PhType, Placeholder, Presentation, Shape, ShapeId, Slide,
+    SlideId,
 };
 
 pub(crate) const NS_A: &str = craft_drawingml::ns::NS_A;
@@ -711,6 +711,8 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str, comment_
             x.pkg.rels(&nname, &no.rels);
         }
         let mut comment_rel = None;
+        // The modern part is written after the slide, since its anchors name what the slide wrote.
+        let mut modern = None;
         if !s.comments.is_empty() {
             n_comments += 1;
             // Keep the legacy filename as the threaded comment ID seed in either mode.
@@ -720,14 +722,16 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str, comment_
                 x.pkg.xml_part(&legacy_name, CT_COMMENTS, comments_xml(&s.comments, &mut authors, &mut author_map));
             }
             let mname = format!("ppt/comments/modernComment{n_comments}.xml");
-            let rid = so.rels.add(RT_COMMENTS_MODERN, &craft_opc::relative(&sname, &mname), false);
-            let anchors = shape_anchors(&s.shapes, slide_id(i));
-            x.pkg.xml_part(&mname, CT_COMMENTS_MODERN, modern_comments_xml(&s.comments, &legacy_name, &anchors, &mut authors, &mut author_map));
-            comment_rel = Some(rid);
+            comment_rel = Some(so.rels.add(RT_COMMENTS_MODERN, &craft_opc::relative(&sname, &mname), false));
+            modern = Some((mname, legacy_name));
         }
-        let xml = slide_xml(&mut x, &mut so, s, comment_rel.as_deref());
+        let (xml, ids) = slide_xml(&mut x, &mut so, s, comment_rel.as_deref());
         x.pkg.xml_part(&sname, CT_SLIDE, xml);
         x.pkg.rels(&sname, &so.rels);
+        if let Some((mname, legacy_name)) = modern {
+            let anchors = anchor_targets(&ids, slide_id(i));
+            x.pkg.xml_part(&mname, CT_COMMENTS_MODERN, modern_comments_xml(&s.comments, &legacy_name, &anchors, &mut authors, &mut author_map));
+        }
         slide_rids.push(pres.rels.add("slide", &craft_opc::relative("ppt/presentation.xml", &sname), false));
     }
     if !authors.is_empty() {
@@ -852,7 +856,9 @@ fn master_xml(x: &mut Exp, o: &mut Out, m: &Master, layouts: &[(u64, String)]) -
     w.into_bytes()
 }
 
-fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> Vec<u8> {
+/// The slide part, and the ids its shapes were written with, including the drawing element each
+/// one was written as (the comment anchor targets).
+fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> (Vec<u8>, shapes::IdMap) {
     let mut w = Writer::document();
     root_open(&mut w, "p:sld", A::new().o("showMasterSp", (!s.show_master_shapes).then_some("0")).o("show", s.hidden.then_some("0")));
     let ids = csld(&mut w, x, o, &s.name, s.background.as_ref(), &s.shapes, &s.tags);
@@ -865,7 +871,7 @@ fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> 
     }
     slide_ext_list(&mut w, s.raw_ext.as_deref(), comment_rel);
     w.close();
-    w.into_bytes()
+    (w.into_bytes(), ids)
 }
 
 fn notes_xml(x: &mut Exp, o: &mut Out, notes: &TextBody) -> Vec<u8> {
@@ -977,31 +983,11 @@ struct Moniker {
     elem: &'static str,
 }
 
-/// The anchor target of every shape on a slide, by model id. The ids are the ones `csld` writes,
-/// since both build their map from the same shapes with [`shapes::IdMap`].
-fn shape_anchors(shapes: &[Shape], slide: usize) -> HashMap<ShapeId, Moniker> {
-    let ids = shapes::IdMap::build(shapes);
-    let mut out = HashMap::new();
-    crate::walk(shapes, &mut |s, _| {
-        if let Some(id) = ids.get(s.id) {
-            let elem = moniker_name(&s.kind);
-            out.entry(s.id).or_insert(Moniker { slide, id, elem });
-        }
-    });
-    out
-}
-
-/// The drawing-element moniker for a shape, by the element the slide writes it as: a picture
-/// (and a media clip) is a `p:pic`, ink is written as a group, a table or chart as a graphic
-/// frame. Other kinds have no moniker of their own in MS-ODRAWXML and use the shape moniker.
-fn moniker_name(kind: &ShapeKind) -> &'static str {
-    match kind {
-        ShapeKind::Picture { .. } | ShapeKind::Media(_) => "ac:picMk",
-        ShapeKind::Group { .. } | ShapeKind::Ink { .. } => "ac:grpSpMk",
-        ShapeKind::Connector { .. } => "ac:cxnSpMk",
-        ShapeKind::Table(_) | ShapeKind::Chart(_) => "ac:graphicFrameMk",
-        ShapeKind::Shape | ShapeKind::Model3d { .. } | ShapeKind::Opaque { .. } => "ac:spMk",
-    }
+/// The anchor target of every shape the slide wrote, by model id, from the drawing elements the
+/// slide writer recorded. A shape it did not write (a SmartArt child, a model without media, a
+/// shape past the depth limit) has no target, so its comment stays unattached.
+fn anchor_targets(ids: &shapes::IdMap, slide: usize) -> HashMap<ShapeId, Moniker> {
+    ids.targets.iter().map(|(sid, &(id, elem))| (*sid, Moniker { slide, id, elem })).collect()
 }
 
 fn modern_comment(

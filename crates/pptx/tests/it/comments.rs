@@ -6,7 +6,7 @@ use super::common;
 use std::sync::Arc;
 
 use common::{add_slide, export, import, part, rewrite};
-use craft_pptx::{Comment, CommentExport, MediaClip, Plain, Presentation, Shape, ShapeId, ShapeKind, Xfrm, export_as_with_comments};
+use craft_pptx::{Comment, CommentExport, MediaClip, MediaId, Plain, Presentation, Shape, ShapeId, ShapeKind, Xfrm, export_as_with_comments};
 
 fn deck() -> Presentation {
     let mut p = common::deck();
@@ -380,6 +380,24 @@ fn group_and_picture_anchors_name_their_own_moniker() {
     assert_eq!(b.len(), 2, "{b:?}");
     assert_eq!(b[0].shape, Some(g));
     assert_eq!(b[1].shape, Some(c));
+}
+
+/// A comment on a shape the slide does not write (a 3-D model whose media is missing, so nothing
+/// is written for it) has no drawing element to name: it is written unattached, not against a
+/// cNvPr id that is not on the slide.
+#[test]
+fn comment_on_an_unwritten_shape_is_unattached() {
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.shapes =
+        vec![Shape { id: ShapeId(9), name: "Model".into(), kind: ShapeKind::Model3d { media: MediaId(999), poster: None }, ..Default::default() }];
+    s.comments = vec![Comment { author: "Ada".into(), text: "On the model".into(), shape: Some(ShapeId(9)), ..Default::default() }];
+    let bytes = export(&p);
+    let xml = part(&bytes, MODERN);
+    assert!(!xml.contains("<ac:deMkLst"), "{xml}");
+    assert_eq!(xml.matches("p188:unknownAnchor").count(), 1, "{xml}");
+    let q = import(&bytes);
+    assert_eq!(q.slides[0].comments[0].shape, None);
 }
 
 /// An anchor to a shape the slide does not have stays unattached rather than naming a dangling
