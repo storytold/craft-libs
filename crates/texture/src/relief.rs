@@ -175,7 +175,7 @@ impl SurfaceOffsets {
         }
         let missed = |p: [f64; 2]| {
             let offset = self.sample(p[0], p[1]);
-            [u - p[0] - offset[0] * scale[0], v - p[1] - offset[1] * scale[1]]
+            [u - (p[0] + offset[0] * scale[0]), v - (p[1] + offset[1] * scale[1])]
         };
         let length = |[x, y]: [f64; 2]| x.hypot(y);
         // The step to the point if the offsets kept changing as they do at `p`.
@@ -597,6 +597,8 @@ mod tests {
         let [x, y] = o.place(0.5, 0.5, [2.0, 2.0]).unwrap();
         assert!((x - 1.5).abs() < 1e-9 && (y + 0.5).abs() < 1e-9);
         assert_eq!(o.place(f64::MAX, 0.5, [f64::MAX, 0.0]), None);
+        // At this scale the point and its offset cancel to 0, so no point maps to 1.
+        assert_eq!(SurfaceOffsets::new(1, 1, vec![[0.5, 0.0]]).unwrap().place(1.0, 0.5, [2e16, 0.0]), None);
         assert_eq!(o.place(f64::NAN, 0.5, [0.0; 2]), None);
         assert_eq!(o.place(0.5, 0.5, [0.0, f64::INFINITY]), None);
     }
