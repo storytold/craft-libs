@@ -107,6 +107,46 @@ struct Arrival {
     focus_gained: bool,
 }
 
+/// The presses of one pass that alone bring up the focus ring (`Stage::ring_presses`).
+#[derive(Default)]
+struct RingPresses {
+    presses: Vec<KeyInput>,
+    /// Whether the next text is what one of them types.
+    text: bool,
+}
+
+impl RingPresses {
+    /// Reads `event` in its place among the pass's events: `sets` when it shows or hides the ring, with whether the
+    /// ring showed before it, and whether it is a press of a key still down (`held`).
+    fn note(&mut self, event: &KeyEvent, sets: bool, shown: bool, held: bool) {
+        if sets {
+            match event {
+                // An auto-repeat of a press listed already is that press.
+                KeyEvent::Press { input, .. }
+                    if held && self.presses.iter().any(|press| press.physical.or(press.typed) == input.physical.or(input.typed)) => {}
+                // An arrow is keyboard navigation whatever it runs.
+                KeyEvent::Press { key, input, .. } if !is_arrow(*key) && (!self.presses.is_empty() || !shown) => self.presses.push(*input),
+                KeyEvent::Text(_) if self.text => {}
+                // The ring shows, or hides, for a reason of its own.
+                _ => self.presses.clear(),
+            }
+        }
+        if matches!(event, KeyEvent::Press { .. }) {
+            self.text = sets && !self.presses.is_empty();
+        }
+    }
+}
+
+/// Whether a press of `input` is an auto-repeat (`held`) of the press `ring_held` names, which ran a command and brought
+/// up no ring. A new press of that key forgets it.
+fn repeats_a_command(ring_held: &mut Option<Key>, input: &KeyInput, held: bool) -> bool {
+    let repeats = ring_held.is_some() && *ring_held == input.physical.or(input.typed);
+    if repeats && !held {
+        *ring_held = None;
+    }
+    repeats && held
+}
+
 /// The key a typed `text` stands for: one character that names a key, or the US base key of a shifted character no key
 /// names (`~` is typed on Backtick).
 fn text_key(text: &str) -> Option<Key> {
@@ -1116,9 +1156,7 @@ pub(crate) fn input_hook(
         // chord is AltGr's, which is typing.
         let mut quiet_text = false;
         let mut deferred_text = false;
-        // The presses that alone bring up the ring (`Stage::ring_presses`), and whether the next text is what one types.
-        let mut ring_presses: Vec<KeyInput> = Vec::new();
-        let mut ring_text = false;
+        let mut ring = RingPresses::default();
         let mut later = Vec::new();
         let mut split = None;
         let mut released = false;
@@ -1192,17 +1230,12 @@ pub(crate) fn input_hook(
                 matches!(&read, KeyEvent::Clip { command: EditCommand::Paste, pasted, .. } if pasted.as_ref().is_none_or(|c| c.text.is_none()));
             let ime_next = ime_presses.contains(&arrived.event);
             let press_next = press_next.get(batch.place).copied().unwrap_or(false);
+            let held = matches!(&read, KeyEvent::Press { input, .. } if still_held(&stage.down, input, cmd_hides_releases));
             let quiet = match &read {
                 KeyEvent::Press { key, input, .. } => {
                     let command_mod = input.mods.cmd || input.mods.ctrl;
-                    let pressed = input.physical.or(input.typed);
-                    let held = still_held(&stage.down, input, cmd_hides_releases);
-                    // A new press of the key ends what its earlier press left behind.
-                    if !held && stage.ring_held == pressed {
-                        stage.ring_held = None;
-                    }
-                    let commands_hold = held && stage.ring_held.is_some() && stage.ring_held == pressed;
-                    let quiet = commands_hold || !(ime_next && strip.typed || deferred_text && command_mod || strip.shows_ring(*key, input));
+                    let quiet = repeats_a_command(&mut stage.ring_held, input, held)
+                        || !(ime_next && strip.typed || deferred_text && command_mod || strip.shows_ring(*key, input));
                     quiet_text = quiet && !command_mod;
                     quiet
                 }
@@ -1228,27 +1261,12 @@ pub(crate) fn input_hook(
                 KeyEvent::Press { .. } | KeyEvent::Text(_) => Some(true),
                 _ => None,
             };
+            ring.note(&read, by_keys.is_some() && !quiet, visible.unwrap_or(ring_shown), held);
             if by_keys.is_some() {
                 keyed = by_keys;
                 if !quiet {
-                    match &read {
-                        // An auto-repeat of a press listed already is that press.
-                        KeyEvent::Press { input, .. }
-                            if still_held(&stage.down, input, cmd_hides_releases)
-                                && ring_presses.iter().any(|press| press.physical.or(press.typed) == input.physical.or(input.typed)) => {}
-                        // An arrow is keyboard navigation whatever it runs.
-                        KeyEvent::Press { key, input, .. } if !is_arrow(*key) && (!ring_presses.is_empty() || !visible.unwrap_or(ring_shown)) => {
-                            ring_presses.push(*input);
-                        }
-                        KeyEvent::Text(_) if ring_text => {}
-                        // The ring shows, or hides, for a reason of its own.
-                        _ => ring_presses.clear(),
-                    }
                     visible = by_keys;
                 }
-            }
-            if matches!(read, KeyEvent::Press { .. }) {
-                ring_text = !quiet && !ring_presses.is_empty();
             }
             if let egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } = arrived.event {
                 pointer = Some(at);
@@ -1278,12 +1296,12 @@ pub(crate) fn input_hook(
             follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));
             let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
             quiet_text &= batch.last_press.is_some();
-            ring_text &= batch.last_press.is_some();
+            ring.text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);
             kept
         });
         stage.pointer = pointer;
-        stage.ring_presses = ring_presses;
+        stage.ring_presses = ring.presses;
         // `leftover_events` places each clip back and ends a fired key's hold among the events egui still holds, so a
         // pass that leaves a clip or ends a hold keeps them (`Batch::passed`).
         if !batch.left_clips.is_empty() || !stage.hold_ends.is_empty() {
