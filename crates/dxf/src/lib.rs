@@ -250,22 +250,35 @@ const BINARY_SENTINEL: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0";
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 /// Most group codes read from one file by default. A `Tag` takes 40 bytes plus its text, so this
 /// bounds the tag list to about 4 GB plus text. 50 million rejected large DWGs that converted fine
-/// (a 172 MB drawing has 56 million, issue #1948). The file-size limits bound memory too: 512 MB
-/// for a DXF opened directly, 1 GB for a DWG's DXF rendition. Set `CADCRAFT_MAX_DXF_TAGS` to
-/// raise or lower it.
+/// (a 172 MB drawing has 56 million, issue #1948). The file-size limit bounds memory too: 512 MB
+/// for a DXF opened directly. This default is unchanged: [`parse`] and [`parse_recovering`] still
+/// stop at it, and it is not raised for a DWG's rendition. A caller that converts a DWG with the
+/// limits-aware options of `craft_dwg` reads the rendition with [`parse_with_limit`] at the group-code
+/// budget those options give (`LimitOptions::max_tags`). That budget is set by a valid
+/// `CADCRAFT_MAX_DXF_TAGS` when one is present, and otherwise scales with the DXF byte limit: it
+/// stays at this default up to the default byte limit and grows in proportion above it. The byte
+/// limit and the tag budget are independent ceilings.
 pub const MAX_TAGS: usize = 100_000_000;
 
 /// Environment variable overriding [`MAX_TAGS`] (a positive integer).
 pub const MAX_TAGS_ENV: &str = "CADCRAFT_MAX_DXF_TAGS";
 
-/// The group-code limit in effect: [`MAX_TAGS_ENV`] when set to a positive integer, else
+/// The group-code limit `CADCRAFT_MAX_DXF_TAGS` sets: [`configured_max_tags`] when it is set, else
 /// [`MAX_TAGS`].
 pub fn max_tags() -> usize {
-    max_tags_from(std::env::var(MAX_TAGS_ENV).ok().as_deref())
+    configured_max_tags().unwrap_or(MAX_TAGS)
 }
 
-fn max_tags_from(v: Option<&str>) -> usize {
-    v.and_then(|s| s.trim().replace('_', "").parse::<usize>().ok()).filter(|&n| n > 0).unwrap_or(MAX_TAGS)
+/// The group-code limit that [`MAX_TAGS_ENV`] sets, when it is set to a positive integer (underscores
+/// allowed). `None` when the variable is unset, empty, zero, negative, or not a number, so a caller
+/// can tell an operator's valid choice from the default, including one equal to [`MAX_TAGS`]. A
+/// valid value is used as it is, higher or lower than [`MAX_TAGS`].
+pub fn configured_max_tags() -> Option<usize> {
+    configured_max_tags_from(std::env::var(MAX_TAGS_ENV).ok().as_deref())
+}
+
+fn configured_max_tags_from(v: Option<&str>) -> Option<usize> {
+    v.and_then(|s| s.trim().replace('_', "").parse::<usize>().ok()).filter(|&n| n > 0)
 }
 
 mod codepage;
@@ -1189,6 +1202,21 @@ pub fn record_slices(tags: &[Tag]) -> Vec<(String, &[Tag])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a positive integer is an operator's configured budget; anything else (unset, zero,
+    /// negative, not a number) is no configuration, so the default applies. A valid value is kept
+    /// whether it is above or below the default, and underscores are allowed.
+    #[test]
+    fn a_configured_tag_budget_is_only_a_valid_positive_integer() {
+        assert_eq!(configured_max_tags_from(None), None);
+        for invalid in ["", "0", "-5", "abc", "1.5", " "] {
+            assert_eq!(configured_max_tags_from(Some(invalid)), None, "{invalid:?}");
+        }
+        assert_eq!(configured_max_tags_from(Some("500")), Some(500), "a lower budget is kept");
+        assert_eq!(configured_max_tags_from(Some(" 1_000 ")), Some(1000), "spaces and underscores");
+        let default = MAX_TAGS.to_string();
+        assert_eq!(configured_max_tags_from(Some(default.as_str())), Some(MAX_TAGS), "an explicit default is still configured");
+    }
 
     /// The writer's own code and real formatting gives the text `format!` gave.
     #[test]

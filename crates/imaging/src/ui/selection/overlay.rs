@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use craft_behavior::kurbo::Point;
 use craft_behavior::{Input, Metrics, PixelSize};
+use craft_theme::Rgba;
 use craft_ui::canvas::{PixelRect, RasterDisplay, RasterSource, canvas_space};
 use craft_ui::canvas_controls::{Marquee, MarqueeLook};
 use craft_ui::contract::{Access, Component, Cx, MeasureCx, NoValue, Outcome, Pattern, Props, Remember as _, Role, Show as _};
@@ -12,7 +13,7 @@ use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::style::{ComponentStyle, StyleCx};
 use egui::{Color32, ColorImage, Rect, Response, Ui, Vec2};
 
-use crate::selection::{PreviewMode, QuickMaskLook};
+use crate::selection::{PreviewMode, QuickMaskLook, over_in_linear_light};
 use crate::trace::{MaskRect, MaskSource, Segment, bounded_step, outline, quantised_region, trace_step};
 
 craft_ui::words! {
@@ -117,8 +118,9 @@ pub struct SelectionOverlayOutput {
 ///
 /// What it draws, bottom first:
 /// - The preview ([`preview`](Self::preview)), when the mode is not `None` and the source is a mask: a raster display
-///   of [`PreviewMode::pixel`] over the whole document, rebuilt only when the mask's revision, the mode, the look or
-///   the reduction changes.
+///   of [`PreviewMode::pixel`] over the whole document, blended in linear light over the [`backdrop`](Self::backdrop)
+///   when there is one, and rebuilt only when the mask's revision, the mode, the look, the reduction or the backdrop's
+///   revision changes.
 /// - The ants ([`MarqueeLook::Ants`]) along the selection's boundary, when [`visible`](Self::visible). Hidden ants keep
 ///   the preview.
 ///
@@ -165,6 +167,15 @@ pub struct SelectionOverlay<'a> {
     /// The unit the accessible value's numbers are written in (the rulers' unit).
     #[prop]
     unit: UnitKind,
+    /// Blends the preview in linear light over this picture, the one the canvas shows under the overlay (the
+    /// document's composite, in the same document pixels; its size divided by the [`reduction`](Self::reduction),
+    /// rounded up, is the mask's). Where the backdrop is opaque, a texel is drawn so that it shows as
+    /// [`over_in_linear_light`] of the preview's pixel over it; where it is partly opaque, its opaque part shows so and
+    /// the rest as the painter's blend; where it is transparent or ends before the preview, and with a backdrop of
+    /// another size, the preview is drawn as without one, for the painter to blend. A clear preview pixel stays clear.
+    /// The Type Mask tools set it (storytold/photocraft#12083); without it the preview keeps the painter's blend.
+    #[prop]
+    backdrop: Option<&'a dyn RasterSource>,
 }
 
 impl<'a> SelectionOverlay<'a> {
@@ -181,12 +192,13 @@ impl<'a> SelectionOverlay<'a> {
             preview: PreviewMode::None,
             quick_mask: QuickMaskLook::default(),
             unit: UnitKind::Pixels,
+            backdrop: None,
         }
     }
 
     /// Shows the overlay over `canvas`, the rect of the canvas it is shown in.
     pub fn show_at(self, ui: &mut Ui, canvas: Rect) -> SelectionOverlayOutput {
-        let Self { label, source, visible, offset, reduction, mapped, preview, quick_mask, unit } = self;
+        let Self { label, source, visible, offset, reduction, mapped, preview, quick_mask, unit, backdrop } = self;
         let k = reduction.max(1);
         let env = Env::of(ui);
         let words = env.words::<SelectionWords>();
@@ -198,7 +210,12 @@ impl<'a> SelectionOverlay<'a> {
             && preview != PreviewMode::None
             && mask.size().iter().all(|&side| side > 0)
         {
-            let source = SelectionPreviewSource { mask, mode: preview, look: quick_mask, reduction: k };
+            let mut source = SelectionPreviewSource { mask, mode: preview, look: quick_mask, reduction: k, backdrop: None };
+            // A reduced mask's size is rounded up, so its document can end before the preview does.
+            source.backdrop = backdrop.filter(|backdrop| {
+                let size = backdrop.size();
+                [size.width.div_ceil(k), size.height.div_ceil(k)] == mask.size()
+            });
             RasterDisplay::new(words.preview.clone(), &source).show_at(ui, canvas);
         }
         let has_outline = match source {
@@ -260,12 +277,14 @@ fn content_bounds(mask: &dyn MaskSource, k: u32) -> Option<MaskRect> {
 }
 
 /// The preview of a mask as a document-sized picture: one texel per `PreviewMode::pixel` of the coverage under its
-/// top-left document pixel. The revision changes with the mask, the mode, the look and the reduction.
+/// top-left document pixel, blended in linear light over the `backdrop` when there is one ([`tinted_over`]). The
+/// revision changes with the mask, the mode, the look, the reduction and the backdrop.
 struct SelectionPreviewSource<'a> {
     mask: &'a dyn MaskSource,
     mode: PreviewMode,
     look: QuickMaskLook,
     reduction: u32,
+    backdrop: Option<&'a dyn RasterSource>,
 }
 
 impl RasterSource for SelectionPreviewSource<'_> {
@@ -277,7 +296,8 @@ impl RasterSource for SelectionPreviewSource<'_> {
     fn revision(&self) -> Revision {
         let look = &self.look;
         let tint = (look.color.r.to_bits(), look.color.g.to_bits(), look.color.b.to_bits(), look.opacity.to_bits(), look.indicates as u8);
-        Revision::of(&(self.mask.revision(), self.mode, self.reduction, self.mask.size(), tint))
+        let backdrop = self.backdrop.map(|backdrop| backdrop.revision());
+        Revision::of(&(self.mask.revision(), self.mode, self.reduction, self.mask.size(), tint, backdrop))
     }
 
     fn damage(&self, _: Revision) -> Option<PixelRect> {
@@ -286,6 +306,8 @@ impl RasterSource for SelectionPreviewSource<'_> {
 
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         let [width, height] = out.size;
+        // The backdrop on the same grid of texels as the preview.
+        let under = self.backdrop.map(|backdrop| backdrop_texels(backdrop, region, factor, out.size));
         let (k, factor) = (i64::from(self.reduction), i64::from(factor));
         let mut row = vec![0.0_f32; width];
         for ty in 0..height {
@@ -298,12 +320,65 @@ impl RasterSource for SelectionPreviewSource<'_> {
                     *value = self.mask.at(i32::try_from((x0 + tx as i64 * factor) / k).unwrap_or(i32::MAX), y);
                 }
             }
-            for (pixel, &coverage) in out.pixels[ty * width..(ty + 1) * width].iter_mut().zip(&row) {
-                let [r, g, b, a] = self.mode.pixel(coverage, &self.look).0;
-                *pixel = Color32::from_rgba_unmultiplied(r, g, b, a);
+            for (tx, (pixel, &coverage)) in out.pixels[ty * width..(ty + 1) * width].iter_mut().zip(&row).enumerate() {
+                let tint = self.mode.pixel(coverage, &self.look);
+                let below = under.as_ref().and_then(|under| under.pixels.get(ty * width + tx)).filter(|below| below.a() > 0);
+                *pixel = match below {
+                    Some(&below) => tinted_over(tint, below),
+                    None => {
+                        let [r, g, b, a] = tint.0;
+                        Color32::from_rgba_unmultiplied(r, g, b, a)
+                    }
+                };
             }
         }
     }
+}
+
+/// `backdrop` on the preview's grid of `size` texels over `region`, transparent where the region reaches past it. The
+/// preview starts at the document's origin, so only its right and bottom can.
+fn backdrop_texels(backdrop: &dyn RasterSource, region: PixelRect, factor: u32, size: [usize; 2]) -> ColorImage {
+    let mut under = ColorImage::filled(size, Color32::TRANSPARENT);
+    let end = PixelRect::of_size(backdrop.size());
+    let inside = PixelRect::new(region.x0, region.y0, region.x1.min(end.x1), region.y1.min(end.y1));
+    if inside == region {
+        backdrop.read(region, factor, &mut under);
+    } else if !inside.is_empty() {
+        let texels = |pixels: u32| pixels.div_ceil(factor.max(1)) as usize;
+        let part_size = [texels(inside.size().width), texels(inside.size().height)];
+        let mut part = ColorImage::filled(part_size, Color32::TRANSPARENT);
+        backdrop.read(inside, factor, &mut part);
+        for (to, from) in under.pixels.chunks_exact_mut(size[0].max(1)).zip(part.pixels.chunks_exact(part_size[0].max(1))) {
+            for (to, from) in to.iter_mut().zip(from) {
+                *to = *from;
+            }
+        }
+    }
+    under
+}
+
+/// The texel of the preview's pixel `tint` over the backdrop's texel `below`, for the painter to draw over it. With
+/// `b` the alpha of `below`, `C` its straight colour, `t` and `a` the tint and its alpha and `L` the linear-light
+/// result over `C`, it is `b·L + (1 − b)·t·a − (1 − a)·b·C` premultiplied, with alpha `a`: drawn over `below`, the
+/// opaque part shows `L` and the rest the painter's blend of the tint.
+fn tinted_over(tint: Rgba, below: Color32) -> Color32 {
+    let alpha = tint.0[3];
+    if alpha == 0 {
+        return Color32::TRANSPARENT;
+    }
+    let [r, g, b, _] = below.to_srgba_unmultiplied();
+    let light = over_in_linear_light(tint, [r, g, b]).0;
+    let (a, b) = (f32::from(alpha) / 255.0, f32::from(below.a()) / 255.0);
+    let channel = |light: u8, tint: u8, below: u8| {
+        let value = b * f32::from(light) + (1.0 - b) * f32::from(tint) * a - (1.0 - a) * f32::from(below);
+        (value.clamp(0.0, 255.0) + 0.5) as u8
+    };
+    Color32::from_rgba_premultiplied(
+        channel(light[0], tint.0[0], below.r()),
+        channel(light[1], tint.0[1], below.g()),
+        channel(light[2], tint.0[2], below.b()),
+        alpha,
+    )
 }
 
 /// The key a trace is cached under: the mask's revision, the step, the region, the reduction and the clamp to the

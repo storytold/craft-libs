@@ -10,7 +10,7 @@
 //! - `ogg` (feature `ogg`): a clean-room Ogg demuxer with Ogg Opus and Ogg Vorbis stream mapping.
 //! - `avi` (feature `avi`): a clean-room AVI (RIFF) and OpenDML demuxer.
 //! - `bink` (feature `bink`): a clean-room Bink 1 (BIK) demuxer.
-//! - `mxf` (feature `mxf`, enables `chrono`): a clean-room MXF demuxer and writer (OP1a, OP-Atom).
+//! - `mxf` (feature `mxf`, enables `jiff`): a clean-room MXF demuxer and writer (OP1a, OP-Atom).
 //! - `mpegts` (feature `mpegts`): a clean-room MPEG-2 Systems demuxer (transport streams and
 //!   program streams) and transport stream writer.
 //! - `vmd` (feature `vmd`): a clean-room Sierra VMD (Video and Music Data) demuxer.
@@ -18,6 +18,8 @@
 //!   level, layers, and what the base layer shows as), whichever container carries it.
 //! - `interleave` (no feature): a bounded interleaver that merges live streams' packets into
 //!   the time order muxers take.
+//! - `timing` (no feature): back-to-back audio packet start positions from coarse container
+//!   timestamps.
 //! - [`Container`] and [`CodecId`] (no feature): the identifiers the codec crates report a file's
 //!   container and codec with.
 //! - `FileReader` (native): a pooled file `ByteSource` so many clips can be open without holding a
@@ -48,6 +50,7 @@ pub mod mxf;
 #[cfg(feature = "ogg")]
 pub mod ogg;
 pub mod source;
+pub mod timing;
 #[cfg(feature = "vmd")]
 pub mod vmd;
 

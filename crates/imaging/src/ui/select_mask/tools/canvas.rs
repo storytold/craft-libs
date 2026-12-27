@@ -7,9 +7,9 @@ use craft_keymap::Mods;
 use craft_ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::CanvasControlWords;
 use craft_ui::canvas_controls::brush::{
-    BrushCursor, BrushCursorOptions, BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, BrushTip, PaintingCursor,
+    BrushCursor, BrushCursorOptions, BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, BrushTip, PaintingCursor, ResizeAxes, ResizeChords,
 };
-use craft_ui::primitives::{Draw, PaintShape};
+use craft_ui::primitives::Draw;
 use egui::Pos2;
 
 use super::{BrushSizes, EditPhase, SelectMaskTool, SelectMaskToolOptions};
@@ -19,6 +19,8 @@ use crate::ui::select_mask::edits::{EditMode, ObjectTarget, RefineStroke, Select
 /// The distance between the points of a freehand Lasso, in document pixels: a sampling step of the
 /// edit's points, not a size on screen (PhotoCraft's).
 const FREEHAND_STEP: f64 = 0.5;
+/// The alpha (0..=255) of the brush stroke being drawn on the mask before it is committed, on `accent.indicator`: 43 %.
+const TRAIL_ALPHA: u8 = 0x6e;
 
 /// The brush outline options Photoshop's defaults give.
 pub(super) fn default_cursor_options() -> BrushCursorOptions {
@@ -233,7 +235,7 @@ fn build(tool: SelectMaskTool, options: &SelectMaskToolOptions, add: bool, point
 /// - **Object Selection**: a click, or a drag shorter than 4 screen points, picks the object under
 ///   the press (`ObjectTarget::Point`); a longer drag gives `ObjectTarget::Rect` from the press
 ///   to the release.
-/// - **Brush resize**: Alt + right-drag or Control + Alt + drag ([`BrushResize`] with
+/// - **Brush resize**: Alt + right-drag or Control + Alt + drag ([`ResizeChords::AltDrag`]; [`BrushResize`] with
 ///   `BrushLevel::Hardness` for the Brush; the size only for the others, `max_diameter` 5000).
 /// - Paint: the stroke as discs while the gesture is open, the outline and rectangle as marching ants, the polygon
 ///   with its rubber band; the brush outline is the pointer (`BrushCursor`). The resize preview is a canvas control
@@ -287,23 +289,21 @@ impl SelectMaskCanvasTool<'_> {
         }
     }
 
-    /// The resize's readout beside the pointer. Only the Brush has a hardness to show.
+    /// The resize's readout beside the circle's centre. Only the Brush has a hardness to show.
     fn resize_readout(&self, cx: &mut ToolContext<'_>) {
         if self.tool != SelectMaskTool::Brush {
             return;
         }
         let rows = self.canvas.resize.readout_rows(&cx.units(), &cx.words::<CanvasControlWords>());
-        if !rows.is_empty() {
-            cx.hud(rows);
-        }
+        self.canvas.resize.show_readout(cx, rows);
     }
 
-    fn begin_resize(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+    fn begin_resize(&mut self, pointer: &ToolPointer, axes: ResizeAxes, cx: &mut ToolContext<'_>) -> ToolAction {
         // pc: crates/ui-egui/src/tools/brush_resize.rs:71 `pointer` (Down).
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let options = BrushResizeOptions::new(*BrushSizes::RANGE.end()).level(BrushLevel::Hardness);
         let start = BrushDimensions::new(self.options.sizes.get(self.tool), self.level());
-        if self.canvas.resize.begin(&space.view, pointer.pos, start, &options).is_none() {
+        if self.canvas.resize.begin(&space.view, pointer.pos, axes, start, &options).is_none() {
             return ToolAction::Ignored;
         }
         self.canvas.resize_start = Some((start.diameter, self.options.hardness));
@@ -384,7 +384,7 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
         // The brush resize chord's secondary button is the brushes' only (a plain right-click stays
         // the canvas menu's).
-        if self.tool.brushes() { BrushResize::takes(button, mods) } else { button == PointerButton::Primary }
+        if self.tool.brushes() { ResizeChords::AltDrag.takes(button, mods) } else { button == PointerButton::Primary }
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
@@ -394,8 +394,10 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         if !tool.edits() {
             return ToolAction::Ignored;
         }
-        if tool.brushes() && BrushResize::chord(pointer.button, pointer.mods) {
-            return self.begin_resize(pointer, cx);
+        if tool.brushes()
+            && let Some(axes) = ResizeChords::AltDrag.axes(pointer.button, pointer.mods)
+        {
+            return self.begin_resize(pointer, axes, cx);
         }
         let doc = space.view.to_doc(pointer.pos);
         if tool == SelectMaskTool::PolygonalLasso {
@@ -415,7 +417,7 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         // pc: crates/ui-egui/src/dialogs/select_mask_ui.rs:620 `extend`.
         let Some(space) = cx.space() else { return };
         if self.canvas.resize.active() {
-            if let Some(step) = self.canvas.resize.track(&space.view, pointer.pos) {
+            if let Some(step) = self.canvas.resize.track(&space.view, pointer.pos, pointer.mods) {
                 self.apply_resize(step.dimensions);
             }
             self.resize_readout(cx);
@@ -438,7 +440,7 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         // `end_gesture`.
         let Some(space) = cx.space() else { return };
         if self.canvas.resize.active() {
-            if let Some(step) = self.canvas.resize.finish(&space.view, pointer.pos) {
+            if let Some(step) = self.canvas.resize.finish(&space.view, pointer.pos, pointer.mods) {
                 self.apply_resize(step.dimensions);
             }
             self.canvas.resize_start = None;
@@ -510,13 +512,11 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
         let canvas = &*self.canvas;
         let view = space.view;
-        let ink = style.color(style.tokens.color.overlay.trail);
+        let ink = style.color(style.tokens.color.accent.indicator.with_alpha(TRAIL_ALPHA));
         let screen = |points: &[Point]| points.iter().map(|p| view.to_screen(*p)).collect::<Vec<Pos2>>();
         let stroke = |tool: SelectMaskTool, points: &[Point]| {
             let radius = (self.options.sizes.get(tool) / 2.0 * view.zoom) as f32;
-            for at in screen(points) {
-                draw.fill(&PaintShape::Circle(at, radius), ink);
-            }
+            draw.fill_swept_disc(&screen(points), radius, ink);
         };
         // The released stroke stays until the preview shows it.
         if canvas.gesture.is_none()

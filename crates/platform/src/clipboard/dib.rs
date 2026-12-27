@@ -1,7 +1,7 @@
-//! Windows device-independent bitmaps (`CF_DIBV5`, `CF_DIB`) read from the clipboard, and the
-//! opaque bitmap a write puts beside its own. Another app's bitmap is untrusted data: its header
-//! is checked before anything is allocated for it, its sides are at most [`MAX_SIDE`] pixels, and
-//! its pixels at most the read's limit.
+//! Windows device-independent bitmaps (`CF_DIBV5`, `CF_DIB`) read from the clipboard, and the bitmaps a write puts
+//! on it: the pixels as `CF_DIBV5`, as PNG, and over white. Another app's bitmap is untrusted data: its header is
+//! checked before anything is allocated for it, its sides are at most [`MAX_SIDE`] pixels, and its pixels at most the
+//! read's limit.
 
 use std::io::Cursor;
 
@@ -232,6 +232,47 @@ pub(super) fn opaque_bmp(image: &ClipboardImage) -> Option<Vec<u8>> {
     let mut bmp = vec![];
     rgb.write_to(&mut Cursor::new(&mut bmp), image::ImageFormat::Bmp).ok()?;
     Some(bmp)
+}
+
+/// `image` as a `CF_DIBV5` block, so its alpha reaches the apps that read it: a BITMAPV5HEADER with BGRA masks in
+/// sRGB, then the rows bottom first (some apps can't paste the top-first rows a negative height gives). `None` for an
+/// image that isn't whole or is too large for the header's fields.
+pub(super) fn dibv5(image: &ClipboardImage) -> Option<Vec<u8>> {
+    const HEADER: u32 = 124;
+    const BI_BITFIELDS: u32 = 3;
+    const LCS_SRGB: u32 = 0x7352_4742;
+    const LCS_GM_IMAGES: u32 = 4;
+    if !image.is_whole() {
+        return None;
+    }
+    let (width, height, size) = (i32::try_from(image.width).ok()?, i32::try_from(image.height).ok()?, u32::try_from(image.rgba.len()).ok()?);
+    let mut dib = Vec::with_capacity(HEADER as usize + image.rgba.len());
+    dib.extend(HEADER.to_le_bytes());
+    dib.extend(width.to_le_bytes());
+    dib.extend(height.to_le_bytes());
+    dib.extend(1u16.to_le_bytes());
+    dib.extend(32u16.to_le_bytes());
+    dib.extend(BI_BITFIELDS.to_le_bytes());
+    dib.extend(size.to_le_bytes());
+    // No resolution, no colour table.
+    dib.extend([0u32; 4].iter().flat_map(|v| v.to_le_bytes()));
+    dib.extend([0x00FF_0000u32, 0xFF00, 0xFF, 0xFF00_0000, LCS_SRGB].iter().flat_map(|v| v.to_le_bytes()));
+    // The endpoints and gammas, which sRGB doesn't use.
+    dib.resize(108, 0);
+    dib.extend(LCS_GM_IMAGES.to_le_bytes());
+    dib.resize(HEADER as usize, 0);
+    for row in image.rgba.chunks_exact(image.width as usize * 4).rev() {
+        dib.extend(row.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, a]| [b, g, r, a]));
+    }
+    Some(dib)
+}
+
+/// `image` as PNG, for a write that gave pixels only.
+pub(super) fn png(image: &ClipboardImage) -> Option<Vec<u8>> {
+    use image::ImageEncoder;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png).write_image(&image.rgba, image.width, image.height, image::ExtendedColorType::Rgba8).ok()?;
+    Some(png)
 }
 
 #[cfg(test)]

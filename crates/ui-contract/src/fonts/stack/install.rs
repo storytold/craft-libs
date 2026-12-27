@@ -1,11 +1,12 @@
 //! Installing a stack in a context: definitions, providers, and the reinstall once the OS interface face resolves.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
 
-use egui::{Context, FontDefinitions, FontFamily, FontProvider};
+use egui::{Context, FontData, FontDefinitions, FontFamily, FontProvider};
 
-use super::{SEMIBOLD, Stack, SystemFonts, TAB_TITLE};
-use crate::fonts::faces::{Installed, on_baseline};
+use super::{CjkRows, SEMIBOLD, Stack, SystemFonts, TAB_TITLE, row_face};
+use crate::fonts::faces::{Installed, RowFaces, on_baseline};
 use crate::fonts::served::loader;
 use crate::fonts::system::installed_system_font_provider;
 use crate::fonts::system::ui_face::{self, SYSTEM_UI_REGULAR, SYSTEM_UI_SEMIBOLD, SystemUiFace};
@@ -27,6 +28,8 @@ struct State {
     pending: Option<Stack>,
     /// The stack installed last, which answers what the context can draw ([`installed_covers`]).
     stack: Option<Stack>,
+    /// The configured row faces read by the context's system provider.
+    system_rows: RowFaces,
 }
 
 /// The size, in points, at which the leading face's line height is measured. Large, so the pixel rounding of a row
@@ -51,6 +54,24 @@ pub(crate) struct StackFacts {
 /// The facts of the font definitions `ctx` was given last.
 pub(crate) fn stack_facts(ctx: &Context) -> StackFacts {
     memory::with::<State, _>(ctx, |state| state.facts)
+}
+
+/// Updates the system provider's row faces before egui takes the new definitions and rebuilds its fonts.
+pub(crate) fn refresh_system_rows(ctx: &Context, definitions: &FontDefinitions) {
+    memory::with::<State, _>(ctx, |state| {
+        if let Some(stack) = &state.stack {
+            let rows = cjk_row_faces(definitions, stack.cjk_rows);
+            *state.system_rows.write().unwrap_or_else(PoisonError::into_inner) = rows;
+        }
+    });
+}
+
+/// The first configured face with data in each family, for fitting system CJK fallbacks with [`CjkRows::Fit`].
+fn cjk_row_faces(definitions: &FontDefinitions, rows: CjkRows) -> BTreeMap<FontFamily, Arc<FontData>> {
+    if rows != CjkRows::Fit {
+        return BTreeMap::new();
+    }
+    definitions.families.keys().filter_map(|family| Some((family.clone(), Arc::clone(row_face(definitions, family)?)))).collect()
 }
 
 /// Records the facts of `definitions`, which `ctx` is given now: `providers` serve the characters their faces lack, to
@@ -117,21 +138,22 @@ impl Stack {
 
     /// [`Self::install`] without fetching; `miss` is asked for characters no face has.
     pub(in crate::fonts) fn install_faces(&self, ctx: &Context, miss: Option<Arc<dyn FontProvider>>) {
-        load_with(ctx, self.checked_definitions(), self.providers(false));
-        let (system, start_index) = self.context_lookup();
-        let (installed, added, replaced) = memory::with::<State, _>(ctx, |state| {
+        let (installed, added, replaced, rows) = memory::with::<State, _>(ctx, |state| {
             let replaced = (state.pending.take(), state.stack.replace(self.clone()));
             state.pending = self.system_ui_pending.then(|| self.clone());
+            let rows = Arc::clone(&state.system_rows);
             match &state.installed {
-                Some(installed) => (Arc::clone(installed), false, replaced),
+                Some(installed) => (Arc::clone(installed), false, replaced, rows),
                 None => {
                     let installed = Arc::new(Installed::default());
                     state.installed = Some(Arc::clone(&installed));
-                    (installed, true, replaced)
+                    (installed, true, replaced, rows)
                 }
             }
         });
         drop(replaced);
+        load_with(ctx, self.checked_definitions(), self.providers(false));
+        let (system, start_index) = self.context_lookup(rows);
         if added && system.is_none() {
             egui_fonts::add_provider(ctx, Arc::clone(&installed) as Arc<dyn FontProvider>);
         }
@@ -182,7 +204,12 @@ impl Stack {
     }
 
     fn providers(&self, with_system: bool) -> Vec<Arc<dyn FontProvider>> {
-        let mut providers: Vec<Arc<dyn FontProvider>> = self.system_lookup(with_system).into_iter().flatten().collect();
+        let mut providers: Vec<Arc<dyn FontProvider>> = if with_system {
+            let rows = Arc::new(RwLock::new(cjk_row_faces(&self.definitions, self.cjk_rows)));
+            self.system_lookup(rows).into_iter().flatten().collect()
+        } else {
+            Vec::new()
+        };
         providers.push(Arc::new(self.after_system.clone()));
         providers
     }
@@ -190,31 +217,31 @@ impl Stack {
     /// The system font lookup that goes before the stack's own providers: `Some(None)` for none
     /// ([`SystemFonts::Off`]), `None` when the stack has no provider of its own and leaves the
     /// lookup to whatever the context has.
-    fn system_lookup(&self, with_system: bool) -> Option<Option<Arc<dyn FontProvider>>> {
-        if !with_system || self.system == SystemFonts::Off {
+    fn system_lookup(&self, rows: RowFaces) -> Option<Option<Arc<dyn FontProvider>>> {
+        if self.system == SystemFonts::Off {
             return Some(None);
         }
         let system = self.system_provider.clone().or_else(|| system_font_provider(&self.ui_language))?;
-        Some(Some(self.regular_weight(system)))
+        Some(Some(self.regular_weight(system, rows)))
     }
 
     /// [`Self::system_lookup`] for [`Self::install`]. The default system provider doesn't block
     /// the UI thread; the returned function starts its index for the context.
-    fn context_lookup(&self) -> (Option<Option<Arc<dyn FontProvider>>>, Option<StartIndex>) {
+    fn context_lookup(&self, rows: RowFaces) -> (Option<Option<Arc<dyn FontProvider>>>, Option<StartIndex>) {
         if self.system_provider.is_none()
             && self.system != SystemFonts::Off
             && let Some((provider, start)) = installed_system_font_provider(&self.ui_language)
         {
-            return (Some(Some(self.regular_weight(provider))), Some(start));
+            return (Some(Some(self.regular_weight(provider, rows))), Some(start));
         }
-        (self.system_lookup(true), None)
+        (self.system_lookup(rows), None)
     }
 
-    /// `provider` at each family's weight, its text faces on the row's baseline.
-    fn regular_weight(&self, provider: Arc<dyn FontProvider>) -> Arc<dyn FontProvider> {
-        let provider = on_baseline(provider);
-        Arc::new(
-            self.weights.iter().fold(RegularWeight::new(provider), |p, (family, weight): &(FontRef, u16)| p.with_weight(family.clone(), *weight)),
-        )
+    /// `provider` at each family's weight, its text faces on the row's baseline and its CJK faces fitted into the
+    /// rows with [`super::CjkRows::Fit`].
+    fn regular_weight(&self, provider: Arc<dyn FontProvider>, rows: RowFaces) -> Arc<dyn FontProvider> {
+        let weighted =
+            self.weights.iter().fold(RegularWeight::new(provider), |p, (family, weight): &(FontRef, u16)| p.with_weight(family.clone(), *weight));
+        on_baseline(Arc::new(weighted), rows)
     }
 }

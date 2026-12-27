@@ -30,6 +30,10 @@ impl Installed {
         match self.0 {}
     }
 
+    pub(super) fn update_in_place(&mut self, _: &Bar) -> bool {
+        match self.0 {}
+    }
+
     pub(super) fn failed(&self) -> bool {
         match self.0 {}
     }

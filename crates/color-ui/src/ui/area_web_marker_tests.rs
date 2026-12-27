@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use craft_theme::{ColorModel, HsbModel, RgbModel, Srgba};
+use craft_theme::{ColorModel, HsbModel, LabModel, RgbModel, Srgba};
 use craft_ui::contract::{Bind, Role};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape, pos2, vec2};
@@ -32,7 +32,7 @@ fn picker_on(start: Srgba, web: bool, mode: AreaMode) -> Picker {
             return;
         }
         let mut color = shown.get();
-        let models: [&dyn ColorModel; 2] = [&HsbModel, &RgbModel];
+        let models: [&dyn ColorModel; 3] = [&HsbModel, &RgbModel, &LabModel];
         let _ = ColorPicker::new("Color", Bind::bound(&mut color))
             .layout(ColorPickerLayout::Full)
             .models(models)
@@ -91,6 +91,24 @@ fn web_safe(color: Srgba) -> bool {
 /// A point of the field whose web colour's own position lies away from it, so a marker at the snapped colour shows,
 /// and off the channels' step grid (37.5 %, 56.5 %), so a marker at the stepped point shows too.
 const OFF_CELL: (f32, f32) = (0.375, 0.435);
+
+#[trial]
+fn web_only_field_picks_survive_the_release_when_snapping_moves_the_strip() {
+    for mode in [AreaMode::Saturation, AreaMode::Brightness, AreaMode::LabL, AreaMode::LabA, AreaMode::LabB] {
+        let Picker { mut fixture, color, .. } = picker(true, mode);
+        let field = area(&fixture, mode);
+        let before = color.get().color;
+        let at = if mode == AreaMode::Saturation { point(field, 0.09, 0.27) } else { point(field, 0.73, 0.19) };
+        fixture.frame(vec![Event::PointerMoved(at), primary(at, true)]);
+        let preview = color.get().color;
+        assert_ne!(preview, before, "{mode:?}: the field previews a different color");
+        fixture.idle(2);
+        assert_eq!(color.get().color, preview, "{mode:?}: a held preview survives the host's snap");
+        fixture.frame(vec![primary(at, false)]).settle();
+        assert_eq!(color.get().color, preview, "{mode:?}: release keeps the preview");
+        assert!(web_safe(color.get().color), "{mode:?}: the picked color is web-safe");
+    }
+}
 
 #[trial]
 fn web_only_click_and_drag_mark_the_pointer_while_the_color_snaps() {

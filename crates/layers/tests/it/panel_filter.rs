@@ -2,6 +2,7 @@
 //! Find Layers puts the caret in the Name field.
 
 use craft_behavior::SelectionChange;
+use craft_layers::testing;
 use craft_layers::ui::filter::{EffectKind, FilterBy, FilterKind, FilterObject, FilterState, LayerAttribute, LayerFilter, SmartKind, SmartSource};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{LayersEvent, LayersPanel};
@@ -93,6 +94,52 @@ fn artboard_and_group_filters_keep_each_group_open_or_closed() {
     assert_eq!(rig.rows(), ["Oak"], "Name lists a match inside a closed group");
 }
 
+/// storytold/photocraft#10882: Selected, picked in the type select, lists the selected layers alone, without the
+/// artboard and group that hold them, also inside a closed group; with nothing selected it lists none.
+#[trial]
+fn the_selected_filter_lists_the_selection_without_its_holders() {
+    let mut rig = rig(|_| {});
+    let select = rig.fixture.by_label("Kind filter type").expect("the type select is shown");
+    rig.fixture.click(&select);
+    rig.fixture.idle(3);
+    let entry = rig.fixture.by_label("Selected").expect("Selected is offered");
+    rig.fixture.click(&entry);
+    rig.fixture.idle(3);
+    assert_eq!(rig.filter.borrow().by, FilterBy::Selected);
+    assert_eq!(rig.rows(), ["Oak"], "the selected Oak, not the Cover artboard or the Trees group holding it");
+    let trees = rig.id("Trees");
+    rig.tree.borrow_mut().layer_mut(trees).open = false;
+    rig.fixture.idle(3);
+    assert_eq!(rig.rows(), ["Oak"], "a selected layer in a closed group is listed");
+    rig.tree.borrow_mut().selection = LayerSelection::default();
+    rig.fixture.idle(3);
+    assert!(rig.rows().is_empty(), "nothing selected: no rows, {:?}", rig.rows());
+}
+
+/// storytold/photocraft#27807: a layer in a locked group counts as locked without a lock of its own, as its row's dimmed
+/// lock shows: Locked lists it and Not Locked leaves it out.
+#[trial]
+fn a_layer_in_a_locked_group_is_locked() {
+    let mut rig = rig(|filter| (filter.by, filter.attribute) = (FilterBy::Attribute, LayerAttribute::Locked));
+    let before = rig.rows();
+    assert!(!before.contains(&"Trees") && !before.contains(&"Oak"), "no lock on the group yet: {before:?}");
+
+    let (trees, oak, pine) = (rig.id("Trees"), rig.id("Oak"), rig.id("Pine"));
+    {
+        let mut tree = rig.tree.borrow_mut();
+        tree.layer_mut(trees).info.locks.all = true;
+        tree.layer_mut(oak).info.inherited_lock = true;
+        tree.layer_mut(pine).info.inherited_lock = true;
+    }
+    rig.fixture.idle(3);
+    let locked = rig.rows();
+    assert_eq!(locked, [&["Trees", "Oak", "Pine"][..], &before[..]].concat(), "the group and the layers it locks");
+
+    rig.filter_by(|filter| filter.attribute = LayerAttribute::NotLocked);
+    let rest: Vec<&str> = BOARDS.into_iter().filter(|name| !locked.contains(name)).collect();
+    assert_eq!(rig.rows(), rest, "Not Locked lists the others");
+}
+
 /// Empty, Not Empty and Missing list what the app's `listed` says.
 #[trial]
 fn the_app_decides_what_only_it_knows() {
@@ -111,6 +158,43 @@ fn the_app_decides_what_only_it_knows() {
         filter.smart = vec![SmartKind::Missing];
     });
     assert_eq!(rig.rows(), ["Linked Logo"]);
+}
+
+/// The Smart Object filter's out-of-date button toggles Out of Date, which the automation interface names `outOfDate`,
+/// and the app's `listed` decides which layers it lists.
+#[trial]
+fn the_out_of_date_button_toggles_a_kind_only_the_app_lists() {
+    let mut rig = rig(|filter| filter.by = FilterBy::SmartObject);
+    let button = rig.fixture.by_label("Filter for linked smart objects that are out of date").expect("the out-of-date button is shown");
+    rig.fixture.click(&button);
+    rig.fixture.settle();
+    assert_eq!(rig.filter.borrow().smart, [SmartKind::OutOfDate]);
+    let saved = serde_json::to_value(&*rig.filter.borrow()).expect("the filter serializes");
+    assert_eq!(saved["smart"], serde_json::json!(["outOfDate"]));
+    assert!(!rig.rows().contains(&"Linked Logo"), "the generic rule lists no out-of-date layer");
+}
+
+/// The Smart Object filter's library button lists nothing among local links, embedded smart objects and other layers,
+/// alone or beside other buttons, while the filter stays on (#18181 in storytold/photocraft).
+#[trial]
+fn the_library_button_lists_no_local_or_embedded_smart_object() {
+    let mut layers = matching_layers();
+    let mut embedded = LayerInfo::new("Embedded Logo", LayerKind::SmartObject);
+    embedded.smart = Some(SmartSource::Embedded);
+    layers.push(embedded);
+    let smart = |kinds: Vec<SmartKind>| {
+        let mut filter = LayerFilter::default();
+        (filter.by, filter.smart) = (FilterBy::SmartObject, kinds);
+        filter
+    };
+    let library = smart(vec![SmartKind::Library]);
+    assert!(library.active(), "the library button turns the filter on");
+    assert!(listed(&library, &layers).is_empty(), "no layer here is linked in a library");
+    for other in [SmartKind::Linked, SmartKind::Embedded] {
+        let alone = listed(&smart(vec![other]), &layers);
+        assert!(!alone.is_empty(), "{other:?} alone lists its smart object");
+        assert_eq!(listed(&smart(vec![SmartKind::Library, other]), &layers), alone, "the library button adds nothing to {other:?}");
+    }
 }
 
 /// The layers of the matching table, top first: a type layer, a group, two pixel layers (the lower one hidden and with
@@ -154,8 +238,8 @@ fn listed<'a>(filter: &LayerFilter, layers: &'a [LayerInfo]) -> Vec<&'a str> {
     layers.iter().filter(|info| filter.shows(info)).map(|info| info.name.as_str()).collect()
 }
 
-/// Each filter type lists the layers its rule matches: a group matches no kind, a name matches in any case with the
-/// spaces trimmed, a group matches by name, the Mode select offers no Pass Through, and an opposite attribute lists
+/// Each filter type lists the layers its rule matches: a group matches no kind, a name matches in any case with
+/// the spaces around it, a group matches by name, the Mode select offers no Pass Through, and an opposite attribute lists
 /// the rest, groups included.
 #[trial]
 fn each_filter_type_lists_its_matches() {
@@ -169,7 +253,10 @@ fn each_filter_type_lists_its_matches() {
     let cases: Vec<(LayerFilter, Vec<&str>, &str)> = vec![
         (by(&|f| (f.by, f.kinds) = (FilterBy::Kind, vec![FilterKind::Pixel])), vec!["Ink", "Paper"], "Kind Pixel: groups match no kind"),
         (by(&|f| (f.by, f.kinds) = (FilterBy::Kind, vec![FilterKind::Type])), vec!["ink notes"], "Kind Type"),
-        (by(&|f| (f.by, f.name) = (FilterBy::Name, String::from(" INK "))), vec!["ink notes", "Ink"], "Name: part of it, any case, spaces trimmed"),
+        (by(&|f| (f.by, f.name) = (FilterBy::Name, String::from("INK"))), vec!["ink notes", "Ink"], "Name: part of it, any case"),
+        (by(&|f| (f.by, f.name) = (FilterBy::Name, String::from("INK "))), vec!["ink notes"], "Name: a space after it counts"),
+        (by(&|f| (f.by, f.name) = (FilterBy::Name, String::from(" ink"))), vec![], "Name: a space before it counts"),
+        (by(&|f| (f.by, f.name) = (FilterBy::Name, String::from(" "))), every.clone(), "Name: only a space filters nothing"),
         (by(&|f| (f.by, f.name) = (FilterBy::Name, String::from("sheet"))), vec!["Sheets"], "Name: a group matches too"),
         (by(&|f| (f.by, f.name) = (FilterBy::Name, String::from("nothing like it"))), vec![], "Name: no match"),
         (by(&|f| (f.by, f.mode) = (FilterBy::Mode, String::from("multiply"))), vec!["Ink"], "Mode Multiply"),
@@ -216,6 +303,11 @@ fn each_filter_type_lists_its_matches() {
         (by(&|f| (f.by, f.objects) = (FilterBy::Objects, vec![FilterObject::LinkedFiles])), vec!["Placed Logo"], "Objects: Linked Files"),
         (by(&|f| (f.by, f.objects) = (FilterBy::Objects, vec![FilterObject::Effects])), vec!["Curve"], "Objects: Effects"),
         (by(&|f| (f.by, f.objects) = (FilterBy::Objects, vec![FilterObject::Groups])), vec!["Sheets", "Normal group"], "Objects: Groups"),
+        (
+            by(&|f| (f.by, f.smart) = (FilterBy::SmartObject, vec![SmartKind::OutOfDate])),
+            vec![],
+            "Smart Out of Date: only the app knows, so a linked smart object is not listed",
+        ),
     ];
     for (filter, want, case) in cases {
         if filter.attribute == LayerAttribute::NotVisible && filter.by == FilterBy::Attribute {
@@ -228,6 +320,51 @@ fn each_filter_type_lists_its_matches() {
         }
         assert_eq!(listed(&filter, &layers), want, "{case}");
     }
+}
+
+/// A layer in a hidden group is not visible while its own eye is on, two groups deep too: Visible leaves it out and Not
+/// Visible lists it with the group.
+#[trial]
+fn a_layer_in_a_hidden_group_is_not_visible() {
+    let mut rig = rig(|filter| (filter.by, filter.attribute) = (FilterBy::Attribute, LayerAttribute::NotVisible));
+    let (cover, trees) = (rig.id("Cover"), rig.id("Trees"));
+    assert!(rig.rows().is_empty(), "every eye is on: {:?}", rig.rows());
+
+    let hide = |rig: &mut Rig, id: u32, hidden: bool| {
+        rig.tree.borrow_mut().layer_mut(id).info.visible = !hidden;
+        rig.fixture.idle(3);
+    };
+    hide(&mut rig, trees, true);
+    assert_eq!(rig.rows(), ["Trees", "Oak", "Pine"], "the inner group and its layers");
+    hide(&mut rig, trees, false);
+    hide(&mut rig, cover, true);
+    assert_eq!(rig.rows(), ["Cover", "Title", "Trees", "Oak", "Pine"], "two groups deep too");
+
+    rig.filter_by(|filter| filter.attribute = LayerAttribute::Visible);
+    assert_eq!(rig.rows(), ["Back", "Grass", "Shapes", "Circle", "Linked Logo", "Loose", "Background"], "Visible lists the others");
+}
+
+/// storytold/photocraft#28097: a listed group whose layers the filter leaves out keeps its disclosure arrow, drawn open,
+/// also when it is closed in the tree; a group that holds nothing has none.
+#[trial]
+fn a_listed_group_without_a_match_keeps_its_disclosure_arrow() {
+    let mut rig = rig(|_| {});
+    let (shapes, circle) = (rig.id("Shapes"), rig.id("Circle"));
+    let expanded = |rig: &Rig| {
+        let row = rig.fixture.by_label("Shapes").expect("the group is listed");
+        let arrow = testing::disclosure_rect(rig.fixture.ctx(), row.node.into()).is_some();
+        (arrow, rig.fixture.tree().expanded_of(row.node))
+    };
+    let unfiltered = expanded(&rig);
+    rig.filter_by(|filter| (filter.by, filter.name) = (FilterBy::Name, String::from("shapes")));
+    assert_eq!(rig.rows(), ["Shapes"], "Circle does not match");
+    assert_eq!(expanded(&rig), unfiltered, "the arrow stays as without the filter");
+    rig.tree.borrow_mut().layer_mut(shapes).open = false;
+    rig.fixture.idle(3);
+    assert_eq!(expanded(&rig), unfiltered, "a closed group lists its matches, so it reads open");
+    rig.tree.borrow_mut().layers.retain(|layer| layer.id != circle);
+    rig.fixture.idle(3);
+    assert_eq!(expanded(&rig), (false, None), "an empty group has nothing to open");
 }
 
 /// With Objects on Paths, a closed group holding a path is listed at its own depth above the path, and a group holding
@@ -280,7 +417,7 @@ fn the_type_select_lists_only_the_offered_types() {
     fixture.room(ONE_PANEL);
     fixture.settle();
     assert_eq!(filter.borrow().by, FilterBy::Kind, "the stored type falls back to the first offered");
-    let select = fixture.by_label("Filter type").expect("the type select is shown");
+    let select = fixture.by_label("Kind filter type").expect("the type select is shown");
     fixture.click(&select);
     fixture.idle(3);
     assert!(fixture.by_label("Name").is_some(), "Name is offered");
@@ -633,4 +770,105 @@ fn a_greyed_filter_bar_keeps_the_rows_in_place_and_takes_no_edit() {
     assert_eq!(greyed_rows, enabled_rows, "the greyed bar keeps its place");
     assert_eq!(enabled_filter.name, "zz", "the enabled bar takes the typing");
     assert_eq!(greyed_filter, LayerFilter::default(), "the greyed bar takes no edit, not even Find Layers' switch to Name");
+}
+
+#[trial]
+fn disabling_a_mixed_filter_does_not_add_layers_controls() {
+    use craft_behavior::Mixed;
+
+    let enabled = Rc::new(Cell::new(true));
+    let shown = Rc::clone(&enabled);
+    let tree = Tracked::new(FakeLayers::boards());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut filter = Mixed::Mixed;
+        let _ = LayersPanel::new(&tree).filter(Bind::bound_mixed(&mut filter)).filter_enabled(shown.get()).show(ui);
+        assert_eq!(filter, Mixed::Mixed);
+    });
+    fixture.room(ONE_PANEL).settle();
+    assert!(fixture.by_label("Search layers").is_none(), "a mixed filter has no concrete controls");
+    let top = fixture.by_label("Cover").expect("a visible layer").rect.top();
+
+    enabled.set(false);
+    fixture.settle();
+    assert!(fixture.by_label("Search layers").is_none(), "disabling does not add controls for a mixed filter");
+    assert_eq!(fixture.by_label("Cover").expect("the same layer is visible").rect.top(), top);
+}
+
+const LIBRARY: &str = "Filter for smart objects linked in library";
+
+/// storytold/photocraft#18181: the Smart Object row's first toggle lists smart objects linked to a library. Over a
+/// local link, an embedded smart object and pixel layers, none linked to a library, the toggle alone filters the panel
+/// to nothing with its empty-filter text, next to the other toggles it adds nothing to what they list, and an app's
+/// stored `smart: ["library"]` reads as the same toggle.
+#[trial]
+fn the_library_button_lists_nothing_without_library_links() {
+    let (mut rig, _, _) = message_rig(Some(NO_MATCHES), ONE_PANEL);
+    let loose = rig.id("Loose");
+    {
+        let mut tree = rig.tree.borrow_mut();
+        tree.missing.clear();
+        let info = &mut tree.layer_mut(loose).info;
+        info.kind = LayerKind::SmartObject;
+        info.smart = Some(SmartSource::Embedded);
+    }
+    rig.filter_by(|filter| {
+        filter.by = FilterBy::SmartObject;
+        filter.smart.clear();
+    });
+    assert_eq!(rig.rows(), BOARDS, "no toggle on: every row");
+
+    let library = rig.fixture.by_label(LIBRARY).expect("the Smart Object row shows the library toggle");
+    let linked = rig.fixture.by_label("Filter for smart objects linked locally").expect("the linked toggle");
+    assert!(library.rect.center().x < linked.rect.center().x, "the library toggle comes before linked locally");
+    rig.fixture.click(&library).idle(3);
+    assert_eq!(rig.filter.borrow().smart, [SmartKind::Library], "a click turns the toggle on");
+    assert!(rig.filter.borrow().active(), "the toggle alone filters the panel");
+    assert!(rig.rows().is_empty(), "no layer is linked to a library: {:?}", rig.rows());
+    assert!(rig.fixture.by_label(NO_MATCHES).is_some(), "the panel shows its empty-filter text");
+    let library = rig.fixture.by_label(LIBRARY).expect("the library toggle stays");
+    rig.fixture.click(&library).idle(3);
+    assert!(rig.filter.borrow().smart.is_empty(), "a second click turns it off");
+    assert_eq!(rig.rows(), BOARDS, "off again: every row");
+
+    let unions: [(&[SmartKind], &[&str]); 3] = [
+        (&[SmartKind::Linked], &["Linked Logo"]),
+        (&[SmartKind::Embedded], &["Loose"]),
+        (&[SmartKind::Linked, SmartKind::Embedded], &["Linked Logo", "Loose"]),
+    ];
+    for (others, want) in unions {
+        rig.filter_by(|filter| {
+            filter.smart.clear();
+            filter.smart.extend_from_slice(others);
+        });
+        assert_eq!(rig.rows(), want, "{others:?} alone");
+        rig.filter_by(|filter| filter.smart.insert(0, SmartKind::Library));
+        assert_eq!(rig.rows(), want, "the library toggle adds nothing to {others:?}");
+    }
+
+    let stored: LayerFilter = serde_json::from_str(r#"{"by":"smartObject","smart":["library"]}"#).expect("an app's stored filter reads");
+    assert_eq!(stored.smart, [SmartKind::Library]);
+    rig.filter_by(|filter| *filter = stored);
+    assert!(rig.rows().is_empty(), "the stored library toggle lists nothing either");
+    assert!(rig.fixture.by_label(NO_MATCHES).is_some());
+}
+
+/// A blend mode the tree disables for the layer (photocraft#31444) is greyed in the blend list and stays live in the Mode
+/// filter, as a layer may hold it already.
+#[trial]
+fn a_mode_the_blend_list_disables_stays_live_in_the_mode_filter() {
+    let mut rig = rig(|filter| filter.by = FilterBy::Mode);
+    rig.tree.borrow_mut().unavailable_modes = vec![String::from("multiply")];
+    rig.fixture.idle(3);
+    let press = |rig: &mut Rig, name: &str| {
+        let target = rig.fixture.by_label(name).unwrap_or_else(|| panic!("{name} is not shown"));
+        rig.fixture.click(&target).idle(3);
+    };
+    press(&mut rig, "Blend Mode");
+    press(&mut rig, "Multiply");
+    assert!(rig.fixture.by_label("Multiply").is_some(), "a click on the greyed mode picks nothing, so the list stays open");
+    rig.fixture.key(egui::Key::Escape, egui::Modifiers::NONE).idle(3);
+    assert!(rig.fixture.by_label("Multiply").is_none(), "Escape closes the list");
+    press(&mut rig, "Filter blend mode");
+    press(&mut rig, "Multiply");
+    assert_eq!(rig.filter.borrow().mode, "multiply", "the filter takes it");
 }

@@ -250,6 +250,57 @@ fn program_stream_units_round_trip() {
     assert_eq!(u0.len(), 1792);
 }
 
+/// An MPEG-1 system stream laid out as ffmpeg's VCD writer (`-f vcd`) lays it out: a system header
+/// in a pack of its own for each stream, padding, and 20 zero bytes after the last packet of some
+/// packs. The zeros are not a packet: the scan resynchronises past them, and `read_unit` must skip
+/// them as well, or a picture or an audio frame whose packets lie on both sides of them reads short
+/// (storytold/filmcraft#5699).
+#[test]
+fn program_stream_unit_reads_across_bytes_between_packets() {
+    // an ISO/IEC 11172-1 packet: a PTS, or no timestamp (0x0F)
+    let packet = |id: u8, pts: Option<i64>, payload: &[u8]| {
+        let mut v = vec![0, 0, 1, id, 0, 0];
+        match pts {
+            Some(p) => v.extend(ts_bytes(2, p)),
+            None => v.push(0x0F),
+        }
+        v.extend_from_slice(payload);
+        let len = (v.len() - 6) as u16;
+        v[4..6].copy_from_slice(&len.to_be_bytes());
+        v
+    };
+    let pack = [0u8, 0, 1, 0xBA, 0x21, 0, 1, 0, 1, 0x80, 0, 1];
+    let system_header = |id: u8| vec![0, 0, 1, 0xBB, 0, 9, 0x80, 0, 1, 0x04, 0xE1, 0xFF, id, 0xE0, 0x2E];
+    let padding = [&[0u8, 0, 1, 0xBE, 0, 100][..], &[0xFF; 100]].concat();
+    let zeros = [0u8; 20];
+    let frames = [mpeg2_frame(1, 0, false, 4000), mpeg2_frame(2, 1, false, 1500)];
+    let video = frames.concat();
+    let audio = [mp2_frame(0), mp2_frame(1)].concat();
+    let data = [
+        [&pack[..], &system_header(0xE0), &padding].concat(),
+        [&pack[..], &packet(0xE0, Some(3600), &video[..1800])].concat(),
+        [&pack[..], &system_header(0xC0), &padding, &zeros].concat(),
+        [&pack[..], &packet(0xC0, Some(3600), &audio[..800]), &zeros].concat(),
+        [&pack[..], &packet(0xE0, None, &video[1800..3600])].concat(),
+        [&pack[..], &packet(0xC0, None, &audio[800..]), &zeros].concat(),
+        [&pack[..], &packet(0xE0, Some(7200), &video[3600..])].concat(),
+    ]
+    .concat();
+    let f = open(&data).unwrap();
+    assert_eq!(f.format, Format::Ps { mpeg1: true });
+    assert!(f.warnings.iter().any(|w| w.starts_with("resynchronised")), "the zeros are not packets: {:?}", f.warnings);
+    let v = f.find(Kind::Video, |_| true).unwrap();
+    assert_eq!(f.streams[v].units.len(), frames.len());
+    for (i, frame) in frames.iter().enumerate() {
+        assert_eq!(&f.read_unit(&data, v, i).unwrap(), frame, "picture {i}");
+    }
+    let a = f.find(Kind::Audio, |_| true).unwrap();
+    for (i, u) in f.streams[a].units.iter().enumerate() {
+        assert_eq!(f.read_unit(&data, a, i).unwrap(), mp2_frame(i as u8), "audio frame {i} ({} bytes)", u.size);
+    }
+    assert!(!f.streams[a].units.is_empty());
+}
+
 fn a_count(ps: &[u8]) -> usize {
     ps.windows(4).filter(|w| *w == [0, 0, 1, 0xBD]).count()
 }

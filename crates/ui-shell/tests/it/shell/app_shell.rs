@@ -7,7 +7,9 @@ use craft_theme::Size;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, CommandSet, Entry, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft_ui::contract::{
+    Bind, BodyCx, CommandSet, Entry, Gap, LiveRoom, MemoView, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Trigger,
+};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
@@ -768,6 +770,180 @@ fn page_frame(windows: &Windows, runs: &mut PageRuns, dialog: bool, events: Vec<
     out.commands.into_iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).map(|(_, command)| command).collect()
 }
 
+/// The shell paints a background over its whole window, so the gaps between its parts never show the platform's clear
+/// color. While the root window lies over the desktop it paints none, and its bars still paint their own surface.
+#[trial]
+fn a_shell_over_the_desktop_paints_its_bars_and_no_window_background() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)));
+    // Whether a fill covers the window, and whether one covers the title slot.
+    let paged = Cell::new(false);
+    let painted = || {
+        let regions = RefCell::new(None);
+        let room = Cell::new(Rect::NOTHING);
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                room.set(ui.ctx().content_rect());
+                let out = AppShell::new(WindowKey::main())
+                    .title_bar(
+                        |_| None,
+                        |ui, _, ()| {
+                            Text::new("Title").show(ui);
+                        },
+                    )
+                    .body(|_, _, ()| {})
+                    .page(
+                        paged.get(),
+                        CommandScope::APP,
+                        |_| None,
+                        |ui, _, ()| {
+                            Text::new("Print").show(ui);
+                        },
+                    )
+                    .page_kind(PageKind::BelowTitle)
+                    .show(ui, &mut ());
+                *regions.borrow_mut() = Some(out.regions);
+            })
+        };
+        frame();
+        let out = frame();
+        let title = regions.borrow().as_ref().and_then(|regions| regions.slots.first().map(|(_, rect)| *rect)).expect("the title slot is laid out");
+        let fills: Vec<Rect> = out
+            .shapes
+            .iter()
+            .filter(|(viewport, _)| *viewport == ViewportId::ROOT)
+            .flat_map(|(_, shapes)| shapes)
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(part) if part.fill.a() > 0 => Some(part.rect),
+                _ => None,
+            })
+            .collect();
+        let covers = |whole: Rect| fills.iter().any(|fill| fill.expand(1.0).contains_rect(whole));
+        let within = |bar: Rect| fills.iter().any(|fill| fill.expand(1.0).contains_rect(bar) && fill.height() < room.get().height() / 2.0);
+        (covers(room.get()), within(title))
+    };
+    assert_eq!(painted(), (true, true), "a window's shell fills it");
+    WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+    assert_eq!(painted(), (false, true), "over the desktop only the bar is filled");
+    paged.set(true);
+    assert_eq!(painted(), (true, true), "a page takes the whole window and has its background");
+    paged.set(false);
+    WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+    assert_eq!(painted(), (true, true), "a window again, it is filled");
+}
+
+/// A dialog in an embedded shell dims that shell alone, so it dims it in a root over the desktop too.
+#[trial]
+fn a_dialog_in_an_embedded_shell_dims_that_shell_over_the_desktop() {
+    // Whether a see-through fill covers the embedded shell, and whether one covers the window.
+    let dimmed = |over: bool, open: bool| {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)));
+        WindowHost::of(&windows.ctx).set_root_over_desktop(over);
+        let (shell, room) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                room.set(ui.ctx().content_rect());
+                ui.columns(2, |columns| {
+                    let out = AppShell::embedded(WindowKey::new("preview"))
+                        .body(|ui, _, ()| {
+                            Dialog::new("Setup").opened(Bind::given(open)).show(ui, |ui, _| {
+                                Text::new("Setup").show(ui);
+                            });
+                        })
+                        .show(&mut columns[0], &mut ());
+                    shell.set(out.response.rect);
+                });
+            })
+        };
+        for _ in 0..3 {
+            frame();
+        }
+        let out = frame();
+        let covers = |whole: Rect| {
+            let mut shapes = out.shapes.iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).flat_map(|(_, shapes)| shapes);
+            shapes.any(
+                |shape| matches!(shape, egui::Shape::Rect(part) if (1..255).contains(&part.fill.a()) && part.rect.expand(1.0).contains_rect(whole)),
+            )
+        };
+        (covers(shell.get()), covers(room.get()))
+    };
+    for over in [false, true] {
+        assert_eq!(dimmed(over, false), (false, false), "nothing is dimmed without the dialog, over the desktop: {over}");
+        assert_eq!(dimmed(over, true), (true, false), "the dialog dims its shell alone, over the desktop: {over}");
+    }
+}
+
+/// The title bar's title shows over the desktop too, and a title slot whose version holds gives up the room of the frame
+/// buttons there and takes it again as a window.
+#[trial]
+fn a_versioned_title_bar_over_the_desktop_shows_its_title_and_no_room_for_frame_buttons() {
+    let frame = Frame::Inset(MacInset::default());
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let spec = InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop });
+    let windows = Windows::with(spec);
+    // Where the leading text starts and whether the title is painted.
+    let bar = || {
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                let _ = AppShell::new(WindowKey::main())
+                    .title_bar(
+                        |_| Some(1),
+                        |ui, _, ()| {
+                            let lead = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+                                Text::new("Lead").show(ui);
+                            };
+                            let _ = TitleBar::new().show_titled(ui, Title::new("Landscape.psd"), lead, |_, _| {});
+                        },
+                    )
+                    .body(|_, _, ()| {})
+                    .show(ui, &mut ());
+            })
+        };
+        frame();
+        let out = frame();
+        let root = out.shapes.iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).flat_map(|(_, shapes)| shapes);
+        let texts: Vec<(String, f32)> = root
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos.x)),
+                _ => None,
+            })
+            .collect();
+        let at = |wanted: &str| texts.iter().find(|(text, _)| text == wanted).map(|(_, x)| *x);
+        (at("Lead").expect("the leading text is painted"), at("Landscape.psd").is_some())
+    };
+    let (window, titled) = bar();
+    assert!(titled, "a window's bar shows the title");
+    WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+    let (over, titled) = bar();
+    assert!(titled, "no title bar of the OS shows the title over the desktop");
+    assert!(over < window, "the frame buttons have no room over the desktop: {over} against {window}");
+    WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+    assert_eq!(bar(), (window, true), "a window again, the frame buttons have their room");
+}
+
+/// A bar given a frame draws that frame wherever its window is: a given native frame hides the title in a root over the
+/// desktop, as it does in a window.
+#[trial]
+fn a_title_bar_given_a_native_frame_hides_its_title_over_the_desktop() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)));
+    let titled = |given: Option<Frame>| {
+        let out = windows.frame(vec![], vec![], |ui| {
+            let mut bar = TitleBar::new();
+            if let Some(frame) = given.clone() {
+                bar = bar.frame(frame);
+            }
+            let _ = bar.show_titled(ui, Title::new("Landscape.psd"), |_, _| {}, |_, _| {});
+        });
+        let mut shapes = out.shapes.iter().flat_map(|(_, shapes)| shapes);
+        shapes.any(|shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == "Landscape.psd"))
+    };
+    for over in [false, true] {
+        WindowHost::of(&windows.ctx).set_root_over_desktop(over);
+        assert!(!titled(Some(Frame::Native)), "a given native frame hides the title, over the desktop: {over}");
+        assert!(titled(Some(Frame::Inset(MacInset::default()))), "a given inset frame shows it, over the desktop: {over}");
+    }
+    assert!(titled(None), "the running root over the desktop shows its title");
+}
+
 /// The widths of the caption buttons the root window's last pass named, in the order of `names`.
 fn caption_widths(windows: &Windows, runs: &mut PageRuns, names: &[&str]) -> Vec<f32> {
     let out = windows.frame(vec![], vec![], |ui| {
@@ -1184,6 +1360,153 @@ fn a_memoized_options_bar_centres_its_button_in_the_slot() {
     }
 }
 
+/// The status bar of the live-room trial: a message, and a trailing group with the frame-time readout in a live room
+/// (`live`) or shown in the bar (`None`).
+fn timed_status_bar(ui: &mut Ui, live: Option<LiveRoom>, time: &str) {
+    let trailing = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+        Row::new().gap(Gap::Item).fit_rank(3).show(ui, |ui, _| match live {
+            Some(room) => {
+                let _ = room.reserve(ui, |ui| live_readout(ui, time));
+            }
+            None => {
+                let _ = MemoView::new("readout", [time.to_owned()], timed_readout).show(ui);
+            }
+        });
+        // A control after the room: screen readers read the readout before it, and it keeps its place on the line.
+        Row::new().gap(Gap::Item).fit_rank(1).show(ui, |ui, _| {
+            Button::new("Grid").show(ui);
+        });
+    };
+    let _ = Bar::new("Status", BarKind::Status).trailing(trailing).show(ui, |ui, _| {
+        Button::new("Zoom").show(ui);
+        Text::new("Ready").show(ui);
+    });
+}
+
+/// The frame-time readout of the live-room trial: the time and the frame rate, each as wide as its sample.
+fn timed_readout([time]: &mut [String; 1], ui: &mut Ui) {
+    Text::new(time.clone()).sample("UI 8888.8 ms").show(ui);
+    Text::new("60 fps").sample("8888 fps").show(ui);
+}
+
+/// The frame-time readout as the live room of the trial shows it, in a row of its own as the bar's row stands around it.
+fn live_readout(ui: &mut Ui, time: &str) {
+    Row::new().gap(Gap::Item).show(ui, |ui, _| {
+        let _ = MemoView::new("readout", [time.to_owned()], timed_readout).show(ui);
+    });
+}
+
+/// What screen readers see of `tree`, in reading order: each node's depth, role and name.
+fn seen_outline(tree: &craft_ui::testing::access::AccessTree) -> Vec<String> {
+    fn walk(tree: &craft_ui::testing::access::AccessTree, key: craft_ui::testing::access::NodeKey, depth: usize, out: &mut Vec<String>) {
+        for child in tree.seen_children_of(key) {
+            out.push(format!("{depth} {:?} {:?}", tree.role_of(child), tree.name_of(child)));
+            walk(tree, child, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(root) = tree.root_key() {
+        walk(tree, root, 0, &mut out);
+    }
+    out
+}
+
+/// A shell 700 points wide with the status bar of the live-room trials, before its first frame: the readout in a live
+/// room (`live`) or shown in the bar. Returns how many times the status slot ran and the time the readout shows with it.
+fn timed_shell(live: bool) -> (Fixture, Rc<Cell<usize>>, Rc<RefCell<String>>) {
+    let runs = Rc::new(Cell::new(0usize));
+    let time = Rc::new(RefCell::new(String::from("UI 4.2 ms")));
+    let (seen_runs, seen_time) = (Rc::clone(&runs), Rc::clone(&time));
+    let room = LiveRoom::new("status-timings");
+    let mut fixture = Fixture::new(move |ui| {
+        let (slot_runs, slot_time) = (Rc::clone(&seen_runs), Rc::clone(&seen_time));
+        AppShell::new(WindowKey::main())
+            .status(
+                true,
+                // The live variant's version holds still; the other bar runs every pass, as one with the time in it.
+                move |_| live.then_some(0),
+                move |ui, _, _: &mut ()| {
+                    if !in_audit_run(ui.ctx()) {
+                        slot_runs.set(slot_runs.get() + 1);
+                    }
+                    timed_status_bar(ui, live.then_some(room), &slot_time.borrow());
+                },
+            )
+            .body(|_, _, _| {})
+            .show(ui, &mut ());
+        if live {
+            let time = seen_time.borrow().clone();
+            room.show(ui, |ui| live_readout(ui, &time));
+        }
+    });
+    fixture.room(Vec2::new(700.0, 400.0));
+    (fixture, runs, time)
+}
+
+/// The passes of the next `frames` frames of `fixture`.
+fn frame_passes(fixture: &mut Fixture, frames: usize) -> Vec<usize> {
+    (0..frames).map(|_| fixture.frame(vec![]).passes()).collect()
+}
+
+/// A live room costs its window no pass that the same bar with the content in it does not run: from the first frame on,
+/// each frame runs as many passes, and a frame that changes only the content runs one.
+#[trial]
+fn a_live_room_adds_no_pass_to_a_frame() {
+    let (mut shown, _, _) = timed_shell(false);
+    let (mut live, _, live_time) = timed_shell(true);
+    assert_eq!(frame_passes(&mut live, 8), frame_passes(&mut shown, 8), "the passes of each frame from the first on");
+    let mut passes = Vec::new();
+    for frame in 0..30 {
+        *live_time.borrow_mut() = format!("UI {}.{} ms", 4 + frame % 3, frame % 10);
+        passes.extend(frame_passes(&mut live, 1));
+    }
+    assert_eq!(passes, vec![1; 30], "a frame with a new time runs one pass");
+}
+
+/// A status bar whose frame-time readout stands in a live room replays while only the readout changes: over 30 passes
+/// that change only the time, the status slot runs in none, and the readout shows each new time. The readout stands
+/// where the bar shows it, with the same text rects, and screen readers see the same nodes in the same order.
+#[trial]
+fn a_live_room_runs_alone_while_its_status_bar_replays() {
+    let make = |live: bool| {
+        let (mut fixture, runs, time) = timed_shell(live);
+        fixture.settle();
+        (fixture, runs, time)
+    };
+    let texts = |fixture: &Fixture| -> Vec<(String, Rect)> {
+        let mut texts: Vec<_> = fixture.texts().iter().map(|text| (text.text.clone(), text.rect)).collect();
+        texts.sort_by(|a, b| a.0.cmp(&b.0));
+        texts
+    };
+    let (mut shown, shown_runs, _) = make(false);
+    let (mut live, live_runs, live_time) = make(true);
+    shown.frame(vec![]);
+    live.frame(vec![]);
+    let (inline_texts, live_texts) = (texts(&shown), texts(&live));
+    assert_eq!(inline_texts.len(), live_texts.len(), "the same texts show: {inline_texts:?} and {live_texts:?}");
+    for ((text, at), (live_text, live_at)) in inline_texts.iter().zip(&live_texts) {
+        assert_eq!(text, live_text);
+        assert!(
+            (at.min - live_at.min).length() < 0.01 && (at.max - live_at.max).length() < 0.01,
+            "{text} stands at {at:?}, in the room at {live_at:?}"
+        );
+    }
+    assert_eq!(seen_outline(shown.tree()), seen_outline(live.tree()), "screen readers see the same nodes");
+    shown_runs.set(0);
+    live_runs.set(0);
+    for pass in 0..30 {
+        let time = format!("UI {}.{} ms", 4 + pass % 3, pass % 10);
+        *live_time.borrow_mut() = time.clone();
+        live.frame(vec![]);
+        assert!(live.texts().iter().any(|text| text.text == time), "pass {pass}: the room shows {time}");
+    }
+    assert_eq!(live_runs.get(), 0, "the status slot replays while only the readout changes");
+    for _ in 0..3 {
+        shown.frame(vec![]);
+    }
+    assert!(shown_runs.get() >= 3, "a status slot with no version runs every pass");
+}
+
 /// One frame with `events` of a window shell with a status bar that holds a button and a counter, and a body. Returns
 /// the status slot's rect, the button's rect, whether the button was clicked and the commands sent to the root window.
 fn status_frame(windows: &Windows, events: Vec<Event>) -> (Rect, Rect, bool, Vec<egui::ViewportCommand>) {
@@ -1253,4 +1576,37 @@ fn on_macos_a_drag_of_the_free_status_bar_moves_the_window() {
     let windows = framed(Frame::Integrated(Captions { family: CaptionFamily::Windows, layout }));
     let (free, _) = settle(&windows);
     assert!(!drag(&windows, free).0, "under an Integrated frame the status bar moves nothing");
+}
+
+#[trial]
+fn fixed_extent_slots_and_body_run_once_per_resize_frame() {
+    use craft_ui::bars::{Bar, BarKind};
+    use craft_ui::contract::ShowContainer as _;
+    let slot_runs = Rc::new(Cell::new(0usize));
+    let body_runs = Rc::new(Cell::new(0usize));
+    let (slot_seen, body_seen) = (Rc::clone(&slot_runs), Rc::clone(&body_runs));
+    let mut fixture = Fixture::new(move |ui| {
+        let (slot_seen, body_seen) = (Rc::clone(&slot_seen), Rc::clone(&body_seen));
+        AppShell::new(WindowKey::main())
+            .bottom(
+                Slot::new("bottom"),
+                |_| None,
+                move |ui, _, _: &mut ()| {
+                    slot_seen.set(slot_seen.get() + 1);
+                    Bar::new("Status", BarKind::Status).show(ui, |_, _| {});
+                },
+            )
+            .body(move |_, _, _| {
+                body_seen.set(body_seen.get() + 1);
+            })
+            .show(ui, &mut ());
+    });
+    fixture.room(Vec2::new(700.0, 400.0)).settle();
+    for width in [660.0, 620.0, 580.0] {
+        slot_runs.set(0);
+        body_runs.set(0);
+        fixture.room(Vec2::new(width, 400.0)).frame(vec![]);
+        assert_eq!(slot_runs.get(), 1, "fixed-extent bottom slot must run once on resize to {width}");
+        assert_eq!(body_runs.get(), 1, "fixed-extent body pane must run once on resize to {width}");
+    }
 }

@@ -61,6 +61,15 @@ pub enum CodecConfig {
     },
     /// Advanced Professional Video (`apv1` + `apvC`).
     Apv(ApvConfig),
+    /// Cinepak (`cvid`).
+    Cinepak {
+        #[allow(missing_docs)]
+        fourcc: FourCc,
+        #[allow(missing_docs)]
+        color_table_id: i16,
+        #[allow(missing_docs)]
+        color_table: Option<Vec<u8>>,
+    },
     #[allow(missing_docs)]
     Aac(AacConfig),
     /// MPEG-1/2 audio (esds object type 0x69/0x6B, or QuickTime `.mp3` / `.mp2`). Usually layer
@@ -121,6 +130,7 @@ impl CodecConfig {
             CodecConfig::Eac3 { .. } => CodecId::Eac3,
             CodecConfig::Dnx { .. } => CodecId::Dnxhd,
             CodecConfig::Apv(_) => CodecId::Apv,
+            CodecConfig::Cinepak { .. } => CodecId::Cinepak,
             CodecConfig::Timecode(_) | CodecConfig::Unknown { .. } => CodecId::Unknown,
         }
     }
@@ -156,6 +166,7 @@ impl CodecConfig {
             CodecConfig::Jpeg { .. } => "mjpeg",
             CodecConfig::Dnx { .. } => "dnxhd",
             CodecConfig::Apv(_) => "apv",
+            CodecConfig::Cinepak { .. } => "cinepak",
             CodecConfig::Aac(_) => "aac",
             CodecConfig::Mp3 => "mp3",
             CodecConfig::Pcm(_) => "pcm",
@@ -168,6 +179,40 @@ impl CodecConfig {
             CodecConfig::Unknown { .. } => "unknown",
         }
     }
+
+    /// A decoded 256-color RGB palette from this configuration, if it provides one.
+    pub fn palette(&self) -> Option<[u8; 768]> {
+        match self {
+            CodecConfig::Cinepak { color_table: Some(table), .. } => parse_qt_palette(table),
+            _ => None,
+        }
+    }
+}
+
+/// Parses a QuickTime color table payload into 256 RGB triplets.
+pub(crate) fn parse_qt_palette(table: &[u8]) -> Option<[u8; 768]> {
+    if table.len() < 8 {
+        return None;
+    }
+    let flags = u16::from_be_bytes([table[4], table[5]]);
+    let size = u16::from_be_bytes([table[6], table[7]]);
+    let entries = usize::from(size).checked_add(1)?;
+    let payload = &table[8..];
+    if payload.len() < entries.checked_mul(8)? {
+        return None;
+    }
+    let mut palette = [0; 768];
+    for position in 0..entries.min(256) {
+        let entry = &payload[position * 8..(position + 1) * 8];
+        let index = if flags & 0x8000 != 0 { position } else { usize::from(u16::from_be_bytes([entry[0], entry[1]])) };
+        if index >= 256 {
+            continue;
+        }
+        palette[index * 3] = entry[2];
+        palette[index * 3 + 1] = entry[4];
+        palette[index * 3 + 2] = entry[6];
+    }
+    Some(palette)
 }
 
 mod audio;
@@ -191,6 +236,76 @@ mod tests {
     use super::*;
     use crate::isobmff::DolbyVisionConfig;
 
+    fn color_table() -> Vec<u8> {
+        let mut table = vec![0; 16];
+        table[4..6].copy_from_slice(&1u16.to_be_bytes());
+        table
+    }
+
+    #[test]
+    fn cinepak_writer_normalizes_custom_table_id_to_zero() {
+        let fourcc = FourCc(*b"cvid");
+        let entry = SampleEntry {
+            format: fourcc,
+            data_reference_index: 1,
+            codec: CodecConfig::Cinepak { fourcc, color_table_id: 7, color_table: Some(color_table()) },
+            video: Some(VideoParams { width: 4, height: 4, depth: 8, ..Default::default() }),
+            audio: None,
+            bitrate: None,
+        };
+        let mut bytes = BoxBuf::new();
+        entry.write(&mut bytes, true).expect("write");
+        let parsed = parse_sample_entry(fourcc, &bytes.buf[8..], FourCc(*b"vide"), true).expect("parse");
+        assert!(matches!(parsed.codec, CodecConfig::Cinepak { color_table_id: 0, color_table: Some(_), .. }));
+    }
+
+    #[test]
+    fn cinepak_writer_does_not_write_bare_id_zero() {
+        let mut entry = SampleEntry::cinepak(4, 4);
+        entry.codec = CodecConfig::Cinepak { fourcc: FourCc(*b"cvid"), color_table_id: 0, color_table: None };
+        let mut bytes = BoxBuf::new();
+        entry.write(&mut bytes, true).expect("write");
+        let parsed = parse_sample_entry(entry.format, &bytes.buf[8..], FourCc(*b"vide"), true).expect("parse");
+        assert!(matches!(parsed.codec, CodecConfig::Cinepak { color_table_id: -1, color_table: None, .. }));
+    }
+
+    #[test]
+    fn cinepak_opens_without_missing_or_truncated_color_tables() {
+        use crate::isobmff::{Brand, Mp4Writer, TrackConfig, WriteSample, WriterOptions, open};
+        use std::io::Cursor;
+
+        let format = FourCc(*b"cvid");
+        let mut entry = SampleEntry::cinepak(4, 4);
+        entry.codec = CodecConfig::Cinepak { fourcc: format, color_table_id: 0, color_table: None };
+        let mut bytes = BoxBuf::new();
+        entry.write(&mut bytes, true).expect("write");
+        bytes.buf[84..86].copy_from_slice(&0i16.to_be_bytes());
+        let parsed = parse_sample_entry(format, &bytes.buf[8..], FourCc(*b"vide"), true).expect("missing table is not fatal");
+        assert!(matches!(parsed.codec, CodecConfig::Cinepak { color_table_id: 0, color_table: None, .. }));
+
+        let mut valid = SampleEntry::cinepak(4, 4);
+        valid.codec = CodecConfig::Cinepak { fourcc: format, color_table_id: 0, color_table: Some(color_table()) };
+        let mut bytes = BoxBuf::new();
+        valid.write(&mut bytes, true).expect("write");
+        bytes.buf.truncate(bytes.buf.len() - 1);
+        let parsed = parse_sample_entry(format, &bytes.buf[8..], FourCc(*b"vide"), true).expect("truncated table is not fatal");
+        assert!(matches!(parsed.codec, CodecConfig::Cinepak { color_table_id: 0, color_table: None, .. }));
+
+        entry.codec = CodecConfig::Cinepak { fourcc: format, color_table_id: 0, color_table: Some(vec![0; 8]) };
+        let mut bytes = BoxBuf::new();
+        assert!(entry.write(&mut bytes, true).is_err(), "the writer still refuses malformed tables");
+
+        let mut writer = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).expect("writer");
+        let track = writer.add_track(TrackConfig::new(SampleEntry::cinepak(4, 4), 100)).expect("track");
+        writer.write_sample(track, WriteSample { data: &[0], duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+        let mut mov = writer.finish().expect("finish").into_inner();
+        let cvid = mov.windows(4).position(|window| window == b"cvid").expect("Cinepak sample entry");
+        mov[cvid + 80..cvid + 82].copy_from_slice(&0i16.to_be_bytes());
+        let file = open(mov.as_slice()).expect("MOV with bare ctab id 0");
+        assert_eq!(file.tracks[0].codec_params().codec, CodecId::Cinepak);
+        assert!(file.tracks[0].codec_params().palette.is_none());
+    }
+
     fn roundtrip(e: &SampleEntry, qt: bool, handler: &[u8; 4]) -> SampleEntry {
         let mut b = BoxBuf::new();
         e.write(&mut b, qt).unwrap();
@@ -201,6 +316,36 @@ mod tests {
     fn read_entry(bytes: &[u8], handler: &[u8; 4], qt: bool) -> SampleEntry {
         let bx = crate::isobmff::bytes::boxes(bytes).next().unwrap().unwrap();
         parse_sample_entry(bx.kind, bx.payload, FourCc(*handler), qt).unwrap()
+    }
+
+    #[test]
+    fn opus_entry_preserves_pre_skip_gain_and_channel_mapping_for_the_decoder() {
+        // Generate an Opus sample entry directly from Opus in ISOBMFF sections 4.3.1-2,
+        // independent of the muxer. Family 1, three channels (left, centre, right).
+        let mut b = BoxBuf::new();
+        let entry = b.start(b"Opus");
+        b.zeros(6);
+        b.u16(1); // data reference
+        b.zeros(8);
+        b.u16(3);
+        b.u16(16);
+        b.zeros(4);
+        b.u32(48_000 << 16);
+        // Big-endian pre-skip 312, original rate 44100, gain -256, two streams, one coupled.
+        b.leaf(b"dOps", &[0, 3, 0x01, 0x38, 0, 0, 0xac, 0x44, 0xff, 0, 1, 2, 1, 0, 2, 1]);
+        b.end(entry);
+
+        let parsed = read_entry(&b.buf, b"soun", false);
+        let CodecConfig::Opus(ref config) = parsed.codec else { panic!("expected an Opus entry") };
+        assert_eq!(config.pre_skip, 312);
+        // RFC 7845 section 5.1 uses little-endian fields followed by the mapping table.
+        let mut expected = b"OpusHead".to_vec();
+        expected.extend([1, 3]);
+        expected.extend(312u16.to_le_bytes());
+        expected.extend(44_100u32.to_le_bytes());
+        expected.extend((-256i16).to_le_bytes());
+        expected.extend([1, 2, 1, 0, 2, 1]);
+        assert_eq!(parsed.codec.extradata(), expected);
     }
 
     fn avc_config() -> AvcConfig {
@@ -513,5 +658,102 @@ mod tests {
         assert_eq!(read(&[b"nul\0inside"]), None);
         assert_eq!(read(&[b"vendor.curve", b"vendor.curve"]), None);
         assert_eq!(read(&[b"vendor.curve", b""]), None);
+    }
+
+    /// An `st3d` payload: the FullBox header (`version`, `flags`) and the `stereo_mode` byte.
+    fn st3d(version: u8, flags: [u8; 3], stereo_mode: u8) -> Vec<u8> {
+        vec![version, flags[0], flags[1], flags[2], stereo_mode]
+    }
+
+    /// An `avc1` entry with the given `st3d` payloads between its `avcC` and a `pasp`, where the
+    /// Spherical Video V2 RFC places the box, as read.
+    fn read_avc_with_st3d(st3d_payloads: &[&[u8]]) -> SampleEntry {
+        let avc = avc_config().to_bytes();
+        let mut children: Vec<(&[u8; 4], &[u8])> = vec![(b"avcC", &avc)];
+        children.extend(st3d_payloads.iter().map(|p| (b"st3d", *p)));
+        children.push((b"pasp", &[0, 0, 0, 1, 0, 0, 0, 1]));
+        read_entry(&visual_entry(b"avc1", &children), b"vide", false)
+    }
+
+    /// The stereo mode the `st3d` payloads give; the rest of the entry is read either way.
+    fn stereo_mode_of(st3d_payloads: &[&[u8]]) -> Option<u8> {
+        let e = read_avc_with_st3d(st3d_payloads);
+        assert_eq!(e.codec, CodecConfig::Avc(avc_config()));
+        let v = e.video.unwrap();
+        assert_eq!(v.pixel_aspect, Some((1, 1)));
+        v.stereo_mode
+    }
+
+    /// The Spherical Video V2 RFC defines `stereo_mode` 0 (monoscopic), 1 (top-bottom), 2
+    /// (left-right), 3 (stereo-custom) and 4 (right-left), and reserves the rest: every value is
+    /// kept as the box holds it, and the box changes nothing else in the entry.
+    #[test]
+    fn st3d_stereo_mode_is_kept_as_read() {
+        let without = read_avc_with_st3d(&[]);
+        assert_eq!(without.video.as_ref().unwrap().stereo_mode, None);
+        for mode in 0..=u8::MAX {
+            let mut e = read_avc_with_st3d(&[&st3d(0, [0; 3], mode)]);
+            assert_eq!(e.video.as_mut().unwrap().stereo_mode.take(), Some(mode));
+            assert_eq!(e, without, "st3d {mode}");
+        }
+    }
+
+    /// ISO/IEC 14496-12 4.2.2: a reader of a FullBox version keeps parsing it whatever its flags,
+    /// and skips the bytes it does not recognize at the end of the box.
+    #[test]
+    fn st3d_flags_and_trailing_bytes_leave_its_stereo_mode_readable() {
+        for flags in [[0, 0, 1], [0xFF; 3]] {
+            assert_eq!(stereo_mode_of(&[&st3d(0, flags, 4)]), Some(4), "flags {flags:?}");
+        }
+        let longer = [st3d(0, [0; 3], 1), vec![0xAB; 7]].concat();
+        assert_eq!(stereo_mode_of(&[&longer]), Some(1));
+    }
+
+    /// An `st3d` box of a version other than 0 (ignored, ISO/IEC 14496-12 4.2.2), one too short to
+    /// hold `stereo_mode`, or two of them (the RFC allows zero or one) read as no stereo mode.
+    /// The entry is otherwise read as it would be without them; nothing fails or panics.
+    #[test]
+    fn malformed_or_duplicate_st3d_boxes_read_as_none() {
+        let good = st3d(0, [0; 3], 2);
+        assert_eq!(stereo_mode_of(&[&good]), Some(2));
+        for version in [1, 0xFF] {
+            assert_eq!(stereo_mode_of(&[&st3d(version, [0; 3], 2)]), None, "version {version}");
+        }
+        for len in 0..good.len() {
+            assert_eq!(stereo_mode_of(&[&good[..len]]), None, "{len}-byte payload");
+        }
+        assert_eq!(stereo_mode_of(&[&good, &good]), None);
+        assert_eq!(stereo_mode_of(&[&good, &st3d(0, [0; 3], 1)]), None);
+        assert_eq!(stereo_mode_of(&[&good[..4], &good]), None);
+        assert_eq!(stereo_mode_of(&[&good, &good[..4]]), None);
+        assert_eq!(stereo_mode_of(&[&st3d(1, [0; 3], 2), &good]), None);
+    }
+
+    /// Read → write → read keeps `st3d` byte for byte, as a version 0, flags 0 box after the codec
+    /// configuration and before the optional boxes, where the RFC places it; with a Dolby Vision
+    /// configuration it follows that box.
+    #[test]
+    fn st3d_round_trips_before_the_descriptive_boxes() {
+        let avc = avc_config().to_bytes();
+        for mode in [0, 1, 2, 3, 4, 0xFF] {
+            let payload = st3d(0, [0; 3], mode);
+            let bytes = visual_entry(b"avc1", &[(b"avcC", &avc), (b"st3d", &payload), (b"pasp", &[0, 0, 0, 1, 0, 0, 0, 1])]);
+            for qt in [false, true] {
+                let mut out = BoxBuf::new();
+                read_entry(&bytes, b"vide", qt).write(&mut out, qt).unwrap();
+                assert_eq!(out.buf, bytes, "st3d {mode} (qt {qt})");
+            }
+        }
+        let mut e = SampleEntry::hevc(hevc_config(), 64, 64);
+        let v = e.video.as_mut().unwrap();
+        v.stereo_mode = Some(4);
+        v.dolby_vision = DolbyVisionConfig::new(8, 4, true, false, true, 4).ok();
+        v.gamma = Some(0x0002_0000);
+        v.color = Some(ColorInfo::Nclx { primaries: 9, transfer: 18, matrix: 9, full_range: false });
+        v.pixel_aspect = Some((1, 1));
+        let mut b = BoxBuf::new();
+        e.write(&mut b, false).unwrap();
+        assert_eq!(child_kinds(&b.buf), [*b"hvcC", *b"dvvC", *b"st3d", *b"gama", *b"colr", *b"pasp"].map(FourCc));
+        assert_eq!(roundtrip(&e, false, b"vide"), e);
     }
 }

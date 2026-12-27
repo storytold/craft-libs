@@ -257,6 +257,17 @@ impl Fixture {
         self
     }
 
+    /// Every following frame takes its input from `app`, as an app's driver gives it (`embed::before_input`): `app`
+    /// gets what the runtime accumulated since the last frame and returns the frame's input, in place of the root
+    /// values, commands and host the fixture's own setters hold.
+    pub fn app_input(
+        &mut self,
+        app: impl FnMut(&egui::Context, crate::runtime::frame::FrameOutput) -> crate::runtime::frame::FrameInput + 'static,
+    ) -> &mut Self {
+        self.frames.app_input(app);
+        self
+    }
+
     /// The root values of every following frame, whole: the env an app's settings restore.
     pub fn root(&mut self, root: RootEnv) -> &mut Self {
         self.set_root(|held| *held = root)
@@ -398,6 +409,18 @@ impl Fixture {
     /// (`WindowChrome::Integrated`), as the app's shell does.
     pub fn chrome(&mut self, chrome: craft_host::target::WindowChrome) -> &mut Self {
         crate::runtime::windows::set_chrome(&self.frames.ctx, chrome);
+        self
+    }
+
+    /// Files named `names` are dragged over the window from the OS until they drop or leave ([`Frames::hover_files`]).
+    pub fn hover_files(&mut self, names: &[&str]) -> &mut Self {
+        self.frames.hover_files(names);
+        self
+    }
+
+    /// The hovering files drop in the next frame as `name` with its `bytes` at hand ([`Frames::drop_with_bytes`]).
+    pub fn drop_with_bytes(&mut self, name: &str, bytes: &[u8]) -> &mut Self {
+        self.frames.drop_with_bytes(name, bytes);
         self
     }
 
@@ -783,7 +806,15 @@ impl Fixture {
         self.release_at(from + by)
     }
 
-    /// A key press and release with `modifiers` and the ones [`Fixture::hold`] keeps, as a keyboard reports them:
+    /// Presses and releases a shortcut using the fixture's active platform, including any OS set by [`Fixture::os`].
+    pub fn chord(&mut self, chord: craft_keymap::Chord) -> &mut Self {
+        let (key, modifiers) = chord.to_egui_input(craft_keymap::egui::platform(self.ctx()));
+        self.key(key, modifiers)
+    }
+
+    /// A raw egui key press and release. Use [`Fixture::chord`] for a platform-aware shortcut.
+    ///
+    /// The event carries `modifiers` and the ones [`Fixture::hold`] keeps, as a keyboard reports them:
     /// the modifiers `modifiers` adds go down in the press's frame, the key comes up in the next, and a last frame
     /// returns to the held ones when `modifiers` added any.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) -> &mut Self {

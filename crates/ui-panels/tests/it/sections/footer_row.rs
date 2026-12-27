@@ -2,7 +2,7 @@
 //! actions; a footer bar with a start group shows it at the start edge and the rest from the end edge.
 
 use craft_behavior::IconId;
-use craft_ui::buttons::IconButton;
+use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, Entry, ListDrag, Props as _, RowAlign, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Row, Stack};
@@ -48,6 +48,38 @@ fn a_footer_row_narrows_its_slider_to_leave_the_footer_bar_its_actions() {
     assert!(end(&actions) <= width + 0.5, "the actions end at {} past a {width}-point row", end(&actions));
     assert!(slider.width() < wide.width() - 0.5, "the slider kept its width {} in a narrow row", slider.width());
     assert!(slider.max.x <= start(&actions) + 0.5, "the slider {slider:?} runs into the actions {actions:?}");
+}
+
+/// The rects of a footer bar's six actions, the first three at its start, and of the button after the bar, in a row
+/// sized from its content in a room `width` wide.
+fn footer_and_button(width: f32) -> (Vec<Rect>, Rect) {
+    let seen = Rc::new(RefCell::new((Vec::new(), Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().show(ui, |ui, _| {
+            let actions = ["ban", "check", "copy", "trash", "plus", "more"].map(|icon| FooterAction::new(IconId::new(icon), icon));
+            let bar = FooterBar::actions(actions).at_start(3).show_footer(ui);
+            let button = Button::new("Go").show(ui).rect;
+            *out.borrow_mut() = (bar.responses.iter().map(|response| response.rect).collect(), button);
+        });
+    });
+    fixture.room(Vec2::new(width, 300.0)).settle();
+    seen.borrow().clone()
+}
+
+/// A footer bar in a row sized from its content moves actions to another line within the width the row gives it, and
+/// the control after it ends inside the room.
+#[trial]
+fn a_footer_bar_in_a_content_sized_row_leaves_the_control_after_it_its_room() {
+    let end = |rects: &[Rect]| rects.iter().map(|rect| rect.max.x).fold(f32::NEG_INFINITY, f32::max);
+    let (wide, _) = footer_and_button(900.0);
+    assert!(wide.iter().all(|rect| (rect.min.y - wide[0].min.y).abs() <= 0.5), "a wide room holds the actions on one line: {wide:?}");
+    // A room that the bar fills with its actions on one line.
+    let width = end(&wide) + 1.0;
+    let (actions, button) = footer_and_button(width);
+    assert!(button.is_positive() && button.max.x <= width + 0.5, "the button ends at {} past a {width}-point room", button.max.x);
+    assert_eq!(actions.len(), wide.len(), "the bar shows every action: {actions:?}");
+    assert!(end(&actions) <= button.min.x + 0.5, "the actions {actions:?} run into the button {button:?}");
 }
 
 /// The rects of a footer bar's four actions whose first two sit at the start edge, in a bar `WIDE` points wide.
@@ -274,6 +306,83 @@ fn a_footer_bar_too_narrow_for_its_actions_keeps_them_inside_it() {
         for rect in &actions {
             assert!(bar.expand(0.5).contains_rect(*rect), "start {start}, leading {leading}: {rect:?} lies outside the bar {bar:?}");
         }
+    }
+}
+
+#[trial]
+fn each_wrapped_footer_end_group_line_reaches_the_end_edge() {
+    use craft_ui::runtime::env::Direction;
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let out = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&out);
+        let picked = Rc::new(Cell::new(None));
+        let activated = Rc::clone(&picked);
+        let mut fixture = Fixture::new(move |ui| {
+            let actions = ["ban", "check", "copy", "trash", "plus", "more", "list", "grid"];
+            let result = FooterBar::actions(actions.map(|name| FooterAction::new(IconId::new(name), name))).at_start(2).show_footer(ui);
+            seen.set(result.response.rect);
+            if let Some(index) = result.picked {
+                activated.set(Some(index));
+            }
+        });
+        fixture.direction(direction).room(Vec2::new(180.0, 300.0)).settle();
+        let bar = out.get();
+        let end = ["copy", "trash", "plus", "more", "list", "grid"].map(|label| fixture.by_label(label).expect("every action has a target").rect);
+        let distance_to_end = |r: Rect| if direction == Direction::Ltr { bar.right() - r.right() } else { r.left() - bar.left() };
+        assert!(end.iter().any(|r| (r.top() - end[0].top()).abs() > 1.0), "the end group wraps");
+        assert!(distance_to_end(end[0]).abs() <= 0.5, "the first action sits against the end edge: {end:?} in {bar:?}");
+        let first_tab = fixture.by_label("grid").expect("first action in display order");
+        let next_tab = fixture.by_label("list").expect("second action in display order");
+        fixture.click(&first_tab).settle();
+        assert_eq!(picked.get(), Some(7), "a pointer click activates the visibly placed action");
+        fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &first_tab).settle();
+        assert_eq!(fixture.tree().focused_key(), first_tab.node, "the first visible action takes focus");
+        fixture.key(egui::Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(fixture.tree().focused_key(), next_tab.node, "Tab follows the end group's reading order");
+        for action in &end {
+            let distance = end.iter().filter(|r| (r.top() - action.top()).abs() < 1.0).map(|r| distance_to_end(*r)).fold(f32::INFINITY, f32::min);
+            assert!(distance.abs() <= 0.5, "row of {action:?} ends {distance} points from the end edge of {bar:?}");
+        }
+    }
+}
+
+#[trial]
+fn a_memoized_action_moves_with_its_wrapped_line() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::runtime::env::Direction;
+
+    fn memo_action(_: &mut (), ui: &mut Ui) {
+        IconButton::new(IconId::new("check")).label("Memo action").show(ui);
+    }
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let row = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&row);
+        let mut fixture = Fixture::new(move |ui| {
+            let shown = Row::new().fill_width().wrap(true).align(RowAlign::EndEachLine).show(ui, |ui, _| {
+                for icon in ["copy", "trash", "plus", "more", "list", "grid"] {
+                    IconButton::new(IconId::new(icon)).label(icon).show(ui);
+                }
+                MemoView::new("memo action", (), memo_action).show(ui);
+            });
+            seen.set(shown.output.rect);
+        });
+        fixture.direction(direction).room(Vec2::new(96.0, 300.0)).settle();
+        let placed = fixture.by_label("Memo action").expect("the memoized action appears").rect;
+        let previous = fixture.by_label("grid").expect("the action before the memoized one appears").rect;
+        let first = fixture.by_label("copy").expect("the first row is drawn").rect;
+        assert!(placed.top() > first.top(), "the memoized action is on a later line");
+        let edge = if direction == Direction::Ltr { placed.right() - row.get().right() } else { placed.left() - row.get().left() };
+        assert!(edge.abs() <= 0.5, "the memoized action reaches the end edge of the row, gap {edge}");
+        assert!(!placed.intersects(previous), "the memoized action and its neighbor do not overlap");
+        let on_end_side = |a: Rect, b: Rect| if direction == Direction::Ltr { a.right() > b.right() } else { a.left() < b.left() };
+        assert!(
+            placed.top() > previous.top() || on_end_side(placed, previous),
+            "the memoized action follows the other actions toward the end edge: {previous:?}, {placed:?}",
+        );
+        fixture.settle();
+        assert_eq!(fixture.by_label("Memo action").expect("the replayed action appears").rect, placed, "a replay keeps the end placement");
     }
 }
 

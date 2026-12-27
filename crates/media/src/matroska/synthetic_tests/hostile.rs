@@ -27,6 +27,14 @@ fn muxed(lacing: LacingMode) -> Vec<u8> {
     m.finish().unwrap().into_inner()
 }
 
+/// [`synthetic`] with each integer element followed by an over-long copy.
+fn over_long_integers() -> Vec<u8> {
+    synthetic_with(|out, id, v| {
+        el_uint(out, id, v);
+        el(out, id, &over_long(v));
+    })
+}
+
 fn walk(f: &MkvFile, d: &[u8]) {
     for t in 0..f.tracks.len() {
         let n = f.tracks[t].samples.len();
@@ -74,6 +82,7 @@ fn hostile_input_never_panics() {
         muxed(LacingMode::Xiph),
         muxed(LacingMode::Ebml),
         muxed(LacingMode::FixedOrEbml),
+        over_long_integers(),
         dolby_vision_mapping::hostile_mappings_file(),
     ];
     for (i, s) in seeds.iter().enumerate() {

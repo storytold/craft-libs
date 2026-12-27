@@ -150,12 +150,12 @@ impl GainMapMeta {
         let unsigned = |r: &mut Reader| -> Option<f32> {
             let n = r.u32()?;
             let d = if common { common_d } else { r.u32()? };
-            (d != 0).then(|| (n as f64 / d as f64) as f32)
+            (d != 0).then_some((n as f64 / d as f64) as f32)
         };
         let signed = |r: &mut Reader| -> Option<f32> {
             let n = r.u32()? as i32;
             let d = if common { common_d } else { r.u32()? };
-            (d != 0).then(|| (n as f64 / d as f64) as f32)
+            (d != 0).then_some((n as f64 / d as f64) as f32)
         };
         let mut m = GainMapMeta {
             multichannel,

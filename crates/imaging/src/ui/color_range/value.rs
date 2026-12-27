@@ -97,9 +97,22 @@ pub struct ColorSamples {
     pub subtract: Vec<[f64; 2]>,
     /// The order the samples were made in.
     pub order: Vec<SampleSign>,
+    /// Host-owned fixed colours present in the opened step, with no sampled point to edit.
+    #[serde(skip)]
+    recorded_color_count: usize,
 }
 
 impl ColorSamples {
+    /// Sets how many host-owned recorded colours this dialog opened with. The host keeps the colours themselves.
+    pub fn set_recorded_color_count(&mut self, count: usize) {
+        self.recorded_color_count = count;
+    }
+
+    /// How many recorded colours still contribute. Adding or subtracting retains them; replacing or clearing drops them.
+    pub fn recorded_color_count(&self) -> usize {
+        self.recorded_color_count
+    }
+
     /// Takes a sample at `at` in a document of `size`: floored and clamped to the document, by `tool` as `mods` change
     /// it. Also Replace Color's sampling rule.
     ///
@@ -121,9 +134,9 @@ impl ColorSamples {
                 self.order.push(SampleSign::Subtract);
             }
             SampleTool::Sample => {
-                self.add = vec![at];
-                self.subtract.clear();
-                self.order = vec![SampleSign::Add];
+                self.clear();
+                self.add.push(at);
+                self.order.push(SampleSign::Add);
             }
         }
     }
@@ -141,6 +154,7 @@ impl ColorSamples {
         self.add.clear();
         self.subtract.clear();
         self.order.clear();
+        self.recorded_color_count = 0;
     }
 }
 
