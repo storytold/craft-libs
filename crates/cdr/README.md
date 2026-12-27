@@ -55,8 +55,8 @@ no `txsm` chunk is left out with the same warning.
 
 Text set along a path keeps the matrix it has without the path, and an application that does not use
 `Text::on_path` draws it straight. The reader leaves `on_path` empty, with the unsupported-objects
-warning, when it does not find or cannot read the path. The same warning comes with an `on_path` whose
-place is not certain: on a rectangle, a polygon, an arc or a path of several parts, for text that is
+warning, when it does not find or cannot read the path, and when the path is placed as one point or
+past what a number holds. The same warning comes with an `on_path` whose place is not certain: on a rectangle, a polygon, an arc or a path of several parts, for text that is
 centered, aligned right or justified, and for fields that hold values no sample file shows.
 
 The scale of a paragraph text's transform sizes its frame without stretching the letters. A scale

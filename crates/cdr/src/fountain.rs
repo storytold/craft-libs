@@ -220,16 +220,20 @@ pub(crate) fn linear_ends(f: &FountainFill, g: &Geometry, m: &Matrix, recorded: 
         // A mirrored object holds the angle with its sign turned.
         let angle = if mirrors(m) { -f.angle } else { f.angle };
         let (sin, cos) = angle.to_radians().sin_cos();
-        let length = (w * cos).abs() + (h * sin).abs();
-        if length <= 1e-12 * w.max(h) {
-            return None;
-        }
+        let length = extent(cos, sin, w, h)?;
         let share = 1.0 - 2.0 * f64::from(f.edge_offset.clamp(0, 49)) / 100.0;
         let length = length * share;
         Pt { x: cos * length / 2.0, y: sin * length / 2.0 }
     };
     let ends = [Pt { x: center.x - half.x, y: center.y - half.y }, Pt { x: center.x + half.x, y: center.y + half.y }];
     (ends[0] != ends[1] && ends.iter().all(|e| e.x.is_finite() && e.y.is_finite())).then_some(ends)
+}
+
+/// How far a box `w` by `h` reaches along the direction (`x`, `y`), which is 1 long. `None` when that
+/// is nowhere.
+fn extent(x: f64, y: f64, w: f64, h: f64) -> Option<f64> {
+    let length = (w * x).abs() + (h * y).abs();
+    (length > 1e-12 * w.max(h)).then_some(length)
 }
 
 /// Half of the line square to `band` that crosses the same bands as `run`. On a flat object, whose
@@ -251,8 +255,8 @@ fn mirrors(m: &Matrix) -> bool {
 
 /// Whether the recorded `ends` belong to the fill at `angle` on the object that `m` places (R101):
 /// the middle of their line lies no more than half the size of the object's box (`w` by `h` around
-/// `middle`) outside it, and they agree with the angle in the object's own space, or on the page
-/// less the turn of the object's x axis.
+/// `middle`) outside it, the box has an extent along their line, and they agree with the angle in the
+/// object's own space, or on the page less the turn of the object's x axis.
 fn fits(angle: f64, [start, end]: [Pt; 2], m: &Matrix, middle: Pt, w: f64, h: f64) -> bool {
     let near = ((start.x + end.x) / 2.0 - middle.x).abs() <= w && ((start.y + end.y) / 2.0 - middle.y).abs() <= h;
     let agrees = |a: f64, b: f64| apart(a, b, 360.0) <= ANGLE_DRIFT;
@@ -260,7 +264,8 @@ fn fits(angle: f64, [start, end]: [Pt; 2], m: &Matrix, middle: Pt, w: f64, h: f6
     let own = y.atan2(x).to_degrees();
     let [a, b, c, d, _, _] = m.0;
     let page = (b * x + d * y).atan2(a * x + c * y).to_degrees() - b.atan2(a).to_degrees();
-    near && (agrees(own, if mirrors(m) { -angle } else { angle }) || agrees(page, angle))
+    let length = x.hypot(y);
+    near && extent(x / length, y / length, w, h).is_some() && (agrees(own, if mirrors(m) { -angle } else { angle }) || agrees(page, angle))
 }
 
 #[cfg(test)]
@@ -363,6 +368,10 @@ mod tests {
         }
         assert_eq!(linear_ends(&linear(90.0, Some([0.0, 1.0, -1.0, 0.0])), &flat, &Matrix::IDENTITY, None), None);
         assert_eq!(linear_ends(&linear(90.0, None), &flat, &Matrix::IDENTITY, None), None);
+        // Ends that the object records do not give it one; along its length they place the run.
+        assert_eq!(linear_ends(&linear(90.0, None), &flat, &Matrix::IDENTITY, Some([pt(40.0, -1.0), pt(40.0, 1.0)])), None);
+        let recorded = [pt(10.0, 0.0), pt(30.0, 0.0)];
+        assert_eq!(linear_ends(&linear(0.0, None), &flat, &Matrix::IDENTITY, Some(recorded)), Some(recorded));
         let mut radial = linear(0.0, None);
         radial.kind = FountainKind::Radial;
         assert_eq!(linear_ends(&radial, &WIDE, &Matrix::IDENTITY, None), None);

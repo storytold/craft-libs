@@ -4,7 +4,7 @@
 
 use crate::Warning;
 use crate::geometry::{corner_radii, turns};
-use crate::model::{Geometry, Matrix, Object, Path, Pt, Raster, Segment, SubPath};
+use crate::model::{Geometry, Matrix, Object, Path, Pt, Raster, Segment};
 use crate::records::{Part, TileSize};
 use crate::riff::push;
 
@@ -120,10 +120,26 @@ pub(crate) fn reach(g: &Geometry, m: &Matrix) -> Option<[f64; 4]> {
     measure(g, m).sides
 }
 
+/// Whether text can lie along `g` as `m` places it: all of it is within what an f64 holds, and it
+/// is not flattened to one point, up to the rounding of its coordinates. A flat path has room for
+/// text. Its length is measured without the move of `m`, as in [`without_extent`].
+pub(crate) fn carries_text(g: &Geometry, m: &Matrix) -> bool {
+    let [a, b, c, d, _, _] = m.0;
+    let still = Matrix([a, b, c, d, 0.0, 0.0]);
+    let (Ok(Some([x0, y0, x1, y1])), Ok(Some(own)), Ok(_)) = (bounds(g, &still), bounds(g, &Matrix::IDENTITY), bounds(g, m)) else {
+        return false;
+    };
+    // The largest numbers whose sums are the placed coordinates.
+    let (x, y) = (own[0].abs().max(own[2].abs()), own[1].abs().max(own[3].abs()));
+    let largest = (a.abs().max(b.abs()) * x).max(c.abs().max(d.abs()) * y);
+    let across = (x1 - x0).hypot(y1 - y0);
+    across.is_finite() && across > largest * 1e-12
+}
+
 fn measure(g: &Geometry, m: &Matrix) -> Bounds {
     let mut b = Bounds::default();
     match g {
-        Geometry::Path(p) => path_bounds(&p.subpaths, m, &mut b),
+        Geometry::Path(p) => path_bounds(p, m, &mut b),
         Geometry::Rect { w, h, radii } => {
             // Away from the rectangle, along x and along y, at the sides with x = w and y = h.
             let (right, top) = (1f64.copysign(*w), 1f64.copysign(*h));
@@ -194,25 +210,13 @@ impl Bounds {
 /// The box of `p` in its own space, whose coordinates are finite: left, bottom, right and top.
 /// `None` for an empty path.
 pub(crate) fn path_box(p: &Path) -> Option<[f64; 4]> {
-    path_reach(p, &Matrix::IDENTITY)
-}
-
-/// The box of `sub` in its own space.
-pub(crate) fn subpath_box(sub: &SubPath) -> Option<[f64; 4]> {
     let mut b = Bounds::default();
-    path_bounds(std::slice::from_ref(sub), &Matrix::IDENTITY, &mut b);
+    path_bounds(p, &Matrix::IDENTITY, &mut b);
     b.sides
 }
 
-/// [`reach`] for a path.
-pub(crate) fn path_reach(p: &Path, m: &Matrix) -> Option<[f64; 4]> {
-    let mut b = Bounds::default();
-    path_bounds(&p.subpaths, m, &mut b);
-    b.sides
-}
-
-fn path_bounds(subpaths: &[SubPath], m: &Matrix, b: &mut Bounds) {
-    for sp in subpaths {
+fn path_bounds(p: &Path, m: &Matrix, b: &mut Bounds) {
+    for sp in &p.subpaths {
         let mut at = m.apply(sp.start);
         b.add(at);
         for s in &sp.segments {
@@ -241,7 +245,7 @@ fn path_bounds(subpaths: &[SubPath], m: &Matrix, b: &mut Bounds) {
 }
 
 /// The coordinate of a cubic at `t`.
-pub(crate) fn cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
+fn cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
     let u = 1.0 - t;
     u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3
 }
@@ -249,7 +253,7 @@ pub(crate) fn cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Pixels;
+    use crate::model::{Pixels, SubPath};
 
     fn pt(x: f64, y: f64) -> Pt {
         Pt { x, y }
@@ -321,6 +325,30 @@ mod tests {
         // neighbor's arc is 40 from (60, 60), which lies at x = 120 k.
         let held = Geometry::Rect { w: 100.0, h: 100.0, radii: [80.0, 40.0, 0.0, 0.0] };
         near(sides(&held, &turned), [0.0, 20.0 * k - 60.0, 120.0 * k + 40.0, 100.0 * k]);
+    }
+
+    /// A path that its matrix flattens to a point, or places past what an f64 holds, carries no
+    /// text; one that runs along a single axis does, whichever matrix flattens it to that.
+    #[test]
+    fn a_path_carries_text_unless_it_is_placed_as_a_point() {
+        let line =
+            |x, y| Geometry::Path(Path { subpaths: vec![SubPath { start: pt(3.0, 7.0), segments: vec![Segment::Line(pt(x, y))], closed: false }] });
+        let (across, up, slanted) = (line(53.0, 7.0), line(3.0, 57.0), line(53.0, 57.0));
+        let (flat, thin) = (Matrix([1.0, 0.0, 0.0, 0.0, 5.0, 5.0]), Matrix([0.0, 0.0, 0.0, 1.0, 5.0, 5.0]));
+        for (g, m) in [(&across, &Matrix::IDENTITY), (&up, &Matrix::IDENTITY), (&across, &flat), (&up, &thin), (&slanted, &flat), (&slanted, &thin)] {
+            assert!(carries_text(g, m), "{g:?} {m:?}");
+        }
+        // The last one's two ends differ by the rounding of their coordinates.
+        let (s, c) = 0.3f64.sin_cos();
+        let slope = line(3.0 + 50.0 * s, 7.0 - 50.0 * c);
+        let along = Matrix([c * 0.7, c * 0.1, s * 0.7, s * 0.1, 0.0, 0.0]);
+        for (g, m) in [(&across, &thin), (&up, &flat), (&line(3.0, 7.0), &Matrix::IDENTITY), (&slope, &along)] {
+            assert!(!carries_text(g, m), "{g:?} {m:?}");
+        }
+        assert!(!carries_text(&slanted, &Matrix([1e307, 0.0, 0.0, 1e307, 0.0, 0.0])));
+        assert!(!carries_text(&slanted, &Matrix([1.0, 0.0, 0.0, 1.0, f64::INFINITY, 0.0])));
+        assert!(!carries_text(&Geometry::Path(Path::default()), &Matrix::IDENTITY));
+        assert!(carries_text(&slanted, &Matrix([1.0, 0.0, 0.0, 1.0, 1e20, 1e20])));
     }
 
     #[test]

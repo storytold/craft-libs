@@ -3930,6 +3930,32 @@ fn text_whose_path_is_not_found_is_straight() {
     }
 }
 
+/// Text whose path its own object places as one point, or past what a number holds, is straight
+/// text with the unsupported-objects warning; a path that is level or upright keeps its text.
+#[test]
+fn text_on_a_path_placed_as_a_point_is_straight() {
+    for version in [1300, 2400] {
+        let v = V(version);
+        let on = |to: (f64, f64), matrix: [f64; 6]| {
+            let points = v.points(&[(0.0, 0.0, 0x00), (to.0, to.1, 0x40)]);
+            let line = synth::numbered(synth::object(v, 3, &[(30, points)], Some(matrix)), 2);
+            let objects = vec![text_along(version, 30.0, 0.0), line];
+            read(&text_drawing_with(version, vec![synth::link_table(&[[0x40, 1, 2]])], objects), Limits::default()).unwrap()
+        };
+        let (level, upright) = ([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        for (to, matrix) in [((0.0, 50.0), level), ((50.0, 0.0), upright), ((50.0, 80.0), [1e308, 0.0, 0.0, 1e308, 0.0, 0.0])] {
+            let d = on(to, matrix);
+            assert_eq!(texts(&d)[0].on_path, None, "{version} {to:?} {matrix:?}");
+            assert_eq!((d.left_out.text, d.warnings), (0, vec![Warning::UnsupportedObjects]), "{version} {to:?} {matrix:?}");
+        }
+        for (to, matrix) in [((50.0, 0.0), level), ((0.0, 50.0), upright), ((50.0, 80.0), level), ((50.0, 80.0), upright)] {
+            let d = on(to, matrix);
+            assert!(texts(&d)[0].on_path.is_some(), "{version} {to:?} {matrix:?}");
+            assert_eq!(d.warnings, [], "{version} {to:?} {matrix:?}");
+        }
+    }
+}
+
 /// Fields of the path record whose meaning is not known give the warning when they hold what no
 /// sample file holds, and the text keeps its path.
 #[test]
