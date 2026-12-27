@@ -1160,6 +1160,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
 
+### craft-ui-patterns: a form's range row can be empty while it is disabled
+
+- `Param::blank_when_disabled` leaves the number field of a disabled range row empty and hides its slider thumb. The row
+  keeps its value and shows it once it is enabled. A row whose slider opens in a popup (`popup_slider`) is unchanged.
+
 ### craft-ui: a floating window's tabs and icons open the docked menus
 
 - With `DockConfig::tab_context_menu`, a right click on a tab of a floating group opens the short tab menu a docked tab
@@ -3358,6 +3363,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
+
+### craft-ui-shell: a docked options bar's grip stands on the controls' line
+
+- The grip that leads a docked options bar is as tall as the bar, so its icon stands on the line of the bar's controls. It
+  stood at the top of the bar. A drag starts anywhere from the bar's start edge to the control after the grip, over the
+  bar's full height, and not only on the icon. A bar as tall as its content and a floating bar are unchanged.
 
 ### craft-ui-contract, craft-behavior, craft-table, craft-text: text composed through an input method replaces the selection
 
