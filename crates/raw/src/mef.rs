@@ -87,7 +87,6 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         }
         None => Rect::new(0, 0, w, h),
     };
-    // the white balance is measured from the samples, so the header probe reads them too
     // the strip length is the tag value, so a short file must fail before the sample buffer is sized from it
     let chunks = info.chunks(bytes.len() as u64);
     let src = chunks
@@ -101,11 +100,15 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     if src.len() < need {
         return Err(RawError::Corrupt(format!("a Mef strip of {} bytes cannot hold the declared {n} samples", src.len())));
     }
-    let mut d = vec![0u16; n];
-    crate::unpack::unpack_msb(src, 12, &mut d);
-    let (white, white_source) = crate::shared::white_from_data_sourced(&d, 12);
+    let (data, white, white_source) = if mode == Mode::Full {
+        let mut d = vec![0u16; n];
+        crate::unpack::unpack_msb(src, 12, &mut d);
+        let (white, white_source) = crate::shared::white_from_data_sourced(&d, 12);
+        (RawData::U16(d), white, white_source)
+    } else {
+        (RawData::U16(Vec::new()), ((1u32 << 12) - 1) as f32, crate::LevelSource::Fallback)
+    };
     let black = BlackLevel::uniform(0.0);
-    let data = if mode == Mode::Full { RawData::U16(d) } else { RawData::U16(Vec::new()) };
     let orientation = raw.u16(t::ORIENTATION).or_else(|| tiff.ifds.first().and_then(|i| i.u16(t::ORIENTATION))).unwrap_or(1);
     let img = RawImage {
         format: RawFormat::Mef,
@@ -274,5 +277,22 @@ mod tests {
         assert_eq!(crate::probe(&f), Some(RawFormat::Mef));
         assert!(matches!(crate::probe_info(&f), Err(RawError::Corrupt(_))));
         assert!(matches!(crate::decode(&f), Err(RawError::Corrupt(_))));
+    }
+
+    #[test]
+    fn header_probe_skips_sample_unpacking() {
+        let (w, h) = (20u32, 6u32);
+        let px: Vec<u16> = (0..w * h).map(|i| if i < 40 { 3500 } else { (i * 7 % 1000) as u16 }).collect();
+        let f = sample(w, h, &px);
+        let full = decode(&f, Mode::Full, &Limits::default()).unwrap();
+        assert_eq!(full.level_sources.white, crate::LevelSource::Inferred);
+        assert!(full.white[0] < 4095.0, "full decode should measure the plateau, got {:?}", full.white);
+
+        let header = decode(&f, Mode::Header, &Limits::default()).unwrap();
+        assert_eq!(header.data, RawData::U16(Vec::new()));
+        assert_eq!(header.white, vec![4095.0]);
+        assert_eq!(header.level_sources.white, crate::LevelSource::Fallback);
+        assert_eq!(header.info(), full.info());
+        assert_eq!(crate::probe_info(&f).unwrap(), full.info());
     }
 }
