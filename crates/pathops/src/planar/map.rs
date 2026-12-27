@@ -591,13 +591,37 @@ fn chains_by(edges: &[Edge], around: &[Vec<usize>], keys: impl Fn(&Edge) -> Vec<
 /// well away from its edges where it can be (for re-finding a Live Paint face after a rebuild).
 /// `None` when no such point is found, as in a path that encloses nothing.
 pub fn interior_point(path: &PathData) -> Option<Point> {
-    let bb = path.bounds()?;
     let bp = close_all(&path.to_bezpath());
+    widest_inside(&bp, path.bounds()?).or_else(|| {
+        // Small pieces far apart can all lie between the lines across the whole path: look across the
+        // pieces themselves, the largest first.
+        let mut pieces: Vec<(f64, kurbo::Rect)> = path
+            .subpaths
+            .iter()
+            .filter_map(|sp| {
+                let piece = PathData::single(sp.clone());
+                Some((close_all(&piece.to_bezpath()).area().abs(), piece.bounds()?))
+            })
+            .filter(|(_, bb)| bb.height() > 0.0)
+            .collect();
+        pieces.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // Copies that cancel one another have the same lines.
+        pieces.dedup_by_key(|(_, bb)| (bb.y0, bb.y1));
+        pieces.into_iter().take(MAX_PIECES_SEARCHED).find_map(|(_, bb)| widest_inside(&bp, bb))
+    })
+}
+
+/// Most subpaths of different heights [`interior_point`] looks across one by one. The first one has a
+/// point unless others cancel it, and each costs as much as the look across the whole path.
+const MAX_PIECES_SEARCHED: usize = 16;
+
+/// The middle of the widest run inside `bp`, whose subpaths are closed, on lines at nine heights of `bb`.
+fn widest_inside(bp: &BezPath, bb: kurbo::Rect) -> Option<Point> {
     // A little off the round fractions, which on art drawn to a grid fall on the height of some
     // corner, where testing the point against other paths is unreliable.
     let lines = [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875, 0.0625, 0.9375].map(|f| bb.y0 + bb.height() * (f + 0.0061803));
     let mut best: Option<(f64, Point)> = None;
-    for (y, xs) in lines.into_iter().zip(crossings(&bp, lines)) {
+    for (y, xs) in lines.into_iter().zip(crossings(bp, lines)) {
         for w in xs.windows(2) {
             let m = Point::new((w[0] + w[1]) / 2.0, y);
             let width = w[1] - w[0];
