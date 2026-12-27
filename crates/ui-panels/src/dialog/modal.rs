@@ -299,8 +299,8 @@ impl<'a> Dialog<'a> {
     /// every dialog is capped at; the user may resize it past that. In an OS window of its own
     /// ([`viewport`](Self::viewport)), with no size or position from its caller, it opens at its content's size, which
     /// is the least size the user may resize the window to; a size from its caller opens it at that size, with the
-    /// overlay's least size. Off, the dialog keeps the size its content gives: a size saved while it had grips is not
-    /// restored, its saved position is.
+    /// overlay's least size. Off, the dialog keeps the size its content gives, and a `Dialog::new` does not restore a
+    /// size saved while it had grips, only its saved position.
     #[must_use]
     pub fn resizable(self, on: bool) -> Self {
         let fit = if on { OverlayFit::Resizable } else { Overlay::dialog().fit };

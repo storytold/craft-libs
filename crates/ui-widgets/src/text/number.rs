@@ -377,8 +377,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     scrub_step: Option<f64>,
     /// What Up and Down add to the value as it is, in the shown unit; Shift+Up and Shift+Down add ten times that. Both
     /// stay in the range: by 0.05, 40 goes to 40.05 and with Shift to 40.5. Every other way to step, and an arrow with
-    /// Alt or Ctrl, keeps the field's own step. A step that is not a positive number changes nothing, and so does any
-    /// step on a field with a stepper of its own.
+    /// Alt or Ctrl, keeps the field's own step; so does a Shift arrow that
+    /// [`shift_fine_arrows`](Self::shift_fine_arrows) makes fine. A whole-only field with a popup slider rounds what it
+    /// adds to a whole number, at least 1. A step that is not a positive number changes nothing, and so does any step on
+    /// a field with a stepper of its own.
     #[prop(quantity = "step")]
     arrow_step: Option<f64>,
     /// The decimal precision of a scrub, in the shown unit, when the field needs different precision
@@ -523,8 +525,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[prop(flag)]
     step_keeps_decimals: bool,
     /// Where the field can show fine steps, Shift+Up and Shift+Down step finely like Alt,
-    /// and Ctrl+Up and Ctrl+Down (Command on macOS) take large steps.
-    /// Defaults to false. Page keys retain the coarse step. Dialog and options bar keys,
+    /// and Ctrl+Up and Ctrl+Down (Command on macOS) take large steps. Both are of the field's own step, also with an
+    /// [`arrow_step`](Self::arrow_step). Defaults to false. Page keys retain the coarse step. Dialog and options bar keys,
     /// step buttons, the wheel and assistive steps keep their own bindings.
     #[prop]
     shift_fine_arrows: bool,
@@ -1892,7 +1894,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             // A stepper reads the scale as the modifiers gave it, so the override leaves its field alone.
             let own = self.arrow_step.filter(|step| plain && self.stepper.is_none() && step.is_finite() && *step > 0.0);
             if let Some(step) = own {
-                scale = step * if mods.extend { LARGE_STEPS } else { 1.0 } / self.rule().step;
+                // The scale is a share of the step `step_by` takes it of: a whole-only popup has a whole one.
+                let whole_popup = self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals;
+                let of = self.rule().step;
+                let of = if whole_popup { whole_step(of) } else { of };
+                scale = step * if mods.extend { LARGE_STEPS } else { 1.0 } / of;
             }
             if from_typed && invalid {
                 // The typing run's edit keeps what it applied (a number typed before the text that is no number), so

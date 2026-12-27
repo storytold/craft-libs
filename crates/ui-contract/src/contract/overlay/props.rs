@@ -686,7 +686,7 @@ impl Overlay {
     }
 
     /// Whether the layer shows at the size its content gives, not at one saved before: it opted into a saved size, is
-    /// capped from its content and has no grips (a `Dialog` that is `resizable(false)`), so the user could not change
+    /// capped from its content and has no grips (a `Dialog::new` that is `resizable(false)`), so the user could not change
     /// the saved one. The saved size stays stored.
     pub(crate) fn leaves_saved_size(&self) -> bool {
         self.fit_saved_layer_size_to_room && matches!(self.fit, OverlayFit::ContentCapped(_)) && self.resize.edges == ResizeEdges::NONE

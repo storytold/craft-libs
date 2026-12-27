@@ -4837,7 +4837,7 @@ Breaking (migrate as shown):
   0.05 pt to a start indent in points as it is (0.5 pt with Shift), and the size keeps its usual steps and is silent
   about text that is no number.
 - `NumberField::arrow_step(step)`: Up and Down add `step` to the value as it is, ten times that with Shift; every other
-  way to step keeps the field's own step.
+  way to step keeps the field's own step, a Shift arrow that `shift_fine_arrows` makes fine among them.
 
 ### craft-text: the style options can check typed values as a character style's options do
 
