@@ -7,8 +7,9 @@
 //! `p + offset(p) × scale`, where the caller picks `scale`, a length in its own units.
 //! [`SurfaceOffsets::place`] is the way back: where on the photo a point of the flat artwork lands.
 //!
-//! Colors are read as given, with components from 0 to 1 and straight alpha. A transparent or
-//! non-finite pixel counts for nothing, and an area without any other pixel lies at mid height.
+//! Colors are read as given, with components from 0 to 1 and straight alpha. An alpha or luminance
+//! outside that range counts as the nearer end of it. A transparent or non-finite pixel counts for
+//! nothing, and an area without any other pixel lies at mid height.
 
 use crate::luminance;
 
@@ -604,6 +605,24 @@ mod tests {
         }
     }
 
+    /// Pixels on the edge of two cells, partly see-through, count the same in rows and columns.
+    #[test]
+    fn a_picture_on_its_side_reduces_to_the_same_field_on_its_side() {
+        let (width, height) = (385, 290);
+        let pixel = |x: usize, y: usize| {
+            let v = ((x * x + 3 * y * x + 5 * y) % 97) as f32 / 96.0;
+            Some([v, v, v, ((x + 2 * y) % 5) as f32 / 4.0])
+        };
+        let (w, h, field) = reduce(width, height, pixel).unwrap();
+        let (turned_w, turned_h, turned) = reduce(height, width, |x, y| pixel(y, x)).unwrap();
+        assert_eq!((w, h), (turned_h, turned_w));
+        assert!(width % w > 0 && height % h > 0);
+        for (i, v) in field.iter().enumerate() {
+            let other = turned[i % w * h + i / w];
+            assert!((v - other).abs() < 1e-5, "{i}: {v} {other}");
+        }
+    }
+
     /// Steep ridges reach both ends of a map with 128 for no offset and 240 levels to an offset
     /// of 1.
     #[test]
@@ -761,6 +780,16 @@ mod tests {
                 gray(1.0)
             } else {
                 assert_eq!((x, y), (0, 2));
+                None
+            }),
+            Err(ReliefError::Stopped)
+        );
+        // Column 1 of 383 lies on the edge of two of the 192 cells.
+        assert_eq!(
+            SurfaceOffsets::from_height(383, 1, |x, _| if x < 1 {
+                gray(1.0)
+            } else {
+                assert_eq!(x, 1);
                 None
             }),
             Err(ReliefError::Stopped)
