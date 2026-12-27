@@ -938,7 +938,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - `Timeline::move_short_clips` and `ClipLane::move_short_clips` (off by default): with the Selection tool, a clip
   narrower than four edge zones has no edge handles, so a press anywhere on it picks it up, and a longer neighbour's
-  edge does not reach into it. The trim tools still reach its edges, and a clip of one frame keeps its handles.
+  edge does not reach into it. The trim tools still reach its edges, and so does a drag with Cmd held, which ripples or
+  rolls; a clip of one frame keeps its handles. `ClipLane::held` takes the held keys; `Timeline` reads them itself.
 
 ### craft-pathops: an inset with Bevel joins keeps the shape
 

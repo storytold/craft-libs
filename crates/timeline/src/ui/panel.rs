@@ -828,6 +828,7 @@ impl Panes<'_, '_> {
             line
         };
         let source = Tracks::new(pane);
+        let held = pointer_state::mods(ui.ctx());
         stack.show_items(ui, &source, &mut |key, icx| {
             let at = pane.iter().position(|track| track.id == *key).unwrap_or(0);
             let track = &pane[at];
@@ -837,6 +838,7 @@ impl Panes<'_, '_> {
                 .tool(self.tool)
                 .no_modifier_trims(self.no_modifier_trims)
                 .move_short_clips(self.move_short_clips)
+                .held(held)
                 .snap(self.targets)
                 .locked(track.locked.unwrap_or(false))
                 .selection(self.selection)

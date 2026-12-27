@@ -1161,9 +1161,14 @@ pub struct ClipLane<'a> {
     no_modifier_trims: bool,
     /// With the Selection tool, a clip narrower on screen than four edge zones has no edge handles, so a press anywhere
     /// on it picks it up and a zoomed out timeline still moves clips. The trim tools keep the handles, and so does a clip
-    /// of one frame. Off by default: every clip has edge handles.
+    /// of one frame. While Cmd is held, whose drag of an edge ripples or rolls ([`held`](Self::held)), short clips have
+    /// the handles too. Off by default: every clip has edge handles.
     #[prop]
     move_short_clips: bool,
+    /// The keys held, as the host reads them each pass: under [`move_short_clips`](Self::move_short_clips) Cmd gives
+    /// short clips their edge handles. None by default.
+    #[prop]
+    held: craft_keymap::Mods,
     /// Keep gain and fade handles editable with the Mute, Delete and Razor tools. By default a sweep
     /// takes the clip even over its handles. An enabled handle reports its press in [`ClipLaneEvents::handle_press`].
     #[prop]
@@ -1337,6 +1342,7 @@ impl<'a> ClipLane<'a> {
             backdrop_cursor: None,
             no_modifier_trims: false,
             move_short_clips: false,
+            held: craft_keymap::Mods::NONE,
             sweep_handles: false,
             live_moves: false,
             stretch_edges: None,
@@ -1579,7 +1585,7 @@ impl<'a> ClipLane<'a> {
                 .pointer_only("the active body drag belongs to the original lane until release");
         }
         let cuts = (trims && !self.locked && !self.edges_inside).then(|| CutOwners::new(&self.clips));
-        let whole = geometry.moving_whole();
+        let whole = geometry.moving_whole(self.held);
         for clip in &self.clips {
             let Some(body) = geometry.body(clip) else { continue };
             let part = cx.part(CLIP.at(clip.id.0), body).sense(sense).priority(CLIP_PRIORITY).nudges().inactive(!clip.enabled);
@@ -1599,8 +1605,8 @@ impl<'a> ClipLane<'a> {
                 cx.part(CLIP_MENU.at(clip.id.0), arrow).sense(Sense::CLICK | Sense::TAKE_FOCUS).priority(HANDLE_PRIORITY).focusable();
             }
             // A press already on the edge of a clip that moves whole goes on without the part, so a trim that makes its
-            // clip short is not lost.
-            if !trims || self.locked || geometry.moves_whole(clip) {
+            // clip short, or whose key is let go, is not lost.
+            if !trims || self.locked || geometry.moves_whole(clip, self.held) {
                 continue;
             }
             let Some(zone) = edge_zone(body.width(), &look.zones) else { continue };
@@ -1799,9 +1805,12 @@ impl<'a> ClipLane<'a> {
                     pressing = Some((Some(clip), result.press));
                 }
                 if result.press.double_pressed() {
-                    // A double click on an edge opens its edit point, unless the press grabs the clip there.
-                    let picks = key != CLIP && self.tool.picks() && !result.press.mods.shift;
-                    events.open_edit_point = if picks { self.geometry(axis, lane, look).edit_point(&result.press) } else { None };
+                    // A double click on an edge opens its edit point, unless the press grabs the clip there or the clip has
+                    // that edge only while a key is held.
+                    let geometry = self.geometry(axis, lane, look);
+                    let short = self.clips.iter().any(|info| info.id == clip && geometry.moves_whole(info, craft_keymap::Mods::NONE));
+                    let picks = key != CLIP && self.tool.picks() && !result.press.mods.shift && !short;
+                    events.open_edit_point = if picks { geometry.edit_point(&result.press) } else { None };
                     events.open = events.open_edit_point.is_none().then_some(clip);
                 }
             }
@@ -2323,10 +2332,15 @@ impl<'a> ClipLane<'a> {
         let edge_click = self
             .clips
             .iter()
-            .flat_map(|clip| [CLIP_START, CLIP_END].map(|key| key.at(clip.id.0)))
-            .filter_map(|part| cx.part_if_declared(part).map(|result| result.press))
-            .find(primary_click);
-        if let Some(press) = edge_click.filter(|_| picks) {
+            .flat_map(|clip| [CLIP_START, CLIP_END].map(|key| (clip, key.at(clip.id.0))))
+            .filter_map(|(clip, part)| cx.part_if_declared(part).map(|result| (clip, result.press)))
+            .find(|(_, press)| primary_click(press));
+        if let Some((clip, press)) = edge_click.filter(|_| picks) {
+            // On a clip whose edges only a held key gives, the click picks the clip, as it does anywhere on it.
+            if geometry.moves_whole(clip, craft_keymap::Mods::NONE) {
+                (events.select, events.unlinked) = geometry.pick(clip.id, press.mods);
+                return;
+            }
             events.edit_point = geometry.edit_point(&press).map(|point| (point, press.mods.shift));
             return;
         }
@@ -2866,17 +2880,20 @@ pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<Par
 }
 
 /// The zone of an edge at `at`, `before` and `after` it, kept out of the clips that move whole (`whole`, left to right):
-/// past the edge it reaches into a gap only.
+/// past the edge it reaches into a gap only, and an edge under one of them has no zone.
 fn clear_of_whole(whole: &[Rect], edge: ClipEdge, at: f32, (before, after): (f32, f32)) -> (f32, f32) {
+    if whole.iter().any(|other| other.left() < at && at < other.right()) {
+        return (0.0, 0.0);
+    }
     match edge {
         ClipEdge::In => {
-            let left = whole.partition_point(|other| other.right() <= at);
-            let room = left.checked_sub(1).and_then(|i| whole.get(i)).map_or(before, |other| at - other.right());
+            let left = whole.partition_point(|other| other.left() < at);
+            let room = left.checked_sub(1).and_then(|i| whole.get(i)).map_or(before, |other| (at - other.right()).max(0.0));
             (before.min(room), after)
         }
         ClipEdge::Out => {
-            let right = whole.partition_point(|other| other.left() < at);
-            let room = whole.get(right).map_or(after, |other| other.left() - at);
+            let right = whole.partition_point(|other| other.right() <= at);
+            let room = whole.get(right).map_or(after, |other| (other.left() - at).max(0.0));
             (before, after.min(room))
         }
     }
@@ -3121,32 +3138,50 @@ impl Lane<'_> {
         }
     }
 
-    /// Whether `clip` is too short on screen for edge handles ([`ClipLane::move_short_clips`]).
-    fn moves_whole(&self, clip: &ClipInfo<'_>) -> bool {
+    /// Whether `clip` is too short on screen for edge handles with `mods` held ([`ClipLane::move_short_clips`]).
+    fn moves_whole(&self, clip: &ClipInfo<'_>, mods: craft_keymap::Mods) -> bool {
         self.move_short_clips
+            && !mods.cmd
             && self.tool == TimelineTool::Selection
-            && clip.range.duration > self.axis.format.rate.frame_duration()
+            // `tick_of` rounds a frame up to a whole tick, where `frame_duration` rounds it down
+            && clip.range.duration > self.axis.format.rate.tick_of(1)
             && self.whole(clip).width() < self.zones.edge * SHORT_CLIP_ZONES
     }
 
-    /// Where the clips that [move whole](Self::moves_whole) lie, left to right.
-    fn moving_whole(&self) -> Vec<Rect> {
+    /// Where the clips that [move whole](Self::moves_whole) with `mods` held lie, left to right.
+    fn moving_whole(&self, mods: craft_keymap::Mods) -> Vec<Rect> {
         if !self.move_short_clips {
             return Vec::new();
         }
-        let mut whole: Vec<Rect> = self.clips.iter().filter(|clip| self.moves_whole(clip)).map(|clip| self.whole(clip)).collect();
+        let mut whole: Vec<Rect> = self.clips.iter().filter(|clip| self.moves_whole(clip, mods)).map(|clip| self.whole(clip)).collect();
         whole.sort_by(|a, b| a.left().total_cmp(&b.left()));
         whole
     }
 
-    /// The clip edge a pointer at `x` reaches ([`edge_at`] over the lane's clips). Over a clip that
-    /// [moves whole](Self::moves_whole) none does, not even a neighbour's that reaches out over it.
-    fn edge_hit(&self, x: f32) -> Option<EdgeHit> {
-        if self.clip_at(x).and_then(|clip| self.info(clip)).is_some_and(|clip| self.moves_whole(clip)) {
+    /// The clip edge a pointer at `x` with `mods` held reaches ([`edge_at`] over the lane's clips). Over a clip that
+    /// [moves whole](Self::moves_whole) none does, nor past one.
+    fn edge_hit(&self, x: f32, mods: craft_keymap::Mods) -> Option<EdgeHit> {
+        // A later clip covers an earlier one.
+        let over = self.clips.iter().rev().find(|clip| {
+            let whole = self.whole(clip);
+            (whole.left()..whole.right()).contains(&x)
+        });
+        if over.is_some_and(|clip| self.moves_whole(clip, mods)) {
             return None;
         }
-        let ranges: Vec<_> = self.clips.iter().filter(|clip| !self.moves_whole(clip)).map(|clip| (clip.id, clip.range)).collect();
-        edge_at(&ranges, &self.axis.view, self.lane.left(), x, &self.zones)
+        let whole = self.moving_whole(mods);
+        let mut ranges: Vec<_> = self.clips.iter().filter(|clip| !self.moves_whole(clip, mods)).map(|clip| (clip.id, clip.range)).collect();
+        loop {
+            let hit = edge_at(&ranges, &self.axis.view, self.lane.left(), x, &self.zones)?;
+            let range = self.info(hit.clip)?.range;
+            let at = self.axis.x_of(if hit.edge == ClipEdge::In { range.start } else { range.end() }, self.lane.left());
+            let (before, after) = clear_of_whole(&whole, hit.edge, at, (hit.distance, hit.distance));
+            let room = if (hit.edge == ClipEdge::In) == hit.inside { after } else { before };
+            if room >= hit.distance {
+                return Some(hit);
+            }
+            ranges.retain(|(clip, _)| *clip != hit.clip);
+        }
     }
 
     /// The clip touching `clip`'s `edge` from the other side of the cut.
@@ -3185,7 +3220,7 @@ impl Lane<'_> {
     /// [`edge_trim`] gives the tool there, else the body under the pointer.
     fn grab(&self, x: f32, mods: craft_keymap::Mods) -> Grab {
         let body_at = || self.clip_at(x).map_or(Grab::Empty, Grab::Body);
-        let Some(hit) = self.edge_hit(x) else { return body_at() };
+        let Some(hit) = self.edge_hit(x, mods) else { return body_at() };
         if self.info(hit.clip).is_none() {
             return body_at();
         }
@@ -3207,7 +3242,7 @@ impl Lane<'_> {
         let x = at.x;
         let pointer = Some(at);
         // filmcraft: crates/ui-egui/src/panels/timeline_hit.rs:149 `hit_secondary` (no outer edge zones).
-        if let Some(hit) = self.edge_hit(x).filter(|hit| hit.inside)
+        if let Some(hit) = self.edge_hit(x, craft_keymap::Mods::NONE).filter(|hit| hit.inside)
             && let Some(info) = self.info(hit.clip)
         {
             let partner = self.partner(hit.clip, hit.edge);
