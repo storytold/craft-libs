@@ -495,8 +495,9 @@ fn a_slanted_shadow_ray_stops_at_the_point_light() {
     s.materials[1].casts_shadows = true;
     s.lights = vec![Light { pos: [0.75, 0.0, 0.0], ..light(2) }];
     let past = trace(&s, &one_sample());
+    // In front of the light by more than the rounding of the ray's direction to f32.
     for v in &mut s.vertices[4..] {
-        v.pos[2] = 5e-9;
+        v.pos[2] = 1e-6;
     }
     let before = trace(&s, &one_sample());
     s.lights[0].shadow = -1;
