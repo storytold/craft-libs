@@ -58,9 +58,13 @@ fn trapezoid_quad(lift: f32) -> Mesh {
     m
 }
 
-/// Largest angle in degrees between the tangents of `a` and `b`, and whether any sign differs.
+/// Largest angle in degrees between the tangents of `a` and `b`, and whether any sign differs. Every
+/// tangent must be a finite unit vector.
 fn tangent_gap(a: &[Vec4], b: &[Vec4]) -> (f32, bool) {
     assert_eq!(a.len(), b.len());
+    for t in a.iter().chain(b) {
+        assert!((t.truncate().length() - 1.0).abs() < 1e-3, "{t} is not a unit vector");
+    }
     let angle = a.iter().zip(b).map(|(x, y)| x.truncate().dot(y.truncate()).clamp(-1.0, 1.0).acos().to_degrees()).fold(0.0, f32::max);
     (angle, a.iter().zip(b).any(|(x, y)| x.w != y.w))
 }

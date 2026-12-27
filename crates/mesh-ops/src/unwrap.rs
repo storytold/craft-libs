@@ -212,11 +212,12 @@ fn face_materials(mesh: &Mesh) -> Result<Vec<usize>> {
 /// A mesh that fails a check is returned unchanged: indices, triangle-aligned submesh ranges
 /// that cover every triangle, materials, no
 /// triangle listed by submeshes of two materials, finite positions, finite normals and colors
-/// when it has them, one UV per vertex in each additional UV layout (which keep their values and
+/// when it has them, one UV within [`MAX_UV`](crate::MAX_UV) per vertex in each additional UV layout (which keep their values and
 /// follow the vertices the unwrap splits), at least one triangle that is not degenerate, and the size limits (20
 /// million vertices; 4 million triangles, counting a triangle once for each submesh that lists
 /// it). The limits are checked before any other work. More than 20 million new vertices is an
-/// error as well.
+/// error as well. The UVs that the layout replaces are not checked, so a mesh whose UVs are not
+/// finite or are out of range gets usable ones.
 pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Result<usize> {
     check_input(mesh)?;
     if resolution == 0 {
@@ -1129,6 +1130,19 @@ mod tests {
             let before = m.clone();
             assert!(auto_unwrap(&mut m, 4.0, 256).is_err(), "{name}");
             assert_eq!(m, before, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_unwrap_replaces_uvs_that_no_check_accepts() {
+        let mut expected = quad();
+        auto_unwrap(&mut expected, 4.0, 256).unwrap();
+        for bad in [Vec2::NAN, Vec2::splat(2.0 * crate::MAX_UV)] {
+            let mut m = quad();
+            m.uvs[0] = bad;
+            assert!(m.validate().is_err(), "{bad:?}");
+            auto_unwrap(&mut m, 4.0, 256).unwrap();
+            assert_eq!(m, expected, "{bad:?}");
         }
     }
 
