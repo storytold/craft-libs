@@ -430,6 +430,218 @@ fn a_file_of_test_support_may_start_threads() {
     );
 }
 
+/// The paths and lines of the `thread/spawn` findings in a tree. Each file holds nothing else to find.
+fn thread_spawns(tree: &Tree) -> Vec<(String, usize)> {
+    let report = check_tests(&tree.0).unwrap();
+    let found = report.findings.iter().map(|f| {
+        assert_eq!(f.rule, THREAD_SPAWN, "{f}");
+        (f.path.to_string_lossy().replace('\\', "/"), f.line)
+    });
+    found.collect()
+}
+
+#[test]
+fn a_file_that_ships_is_checked_when_a_test_declares_it_too() {
+    let plain = "pub fn start() {\n    std::thread::spawn(read);\n}\n";
+    let worker = "pub fn start() {
+    std::thread::spawn(read);
+}
+// thread/spawn: allow(the caller catches the panic)
+pub fn run() {
+    std::thread::spawn(read);
+    std::thread::spawn(read);
+}
+trait Runs {
+    // thread/spawn: allow(the caller catches the panic)
+    fn run(&self) {
+        std::thread::spawn(read);
+        std::thread::spawn(read);
+    }
+}
+";
+    let tree = Tree::new(
+        "shared-file",
+        &[
+            (
+                "crates/a/Cargo.toml",
+                "[package]\nname = 'a'\n[[bin]]\nname = 'run'\npath = 'tools/run.rs'\n[[test]]\nname = 'run'\npath = 'tools/run.rs'\n",
+            ),
+            ("crates/a/tools/run.rs", plain),
+            (
+                "crates/a/src/lib.rs",
+                "mod worker;\n#[cfg(test)]\n#[path = \"worker.rs\"]\nmod test_worker;\nmod shared;\n#[cfg(test)]\nmod helper;\n#[path = \"../tests/server.rs\"]\nmod server;\n",
+            ),
+            ("crates/a/tests/server.rs", plain),
+            ("crates/a/src/worker.rs", worker),
+            ("crates/a/src/shared.rs", "mod inner;\n"),
+            ("crates/a/src/shared/inner.rs", worker),
+            ("crates/a/src/inner.rs", plain),
+            ("crates/a/src/helper.rs", plain),
+            ("crates/a/tests/it.rs", "#[path = \"../src/shared.rs\"]\nmod shared;\n#[path = \"../src/helper.rs\"]\nmod helper;\n"),
+        ],
+    );
+    let found = ["crates/a/src/shared/inner.rs", "crates/a/src/worker.rs", "crates/a/tests/server.rs", "crates/a/tools/run.rs"];
+    assert_eq!(thread_spawns(&tree), found.map(|path| (path.to_owned(), 2)));
+}
+
+#[test]
+fn build_scripts_and_examples_may_start_threads_with_the_files_they_declare() {
+    let src = "pub fn start() {\n    std::thread::spawn(read);\n}\n";
+    let with = |modules: &str| format!("{src}{modules}");
+    let tree = Tree::new(
+        "developer-files",
+        &[
+            (
+                "crates/a/Cargo.toml",
+                "[package]\nname = 'a'\nbuild = 'tools/codegen.rs'\n[[bin]]\nname = 'tool'\npath = 'examples/tool.rs'\n[[example]]\nname = 'demo'\npath = 'src/demo.rs'\n",
+            ),
+            ("crates/a/tools/codegen.rs", &with("mod tables;\n#[path = \"../src/both.rs\"]\nmod both;\n")),
+            ("crates/a/tools/tables.rs", src),
+            ("crates/a/examples/tool.rs", src),
+            ("crates/a/examples/load/src/main.rs", src),
+            ("crates/a/src/lib.rs", "mod both;\nmod examples;\n"),
+            ("crates/a/src/both.rs", src),
+            ("crates/a/src/demo.rs", src),
+            ("crates/a/src/examples/mod.rs", src),
+            ("crates/a/examples/package/Cargo.toml", "[package]\nname = 'b'\n[[bin]]\nname = 'run'\npath = 'run.rs'\n"),
+            ("crates/a/examples/package/run.rs", src),
+            // The example is the library's file.
+            ("crates/c/Cargo.toml", "[package]\nname = 'c'\n[[example]]\nname = 'whole'\npath = 'src/lib.rs'\n"),
+            ("crates/c/src/lib.rs", src),
+            ("crates/c/build.rs", &with("mod tables;\n")),
+            ("crates/c/tables.rs", src),
+        ],
+    );
+    let found = ["crates/a/examples/tool.rs", "crates/a/src/both.rs", "crates/a/src/examples/mod.rs", "crates/c/src/lib.rs"];
+    assert_eq!(thread_spawns(&tree), found.map(|path| (path.to_owned(), 2)));
+}
+
+const NO_LINES: [usize; 0] = [];
+
+/// Which lines of a crate's `lib.rs` hold a `thread/spawn` finding.
+fn spawn_lines(src: &str) -> Vec<usize> {
+    let found = hits_at("crates/x/src/lib.rs", src);
+    assert!(found.iter().all(|(rule, _)| *rule == THREAD_SPAWN), "{found:?}\n{src}");
+    found.into_iter().map(|(_, line)| line).collect()
+}
+
+#[test]
+fn a_negated_condition_of_a_thread_spawn_is_read() {
+    let lines = |condition: &str| spawn_lines(&format!("#[cfg({condition})]\nfn f() {{\n    std::thread::spawn(read);\n}}\n"));
+    for tests_only in ["not(not(test))", "not(any(not(test), windows))", "all(unix, not(not(feature = \"testing\")))"] {
+        assert_eq!(lines(tests_only), NO_LINES, "{tests_only}");
+    }
+    for ships in ["not(test)", "any(test, windows)", "not(all(not(test), windows))", "not(any(test, windows))", "not(not(windows))"] {
+        assert_eq!(lines(ships), [3], "{ships}");
+    }
+}
+
+#[test]
+fn a_thread_spawn_is_followed_through_the_modules_of_the_file() {
+    let cases: &[(&str, &[usize])] = &[
+        // More renames than a person would write.
+        ("use std::thread as a;\nuse a as b;\nuse b as c;\nuse c as d;\nuse d as e;\nuse e as g;\nfn f() {\n    g::spawn(read);\n}\n", &[8]),
+        // Imports that name each other lead nowhere.
+        ("use self::b as a;\nuse self::a as b;\nfn f() {\n    a::spawn(read);\n}\n", &[]),
+        ("use std::thread;\nmod child {\n    use super::thread;\n    fn f() {\n        thread::spawn(read);\n    }\n}\n", &[5]),
+        (
+            "use std::thread;\nmod child {\n    fn f() {\n        super::thread::spawn(read);\n        crate::thread::spawn(read);\n        thread::spawn(read);\n    }\n}\n",
+            &[4, 5],
+        ),
+        (
+            "use std::thread;\nmod child {\n    use super::*;\n    mod inner {\n        use super::super::*;\n        fn f() {\n            thread::spawn(read);\n        }\n    }\n    fn f() {\n        thread::spawn(read);\n    }\n}\n",
+            &[7, 11],
+        ),
+        (
+            "mod pool {\n    pub use std::thread::spawn;\n}\nuse pool::*;\nfn f() {\n    pool::spawn(read);\n    spawn(read);\n    self::spawn(read);\n}\n",
+            &[6, 7, 8],
+        ),
+        ("use std::*;\nfn f() {\n    thread::spawn(read);\n}\n", &[3]),
+        ("extern crate std as base;\nuse base::thread;\nfn f() {\n    thread::spawn(read);\n}\n", &[4]),
+        ("#[cfg(windows)]\nuse pool::start;\n#[cfg(unix)]\nuse thread::spawn as start;\nuse std::thread;\nfn f() {\n    start(read);\n}\n", &[7]),
+        // The second glob starts from a name that the first one brings.
+        ("mod exports {\n    pub use std::thread;\n}\nuse exports::*;\nuse thread::*;\nfn f() {\n    spawn(read);\n}\n", &[7]),
+        // On other systems the name is the one of the glob.
+        ("use std::thread::*;\n#[cfg(windows)]\nconst spawn: fn(fn()) = |work| work();\nfn f() {\n    spawn(read);\n}\n", &[5]),
+        (
+            "struct std;\nuse ::std::thread;\nfn f() {\n    ::std::thread::spawn(read);\n    thread::spawn(read);\n    std::thread::spawn(read);\n}\n",
+            &[4, 5],
+        ),
+        (
+            "use std::thread::spawn;\nmod pool {\n    pub fn spawn(work: fn()) {}\n}\nfn f() {\n    #[cfg(windows)]\n    use pool::*;\n    spawn(read);\n}\n",
+            &[8],
+        ),
+        // The glob leaves the private function out.
+        ("use std::thread::spawn;\nmod pool {\n    fn spawn(work: fn()) {}\n}\nfn f() {\n    use pool::*;\n    spawn(read);\n}\n", &[7]),
+        ("mod pool {\n    pub use crate::pool as alias;\n    pub use std::thread::spawn;\n}\nfn f() {\n    pool::alias::spawn(read);\n}\n", &[6]),
+        // A module does not see the imports of the one around it.
+        (
+            "use std::thread::spawn;\nmod pool {\n    pub fn spawn(work: fn()) {}\n}\nmod child {\n    use crate::pool::*;\n    fn f() {\n        spawn(read);\n    }\n}\n",
+            &[],
+        ),
+    ];
+    for (src, lines) in cases {
+        assert_eq!(spawn_lines(src), *lines, "{src}");
+    }
+    // Each name has two meanings, so the ways to the last one double with each.
+    let steps = (0..40).map(|i| format!("#[cfg(windows)]\nuse t{i} as t{};\n#[cfg(not(windows))]\nuse t{i} as t{0};\n", i + 1));
+    let chain: String = steps.collect();
+    assert_eq!(spawn_lines(&format!("fn f() {{ t40::spawn(read); }}\nuse std::thread as t0;\n{chain}")), [1]);
+    // A chain too long to follow is reported.
+    let chain: String = (0..5000).map(|i| format!("use t{i} as t{};\n", i + 1)).collect();
+    assert_eq!(spawn_lines(&format!("fn f() {{ t5000::spawn(read); }}\nuse std::thread as t0;\n{chain}")), [1]);
+    // `crate` names another file there.
+    let module = "use std::thread;\nfn f() {\n    crate::thread::spawn(read);\n    self::thread::spawn(read);\n    super::thread::spawn(read);\n}\n";
+    assert_eq!(hits_at("crates/x/src/worker.rs", module), [(THREAD_SPAWN, 4)]);
+}
+
+#[test]
+fn a_name_of_the_file_hides_one_of_std_thread() {
+    for item in [
+        "const spawn: fn(fn()) = |work| work();",
+        "static spawn: fn(fn()) = |work| work();",
+        "struct spawn(fn());",
+        "extern \"C\" { fn spawn(work: fn()); }",
+    ] {
+        assert_eq!(spawn_lines(&format!("use std::thread::spawn;\nfn f() {{\n    {item}\n    spawn(read);\n}}\n")), NO_LINES, "{item}");
+    }
+    // A type and a function can share a name, and a test's constant is not there in a program.
+    for item in [
+        "struct spawn {}",
+        "#[cfg(test)] const spawn: fn(fn()) = |work| work();",
+        "#[cfg(test)] use pool::spawn;",
+        "extern \"C\" { #[cfg(test)] fn spawn(work: fn()); }",
+    ] {
+        assert_eq!(spawn_lines(&format!("use std::thread::spawn;\nfn f() {{\n    {item}\n    spawn(read);\n}}\n")), [4], "{item}");
+    }
+    let hidden = [
+        "fn f<Scope: Pool>(s: &Scope) { s.spawn(read); }",
+        "impl<Scope: Pool> Jobs<Scope> { fn f(s: &Scope) { s.spawn(read); } }",
+        "trait Jobs<Scope: Pool> { fn f(s: &Scope) { Scope::spawn(s, read); } }",
+        "mod own { struct Scope; fn f(s: &Scope) { s.spawn(read); } }",
+        "fn f() { enum Scope {} let g = |s: &Scope| s.spawn(read); }",
+    ];
+    for code in hidden {
+        assert_eq!(spawn_lines(&format!("use std::thread::Scope;\n{code}\n")), NO_LINES, "{code}");
+    }
+    assert_eq!(spawn_lines("use std::thread::Scope;\nfn f<T: Pool>(s: &Scope, t: &T) { t.spawn(read); s.spawn(read); }\n"), [2]);
+}
+
+#[test]
+fn the_guard_of_a_matches_macro_can_start_a_thread() {
+    let lines = |code: &str| spawn_lines(&format!("use std::thread::spawn;\nfn f(v: Option<fn(fn())>) {{\n    {code};\n}}\n"));
+    for code in [
+        "matches!(v, Some(_) if { spawn(read); true })",
+        "matches!(spawn(read).join(), Ok(_) | Err(_))",
+        "assert_matches!(v, Some(_) if ready(), \"{:?}\", spawn(read))",
+    ] {
+        assert_eq!(lines(code), [3], "{code}");
+    }
+    for code in ["matches!(v, Some(spawn) if { spawn(read); true })", "matches!(v, Some(_) if quoted(stringify!(spawn(read))))"] {
+        assert_eq!(lines(code), NO_LINES, "{code}");
+    }
+}
+
 #[test]
 fn a_thread_spawn_marker_needs_a_reason_and_a_finding() {
     let found = |src: &str| -> Vec<_> {

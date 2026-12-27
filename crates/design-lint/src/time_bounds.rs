@@ -356,9 +356,9 @@ pub fn check_time_bounds(root: &Path) -> Result<Report, Error> {
             Err(e) => report.findings.push(Finding { path: relative, ..parse_finding(&e) }),
         }
     }
-    let tests = test_files(&files.iter().map(|(modules, ..)| modules).collect::<Vec<_>>(), &targets, Purpose::Test);
-    for ((modules, src, tree), test) in files.into_iter().zip(tests) {
-        let (findings, markers) = analyze_parsed(&src, &tree, test);
+    let uses = file_uses(&files.iter().map(|(modules, ..)| modules).collect::<Vec<_>>(), &targets, Purpose::Test);
+    for ((modules, src, tree), file) in files.into_iter().zip(uses) {
+        let (findings, markers) = analyze_parsed(&src, &tree, file.test);
         report.markers += markers;
         for mut finding in findings {
             finding.path.clone_from(&modules.relative);
@@ -373,10 +373,18 @@ pub fn check_time_bounds(root: &Path) -> Result<Report, Error> {
 pub(crate) struct Sources {
     /// Each file's path from the root, and its text.
     pub texts: Vec<(PathBuf, String)>,
-    /// The targets that a `Cargo.toml` names by path, and whether each is a test.
-    pub targets: HashMap<PathBuf, bool>,
+    /// The targets that a `Cargo.toml` names by path, and the build script of each package.
+    pub targets: HashMap<PathBuf, Target>,
     /// A `parse` finding for each file that is too large to read.
     pub report: Report,
+}
+
+/// What a `Cargo.toml` names a file as.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Target {
+    test: bool,
+    /// A library or a program, unlike a build script, an example or a benchmark.
+    ships: bool,
 }
 
 impl Sources {
@@ -561,8 +569,8 @@ pub(crate) fn parse_finding(e: &syn::Error) -> Finding {
     Finding::new(PARSE, start.line.max(1), start.column + 1, start.line.max(1), e.to_string())
 }
 
-fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> Result<HashMap<PathBuf, bool>, Error> {
-    let mut targets = HashMap::new();
+fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> Result<HashMap<PathBuf, Target>, Error> {
+    let mut targets: HashMap<PathBuf, Target> = HashMap::new();
     for path in manifests {
         let relative = normalize(path.strip_prefix(root).unwrap_or(path));
         let directory = relative.parent().unwrap_or(Path::new(""));
@@ -576,58 +584,129 @@ fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> 
             Err(source) => return Err(Error::Io { path: path.clone(), source }),
         };
         let Ok(manifest) = source.parse::<toml::Table>() else { continue };
-        let lib = manifest.get("lib").into_iter().map(|target| (target, false));
+        // A package in an `examples` folder is an example as a whole.
+        let example = is_developer_source(&relative);
+        let mut add = |path: &str, test: bool, ships: bool| {
+            let target = targets.entry(normalize(&directory.join(path))).or_default();
+            target.test |= test;
+            target.ships |= ships && !example;
+        };
+        let lib = manifest.get("lib").into_iter().map(|target| ("lib", target));
         let others = ["bin", "test", "bench", "example"]
             .into_iter()
-            .flat_map(|key| manifest.get(key).and_then(toml::Value::as_array).into_iter().flatten().map(move |target| (target, key == "test")));
-        for (target, test) in lib.chain(others) {
+            .flat_map(|key| manifest.get(key).and_then(toml::Value::as_array).into_iter().flatten().map(move |target| (key, target)));
+        for (key, target) in lib.chain(others) {
             if let Some(path) = target.get("path").and_then(toml::Value::as_str) {
-                *targets.entry(normalize(&directory.join(path))).or_insert(false) |= test;
+                add(path, key == "test", matches!(key, "lib" | "bin"));
+            }
+        }
+        if let Some(package) = manifest.get("package") {
+            // `build = false` turns the default script off.
+            if let Some(script) = package.get("build").map_or(Some("build.rs"), toml::Value::as_str) {
+                add(script, false, false);
             }
         }
     }
     Ok(targets)
 }
 
-/// Which files are test code by path, by an inner attribute, or by a declaration in test code. Attributes count from the
-/// purpose `least`: [`Purpose::TestSupport`] adds the files of test support to those of tests.
-pub(crate) fn test_files(files: &[&FileModules], targets: &HashMap<PathBuf, bool>, least: Purpose) -> Vec<bool> {
+/// Whether the file at `path` (from the workspace root) is a build script or an example by its path. Both run on a
+/// developer's system only. A `build.rs` below `src` is a module like any other, and so is a file of `src/examples`.
+pub(crate) fn is_developer_source(path: &Path) -> bool {
+    let (path, crate_folder) = path.strip_prefix("crates").map_or((path, 0), |inner| (inner, 1));
+    let folder = path.components().skip(crate_folder).find(|part| ["src", "examples"].iter().any(|folder| part.as_os_str() == *folder));
+    folder.map_or_else(|| path.file_name().is_some_and(|name| name == "build.rs"), |folder| folder.as_os_str() == "examples")
+}
+
+/// Whether Cargo takes the file at `path` as a library or a program without an entry in the manifest.
+fn is_default_target(path: &Path) -> bool {
+    let parent = path.parent().unwrap_or(Path::new(""));
+    parent.ends_with("src/bin")
+        || (parent.ends_with("src") && matches!(path.file_name().and_then(|n| n.to_str()), Some("lib.rs" | "main.rs")))
+        || (path.ends_with("main.rs") && parent.parent().is_some_and(|p| p.ends_with("src/bin")))
+}
+
+/// Whether a target starts at the file at `path` (from the workspace root).
+pub(crate) fn is_crate_root(path: &Path, targets: &HashMap<PathBuf, Target>) -> bool {
+    let parent = path.parent().unwrap_or(Path::new(""));
+    targets.contains_key(path)
+        || is_default_target(path)
+        || path.file_name().is_some_and(|name| name == "build.rs") && parent.parent().is_some_and(|p| p.ends_with("crates"))
+}
+
+/// What the module declarations and the targets make of a file.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FileUse {
+    /// Test code by path, by an inner attribute, or by a declaration in test code.
+    pub test: bool,
+    /// Reached without a declaration in test code, from a target other than a build script, an example or a benchmark.
+    /// A file that a product module and a test both declare is test code and ships.
+    pub ships: bool,
+    /// Whether `crate::` names the items of this file.
+    pub crate_root: bool,
+}
+
+/// How a walk along the module declarations comes to a file.
+#[derive(Clone, Copy)]
+enum Reach {
+    Shipped,
+    Developer,
+    Test,
+}
+
+/// What each file is for. Attributes count from the purpose `least`: [`Purpose::TestSupport`] adds the files of test
+/// support to those of tests.
+pub(crate) fn file_uses(files: &[&FileModules], targets: &HashMap<PathBuf, Target>, least: Purpose) -> Vec<FileUse> {
     let index: HashMap<&Path, usize> = files.iter().enumerate().map(|(i, f)| (f.relative.as_path(), i)).collect();
-    let test: Vec<bool> =
-        files.iter().map(|f| targets.get(&f.relative).copied().unwrap_or(false) || is_test_source(&f.relative) || f.purpose >= least).collect();
+    let test_path: Vec<bool> =
+        files.iter().map(|f| targets.get(&f.relative).is_some_and(|target| target.test) || is_test_source(&f.relative)).collect();
     let referenced: HashSet<&Path> =
         files.iter().flat_map(|f| &f.declared).flatten().flat_map(|decl| decl.candidates.iter().map(PathBuf::as_path)).collect();
     let roots = (0..files.len()).filter(|&i| !referenced.contains(files[i].relative.as_path()));
-    // Each file can be reached through a plain declaration, a path override, or both.
-    let mut visited = vec![[None; 2]; files.len()];
+    // Each file can be reached through a plain declaration, a path override, or both, and in each way of `Reach`.
+    let mut visited = vec![[[false; 3]; 2]; files.len()];
     for root in roots.chain(0..files.len()) {
         let path = &files[root].relative;
-        let parent = path.parent().unwrap_or(Path::new(""));
-        let crate_root = targets.contains_key(path)
-            || parent.ends_with("src/bin")
-            || (parent.ends_with("src") && matches!(path.file_name().and_then(|n| n.to_str()), Some("lib.rs" | "main.rs")))
-            || (path.ends_with("main.rs") && parent.parent().is_some_and(|p| p.ends_with("src/bin")))
-            || path.file_name().is_some_and(|name| name == "build.rs") && parent.parent().is_some_and(|p| p.ends_with("crates"))
-            || (!referenced.contains(path.as_path()) && (is_test_source(path) || path.ends_with("main.rs")));
-        if if crate_root { visited[root][1].is_some() } else { visited[root].iter().any(Option::is_some) } {
+        let crate_root =
+            is_crate_root(path, targets) || (!referenced.contains(path.as_path()) && (is_test_source(path) || path.ends_with("main.rs")));
+        // An example can share the file of the library.
+        let ships = match targets.get(path) {
+            Some(target) => target.ships || is_default_target(path) && !is_developer_source(path),
+            None => !is_developer_source(path),
+        };
+        // A program can share the file of a test, and the walk below then takes it for both.
+        let test_only = test_path[root] && !targets.get(path).is_some_and(|target| target.ships);
+        let reach = match (test_only || files[root].purpose >= least, ships) {
+            (true, _) => Reach::Test,
+            (false, true) => Reach::Shipped,
+            (false, false) => Reach::Developer,
+        };
+        if if crate_root { visited[root][1][reach as usize] } else { visited[root].iter().flatten().any(|visited| *visited) } {
             continue;
         }
-        let mut pending = vec![(root, crate_root, false)];
-        while let Some((i, path_override, parent_test)) = pending.pop() {
-            let test = test[i] || parent_test;
+        let mut pending = vec![(root, crate_root, reach)];
+        while let Some((i, path_override, parent)) = pending.pop() {
+            let reach = if files[i].purpose >= least { Reach::Test } else { parent };
+            // The file of a test that the product uses too is test code and ships.
+            if test_path[i] && !matches!(reach, Reach::Test) {
+                pending.push((i, path_override, Reach::Test));
+            }
             let layout = usize::from(path_override);
-            let seen = &mut visited[i][layout];
-            if seen.is_some_and(|seen| seen || !test) {
+            if std::mem::replace(&mut visited[i][layout][reach as usize], true) {
                 continue;
             }
-            *seen = Some(test);
             for decl in &files[i].declared[layout] {
+                let reach = if decl.purpose >= least { Reach::Test } else { reach };
                 let children = decl.candidates.iter().filter_map(|candidate| index.get(candidate.as_path()));
-                pending.extend(children.map(|&child| (child, decl.path_override, test || decl.purpose >= least)));
+                pending.extend(children.map(|&child| (child, decl.path_override, reach)));
             }
         }
     }
-    visited.into_iter().map(|layouts| layouts.into_iter().flatten().any(|test| test)).collect()
+    let uses = files.iter().zip(visited).map(|(file, layouts)| {
+        let reached = |reach: Reach| layouts.iter().any(|visited| visited[reach as usize]);
+        FileUse { test: reached(Reach::Test), ships: reached(Reach::Shipped), crate_root: is_crate_root(&file.relative, targets) }
+    });
+    uses.collect()
 }
 
 /// A `mod name;` declaration: the files it may load, and what it is for by its attributes and those of the modules
@@ -2844,7 +2923,7 @@ pub(crate) fn stmt_attrs(stmt: &syn::Stmt) -> &[Attribute] {
     }
 }
 
-/// Returns the attributes of the item kinds listed here and an empty slice for the rest.
+/// The attributes of an item. An item that `syn` keeps as tokens has none.
 pub(crate) fn item_attrs(item: &Item) -> &[Attribute] {
     match item {
         Item::Fn(i) => &i.attrs,
@@ -2856,6 +2935,12 @@ pub(crate) fn item_attrs(item: &Item) -> &[Attribute] {
         Item::Macro(i) => &i.attrs,
         Item::Struct(i) => &i.attrs,
         Item::Enum(i) => &i.attrs,
+        Item::ExternCrate(i) => &i.attrs,
+        Item::ForeignMod(i) => &i.attrs,
+        Item::TraitAlias(i) => &i.attrs,
+        Item::Type(i) => &i.attrs,
+        Item::Union(i) => &i.attrs,
+        Item::Use(i) => &i.attrs,
         _ => &[],
     }
 }

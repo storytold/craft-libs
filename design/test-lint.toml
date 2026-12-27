@@ -3,23 +3,11 @@
 # When a fix removes a site, lower the count, and delete the file's table when it is empty.
 # Do not raise a count: fix the new test, or exempt it with `// <rule>: allow(<reason>)`.
 
-["crates/agent/src/cli.rs"]
-"thread/spawn" = 5
-
-["crates/automation/src/server.rs"]
-"thread/spawn" = 1
-
-["crates/cloud-local/src/lib.rs"]
-"thread/spawn" = 8
-
 ["crates/cloud-local/tests/it/save_path_regressions.rs"]
 "test/sleep" = 1
 
 ["crates/control/src/agents/connection.rs"]
 "atomic/unflushed" = 1
-
-["crates/control/src/server.rs"]
-"thread/spawn" = 2
 
 ["crates/dialogs/src/service.rs"]
 "atomic/unflushed" = 1
@@ -27,20 +15,11 @@
 ["crates/draw/tests/it/paint_bar.rs"]
 "test/thread-jobs" = 1
 
-["crates/dwg/src/worker.rs"]
-"thread/spawn" = 2
-
-["crates/exr/src/write.rs"]
-"thread/spawn" = 1
-
 ["crates/image-codecs/src/codecs/png.rs"]
 "thread/spawn" = 1
 
 ["crates/platform/src/clipboard/offer/tests.rs"]
 "test/sleep" = 1
-
-["crates/platform/src/open.rs"]
-"thread/spawn" = 2
 
 ["crates/platform/src/watch_tests.rs"]
 "test/sleep" = 1

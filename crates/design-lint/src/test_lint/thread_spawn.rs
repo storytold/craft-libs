@@ -1,7 +1,8 @@
 //! `thread/spawn`: threads whose start panics when the system has none to give.
 
-use std::collections::HashMap;
-use std::path::Path;
+mod names;
+
+use std::rc::Rc;
 
 use proc_macro2::TokenStream;
 use syn::parse::ParseStream;
@@ -9,25 +10,20 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Block, Expr, ExprCall, ExprClosure, ExprMethodCall, Item, Macro, Pat, Signature, Stmt, Token, Type};
 
+use self::names::{Frame, Space, is_thread_item, segments};
 use super::ui_rules::bound_names;
 use super::{THREAD_SPAWN, finding, is_test_fn, peel};
 use crate::report::Finding;
-use crate::rules::{flatten_use, is_test_support_attr};
+use crate::rules::is_test_support_attr;
 use crate::time_bounds::{bound_name, item_attrs, stmt_attrs};
 
-/// Whether the rule reads the file at `path`. A crate's build script and examples run on a developer's system only;
-/// a `build.rs` below `src` is a module like any other.
-pub(super) fn applies(path: &Path) -> bool {
-    let below = |folder: &str| path.components().any(|part| part.as_os_str() == folder);
-    below("src") || !below("examples") && path.file_name().is_none_or(|name| name != "build.rs")
-}
-
-/// The findings of a file that is not test code itself.
-pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
+/// The findings of a file that ships. `crate_root` tells whether `crate::` names the items of this file.
+pub(super) fn check(tree: &syn::File, crate_root: bool) -> Vec<Finding> {
     if for_tests(&tree.attrs) {
         return Vec::new();
     }
-    let mut calls = Calls { names: vec![names(tree.items.iter())], locals: Vec::new(), findings: Vec::new() };
+    let file = Rc::new(Frame::of(tree.items.iter(), true));
+    let mut calls = Calls { frames: vec![file], crate_root, locals: Vec::new(), findings: Vec::new() };
     calls.visit_file(tree);
     calls.findings
 }
@@ -37,52 +33,11 @@ fn for_tests(attrs: &[Attribute]) -> bool {
     is_test_fn(attrs) || attrs.iter().any(is_test_support_attr)
 }
 
-/// The paths that the names of one module or block stand for.
-type Names = HashMap<String, Vec<String>>;
-
-/// The imports, functions and modules declared directly in a module or block, excluding test code.
-fn names<'i>(items: impl Iterator<Item = &'i Item>) -> Names {
-    let mut names = Names::new();
-    let mut thread_glob = false;
-    // A `cfg` can choose between `std::thread` and a stand-in under one name. Keep the thread import.
-    let mut add = |name: String, path: Vec<String>| {
-        if names.get(&name).and_then(|known| known.get(..2)).is_none_or(|prefix| prefix != ["std", "thread"]) {
-            names.insert(name, path);
-        }
-    };
-    for item in items {
-        match item {
-            Item::Fn(f) if !for_tests(&f.attrs) => add(f.sig.ident.to_string(), vec!["self".to_owned(), f.sig.ident.to_string()]),
-            Item::Mod(m) if !for_tests(&m.attrs) => add(m.ident.to_string(), vec!["self".to_owned(), m.ident.to_string()]),
-            Item::Use(i) if !for_tests(&i.attrs) => {
-                let mut found = Vec::new();
-                flatten_use(&mut Vec::new(), &i.tree, &mut found);
-                for (local, path) in found {
-                    match local {
-                        Some(local) => add(local, path),
-                        None if path == ["std", "thread"] => thread_glob = true,
-                        None => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if thread_glob {
-        for name in ["spawn", "scope", "Scope"] {
-            names.entry(name.to_owned()).or_insert_with(|| vec!["std".to_owned(), "thread".to_owned(), name.to_owned()]);
-        }
-    }
-    names
-}
-
-fn segments(path: &syn::Path) -> Vec<String> {
-    path.segments.iter().map(|s| s.ident.to_string()).collect()
-}
-
 struct Calls {
-    /// The names of the modules and blocks around the walk, the innermost last.
-    names: Vec<Names>,
+    /// The names of the modules, blocks and type parameters around the walk, the innermost last.
+    frames: Vec<Rc<Frame>>,
+    /// Whether `crate::` names the items of this file.
+    crate_root: bool,
     /// The locals in reach, the innermost last, and whether each is a scope of `std::thread::scope`.
     locals: Vec<(String, bool)>,
     findings: Vec<Finding>,
@@ -90,24 +45,16 @@ struct Calls {
 
 impl Calls {
     /// Whether a path names the item `name` of `std::thread`.
-    fn is(&self, path: &[String], name: &str) -> bool {
-        if matches!(path, [only] if self.local(only).is_some()) {
-            return false;
-        }
-        let mut path = path.to_vec();
-        let mut frames = self.names.as_slice();
-        // An import can start from another one that is in reach where it stands: `use std::thread; use thread::spawn;`.
-        for _ in 0..4 {
-            let Some(first) = path.first() else { return false };
-            let Some(at) = frames.iter().rposition(|names| names.contains_key(first)) else { break };
-            let full = &frames[at][first];
-            if full.first() == Some(first) {
-                break;
-            }
-            path = [full.as_slice(), &path[1..]].concat();
-            frames = &frames[..=at];
-        }
-        path == ["std", "thread", name]
+    fn is(&self, path: &[String], space: Space, name: &str) -> bool {
+        let local = space == Space::Values && matches!(path, [only] if self.local(only).is_some());
+        !local && is_thread_item(&self.frames, self.crate_root, path, space, name)
+    }
+
+    /// Runs a walk inside a module, a block or a list of type parameters.
+    fn within(&mut self, frame: Frame, walk: impl FnOnce(&mut Self)) {
+        self.frames.push(Rc::new(frame));
+        walk(self);
+        self.frames.pop();
     }
 
     fn is_scope_type(&self, ty: &Type) -> bool {
@@ -115,7 +62,7 @@ impl Calls {
             Type::Reference(r) => self.is_scope_type(&r.elem),
             Type::Paren(p) => self.is_scope_type(&p.elem),
             Type::Group(g) => self.is_scope_type(&g.elem),
-            Type::Path(p) => self.is(&segments(&p.path), "Scope"),
+            Type::Path(p) => p.qself.is_none() && self.is(&segments(&p.path), Space::Types, "Scope"),
             _ => false,
         }
     }
@@ -147,13 +94,15 @@ impl Calls {
     fn function(&mut self, sig: &Signature, block: &Block) {
         // A function does not see the locals of the one around it.
         let outer = std::mem::take(&mut self.locals);
-        for input in &sig.inputs {
-            if let syn::FnArg::Typed(input) = input {
-                let scope = self.is_scope_type(&input.ty);
-                self.bind(&input.pat, scope);
+        self.within(Frame::of_generics(&sig.generics), |calls| {
+            for input in &sig.inputs {
+                if let syn::FnArg::Typed(input) = input {
+                    let scope = calls.is_scope_type(&input.ty);
+                    calls.bind(&input.pat, scope);
+                }
             }
-        }
-        self.visit_block(block);
+            calls.visit_block(block);
+        });
         self.locals = outer;
     }
 
@@ -213,15 +162,20 @@ impl<'ast> Visit<'ast> for Calls {
     }
 
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-        self.names.push(names(m.content.iter().flat_map(|(_, items)| items)));
-        visit::visit_item_mod(self, m);
-        self.names.pop();
+        self.within(Frame::of(m.content.iter().flat_map(|(_, items)| items), true), |calls| visit::visit_item_mod(calls, m));
+    }
+
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        self.within(Frame::of_generics(&i.generics), |calls| visit::visit_item_impl(calls, i));
+    }
+
+    fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
+        self.within(Frame::of_generics(&i.generics), |calls| visit::visit_item_trait(calls, i));
     }
 
     fn visit_block(&mut self, block: &'ast Block) {
-        self.names.push(names(block.stmts.iter().filter_map(|stmt| if let Stmt::Item(item) = stmt { Some(item) } else { None })));
-        self.nested(|calls| visit::visit_block(calls, block));
-        self.names.pop();
+        let items = block.stmts.iter().filter_map(|stmt| if let Stmt::Item(item) = stmt { Some(item) } else { None });
+        self.within(Frame::of(items, false), |calls| calls.nested(|calls| visit::visit_block(calls, block)));
     }
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
@@ -284,7 +238,7 @@ impl<'ast> Visit<'ast> for Calls {
     }
 
     fn visit_expr_call(&mut self, e: &'ast ExprCall) {
-        let scoped = matches!(peel(&e.func), Expr::Path(p) if p.qself.is_none() && self.is(&segments(&p.path), "scope"));
+        let scoped = matches!(peel(&e.func), Expr::Path(p) if p.qself.is_none() && self.is(&segments(&p.path), Space::Values, "scope"));
         match e.args.first().map(peel) {
             Some(Expr::Closure(closure)) if scoped => self.closure(closure, true),
             _ => visit::visit_expr_call(self, e),
@@ -301,13 +255,13 @@ impl<'ast> Visit<'ast> for Calls {
     // Also a function passed on as a value, as in `jobs.map(thread::spawn)`.
     fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
         let path = segments(&e.path);
-        if e.qself.is_none() && self.is(&path, "spawn") {
+        if e.qself.is_none() && self.is(&path, Space::Values, "spawn") {
             self.found("std::thread::spawn", "spawn(..)", e.span());
         }
         let of_scope = match (&e.qself, path.as_slice()) {
             // `<Scope<'_, '_>>::spawn`
             (Some(owner), [name]) => name == "spawn" && self.is_scope_type(&owner.ty),
-            (None, [owner @ .., name]) => name == "spawn" && self.is(owner, "Scope"),
+            (None, [owner @ .., name]) => name == "spawn" && self.is(owner, Space::Types, "Scope"),
             _ => false,
         };
         if of_scope {
@@ -317,14 +271,37 @@ impl<'ast> Visit<'ast> for Calls {
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
+        let named = |names: &[&str]| mac.path.segments.last().is_some_and(|segment| names.iter().any(|name| segment.ident == name));
         // These give their arguments as text or tokens and run nothing.
-        if mac.path.segments.last().is_some_and(|segment| ["stringify", "quote", "quote_spanned"].iter().any(|name| segment.ident == name)) {
+        if named(&["stringify", "quote", "quote_spanned"]) {
+            return;
+        }
+        if named(&["matches", "assert_matches", "debug_assert_matches"])
+            && let Ok((value, pattern, guard, message)) = mac.parse_body_with(matching)
+        {
+            Calls::visit_expr(self, &value);
+            self.nested(|calls| {
+                calls.bind(&pattern, false);
+                guard.iter().for_each(|guard| Calls::visit_expr(calls, guard));
+            });
+            message.iter().for_each(|arg| Calls::visit_expr(self, arg));
             return;
         }
         for arg in mac.parse_body_with(leading_exprs).unwrap_or_default() {
             Calls::visit_expr(self, &arg);
         }
     }
+}
+
+/// The value, the pattern, the guard and the message of `matches!(value, pattern if guard)` or of an assertion of that
+/// form.
+fn matching(input: ParseStream<'_>) -> syn::Result<(Expr, Pat, Option<Expr>, Vec<Expr>)> {
+    let value = input.parse()?;
+    input.parse::<Token![,]>()?;
+    let pattern = Pat::parse_multi_with_leading_vert(input)?;
+    let guard = if input.parse::<Option<Token![if]>>()?.is_some() { Some(input.parse()?) } else { None };
+    let message = if input.parse::<Option<Token![,]>>()?.is_some() { leading_exprs(input)? } else { Vec::new() };
+    Ok((value, pattern, guard, message))
 }
 
 /// The expressions at the start of a macro's arguments, separated by commas or semicolons.

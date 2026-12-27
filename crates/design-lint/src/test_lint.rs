@@ -76,7 +76,9 @@
 //!   error. A scope is the parameter of the closure that `std::thread::scope(..)` runs, or a parameter of the type
 //!   `std::thread::Scope`, also through a `let`; one in a field is not followed. The `spawn` of another library passes.
 //!   So does an item under a `cfg` that only tests or a feature for tests turn on (`any(test, feature = "testing")`, not
-//!   `any(test, windows)`) or in a file that such an item declares, and so do build scripts and `examples` folders.
+//!   `any(test, windows)`) or in a file that only such items declare, and so do build scripts and examples with the files
+//!   that only they declare. A name is followed through imports, the modules written out in the file, and `self`, `super`
+//!   and `crate` within the file.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -117,8 +119,8 @@ use self::wheel_focus::WheelFocus;
 use crate::report::{Finding, Report};
 use crate::rules::{PARSE, is_test_attr};
 use crate::time_bounds::{
-    FileModules, FunctionLines, Marker, MarkerForm, Purpose, Sources, apply_markers, bound_name, function_lines, is_test_harness, markers, normalize,
-    parse_finding, render_named_check, test_files,
+    FileModules, FileUse, FunctionLines, Marker, MarkerForm, Purpose, Sources, Target, apply_markers, bound_name, file_uses, function_lines,
+    is_crate_root, is_developer_source, is_test_harness, markers, normalize, parse_finding, render_named_check,
 };
 use crate::{Baseline, Error};
 
@@ -282,7 +284,7 @@ pub fn check_tests(root: &Path) -> Result<Report, Error> {
 /// declarations of every file have told which files are test code.
 fn scan_files(
     texts: &[(PathBuf, String)],
-    targets: &HashMap<PathBuf, bool>,
+    targets: &HashMap<PathBuf, Target>,
     converts: &(dyn Fn(&Path) -> bool + Sync),
     report: &mut Report,
 ) -> std::io::Result<Vec<FileScan>> {
@@ -294,7 +296,7 @@ fn scan_files(
         let mut workers = Vec::new();
         for _ in 0..threads {
             let (send_modules, modules) = channel::<Vec<(usize, Result<FileModules, Finding>)>>();
-            let (send_tests, tests) = channel::<Arc<HashMap<usize, Purpose>>>();
+            let (send_uses, uses) = channel::<Arc<HashMap<usize, FileUse>>>();
             let next = &next;
             let worker = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, move || {
                 let mut trees = Vec::new();
@@ -315,11 +317,11 @@ fn scan_files(
                 if send_modules.send(modules).is_err() {
                     return Vec::new();
                 }
-                let Ok(tests) = tests.recv() else { return Vec::new() };
-                let purpose = |i| tests.get(i).copied().unwrap_or(Purpose::Product);
-                trees.iter().map(|(i, tree)| FileScan::of(&texts[*i].1, tree, purpose(i), &texts[*i].0, converts)).collect()
+                let Ok(uses) = uses.recv() else { return Vec::new() };
+                let file = |i| uses.get(i).copied().unwrap_or_default();
+                trees.iter().map(|(i, tree)| FileScan::of(&texts[*i].1, tree, file(i), &texts[*i].0, converts)).collect()
             })?;
-            workers.push((worker, modules, send_tests));
+            workers.push((worker, modules, send_uses));
         }
         let mut modules = Vec::new();
         for (_, receive, _) in &workers {
@@ -332,15 +334,14 @@ fn scan_files(
         }
         modules.sort_by_key(|(i, _)| *i);
         let files: Vec<_> = modules.iter().map(|(_, file)| file).collect();
-        let mut tests = HashMap::new();
-        for purpose in [Purpose::TestSupport, Purpose::Test] {
-            let of_purpose = modules.iter().zip(test_files(&files, targets, purpose)).filter(|(_, test)| *test);
-            tests.extend(of_purpose.map(|((i, _), _)| (*i, purpose)));
-        }
-        let tests = Arc::new(tests);
+        // The files of test support do not ship, but only `cfg(test)` makes a file test code.
+        let tests = file_uses(&files, targets, Purpose::Test);
+        let support = file_uses(&files, targets, Purpose::TestSupport);
+        let uses = tests.into_iter().zip(support).map(|(file, support)| FileUse { ships: support.ships, ..file });
+        let uses: Arc<HashMap<usize, FileUse>> = Arc::new(modules.iter().map(|(i, _)| *i).zip(uses).collect());
         for (_, _, send) in &workers {
             // A worker that panicked has no receiver; its `join` below reports it.
-            let _ = send.send(Arc::clone(&tests));
+            let _ = send.send(Arc::clone(&uses));
         }
         let mut scans = Vec::new();
         for (worker, ..) in workers {
@@ -359,8 +360,8 @@ fn scan_files(
 pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<Finding> {
     match syn::parse_file(src) {
         Ok(tree) => {
-            let purpose = if test_file { Purpose::Test } else { Purpose::Product };
-            let mut scan = FileScan::of(src, &tree, purpose, path, converts);
+            let file = FileUse { test: test_file, ships: !test_file && !is_developer_source(path), crate_root: is_crate_root(path, &HashMap::new()) };
+            let mut scan = FileScan::of(src, &tree, file, path, converts);
             let asserting = Asserting::of(std::iter::once((path, std::mem::take(&mut scan.bodies))));
             scan.finish(&asserting)
         }
@@ -389,9 +390,9 @@ struct FileScan {
 }
 
 impl FileScan {
-    fn of(src: &str, tree: &syn::File, purpose: Purpose, path: &Path, converts: &dyn Fn(&Path) -> bool) -> Self {
+    fn of(src: &str, tree: &syn::File, file: FileUse, path: &Path, converts: &dyn Fn(&Path) -> bool) -> Self {
         let lines: Vec<&str> = src.lines().collect();
-        let test = usize::from(purpose == Purpose::Test || is_kit(path) || tree.attrs.iter().any(is_test_attr));
+        let test = usize::from(file.test || is_kit(path) || tree.attrs.iter().any(is_test_attr));
         let mut facts = FileFacts::of(tree, src.contains("texture_id"));
         // Both rules follow locals, so they read only the files that can hold a finding.
         facts.ui_rules = ["name_of", "label", "center"].iter().any(|name| src.contains(name)).then(|| ui_rules::name_counters(tree));
@@ -401,8 +402,9 @@ impl FileScan {
         if test == 0 && held_folder::applies(path) {
             outside_tests.extend(held_folder::check(tree));
         }
-        if test == 0 && purpose == Purpose::Product && src.contains("spawn") && thread_spawn::applies(path) {
-            outside_tests.extend(thread_spawn::check(tree));
+        // A file that a product module and a test both declare ships too.
+        if file.ships && !is_kit(path) && src.contains("spawn") {
+            outside_tests.extend(thread_spawn::check(tree, file.crate_root));
         }
         let cx = Cx { path, converts };
         let mut walk = Walk {
@@ -1062,6 +1064,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+        self.spawn_function(&f.attrs, &f.vis, &f.sig, f.span());
         self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
         let test = usize::from(is_test_code(&f.attrs));
         self.test += test;
@@ -1070,6 +1073,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+        self.spawn_function(&f.attrs, &f.vis, &f.sig, f.span());
         self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
         let test = usize::from(is_test_code(&f.attrs));
         self.test += test;
@@ -1085,6 +1089,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        self.spawn_function(&f.attrs, &Visibility::Inherited, &f.sig, f.span());
         // The rules for tests do not read the default methods of a trait.
         if let Some(block) = f.default.as_ref().filter(|_| self.test == 0 && !self.test_trait) {
             self.function(&f.attrs, &Visibility::Inherited, &f.sig, f.span(), block);
@@ -1129,6 +1134,14 @@ fn is_test_code(attrs: &[Attribute]) -> bool {
 }
 
 impl Walk<'_> {
+    /// Notes the lines of a function that holds a `thread/spawn` finding, also in a file that is test code and ships.
+    fn spawn_function(&mut self, attrs: &[Attribute], vis: &Visibility, sig: &Signature, span: Span) {
+        let lines = span.start().line..=span.end().line;
+        if self.findings.iter().any(|f| f.rule == THREAD_SPAWN && lines.contains(&f.line)) {
+            self.spawn_functions.push(function_lines(attrs, vis, sig, span));
+        }
+    }
+
     fn function(&mut self, attrs: &[Attribute], vis: &Visibility, sig: &Signature, span: Span, block: &Block) {
         let is_test = is_test_fn(attrs);
         if self.test == 0 && !is_test_code(attrs) {
@@ -1140,10 +1153,6 @@ impl Walk<'_> {
             if !unflushed.is_empty() {
                 self.functions.push(function_lines(attrs, vis, sig, span));
                 self.findings.extend(unflushed);
-            }
-            let lines = span.start().line..=span.end().line;
-            if self.findings.iter().any(|f| f.rule == THREAD_SPAWN && lines.contains(&f.line)) {
-                self.spawn_functions.push(function_lines(attrs, vis, sig, span));
             }
             return;
         }

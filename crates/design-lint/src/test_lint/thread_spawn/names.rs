@@ -1,0 +1,328 @@
+//! What the names of a file stand for, through its imports and the modules written out in it.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use syn::{Attribute, Fields, ForeignItem, GenericParam, Generics, Ident, Item};
+
+use super::for_tests;
+use crate::rules::flatten_use;
+use crate::time_bounds::item_attrs;
+
+/// Rust keeps types and modules apart from values, so a constant does not hide a module of the same name.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Space {
+    Types,
+    Values,
+}
+
+enum Meaning {
+    /// An import, with its path as written.
+    Import(Vec<String>),
+    /// A module written out in the file.
+    Module(Rc<Frame>),
+    /// An item, a type parameter, or a module in another file.
+    Own,
+}
+
+struct Named {
+    meaning: Meaning,
+    /// Whether a `cfg` decides if the name is declared. Without it the name can stand for one from further out.
+    conditional: bool,
+}
+
+/// The names declared directly in a module, a block or a list of type parameters, excluding test code. A name with
+/// several meanings has them under different `cfg`s.
+#[derive(Default)]
+pub(super) struct Frame {
+    names: HashMap<(Space, String), Vec<Named>>,
+    /// The paths of the glob imports.
+    globs: Vec<Vec<String>>,
+    /// A module does not see the names of the module around it. A block does.
+    module: bool,
+}
+
+/// The segments of a path. The first one is empty when the path starts with `::`.
+pub(super) fn segments(path: &syn::Path) -> Vec<String> {
+    let root = path.leading_colon.map(|_| String::new());
+    root.into_iter().chain(path.segments.iter().map(|segment| segment.ident.to_string())).collect()
+}
+
+fn has_cfg(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| attr.path().is_ident("cfg"))
+}
+
+impl Frame {
+    pub(super) fn of<'i>(items: impl Iterator<Item = &'i Item>, module: bool) -> Self {
+        let mut frame = Self { module, ..Self::default() };
+        items.filter(|item| !for_tests(item_attrs(item))).for_each(|item| frame.add(item));
+        frame
+    }
+
+    pub(super) fn of_generics(generics: &Generics) -> Self {
+        let mut frame = Self::default();
+        for param in &generics.params {
+            match param {
+                GenericParam::Type(param) => frame.declare(&param.ident, &[Space::Types], false),
+                GenericParam::Const(param) => frame.declare(&param.ident, &[Space::Values], false),
+                GenericParam::Lifetime(_) => {}
+            }
+        }
+        frame
+    }
+
+    fn add(&mut self, item: &Item) {
+        let conditional = has_cfg(item_attrs(item));
+        let (name, spaces): (_, &[Space]) = match item {
+            Item::Fn(i) => (&i.sig.ident, &[Space::Values]),
+            Item::Const(i) => (&i.ident, &[Space::Values]),
+            Item::Static(i) => (&i.ident, &[Space::Values]),
+            // `struct Job;` and `struct Job(u8);` also declare a value.
+            Item::Struct(i) if !matches!(i.fields, Fields::Named(_)) => (&i.ident, &[Space::Types, Space::Values]),
+            Item::Struct(i) => (&i.ident, &[Space::Types]),
+            Item::Enum(i) => (&i.ident, &[Space::Types]),
+            Item::Union(i) => (&i.ident, &[Space::Types]),
+            Item::Trait(i) => (&i.ident, &[Space::Types]),
+            Item::TraitAlias(i) => (&i.ident, &[Space::Types]),
+            Item::Type(i) => (&i.ident, &[Space::Types]),
+            _ => return self.add_names(item, conditional),
+        };
+        self.declare(name, spaces, conditional);
+    }
+
+    /// Adds the names of a module, an import or an `extern` block.
+    fn add_names(&mut self, item: &Item, conditional: bool) {
+        match item {
+            Item::Mod(i) => {
+                let meaning = i.content.as_ref().map_or(Meaning::Own, |(_, items)| Meaning::Module(Rc::new(Self::of(items.iter(), true))));
+                self.insert(Space::Types, i.ident.to_string(), Named { meaning, conditional });
+            }
+            Item::ExternCrate(i) => {
+                let name = i.rename.as_ref().map_or(&i.ident, |(_, name)| name);
+                let path = if i.ident == "self" { vec!["crate".to_owned()] } else { vec![String::new(), i.ident.to_string()] };
+                self.import(&name.to_string(), &path, conditional);
+            }
+            Item::ForeignMod(i) => {
+                for item in &i.items {
+                    let (attrs, name, space) = match item {
+                        ForeignItem::Fn(i) => (&i.attrs, &i.sig.ident, Space::Values),
+                        ForeignItem::Static(i) => (&i.attrs, &i.ident, Space::Values),
+                        ForeignItem::Type(i) => (&i.attrs, &i.ident, Space::Types),
+                        _ => continue,
+                    };
+                    if !for_tests(attrs) {
+                        self.declare(name, &[space], conditional || has_cfg(attrs));
+                    }
+                }
+            }
+            Item::Use(i) => {
+                let mut found = Vec::new();
+                let mut root: Vec<String> = i.leading_colon.iter().map(|_| String::new()).collect();
+                flatten_use(&mut root, &i.tree, &mut found);
+                for (local, path) in found {
+                    match local {
+                        Some(local) => self.import(&local, &path, conditional),
+                        None => self.globs.push(path),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn declare(&mut self, name: &Ident, spaces: &[Space], conditional: bool) {
+        for space in spaces {
+            self.insert(*space, name.to_string(), Named { meaning: Meaning::Own, conditional });
+        }
+    }
+
+    fn import(&mut self, name: &str, path: &[String], conditional: bool) {
+        for space in [Space::Types, Space::Values] {
+            self.insert(space, name.to_owned(), Named { meaning: Meaning::Import(path.to_vec()), conditional });
+        }
+    }
+
+    fn insert(&mut self, space: Space, name: String, named: Named) {
+        self.names.entry((space, name)).or_default().push(named);
+    }
+}
+
+/// Whether `path`, written where the innermost of `frames` stands, can name the item `name` of `std::thread`. The first
+/// frame is the file. `crate_root` tells whether `crate::` names the items of that file. A path of more than [`MAX_STEPS`]
+/// imports counts as naming it.
+pub(super) fn is_thread_item(frames: &[Rc<Frame>], crate_root: bool, path: &[String], space: Space, name: &str) -> bool {
+    let mut search = Search { crate_root, open: Vec::new(), known: HashMap::new(), too_deep: false };
+    let places = search.resolve(frames, path, space);
+    search.too_deep || places.iter().any(|place| matches!(place, Place::Outside(path) if *path == ["std", "thread", name]))
+}
+
+/// Where a path leads.
+#[derive(Clone)]
+enum Place {
+    /// A path that starts at another crate, or at a name that the file does not declare.
+    Outside(Vec<String>),
+    /// A module of the file, with the modules and blocks around it.
+    Module(Vec<Rc<Frame>>),
+}
+
+impl Place {
+    fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Outside(path), Self::Outside(other)) => path == other,
+            (Self::Module(frames), Self::Module(other)) => frames.last().zip(other.last()).is_some_and(|(frame, other)| Rc::ptr_eq(frame, other)),
+            _ => false,
+        }
+    }
+}
+
+/// Where a name leads.
+#[derive(Clone, Default)]
+struct Found {
+    /// Each place once.
+    places: Vec<Place>,
+    /// Whether an item or an import declares the name under every `cfg`, so it hides those from further out.
+    settled: bool,
+}
+
+impl Found {
+    fn add(&mut self, places: Vec<Place>) {
+        for place in places {
+            if !self.places.iter().any(|known| known.is(&place)) {
+                self.places.push(place);
+            }
+        }
+    }
+}
+
+/// How many names a search follows one inside another, which bounds its use of the stack.
+const MAX_STEPS: usize = 256;
+
+struct Search {
+    crate_root: bool,
+    /// The names being followed, with how many names came after each. An import that leads back to one of them with as many
+    /// after it does not name itself: `use rayon;`.
+    open: Vec<(*const Frame, Space, String, usize)>,
+    /// Whether the search stopped at [`MAX_STEPS`].
+    too_deep: bool,
+    /// Where the paths followed so far lead. A chain of names with two meanings each takes one step for each name.
+    known: HashMap<(*const Frame, Space, Vec<String>), Found>,
+}
+
+impl Search {
+    /// Where a path leads that is written in the last of `frames`.
+    fn resolve(&mut self, frames: &[Rc<Frame>], path: &[String], space: Space) -> Vec<Place> {
+        match path.first().map(String::as_str) {
+            None => return Vec::new(),
+            Some("") => return vec![Place::Outside(path[1..].to_vec())],
+            Some("self" | "super" | "crate") => {
+                return self.anchor(frames, path).map_or_else(Vec::new, |(module, rest)| self.member(module, rest, space));
+            }
+            Some(_) => {}
+        }
+        let module = innermost_module(frames).unwrap_or(0);
+        let mut found = Found::default();
+        for end in (module + 1..=frames.len()).rev() {
+            let Found { places, settled } = self.name(&frames[..end], path, space);
+            found.add(places);
+            if settled {
+                return found.places;
+            }
+        }
+        found.add(vec![Place::Outside(path.to_vec())]);
+        found.places
+    }
+
+    /// The module that the `self`, `super` and `crate` at the start of a path name, and the rest of the path. `None` when
+    /// the module is in another file.
+    fn anchor<'f, 'p>(&self, frames: &'f [Rc<Frame>], path: &'p [String]) -> Option<(&'f [Rc<Frame>], &'p [String])> {
+        let mut module = innermost_module(frames)?;
+        let mut rest = path;
+        while let Some((first, inner)) = rest.split_first() {
+            match first.as_str() {
+                "self" => {}
+                "super" => module = innermost_module(&frames[..module])?,
+                "crate" if self.crate_root => module = 0,
+                "crate" => return None,
+                _ => break,
+            }
+            rest = inner;
+        }
+        Some((&frames[..=module], rest))
+    }
+
+    /// Where `path` leads from inside the module that `frames` end with.
+    fn member(&mut self, frames: &[Rc<Frame>], path: &[String], space: Space) -> Vec<Place> {
+        if path.is_empty() { vec![Place::Module(frames.to_vec())] } else { self.name(frames, path, space).places }
+    }
+
+    /// Where `path` leads when the last of `frames` declares its first name.
+    fn name(&mut self, frames: &[Rc<Frame>], path: &[String], space: Space) -> Found {
+        let (Some(frame), Some((name, rest))) = (frames.last(), path.split_first()) else { return Found::default() };
+        let key = (Rc::as_ptr(frame), space, path.to_vec());
+        if let Some(found) = self.known.get(&key) {
+            return found.clone();
+        }
+        let own_space = if rest.is_empty() { space } else { Space::Types };
+        let frame_id = Rc::as_ptr(frame);
+        let returns = |(open_frame, open_space, open_name, after): &(*const Frame, Space, String, usize)| {
+            *open_frame == frame_id && *open_space == own_space && open_name == name && *after <= rest.len()
+        };
+        if self.open.iter().any(returns) {
+            return Found::default();
+        }
+        if self.open.len() == MAX_STEPS {
+            self.too_deep = true;
+            return Found::default();
+        }
+        self.open.push((frame_id, own_space, name.clone(), rest.len()));
+        let mut found = Found::default();
+        for named in frame.names.get(&(own_space, name.clone())).into_iter().flatten() {
+            found.add(self.follow(frames, &named.meaning, rest, space));
+            found.settled |= !named.conditional;
+        }
+        if !found.settled {
+            self.through_globs(frames, path, space, &mut found);
+        }
+        self.open.pop();
+        self.known.insert(key, found.clone());
+        found
+    }
+
+    fn follow(&mut self, frames: &[Rc<Frame>], meaning: &Meaning, rest: &[String], space: Space) -> Vec<Place> {
+        match meaning {
+            Meaning::Own => Vec::new(),
+            Meaning::Import(path) => self.resolve(frames, &[path.as_slice(), rest].concat(), space),
+            Meaning::Module(module) => {
+                let mut inside = frames.to_vec();
+                inside.push(Rc::clone(module));
+                self.member(&inside, rest, space)
+            }
+        }
+    }
+
+    /// Adds where `path` leads when a glob import declares its first name. The names in another crate or file are
+    /// unknown, except those of `std` that lead to a thread. A glob settles no name, because it leaves out the private
+    /// names of its module.
+    fn through_globs(&mut self, frames: &[Rc<Frame>], path: &[String], space: Space, found: &mut Found) {
+        let (Some(frame), Some(name)) = (frames.last(), path.first()) else { return };
+        for glob in &frame.globs {
+            for place in self.resolve(frames, glob, Space::Types) {
+                match place {
+                    Place::Module(module) => found.add(self.name(&module, path, space).places),
+                    Place::Outside(outside) if leads_to_a_thread(&outside, name) => {
+                        found.add(vec![Place::Outside([outside.as_slice(), path].concat())]);
+                    }
+                    Place::Outside(_) => {}
+                }
+            }
+        }
+    }
+}
+
+fn innermost_module(frames: &[Rc<Frame>]) -> Option<usize> {
+    frames.iter().rposition(|frame| frame.module)
+}
+
+fn leads_to_a_thread(module: &[String], name: &str) -> bool {
+    *module == ["std"] && name == "thread" || *module == ["std", "thread"] && matches!(name, "spawn" | "scope" | "Scope")
+}
