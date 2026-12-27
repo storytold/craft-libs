@@ -246,7 +246,7 @@ pub(super) fn read_record(path: &Path) -> Option<String> {
         return None;
     }
     let mut bytes = Vec::new();
-    std::fs::File::open(path).ok()?.take(RECORD_LIMIT as u64 + 1).read_to_end(&mut bytes).ok()?;
+    crate::paths::open_regular(path).ok()?.take(RECORD_LIMIT as u64 + 1).read_to_end(&mut bytes).ok()?;
     let cut = bytes.len() > RECORD_LIMIT;
     bytes.truncate(RECORD_LIMIT);
     let mut text = String::from_utf8_lossy(&bytes).into_owned();

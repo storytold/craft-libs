@@ -249,7 +249,8 @@ impl Discovery {
     ///
     /// A scan can hold the lock for a moment, so a lock that is held is tried
     /// again a few times. Then it belongs to a live process, and this returns
-    /// [`LinkError::Busy`].
+    /// [`LinkError::Busy`]. A record of more than 4 MiB of JSON is
+    /// [`LinkError::Invalid`], since a scan would not list it.
     ///
     /// A scan deletes a socket whose lock nobody holds, so a socket bound before
     /// this call can be deleted. [`crate::server::Server`] takes the lock before it binds.
@@ -315,13 +316,19 @@ impl InstanceLock {
         if stem != format!("{}-{}", record.app, record.pid) {
             return Err(LinkError::Invalid(format!("the record is not the one of {stem}")));
         }
+        let bytes = serde_json::to_vec(&record)?;
+        if bytes.len() as u64 > MAX_RECORD_BYTES {
+            return Err(LinkError::Invalid(format!("the record is larger than {MAX_RECORD_BYTES} bytes")));
+        }
         let keep = unix_path(&record);
         clear_payload(&dir, &stem, keep.as_deref())?;
-        let bytes = serde_json::to_vec(&record)?;
         write_atomic(&dir, &stem, &bytes)?;
         Ok(Discovery { dir, stem, record, lock })
     }
 }
+
+/// Largest record file. A publish refuses a larger record, and a scan does not list one.
+const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 
 /// How often [`take_lock`] tries, and the pause after a try that found the lock held.
 const TAKE_TRIES: u32 = 20;
@@ -440,14 +447,14 @@ fn has_payload(dir: &Path, stem: &str) -> Result<bool, LinkError> {
     Ok(dir.join(format!("{stem}.json")).exists() || dir.join(format!("{stem}.sock")).exists() || !tmps(dir, stem)?.is_empty())
 }
 
+/// The record at `json_path`, or `None` when no valid record is there. The instance may not have
+/// published yet, or the holder of the lock is another scan, which has deleted the record.
 fn read_live(json_path: &Path) -> Result<Option<InstanceRecord>, LinkError> {
-    if !json_path.is_file() {
-        return Ok(None);
-    }
-    let bytes = match std::fs::read(json_path) {
+    let bytes = match crate::fsopen::read_regular(json_path, MAX_RECORD_BYTES) {
         Ok(bytes) => bytes,
-        // The holder was another scan, which has deleted the record since the check above.
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput | ErrorKind::FileTooLarge) => return Ok(None),
+        // A socket on Unix and a directory on Windows fail at the open, before the type check.
+        Err(_) if !json_path.is_file() => return Ok(None),
         Err(err) => return Err(err.into()),
     };
     let record: InstanceRecord = match serde_json::from_slice(&bytes) {
@@ -485,7 +492,7 @@ fn unix_path(record: &InstanceRecord) -> Option<PathBuf> {
 /// a live listener. The caller holds the instance's lock.
 fn clear_payload(dir: &Path, stem: &str, keep: Option<&Path>) -> Result<(), LinkError> {
     let json_path = dir.join(format!("{stem}.json"));
-    if let Ok(bytes) = std::fs::read(&json_path)
+    if let Ok(bytes) = crate::fsopen::read_regular(&json_path, MAX_RECORD_BYTES)
         && let Ok(record) = serde_json::from_slice::<InstanceRecord>(&bytes)
         && let Some(old) = unix_path(&record)
         && keep.is_none_or(|path| path != old.as_path())
@@ -710,6 +717,74 @@ mod tests {
 
     fn tcp_record(pid: u32) -> InstanceRecord {
         InstanceRecord::new("effectcraft", "0.8.3", pid, Endpoint::Tcp { port: 4242 }).unwrap()
+    }
+
+    // The pipe offers a record that names a socket in the folder. A scan or a publish that read it would remove the socket.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_in_place_of_a_record_is_removed_unread() {
+        let (path, dir) = scratch("record-pipe");
+        let socket = path.join("kept.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let mut offered = tcp_record(4353);
+        offered.endpoint = Endpoint::Unix { path: socket.to_str().unwrap().to_string() };
+        let offered = serde_json::to_vec(&offered).unwrap();
+
+        let json = dir.record_file("effectcraft", 4353);
+        let live = crate::fsopen::with_offered_pipe(&json, &offered, || Discovery::scan(&dir));
+        assert!(live.unwrap().is_empty());
+        assert!(!json.exists(), "nobody holds the lock, so the scan removes the pipe");
+        assert!(socket.exists(), "the scan read the pipe");
+
+        let record = tcp_record(4353);
+        let held = crate::fsopen::with_offered_pipe(&json, &offered, || Discovery::publish(&dir, record.clone())).unwrap();
+        assert!(socket.exists(), "the publish read the pipe");
+        assert_eq!(serde_json::from_slice::<InstanceRecord>(&std::fs::read(&json).unwrap()).unwrap(), record);
+        drop((held, listener));
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn a_live_record_is_listed_up_to_the_size_limit() {
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, dir) = scratch("record-size");
+        let record = tcp_record(4354);
+        let held = Discovery::publish(&dir, record.clone()).unwrap();
+        // Spaces after the JSON value leave the record valid.
+        let mut bytes = serde_json::to_vec(&record).unwrap();
+        bytes.resize(usize::try_from(MAX_RECORD_BYTES).unwrap(), b' ');
+        std::fs::write(dir.record_file("effectcraft", 4354), &bytes).unwrap();
+        assert_eq!(Discovery::scan(&dir).unwrap(), [record]);
+        bytes.push(b' ');
+        std::fs::write(dir.record_file("effectcraft", 4354), &bytes).unwrap();
+        assert!(Discovery::scan(&dir).unwrap().is_empty());
+        drop(held);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn a_directory_in_place_of_a_live_record_is_not_listed() {
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, dir) = scratch("record-dir");
+        let held = Discovery::publish(&dir, tcp_record(4355)).unwrap();
+        let json = dir.record_file("effectcraft", 4355);
+        std::fs::remove_file(&json).unwrap();
+        std::fs::create_dir(&json).unwrap();
+        assert!(Discovery::scan(&dir).unwrap().is_empty());
+        drop(held);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn a_record_over_the_size_limit_is_not_published() {
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, dir) = scratch("record-large");
+        let mut record = tcp_record(4356);
+        record.app_version = "1".repeat(usize::try_from(MAX_RECORD_BYTES).unwrap());
+        let err = Discovery::publish(&dir, record).unwrap_err();
+        assert!(matches!(err, LinkError::Invalid(_)), "{err:?}");
+        assert!(!dir.record_file("effectcraft", 4356).exists());
+        let _ = std::fs::remove_dir_all(&path);
     }
 
     // The scan finds no lock file, and the instance publishes before the scan deletes the earlier record.
