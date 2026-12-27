@@ -1949,17 +1949,7 @@ mod tests {
             indices.extend_from_slice(&[idx, idx + 1, idx + 2]);
         }
 
-        let mesh = Mesh {
-            positions,
-            normals: Vec::new(),
-            uvs: Vec::new(),
-            indices,
-            tangents: Vec::new(),
-            colors: Vec::new(),
-            submeshes: Vec::new(),
-            materials: Vec::new(),
-            diagonals: Vec::new(),
-        };
+        let mesh = Mesh { positions, indices, ..Mesh::default() };
 
         let bvh = Bvh::new(&mesh);
 
@@ -1996,17 +1986,7 @@ mod tests {
             indices.extend_from_slice(&[idx, idx + 1, idx + 2]);
         }
 
-        let mesh = Mesh {
-            positions,
-            normals: Vec::new(),
-            uvs: Vec::new(),
-            indices,
-            tangents: Vec::new(),
-            colors: Vec::new(),
-            submeshes: Vec::new(),
-            materials: Vec::new(),
-            diagonals: Vec::new(),
-        };
+        let mesh = Mesh { positions, indices, ..Mesh::default() };
 
         let bvh = Bvh::new(&mesh);
 
