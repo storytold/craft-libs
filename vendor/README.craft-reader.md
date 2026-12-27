@@ -338,6 +338,16 @@ ported.
   `filter::jpx::tests::more_components_than_the_decoder_can_count_are_refused`,
   `filter::jpx::tests::a_truncated_palette_does_not_hide_an_earlier_palette` and
   `filter::jpx::tests::planes_past_the_output_limit_are_refused` in hayro-syntax.
+- A JPEG 2000 image drawn at a smaller size skips no more resolutions than every tile has. The
+  decoder chooses how many to skip from the main header alone, and panicked when a tile-part header
+  gives fewer decomposition levels. Test:
+  `filter::jpx::tests::a_size_hint_skips_no_more_resolutions_than_every_tile_has` in hayro-syntax.
+- A JPEG 2000 image is refused before decoding when a precinct of the largest size in its headers
+  would end past the 32-bit reference grid. Only an image area that ends within one precinct of
+  2^32 can do that. The decoder computes those ends in 32 bits, and a wrapped one is a panic in
+  debug builds and can mean billions of code blocks in release builds. Test:
+  `filter::jpx::tests::an_image_whose_precincts_pass_the_end_of_the_reference_grid_is_refused` in
+  hayro-syntax.
 - A JPEG 2000 file with a palette no longer panics when it has more channels than its color space.
   With a `/ColorSpace`, the full-size codestream supplies the indices alone or the matching color
   components, with at most four components. Otherwise the palette output uses the channel count
