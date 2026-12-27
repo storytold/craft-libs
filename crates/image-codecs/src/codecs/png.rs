@@ -1815,13 +1815,21 @@ fn deflate_rows(
     let mut parts: Vec<(usize, Deflated)> = std::thread::scope(|sc| {
         let others: Vec<_> = (1..threads.min(bands.len())).map_while(|_| start_worker(sc, work).ok()).collect();
         let mut parts = work();
-        parts.extend(others.into_iter().flat_map(|w| w.join().unwrap_or_default()));
+        // Every worker is joined: the scope panics for one that panicked and was not. Bands left out
+        // here make the count below fall short.
+        for w in others {
+            let done = w.join().unwrap_or_default();
+            if parts.try_reserve(done.len()).is_ok() {
+                parts.extend(done);
+            }
+        }
         parts
     });
     if parts.len() != bands.len() {
         return None;
     }
-    parts.sort_by_key(|p| p.0);
+    // The unstable sort needs no memory, and no two bands share an index.
+    parts.sort_unstable_by_key(|p| p.0);
     Some(parts.into_iter().map(|p| p.1).collect())
 }
 
@@ -2550,12 +2558,16 @@ mod parallel_tests {
 
         let img = Image::from_raw(w as u32, h as u32, ChannelLayout::Rgba, SampleType::U8, px).unwrap();
         let opts = EncodeOptions { png_compression: level, ..Default::default() };
-        let (png, _) = worker_refusal::after(0, || crate::encode(&img, Format::Png, &opts));
+        // A machine with one core asks for no worker, so there is none to refuse.
+        let asks_for_workers = encode_threads() > 1;
+        let (png, refused) = worker_refusal::after(0, || crate::encode(&img, Format::Png, &opts));
+        assert_eq!(refused > 0, asks_for_workers, "encode: {refused} workers refused");
         let png = png.unwrap();
         assert!(png.windows(whole.len()).any(|c| c == whole.as_slice()), "the file carries another stream");
         assert_eq!(decode(&png, &Limits::default()).unwrap().data(), img.data());
         let mut streamed = Vec::new();
-        let (written, _) = worker_refusal::after(0, || crate::encode_to(&mut streamed, &img, Format::Png, &opts));
+        let (written, refused) = worker_refusal::after(0, || crate::encode_to(&mut streamed, &img, Format::Png, &opts));
+        assert_eq!(refused > 0, asks_for_workers, "encode_to: {refused} workers refused");
         written.unwrap();
         assert_eq!(decode(&streamed, &Limits::default()).unwrap().data(), img.data());
     }
