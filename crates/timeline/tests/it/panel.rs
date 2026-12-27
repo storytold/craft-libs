@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use craft_behavior::{ColumnKey, EditEvent, IconId, SelectionChange};
+use craft_behavior::{ColumnKey, ColumnWidth, EditEvent, IconId, SelectionChange};
 use craft_timeline::ui::{
     ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool, TrackSwitch,
 };
@@ -78,6 +78,8 @@ struct Sequence {
     locked: Vec<TrackId>,
     /// Every track's height; the kind's default with `None`.
     height: Option<f32>,
+    /// The width the user dragged the headers to.
+    header_width: Option<f32>,
     /// The height of each of these tracks, over `height`.
     heights: Vec<(TrackId, f32)>,
     /// The host sets the heights the panel reports, as it reports them.
@@ -242,6 +244,7 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
     let (switch_parts, places) = (sequence.switch_parts.clone(), sequence.places.clone());
     let (lead, span_drops, snap, snap_playhead) = (sequence.lead, sequence.span_drops, sequence.snap, sequence.snap_playhead);
+    let header_width = sequence.header_width;
     // Keyed as a host keys it, so each track row carries its track key.
     let mut timeline = Timeline::new("Timeline", &mut *sequence)
         .automation_key("timeline")
@@ -255,6 +258,9 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     }
     if let Some(places) = places {
         timeline = timeline.transition_content(move |_, place, info| places.borrow_mut().push((*place, info.clone())));
+    }
+    if let Some(width) = header_width {
+        timeline = timeline.header_width(ColumnWidth::Fixed(width));
     }
     if lead {
         timeline = timeline.toolbar_lead(|ui: &mut Ui| vec![Button::new("Nest").automation_key("timeline.nest").show(ui).response]);
@@ -332,6 +338,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         picked: Vec::new(),
         locked: Vec::new(),
         height: None,
+        header_width: None,
         heights: Vec::new(),
         sizes_tracks: false,
         source_patch: None,
@@ -706,12 +713,51 @@ fn the_last_audio_rows_bottom_edge_grabs_from_either_side_of_its_line() {
         let got = panel.heights();
         (a1.height(), got.last().copied())
     };
-    let (from, below) = heights_after(|row| Pos2::new(row.center().x, row.bottom() + 1.0), RESIZE_TRAVEL);
+    let (from, below) = heights_after(|row| Pos2::new(row.left() + HEADER_INSET, row.bottom() + 1.0), RESIZE_TRAVEL);
     assert_eq!(below.map(|(track, _)| track), Some(A1), "a press below the line resizes the last audio row");
     assert!(below.is_some_and(|(_, height)| height > from + SLACK), "dragging down from below the line makes it taller: {below:?} from {from}");
-    let (from, inside) = heights_after(|row| Pos2::new(row.center().x, row.bottom() - 1.0), -RESIZE_TRAVEL);
+    let (from, inside) = heights_after(|row| Pos2::new(row.left() + HEADER_INSET, row.bottom() - 1.0), -RESIZE_TRAVEL);
     assert!(inside.is_some_and(|(_, height)| height < from - SLACK), "dragging up from inside the line makes it shorter: {inside:?} from {from}");
 }
+
+/// A track's height edge is its header's: a drag on the line under a track resizes it from either end of the header,
+/// and over the lane, on empty time or on a clip, it changes no height. So it does with the headers as narrow as they
+/// go.
+#[trial]
+fn a_track_height_is_dragged_at_the_header_and_not_over_the_lane() {
+    for header_width in [None, Some(0.0)] {
+        for (track, name, edge) in [
+            (V2, "V2", "Drag the top edge to change the height of V2"),
+            (V2, "V2", "Drag to change the height of V2"),
+            (V1, "V1", "Drag to change the height of V1"),
+            (A1, "A1", "Drag to change the height of A1"),
+        ] {
+            let resized = |x: fn(&Panel, TrackId) -> f32, off_line: f32| {
+                let mut panel = panel();
+                panel.set(|sequence| sequence.header_width = header_width);
+                let line = panel.in_row(edge, panel.row(name)).rect.center().y;
+                let from = Pos2::new(x(&panel, track), line + off_line);
+                panel.clear();
+                panel.fixture.drag_at(from, Vec2::new(0.0, RESIZE_TRAVEL));
+                panel.heights().last().map(|(resized, _)| *resized)
+            };
+            let case = format!("{edge}, headers {header_width:?}");
+            let start = |panel: &Panel, track| panel.shown_row(track).rect.left() + HEADER_INSET;
+            let end = |panel: &Panel, _| panel.ruler().rect.left() - HEADER_INSET;
+            let empty = |panel: &Panel, track| panel.at(track, CLIP_START_SECONDS / 2.0).x;
+            let clip = |panel: &Panel, track| panel.at(track, CLIP_START_SECONDS * 2.0).x;
+            for off_line in [-1.0, 1.0] {
+                assert_eq!(resized(start, off_line), Some(track), "the header's start resizes: {case}, {off_line}");
+                assert_eq!(resized(end, off_line), Some(track), "the header's end resizes: {case}, {off_line}");
+                assert_eq!(resized(empty, off_line), None, "empty time resizes nothing: {case}, {off_line}");
+                assert_eq!(resized(clip, off_line), None, "a clip resizes nothing: {case}, {off_line}");
+            }
+        }
+    }
+}
+
+/// How far inside an end of the headers a press stands.
+const HEADER_INSET: f32 = 3.0;
 
 /// The distance a height edge is dragged in the resize trial.
 const RESIZE_TRAVEL: f32 = 10.0;

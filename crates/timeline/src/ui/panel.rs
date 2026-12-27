@@ -107,8 +107,8 @@ pub enum TimelineEdit {
         /// The new label, or `None` to clear it.
         label: Option<MarkerColor>,
     },
-    /// A row's edge dragged, or a double click on its header: the new height in points, within the least and most
-    /// of the track sizes, as one gesture (Esc cancels).
+    /// A row's edge dragged at its header, or a double click on the header: the new height in points, within the
+    /// least and most of the track sizes, as one gesture (Esc cancels).
     #[non_exhaustive]
     TrackHeight {
         /// The track that is resized.
@@ -284,10 +284,10 @@ pub struct TimelineToolbar {
 /// their clips' content through [`content`](Self::content), and an app may paint the transitions itself through
 /// [`transition_content`](Self::transition_content).
 ///
-/// Input: the wheel, the pinch and the keys of [`TimelineView`]; the colour strip of a header opens the label menu; the
-/// Menu key and Shift+F10 report [`TimelineEdit::ContextMenu`] for the selection's last clip, else the first targeted
-/// track. AccessKit: the time area is a `Group` named by [`TimelineWords::panel`], each track a `Row`, each height edge a
-/// `Splitter`.
+/// Input: the wheel, the pinch and the keys of [`TimelineView`]; a track's height is dragged at the edge of its header,
+/// not over its lane; the colour strip of a header opens the label menu; the Menu key and Shift+F10 report
+/// [`TimelineEdit::ContextMenu`] for the selection's last clip, else the first targeted track. AccessKit: the time area
+/// is a `Group` named by [`TimelineWords::panel`], each track a `Row`, each height edge a `Splitter`.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern, Props)]
 #[pattern(probe(Timeline<'static, stories::Sequence>))]

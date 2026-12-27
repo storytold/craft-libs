@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: a track height is dragged at its header
+
+- A row's height edge is grabbed at the track's header only. It reached across the lane, so a press on a clip or on
+  empty time close to the line between two tracks started a height drag. Over the lane the press now goes to the lane.
+  This changes what a drag does in every app that shows `Timeline` or `TrackStack` rows.
+
 ### craft-suite-account, craft-atomic: a lock file is not opened through a link
 
 - A symbolic link in place of a lock file is refused, so the file it names is neither opened nor created. The account
