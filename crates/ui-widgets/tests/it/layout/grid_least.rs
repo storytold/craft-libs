@@ -108,35 +108,40 @@ fn a_grid_whose_columns_do_not_fit_at_their_least_stacks_them() {
 }
 
 /// Two fill columns with a declared least stand beside each other where both leasts and the gap fit the room, and stack
-/// where they do not, though the fields in them would take less. Regression: the grid measured the fields alone, kept
-/// both columns at their declared least and ran the second field past the room.
+/// where they do not, though the fields in them would take less: fields that fill their columns, which narrow when the
+/// grid asks for their least, and fields of their own width, which fit their shares. Regression: the grid counted the
+/// fields alone, kept both columns at their declared least and ran the second one past the room.
 #[trial]
 fn fill_columns_whose_declared_leasts_do_not_fit_stack() {
     const LEAST: f32 = 170.0;
     const PAIR: &[ColumnWidth] = &[ColumnWidth::fill_at_least(1.0, LEAST), ColumnWidth::fill_at_least(1.0, LEAST)];
-    let fields = |room: f32, fill: bool| {
+    let fields = |room: f32, fill_grid: bool, fill_fields: bool| {
         let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
         let _ = in_room(room, |ui| {
             let grid = Grid::new(PAIR);
-            let grid = if fill { grid.fill_width() } else { grid };
+            let grid = if fill_grid { grid.fill_width() } else { grid };
             grid.show(ui, |ui, _| {
-                let number = NumberField::new("Size", Bind::given(Some(10.0))).sizing(Sizing::FillWidth).show(ui).response.rect;
-                let text = TextField::new("Name", Bind::given(String::new())).sizing(Sizing::FillWidth).show(ui).response.rect;
-                seen.set((number, text));
+                let field = |ui: &mut Ui, name: &'static str| {
+                    let field = NumberField::new(name, Bind::given(Some(10.0)));
+                    let field = if fill_fields { field.sizing(Sizing::FillWidth) } else { field };
+                    field.show(ui).response.rect
+                };
+                seen.set((field(ui, "Width"), field(ui, "Height")));
             });
         });
         seen.get()
     };
-    for fill in [false, true] {
+    for (fill_grid, fill_fields) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("grid fills {fill_grid}, fields fill {fill_fields}");
         // The two leasts alone fill this room but for a point, less than the gap between the columns.
         let room = 2.0 * LEAST + 1.0;
-        let (number, text) = fields(room, fill);
-        assert!(text.top() >= number.bottom() - SNAP, "fill {fill}: the text field goes under the number field: {number:?} {text:?}");
-        assert!(number.right() <= room + SNAP && text.right() <= room + SNAP, "fill {fill}: no field runs past the room: {number:?} {text:?}");
+        let (first, second) = fields(room, fill_grid, fill_fields);
+        assert!(second.top() >= first.bottom() - SNAP, "{what}: the second field goes under the first: {first:?} {second:?}");
+        assert!(first.right() <= room + SNAP && second.right() <= room + SNAP, "{what}: no field runs past the room: {first:?} {second:?}");
         let room = 2.5 * LEAST;
-        let (number, text) = fields(room, fill);
-        assert!(text.top() < number.bottom() && text.left() >= number.right() - SNAP, "fill {fill}: the fields share a line: {number:?} {text:?}");
-        assert!(text.right() <= room + SNAP, "fill {fill}: both fit the wider room: {text:?}");
+        let (first, second) = fields(room, fill_grid, fill_fields);
+        assert!(second.top() < first.bottom() && second.left() >= first.right() - SNAP, "{what}: they share a line: {first:?} {second:?}");
+        assert!(second.right() <= room + SNAP, "{what}: both fit the wider room: {second:?}");
     }
 }
 
@@ -159,7 +164,8 @@ fn a_content_sized_grid_is_as_wide_as_its_last_columns_declared_width() {
                         let mut field = Rect::NOTHING;
                         let grid = Grid::new(columns).show(ui, |ui, _| {
                             Text::new("X").show(ui);
-                            field = NumberField::new("X", Bind::given(Some(10.0))).sizing(Sizing::FillWidth).show(ui).response.rect;
+                            // Narrower than its column, whose start edge it stands at.
+                            field = NumberField::new("X", Bind::given(Some(10.0))).show(ui).response.rect;
                             Text::new(WORD).show(ui);
                         });
                         seen.set((field, grid.output.rect));
@@ -167,9 +173,8 @@ fn a_content_sized_grid_is_as_wide_as_its_last_columns_declared_width() {
                 );
             });
             let (field, grid) = seen.get();
-            assert!(field.width() >= WIDTH - SNAP, "{columns:?}, {direction:?}: the field fills its column: {field:?}");
-            let inside = field.left() >= grid.left() - SNAP && field.right() <= grid.right() + SNAP;
-            assert!(inside, "{columns:?}, {direction:?}: the column ends inside the grid: {field:?} {grid:?}");
+            let room = if direction == Direction::Rtl { field.right() - grid.left() } else { grid.right() - field.left() };
+            assert!(room >= WIDTH - SNAP, "{columns:?}, {direction:?}: the last column ends inside the grid: {field:?} {grid:?}");
         }
     }
 }
