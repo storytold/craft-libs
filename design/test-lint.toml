@@ -9,12 +9,6 @@
 ["crates/draw/tests/it/paint_bar.rs"]
 "test/thread-jobs" = 1
 
-["crates/ipc/tests/it/connection_limits.rs"]
-"test/sleep" = 4
-
-["crates/ipc/tests/it/protocol.rs"]
-"test/sleep" = 1
-
 ["crates/platform/src/clipboard/offer/tests.rs"]
 "test/sleep" = 1
 

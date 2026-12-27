@@ -412,6 +412,10 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         steps::scrub_by_label(self.comp, self.cx);
     }
 
+    fn expand_clicks(&mut self) {
+        steps::expand_clicks(self.comp, self.cx.core);
+    }
+
     fn update(&mut self) {
         self.comp.update(self.cx);
     }
@@ -474,6 +478,10 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
 
     fn tooltip_anchor(&self) -> Option<Rect> {
         self.comp.tooltip_anchor(self.cx)
+    }
+
+    fn flips_on_activation(&self) -> bool {
+        self.comp.flips_on_activation(self.cx, self.cx.core.active_now())
     }
 
     fn activated(&self) -> bool {
@@ -1094,6 +1102,7 @@ pub(crate) fn member_show<C: Show>(
     core.member_of = Some(node.owner);
     core.node = node.reported;
     core.intents = crate::runtime::keys::intents_of(&ctx, Some(id), rtl);
+    steps::expand_clicks(&item, &mut core);
     let mut cx = Cx::<C> {
         core: &mut core,
         style: &style,

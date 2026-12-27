@@ -102,6 +102,9 @@ struct Tables<'a> {
     /// Missing entries are not reported as damage: a page is read only to judge its instructions
     /// ([`page_reads`]).
     quiet: bool,
+    /// Points stay where the file's coordinates put them, also on a page centered on the
+    /// drawing's bounds.
+    uncentered: bool,
 }
 
 /// The drawing in `bytes` (R53 to R63). When the chunks that only a recovery after stray bytes
@@ -109,10 +112,10 @@ struct Tables<'a> {
 /// warning for limits.
 pub(crate) fn drawing(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
     let fresh = budget.clone();
-    match read_drawing(bytes, budget, true) {
+    match read_drawing(bytes, budget, true, false) {
         Err(Error::Limit(_)) => {
             *budget = fresh;
-            let mut d = read_drawing(bytes, budget, false)?;
+            let mut d = read_drawing(bytes, budget, false, false)?;
             push(&mut d.warnings, Warning::TooDeep);
             Ok(d)
         }
@@ -120,14 +123,22 @@ pub(crate) fn drawing(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Erro
     }
 }
 
+/// The drawing of a vector pattern (R107), as [`drawing`] reads it but with one page, the first,
+/// with its points where the file's own coordinates put them, from which the fill's record measures,
+/// and without the second read: a `.cdr` file may hold many patterns, and what each takes of
+/// `budget` stays taken.
+pub(crate) fn pattern(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
+    read_drawing(bytes, budget, true, true)
+}
+
 /// The drawing as the reader reads it when it resumes after stray bytes only at the first chunk
 /// id found, never at a page inside that chunk (R53).
 #[cfg(any(test, feature = "synth"))]
 pub(crate) fn drawing_without_recovery(bytes: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
-    read_drawing(bytes, budget, false)
+    read_drawing(bytes, budget, false, false)
 }
 
-fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool) -> Result<Drawing, Error> {
+fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool) -> Result<Drawing, Error> {
     if !is_cmx(bytes) {
         return Err(Error::NotCmx);
     }
@@ -135,8 +146,12 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool) -> Result<Draw
         return Err(Error::Unsupported("big-endian CMX files"));
     }
     let mut warn = Vec::new();
-    let chunks = chunks(bytes, budget, &mut warn, recover)?;
-    let cont = first_of(&chunks, b"cont").map(|c| c.body).ok_or(Error::Damaged("CMX header"))?;
+    let (chunks, too_deep) = chunks(bytes, budget, &mut warn, recover, pattern)?;
+    let cont = match first_of(&chunks, b"cont") {
+        Some(c) => c.body,
+        None if too_deep.header => return Err(Error::Limit("header of a pattern")),
+        None => return Err(Error::Damaged("CMX header")),
+    };
     match cont.get(52) {
         Some(b'4') => {}
         Some(b'2') => return Err(Error::Unsupported("CMX files with 16-bit coordinates")),
@@ -144,19 +159,38 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool) -> Result<Draw
     }
     let meters = Rd::at(cont, 64).f64().filter(|m| *m > 0.0 && *m <= 1.0).unwrap_or(DEFAULT_UNIT);
     let unit = meters / 0.0254 * 72.0;
-    let tables = Tables::read(&chunks, unit, budget, &mut warn)?;
+    let tables = Tables { uncentered: pattern, ..Tables::read(&chunks, unit, budget, &mut warn)? };
     // The pages read without the recovery go first, so that recovered pages spend only what the
-    // limits leave after them; the pages keep the order of the file.
-    let mut pages = Vec::new();
-    for c in chunks.iter().filter(|c| c.id == *b"page" && !c.recovered) {
-        pages.push((c.start, PageRead::new(&tables, unit, budget, &mut warn).read(c)?));
+    // limits leave after them; the pages keep the order of the file. A pattern shows its first page
+    // alone, and of the ones after it only the chunks count toward the limits, not what they hold.
+    let mut order: Vec<&Chunk> = chunks.iter().filter(|c| c.id == *b"page").collect();
+    if !pattern {
+        order.sort_by_key(|c| c.recovered);
     }
-    for c in chunks.iter().filter(|c| c.id == *b"page" && c.recovered) {
+    let mut pages = Vec::new();
+    for c in order {
+        if pattern && !pages.is_empty() {
+            break;
+        }
+        if pattern && too_deep.page.is_some_and(|at| at < c.start) {
+            // The first page lies in a list past the depth limit, so this one is not the first.
+            return Err(Error::Limit("first page of a pattern"));
+        }
+        if !c.recovered {
+            pages.push((c.start, PageRead::new(&tables, unit, budget, &mut warn).read(c)?));
+            continue;
+        }
         // A recovered page is judged however much the recoveries spent. One that a limit stops,
         // or leaves without objects, is left out with the warning that says so; one the limits
-        // cut short is read as far as they allow, as the other pages are.
+        // cut short is read as far as they allow, as the other pages are. A pattern whose first page
+        // is left out at a limit is not read: a later page is not the one its tiles show. That page
+        // takes from the limits what it would take without the recovery.
         let read = match judgement(c, budget) {
             Ok((true, false, _)) => PageRead::new(&tables, unit, budget, &mut warn).read(c),
+            Ok((_, false, true)) | Err(Error::Limit(_)) if pattern => {
+                PageRead::new(&tables, unit, budget, &mut warn).read(c)?;
+                return Err(Error::Limit("first page of a pattern"));
+            }
             Ok((_, _, true)) | Err(Error::Limit(_)) => {
                 push(&mut warn, Warning::TooDeep);
                 continue;
@@ -165,24 +199,37 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool) -> Result<Draw
         };
         match read {
             Ok(page) => pages.push((c.start, page)),
-            Err(Error::Limit(_)) => push(&mut warn, Warning::TooDeep),
+            Err(Error::Limit(_)) if !pattern => push(&mut warn, Warning::TooDeep),
             Err(e) => return Err(e),
         }
+    }
+    if pattern && pages.is_empty() && too_deep.page.is_some() {
+        return Err(Error::Limit("first page of a pattern"));
     }
     pages.sort_by_key(|(start, _)| *start);
     let mut left_out = LeftOut::default();
     for (_, (_, on_page)) in &pages {
-        left_out.text += on_page.text;
-        left_out.bitmaps += on_page.bitmaps;
-        left_out.other += on_page.other;
+        left_out.add(on_page);
     }
     let pages = pages.into_iter().map(|(_, (page, _))| page).collect();
     Ok(Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: warn, left_out })
 }
 
+/// What the lists past the depth limit hold of a pattern's drawing.
+#[derive(Default)]
+struct TooDeep {
+    /// Where the first page starts, when no page that [`read_drawing`] takes comes before it: a
+    /// page after it is not the first of the file.
+    page: Option<usize>,
+    /// A header (R54), when none comes before it.
+    header: bool,
+}
+
 /// The chunks of the file in order, those inside `LIST` chunks in place (R53). With `recover`, the
 /// reader may resume after stray bytes at a page inside the first chunk id found ([`inner_page`]).
-fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover: bool) -> Result<Vec<Chunk<'a>>, Error> {
+/// For a `pattern`, also what lies past the depth limit: until the first page and a header are
+/// found, the lists there are walked by the same rules, and their chunks count toward the limits.
+fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover: bool, pattern: bool) -> Result<(Vec<Chunk<'a>>, TooDeep), Error> {
     let declared = u32_at(b, 4).and_then(|n| (n as usize).checked_add(8)).unwrap_or(b.len());
     if declared > b.len() {
         // The file was cut short of the size its header gives.
@@ -190,6 +237,10 @@ fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover
     }
     let end = declared.min(b.len());
     let mut out = Vec::new();
+    let mut too_deep = TooDeep::default();
+    // Whether lists past the depth limit are walked for the first page, and for a header.
+    let mut seeking = pattern;
+    let mut seeking_header = pattern;
     // Where the chunks start that only a recovery reads ([`rejoins`]).
     let mut extra = BTreeSet::new();
     // The work the recoveries may still spend ([`PROBE_FLOOR`]).
@@ -245,20 +296,46 @@ fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover
             if id == LIST {
                 if depth >= budget.limits.depth {
                     push(warn, Warning::TooDeep);
-                    pos = next;
-                    continue;
+                    if !seeking && !seeking_header {
+                        pos = next;
+                        continue;
+                    }
                 }
                 stack.push((next, end, depth, in_recovered));
                 stack.push((start + 4, stop, depth + 1, recovered));
                 break;
             }
+            let page = id == *b"page";
+            let header = id == *b"cont";
+            if depth > budget.limits.depth {
+                // Nothing here is read; only whether a page or a header lies here matters.
+                if page && seeking {
+                    seeking = false;
+                    too_deep.page = Some(start);
+                }
+                if header && seeking_header {
+                    seeking_header = false;
+                    too_deep.header = true;
+                }
+                if !seeking && !seeking_header {
+                    break;
+                }
+                pos = next;
+                continue;
+            }
             if let Some(body) = b.get(start..stop) {
-                out.push(Chunk { id, body, start, recovered });
+                let chunk = Chunk { id, body, start, recovered };
+                // A recovered page that would be passed over is not the first one ([`read_drawing`]).
+                if page && seeking {
+                    seeking = recovered && !matches!(judgement(&chunk, budget), Ok((true, false, _) | (_, false, true)) | Err(Error::Limit(_)));
+                }
+                seeking_header &= !header;
+                out.push(chunk);
             }
             pos = next;
         }
     }
-    Ok(out)
+    Ok((out, too_deep))
 }
 
 /// Is `t` a chunk id: an ASCII letter, then three ASCII letters, digits or spaces (R53)?
@@ -892,7 +969,9 @@ impl<'t, 'b> PageRead<'t, 'b> {
         let (w, h) = ((rt - l).abs(), (t - b).abs());
         if w > 0.0 && h > 0.0 {
             self.size = Some((w, h));
-            self.center = ((l + rt) / 2.0, (t + b) / 2.0);
+            if !self.tables.uncentered {
+                self.center = ((l + rt) / 2.0, (t + b) / 2.0);
+            }
         }
     }
 
