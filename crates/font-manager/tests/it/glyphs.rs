@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use craft_font_manager::glyphs::{CellInfo, GlyphCell, GlyphFont, GlyphSource, GlyphsPanel, GlyphsPanelSettings, RecentGlyph};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, Room, trial};
 use egui::{ColorImage, Event, Key, Modifiers};
@@ -180,11 +181,11 @@ fn a_double_click_without_a_place_to_insert_only_makes_the_glyph_recent() {
     assert_eq!(*activated, None, "the host is asked to insert nothing");
 }
 
-/// The corner action of the grid's first cell, which the keyboard moves to from the cell `label`.
+/// The corner action of the grid's first cell, which the keyboard moves to from the cell `label`. The pointer stays there.
 fn corner_action(fx: &mut Fixture, label: &str) -> craft_ui::testing::Target {
     let cell = fx.by_label(label).expect("a cell of the grid");
     fx.click(&cell).key(Key::Home, Modifiers::NONE).settle();
-    fx.by_label("Show Alternates").expect("the corner action shows with keyboard focus on the cell")
+    fx.by_label("Show Alternates").expect("the corner action shows on the cell the keys selected")
 }
 
 #[trial]
@@ -208,7 +209,7 @@ fn a_double_click_on_the_middle_of_a_cell_with_alternates_inserts_it() {
 fn a_corner_pick_reports_the_cell_and_the_glyph() {
     let (mut fx, seen) = rig();
     let action = corner_action(&mut fx, &name('ā'));
-    fx.click(&action);
+    fx.access(AccessActionKind::Click, &action);
     fx.settle();
     assert!(visible(&fx, 'Ⓑ'), "the corner action opens the popup of alternates");
     assert!(seen.borrow().picks.is_empty(), "opening the popup picks nothing");
@@ -400,9 +401,9 @@ fn an_open_menu_does_not_report_a_glyph_id_after_the_source_replaces_the_face() 
 #[trial]
 fn glyphs_panel_alternates() {
     let (mut fx, _seen) = rig();
-    assert!(fx.by_label("Show Alternates").is_none(), "the corner action stays hidden without keyboard focus");
+    assert!(fx.by_label("Show Alternates").is_none(), "the corner action stays hidden while no cell is selected");
     let action = corner_action(&mut fx, &name('ā'));
-    fx.click(&action);
+    fx.access(AccessActionKind::Click, &action);
     fx.settle();
     for alternate in ['Ⓐ', 'Ⓑ', 'Ⓒ'] {
         assert!(visible(&fx, alternate), "the popup lists every alternate of the cell");
@@ -696,9 +697,11 @@ fn a_recent_glyphs_menu_and_alternates_name_its_own_font() {
     let named = |target: &craft_ui::testing::Target| fx.tree().name_of(target.node) == Some(label.as_str());
     let cell = fx.by_role(role).into_iter().rfind(named).expect("the grid's cell");
 
-    fx.click(&cell).key(Key::Home, Modifiers::NONE).settle();
-    let action = fx.by_label("Show Alternates").expect("the corner action");
-    fx.click(&action).settle();
+    fx.click(&cell).settle();
+    assert!(fx.by_label("Show Alternates").is_none(), "no corner action under the pointer");
+    fx.frame(vec![Event::PointerMoved(egui::Pos2::ZERO)]).settle();
+    let action = fx.by_label("Show Alternates").expect("the corner action of the selected cell");
+    fx.access(AccessActionKind::Click, &action).settle();
     let second = fx.by_label(&name('Ⓑ')).expect("the second alternate");
     fx.click(&second).settle();
     assert_eq!(*picks.borrow(), [(GlyphCell::Char('Ⓑ'), Some(bold.clone()), true)], "the alternate is picked in the glyph's own font");
