@@ -1261,14 +1261,25 @@ fn read_notes(imp: &mut Imp, part: &Part, root: &El) -> TextBody {
     if t.is_empty() { TextBody::default() } else { t }
 }
 
-/// The shape a comment's drawing-element anchor names (`ac:deMkLst`, MS-PPTX §2.16). The
-/// moniker's `id` is a file shape id, mapped to the model's with the slide's ids. Any other
+/// The drawing-element monikers MS-ODRAWXML allows as the last moniker of `ac:deMkLst`.
+const DRAWING_MONIKERS: [&str; 6] = ["spMk", "grpSpMk", "graphicFrameMk", "cxnSpMk", "picMk", "inkMk"];
+
+/// Is `prefix` bound to the `ac` namespace where the nearest declaration in `scopes` (innermost
+/// first) puts it?
+fn bound_to_ac(prefix: &str, scopes: &[&El]) -> bool {
+    scopes.iter().find_map(|s| s.ns_decls().find(|(p, _)| *p == prefix)).is_some_and(|(_, uri)| uri == crate::write::NS_AC)
+}
+
+/// The shape a comment's drawing-element anchor names (`ac:deMkLst`, MS-PPTX §2.16). The flat
+/// moniker list is a slide-base chain (`pc:docMk`, `pc:sldMk`) then one drawing-element moniker,
+/// which is the last direct child. Only a moniker in the `ac` namespace with a drawing-element
+/// local name counts, so a `pc:` moniker whose attributes collide with a shape id is never the
+/// target. Its `id` is a file shape id, mapped to the model's with the slide's ids. Any other
 /// anchor, or an id the slide does not have, gives `None`: the comment stays, unattached.
-fn anchored_shape(e: &El, shapes: &HashMap<u32, ShapeId>) -> Option<ShapeId> {
-    e.child(Local("deMkLst"))?
-        .descendants()
-        .filter(|m| m.local().ends_with("Mk"))
-        .find_map(|m| m.attr_local("id").and_then(value::to_u32_lossy).and_then(|i| shapes.get(&i).copied()))
+fn anchored_shape(e: &El, root: &El, shapes: &HashMap<u32, ShapeId>) -> Option<ShapeId> {
+    let list = e.child(Local("deMkLst"))?;
+    let target = list.elements().filter(|m| DRAWING_MONIKERS.contains(&m.local()) && bound_to_ac(m.prefix(), &[*m, list, e, root])).last()?;
+    target.attr_local("id").and_then(value::to_u32_lossy).and_then(|i| shapes.get(&i).copied())
 }
 
 fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool, shape_ids: &HashMap<u32, ShapeId>) -> Vec<Comment> {
@@ -1288,7 +1299,7 @@ fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool, shape_ids:
     }
     // Legacy positions are 1/8 pt; the modern part's p188:pos is an a:CT_Point2D in EMU.
     let scale = if modern { 12_700.0 } else { 8.0 };
-    fn one(e: &El, authors: &HashMap<String, (String, String)>, depth: usize, scale: f64, shapes: &HashMap<u32, ShapeId>) -> Comment {
+    fn one(e: &El, root: &El, authors: &HashMap<String, (String, String)>, depth: usize, scale: f64, shapes: &HashMap<u32, ShapeId>) -> Comment {
         let (author, initials) = e.attr_local("authorId").and_then(|a| authors.get(a).cloned()).unwrap_or_default();
         let text = if let Some(t) = e.child(Local("text")) {
             t.deep_text()
@@ -1300,7 +1311,7 @@ fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool, shape_ids:
         let pos = e.child(Local("pos"));
         let replies = if depth < 4 {
             e.child(Local("replyLst"))
-                .map(|l| l.children(Local("reply")).take(1000).map(|r| one(r, authors, depth + 1, scale, shapes)).collect())
+                .map(|l| l.children(Local("reply")).take(1000).map(|r| one(r, root, authors, depth + 1, scale, shapes)).collect())
                 .unwrap_or_default()
         } else {
             vec![]
@@ -1314,10 +1325,10 @@ fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool, shape_ids:
             y: pos.and_then(|p| p.attr_local("y").and_then(value::to_f64)).unwrap_or(0.0) / scale,
             resolved: e.attr_local("status") == Some("resolved"),
             replies,
-            shape: anchored_shape(e, shapes),
+            shape: anchored_shape(e, root, shapes),
         }
     }
-    root.children(Local("cm")).take(10_000).map(|c| one(c, &authors, 0, scale, shape_ids)).collect()
+    root.children(Local("cm")).take(10_000).map(|c| one(c, root, &authors, 0, scale, shape_ids)).collect()
 }
 
 fn read_show(sp: &El, shows: &HashMap<String, String>) -> ShowSettings {

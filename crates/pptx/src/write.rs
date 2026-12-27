@@ -28,6 +28,8 @@ pub(crate) const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compati
 pub(crate) const NS_P188: &str = "http://schemas.microsoft.com/office/powerpoint/2018/8/main";
 /// The drawing-element monikers a comment's `ac:deMkLst` anchor uses (MS-ODRAWXML).
 pub(crate) const NS_AC: &str = "http://schemas.microsoft.com/office/drawing/2013/main/command";
+/// The slide-base monikers (`pc:docMk`, `pc:sldMk`) a comment's `ac:deMkLst` anchor starts with (MS-PPTX).
+pub(crate) const NS_PC: &str = "http://schemas.microsoft.com/office/powerpoint/2013/main/command";
 pub(crate) const NS_P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
 pub(crate) const RT_MEDIA: &str = "http://schemas.microsoft.com/office/2007/relationships/media";
 pub(crate) const RT_MODEL3D: &str = "http://schemas.microsoft.com/office/2017/06/relationships/model3d";
@@ -719,7 +721,7 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str, comment_
             }
             let mname = format!("ppt/comments/modernComment{n_comments}.xml");
             let rid = so.rels.add(RT_COMMENTS_MODERN, &craft_opc::relative(&sname, &mname), false);
-            let anchors = shape_anchors(&s.shapes);
+            let anchors = shape_anchors(&s.shapes, slide_id(i));
             x.pkg.xml_part(&mname, CT_COMMENTS_MODERN, modern_comments_xml(&s.comments, &legacy_name, &anchors, &mut authors, &mut author_map));
             comment_rel = Some(rid);
         }
@@ -946,7 +948,13 @@ fn modern_comments_xml(
     author_map: &mut std::collections::HashMap<String, usize>,
 ) -> Vec<u8> {
     let mut w = Writer::document();
-    w.tag("p188:cmLst").attr("xmlns:p188", NS_P188).attr("xmlns:a", NS_A).attr("xmlns:r", NS_R).attr("xmlns:ac", NS_AC).open();
+    w.tag("p188:cmLst")
+        .attr("xmlns:p188", NS_P188)
+        .attr("xmlns:a", NS_A)
+        .attr("xmlns:r", NS_R)
+        .attr("xmlns:ac", NS_AC)
+        .attr("xmlns:pc", NS_PC)
+        .open();
     for (ti, c) in list.iter().take(10_000).enumerate() {
         modern_comment(&mut w, c, part, ti, anchors, authors, author_map);
     }
@@ -954,39 +962,45 @@ fn modern_comments_xml(
     w.into_bytes()
 }
 
-/// Where a comment's anchor points on its slide: the `cNvPr` id the slide part writes for the
-/// shape, and the moniker list and element that name its kind.
+/// The id a slide is written with in `p:sldIdLst` (and so in a comment's `pc:sldMk`): the slide's
+/// position in the file, from 256 as PowerPoint numbers them.
+fn slide_id(index: usize) -> usize {
+    256 + index
+}
+
+/// Where a comment's anchor points: the slide's written id, the `cNvPr` id the slide part writes
+/// for the shape, and the drawing-element moniker that names its kind.
 #[derive(Clone, Copy)]
 struct Moniker {
+    slide: usize,
     id: u32,
-    list: &'static str,
     elem: &'static str,
 }
 
 /// The anchor target of every shape on a slide, by model id. The ids are the ones `csld` writes,
 /// since both build their map from the same shapes with [`shapes::IdMap`].
-fn shape_anchors(shapes: &[Shape]) -> HashMap<ShapeId, Moniker> {
+fn shape_anchors(shapes: &[Shape], slide: usize) -> HashMap<ShapeId, Moniker> {
     let ids = shapes::IdMap::build(shapes);
     let mut out = HashMap::new();
     crate::walk(shapes, &mut |s, _| {
         if let Some(id) = ids.get(s.id) {
-            let (list, elem) = moniker_names(&s.kind);
-            out.entry(s.id).or_insert(Moniker { id, list, elem });
+            let elem = moniker_name(&s.kind);
+            out.entry(s.id).or_insert(Moniker { slide, id, elem });
         }
     });
     out
 }
 
-/// The moniker list and element for a shape, by the element the slide writes it as: a picture
+/// The drawing-element moniker for a shape, by the element the slide writes it as: a picture
 /// (and a media clip) is a `p:pic`, ink is written as a group, a table or chart as a graphic
 /// frame. Other kinds have no moniker of their own in MS-ODRAWXML and use the shape moniker.
-fn moniker_names(kind: &ShapeKind) -> (&'static str, &'static str) {
+fn moniker_name(kind: &ShapeKind) -> &'static str {
     match kind {
-        ShapeKind::Picture { .. } | ShapeKind::Media(_) => ("ac:picMkLst", "ac:picMk"),
-        ShapeKind::Group { .. } | ShapeKind::Ink { .. } => ("ac:grpSpMkLst", "ac:grpSpMk"),
-        ShapeKind::Connector { .. } => ("ac:cxnSpMkLst", "ac:cxnSpMk"),
-        ShapeKind::Table(_) | ShapeKind::Chart(_) => ("ac:graphicFrameMkLst", "ac:graphicFrameMk"),
-        ShapeKind::Shape | ShapeKind::Model3d { .. } | ShapeKind::Opaque { .. } => ("ac:spMkLst", "ac:spMk"),
+        ShapeKind::Picture { .. } | ShapeKind::Media(_) => "ac:picMk",
+        ShapeKind::Group { .. } | ShapeKind::Ink { .. } => "ac:grpSpMk",
+        ShapeKind::Connector { .. } => "ac:cxnSpMk",
+        ShapeKind::Table(_) | ShapeKind::Chart(_) => "ac:graphicFrameMk",
+        ShapeKind::Shape | ShapeKind::Model3d { .. } | ShapeKind::Opaque { .. } => "ac:spMk",
     }
 }
 
@@ -1013,10 +1027,12 @@ fn modern_comment(
     match c.shape.and_then(|sid| anchors.get(&sid)) {
         // The shape's drawing element, named by the id its `cNvPr` carries on the slide.
         Some(m) => {
+            // MS-ODRAWXML CT_DrawingElementMonikerList is flat: the slide-base chain (MS-PPTX
+            // SLIDEMONIKERLIST: a document moniker, then the slide moniker), then the drawing element.
             w.open("ac:deMkLst", &[]);
-            w.open(m.list, &[]);
+            w.tag("pc:docMk").empty();
+            w.tag("pc:sldMk").attr("sldId", m.slide).empty();
             w.tag(m.elem).attr("id", m.id).empty();
-            w.close();
             w.close();
         }
         // Unattached (or attached to a shape the slide no longer has): the anchor stays unknown.
@@ -1235,7 +1251,7 @@ fn presentation_xml(x: &mut Exp, o: &mut Out, masters: &[(u64, String)], notes: 
     if !slides.is_empty() {
         w.open("p:sldIdLst", &[]);
         for (i, rid) in slides.iter().enumerate() {
-            w.tag("p:sldId").attr("id", 256 + i).attr("r:id", rid).empty();
+            w.tag("p:sldId").attr("id", slide_id(i)).attr("r:id", rid).empty();
         }
         w.close();
     }
