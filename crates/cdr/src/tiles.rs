@@ -210,9 +210,14 @@ fn path_bounds(p: &Path, m: &Matrix, b: &mut Bounds) {
                     let (c1, c2, to) = (m.apply(c1), m.apply(c2), m.apply(to));
                     // Without its control points there is no telling where the curve turns back.
                     b.too_far |= [c1.x, c1.y, c2.x, c2.y].iter().any(|v| !v.is_finite());
-                    for t in turns([at.x, c1.x, c2.x, to.x]).into_iter().chain(turns([at.y, c1.y, c2.y, to.y])) {
+                    for t in turns([at.x, c1.x, c2.x, to.x]) {
                         if t > 0.0 && t < 1.0 {
-                            b.add(Pt { x: cubic(at.x, c1.x, c2.x, to.x, t), y: cubic(at.y, c1.y, c2.y, to.y, t) });
+                            b.add(Pt { x: cubic(at.x, c1.x, c2.x, to.x, t), y: at.y });
+                        }
+                    }
+                    for t in turns([at.y, c1.y, c2.y, to.y]) {
+                        if t > 0.0 && t < 1.0 {
+                            b.add(Pt { x: at.x, y: cubic(at.y, c1.y, c2.y, to.y, t) });
                         }
                     }
                     to
@@ -223,6 +228,7 @@ fn path_bounds(p: &Path, m: &Matrix, b: &mut Bounds) {
     }
 }
 
+/// The coordinate of a cubic at `t`.
 fn cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
     let u = 1.0 - t;
     u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3
