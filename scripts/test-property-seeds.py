@@ -19,6 +19,7 @@ no environment. A job that has to go without the seed takes a comment with the r
 import importlib.util
 import itertools
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -26,6 +27,9 @@ ROOT = Path(__file__).resolve().parent.parent
 NAME = "PROPTEST_RNG_SEED"
 MARKER = re.compile(r"\s*#\s*property-seed:\s*(.*?)\s*$")
 ALLOW = re.compile(r"allow\(.*\S.*\)")
+JOBS = re.compile(r"jobs:\s*(#.*)?$")
+JOB = re.compile(r"  [\w-]+:\s*(#.*)?$")
+JOB_KEY = re.compile(r"    (?:[\w-]+:(?:\s|$)|- )")
 SHARED = re.compile(r"^    uses:\s*[\"']?\S*/\.github/workflows/([\w-]+)\.ya?ml", re.M)
 # The shared workflows that take the variables of their job from `env`, that run tests without it, and that run none.
 GATE, RUNS_TESTS, RUNS_NONE = "gate", {"sonarcloud"}, {"house-rules"}
@@ -58,10 +62,19 @@ def fixed_seed():
     return str(int(found[0], 0))
 
 
+class UnknownScript(Exception):
+    """A script that a command names and the check cannot read."""
+
+
+def only_prints(words):
+    """Whether a command prints its words. The commands in a `$(..)` among them are read on their own."""
+    return words[:1] in (["echo"], ["printf"])
+
+
 def runs_tests(words):
     """Whether a command runs tests that can read the environment. One that only builds them counts too."""
     words = words[:words.index("--")] if "--" in words else words
-    if words[:1] in (["echo"], ["printf"]):
+    if only_prints(words):
         return False
     cargo = next((at for at, word in enumerate(words) if re.fullmatch(r"(?:.*[/\\])?cargo(?:\.exe)?", word)), None)
     if cargo is None or WASM in PROFILES.option_values(words, "--target"):
@@ -74,14 +87,17 @@ def runs_tests(words):
 
 
 def commands_run_tests(commands, scripts, seen=frozenset()):
-    """Whether a command runs tests, itself or in a script that it calls. `seen` holds the scripts around the commands."""
+    """Whether a command runs tests, itself or in a script that it calls. `seen` holds the scripts around the commands.
+    Raises UnknownScript for a script that `scripts` does not hold."""
     commands = list(commands)
     if any(map(runs_tests, commands)):
         return True
-    called = {name for words in commands for word, argument in zip(words, words[1:] + [""]) for name in SCRIPT.findall(word)
-              if name not in seen and argument not in QUERIES.get(name, ())}
-    return any(commands_run_tests((words for _, line in PROFILES.shell_lines(scripts.get(name, "").splitlines(), 1)
-                                   for words in PROFILES.simple_commands(line)), scripts, seen | {name}) for name in called)
+    called = {name for words in commands if not only_prints(words) for word, argument in zip(words, words[1:] + [""])
+              for name in SCRIPT.findall(word) if name not in seen and argument not in QUERIES.get(name, ())}
+    if unknown := sorted(called - scripts.keys()):
+        raise UnknownScript(unknown[0])
+    return any(commands_run_tests((words for _, line in PROFILES.shell_lines(scripts[name].splitlines(), 1)
+                                   for words in PROFILES.simple_commands(line)), scripts, seen | {name}) for name in sorted(called))
 
 
 def indented(lines, start):
@@ -95,10 +111,30 @@ def indented(lines, start):
 
 def jobs_of(lines):
     """(line number, lines) of each job."""
-    at = next((index for index, line in enumerate(lines) if re.match(r"jobs:\s*(#.*)?$", line)), len(lines))
+    at = next((index for index, line in enumerate(lines) if JOBS.match(line)), len(lines))
     for index in range(at + 1, len(lines)):
-        if re.match(r"  [\w-]+:\s*(#.*)?$", lines[index]):
+        if JOB.match(lines[index]):
             yield index + 1, indented(lines, index)
+
+
+def unreadable(lines):
+    """(line number, problem) of the first line of the jobs that this script cannot read, so that no job is left out
+    without a word: it finds the jobs, and the keys of a job, by their indentation of two and four spaces."""
+    at = next((index for index, line in enumerate(lines) if JOBS.match(line)), None)
+    if at is None:
+        return [(1, "scripts/test-property-seeds.py finds no line `jobs:`")]
+    # The indentation of the lines that can come next: a job, then its keys, then anything further in.
+    deepest = 2
+    for number, line in enumerate(lines[at + 1:], at + 2):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        column = len(line) - len(line.lstrip())
+        if column == 0:
+            break
+        if column > deepest or column < 4 and not JOB.match(line) or column == 4 and not JOB_KEY.match(line):
+            return [(number, "scripts/test-property-seeds.py reads a job as `  name:` and its keys as `    key:`; write this line so")]
+        deepest = 4 if column == 2 else float("inf")
+    return [(at + 1, "scripts/test-property-seeds.py finds no job")] if deepest == 2 else []
 
 
 def with_aliases(job, anchors):
@@ -154,7 +190,7 @@ def findings(text, seed, scripts):
     lines = text.splitlines()
     fixed = runs_for_changes(lines)
     anchors = {match["name"]: indented(lines, index) for index, line in enumerate(lines) if (match := ANCHOR.match(line))}
-    found = []
+    found = unreadable(lines)
     of_workflow = seeds(lines, "env:", ":")
     # The line numbers where the variable may stand.
     places = {at + 1 for at in of_workflow}
@@ -168,10 +204,17 @@ def findings(text, seed, scripts):
         whole = with_aliases(job, anchors)
         values = seeds(whole, key, sign) or ({} if shared else of_workflow)
         seeded = bool(values) and all(value == seed if fixed else value for value in values.values())
-        tests = job_runs_tests(whole, scripts)
+        unknown = None
+        try:
+            tests = job_runs_tests(whole, scripts)
+        except UnknownScript as script:
+            # It can run tests.
+            tests, unknown = True, script
         if tests:
             testing |= set(range(number, number + len(job)))
         problem = problem_of(shared[1] if shared else None, tests, seeded, seed if fixed else "a seed")
+        if problem and unknown:
+            problem = f"names {unknown}, which is no file here, so it is unknown whether the job runs tests; {problem}"
         markers = [(number + at, MARKER.match(line)[1]) for at, line in enumerate(job) if MARKER.match(line)]
         for at, marker in markers:
             if ALLOW.fullmatch(marker) is None:
@@ -188,6 +231,11 @@ def findings(text, seed, scripts):
     return sorted(found)
 
 
+def shell_scripts(root):
+    """The shell scripts in `scripts` and its folders, by their path from the root."""
+    return {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8") for path in (root / "scripts").rglob("*.sh")}
+
+
 class PropertySeeds(unittest.TestCase):
     SCRIPTS = {"scripts/tests.sh": "set -e\ncargo nextest run --archive-file tests.tar.zst\n", "scripts/build.sh": "cargo build\n",
                # They call each other.
@@ -202,7 +250,7 @@ class PropertySeeds(unittest.TestCase):
 
     def test_every_workflow_sets_the_seed(self):
         seed = fixed_seed()
-        scripts = {path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8") for path in (ROOT / "scripts").glob("*.sh")}
+        scripts = shell_scripts(ROOT)
         paths = sorted((ROOT / ".github/workflows").glob("*.y*ml"))
         self.assertTrue(paths)
         problems = [f"{path.relative_to(ROOT).as_posix()}:{number}: {problem}" for path in paths
@@ -225,6 +273,43 @@ class PropertySeeds(unittest.TestCase):
                         "cargo test -p craft-web-host --target wasm32-unknown-unknown"):
             with self.subTest(command):
                 self.assertEqual(self.lines(self.workflow(f"    steps:\n      - run: {command}\n")), [])
+
+    def test_a_printed_script_path_runs_nothing(self):
+        for command, expected in (("echo scripts/tests.sh", []), ("printf '%s' scripts/tests.sh", []), ("echo scripts/missing.sh", []),
+                                  ("echo \"$(bash scripts/tests.sh)\"", [4]), ("echo start; scripts/tests.sh", [4]),
+                                  ("timeout 60 bash scripts/tests.sh", [4]), ("source scripts/tests.sh", [4])):
+            with self.subTest(command):
+                self.assertEqual(self.lines(self.workflow(f"    steps:\n      - run: {command}\n")), expected)
+
+    def test_scripts_in_folders_are_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "scripts/ci").mkdir(parents=True)
+            (root / "scripts/ci/tests.sh").write_text("cargo test\n", encoding="utf-8")
+            (root / "scripts/build.sh").write_text("cargo build\n", encoding="utf-8")
+            scripts = shell_scripts(root)
+        self.assertEqual(scripts, {"scripts/ci/tests.sh": "cargo test\n", "scripts/build.sh": "cargo build\n"})
+        for script, expected in (("scripts/ci/tests.sh", [4]), ("scripts/build.sh", [])):
+            found = findings(self.workflow(f"    steps:\n      - run: bash {script}\n"), "7", scripts)
+            self.assertEqual([number for number, _ in found], expected, script)
+
+    def test_an_unknown_script_may_run_tests(self):
+        job = "    steps:\n      - run: bash scripts/ci/missing.sh\n"
+        (number, problem), = findings(self.workflow(job), "7", self.SCRIPTS)
+        self.assertEqual(number, 4)
+        self.assertIn("scripts/ci/missing.sh, which is no file here", problem)
+        self.assertEqual(self.lines(self.workflow(job, env=f"env:\n  {NAME}: \"7\"\n")), [])
+        self.assertEqual(self.lines(self.workflow("    # property-seed: allow(it only builds)\n" + job)), [])
+
+    def test_a_job_written_another_way_is_no_silent_skip(self):
+        step = "- run: cargo build\n"
+        for jobs, expected in ((f"jobs:\n  a:\n    steps:\n      {step}", []), (f"jobs: # all\n\n  # one\n  a: # it\n    steps:\n    {step}", []),
+                               (f"jobs:\n    a:\n        steps:\n            {step}", [4]), (f"jobs:\n  \"a\":\n    steps:\n      {step}", [4]),
+                               (f"jobs:\n  a:\n      steps:\n        {step}", [5]), (f"jobs:\n  a:\n    \"steps\":\n      {step}", [5]),
+                               ("jobs:\n  a: {steps: [{run: cargo test}]}\n", [4]), ("jobs: {a: {steps: [{run: cargo test}]}}\n", [1]),
+                               (f"jobs:\n  a:\n    steps:\n      {step}  \"b\":\n    steps:\n      {step}", [7]), ("jobs:\n", [3])):
+            with self.subTest(jobs):
+                self.assertEqual(self.lines(f"on:\n  push:\n{jobs}"), expected)
 
     def test_a_script_that_only_prints_its_selection_needs_none(self):
         script = "scripts/ci-workspace-tests.sh"

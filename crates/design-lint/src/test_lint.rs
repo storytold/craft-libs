@@ -407,10 +407,12 @@ impl FileScan {
             wheel_focus: ["wheel", "MouseWheel", "trackpad"].iter().any(|word| src.contains(word)).then(|| WheelFocus::of(tree)),
         };
         walk.visit_file(tree);
-        let Walk { mut findings, silent, functions, bodies, window_uses, wheel_focus, .. } = walk;
+        let Walk { mut findings, silent, mut functions, bodies, window_uses, wheel_focus, .. } = walk;
         findings.extend(window_uses.iter().flat_map(|uses| window_os::check(uses)));
         findings.extend(wheel_focus.into_iter().flat_map(WheelFocus::findings));
-        findings.extend(random_seed::check(src, tree, test > 0));
+        let (random, properties) = random_seed::check(src, tree, test > 0);
+        findings.extend(random);
+        functions.extend(properties);
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
         Self { path: path.to_owned(), findings, silent, markers, functions, bodies }
     }

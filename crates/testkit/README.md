@@ -640,7 +640,8 @@ reads proptest's own variables:
 
 A suite under `prop::config` repeats the same cases on every run. To run it with other cases, set
 `PROPTEST_RNG_SEED` to another number, as the nightly run does. CI sets the variable to `prop::SEED` for every other
-property test ([docs/development.md](../../docs/development.md), "Property tests"). No file under `proptest-regressions/` is read
+property test, except in `vector-kernel.yml` and the SonarCloud run, which leave it unset
+([docs/development.md](../../docs/development.md), "Property tests"). No file under `proptest-regressions/` is read
 or written, so a minimal failure found with other seeds or counts is kept as a named regression test
 in the suite.
 

@@ -65,3 +65,72 @@ fn a_generator_of_the_system_with_a_reason() {
 fn a_function_of_the_name_that_another_test_imports() {
     assert_eq!(key_number(), 7);
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig { rng_seed: RngSeed::Fixed(0x5eed_9a7f), ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_config_with_a_number_and_a_runner_inside(v in 0..9) {
+        prop_assert!(TestRunner::new(ProptestConfig::with_cases(v)).run(&(0..9), |v| check(v)).is_ok());
+    }
+
+    /// The marker covers the whole property.
+    // test/random-seed: allow(the property holds for every key)
+    #[test]
+    fn a_marker_above_the_attribute(v in 0..9) {
+        let key: u8 = rand::random();
+        prop_assert!(accepts(v, key));
+    }
+
+    #[test]
+    // test/random-seed: allow(the property holds for every key)
+    fn a_marker_above_the_name(v in 0..9) {
+        prop_assert!(accepts(v, rand::random()));
+    }
+
+    #[test]
+    fn a_marker_above_the_statement(v in 0..9) {
+        // test/random-seed: allow(the property holds for every key)
+        let key: u8 = rand::random();
+        prop_assert!(accepts(v, key));
+    }
+}
+
+mod outer {
+    pub use rand::random;
+    pub use rand::*;
+
+    mod without_the_import {
+        fn random() -> u8 {
+            7
+        }
+
+        #[test]
+        fn a_function_of_the_module() {
+            assert_eq!(random(), 7);
+        }
+    }
+
+    mod with_a_function_of_its_own {
+        use super::*;
+
+        fn random() -> u8 {
+            7
+        }
+
+        #[test]
+        fn a_function_that_hides_the_import() {
+            assert_eq!(random(), 7);
+        }
+    }
+
+    mod with_another_import {
+        use super::*;
+        use crate::numbers::random;
+
+        #[test]
+        fn an_import_that_hides_the_outer_one() {
+            assert_eq!(random(), 7);
+        }
+    }
+}
