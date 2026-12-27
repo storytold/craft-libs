@@ -10,7 +10,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   with one small gap in its outline runs round the whole outline and closing it bridges only the gap. Before, a chain
   begun elsewhere stopped at the gap and closing it could cut across the shape, leaving part of the fill missing, and
   the leftover piece counted as a second gap; the gap count for such an outline is now one, and open outlines chain
-  before closed ones, so loop order changes where an outline is open. Closed outlines are unchanged.
+  before closed ones, so loop order changes where an outline is open. A chain that reaches a vertex where an open
+  outline ends stops there, so a closed loop sharing that vertex stays a separate loop. Closed outlines are unchanged.
 
 ### craft-cdr: opt-in reading of blend chains
 

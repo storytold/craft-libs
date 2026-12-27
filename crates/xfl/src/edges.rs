@@ -217,8 +217,9 @@ pub fn collect_fill_segments(edges: &[Edge]) -> BTreeMap<u32, Vec<Segment>> {
 /// Chains start on the gap side first. `unmatched` counts, for each vertex, the non-degenerate
 /// segments leaving it minus those arriving at it. A vertex above zero is where an open outline
 /// starts. The first pass starts chains only from segments leaving such a vertex, so a walk runs
-/// round the outline and stops at the gap, and closing bridges only the gap. The second pass
-/// starts a chain from any unused segment. A chain that stays open uses up one from its start
+/// round the outline and stops at the gap, and closing bridges only the gap. A first-pass walk also
+/// stops at any vertex more segments arrive at than leave, so it cannot absorb a closed loop that
+/// shares that vertex. The second pass starts a chain from any unused segment. A chain that stays open uses up one from its start
 /// vertex, so that vertex's count goes down by one. An outline with more than one gap is still chained piece by
 /// piece, so closing each piece can still cut across the shape.
 pub fn fill_region_loops(segments: &[Segment]) -> (Vec<Vec<Segment>>, usize) {
@@ -253,6 +254,11 @@ pub fn fill_region_loops(segments: &[Segment]) -> (Vec<Vec<Segment>>, usize) {
                 chain.push(s);
                 if key(s.to) == key(start.from) {
                     closed = true;
+                    break;
+                }
+                // A vertex more segments arrive at than leave is where an open outline ends. A gap
+                // chain stops there, so closed loops that share the vertex are left for the second pass.
+                if gaps_first && unmatched.get(&key(s.to)).copied().unwrap_or(0) < 0 {
                     break;
                 }
                 let next = by_start.get_mut(&key(s.to)).and_then(|(list, head)| {
@@ -451,6 +457,9 @@ mod tests {
                         closed = true;
                         break;
                     }
+                    if gaps_first && unmatched.get(&key(segments[at].to)).copied().unwrap_or(0) < 0 {
+                        break;
+                    }
                     let next = by_start.get(&key(segments[at].to)).and_then(|v| v.iter().copied().find(|&j| !used[j]));
                     match next {
                         Some(j) => at = j,
@@ -589,6 +598,23 @@ mod tests {
         b_loop.extend(b.iter().copied());
         assert_eq!(loops, vec![a_loop, b_loop]);
         assert_eq!(fill_region_loops(&segs), loops_scan(&segs));
+    }
+
+    /// A closed triangle whose corner B is also where an open chain S→B ends. The open chain must
+    /// stop at B rather than walk into the triangle, so the triangle stays one closed loop and the
+    /// chain stays one gap.
+    #[test]
+    fn an_open_chain_does_not_absorb_a_closed_loop_at_its_end() {
+        let (a, b, c, s) = (pt((0.0, 0.0)), pt((10.0, 0.0)), pt((0.0, 10.0)), pt((20.0, 0.0)));
+        let ab = Segment { from: a, control: None, to: b };
+        let bc = Segment { from: b, control: None, to: c };
+        let ca = Segment { from: c, control: None, to: a };
+        let sb = Segment { from: s, control: None, to: b };
+        let (loops, gaps) = fill_region_loops(&[ab, bc, ca, sb]);
+        assert_eq!(gaps, 1, "only the open chain is a gap");
+        assert_eq!(loops.len(), 2, "the chain and the triangle are separate loops");
+        assert!(loops.contains(&vec![sb]), "the open chain is not joined to the triangle");
+        assert!(loops.iter().any(|l| l.len() == 3 && [ab, bc, ca].iter().all(|s| l.contains(s))), "the triangle is closed alone");
     }
 
     /// Ends that round equal are not enough to drop a segment: the control point gives the curve
