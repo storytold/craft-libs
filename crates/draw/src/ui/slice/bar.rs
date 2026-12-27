@@ -1,7 +1,9 @@
 //! [`SliceBar`]: the members the Slice tools add to the app's options `Bar`.
 
+use super::tool::fixed_size_pixels;
 use super::{SliceCommand, SliceMode, SliceToolSettings, SliceToolWords, SliceWords};
 use craft_behavior::PixelSize;
+use craft_behavior::geometry::Constraint;
 use craft_ui::bars::{BarItem, BarItems, ConstraintFields, ItemDisplay};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _};
@@ -43,7 +45,9 @@ impl Outcome for SliceBarOutput {
 /// The members a Slice tool adds to the options bar.
 ///
 /// - Slice: the Style, Width, swap and Height cells ([`ConstraintFields`]) over [`SliceToolSettings::style`], a rule,
-///   Slices From Guides. Fixed Size shows in the units of [`size_units`](Self::size_units).
+///   Slices From Guides. Fixed Size shows in the units of [`size_units`](Self::size_units). In pixels it holds whole
+///   pixels: a fraction of a pixel is dropped (a typed 2.5 px is 2 px), also from the settings the bar was given. In
+///   another unit it holds the exact length, and [`SliceTool`](super::SliceTool) drops the fraction when it draws.
 /// - Select: Promote, Divide…, Delete, a rule, the Hide Auto Slices check box, a rule, Slice Options….
 /// - The buttons are the commands of [`SliceCommand`]: the app gates them with [`SliceCommand::enabled`] as command
 ///   state, and takes them when they run.
@@ -88,15 +92,27 @@ impl<'a> SliceBar<'a> {
         let mut unit_picked = None;
         let response = match mode {
             SliceMode::Slice => {
-                let before = settings.style;
+                // A slice is whole pixels, so Fixed Size in pixels holds what the tool draws and the fields show it: a
+                // typed 2.5 is 2. A value that only loses its fraction is no change, so the settings the bar was given
+                // lose theirs before the fields read them. In another unit the settings keep the exact length, so
+                // the field is given back the value it proposed while it is typed in or scrubbed; the tool drops
+                // the fraction when it draws. An edit that also switches to another unit ("0.1 in" typed in a pixel
+                // field) is a length in that unit, so it keeps its fraction too.
+                let pixels = size_units.is_none_or(|units| units.unit == UnitKind::Pixels);
+                let whole = |style: Constraint, pixels: bool| match style {
+                    Constraint::Size(w, h) if pixels => Constraint::Size(fixed_size_pixels(w), fixed_size_pixels(h)),
+                    other => other,
+                };
+                let before = whole(settings.style, pixels);
                 let mut style = before;
                 let mut fields = ConstraintFields::new(Bind::bound(&mut style));
                 if let Some(SizeUnits { unit, units, pixels_per_inch, document }) = size_units {
                     fields = fields.size_units(unit, units, pixels_per_inch, document);
                 }
                 let shown = fields.show(ui);
-                settings_changed = shown.changed;
                 unit_picked = shown.unit_picked;
+                let style = whole(style, pixels && unit_picked.is_none_or(|unit| unit == UnitKind::Pixels));
+                settings_changed = style != before;
                 settings.style = style;
                 Divider::vertical().show(ui);
                 text(&[SliceCommand::FromGuides]).show(ui).response
