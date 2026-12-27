@@ -963,8 +963,9 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             }
         }
         for (group, grip) in &plan.grips {
-            // A right click on a grip opens the menu of the column's bar, which a floating window's column has none of.
-            let sense = if self.bar == ColumnBar::Own { Sense::DRAG | Sense::CONTEXT_CLICK } else { Sense::DRAG };
+            // A right click on a grip opens the menu of the column's bar, which a floating window's column has none of,
+            // nor has a column whose bar's band has no room.
+            let sense = if self.shows_bar(plan.bar, cx.flow.is_rtl()) { Sense::DRAG | Sense::CONTEXT_CLICK } else { Sense::DRAG };
             cx.part(GRIP.at(*group as u64), *grip)
                 .sense(sense)
                 .exact_hit()
@@ -1334,7 +1335,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let bar_id = sub(cx.core.id, BAR_MENU);
         // The bar's view replays at rest and reports its menu's opener only where it ran.
         // A column shows no bar, and so has no menu, in a window or where the bar's band has no room (`show_bar`).
-        let bar_shown = self.bar == ColumnBar::Own && bar_slots(self.bar_rect, self.edge, cx.flow.is_rtl()).1.is_positive();
+        let bar_shown = self.shows_bar(self.bar_rect, cx.flow.is_rtl());
         if self.record.menu.is_some() {
             cx.core.memory.shown::<BarMenu>(bar_id).opener = self.record.menu;
         } else if !bar_shown {
@@ -1370,6 +1371,12 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
 }
 
 impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
+    /// Whether the column shows its bar, and so its menu, in `bar`: not a floating window's column, and not where the
+    /// bar's band has no room (`show_bar`).
+    fn shows_bar(&self, bar: Rect, rtl: bool) -> bool {
+        self.bar == ColumnBar::Own && bar_slots(bar, self.edge, rtl).1.is_positive()
+    }
+
     /// What this pass's context request was made at, the panel of an icon (on the icon or its name) or `None` for a
     /// grip, and the point its menu hangs from: the bottom of the request's rect at the reading start.
     fn menu_request(&self, cx: &Cx<'_, Self>) -> Option<(Option<PanelKey>, Pos2)> {
