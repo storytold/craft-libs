@@ -267,8 +267,16 @@ struct SlotRecord {
     remove: Remover,
 }
 
+/// A capture's first animation sample uses the copied clock. Later samples advance on its own timeline.
+struct CopiedClock {
+    at: f64,
+    first: Option<f64>,
+    generation: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct Registry {
+    copied_clock: Option<CopiedClock>,
     owners: FastMap<Id, OwnerRecord>,
     owner_batches: FastMap<u64, RetainedOwners>,
     /// Only a fork made in a child window needs its slot addresses mapped onto the capture's root.
@@ -589,6 +597,7 @@ fn forget_tier(ctx: &Context, id: Id, tier: u8) {
 /// The destination's other runtime services stay its own, and any cached run of a replaced owner is invalidated.
 fn adopt_copied_slots(from: &Context, to: &Context, facts: frame::PassFacts) {
     let (mut copied, mut sources) = pass_state::with::<Registry, _>(from, |reg| (reg.slots.clone(), reg.slot_sources.clone()));
+    let (at, generation) = motion_time(from);
     let (source, target) = (pass::current_viewport(from), facts.viewport);
     if source != target {
         // Swap the two namespaces. The destination can still open a child under the original id.
@@ -621,12 +630,23 @@ fn adopt_copied_slots(from: &Context, to: &Context, facts: frame::PassFacts) {
             end_lives(reg, replaced.into_keys());
         }
         reg.owner_batches.clear();
+        reg.copied_clock = Some(CopiedClock { at, first: None, generation: generation + 1 });
         reg.slot_sources = sources;
         reg.slots = copied;
         for owner in owners {
             reg.owners.insert(owner, OwnerRecord { stamp, batch: None });
         }
     });
+}
+
+/// The clock for stored tweens and the fork generation that distinguishes equal frame numbers.
+pub(crate) fn motion_time(ctx: &Context) -> (f64, u64) {
+    let now = frame::clock(ctx);
+    pass_state::with::<Registry, _>(ctx, |reg| {
+        let Some(clock) = &mut reg.copied_clock else { return (now, 0) };
+        let elapsed = now - *clock.first.get_or_insert(now);
+        (clock.at + elapsed, clock.generation)
+    })
 }
 
 /// The running window's address in the copied data. Eviction still follows its actual viewport.
@@ -1368,6 +1388,8 @@ impl std::error::Error for ForkError {}
 /// `to` has none of yet starts fresh in `to` on first use. Remembered values are preserved, but owners
 /// get a destination-local eviction grace and each base starts its own appearance history. When called
 /// from a child window, that window's animations and pointer history follow it to the capture's root.
+/// Stored animations start at the copied progress and continue on the capture's clock. Its first
+/// frame already counts as a new frame for keyed entries.
 ///
 /// Copying egui's memory alone (`to.memory_mut(|m| *m = from.memory(Clone::clone))`) shares the runtime's state
 /// between the two: its services are handles, and a copy of a handle reaches the same state.
@@ -1380,8 +1402,9 @@ pub fn fork_into(from: &Context, to: &Context) -> Result<(), ForkError> {
         return Err(ForkError::SameContext);
     }
     let facts = frame::facts(to);
-    store::copy_memory(from, to);
-    adopt_copied_slots(from, to, facts);
-    pending::detach_fork(from, to);
+    store::copy_memory(from, to, || {
+        adopt_copied_slots(from, to, facts);
+        pending::detach_fork(from, to);
+    });
     Ok(())
 }

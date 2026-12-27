@@ -412,3 +412,91 @@ fn a_capture_of_a_child_window_keeps_its_named_and_keyed_motion() {
     let [_, named, keyed] = shown.get();
     assert!(named > 0.0 && keyed > 0.0, "the capture fades from the child's values: {named}, {keyed}");
 }
+
+#[trial]
+fn a_capture_starts_its_own_frame_of_keys_even_at_the_same_frame_number() {
+    use craft_ui::contract::{ContainerProps, Props as _, ShowContainer as _};
+    use craft_ui::runtime::memory::fork_into;
+    use craft_ui_test_kit::body::Slab;
+    let (mut original, mut capture) = (Frames::new(), Frames::new());
+    let seen = Cell::new((0.0, None));
+    let draw = |ui: &mut egui::Ui, key: u8| {
+        Slab::new(ContainerProps::new()).id(egui::Id::unique("strip")).show(ui, |_, cx| {
+            let item = cx.presence_keyed("tabs", key, true, key, spec::OPEN_FADE);
+            let mut exiting = cx.exiting::<u8>("tabs", spec::OPEN_FADE);
+            seen.set((item.t, exiting.pop().map(|(_, key)| key)));
+        });
+    };
+    original.frame(vec![], |ui| draw(ui, 1));
+    fork_into(&original.ctx, &capture.ctx).unwrap();
+    capture.frame(vec![], |ui| draw(ui, 2));
+    let (progress, leaving) = seen.get();
+    assert_eq!(leaving, Some(1), "the old tab starts leaving on the first frame");
+    assert!(progress.abs() < f32::EPSILON, "the replacement starts closed: {progress}");
+}
+
+#[trial]
+fn a_capture_keeps_a_childs_progress_on_an_earlier_clock() {
+    use craft_ui::contract::Props as _;
+    use craft_ui::runtime::memory::fork_into;
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let seen = Cell::new(0.0);
+    let show = |ui: &mut egui::Ui, target| {
+        Mover { common: Common::new(), target, seen: &seen }.id(egui::Id::unique("strip")).show(ui);
+    };
+    for step in 0..30 {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_immediate(egui::ViewportId::from_hash_of("child"), egui::ViewportBuilder::default(), |child, _| {
+                show(child, if step == 0 { 0.0 } else { 100.0 });
+                if step == 4 || step == 29 {
+                    let before = seen.get();
+                    let mut capture = Frames::new();
+                    fork_into(child.ctx(), &capture.ctx).unwrap();
+                    capture.frame(vec![], |ui| show(ui, 100.0));
+                    assert_eq!(seen.get(), before, "the capture shows the current child value at step {step}");
+                    capture.advance(0.25);
+                    capture.frame(vec![], |ui| show(ui, 100.0));
+                    assert_eq!(seen.get(), 100.0, "the capture advances on its own clock");
+                }
+            });
+        });
+    }
+    assert_eq!(seen.get(), 100.0);
+}
+
+#[trial]
+fn a_fork_keeps_its_snapshot_when_dropping_an_old_slot_replaces_the_source() {
+    use craft_ui::contract::{Props as _, Remember as _};
+    use craft_ui::runtime::memory::fork_into;
+    use craft_ui::testing::memory::Stage;
+    use std::sync::Arc;
+    struct Replace(egui::Context, egui::Context);
+    impl Drop for Replace {
+        fn drop(&mut self) {
+            fork_into(&self.0, &self.1).unwrap();
+        }
+    }
+
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let (mut original, mut capture) = (Frames::new(), Frames::new());
+    let shown = Cell::new(0.0);
+    let show = |ui: &mut egui::Ui, target| {
+        Mover { common: Common::new(), target, seen: &shown }.id(egui::Id::unique("strip")).show(ui);
+    };
+    original.frame(vec![], |ui| show(ui, 100.0));
+    capture.frame(vec![], |ui| {
+        let mut stage = Stage::open(ui.ctx(), egui::Id::unique("old"));
+        stage.keep::<Option<Arc<Replace>>>().get_or_insert_with(|| Arc::new(Replace(windows.ctx.clone(), original.ctx.clone())));
+        stage.finish();
+    });
+    let copied = Cell::new(false);
+    windows.frame(vec![], vec![], |ui| {
+        ui.ctx().show_viewport_immediate(egui::ViewportId::from_hash_of("child"), egui::ViewportBuilder::default(), |_, _| {
+            if !copied.replace(true) {
+                fork_into(&original.ctx, &capture.ctx).unwrap();
+            }
+        });
+    });
+    capture.frame(vec![], |ui| show(ui, 0.0));
+    assert_eq!(shown.get(), 100.0, "the registry and values belong to the same snapshot");
+}

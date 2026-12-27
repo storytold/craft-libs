@@ -422,6 +422,12 @@ pub fn is_open(ctx: &Context, id: Id) -> bool {
     with_pass(ctx, |pass| pass.last.iter().any(|entry| entry.id == id))
 }
 
+/// A closing layer can have registered last while another window still shows the same id.
+pub(crate) fn shown_elsewhere(ctx: &Context, id: Id) -> bool {
+    let here = pass::current_viewport(ctx);
+    pass::live_viewports(ctx).into_iter().any(|other| other != here && with_persist(ctx, other, |persist| persist.stack.contains(&id)))
+}
+
 /// The layers shown last frame, as the tracked input `Overlays` compares them: each one's id and whether it exits.
 pub(crate) fn open_state(ctx: &Context) -> Vec<(Id, bool)> {
     with_pass(ctx, |pass| pass.last.iter().map(|entry| (entry.id, entry.exiting)).collect())

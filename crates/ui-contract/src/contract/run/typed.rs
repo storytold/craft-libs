@@ -696,8 +696,10 @@ fn unshown<C: Container>(comp: &mut C, ui: &Ui) -> Option<C::Output> {
     // of its memory lasts while that component shows.
     match props.owner {
         Some(owner) if !sizing => crate::contract::overlay::forget_layer(ui.ctx(), id, owner),
-        // The last registration may belong to a same-id layer still open in another window.
-        None if !sizing && crate::runtime::memory::owner_viewport(ui.ctx(), id) == Some(crate::runtime::egui::pass::current_viewport(ui.ctx())) => {
+        None if !sizing
+            && crate::runtime::memory::owner_viewport(ui.ctx(), id) == Some(crate::runtime::egui::pass::current_viewport(ui.ctx()))
+            && !crate::runtime::overlay::shown_elsewhere(ui.ctx(), id) =>
+        {
             crate::contract::overlay::forget_layer(ui.ctx(), id, id);
             crate::runtime::memory::end_shown(ui.ctx(), id);
         }

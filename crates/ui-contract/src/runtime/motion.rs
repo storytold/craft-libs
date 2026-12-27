@@ -229,14 +229,14 @@ struct KeyedEntry<P> {
     key: Id,
     tween: Tween<f32>,
     /// A key that no pass of the running frame drove open is closing.
-    open_in: Option<u64>,
+    open_in: Option<(u64, u64)>,
     payload: P,
 }
 
 /// The keys of one keyed presence name, in the order they first opened, and the frame the name was first driven.
 #[derive(Clone)]
 struct Keyed<P> {
-    born: u64,
+    born: (u64, u64),
     entries: Vec<KeyedEntry<P>>,
 }
 
@@ -343,7 +343,7 @@ pub(crate) fn peek_exiting<P: Clone + Send + Sync + 'static>(
     listed: &[Id],
 ) -> Vec<(Presence, P)> {
     let Some(keyed) = store::peek_clone::<Keyed<P>>(ctx, keyed_slot_of(ctx, base, name)) else { return Vec::new() };
-    let now = frame::clock(ctx);
+    let (now, _) = memory::motion_time(ctx);
     keyed
         .entries
         .into_iter()
@@ -376,7 +376,7 @@ impl Driver<'_> {
     /// Keep state outside the staged value: a nested window can commit the same component before its parent.
     pub(crate) fn state_anims(&self, targets: [bool; 3], specs: [MotionSpec; 3]) -> [f32; 3] {
         let ctx = self.stage.ctx();
-        let now = frame::clock(ctx);
+        let (now, _) = memory::motion_time(ctx);
         let id = memory::sub(self.base, ("state_anims", memory::slot_viewport(ctx)));
         let targets = targets.map(|on| f32::from(u8::from(on)));
         let mut tweens = store::peek_clone::<[Tween<f32>; 3]>(ctx, id).unwrap_or_else(|| {
@@ -408,7 +408,7 @@ impl Driver<'_> {
         let ctx = self.stage.ctx();
         let id = self.slot(name);
         let sizing = self.stage.is_peek();
-        let now = frame::clock(ctx);
+        let (now, _) = memory::motion_time(ctx);
         let existing = if sizing { store::peek_clone::<Tween<T>>(ctx, id) } else { store::take::<Tween<T>>(ctx, id) };
         // A tween that moves in this pass (a new target, also one it jumps to, or a step, also its last one) leaves the
         // slot in another state than the run found it in, which the next run reads (`layer_fading` among others): a
@@ -457,10 +457,11 @@ impl Driver<'_> {
         keyed_slot_of(self.stage.ctx(), self.base, name)
     }
 
-    /// The frame the running pass belongs to; both passes of one frame share it.
-    fn frame(&self) -> u64 {
+    /// Two passes of a frame share a stamp. A copied frame belongs to a different generation.
+    fn keyed_time(&self) -> (f64, (u64, u64)) {
         let ctx = self.stage.ctx();
-        pass::frame_nr(ctx, pass::current_viewport(ctx))
+        let (now, generation) = memory::motion_time(ctx);
+        (now, (generation, pass::frame_nr(ctx, pass::current_viewport(ctx))))
     }
 
     /// The keys of `name` as stored; a sizing pass reads a copy and the real pass takes them out to put them back.
@@ -496,8 +497,7 @@ impl Driver<'_> {
         payload: P,
         spec: MotionSpec,
     ) -> Presence {
-        let ctx = self.stage.ctx();
-        let (now, frame) = (frame::clock(ctx), self.frame());
+        let (now, frame) = self.keyed_time();
         let mut keyed = self.load_keyed::<P>(name).unwrap_or_else(|| {
             if !self.stage.is_peek() {
                 self.adopt::<Keyed<P>>(self.keyed_slot(name));
@@ -532,7 +532,7 @@ impl Driver<'_> {
     /// this frame's open keys.
     pub(crate) fn exiting<P: Clone + Send + Sync + 'static>(&self, name: &'static str, spec: MotionSpec) -> Vec<(Presence, P)> {
         let Some(mut keyed) = self.load_keyed::<P>(name) else { return Vec::new() };
-        let (now, frame) = (frame::clock(self.stage.ctx()), self.frame());
+        let (now, frame) = self.keyed_time();
         let mut out = Vec::new();
         keyed.entries.retain_mut(|entry| {
             if entry.open_in == Some(frame) {
