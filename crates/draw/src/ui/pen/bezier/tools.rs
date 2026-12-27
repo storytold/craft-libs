@@ -117,7 +117,7 @@ impl BezierTool {
     }
 
     /// Whether a handle drag always moves that handle alone, as Convert Point's does: Convert and DirectConvert. Under
-    /// the other tools only ⌥ does.
+    /// the other tools only ⌥ does. These tools' handle drags also snap to guides and the grid only.
     pub(super) fn converts_handles(self) -> bool {
         matches!(self, BezierTool::Convert | BezierTool::DirectConvert)
     }
