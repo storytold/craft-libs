@@ -290,6 +290,7 @@ craft-vmx = { workspace = true, optional = true }
 craft-http-server = { workspace = true, optional = true }
 craft-qmp = { workspace = true, optional = true }
 craft-vt100 = { workspace = true, optional = true }
+craft-osinfo = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -864,6 +865,8 @@ opc-test-support = ["opc", "craft-opc/test-support"]
 openpgp = ["dep:craft-openpgp"]
 
 ora = ["dep:craft-ora"]
+
+osinfo = ["dep:craft-osinfo"]
 
 ovf = ["dep:craft-ovf"]
 

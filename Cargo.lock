@@ -1954,6 +1954,7 @@ dependencies = [
  "craft-opc",
  "craft-openpgp",
  "craft-ora",
+ "craft-osinfo",
  "craft-ovf",
  "craft-pages",
  "craft-palette",
@@ -4126,6 +4127,16 @@ dependencies = [
  "craft-zip",
  "thiserror 2.0.21",
  "zip",
+]
+
+[[package]]
+name = "craft-osinfo"
+version = "0.1.0"
+dependencies = [
+ "craft-http-url",
+ "craft-xml",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
