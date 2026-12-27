@@ -318,7 +318,11 @@ fn the_ellipse_gear_words_the_square_as_a_circle_and_edits_the_path_options() {
     fixture.click(&circle).settle();
     let popover = fixture.by_role(Role::DIALOG).pop().expect("the popover").rect;
     let last = fixture.by_label("Proportional H").expect("the last field of the widest row").rect;
-    assert!(popover.width() < 400.0 && popover.contains_rect(last), "the popover fits its rows, not the window: {popover:?}, {last:?}");
+    let spare = popover.max.x - last.max.x;
+    assert!(
+        popover.contains_rect(last) && spare < 40.0,
+        "the popover ends at its widest row plus its padding, not at the window: {popover:?}, {last:?}"
+    );
     type_into(&mut fixture, "Thickness", "3");
     let (constraints, paths) = *host.borrow();
     assert_eq!(constraints, BoxConstraints { constraint: BoxConstraint::Square, ..Default::default() });
