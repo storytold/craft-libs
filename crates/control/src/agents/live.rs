@@ -419,9 +419,9 @@ fn read_token(path: &Path) -> Result<String, String> {
 ///
 /// A CLI with an app file beside it in a Flatpak's `/app` starts that Flatpak through the host
 /// (`flatpak-spawn --host flatpak run`), using the CLI's architecture and branch when available.
-/// It uses the CLI's own installation when it is the user's or the system's. For another
-/// installation, Flatpak looks for the app. If it finds a different copy, the call returns an
-/// error asking the caller to open the app by hand.
+/// It names the user's or the system's installation when the CLI's path looks like one of them. For
+/// another installation, Flatpak looks for the app. If it finds a different copy than the CLI's in
+/// any of these cases, the call returns an error asking the caller to open the app by hand.
 ///
 /// The launcher gives the host up to 10 seconds to find the app. A missing `flatpak-spawn`, a
 /// package without `--talk-name=org.freedesktop.Flatpak`, and a removed app are errors that give
@@ -585,11 +585,34 @@ fn key_file_value<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str
     None
 }
 
+/// The string that `value` of a key file stands for: `\s`, `\n`, `\t`, `\r` and `\\` are a space, a
+/// line feed, a tab, a carriage return and a backslash. `None` for any other escape.
+fn unescaped(value: &str) -> Option<String> {
+    let mut text = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            text.push(c);
+            continue;
+        }
+        text.push(match chars.next()? {
+            's' => ' ',
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            '\\' => '\\',
+            _ => return None,
+        });
+    }
+    Some(text)
+}
+
 /// Starts the Flatpak that `info` (the text of [`FLATPAK_INFO`]) describes through the host, on the
 /// installation it runs from, with its architecture and branch when `info` has them. An installation
-/// that is neither the user's nor the system's has no name in `info`: Flatpak looks for the app, and
-/// [`HostCheck::same_install`] checks that it finds this copy. `None` when `info` doesn't name an app
-/// and its path, or a name in it isn't one Flatpak allows.
+/// whose path looks like neither the user's nor the system's has no name here: Flatpak looks for the
+/// app. The path of another installation can look like the user's too, so
+/// [`HostCheck::same_install`] always checks that Flatpak finds this copy. `None` when `info` doesn't
+/// name an app and its path, or a name in it isn't one Flatpak allows.
 fn flatpak_launch(info: &str) -> Option<Launch> {
     let id = key_file_value(info, "Application", "name").filter(|id| is_flatpak_id(id))?;
     let named = |key| match key_file_value(info, "Instance", key) {
@@ -600,7 +623,7 @@ fn flatpak_launch(info: &str) -> Option<Launch> {
     let (arch, branch) = (named("arch")?, named("branch")?);
     // The app's path on the host. The user's installation can't be looked up from in here, where
     // XDG_DATA_HOME points into ~/.var/app.
-    let app_path = key_file_value(info, "Instance", "app-path").filter(|path| !path.is_empty())?;
+    let app_path = key_file_value(info, "Instance", "app-path").and_then(unescaped).filter(|path| !path.is_empty())?;
     let scope = if app_path.contains("/.local/share/flatpak/app/") {
         Some("--user")
     } else if app_path.starts_with("/var/lib/flatpak/app/") {
@@ -625,7 +648,7 @@ fn flatpak_launch(info: &str) -> Option<Launch> {
     check.push(id.into());
     check.extend(branch.map(OsString::from));
     // `<installation>/app/<id>/<arch>/<branch>/<commit>/files`: an update changes the commit.
-    let deployed = if scope.is_none() { Some(Path::new(app_path).ancestors().nth(2)?.to_path_buf()) } else { None };
+    let deployed = Path::new(&app_path).ancestors().nth(2)?.to_path_buf();
     let host_check = Some(HostCheck { args: check, deployed });
     Some(Launch { program: PathBuf::from("flatpak-spawn"), args, host_check })
 }
@@ -709,20 +732,18 @@ struct Launch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct HostCheck {
     args: Vec<OsString>,
-    /// The folder the answer has to be in, when `args` name no installation: the same app may be on
-    /// several.
-    deployed: Option<PathBuf>,
+    /// The folder the answer has to be in: the same app may be on several installations.
+    deployed: PathBuf,
 }
 
 impl HostCheck {
     /// An error when `answer`, the host's, names a copy on another installation. Its other lines are
     /// Flatpak's warnings.
     fn same_install(&self, answer: &str) -> Result<(), String> {
-        match &self.deployed {
-            Some(deployed) if !answer.lines().any(|line| Path::new(line.trim()).parent() == Some(deployed.as_path())) => {
-                Err("Flatpak on the host would start the copy on another installation. Open the app yourself, then try again.".into())
-            }
-            _ => Ok(()),
+        if answer.lines().any(|line| Path::new(line.trim()).parent() == Some(self.deployed.as_path())) {
+            Ok(())
+        } else {
+            Err("Flatpak on the host would start the copy on another installation. Open the app yourself, then try again.".into())
         }
     }
 }
@@ -852,11 +873,30 @@ mod tests {
         assert_eq!(check.same_install("a warning\n/srv/apps/app/ai.storyteller.photocraft/x86_64/stable/1a"), Ok(()));
         assert!(check.same_install("/var/lib/flatpak/app/ai.storyteller.photocraft/x86_64/stable/0f").is_err());
         assert!(check.same_install("").is_err());
+        // The user's and the system's copies start, also after an update.
+        let deployed_check = |info: &str| flatpak_launch(info).unwrap().host_check.unwrap();
+        let users_copy = "/home/a/.local/share/flatpak/app/ai.storyteller.photocraft/x86_64/stable/1a";
+        assert_eq!(deployed_check(USER_FLATPAK).same_install(users_copy), Ok(()));
+        let systems_copy = "/var/lib/flatpak/app/ai.storyteller.photocraft/x86_64/stable/1a";
+        assert_eq!(deployed_check(&system).same_install(systems_copy), Ok(()));
+        // Another installation whose path looks like the user's: the user's own copy doesn't start.
+        let archive = deployed_check(&USER_FLATPAK.replace("/home/a/", "/srv/archive/"));
+        assert!(archive.same_install(users_copy).is_err());
         // A CLI inside the client's Flatpak sandbox but outside `/app` starts nothing.
         let client = plan("/opt/pc/photocraft-cli", Platform::Other, true, None, None, true);
         assert_eq!(client, None);
         let cli_only = plan("/app/bin/photocraft-cli", Platform::Other, true, None, None, false);
         assert_eq!(cli_only, None);
+    }
+
+    #[test]
+    fn an_escaped_app_path_is_compared_as_the_path_it_stands_for() {
+        // `/.flatpak-info` doubles a backslash; the host's answer has the path itself.
+        let check = flatpak_launch(&USER_FLATPAK.replace("/home/a/", r"/home/a\\b/")).unwrap().host_check.unwrap();
+        assert_eq!(check.same_install(r"/home/a\b/.local/share/flatpak/app/ai.storyteller.photocraft/x86_64/stable/0f"), Ok(()));
+        assert_eq!(unescaped(r"\sa\\s\t\n\r"), Some(" a\\s\t\n\r".into()));
+        assert_eq!(unescaped(r"/home/a\x"), None);
+        assert_eq!(unescaped(r"/home/a\"), None);
     }
 
     #[test]
@@ -904,7 +944,7 @@ mod tests {
         let mut launch = Launch {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), r#": > "$0"; exit 3"#.into(), marker.clone().into_os_string()],
-            host_check: Some(HostCheck { args: vec!["-c".into(), "exit 1".into()], deployed: None }),
+            host_check: Some(HostCheck { args: vec!["-c".into(), "exit 1".into()], deployed: deployed.clone() }),
         };
         // Generous: every script here ends by itself.
         let wait = Duration::from_secs(300);
@@ -912,11 +952,11 @@ mod tests {
         assert!(!marker.exists());
 
         let report_location = |path: PathBuf| vec!["-c".into(), r#"printf '%s\n' "$0""#.into(), path.into_os_string()];
-        launch.host_check = Some(HostCheck { args: report_location(dir.path().join("other").join("commit")), deployed: Some(deployed.clone()) });
+        launch.host_check = Some(HostCheck { args: report_location(dir.path().join("other").join("commit")), deployed: deployed.clone() });
         assert!(start(&launch, wait, wait).is_err());
         assert!(!marker.exists());
 
-        launch.host_check = Some(HostCheck { args: report_location(deployed.join("commit")), deployed: Some(deployed) });
+        launch.host_check = Some(HostCheck { args: report_location(deployed.join("commit")), deployed });
         assert!(start(&launch, wait, wait).is_err());
         assert!(marker.exists());
     }
