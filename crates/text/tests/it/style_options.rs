@@ -711,6 +711,39 @@ fn a_blank_field_emptied_again_while_edited_sets_nothing_until_the_edit_ends() {
 }
 
 #[trial]
+fn a_set_fixed_leading_emptied_while_edited_keeps_its_value_until_the_edit_ends() {
+    for checked in [false, true] {
+        let values = || {
+            let character = CharacterValues { size: Some(12.0), leading: Some(Leading::Fixed(18.0)), ..Default::default() };
+            let mut values = StyleOptionValues::new("Emphasis", character);
+            values.included = vec![StyleAttribute::Size, StyleAttribute::Leading];
+            values
+        };
+        for (then, end, expected) in
+            [("30", Key::Tab, Leading::Fixed(30.0)), ("30", Key::Escape, Leading::Fixed(18.0)), ("", Key::Tab, Leading::Auto)]
+        {
+            let (mut fixture, held) = applying(values(), checked);
+            let field = fixture.by_label("Leading").expect("Leading");
+            fixture.click(&field).idle(2);
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("5").idle(2).key(Key::Backspace, Modifiers::NONE).idle(4);
+            // The emptied draft goes back to the leading the edit began with, never to Auto.
+            let live = (held.borrow().includes(StyleAttribute::Leading), held.borrow().character.leading);
+            assert_eq!(live, (true, Some(Leading::Fixed(18.0))), "checked {checked}");
+            if !then.is_empty() {
+                fixture.type_text(then).idle(2);
+            }
+            fixture.key(end, Modifiers::NONE).idle(4);
+            let held = held.borrow();
+            assert_eq!(
+                (held.includes(StyleAttribute::Leading), held.character.leading),
+                (true, Some(expected)),
+                "{then:?} {end:?}, checked {checked}"
+            );
+        }
+    }
+}
+
+#[trial]
 fn a_set_auto_leading_over_no_size_emptied_again_while_edited_stays_auto() {
     for checked in [false, true] {
         let mut values = StyleOptionValues::new("Emphasis", CharacterValues { leading: Some(Leading::Auto), ..Default::default() });

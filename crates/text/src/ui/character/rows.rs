@@ -683,8 +683,9 @@ pub(crate) fn style_leading_row(
 }
 
 /// The gesture of `events` whose live value is a `blank` field again over a leading it began unset: its `Update` sets
-/// nothing, where a commit of the blank field sets Auto. Over a set Auto with no one size the field is blank too, and
-/// going back to it is Auto.
+/// nothing, where a commit of the blank field sets Auto. Over a set leading the field never goes blank on the way: an
+/// emptied draft is put back as the value the edit began with, which is that leading. Over a set Auto with no one size
+/// the field is blank too, and going back to it is Auto.
 fn went_unset<T>(ui: &Ui, events: &EditEvents<T>, blank: impl Fn(&T) -> bool) -> Option<GestureId> {
     let id = events.iter().find_map(|event| match event {
         EditEvent::Update { id, value, .. } if blank(value) => Some(*id),
