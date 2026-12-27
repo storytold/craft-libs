@@ -34,7 +34,7 @@ use std::borrow::Cow;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
 
-use crate::codepage::{AsciiScan, AsciiText, BinaryText};
+use crate::codepage::{AsciiScan, AsciiText, BinaryText, CODE_PAGE_NAME, CodePagePlace};
 use crate::{
     BINARY_SENTINEL, Cur, DxfError, Kind, Tag, UTF8_BOM, Value, ascii_value, binary_value, is_eof, kind_of, legacy_binary_layout, reserve_tags,
 };
@@ -277,6 +277,25 @@ impl<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>> Input<R, W> {
                 }
                 Err(_) => return Ok(false),
             }
+        }
+    }
+
+    /// Whether the rest of the file has `name`, in any case. Keeps no more than one buffer of it.
+    fn rest_has(&mut self, name: &[u8]) -> Result<bool> {
+        let mut bytes = Vec::new();
+        loop {
+            let chunk = self.chunk()?;
+            if chunk.is_empty() {
+                return Ok(false);
+            }
+            bytes.extend_from_slice(chunk);
+            let n = chunk.len();
+            self.consume(n);
+            if bytes.windows(name.len()).any(|part| part.eq_ignore_ascii_case(name)) {
+                return Ok(true);
+            }
+            // The end of the buffer can cut the name.
+            bytes.drain(..bytes.len().saturating_sub(name.len()));
         }
     }
 
@@ -780,9 +799,19 @@ fn scan_ascii<R: Read + Seek, W: FnMut(PartProgress) -> ControlFlow<()>>(
                         scan.leave_utf8();
                     }
                 }
-                // The line can be the one that names the code page, which the text now depends on.
-                if !scan.is_utf8() && !scan.code_page_settled() {
-                    return Err(error);
+                // The text now depends on the code page, which this line or a later one can name.
+                if !scan.is_utf8() {
+                    let named = match scan.code_page_place() {
+                        CodePagePlace::Settled => false,
+                        CodePagePlace::Next => true,
+                        CodePagePlace::Unnamed => {
+                            input.seek_to(start)?;
+                            input.rest_has(CODE_PAGE_NAME)?
+                        }
+                    };
+                    if named {
+                        return Err(error);
+                    }
                 }
                 break;
             }

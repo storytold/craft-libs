@@ -286,13 +286,19 @@ fn a_line_over_the_limit_counts_for_the_encoding() {
     for chinese in [file(&[b"\xb1\xda", &long[..]].concat(), b""), file(&long, b"0\nLINE\n8\n\xb1\xda\n")] {
         assert!(matches!(parts(&chinese, options), Err(PartError::TooLarge { limit: 128 })));
     }
-    // The line over the limit names the code page.
-    let header = &b"0\nSECTION\n2\nHEADER\n0\nEOF\xc2\xa0\n9\n$DWGCODEPAGE\n3\nANSI_936"[..];
-    for other in [&b"\xb1\xda"[..], "壁".as_bytes()] {
-        let line = &b"\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n"[..];
-        let file = [header, &b" ".repeat(129), line, other, b"\n0\nENDSEC\n0\nEOF\n"].concat();
-        assert_eq!(parts(&file, options).is_ok(), std::str::from_utf8(other).is_ok());
+    // The line over the limit has the name of the code page, or comes before the variable.
+    let spaces = b" ".repeat(129);
+    let start = &b"0\nSECTION\n2\nHEADER\n0\nEOF\xc2\xa0\n9\n"[..];
+    let named = [start, b"$DWGCODEPAGE\n3\nANSI_936", &spaces].concat();
+    let later = [start, b"$OTHER\n1\n", &spaces, b"\n9\n$dwgcodepage\n3\nANSI_936"].concat();
+    for header in [named, later] {
+        let file = |layer: &[u8]| [&header, &b"\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n"[..], layer, b"\n0\nENDSEC\n0\nEOF\n"].concat();
+        assert!(matches!(parts(&file(b"\xb1\xda"), options), Err(PartError::TooLarge { limit: 128 })));
+        assert!(parts(&file("壁".as_bytes()), options).is_ok());
     }
+    // No line names a code page, so the record ends the drawing before the long line.
+    let ended = [&b"0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nx\n0\nENDSEC\xc2\xa0\n0\nEOF\xc2\xa0\n"[..], &long, b"\xff\n"].concat();
+    assert_eq!(parts(&ended, options).unwrap().1, None);
     // In UTF-8 the record ends the drawing. The line is longer than the reader's buffer, which cuts
     // one of its characters for some of these starts.
     for start in ["", "y", "yy"] {

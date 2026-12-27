@@ -308,7 +308,7 @@ fn johab_hangul(code: u16) -> Option<char> {
 
 /// The `$DWGCODEPAGE` value of an ASCII DXF file.
 fn ascii_code_page(bytes: &[u8]) -> Option<&[u8]> {
-    ascii_header_value(bytes, b"$DWGCODEPAGE", b"3")
+    ascii_header_value(bytes, CODE_PAGE_NAME, b"3")
 }
 
 impl Decoder {
@@ -368,6 +368,19 @@ impl AsciiText {
     }
 }
 
+/// The header variable that names the file's code page.
+pub(crate) const CODE_PAGE_NAME: &[u8] = b"$DWGCODEPAGE";
+
+/// Where an [`AsciiScan`] is with [`CODE_PAGE_NAME`].
+pub(crate) enum CodePagePlace {
+    /// It was read, or the header ended without it.
+    Settled,
+    /// Its name was read: its value comes next.
+    Next,
+    /// A later line can still have its name.
+    Unnamed,
+}
+
 /// Learns from the lines of an ASCII DXF file, given in order, how its text is encoded.
 pub(crate) struct AsciiScan {
     utf8: bool,
@@ -387,7 +400,7 @@ impl Default for AsciiScan {
             ascii: true,
             percent: false,
             header: true,
-            code_page: HeaderLines::Name(b"$DWGCODEPAGE", b"3"),
+            code_page: HeaderLines::Name(CODE_PAGE_NAME, b"3"),
             code_page_at: None,
             acadver: HeaderLines::Name(b"$ACADVER", b"1"),
             legacy: None,
@@ -424,9 +437,13 @@ impl AsciiScan {
         (self.utf8, self.ascii) = (false, false);
     }
 
-    /// Whether no later line can name the file's code page.
-    pub(crate) fn code_page_settled(&self) -> bool {
-        !self.header || matches!(self.code_page, HeaderLines::Read(_))
+    /// Where the lines so far leave the header variable that names the file's code page.
+    pub(crate) fn code_page_place(&self) -> CodePagePlace {
+        match self.code_page {
+            HeaderLines::Code(_) | HeaderLines::Value if self.header => CodePagePlace::Next,
+            HeaderLines::Name(..) if self.header => CodePagePlace::Unnamed,
+            _ => CodePagePlace::Settled,
+        }
     }
 
     /// Decodes a group code or section word during the scan.
