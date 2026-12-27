@@ -96,11 +96,12 @@ const MAX_PNG_XMP_BYTES: usize = 4 << 20;
 /// Decoded metadata kept over the input size (which is already in memory), shared by the whole
 /// inventory build so repeated compressed metadata blocks cannot amplify memory without bound.
 const MAX_EXTRA_METADATA_BYTES: usize = 64 << 20;
-const MAX_MPF_DEPTH: usize = 4;
+const MAX_JPEG_DEPTH: usize = 4;
 const MISSING_EXTENSION: &str = "the XMP announces Extended XMP that the file doesn't hold in full under the same GUID";
 
 struct InventoryBuilder {
     inventory: MetadataInventory,
+    scan_remaining: usize,
     retained: usize,
     limit: usize,
 }
@@ -108,7 +109,15 @@ struct InventoryBuilder {
 impl InventoryBuilder {
     fn new(input_len: usize) -> Self {
         let limit = input_len.saturating_mul(3).saturating_add(MAX_EXTRA_METADATA_BYTES);
-        Self { inventory: MetadataInventory::default(), retained: 0, limit }
+        Self { inventory: MetadataInventory::default(), scan_remaining: input_len, retained: 0, limit }
+    }
+
+    // A track table or TIFF directory can point at the same bytes repeatedly.
+    // Charge referenced spans even when scanning them yields no metadata.
+    fn charge_scan(&mut self, len: usize) -> Result<(), InventoryError> {
+        self.scan_remaining =
+            self.scan_remaining.checked_sub(len).ok_or_else(|| InventoryError::Incomplete("referenced samples exceed file size".into()))?;
+        Ok(())
     }
 
     fn remaining(&self) -> usize {
@@ -126,18 +135,50 @@ impl InventoryBuilder {
     }
 
     fn add_exif(&mut self, tiff: &[u8]) -> Result<(), InventoryError> {
-        let (packets, iptc) = tiff_exif_metadata(tiff)?;
+        self.add_exif_at(tiff, 0, None)
+    }
+
+    fn add_exif_at(&mut self, tiff: &[u8], depth: usize, mut jpeg_refs: Option<&mut Vec<String>>) -> Result<(), InventoryError> {
+        let parsed = complete_tiff(tiff)?;
         self.charge(tiff.len())?;
         self.inventory.exif.push(tiff.to_vec());
         if self.inventory.embedded.exif.is_none() {
             self.charge(tiff.len())?;
             self.inventory.embedded.exif = Some(tiff.to_vec());
         }
-        for packet in packets {
-            self.add_xmp(packet, XmpKind::Standard)?;
-        }
-        for iptc in iptc {
-            self.add_iptc(&iptc)?;
+        for ifd in parsed.all_ifds() {
+            if let Some(entry) = ifd.get(craft_tiff::tags::XMP) {
+                let raw = match &entry.value {
+                    craft_tiff::Value::Byte(bytes) | craft_tiff::Value::Undefined(bytes) => bytes.as_slice(),
+                    _ => return Err(InventoryError::Unreadable("malformed TIFF XMP tag type (expected BYTE or UNDEFINED)".into())),
+                };
+                let text = std::str::from_utf8(raw).map_err(|_| InventoryError::Unreadable("invalid TIFF XMP text".into()))?;
+                if let Some(refs) = jpeg_refs.as_deref_mut() {
+                    jpeg_reference(text, refs)?;
+                }
+                self.add_xmp(text.to_string(), XmpKind::Standard)?;
+            }
+            if let Some(entry) = ifd.get(craft_tiff::tags::IPTC_NAA) {
+                let data = match &entry.value {
+                    craft_tiff::Value::Byte(bytes) | craft_tiff::Value::Undefined(bytes) => bytes.clone(),
+                    craft_tiff::Value::Long(_) => craft_tiff::writer::encode(parsed.order, &entry.value),
+                    _ => return Err(InventoryError::Unreadable("malformed TIFF IPTC tag type (expected BYTE, UNDEFINED or LONG)".into())),
+                };
+                self.add_iptc(&data)?;
+            }
+            use craft_tiff::tags::{JPEG_INTERCHANGE_FORMAT as OFFSET, JPEG_INTERCHANGE_FORMAT_LENGTH as LENGTH};
+            if ifd.get(OFFSET).is_some() || ifd.get(LENGTH).is_some() {
+                let scalar =
+                    |tag| ifd.get(tag).filter(|e| e.value.count() == 1).and_then(|e| e.value.get_u64(0)).and_then(|v| usize::try_from(v).ok());
+                let preview = scalar(OFFSET)
+                    .and_then(|start| tiff.get(start..start.checked_add(scalar(LENGTH)?)?))
+                    .ok_or_else(|| InventoryError::Incomplete("invalid TIFF JPEG preview range".into()))?;
+                if depth >= MAX_JPEG_DEPTH {
+                    return Err(InventoryError::Incomplete("TIFF JPEG preview nesting is too deep".into()));
+                }
+                self.charge_scan(preview.len())?;
+                jpeg_inventory_into(preview, depth + 1, self)?;
+            }
         }
         Ok(())
     }
@@ -249,6 +290,21 @@ struct JpegExtension<'a> {
 enum JpegMetadataEvent<'a> {
     Standard(&'a [u8]),
     Exif(&'a [u8]),
+    Photoshop(&'a [u8]),
+}
+
+fn jpeg_reference(text: &str, refs: &mut Vec<String>) -> Result<(), InventoryError> {
+    let parsed = crate::parse_xmp(text).map_err(|error| InventoryError::Unreadable(format!("malformed embedded XMP: {error}")))?;
+    if parsed.properties_truncated {
+        return Err(InventoryError::Unreadable("the embedded XMP property inventory exceeds the size limit".into()));
+    }
+    if let Some(guid) =
+        crate::xmp::extended_xmp_reference(&parsed).map_err(|error| InventoryError::Unreadable(format!("malformed embedded XMP: {error}")))?
+        && !refs.iter().any(|known| known.eq_ignore_ascii_case(&guid))
+    {
+        refs.push(guid);
+    }
+    Ok(())
 }
 
 fn photoshop_iptc_records(mut bytes: &[u8]) -> Result<Vec<Vec<u8>>, InventoryError> {
@@ -303,9 +359,8 @@ fn jpeg_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilde
     if !bytes.starts_with(&[0xff, 0xd8]) {
         return Err(if depth == 0 { InventoryError::Unsupported } else { InventoryError::Incomplete("MPF image is not a JPEG".into()) });
     }
-    let mut events: Vec<JpegMetadataEvent<'_>> = Vec::new();
+    let mut events = Vec::new();
     let mut extensions: Vec<JpegExtension<'_>> = Vec::new();
-    let mut iptc_blocks: Vec<Vec<u8>> = Vec::new();
     let mut mpf: Option<(&[u8], usize)> = None;
     let mut i = 2usize;
     let mut in_scan = false;
@@ -386,7 +441,7 @@ fn jpeg_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilde
         if marker == 0xed
             && let Some(rest) = payload.strip_prefix(b"Photoshop 3.0\0")
         {
-            iptc_blocks.extend(photoshop_iptc_records(rest)?);
+            events.push(JpegMetadataEvent::Photoshop(rest));
         }
         if marker == 0xe2
             && let Some(index) = payload.strip_prefix(b"MPF\0")
@@ -399,26 +454,21 @@ fn jpeg_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilde
         i = end;
     };
 
-    let mut references: Vec<Option<String>> = Vec::new();
-    let mut standard_packets: Vec<String> = Vec::new();
-    for event in &events {
-        let JpegMetadataEvent::Standard(packet) = event else { continue };
-        let text = std::str::from_utf8(packet).map_err(|_| InventoryError::Unreadable("malformed embedded XMP: invalid UTF-8".into()))?;
-        let parsed = crate::parse_xmp(text).map_err(|error| InventoryError::Unreadable(format!("malformed embedded XMP: {error}")))?;
-        if parsed.properties_truncated {
-            return Err(InventoryError::Unreadable("the embedded XMP property inventory exceeds the size limit".into()));
-        }
-        let reference =
-            crate::xmp::extended_xmp_reference(&parsed).map_err(|error| InventoryError::Unreadable(format!("malformed embedded XMP: {error}")))?;
-        references.push(reference);
-        standard_packets.push(text.to_string());
-    }
-
-    let mut extended_packets: Vec<(String, String)> = Vec::new();
-    let mut referenced_guids: Vec<String> = Vec::new();
-    for reference in references.iter().flatten() {
-        if !referenced_guids.iter().any(|guid| guid.eq_ignore_ascii_case(reference)) {
-            referenced_guids.push(reference.clone());
+    // Establish container completeness before interpreting packet contents.
+    let mut referenced_guids = Vec::new();
+    for event in events {
+        match event {
+            JpegMetadataEvent::Standard(packet) => {
+                let text = std::str::from_utf8(packet).map_err(|_| InventoryError::Unreadable("malformed embedded XMP: invalid UTF-8".into()))?;
+                jpeg_reference(text, &mut referenced_guids)?;
+                builder.add_xmp(text.to_owned(), XmpKind::Standard)?;
+            }
+            JpegMetadataEvent::Exif(exif) => builder.add_exif_at(exif, depth, Some(&mut referenced_guids))?,
+            JpegMetadataEvent::Photoshop(rest) => {
+                for record in photoshop_iptc_records(rest)? {
+                    builder.add_iptc(&record)?;
+                }
+            }
         }
     }
     if !extensions.is_empty() && referenced_guids.is_empty() {
@@ -458,30 +508,12 @@ fn jpeg_inventory_into(bytes: &[u8], depth: usize, builder: &mut InventoryBuilde
             return Err(InventoryError::Incomplete(MISSING_EXTENSION.into()));
         }
         let text = String::from_utf8(packet).map_err(|_| InventoryError::Unreadable("malformed Extended XMP: invalid UTF-8".into()))?;
-        extended_packets.push((text, guid.clone()));
+        builder.set_embedded_extended(&text, guid)?;
+        builder.add_xmp(text, XmpKind::Extended { guid: guid.clone() })?;
     }
     if extensions.iter().any(|extension| !referenced_guids.iter().any(|guid| extension.guid.eq_ignore_ascii_case(guid.as_bytes()))) {
         return Err(InventoryError::Incomplete(MISSING_EXTENSION.into()));
     }
-    let mut standard_index = 0usize;
-    for event in events {
-        match event {
-            JpegMetadataEvent::Standard(_) => {
-                let text = standard_packets.get(standard_index).cloned().ok_or_else(|| InventoryError::Incomplete("JPEG XMP order".into()))?;
-                standard_index += 1;
-                builder.add_xmp(text, XmpKind::Standard)?;
-            }
-            JpegMetadataEvent::Exif(exif) => builder.add_exif(exif)?,
-        }
-    }
-    for (text, guid) in extended_packets {
-        builder.set_embedded_extended(&text, &guid)?;
-        builder.add_xmp(text, XmpKind::Extended { guid })?;
-    }
-    for iptc in &iptc_blocks {
-        builder.add_iptc(iptc)?;
-    }
-
     jpeg_mpf_into(bytes, eoi_at, mpf, depth, builder)
 }
 
@@ -494,11 +526,11 @@ fn jpeg_mpf_into(
 ) -> Result<(), InventoryError> {
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     if let Some((index, base)) = mpf {
-        if depth >= MAX_MPF_DEPTH {
+        if depth >= MAX_JPEG_DEPTH {
             return Err(InventoryError::Incomplete("JPEG MPF image nesting is too deep".into()));
         }
         let opts = craft_tiff::ParseOptions::default();
-        let (parsed, complete) = craft_tiff::Tiff::parse_with_status(index, &opts)
+        let (parsed, complete) = craft_tiff::Tiff::parse_for_inventory(index, &opts)
             .map_err(|error| InventoryError::Incomplete(format!("malformed JPEG MPF index: {error}")))?;
         if !complete {
             return Err(InventoryError::Incomplete("malformed JPEG MPF index".into()));
@@ -650,42 +682,17 @@ fn webp_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     Ok(builder.finish())
 }
 
-fn tiff_exif_metadata(tiff: &[u8]) -> Result<(Vec<String>, Vec<Vec<u8>>), InventoryError> {
+fn complete_tiff(tiff: &[u8]) -> Result<craft_tiff::Tiff, InventoryError> {
     let opts = craft_tiff::ParseOptions::default();
     let (parsed, complete) =
-        craft_tiff::Tiff::parse_with_status(tiff, &opts).map_err(|error| InventoryError::Incomplete(format!("TIFF parse failed: {error}")))?;
+        craft_tiff::Tiff::parse_for_inventory(tiff, &opts).map_err(|error| InventoryError::Incomplete(format!("TIFF parse failed: {error}")))?;
     if !complete {
         return Err(InventoryError::Incomplete("TIFF structure is incomplete or malformed".into()));
     }
-    let mut xmp = Vec::new();
-    let mut iptc = Vec::new();
-    for ifd in parsed.all_ifds() {
-        if let Some(entry) = ifd.get(craft_tiff::tags::XMP) {
-            let raw = match &entry.value {
-                craft_tiff::Value::Byte(bytes) | craft_tiff::Value::Undefined(bytes) => bytes.as_slice(),
-                _ => return Err(InventoryError::Unreadable("malformed TIFF XMP tag type (expected BYTE or UNDEFINED)".into())),
-            };
-            let text = std::str::from_utf8(raw).map_err(|_| InventoryError::Unreadable("invalid TIFF XMP text".into()))?;
-            xmp.push(text.to_string());
-        }
-        if let Some(entry) = ifd.get(craft_tiff::tags::IPTC_NAA) {
-            let data = match &entry.value {
-                craft_tiff::Value::Byte(bytes) | craft_tiff::Value::Undefined(bytes) => bytes.clone(),
-                craft_tiff::Value::Long(_) => craft_tiff::writer::encode(parsed.order, &entry.value),
-                _ => return Err(InventoryError::Unreadable("malformed TIFF IPTC tag type (expected BYTE, UNDEFINED or LONG)".into())),
-            };
-            iptc.push(data);
-        }
-    }
-    Ok((xmp, iptc))
+    Ok(parsed)
 }
+
 fn tiff_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
-    let opts = craft_tiff::ParseOptions::default();
-    let (_, complete) =
-        craft_tiff::Tiff::parse_with_status(bytes, &opts).map_err(|error| InventoryError::Incomplete(format!("TIFF parse failed: {error}")))?;
-    if !complete {
-        return Err(InventoryError::Incomplete("TIFF structure is incomplete or malformed".into()));
-    }
     let mut builder = InventoryBuilder::new(bytes.len());
     builder.add_exif(bytes)?;
     builder.set_embedded_icc(crate::embedded(bytes).icc)?;
@@ -757,7 +764,7 @@ fn cr3_timed_exif_blocks(sample: &[u8]) -> Result<Vec<&[u8]>, InventoryError> {
 }
 
 fn validate_tiff_block(block: &[u8], what: &str) -> Result<(), InventoryError> {
-    let (_, complete) = craft_tiff::Tiff::parse_with_status(block, &craft_tiff::ParseOptions::default())
+    let (_, complete) = craft_tiff::Tiff::parse_for_inventory(block, &craft_tiff::ParseOptions::default())
         .map_err(|error| InventoryError::Incomplete(format!("malformed {what}: {error}")))?;
     if !complete {
         return Err(InventoryError::Incomplete(format!("{what} is incomplete")));
@@ -778,7 +785,7 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
             let payload = bytes.get(block.body..block.end).ok_or_else(|| InventoryError::Incomplete("malformed CR3 XMP box".into()))?;
             xmp_raw.push(payload);
         }
-        if &block.kind == b"PRVW" {
+        if matches!(&block.kind, b"PRVW" | b"THMB") {
             let payload = bytes.get(block.body..block.end).ok_or_else(|| InventoryError::Incomplete("malformed CR3 PRVW box".into()))?;
             preview_bodies.push(payload);
         }
@@ -812,7 +819,7 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
                         }
                         cmt[slot] = Some(payload);
                     }
-                    b"THMB" => preview_bodies.push(payload),
+                    b"THMB" | b"PRVW" => preview_bodies.push(payload),
                     _ => {}
                 }
             }
@@ -857,6 +864,7 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
         match &track.kind {
             Cr3TrackKind::Jpeg => {
                 for (at, len) in track.samples {
+                    builder.charge_scan(len - at)?;
                     let jpeg = bytes.get(at..len).ok_or_else(|| InventoryError::Incomplete("CR3 JPEG track sample is truncated".into()))?;
                     jpeg_inventory_into(jpeg, 0, &mut builder).map_err(|error| match error {
                         InventoryError::Incomplete(reason) => InventoryError::Incomplete(format!("CR3 JPEG track: {reason}")),
@@ -867,6 +875,7 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
             }
             Cr3TrackKind::Other([b'C', b'T', b'M', b'D']) => {
                 for (at, len) in track.samples {
+                    builder.charge_scan(len - at)?;
                     let sample = bytes.get(at..len).ok_or_else(|| InventoryError::Incomplete("CR3 timed metadata sample is truncated".into()))?;
                     for block in cr3_timed_exif_blocks(sample)? {
                         validate_tiff_block(block, "CR3 timed Exif block")?;
@@ -999,6 +1008,48 @@ mod tests {
         assert_eq!(inv.xmp[1].packet, "<second/>");
         assert_eq!(inv.xmp[2].kind, XmpKind::Extended { guid: guid.to_string() });
         assert_eq!(inv.xmp[2].packet, extended);
+    }
+
+    // Synthetic JPEG segments and TIFF directories built here from scratch.
+    #[test]
+    fn jpeg_exif_links_extensions_and_keeps_interleaved_metadata_in_order() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
+        let guid = "0123456789ABCDEF0123456789ABCDEF";
+        let link = xmp(&format!("xmlns:xmpNote='http://ns.adobe.com/xmp/note/' xmpNote:HasExtendedXMP='{guid}'"));
+        let first = b"\x1c\x02Z\0\x01A";
+        let second = b"\x1c\x02Z\0\x01B";
+        let ifd = IfdBuilder::new().with(tags::XMP, Value::Byte(link.as_bytes().to_vec())).with(tags::IPTC_NAA, Value::Byte(second.to_vec()));
+        let tiff = TiffWriter::new(ByteOrder::Little, false).write(&[ifd]).unwrap();
+        let mut jpeg = vec![0xff, 0xd8];
+        jpeg.extend(seg(0xed, &[&b"Photoshop 3.0\x008BIM\x04\x04\0\0"[..], &(first.len() as u32).to_be_bytes(), first].concat()));
+        jpeg.extend(seg(0xe1, &[&b"Exif\0\0"[..], &tiff].concat()));
+        jpeg.extend(standard("<later/>"));
+        let end = [0xff, 0xd9];
+        assert!(matches!(inventory(&[jpeg.as_slice(), &end].concat()), Err(InventoryError::Incomplete(_))));
+        let extra = "<extended/>";
+        jpeg.extend(extension(guid.as_bytes(), extra.len() as u32, 0, extra.as_bytes()));
+        jpeg.extend(end);
+        let inv = inventory(&jpeg).unwrap();
+        assert_eq!(inv.embedded.iptc.as_deref(), Some(first.as_slice()));
+        assert_eq!(inv.iptc, [first.to_vec(), second.to_vec()]);
+        assert_eq!(inv.xmp.iter().map(|x| x.packet.as_str()).collect::<Vec<_>>(), [link.as_str(), "<later/>", extra]);
+    }
+
+    #[test]
+    fn tiff_preview_metadata_is_included_or_refused_when_truncated() {
+        use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags};
+        let jpeg = simple_jpeg("<preview/>");
+        let build = |offset| {
+            let ifd = IfdBuilder::new()
+                .with(tags::JPEG_INTERCHANGE_FORMAT, Value::Long(vec![offset]))
+                .with(tags::JPEG_INTERCHANGE_FORMAT_LENGTH, Value::Long(vec![jpeg.len() as u32]));
+            TiffWriter::new(ByteOrder::Little, false).write(&[ifd]).unwrap()
+        };
+        let mut file = build(build(0).len() as u32);
+        file.extend(jpeg);
+        assert!(inventory(&file).unwrap().xmp.iter().any(|entry| entry.packet == "<preview/>"));
+        file.pop();
+        assert!(matches!(inventory(&file), Err(InventoryError::Incomplete(_))));
     }
 
     #[test]
@@ -1200,6 +1251,9 @@ mod tests {
         cr3.extend(bx(b"PRVW", &preview_body));
         let inv = inventory(&cr3).unwrap();
         assert!(inv.xmp.iter().any(|entry| entry.packet == packet), "PRVW JPEG metadata is inventoried");
+
+        let top = [bx(b"ftyp", b"crx \0\0\0\0crx "), bx(b"THMB", &preview_body)].concat();
+        assert!(inventory(&top).unwrap().xmp.iter().any(|entry| entry.packet == packet));
 
         // THMB body uses the same 16-byte header.
         let canon = [&CANON_UUID[..], &bx(b"THMB", &preview_body)].concat();

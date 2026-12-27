@@ -51,8 +51,8 @@ pub use inventory::{InventoryError, InventoryXmp, MetadataInventory, XmpKind, in
 pub use iptc::{iptc_has_location, parse_iptc};
 pub use tags::{TagRow, file_tag_rows, tag_rows};
 pub use xmp::{
-    CRS_NS, XmpData, XmpError, XmpNamespace, XmpValue, XmpWrite, extended_xmp_reference, parse_gps_position, parse_xmp, parse_xmp_with, write_xmp,
-    write_xmp_with,
+    CRS_NS, ExtendedXmpReferenceError, XmpData, XmpError, XmpNamespace, XmpValue, XmpWrite, extended_xmp_reference, parse_gps_position, parse_xmp,
+    parse_xmp_with, write_xmp, write_xmp_with,
 };
 pub use xmp_merge::{MergeRules, merge_xmp};
 
@@ -382,7 +382,7 @@ pub fn embedded_xmp(e: &Embedded) -> Result<Option<XmpData>, EmbeddedXmpError> {
     let mut standard = parsed.clone();
     standard.properties.remove("xmpNote:HasExtendedXMP");
     standard.values.remove("xmpNote:HasExtendedXMP");
-    let reference = xmp::extended_xmp_reference(&parsed).map_err(|error| fail(Some(standard.clone()), error))?;
+    let reference = xmp::extended_xmp_reference(&parsed).map_err(|error| fail(Some(standard.clone()), error.to_string()))?;
     match (reference, e.xmp_extended.as_deref()) {
         (Some(guid), Some(extended)) if e.xmp_extended_guid.as_deref() == Some(guid.as_str()) => xmp::parse_xmp_pair(packet, extended, &[])
             .map(Some)

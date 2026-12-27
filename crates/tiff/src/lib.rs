@@ -468,6 +468,12 @@ impl Tiff {
     pub fn parse_with_status(data: &[u8], opts: &ParseOptions) -> Result<(Tiff, bool)> {
         reader::parse_with_status(data, opts)
     }
+    /// Like [`Self::parse_with_status`], but also report incomplete metadata when a child
+    /// directory links to further directories the reader does not follow. Pixel preflight
+    /// only needs the ordinary directory walk.
+    pub fn parse_for_inventory(data: &[u8], opts: &ParseOptions) -> Result<(Tiff, bool)> {
+        reader::parse_directories(data, opts, true)
+    }
     /// Header check only: returns the byte order and BigTIFF flag.
     pub fn sniff(data: &[u8]) -> Option<(ByteOrder, bool)> {
         reader::header(data).ok().map(|(o, b, _)| (o, b))

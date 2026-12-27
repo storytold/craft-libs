@@ -404,7 +404,9 @@ fn trak(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Option<Cr3Track> {
         let body = bytes.get(b.body..b.end)?;
         match &b.kind {
             // full box: version/flags, entry count, entries
-            b"stsd" if be32(body, 4)? > 0 => kind = boxes(bytes, b.body + 8, b.end, budget).first().map(|e| sample_entry(bytes, e, budget)),
+            b"stsd" if be32(body, 4)? > 0 => {
+                kind = boxes(bytes, b.body + 8, b.end, budget).first().and_then(|e| sample_entry(bytes, e, budget, false).ok())
+            }
             b"stsc" => {
                 // Only the first sample is exposed. It must map chunk 1 to
                 // the first sample description; don't trust offsets without
@@ -468,16 +470,22 @@ fn trak(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Option<Cr3Track> {
     Some(Cr3Track { kind: kind?, data })
 }
 
-fn sample_entry(bytes: &[u8], e: &BoxRef, budget: &mut usize) -> Cr3TrackKind {
+fn sample_entry(bytes: &[u8], e: &BoxRef, budget: &mut usize, strict: bool) -> Result<Cr3TrackKind, &'static str> {
     if &e.kind != b"CRAW" {
-        return Cr3TrackKind::Other(e.kind);
+        return Ok(Cr3TrackKind::Other(e.kind));
     }
-    let Some(body) = bytes.get(e.body..e.end) else { return Cr3TrackKind::Other(e.kind) };
+    if strict && e.end.saturating_sub(e.body) < CRAW_CHILDREN_AT {
+        return Err("truncated CRAW sample entry");
+    }
+    let Some(body) = bytes.get(e.body..e.end) else { return Ok(Cr3TrackKind::Other(e.kind)) };
     let (Some(width), Some(height)) = (be16(body, 24), be16(body, 26)) else {
-        return Cr3TrackKind::Other(e.kind);
+        return Ok(Cr3TrackKind::Other(e.kind));
+    };
+    let children = |from, to, budget: &mut usize| {
+        if strict { checked_boxes(bytes, from, to, budget) } else { Ok(boxes(bytes, from, to, budget)) }
     };
     let (mut cmp1, mut iad1, mut rendered) = (None, None, None);
-    for c in boxes(bytes, e.body.saturating_add(CRAW_CHILDREN_AT), e.end, budget) {
+    for c in children(e.body.saturating_add(CRAW_CHILDREN_AT), e.end, budget)? {
         match &c.kind {
             b"JPEG" => rendered = Some(Cr3TrackKind::Jpeg),
             // HDR-capable cameras also put an HEVC preview in a CRAW entry,
@@ -485,7 +493,7 @@ fn sample_entry(bytes: &[u8], e: &BoxRef, budget: &mut usize) -> Cr3TrackKind {
             b"HEVC" => rendered = Some(Cr3TrackKind::Other(c.kind)),
             b"CMP1" => cmp1 = Some((c.body, c.end - c.body)),
             b"CDI1" => {
-                for area in boxes(bytes, c.body.saturating_add(4), c.end, budget) {
+                for area in children(c.body.saturating_add(4), c.end, budget)? {
                     if &area.kind == b"IAD1" {
                         iad1 = Some((area.body, area.end - area.body));
                     }
@@ -500,9 +508,9 @@ fn sample_entry(bytes: &[u8], e: &BoxRef, budget: &mut usize) -> Cr3TrackKind {
     if cmp1.is_none()
         && let Some(kind) = rendered
     {
-        return kind;
+        return Ok(kind);
     }
-    Cr3TrackKind::Raw { width, height, cmp1, iad1 }
+    Ok(Cr3TrackKind::Raw { width, height, cmp1, iad1 })
 }
 
 /// Every sample byte range of a `trak` box, strictly, for complete metadata inventories.
@@ -544,7 +552,7 @@ pub(crate) fn trak_samples(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Resu
                 if entries.len() != 1 {
                     return Err("track sample description must have one entry");
                 }
-                kind = Some(sample_entry(bytes, entry, budget));
+                kind = Some(sample_entry(bytes, entry, budget, true)?);
             }
             b"stsc" => {
                 let count = be32(body, 4).ok_or("truncated stsc")? as usize;
@@ -647,6 +655,9 @@ pub(crate) fn trak_samples(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Resu
         let last_chunk = next_first.saturating_sub(1).min(offsets.len());
         for chunk in first_chunk..=last_chunk {
             let mut offset = offsets.get(chunk - 1).copied().ok_or("chunk offset missing")?;
+            if per_chunk > count.saturating_sub(sample_index) {
+                return Err("more samples mapped than sized");
+            }
             for _ in 0..per_chunk {
                 let size = match &sizes {
                     Some(table) => *table.get(sample_index).ok_or("more samples mapped than sized")?,
@@ -794,6 +805,39 @@ mod tests {
         file.extend(uuid(&XMP_UUID, b"<x:xmpmeta/>"));
         file.resize(payload_at as usize + 64, 0);
         file
+    }
+
+    #[test]
+    fn strict_tracks_refuse_broken_children_and_overmapped_fixed_samples() {
+        let read = |file: &[u8]| {
+            let mut budget = MAX_BOXES;
+            let track = &checked_boxes(file, 0, file.len(), &mut budget).unwrap()[0];
+            trak_samples(file, track, &mut budget)
+        };
+        let mut child = bx(b"JPEG", &[0; 4]);
+        let valid = trak(craw(16, 16, &child), 0, 1);
+        assert!(matches!(read(&valid).unwrap().kind, Cr3TrackKind::Jpeg));
+        child.pop();
+        assert!(read(&trak(craw(16, 16, &child), 0, 1)).is_err());
+
+        let fixed = [1u32, 1].into_iter().flat_map(u32::to_be_bytes).collect::<Vec<_>>();
+        let mut file = trak_with_table(craw(16, 16, &[]), 0, 1, b"stsz", &fixed);
+        let at = file.windows(4).position(|w| w == b"stsc").unwrap() + 16;
+        file[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(matches!(read(&file), Err("more samples mapped than sized")));
+    }
+
+    #[test]
+    fn repeated_jpeg_tracks_cannot_rescan_unbounded_media() {
+        let mut file = bx(b"ftyp", b"crx \0\0\0\0crx ");
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xda, 0, 2];
+        jpeg.resize(4096, 1);
+        jpeg.extend([0xff, 0xd9]);
+        let track = trak(craw(16, 16, &bx(b"JPEG", &[])), (file.len() + 8) as u64, jpeg.len() as u32);
+        file.extend(bx(b"mdat", &jpeg));
+        assert!(crate::inventory(&[file.clone(), bx(b"moov", &track)].concat()).is_ok());
+        file.extend(bx(b"moov", &track.repeat(2)));
+        assert!(matches!(crate::inventory(&file), Err(crate::InventoryError::Incomplete(_))));
     }
 
     #[test]

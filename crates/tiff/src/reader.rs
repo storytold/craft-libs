@@ -177,8 +177,13 @@ pub(crate) fn parse(data: &[u8], opts: &ParseOptions) -> Result<Tiff> {
 }
 
 pub(crate) fn parse_with_status(data: &[u8], opts: &ParseOptions) -> Result<(Tiff, bool)> {
+    parse_directories(data, opts, false)
+}
+
+pub(crate) fn parse_directories(data: &[u8], opts: &ParseOptions, inventory: bool) -> Result<(Tiff, bool)> {
     let (order, big, first) = header_with(data, opts.accept_raw_magic)?;
     let mut ctx = Ctx::new(data, order, big, opts);
+    ctx.inventory = inventory;
     let mut ifds = Vec::new();
     let mut off = first;
     // the top-level chain stops at an IFD it already holds (a `next` pointer looping back)
@@ -236,6 +241,7 @@ struct Ctx<'a> {
     entries_total: usize,
     /// False once an IFD, entry, pointer target or chain link could not be fully inspected.
     complete: bool,
+    inventory: bool,
 }
 
 /// What parsing one IFD and its children used up: a copy of it is charged the same.
@@ -256,7 +262,19 @@ struct Parsed {
 impl<'a> Ctx<'a> {
     fn new(data: &'a [u8], order: ByteOrder, big: bool, opts: &'a ParseOptions) -> Self {
         let budget = opts.budget_for(data.len());
-        Self { data, order, big, opts, ancestors: Vec::new(), visits: 0, parsed: HashMap::new(), budget, entries_total: 0, complete: true }
+        Self {
+            data,
+            order,
+            big,
+            opts,
+            ancestors: Vec::new(),
+            visits: 0,
+            parsed: HashMap::new(),
+            budget,
+            entries_total: 0,
+            complete: true,
+            inventory: false,
+        }
     }
 
     fn read_off(&self, pos: usize) -> Option<u64> {
@@ -371,7 +389,7 @@ impl<'a> Ctx<'a> {
             for o in offs {
                 match base.checked_add(o).and_then(|abs| self.ifd(abs, base, depth + 1).ok()) {
                     Some((sub, next)) => {
-                        if next != 0 {
+                        if self.inventory && next != 0 {
                             self.complete = false;
                         }
                         ifd.sub_ifds.push(sub);
@@ -403,7 +421,7 @@ impl<'a> Ctx<'a> {
         let parsed = value.get_u64(0).and_then(|offset| base.checked_add(offset)).and_then(|offset| self.ifd(offset, base, depth + 1).ok());
         match parsed {
             Some((child, next)) => {
-                if next != 0 {
+                if self.inventory && next != 0 {
                     self.complete = false;
                 }
                 Some(Box::new(child))
@@ -593,6 +611,15 @@ mod tests {
         let t = Tiff::parse(&shared_children(38, 56, 56, 56)).unwrap();
         assert_eq!(t.ifds.len(), 2);
         assert_eq!(t.ifds[1].u64(0x0101), Some(56));
+    }
+
+    #[test]
+    fn unvisited_child_chain_only_blocks_exhaustive_inventory() {
+        let mut bytes = shared_children(38, 38, 38, 0);
+        bytes[52..56].copy_from_slice(&56u32.to_le_bytes());
+        let opts = ParseOptions::default();
+        assert!(Tiff::parse_with_status(&bytes, &opts).unwrap().1);
+        assert!(!Tiff::parse_for_inventory(&bytes, &opts).unwrap().1);
     }
 
     #[test]
