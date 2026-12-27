@@ -383,6 +383,12 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
         PngHeader { width: self.width, height: u32::try_from(self.height).unwrap_or(u32::MAX), layout: self.layout, sample: self.sample }
     }
 
+    /// The decoder returns the ICC profile read before the image data. The profile is borrowed,
+    /// and this method does not decode pixels or trailing metadata.
+    pub fn icc_profile(&self) -> Option<&[u8]> {
+        self.reader.info().icc_profile.as_deref()
+    }
+
     /// The image's width and height in pixels.
     pub fn size(&self) -> (u32, u32) {
         (self.width, u32::try_from(self.height).unwrap_or(u32::MAX))
@@ -1232,6 +1238,33 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     Ok(out)
 }
 
+/// Encode directly to a caller-owned writer, retaining a bounded band for a scanline image.
+pub(crate) fn encode_to<W: Write>(out: W, src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<(), CodecError> {
+    if opts.png_interlaced {
+        let img = src.converted(plan.layout, plan.sample);
+        let (w, h) = img.dimensions();
+        let writer = start(out, (w, h), (plan.layout, plan.sample), img.icc.as_ref(), img.cicp, &img.meta, opts)?;
+        let mut data = png_pixels(img);
+        if plan.sample == SampleType::U16 {
+            to_big_endian(data.to_mut());
+        }
+        return write_data(writer, &data, (w, h), plan.layout.channels() * plan.sample.bytes(), opts);
+    }
+    let stride = src.data().len() / src.height() as usize;
+    // Feed several bands together so the parallel deflater stays busy, bounded to 4 MiB of input bands.
+    let rows_per_band = band_rows(stride.max(src.width() as usize * plan.layout.channels() * plan.sample.bytes())) * encode_threads().min(8);
+    let mut stream = PngRows::new(out, src, src.height(), opts)?;
+    for chunk in src.data().chunks(rows_per_band.saturating_mul(stride)) {
+        if (src.layout(), src.sample_type()) == (plan.layout, plan.sample) {
+            stream.push_rows(chunk)?;
+        } else {
+            let band = Image::from_raw(src.width(), (chunk.len() / stride) as u32, src.layout(), src.sample_type(), chunk.to_vec())?;
+            stream.push(&band)?;
+        }
+    }
+    stream.finish()
+}
+
 /// Moves owned converted storage; a caller's unchanged image stays borrowed until endian swapping.
 fn png_pixels(img: std::borrow::Cow<'_, Image>) -> std::borrow::Cow<'_, [u8]> {
     match img {
@@ -1402,21 +1435,25 @@ fn start<W: Write>(
     {
         info.icc_profile = Some(std::borrow::Cow::Borrowed(icc.as_slice()));
     }
-    if opts.embed_metadata {
-        if let Some(exif) = &meta.exif {
-            // The pixels are written as they are shown: never let a viewer rotate them again.
-            info.exif_metadata = Some(crate::resolution::export_exif(exif, meta.dpi));
-        }
-        if let Some((x, y)) = meta.dpi
-            && x > 0.0
-            && y > 0.0
-        {
-            info.pixel_dims = Some(png::PixelDimensions {
-                xppu: (x / METERS_PER_INCH).round() as u32,
-                yppu: (y / METERS_PER_INCH).round() as u32,
-                unit: png::Unit::Meter,
-            });
-        }
+    if opts.embed_metadata
+        && let Some(exif) = &meta.exif
+    {
+        // The pixels are written as they are shown: never let a viewer rotate them again.
+        info.exif_metadata = Some(crate::resolution::export_exif(exif, meta.dpi));
+    }
+    // The resolution is written whenever it is known, with or without the other metadata.
+    if let Some((x, y)) = meta.dpi
+        && x.is_finite()
+        && y.is_finite()
+        && x > 0.0
+        && y > 0.0
+    {
+        info.pixel_dims = Some(png::PixelDimensions {
+            // A tiny positive DPI still gets 1 pixel per metre: a zero axis makes a reader drop both.
+            xppu: ((x / METERS_PER_INCH).round() as u32).max(1),
+            yppu: ((y / METERS_PER_INCH).round() as u32).max(1),
+            unit: png::Unit::Meter,
+        });
     }
     let mut encoder = png::Encoder::with_info(out, info).map_err(|e| CodecError::encode(F, e))?;
     encoder.set_compression(match opts.png_compression {
@@ -1514,7 +1551,16 @@ impl<W: Write> PngRows<W> {
             return Err(CodecError::InvalidImage("cannot encode an empty image".into()));
         }
         let plan = crate::fidelity::plan(first, F, opts);
-        let writer = start(out, (width, height), (plan.layout, plan.sample), first.icc.as_ref(), first.cicp, &first.meta, opts)?;
+        let same_model = plan.layout.same_model(first.layout());
+        let writer = start(
+            out,
+            (width, height),
+            (plan.layout, plan.sample),
+            first.icc.as_ref().filter(|_| same_model),
+            first.cicp.filter(|_| same_model),
+            &first.meta,
+            opts,
+        )?;
         Ok(Self {
             writer,
             plan,
@@ -1535,14 +1581,26 @@ impl<W: Write> PngRows<W> {
         if band.width() != self.width {
             return Err(CodecError::InvalidImage(format!("a {} px wide band for a {} px wide image", band.width(), self.width)));
         }
-        let rows = self.rows.checked_add(band.height()).filter(|&r| r <= self.height);
+        if band.height() > self.height - self.rows {
+            return Err(CodecError::InvalidImage(format!("more than the image's {} rows", self.height)));
+        }
+        let img = band.converted(self.plan.layout, self.plan.sample);
+        self.push_rows(img.data())
+    }
+
+    /// Append complete native-endian rows in this stream's selected PNG layout and precision.
+    fn push_rows(&mut self, data: &[u8]) -> Result<(), CodecError> {
+        let stride = self.width as usize * self.plan.layout.channels() * self.plan.sample.bytes();
+        if !data.len().is_multiple_of(stride) {
+            return Err(CodecError::InvalidImage("incomplete PNG row".into()));
+        }
+        let rows = u32::try_from(data.len() / stride).ok().and_then(|n| self.rows.checked_add(n)).filter(|&r| r <= self.height);
         let Some(rows) = rows else {
             return Err(CodecError::InvalidImage(format!("more than the image's {} rows", self.height)));
         };
-        let img = band.converted(self.plan.layout, self.plan.sample);
         let at = self.pending.len();
-        self.pending.try_reserve(img.data().len()).map_err(|_| CodecError::encode(F, "not enough memory for a band of rows"))?;
-        self.pending.extend_from_slice(img.data());
+        self.pending.try_reserve(data.len()).map_err(|_| CodecError::encode(F, "not enough memory for a band of rows"))?;
+        self.pending.extend_from_slice(data);
         if self.plan.sample == SampleType::U16 {
             to_big_endian(self.pending.get_mut(at..).unwrap_or_default());
         }
@@ -1673,12 +1731,13 @@ fn band_rows(stride: usize) -> usize {
     (BAND_BYTES / stride.saturating_add(1)).max(1)
 }
 
-/// Worker threads for the banded encoders: one on wasm (no threads), else the machine's cores.
+/// Threads for the banded encoders, the calling one included: one on wasm, else the machine's cores
+/// up to 32.
 fn encode_threads() -> usize {
     if cfg!(target_arch = "wasm32") { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 32) }
 }
 
-/// [`parallel_idat`] on `threads` worker threads.
+/// [`parallel_idat`] on up to `threads` threads, the calling thread included.
 fn banded_idat(data: &[u8], w: usize, h: usize, bpp: usize, level: PngCompression, threads: usize) -> Option<Vec<u8>> {
     let stride = w * bpp;
     let parts = deflate_rows(data.get(..h * stride)?, None, stride, bpp, band_rows(stride), deflate_level(level), true, threads)?;
@@ -1703,9 +1762,11 @@ struct Deflated {
 }
 
 /// `rows` (whole rows of `stride` bytes; `prev` is the row above the first, if any) filtered and
-/// deflated in independent bands of `band_rows` rows on up to `threads` workers (inline for one).
+/// deflated in independent bands of `band_rows` rows on up to `threads` threads. The calling thread
+/// is one of them, and it deflates every band when no other can be started.
 /// The last band finishes the deflate stream when `finish`; every other band ends on a sync flush.
-/// `None` when a band did not deflate in one call ([`deflate_band`]).
+/// `None` when there is no memory for a band, a worker panicked, or a band did not deflate in one
+/// call ([`deflate_band`]).
 #[allow(clippy::too_many_arguments)]
 fn deflate_rows(
     rows: &[u8],
@@ -1738,28 +1799,89 @@ fn deflate_rows(
         return bands.iter().map(band).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut out = Vec::new();
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(b) = bands.get(i) else { break };
+            let Some(d) = band(b) else { return Vec::new() };
+            if out.try_reserve(1).is_err() {
+                return Vec::new();
+            }
+            out.push((i, d));
+        }
+        out
+    };
     let mut parts: Vec<(usize, Deflated)> = std::thread::scope(|sc| {
-        let workers: Vec<_> = (0..threads.min(bands.len()))
-            .map(|_| {
-                sc.spawn(|| {
-                    let mut out = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(b) = bands.get(i) else { break };
-                        let Some(d) = band(b) else { return Vec::new() };
-                        out.push((i, d));
-                    }
-                    out
-                })
-            })
-            .collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+        let others: Vec<_> = (1..threads.min(bands.len())).map_while(|_| start_worker(sc, work).ok()).collect();
+        let mut parts = work();
+        // Every worker is joined: the scope panics for one that panicked and was not. Bands left out
+        // here make the count below fall short.
+        for w in others {
+            let done = w.join().unwrap_or_default();
+            if parts.try_reserve(done.len()).is_ok() {
+                parts.extend(done);
+            }
+        }
+        parts
     });
     if parts.len() != bands.len() {
         return None;
     }
-    parts.sort_by_key(|p| p.0);
+    // The unstable sort needs no memory, and no two bands share an index.
+    parts.sort_unstable_by_key(|p| p.0);
     Some(parts.into_iter().map(|p| p.1).collect())
+}
+
+/// Starts a thread of `scope` that runs `work`, or gives the error of a system that has no thread
+/// to spare, where `Scope::spawn` panics.
+fn start_worker<'scope, T: Send + 'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    work: impl FnOnce() -> T + Send + 'scope,
+) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, T>> {
+    #[cfg(test)]
+    worker_refusal::check()?;
+    let started = std::thread::Builder::new().name("png-deflate".into()).spawn_scoped(scope, work);
+    #[cfg(test)]
+    let started = started.inspect_err(|_| worker_refusal::count());
+    started
+}
+
+/// Lets a test refuse the threads that [`start_worker`] starts for this thread after the first few.
+#[cfg(test)]
+mod worker_refusal {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many more workers this thread may start; `None` refuses none.
+        static ALLOWED: Cell<Option<usize>> = const { Cell::new(None) };
+        /// How many workers were refused, here or by the system.
+        static REFUSED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn check() -> std::io::Result<()> {
+        let Some(left) = ALLOWED.get() else { return Ok(()) };
+        if left == 0 {
+            count();
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        ALLOWED.set(Some(left - 1));
+        Ok(())
+    }
+
+    pub(super) fn count() {
+        REFUSED.set(REFUSED.get() + 1);
+    }
+
+    /// Runs `f` with this thread's workers refused after the first `allowed`, and gives its result
+    /// and how many were refused.
+    pub(super) fn after<R>(allowed: usize, f: impl FnOnce() -> R) -> (R, usize) {
+        REFUSED.set(0);
+        ALLOWED.set(Some(allowed));
+        let result = f();
+        ALLOWED.set(None);
+        (result, REFUSED.get())
+    }
 }
 
 /// Raw deflate of one band: ends on a sync flush, or finishes the stream for the `last` band.
@@ -1768,7 +1890,8 @@ fn deflate_rows(
 /// backend) can return before compressing the last lookahead bytes, and the next call only
 /// drains the pending output, so a resumed flush silently drops data. `None` (the caller then
 /// uses the serial encoder) if the single call did not finish. The returned bytes keep no
-/// spare capacity, because the caller holds every band until it joins them into one stream.
+/// spare capacity when memory allows, because the caller holds every band until it joins them into
+/// one stream.
 fn deflate_band(filtered: &[u8], lvl: flate2::Compression, last: bool) -> Option<Vec<u8>> {
     let mut c = flate2::Compress::new(lvl, false);
     // Stored blocks cost 5 bytes per 64 KiB, the flush an empty stored block: 1/8 is ample.
@@ -1778,8 +1901,13 @@ fn deflate_band(filtered: &[u8], lvl: flate2::Compression, last: bool) -> Option
     let status = c.compress_vec(filtered, &mut z, flush).ok()?;
     let done = if last { status == flate2::Status::StreamEnd } else { c.total_in() as usize == filtered.len() && z.len() < z.capacity() };
     done.then(|| {
-        z.shrink_to_fit();
-        z
+        // `shrink_to_fit` ends the process when there is no memory for the smaller buffer.
+        let mut exact = Vec::new();
+        if exact.try_reserve_exact(z.len()).is_err() {
+            return z;
+        }
+        exact.extend_from_slice(&z);
+        exact
     })
 }
 
@@ -1869,6 +1997,20 @@ pub fn encode_indexed(
     dpi: Option<(f32, f32)>,
     stereo: Option<PngStereo>,
 ) -> Result<Vec<u8>, CodecError> {
+    encode_indexed_with_icc((width, height), indices, palette, transparent, dpi, stereo, None)
+}
+
+/// Like [`crate::encode_png_indexed`], with `(width, height)` and an optional RGB ICC profile
+/// describing the palette colours (`iCCP`, PNG Third Edition §11.3.2.3). `None` omits the profile.
+pub fn encode_indexed_with_icc(
+    (width, height): (u32, u32),
+    indices: &[u8],
+    palette: &[[u8; 3]],
+    transparent: Option<u8>,
+    dpi: Option<(f32, f32)>,
+    stereo: Option<PngStereo>,
+    icc: Option<&[u8]>,
+) -> Result<Vec<u8>, CodecError> {
     if width == 0 || height == 0 || indices.len() != width as usize * height as usize {
         return Err(CodecError::InvalidImage("index data does not match the size".into()));
     }
@@ -1878,6 +2020,7 @@ pub fn encode_indexed(
     let mut info = png::Info::with_size(width, height);
     info.color_type = png::ColorType::Indexed;
     info.bit_depth = png::BitDepth::Eight;
+    info.icc_profile = icc.map(std::borrow::Cow::Borrowed);
     info.palette = Some(palette.iter().flatten().copied().collect::<Vec<u8>>().into());
     if let Some(t) = transparent.filter(|&t| usize::from(t) < palette.len()) {
         let mut trns = vec![255u8; usize::from(t) + 1];
@@ -1891,8 +2034,9 @@ pub fn encode_indexed(
         && y > 0.0
     {
         info.pixel_dims = Some(png::PixelDimensions {
-            xppu: (x / METERS_PER_INCH).round() as u32,
-            yppu: (y / METERS_PER_INCH).round() as u32,
+            // A tiny positive DPI still gets 1 pixel per metre: a zero axis makes a reader drop both.
+            xppu: ((x / METERS_PER_INCH).round() as u32).max(1),
+            yppu: ((y / METERS_PER_INCH).round() as u32).max(1),
             unit: png::Unit::Meter,
         });
     }
@@ -1907,6 +2051,81 @@ pub fn encode_indexed(
         writer.finish().map_err(|e| CodecError::encode(F, e))?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod profile_header_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn encoded(profile: Option<Vec<u8>>) -> (Vec<u8>, Vec<u8>) {
+        let samples: Vec<_> = (0..48).map(|value| value * 5).collect();
+        let mut image = Image::from_raw(8, 2, ChannelLayout::Rgb, SampleType::U8, samples.clone()).unwrap();
+        image.icc = profile;
+        let bytes = encode(&image, Plan { layout: ChannelLayout::Rgb, sample: SampleType::U8 }, &EncodeOptions::default()).unwrap();
+        (bytes, samples)
+    }
+
+    fn assert_header_profile(bounded: bool) {
+        let profile = b"generated header profile".to_vec();
+        let (mut bytes, samples) = encoded(Some(profile.clone()));
+        let mut compressed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        compressed.write_all(&vec![b'x'; 1 << 20]).unwrap();
+        let mut data = b"tail\0\0".to_vec();
+        data.extend(compressed.finish().unwrap());
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(b"zTXt");
+        chunk.extend_from_slice(&data);
+        let mut crc = flate2::Crc::new();
+        crc.update(b"zTXt");
+        crc.update(&data);
+        chunk.extend_from_slice(&crc.sum().to_be_bytes());
+        let before_end = bytes.len() - 12;
+        bytes.splice(before_end..before_end, chunk);
+        let limits = Limits { max_alloc: 64 << 10, ..Limits::default() };
+        let mut decoder = if bounded {
+            PngDecodeRows::new_bounded_streaming(&bytes, &limits).unwrap()
+        } else {
+            PngDecodeRows::new_streaming(&bytes, &limits).unwrap()
+        };
+        assert_eq!(decoder.icc_profile(), Some(profile.as_slice()));
+        assert_eq!(decoder.progress(), 0.0);
+        let address = decoder.icc_profile().unwrap().as_ptr();
+        assert_eq!(decoder.icc_profile().unwrap().as_ptr(), address);
+        let mut rows = Vec::new();
+        for _ in 0..decoder.header().height {
+            let extras = decoder
+                .step_stream::<CodecError>(1, &mut || false, &mut |_at, row| {
+                    rows.extend_from_slice(row);
+                    Ok(())
+                })
+                .unwrap();
+            assert!(extras.is_none());
+        }
+        assert_eq!(rows, samples);
+        assert!(!decoder.done);
+        assert!(decoder.text.compressed.is_empty());
+        assert_eq!(decoder.icc_profile(), Some(profile.as_slice()));
+    }
+
+    #[test]
+    fn streaming_profile_is_available_before_pixels_without_reading_the_text_tail() {
+        assert_header_profile(false);
+    }
+
+    #[test]
+    fn bounded_streaming_profile_is_available_before_pixels_without_reading_the_text_tail() {
+        assert_header_profile(true);
+    }
+
+    #[test]
+    fn a_stream_without_a_profile_returns_none() {
+        let (bytes, _) = encoded(None);
+        let decoder = PngDecodeRows::new_streaming(&bytes, &Limits::default()).unwrap();
+        assert!(decoder.icc_profile().is_none());
+        assert_eq!(decoder.progress(), 0.0);
+    }
 }
 
 #[cfg(test)]
@@ -2100,6 +2319,24 @@ mod indexed_tests {
         assert_eq!(px.data()[11], 0, "transparent entry");
         assert!(encode_indexed(3, 2, &[9; 6], &pal, None, None, None).is_err());
         assert!(encode_indexed(3, 3, &idx, &pal, None, None, None).is_err());
+    }
+
+    #[test]
+    fn png8_preserves_the_profile_and_palette_metadata() {
+        let pal = [[16, 32, 48], [64, 80, 96]];
+        let idx = [0, 1];
+        let dpi = Some((144.0, 72.0));
+        let profile = b"synthetic palette profile\0\x80";
+        let write = |icc| encode_indexed_with_icc((2, 1), &idx, &pal, Some(1), dpi, None, icc).unwrap();
+        assert_eq!(write(None), encode_indexed(2, 1, &idx, &pal, Some(1), dpi, None).unwrap());
+
+        let bytes = write(Some(profile.as_slice()));
+        let reader = png::Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
+        assert_eq!(reader.info().icc_profile.as_deref(), Some(profile.as_slice()));
+        assert_eq!(palette(&bytes).unwrap(), Some(PngPalette { colors: pal.to_vec(), transparent: Some(1) }));
+        let dims = reader.info().pixel_dims.unwrap();
+        assert_eq!(dims.unit, png::Unit::Meter);
+        assert_eq!(Some((dpi_of_ppm(dims.xppu), dpi_of_ppm(dims.yppu))), dpi);
     }
 
     fn png(color: png::ColorType, trns: Option<&[u8]>) -> Vec<u8> {
@@ -2303,6 +2540,36 @@ mod parallel_tests {
             assert!(png.windows(one.len()).any(|c| c == one.as_slice()), "{level:?}: the file carries the stream");
             assert_eq!(decode(&png, &Limits::default()).unwrap().data(), img.data());
         }
+    }
+
+    /// A system without a thread to spare gives the bytes that all the workers give, whether it
+    /// refuses the first worker or a later one.
+    #[test]
+    fn a_refused_worker_leaves_its_bands_to_the_other_threads() {
+        let (w, h, bpp) = (1024usize, 1025usize, 4usize);
+        let px: Vec<u8> = (0..w * h * bpp).map(|i| ((i / 5) as u32).wrapping_mul(2_654_435_761).rotate_left(i as u32 % 11) as u8).collect();
+        let level = PngCompression::Fast;
+        let whole = banded_idat(&px, w, h, bpp, level, 4).unwrap();
+        for allowed in [0, 1] {
+            let (idat, refused) = worker_refusal::after(allowed, || banded_idat(&px, w, h, bpp, level, 4));
+            assert!(refused > 0, "{allowed} workers allowed: none was refused");
+            assert!(idat.unwrap() == whole, "{allowed} workers allowed: the stream differs");
+        }
+
+        let img = Image::from_raw(w as u32, h as u32, ChannelLayout::Rgba, SampleType::U8, px).unwrap();
+        let opts = EncodeOptions { png_compression: level, ..Default::default() };
+        // A machine with one core asks for no worker, so there is none to refuse.
+        let asks_for_workers = encode_threads() > 1;
+        let (png, refused) = worker_refusal::after(0, || crate::encode(&img, Format::Png, &opts));
+        assert_eq!(refused > 0, asks_for_workers, "encode: {refused} workers refused");
+        let png = png.unwrap();
+        assert!(png.windows(whole.len()).any(|c| c == whole.as_slice()), "the file carries another stream");
+        assert_eq!(decode(&png, &Limits::default()).unwrap().data(), img.data());
+        let mut streamed = Vec::new();
+        let (written, refused) = worker_refusal::after(0, || crate::encode_to(&mut streamed, &img, Format::Png, &opts));
+        assert_eq!(refused > 0, asks_for_workers, "encode_to: {refused} workers refused");
+        written.unwrap();
+        assert_eq!(decode(&streamed, &Limits::default()).unwrap().data(), img.data());
     }
 
     #[test]

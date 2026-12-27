@@ -46,6 +46,9 @@
 
 use std::sync::Arc;
 
+// On Windows `log` is a dependency whatever the features (Cargo.toml), and only these two log through it.
+#[cfg(all(windows, not(any(feature = "egui", feature = "wintab"))))]
+use log as _;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 pub mod appkit;
@@ -72,8 +75,10 @@ pub mod xi;
 pub use craft_wayland::compositor_offers_tablet;
 /// The cursor a pen shows over the window, for [`WaylandPointer::set_cursor`].
 #[cfg(all(target_os = "linux", feature = "wayland"))]
-pub use craft_wayland::{Cursor as WaylandCursor, CursorShape};
+pub use craft_wayland::{Cursor as WaylandCursor, CursorImage as WaylandCursorImage, CursorShape};
 pub use pen::Sample;
+mod reading;
+pub use reading::{Reading, ReadingUpdate};
 pub use wayland::PenEvent;
 
 #[cfg(doctest)]
@@ -129,7 +134,16 @@ pub fn spawn(
 /// rotation, an airbrush's finger wheel, and whether the eraser end is in use.
 pub fn spawn_pen(
     thread_name: &str,
-    on_update: impl FnMut(Option<Sample>) + Send + 'static,
+    mut on_update: impl FnMut(Option<Sample>) + Send + 'static,
+    on_closed: impl FnOnce() + Send + 'static,
+) -> Result<(), Error> {
+    spawn_readings(thread_name, move |reading| on_update(reading.map(|reading| reading.sample)), on_closed)
+}
+
+/// [`spawn_pen`] with each numeric sample and its matching rotation evidence in one update.
+pub fn spawn_readings(
+    thread_name: &str,
+    on_update: impl FnMut(Option<Reading>) + Send + 'static,
     on_closed: impl FnOnce() + Send + 'static,
 ) -> Result<(), Error> {
     #[cfg(target_os = "linux")]
@@ -204,6 +218,11 @@ pub struct WaylandPointer {
 impl WaylandPointer {
     /// The actions since the last drain, in order, each with the protocol id of its tool.
     pub fn drain(&self) -> Vec<(u32, wayland::pointer::Action)> {
+        self.drain_readings().into_iter().map(|(tool, reading)| (tool, reading.action)).collect()
+    }
+
+    /// [`WaylandPointer::drain`] with evidence attached to its original move before queueing.
+    pub fn drain_readings(&self) -> Vec<(u32, wayland::pointer::ReadingAction)> {
         #[cfg(all(target_os = "linux", feature = "wayland"))]
         {
             std::mem::take(&mut *self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
@@ -216,8 +235,10 @@ impl WaylandPointer {
 
     /// Shows `cursor` for the tools over the window, now and whenever one comes in over it (the default arrow until
     /// this is called). Without the compositor's `wp_cursor_shape_manager_v1` every cursor but
-    /// [`WaylandCursor::Hidden`] shows as a crosshair, if the compositor offers `wl_compositor` and `wl_shm` and the
-    /// bitmap can be made; otherwise the cursor is left to the compositor.
+    /// [`WaylandCursor::Hidden`] and [`WaylandCursor::Image`] shows as a crosshair, if the compositor offers
+    /// `wl_compositor` and `wl_shm`; when the bitmap cannot be made those cursors hide the pen's cursor, and without
+    /// either protocol the cursor is left to the compositor. An image needs `wl_compositor` and `wl_shm`; without them
+    /// the pen shows what `WaylandCursor::Shape(CursorShape::Crosshair)` shows.
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     pub fn set_cursor(&self, cursor: WaylandCursor) {
         self.tablet.set_cursor(cursor);

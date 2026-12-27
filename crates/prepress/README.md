@@ -9,6 +9,9 @@ Prepress for the Craft apps: separations, ink limits and the ink manager.
   PDF names: `/Gold#20Foil` and `Gold Foil` are one ink. `to_pdf_color` writes an `InkColor`
   as a krilla color for export.
 - `plates`: one 8-bit plane per ink (255 = 100% ink) rendered from a PDF page.
+- `density`: ink neutral density for trapping: `Process::neutral_density` (the process
+  defaults), `neutral_density_from_l` (a solid's L\* to a density) and `checked_neutral_density`
+  (a user's value, range-checked and rounded to three decimals).
 - `coverage`: ink coverage at a pixel and over a page, total area coverage (TAC) per pixel,
   and the pixels and regions over a TAC limit.
 - `composite`: an sRGB preview of chosen plates.

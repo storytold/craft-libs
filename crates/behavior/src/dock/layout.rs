@@ -2,6 +2,8 @@
 
 use std::{collections::HashSet, hash::Hash};
 
+use emath::Vec2;
+
 use crate::flow::Axis;
 
 use super::{
@@ -103,6 +105,14 @@ impl<P> Layout<P> {
         for at in stale {
             let id = incoming.fresh_window_id();
             incoming.floating[at].id = id;
+        }
+    }
+
+    /// Moves every floating window's `rect` by `by`: between a dock's float area and the space its layout keeps rects
+    /// in. OS window placements stay.
+    pub fn translate_floating(&mut self, by: Vec2) {
+        for window in &mut self.floating {
+            window.rect = window.rect.translate(by);
         }
     }
 }
@@ -369,19 +379,19 @@ impl<P: Clone + Eq + Hash> Layout<P> {
         let window_open = location.anchor.as_ref().is_some_and(|anchor| proposed.floating.iter().any(|w| w.contains(anchor)));
         if let Some(rect) = location.floating.filter(|_| !window_open) {
             // A window that closed as a whole reopens at its last rect.
-            proposed.insert_moving(moving(), Target::Float { rect, edge: None }, &|_| false)?;
+            proposed.insert_moving(moving(), Target::Float { rect, edge: None }, &|_| Permissions::ALL)?;
         } else if let Some(anchor) = &location.anchor
             && matches!(location.placement, DockPlacement::Group { .. } | DockPlacement::Column { .. })
         {
             if !proposed.contains(anchor) {
                 return Err(DockError::MissingTarget);
             }
-            proposed.insert_moving(moving(), Target::At { anchor: anchor.clone(), placement: location.placement.clone() }, &|_| false)?;
+            proposed.insert_moving(moving(), Target::At { anchor: anchor.clone(), placement: location.placement.clone() }, &|_| Permissions::ALL)?;
         } else if let Some(side) = state.and_then(|s| s.column).and_then(|c| c.side).filter(|_| location.anchor.is_none()) {
             // Alone in its dock: back at that edge, as the outermost column if a dock exists.
             match proposed.dock_path(side) {
                 Some(path) => proposed.columns_mut(&path).ok_or(DockError::MissingTarget)?.insert(0, moving().column),
-                None => proposed.insert_moving(moving(), Target::NewDock { side }, &|_| false)?,
+                None => proposed.insert_moving(moving(), Target::NewDock { side }, &|_| Permissions::ALL)?,
             }
         } else if let Some(anchor) = &location.anchor {
             if !proposed.contains(anchor) {
@@ -408,7 +418,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                     DockPlacement::Tab { before: Some(before) } if !proposed.same_group(before, anchor) => DockPlacement::Tab { before: None },
                     placement => placement.clone(),
                 };
-                proposed.apply_inner(Action::OpenAt { panel: panel.clone(), anchor: anchor.clone(), placement }, &|_| false)?;
+                proposed.apply_inner(Action::OpenAt { panel: panel.clone(), anchor: anchor.clone(), placement }, &|_| Permissions::ALL)?;
                 if let Some(size) = location.size
                     && let Some(root) = proposed.root.as_mut()
                 {
@@ -447,7 +457,8 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 .find(|p| matches!(self.place(p), Some(PanelPlace::Dock { .. } | PanelPlace::Node(_))))
                 .cloned()
                 .ok_or(DockError::MissingTarget)?;
-            proposed.apply_inner(Action::OpenAt { panel: panel.clone(), anchor, placement: DockPlacement::Edge(DockSide::End) }, &|_| false)?;
+            proposed
+                .apply_inner(Action::OpenAt { panel: panel.clone(), anchor, placement: DockPlacement::Edge(DockSide::End) }, &|_| Permissions::ALL)?;
             if let Some(root) = proposed.root.as_mut() {
                 restore_parent_size(root, &panel, SplitSize::Ratio(0.25));
             }

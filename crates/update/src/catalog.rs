@@ -416,7 +416,7 @@ sha256 = "{HASH}"
 
     /// The sample catalog, generated "now" so it is fresh for code that reads the real clock.
     pub(crate) fn fresh_signed_catalog() -> SignedCatalog {
-        let generated = chrono::DateTime::from_timestamp(crate::now(), 0).expect("a valid time").to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let generated = jiff::Timestamp::from_second(crate::now()).expect("a valid time").to_string();
         signed(&sample_toml().replace("2026-11-26T21:00:00Z", &generated))
     }
 

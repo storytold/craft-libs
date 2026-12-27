@@ -112,7 +112,7 @@ pub(super) fn block_addition<S: ByteSource + ?Sized>(io: &mut Io<'_, S>, start: 
                 let ce = c.end(me);
                 let len = ce.saturating_sub(c.data_start());
                 match c.id {
-                    BLOCK_ADD_ID => id = ebml::uint(io.peek(c.data_start(), len.min(8) as usize)?),
+                    BLOCK_ADD_ID => id = ebml::uint(io.peek_int(c.data_start(), ce)?).unwrap_or(id),
                     BLOCK_ADDITIONAL => data = u32::try_from(len).ok().filter(|&n| n > 0).map(|n| (c.data_start(), n)),
                     _ => {}
                 }
@@ -172,9 +172,9 @@ pub(super) fn parse_block_elem<S: ByteSource + ?Sized>(
                 match c.id {
                     BLOCK => block = parse_block(io, c.data_start(), ce - c.data_start(), lookup)?,
                     BLOCK_ADDITIONS => addition = block_addition(io, c.data_start(), ce)?,
-                    BLOCK_DURATION => dur = Some(ebml::uint(io.peek(c.data_start(), (ce - c.data_start()) as usize)?)),
+                    BLOCK_DURATION => dur = ebml::uint(io.peek_int(c.data_start(), ce)?).or(dur),
                     REFERENCE_BLOCK => has_ref = true,
-                    DISCARD_PADDING => pad = Some(ebml::int(io.peek(c.data_start(), (ce - c.data_start()) as usize)?)),
+                    DISCARD_PADDING => pad = ebml::int(io.peek_int(c.data_start(), ce)?).or(pad),
                     _ => {}
                 }
                 pos = ce;
@@ -283,7 +283,7 @@ pub(super) fn scan_cluster<S: ByteSource + ?Sized>(
         }
         let ce = c.end(lim);
         match c.id {
-            TIMESTAMP => ts = cluster_timestamp(ebml::uint(io.peek(c.data_start(), (ce - c.data_start()) as usize)?)),
+            TIMESTAMP => ts = ebml::uint(io.peek_int(c.data_start(), ce)?).map_or(ts, cluster_timestamp),
             SIMPLE_BLOCK | BLOCK_GROUP => {
                 if let Some(b) = parse_block_elem(io, &c, ce, ts, lookup)? {
                     budget.take(&b.frames)?;

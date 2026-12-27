@@ -86,7 +86,11 @@ waveform and parade from larger `Rgba8Unorm` textures that need decimation (`Sam
 A third test uploads a 960-column signal, wider than the 480-column display limit, and checks that
 every scope keeps the CPU image's size and pixels (`Sampling::AsIs`). A float-signal test covers
 the unclamped SDR range and missing channels, and an upload test checks both texture dimensions
-against the device limit. The GPU tests run on native targets with a graphics adapter.
+against the device limit. The GPU tests run on native targets with a graphics adapter. When
+`WGPU_BACKEND` is set, the GPU tests use only the backends it names, and they fail if none of
+those backends opens a device or if the value has a name that is no backend. The tests share
+one wgpu instance for every backend except OpenGL; each OpenGL device comes from an instance of
+its own.
 
 ## Speed
 

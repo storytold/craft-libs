@@ -219,7 +219,7 @@ impl Component for TipEllipse<'_> {
             cross: states(colors.line.divider, colors.line.divider),
             outline: ink,
             wash: Stateful::new(wash),
-            accent: cx.accent_fill(),
+            accent: cx.accent_indicator(),
             dot_fill: states(colors.overlay.handle_fill, colors.state.disabled_fill),
             share: ELLIPSE_SHARE,
             dot: handle.sm / 2.0,

@@ -21,12 +21,17 @@ mod exr_cryptomatte;
 #[cfg(feature = "exr")]
 mod exr_multipart;
 #[cfg(feature = "exr")]
+mod exr_probe;
+#[cfg(feature = "exr")]
 mod exr_stream;
 mod fidelity;
 mod gif_frames;
 mod heif;
 mod jp2_feature;
+#[cfg(feature = "jp2")]
+mod jp2_memory;
 mod jpeg_inks;
+mod jpeg_photoshop;
 #[cfg(feature = "jpegls")]
 mod jpegls_oracle;
 mod limits;
@@ -65,6 +70,8 @@ mod tiff_regressions;
 mod tiff_ycbcr;
 #[cfg(feature = "webp")]
 mod webp_frames;
+#[cfg(feature = "webp")]
+mod webp_lossless;
 #[cfg(feature = "webp")]
 mod webp_lossy;
 #[cfg(feature = "xpm")]

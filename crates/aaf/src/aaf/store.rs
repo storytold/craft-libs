@@ -174,6 +174,8 @@ fn prop_name(pid: u16) -> &'static str {
         0x0002 => "Header",
         0x0003 => "ClassDefinitions",
         0x0004 => "TypeDefinitions",
+        0x0009 => "Properties",
+        0x001C => "MemberTypes",
         0x3B03 => "Content",
         0x3B04 => "Dictionary",
         0x3B06 => "IdentificationList",
@@ -409,10 +411,9 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Obj, String> {
 
 /// External-audio profile. It only needs descriptors and editorial metadata, so data streams
 /// stay unread; the result also holds the embedded essence MobIDs.
-pub(super) fn read_turnover(bytes: &[u8]) -> Result<(Obj, std::collections::HashMap<[u8; 32], usize>), String> {
-    let cf = CompoundFile::open_with(bytes, craft_cfb::Limits { max_dir_entries: 400_000, max_stream_size: 32 << 20 }).map_err(|e| e.to_string())?;
+pub(super) fn read_turnover(cf: &CompoundFile<'_>) -> Result<(Obj, std::collections::HashMap<[u8; 32], usize>), String> {
     let mut found = Vec::new();
-    let root = read_tree_within(&cf, Some(&mut found), 128 << 20)?;
+    let root = read_tree_within(cf, Some(&mut found), 128 << 20)?;
     let ancestors = super::classes::built_in_ancestors(&root);
     let essence = essence_streams(found, |c| ancestors.get(c).copied().unwrap_or(*c))?;
     Ok((root, essence))
