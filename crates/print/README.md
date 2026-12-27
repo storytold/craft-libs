@@ -129,7 +129,7 @@ captured output.
 - **Browser/other targets:** discovery is empty and submission reports an unsupported
   platform; callers can offer PDF export instead.
 
-Windows jobs briefly use a file in a private temporary folder (random name, this user's only),
+Windows PDF jobs briefly use a file in a private temporary folder (random name, this user's only),
 named after the job's title because the spooler shows it as the document name; the folder is
 removed once the spooler has the job, on success and failure. Failed and canceled terminal
 package statuses are errors, including failures received after every sheet was processed.
@@ -137,6 +137,8 @@ Before writing that file, the Windows PDF path gives embedded TrueType and OpenT
 distinct names so an installed font cannot substitute its glyphs for the subset's glyphs
 (storytold/pdfcraft#3132). The spool copy preserves the fonts' glyph numbers and encodings.
 Encrypted PDFs and font programs that cannot be rewritten keep their original names.
+A PostScript job uses no file, and `postscript::submit` returns once the spooler has the job,
+without following it to the printer.
 
 The Windows spool copy also tiles large image XObjects below the renderer's 2²²-pixel
 downsampling threshold before renaming embedded fonts. It keeps the original sample depth

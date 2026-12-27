@@ -20,7 +20,7 @@ mod font_names;
 mod grayscale;
 #[cfg(any(test, windows))]
 mod image_tiles;
-#[cfg(any(test, windows))]
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
 mod lookups;
 #[cfg(any(target_os = "macos", test))]
 mod mac_custom_papers;

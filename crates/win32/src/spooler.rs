@@ -53,12 +53,13 @@ pub fn driver(printer: &str) -> io::Result<Option<Driver>> {
 /// the data type `XPS_PASS`, and every other driver with `RAW`:
 /// <https://learn.microsoft.com/en-us/previous-versions/troubleshoot/windows/win32/v4-print-driver-raw-mode-pcl-postscript>.
 /// A null character in `title` becomes a space. Empty data is refused with `InvalidInput` before the printer is opened.
+/// `accepts` checks the driver before the job starts. Returning `false` refuses the job with `Unsupported`.
 /// The call returns once the spooler has all of the data, and a slow printer or server can hold it.
-pub fn print_raw(printer: &str, title: &str, data: &[u8]) -> Result<u32, RawPrintError> {
+pub fn print_raw(printer: &str, title: &str, data: &[u8], accepts: impl FnOnce(&Driver) -> bool) -> Result<u32, RawPrintError> {
     if data.is_empty() {
         return Err(RawPrintError::Refused(io::Error::new(io::ErrorKind::InvalidInput, "the job has no data")));
     }
-    let (printer, job) = start(printer, title).map_err(RawPrintError::Refused)?;
+    let (printer, job) = start(printer, title, accepts).map_err(RawPrintError::Refused)?;
     match protocol::send(&mut RawDocument(&printer), data) {
         Ok(()) => Ok(job),
         Err(protocol::Failure { error, aborted }) => Err(RawPrintError::Failed { job, error, deleted: aborted }),
@@ -71,9 +72,12 @@ fn data_type(driver: &Driver) -> &'static str {
 }
 
 /// Opens `printer` and starts a document on it.
-fn start(printer: &str, title: &str) -> io::Result<(Printer, u32)> {
+fn start(printer: &str, title: &str, accepts: impl FnOnce(&Driver) -> bool) -> io::Result<(Printer, u32)> {
     let printer = Printer::open(&wide(printer)?)?;
     let driver = printer.driver()?.ok_or_else(|| io::Error::other("the printer's driver is not installed on this computer"))?;
+    if !accepts(&driver) {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "the printer's driver does not take the job"));
+    }
     let mut title = wide(&title.replace('\0', " "))?;
     let mut data_type = wide(data_type(&driver))?;
     let document = DOC_INFO_1W { pDocName: title.as_mut_ptr(), pOutputFile: std::ptr::null_mut(), pDatatype: data_type.as_mut_ptr() };
@@ -245,7 +249,7 @@ mod tests {
     fn a_printer_that_does_not_exist_gets_no_job() {
         for name in ["craft-win32 test: no such printer", "no such\0printer"] {
             assert!(driver(name).is_err(), "{name:?}");
-            assert!(matches!(print_raw(name, "Job", b"%!PS"), Err(RawPrintError::Refused(_))), "{name:?}");
+            assert!(matches!(print_raw(name, "Job", b"%!PS", |_| true), Err(RawPrintError::Refused(_))), "{name:?}");
         }
     }
 
@@ -273,7 +277,7 @@ mod tests {
 
     #[test]
     fn empty_data_is_refused_before_opening_the_printer() {
-        let result = print_raw("craft-win32 test: no such printer", "Job", b"");
+        let result = print_raw("craft-win32 test: no such printer", "Job", b"", |_| true);
         assert!(matches!(result, Err(RawPrintError::Refused(error)) if error.kind() == io::ErrorKind::InvalidInput));
     }
 }

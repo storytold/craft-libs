@@ -114,7 +114,7 @@ pub fn cached(printer: Option<&str>) -> Option<bool> {
 /// Copies, paper, tray and duplex come from the program, and settings chosen for the driver do not apply.
 /// The call returns once the spooler has the whole job, so make it on a worker thread.
 ///
-/// Fails when `ps` is empty, when there is no default printer, when the printer's driver does not take PostScript or is
+/// Fails when `ps` is empty, when no default printer is found, when the printer's driver does not take PostScript or is
 /// not installed on this computer, and when the spooler refuses the job. If a job fails after it starts, the spooler
 /// is asked to delete it.
 /// The error tells when deletion failed. A printer set to print directly may already have printed part of the job.
@@ -127,13 +127,10 @@ pub fn submit(printer: Option<&str>, title: &str, ps: &[u8]) -> Result<String, E
     {
         use craft_win32::spooler::{RawPrintError, print_raw};
         let Some(printer) = printer.map(str::to_owned).or_else(crate::windows::default_printer) else {
-            return Err(Error::Spool("PostScript print: there is no default printer".into()));
+            return Err(Error::Spool("PostScript print: no default printer was found".into()));
         };
-        if ask(&printer) == Some(false) {
-            return Err(Error::Spool(format!("PostScript print: the job was not sent: the driver of {printer} does not take PostScript")));
-        }
         let title = if title.trim().is_empty() { "Print" } else { title };
-        match print_raw(&printer, title, ps) {
+        match print_raw(&printer, title, ps, |driver| takes_postscript(&driver.file, &driver.data_file)) {
             Ok(job) => Ok(format!("PostScript job {job}")),
             Err(RawPrintError::Refused(error)) => Err(Error::Spool(format!("PostScript print: the job was not sent: {error}"))),
             Err(RawPrintError::Failed { job, error, deleted: true }) => Err(Error::Spool(format!(
