@@ -20,7 +20,7 @@ use crate::contract::{
 use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow};
 use crate::primitives::TextRun;
 use crate::runtime::env::{Env, EnvValue, Label, with_env};
-use crate::runtime::focus::{ActivateKeys, KeyUse};
+use crate::runtime::focus::{self, ActivateKeys, FocusTarget, KeyUse};
 use crate::runtime::frame::request_repaint;
 use crate::runtime::memory::{global, sub, with_session, with_shown};
 use crate::runtime::windows::ResizeEdge;
@@ -31,6 +31,7 @@ use craft_behavior::overlay::Side;
 use craft_behavior::{Axis, CursorIcon, DockSide, Metrics, PartKey, PressPhase, Sense, Value};
 use craft_theme::ControlSize;
 use egui::{Id, IdMap, Pos2, Rect, Response, Ui, UiBuilder, Vec2};
+use std::cell::Cell;
 use std::fmt::Debug;
 use std::hash::Hash;
 
@@ -50,14 +51,21 @@ const FLYOUT: &str = "flyout";
 const ICON_MENU_AT: &str = "icon_menu_at";
 /// The panel and point of a context request on an icon in the last pass, which opens its icon menu.
 const ICON_MENU_ASKED: &str = "icon_menu_asked";
+/// Whether Show All Menu Items ran in the open icon menu.
+const ICON_MENU_SHOW_HIDDEN: &str = "icon_menu_show_hidden";
 /// Whether the column has shown since the host closed a flyout of it; gone once the column was hidden for half a second.
 const ENDED_SHOWN: &str = "ended_shown";
+/// The panel whose icon opened the flyout and took the focus, which the flyout's scope gives back to it.
+const OPENED_FROM: &str = "opened_from";
 
 #[derive(Clone, Copy, Default)]
 struct IconMenuAt(Option<(PanelKey, Pos2)>);
 
 #[derive(Clone, Copy, Default)]
 struct IconMenuAsked(Option<(PanelKey, Pos2)>);
+
+#[derive(Clone, Copy, Default)]
+struct IconMenuShowHidden(bool);
 
 #[derive(Clone, Copy, Default)]
 struct EndedShown(bool);
@@ -207,6 +215,9 @@ pub fn place_flyouts(ctx: &egui::Context, docks: &[Id], bound: Option<PanelKey>,
 pub(crate) fn flyout_records(ctx: &egui::Context) -> usize {
     FlyoutRecords::with(ctx, |records| records.0.len())
 }
+
+#[derive(Clone, Copy, Default)]
+struct OpenedFrom(Option<PanelKey>);
 
 /// The rows a host adds to the top of an icon's menu, for the icon's panel.
 type IconRowsFn<'a, P> = &'a dyn Fn(&P) -> Vec<PanelRow>;
@@ -503,6 +514,11 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// icon's menu (`CollapseToIcons`, `AutoCollapse`). Every command runs without one.
     #[prop]
     icon_command_enabled: Option<IconRunsFn<'a, P>>,
+    /// Set by the view in the pass the double arrow of the open flyout's group was pressed
+    /// ([`DockGroupOutput::collapse`](super::DockGroupOutput::collapse)): the flyout's close then leaves the focus on the
+    /// icon of the panel it showed.
+    #[prop]
+    collapse_pressed: Option<&'a Cell<bool>>,
     /// The row picked in an icon's menu this pass, with the icon's panel.
     icon_picked: Option<(P, GroupItem)>,
 }
@@ -585,6 +601,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             icon_menu: None,
             icon_menu_after: None,
             icon_command_enabled: None,
+            collapse_pressed: None,
             icon_picked: None,
         }
         .label(label)
@@ -943,6 +960,8 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let icon_menu = cx.popup("icon_menu");
         if let Some(asked) = asked {
             cx.core.memory.shown::<IconMenuAt>(sub(cx.core.id, ICON_MENU_AT)).0 = Some(asked);
+            // A new request starts with the hidden rows left out, also over a menu still open.
+            cx.core.memory.shown::<IconMenuShowHidden>(sub(cx.core.id, ICON_MENU_SHOW_HIDDEN)).0 = false;
             icon_menu.open(cx);
         }
         let dragging =
@@ -1048,6 +1067,15 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         } else {
             None
         };
+        if toggled {
+            // A click on a wide column's name leaves the focus where it was, so there is no icon to give it back to.
+            let opened = chosen.as_ref().and_then(Option::as_ref).filter(|_| {
+                let at = opens.iter().position(|open| *open);
+                at.is_some_and(|at| cx.part_activated(CELL.at(at as u64)).is_some())
+            });
+            let opened = opened.map(PanelKey::of);
+            cx.core.memory.shown::<OpenedFrom>(sub(cx.core.id, OPENED_FROM)).0 = opened;
+        }
         if let Some(chosen) = chosen
             && cx.value() != Some(&chosen)
         {
@@ -1057,6 +1085,9 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         // content of a panel that it refuses or replaces never runs.
         let taken = self.taken(bound, cx.value().cloned().flatten());
         let at = self.cell_of(&taken).filter(|at| !(bound_ended && bound_at == Some(*at)));
+        if at.is_none() {
+            cx.core.memory.shown::<OpenedFrom>(sub(cx.core.id, OPENED_FROM)).0 = None;
+        }
         for (index, handle) in handles.iter().enumerate() {
             let want = at == Some(index);
             if opens[index] != want {
@@ -1221,6 +1252,13 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             });
             let Some(shown) = shown else { continue };
             dismissed |= shown.dismissed;
+            // The flyout's scope gives the focus back to the icon that opened it, as after Escape. The column gives it to
+            // the shown panel's icon where that is another one: the user picked another tab, or no icon opened it.
+            let opened = cx.core.memory.shown::<OpenedFrom>(sub(cx.core.id, OPENED_FROM)).0;
+            let collapsed = shown.dismissed && self.collapse_pressed.is_some_and(Cell::take);
+            if collapsed && opened != group.active_panel().map(PanelKey::of) {
+                focus::request(&cx.core.ctx, FocusTarget::Part(cx.core.id, CELL.at(at as u64)));
+            }
             if let Some(change) = shown.placed
                 && let Some(panel) = group.panels.first()
             {
@@ -1288,8 +1326,10 @@ impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
     fn show_icon_menu(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let popup = cx.popup("icon_menu");
         let at_id = sub(cx.core.id, ICON_MENU_AT);
+        let hidden_id = sub(cx.core.id, ICON_MENU_SHOW_HIDDEN);
         if !popup.is_open(cx) {
             cx.core.memory.shown::<IconMenuAt>(at_id).0 = None;
+            cx.core.memory.shown::<IconMenuShowHidden>(hidden_id).0 = false;
             return;
         }
         let shown = cx.core.memory.shown::<IconMenuAt>(at_id).0;
@@ -1301,11 +1341,18 @@ impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
         let rows = self.icon_menu_rows(&panel, &cx.words::<MenuWords>());
         let name = (self.spec)(&panel).label;
         let layer = crate::menu::layer(false).anchor(Anchor::Point(at));
-        let picked = ui.show(popup, layer, |ui, _| {
-            Menu::inline(name.clone()).show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show(ui).picked).inner.flatten()
-        });
-        if let Some(item) = picked.flatten() {
-            self.icon_picked = Some((panel, item));
+        let show_hidden = cx.core.memory.shown::<IconMenuShowHidden>(hidden_id).0;
+        if let Some(Some(shown)) = ui.show(popup, layer, |ui, _| {
+            Menu::inline(name.clone()).show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show_hidden(show_hidden).show(ui)).inner
+        }) {
+            if let Some(item) = shown.picked {
+                self.icon_picked = Some((panel, item));
+            }
+            if shown.show_all {
+                // The menu stays open and shows every row from the next pass, without Show All Menu Items.
+                cx.core.memory.shown::<IconMenuShowHidden>(hidden_id).0 = true;
+                cx.core.ctx.request_repaint();
+            }
         }
     }
 

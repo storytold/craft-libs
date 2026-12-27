@@ -221,6 +221,7 @@ pub struct FormDialog<'a, V: Value + Default> {
     /// The start places of OK and Cancel (`button_places`).
     button_places: Option<(u8, u8)>,
     ok_key: &'static str,
+    ok_access_key: Option<char>,
     cancel_label: Option<Label>,
     ok_hint: Option<Label>,
     cancel_hint: Option<Label>,
@@ -269,6 +270,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             accent_ok: false,
             button_places: None,
             ok_key: "ok",
+            ok_access_key: None,
             cancel_label: None,
             ok_hint: None,
             cancel_hint: None,
@@ -351,6 +353,15 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
     /// otherwise (a Done button keyed `apply`).
     pub fn ok_key(mut self, part: &'static str) -> Self {
         self.ok_key = part;
+        self
+    }
+
+    /// The letter that presses the accepting button with Alt on Windows and Linux, underlined while Alt is held where the
+    /// shown label has it (`FooterButton::access_key`). The bare letter does nothing. Without it the button has no letter.
+    /// Holding Alt still turns Cancel into Reset unless [`alt_resets(false)`](FormDialog::alt_resets) is set too.
+    /// Under [`FormButtons::Close`], which has no such button, it does nothing.
+    pub fn ok_access_key(mut self, letter: char) -> Self {
+        self.ok_access_key = Some(letter);
         self
     }
 
@@ -549,6 +560,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             accent_ok,
             button_places,
             ok_key,
+            ok_access_key,
             cancel_label,
             ok_hint,
             cancel_hint,
@@ -620,6 +632,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             .enabled(ok_enabled)
             .accented(accent_ok)
             .stays_open(accept_stays_open_button);
+        if let Some(letter) = ok_access_key {
+            accept = accept.access_key(letter);
+        }
         accept = hinted(accept, ok_hint.as_ref());
         if let (false, Some(reason)) = (ok_enabled, &ok_reason) {
             accept = accept.disabled_reason(reason.clone());
