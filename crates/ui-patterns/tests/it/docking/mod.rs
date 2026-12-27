@@ -40,12 +40,14 @@ pub(crate) mod undocked_rail;
 
 pub(crate) mod app_modal;
 pub(crate) mod columns;
+pub(crate) mod delete_workspace_f4;
 pub(crate) mod dock_back;
 pub(crate) mod documents;
 pub(crate) mod group_view;
 pub(crate) mod host_body;
 pub(crate) mod host_keys;
 pub(crate) mod host_runs;
+pub(crate) mod new_workspace_tab_select;
 pub(crate) mod panel_scope;
 pub(crate) mod tab_focus;
 pub(crate) mod workspace_dialogs;

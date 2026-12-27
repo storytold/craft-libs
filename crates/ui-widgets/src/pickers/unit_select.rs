@@ -88,6 +88,10 @@ pub struct UnitSelect<'a> {
     /// Whether the number field takes edits; the unit select stays as the component's own enabled state leaves it.
     #[prop]
     number_enabled: Option<bool>,
+    /// Tab goes from the number to the next field of the dialog, and reaches the unit select after the dialog's other
+    /// fields ([`Select::tab_last`]). Off by default: the unit select follows its number.
+    #[prop]
+    unit_tab_last: bool,
     /// The number field is one number cell wide at every sizing, and the select takes the room after it.
     #[prop]
     cell_number: bool,
@@ -118,6 +122,7 @@ impl<'a> UnitSelect<'a> {
             range: None,
             unit_label: None,
             number_enabled: None,
+            unit_tab_last: false,
             cell_number: false,
             edit_target: None,
             refuse_typed_decimal: false,
@@ -220,7 +225,7 @@ impl Component for UnitSelect<'_> {
         cx.adopt(&number, &start, |value, mine| *mine = *value);
         self.out_of_range = number.out_of_range;
         let select = sized(Select::new(self.select_name(&group), self.unit.reborrowed(), self.units), cx.resolved);
-        self.unit_event = ui.child("unit", place(select_rect), select).events;
+        self.unit_event = ui.child("unit", place(select_rect), select.tab_last(self.unit_tab_last)).events;
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> UnitSelectOutput {
