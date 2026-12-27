@@ -337,6 +337,8 @@ pub use craft_opc as opc;
 pub use craft_openpgp as openpgp;
 #[cfg(feature = "ora")]
 pub use craft_ora as ora;
+#[cfg(feature = "osinfo")]
+pub use craft_osinfo as osinfo;
 #[cfg(feature = "ovf")]
 pub use craft_ovf as ovf;
 #[cfg(feature = "pages")]
@@ -399,6 +401,8 @@ pub use craft_psd as psd;
 pub use craft_pst as pst;
 #[cfg(feature = "publish")]
 pub use craft_publish as publish;
+#[cfg(feature = "qcow2")]
+pub use craft_qcow2 as qcow2;
 #[cfg(feature = "qmp")]
 pub use craft_qmp as qmp;
 #[cfg(feature = "quit")]
@@ -411,6 +415,8 @@ pub use craft_raster3d as raster3d;
 pub use craft_raw as raw;
 #[cfg(feature = "review")]
 pub use craft_review as review;
+#[cfg(feature = "rfb")]
+pub use craft_rfb as rfb;
 #[cfg(feature = "rtf")]
 pub use craft_rtf as rtf;
 #[cfg(feature = "sbs")]
@@ -498,12 +504,18 @@ pub use craft_usd as usd;
 pub use craft_vbox as vbox;
 #[cfg(feature = "vcard")]
 pub use craft_vcard as vcard;
+#[cfg(feature = "vdi")]
+pub use craft_vdi as vdi;
 #[cfg(feature = "vectorcraft-format")]
 pub use craft_vectorcraft_format as vectorcraft_format;
 #[cfg(feature = "vectordrawable")]
 pub use craft_vectordrawable as vectordrawable;
+#[cfg(feature = "vhd")]
+pub use craft_vhd as vhd;
 #[cfg(feature = "video")]
 pub use craft_video as video;
+#[cfg(feature = "vmdk")]
+pub use craft_vmdk as vmdk;
 #[cfg(feature = "vmx")]
 pub use craft_vmx as vmx;
 #[cfg(feature = "vt100")]

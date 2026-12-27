@@ -228,7 +228,7 @@ impl FontClass {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FontPreviewSize {
-    /// No sample in the rows.
+    /// No sample and no format badge in the rows.
     None,
     /// A small sample.
     Small,

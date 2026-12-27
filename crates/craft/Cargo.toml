@@ -290,6 +290,12 @@ craft-vmx = { workspace = true, optional = true }
 craft-http-server = { workspace = true, optional = true }
 craft-qmp = { workspace = true, optional = true }
 craft-vt100 = { workspace = true, optional = true }
+craft-osinfo = { workspace = true, optional = true }
+craft-vdi = { workspace = true, optional = true }
+craft-vhd = { workspace = true, optional = true }
+craft-vmdk = { workspace = true, optional = true }
+craft-qcow2 = { workspace = true, optional = true }
+craft-rfb = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -865,6 +871,8 @@ openpgp = ["dep:craft-openpgp"]
 
 ora = ["dep:craft-ora"]
 
+osinfo = ["dep:craft-osinfo"]
+
 ovf = ["dep:craft-ovf"]
 
 pages = ["dep:craft-pages", "keymap", "text"]
@@ -970,6 +978,8 @@ pst-test-writer = ["pst", "craft-pst/test-writer"]
 publish = ["dep:craft-publish"]
 publish-net = ["publish", "craft-publish/net"]
 
+qcow2 = ["dep:craft-qcow2"]
+
 qmp = ["dep:craft-qmp"]
 
 quit = ["dep:craft-quit"]
@@ -1001,6 +1011,8 @@ raw-rw2 = ["raw", "craft-raw/rw2"]
 raw-srw = ["raw", "craft-raw/srw"]
 
 review = ["dep:craft-review", "keymap", "pages"]
+
+rfb = ["dep:craft-rfb"]
 
 rtf = ["dep:craft-rtf"]
 rtf-doc = ["rtf", "craft-rtf/doc"]
@@ -1142,9 +1154,13 @@ vbox = ["dep:craft-vbox"]
 
 vcard = ["dep:craft-vcard"]
 
+vdi = ["dep:craft-vdi"]
+
 vectorcraft-format = ["dep:craft-vectorcraft-format"]
 
 vectordrawable = ["dep:craft-vectordrawable"]
+
+vhd = ["dep:craft-vhd"]
 
 video = ["dep:craft-video"]
 video-apv = ["video", "craft-video/apv"]
@@ -1190,6 +1206,8 @@ video-vp8-encode = ["video", "craft-video/vp8-encode"]
 video-vp9 = ["video", "craft-video/vp9"]
 video-vp9-decode = ["video", "craft-video/vp9-decode"]
 video-vp9-encode = ["video", "craft-video/vp9-encode"]
+
+vmdk = ["dep:craft-vmdk"]
 
 vmx = ["dep:craft-vmx"]
 

@@ -11,13 +11,14 @@ use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
-use craft_behavior::{IconId, Selection};
+use craft_behavior::{EditEvent, IconId, Selection};
 use craft_host::Section;
+use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, LeastHeight, NoValue, Notch, Outcome, Pad, Pattern, Props, Remember as _,
     SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
-use craft_ui::display::{Shade, Spinner, Text};
+use craft_ui::display::{Elide, Shade, Spinner, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ThumbAspect;
 use craft_ui::list::ThumbSize;
@@ -28,7 +29,7 @@ use craft_ui::primitives::textures::{Priority, Revision, ThumbPaint, ThumbRender
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{DataColor, SurfaceKind};
-use craft_ui::tile_grid::{CaptionPlace, GridZoom, ThumbnailSlider, Tile, TileGrid, TilePartEvent, TileZoom};
+use craft_ui::tile_grid::{CaptionPlace, GridZoom, ThumbnailSlider, Tile, TileGrid, TilePartEvent, TileZoom, ZoomStep};
 use egui::{ColorImage, Context, Rect, Response, Ui};
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +45,8 @@ craft_ui::words! {
         recent: "glyphs.recent" = "Recently Used";
         style: "glyphs.style" = "Style";
         zoom: "glyphs.zoom" = "Zoom";
+        scale_down: "glyphs.scaleDown" = "Scale down glyphs";
+        scale_up: "glyphs.scaleUp" = "Scale up glyphs";
         no_text: "glyphs.noText" = "Edit text to insert glyphs";
         loading: "glyphs.loading" = "Loading fonts…";
         font: "glyphs.font" = "Font";
@@ -168,7 +171,8 @@ pub struct CellInfo {
 /// cells a face has. Apps plug in their own. Besides the panel's face it is asked for the faces of the recent glyphs.
 pub trait GlyphSource: Send + Sync {
     /// The cells of a category: characters in code point order, then unencoded glyphs. `"Entire Font"` is every
-    /// cell; any other id is a [`CATEGORIES`] id or one of the source's [`categories`](GlyphSource::categories).
+    /// cell; any other id is one the source [offers](GlyphSource::category_groups), except `"Recently Used"`, which the
+    /// panel answers from its recent glyphs.
     fn cells(&self, family: &str, style: &str, category: &str) -> Vec<GlyphCell>;
     /// The glyph of a character or glyph id in the face, `px` pixels tall, as an image for a texture; `None` when
     /// the face lacks it. The panel tints the image with the text colour, so a glyph is white with its coverage in
@@ -188,6 +192,15 @@ pub trait GlyphSource: Send + Sync {
         let _ = (family, style);
         Vec::new()
     }
+    /// The category list in groups of (id, shown name), with a separator between two groups. Read on every pass. It
+    /// always holds `"Entire Font"`, which the panel shows while the list lacks the chosen category. `"Recently Used"`
+    /// is the panel's own: it shows the recent glyphs and never asks [`cells`](GlyphSource::cells) for it, so a source
+    /// that lists it gets that meaning; a face-specific filter needs another id.
+    /// One group unless the source overrides it: [`CATEGORIES`], then [`categories`](GlyphSource::categories).
+    fn category_groups(&self, words: &GlyphsWords, family: &str, style: &str) -> Vec<Vec<(String, String)>> {
+        let shared = CATEGORIES.iter().map(|id| ((*id).to_owned(), words.category_name(id).to_owned()));
+        vec![shared.chain(self.categories(family, style)).collect()]
+    }
     /// Glyph id and name, a note line, dimmed, alternates; called for shown cells only. A cell with a glyph
     /// id or a name has a tooltip of its id, code point and name; any other shows its character and code point.
     fn describe(&self, family: &str, style: &str, cell: GlyphCell) -> CellInfo {
@@ -201,16 +214,19 @@ pub trait GlyphSource: Send + Sync {
     }
 }
 
-/// The panel's remembered state (`[glyphs_panel]`): category, zoom and the recent glyphs.
+/// The panel's remembered state (`[glyphs_panel]`): category, zoom, glyph scale and the recent glyphs.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct GlyphsPanelSettings {
-    /// The chosen category, one of [`CATEGORIES`] or a category the source offers.
+    /// The chosen category, one the source [offers](GlyphSource::category_groups).
     pub category: String,
     /// The cell size as a multiple of the medium thumbnail, within [`ZOOM`]; a missing or unusable value is the
     /// zoom's default.
     pub zoom: f32,
+    /// The size of a grid glyph inside its cell, as a multiple of its usual size, within [`GLYPH_SCALE`]; a missing or
+    /// unusable value is the scale's default.
+    pub glyph_scale: f32,
     /// Most recent first, at most 25, each with the font it was picked from, if known.
     pub recent: Vec<RecentGlyph>,
 }
@@ -347,9 +363,9 @@ pub enum GlyphsCommand {
     Alternates,
 }
 
-/// The one way to paint a glyph cell (thumbnail cache, inset, tint): the panel's grid, recents and popup, and an
-/// app's own glyph cells. The painter owns a clone of `ctx` and copies of `family` and `style`, so it borrows only
-/// `source`.
+/// Paints an app's own glyph cell as the panel's recents and popup do (thumbnail cache, inset, tint). The panel's grid
+/// also applies its [glyph scale](GlyphsPanelSettings::glyph_scale). The painter owns a clone of `ctx` and copies of
+/// `family` and `style`, so it borrows only `source`.
 pub fn glyph_painter<'s>(
     ctx: &egui::Context,
     source: &'s dyn GlyphSource,
@@ -357,11 +373,23 @@ pub fn glyph_painter<'s>(
     style: &str,
     cell: GlyphCell,
 ) -> impl Fn(&ContentPainterCx, Rect) + use<'s> {
+    scaled_glyph_painter(ctx, source, (family, style), cell, GLYPH_SCALE.default_value())
+}
+
+/// [`glyph_painter`] with the glyph `scale` times its usual size, about the middle of the cell.
+fn scaled_glyph_painter<'s>(
+    ctx: &Context,
+    source: &'s dyn GlyphSource,
+    (family, style): (&str, &str),
+    cell: GlyphCell,
+    scale: f64,
+) -> impl Fn(&ContentPainterCx, Rect) + use<'s> {
+    let inset = (1.0 - (1.0 - 2.0 * GLYPH_INSET_RATIO) * scale as f32) / 2.0;
     let thumbs = Thumbnails::<GlyphKey>::in_context(ctx, "craft-font-manager-glyphs", ThumbnailOptions::new());
     let ctx = ctx.clone();
     let key = GlyphKey { family: family.to_owned(), style: style.to_owned(), cell };
     move |cx: &ContentPainterCx<'_>, rect: Rect| {
-        let rect = rect.shrink(rect.width().min(rect.height()) * GLYPH_INSET_RATIO);
+        let rect = rect.shrink(rect.width().min(rect.height()) * inset);
         let request = ThumbRequest::for_cell(rect.width().max(rect.height()), ctx.pixels_per_point());
         let picture = thumbs.state(&ctx, &GlyphPictures(source), &key, &request, Priority::VISIBLE);
         let ink = DataColor::new(cx.ink());
@@ -386,6 +414,9 @@ const RECENT_LIMIT: usize = 25;
 pub const ZOOM: TileZoom = TileZoom::bounded(1.0, 2.625, 0.125, 1.25);
 /// The room round a glyph in its cell, as a fraction of the cell.
 const GLYPH_INSET_RATIO: f32 = 0.1;
+/// The size of the grid's glyphs inside their cells, as a multiple of the usual size. At the largest a glyph takes the
+/// whole cell.
+pub const GLYPH_SCALE: TileZoom = TileZoom::bounded(0.5, 1.25, 0.125, 1.0);
 /// The most columns the alternates popup lays its cells in.
 const ALTERNATE_COLUMNS: usize = 8;
 /// The icon of the cell's corner action.
@@ -422,6 +453,10 @@ struct CellsCache {
     revision: u64,
     cells: Arc<Vec<GlyphCell>>,
 }
+
+/// The category the arrow keys or the wheel show before it is picked: the grid follows it, the settings do not.
+#[derive(Clone, Default)]
+struct CategoryPreview(Option<String>);
 
 /// The recents row shows its start in the next pass: a glyph of the grid was used and is the first of them now. A glyph
 /// used in the row itself leaves the row where it is, under the pointer.
@@ -643,10 +678,10 @@ fn selection_text(words: &GlyphsWords, source: &dyn GlyphSource, selected: Optio
     }
 }
 
-/// The grid's zoom for the `saved` one: within [`ZOOM`], its default for an unusable value.
-fn cell_zoom(saved: f32) -> f64 {
-    let zoom = ZOOM.range();
-    if saved.is_finite() && saved > 0.0 { f64::from(saved).clamp(*zoom.start(), *zoom.end()) } else { ZOOM.default_value() }
+/// The `saved` factor within `zoom`, its default for a missing or unusable value.
+fn factor(saved: f32, zoom: TileZoom) -> f64 {
+    let range = zoom.range();
+    if saved.is_finite() && saved > 0.0 { f64::from(saved).clamp(*range.start(), *range.end()) } else { zoom.default_value() }
 }
 
 /// Names the list a grid shows, for `rows_stamp`: its category and, for the recents, their order. The keyboard lead is a
@@ -776,8 +811,8 @@ fn cell_name(words: &GlyphsWords, cell: GlyphCell, info: &CellInfo) -> String {
 /// - A click selects a cell, in the grid and in the recently used row; a double-click inserts it.
 /// - A recently used glyph keeps the font it was picked from: it is drawn and reported in that font, whatever font
 ///   the panel shows. One saved without a font takes the panel's.
-/// - A cell is drawn from [`GlyphSource::glyph`] at the zoom size, cached per face and cell. The grid shows
-///   only the current category; a cell the source returns no image for stays empty.
+/// - A cell is drawn from [`GlyphSource::glyph`] at the zoom size times the glyph scale, cached per face and
+///   cell. The grid shows only the current category; a cell the source returns no image for stays empty.
 /// - A cell the source says has alternates shows a corner action that opens a popup of them; a pick is reported
 ///   as [`GlyphsPanelOutput::alternate`].
 /// - Where the app cannot insert, the cells still show, Enter and double-click only make a character recent (an
@@ -785,6 +820,7 @@ fn cell_name(words: &GlyphsWords, cell: GlyphCell, info: &CellInfo) -> String {
 /// - While the source is not [ready](GlyphSource::ready) the panel shows a spinner and "Loading fonts…" only.
 /// - The font and style lists come from the app ([`families`](GlyphsPanel::families),
 ///   [`styles`](GlyphsPanel::styles)); without a list the name is shown as text.
+///   [`font_lists_enabled(false)`](GlyphsPanel::font_lists_enabled) greys both.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern, Props)]
 pub struct GlyphsPanel<'a> {
@@ -799,6 +835,10 @@ pub struct GlyphsPanel<'a> {
     /// The styles of the family, for the style list.
     #[prop]
     styles: &'a [String],
+    /// Whether the font and style lists take a pick (the default). `false` greys both and leaves the rest of the panel
+    /// as it is.
+    #[prop]
+    font_lists_enabled: bool,
     /// Whether the app has a place to insert a glyph: a double click or Enter inserts.
     #[prop]
     can_insert: bool,
@@ -831,6 +871,7 @@ impl<'a> GlyphsPanel<'a> {
             settings,
             families: &[],
             styles: &[],
+            font_lists_enabled: true,
             can_insert: false,
             marked: None,
             reveal: None,
@@ -848,6 +889,7 @@ impl<'a> GlyphsPanel<'a> {
             settings,
             families,
             styles,
+            font_lists_enabled,
             can_insert,
             marked: marked_cell,
             reveal: reveal_cell,
@@ -889,11 +931,24 @@ impl<'a> GlyphsPanel<'a> {
                 return;
             };
             let mut zoom_value = f64::from(state.zoom);
-            Row::new().show(ui, |ui, _| {
-                Text::new(info.clone()).show(ui);
+            // One line whatever it says, so that a selection or another font leaves the grid its height.
+            Text::new(info.clone()).elide(Elide::End).show(ui);
+            Row::new().fill_width().wrap(true).show(ui, |ui, _| {
                 ThumbnailSlider::new(words.zoom.clone(), Bind::bound(&mut zoom_value), ZOOM)
                     .tooltips(words.zoom_out.clone(), words.zoom_slider.clone(), words.zoom_in.clone())
                     .show(ui);
+                let scale = f64::from(state.glyph_scale);
+                let steps = [
+                    ("text_smaller", &words.scale_down, ZoomStep::Out, zoom_value > *ZOOM.range().start()),
+                    ("text_larger", &words.scale_up, ZoomStep::In, true),
+                ];
+                for (icon, word, step, usable) in steps {
+                    let next = GLYPH_SCALE.step(scale, step);
+                    let button = IconButton::new(IconId::new(icon)).label(word.clone()).tooltip(word.clone()).enabled(usable && next != scale);
+                    if button.show(ui).clicks > 0 {
+                        state.glyph_scale = next as f32;
+                    }
+                }
             });
             if !can_insert {
                 Text::new(words.no_text.clone()).show(ui);
@@ -910,7 +965,8 @@ impl<'a> GlyphsPanel<'a> {
             if state.category.is_empty() {
                 state.category = CATEGORIES[0].to_owned();
             }
-            let size = cell_zoom(state.zoom);
+            let size = factor(state.zoom, ZOOM);
+            let scale = factor(state.glyph_scale, GLYPH_SCALE);
             let (held_family, held_style) = (read_bind(&mut family, cx).unwrap_or_default(), read_bind(&mut style, cx).unwrap_or_default());
             let (mut face_family, mut face_style) = (held_family.clone(), held_style.clone());
 
@@ -920,7 +976,9 @@ impl<'a> GlyphsPanel<'a> {
             let recent = Arc::new(recent_cells(&state.recent, recent_face));
             let recent_chars: Vec<GlyphCell> = recent.iter().map(|(cell, _)| *cell).collect();
             let mut marked = cx.memory::<Marked>().clone();
-            marked.follow(&state.category, &recent, recent_face);
+            // The category the selections count in is the one shown, which the face's list decides below.
+            let counted_in = marked.category.clone();
+            marked.follow(&counted_in, &recent, recent_face);
             let to_start = std::mem::take(cx.memory::<RecentToStart>()).0;
             let mut activated: Option<(GlyphCell, GlyphFont)> = None;
             let strip = || {
@@ -978,6 +1036,7 @@ impl<'a> GlyphsPanel<'a> {
                     let picker = Select::new(words.font.clone(), Bind::bound(&mut face_family), &entries)
                         .id(picker_ids.with("font"))
                         .tooltip(words.set_font.clone())
+                        .enabled(font_lists_enabled)
                         .searchable();
                     let picker = if compact { picker.sizing(Sizing::FillWidth) } else { picker };
                     picker.show(ui);
@@ -988,7 +1047,8 @@ impl<'a> GlyphsPanel<'a> {
                     let entries: Vec<Entry<String>> = styles.iter().map(|name| Entry::new(name.clone(), name.clone())).collect();
                     let picker = Select::new(words.style.clone(), Bind::bound(&mut face_style), &entries)
                         .id(picker_ids.with("style"))
-                        .tooltip(words.set_style.clone());
+                        .tooltip(words.set_style.clone())
+                        .enabled(font_lists_enabled);
                     let picker = if compact { picker.sizing(Sizing::FillWidth) } else { picker };
                     picker.show(ui);
                 }
@@ -1011,46 +1071,69 @@ impl<'a> GlyphsPanel<'a> {
             }
             let face = (face_family.as_str(), face_style.as_str());
 
-            // A category the face no longer offers shows the whole font.
-            let extra = source.categories(face.0, face.1);
-            if !CATEGORIES.contains(&state.category.as_str()) && !extra.iter().any(|(id, _)| *id == state.category) {
-                state.category = CATEGORIES[0].to_owned();
+            // A category the face does not offer shows the whole font. The choice is kept for a face that offers it.
+            let groups = source.category_groups(&words, face.0, face.1);
+            let offers = |category: &str| groups.iter().flatten().any(|(id, _)| id == category);
+            let shown = if offers(&state.category) { state.category.clone() } else { CATEGORIES[0].to_owned() };
+            if shown != state.category && marked.category == state.category {
                 // Not a pick of another category: the selection goes along to the whole font.
-                marked.category.clone_from(&state.category);
+                marked.category.clone_from(&shown);
             }
-            let mut category = state.category.clone();
+            let mut preview = std::mem::take(cx.memory::<CategoryPreview>()).0;
+            let mut picked_category = None;
             let mut category_controls = |ui: &mut Ui| {
                 Text::new(words.show.clone()).show(ui);
-                let entries: Vec<Entry<String>> = CATEGORIES
-                    .iter()
-                    .map(|name| Entry::new((*name).to_owned(), words.category_name(name).to_owned()))
-                    .chain(extra.iter().map(|(id, name)| Entry::new(id.clone(), name.clone())))
-                    .collect();
-                Select::new(words.category.clone(), Bind::bound(&mut category), &entries)
+                let mut entries: Vec<Entry<String>> = Vec::new();
+                for group in groups.iter().filter(|group| !group.is_empty()) {
+                    if !entries.is_empty() {
+                        entries.push(Entry::separator());
+                    }
+                    entries.extend(group.iter().map(|(id, name)| Entry::new(id.clone(), name.clone())));
+                }
+                let edit = Select::new(words.category.clone(), Bind::given(shown.clone()), &entries)
                     .id(picker_ids.with("category"))
                     .tooltip(words.set_category.clone())
                     .sizing(Sizing::FillWidth)
                     .show(ui);
+                for event in edit.events.iter() {
+                    match event {
+                        EditEvent::Update { value, .. } => preview = Some(value.clone()),
+                        EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
+                            preview = None;
+                            picked_category = Some(after.clone());
+                        }
+                        EditEvent::Cancel { .. } => preview = None,
+                        _ => {}
+                    }
+                }
             };
             if compact {
                 Stack::new().id(picker_ids.with("category-controls")).fill_width().show(ui, |ui, _| category_controls(ui));
             } else {
                 Row::new().id(picker_ids.with("category-controls")).fill_width().show(ui, |ui, _| category_controls(ui));
             }
-            state.category = category;
+            // Only a pick is saved, also one of the entry shown in place of a category the face lacks.
+            // The host can change the face under an open list: a preview or pick the new face lacks no longer counts.
+            let preview = preview.filter(|id| offers(id));
+            let picked_category = picked_category.filter(|id| offers(id));
+            let category = preview.clone().or_else(|| picked_category.clone()).unwrap_or(shown);
+            *cx.memory::<CategoryPreview>() = CategoryPreview(preview);
+            if let Some(picked) = picked_category {
+                state.category = picked;
+            }
 
             // The recents and the selections again, for a font or a category picked in this pass.
             let recent = if font_changed { Arc::new(recent_cells(&state.recent, face)) } else { recent };
-            marked.follow(&state.category, &recent, face);
+            marked.follow(&category, &recent, face);
 
             // The grid. One revision read serves the pass: a menu cell is stamped with the revision its list was read
             // at, so a source that moves on mid-pass cannot give an old glyph id the new revision.
             let revision = source.revision();
-            let shows_recent = state.category == RECENT_CATEGORY;
+            let shows_recent = category == RECENT_CATEGORY;
             let cells = if shows_recent {
                 Arc::new(recent.iter().map(|(cell, _)| *cell).collect())
             } else {
-                category_cells(cx.memory::<CellsCache>(), source, revision, face.0, face.1, &state.category)
+                category_cells(cx.memory::<CellsCache>(), source, revision, face.0, face.1, &category)
             };
             if !shows_recent {
                 marked.follow_cells(&cells, face, revision);
@@ -1077,7 +1160,7 @@ impl<'a> GlyphsPanel<'a> {
                         .caption(CaptionPlace::None)
                         .select(SelectMode::Single)
                         .selection(Bind::bound(&mut marked.selection))
-                        .rows_stamp(list_stamp(&state.category, &recent).wrapping_add(marked.grid_turn));
+                        .rows_stamp(list_stamp(&category, &recent).wrapping_add(marked.grid_turn));
                     let marked_at = marked_at.filter(|_| reveal_cell == marked_cell);
                     if let Some(at) = marked_at.or_else(|| reveal_cell.and_then(index_of)) {
                         grid = grid.reveal(at);
@@ -1089,7 +1172,8 @@ impl<'a> GlyphsPanel<'a> {
                         let mut tile = match recent.get(*key).filter(|_| shows_recent) {
                             Some(entry) => recent_tile(&ctx, source, &words, face, entry, &info),
                             None => cell_tile(&ctx, source, &words, face, cell, &info),
-                        };
+                        }
+                        .thumb(ThumbAspect::SQUARE, scaled_glyph_painter(&ctx, source, shown_in, cell, scale));
                         if info.dimmed {
                             tile = tile.dimmed();
                         }
@@ -1180,13 +1264,14 @@ impl<'a> GlyphsPanel<'a> {
             }
             *cx.memory::<Popup>() = popup;
 
-            // Footer: the selection, the count and the zoom.
+            // Footer: the selection, the count, the zoom and the glyph scale.
             let n = cells.len() as u64;
             let count = words.count.text(n, &env.format().integer(n));
             let in_grid = marked.selection.lead.and_then(|lead| Some((*cells.get(lead)?, face_at(lead))));
             let in_row = || marked.recent.lead.and_then(|lead| recent.get(lead)).map(|(cell, font)| (*cell, font.face()));
             let info = selection_text(&words, source, in_grid.or_else(in_row), count);
             state.zoom = size as f32;
+            state.glyph_scale = scale as f32;
             if let Some((cell, picked_from)) = activated {
                 let own_font = from_recent && has_own_font(&state.recent, cell, &picked_from);
                 // A used glyph is recent also when there is no text to insert it into.

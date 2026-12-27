@@ -73,12 +73,12 @@ fn delete_workspace_answers_the_picked_saved_workspace_and_refuses_the_current_o
     assert!(!disabled(&fixture, "Review"), "the others can be picked");
     let review = fixture.by_label("Review").unwrap();
     fixture.click(&review).idle(10);
-    let ok = fixture.by_label("OK").unwrap();
-    fixture.click(&ok).idle(10);
+    let delete = fixture.by_label("Delete").unwrap();
+    fixture.click(&delete).idle(10);
     assert_eq!(*answers.borrow(), ["review"], "the pick starts on the first saved workspace that is not current");
 }
 
-/// What Delete Workspace over a set that deletes its current workspace answers when `pick` is picked and OK pressed.
+/// What Delete Workspace over a set that deletes its current workspace answers when `pick` is picked and Delete pressed.
 fn delete_answers(pick: &str) -> Vec<String> {
     let answers: Rc<RefCell<Vec<String>>> = Rc::default();
     let seen = answers.clone();
@@ -90,12 +90,12 @@ fn delete_answers(pick: &str) -> Vec<String> {
     assert!(!disabled(&fixture, pick), "{pick} can be picked");
     let row = fixture.by_label(pick).unwrap_or_else(|| panic!("{pick} is listed"));
     fixture.click(&row).idle(10);
-    let ok = fixture.by_label("OK").unwrap();
-    fixture.click(&ok).idle(10);
+    let delete = fixture.by_label("Delete").unwrap();
+    fixture.click(&delete).idle(10);
     answers.take()
 }
 
-// Under `WorkspaceDeletes::Current` OK answers the id of the picked saved workspace, the current one too:
+// Under `WorkspaceDeletes::Current` Delete answers the id of the picked saved workspace, the current one too:
 // `WorkspaceSet::delete_live` switches away from it.
 #[trial]
 fn delete_workspace_answers_the_current_one_where_the_set_deletes_it() {
