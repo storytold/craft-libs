@@ -519,39 +519,6 @@ fn start_worker<'scope>(scope: &'scope thread::Scope<'scope, '_>, work: impl FnO
     thread::Builder::new().name("exr-encode".into()).spawn_scoped(scope, work).map(drop)
 }
 
-/// Lets a test refuse the threads that [`start_worker`] starts for this thread after the first few.
-#[cfg(test)]
-pub(crate) mod worker_refusal {
-    use std::cell::Cell;
-
-    thread_local! {
-        /// How many more workers this thread may start; `None` refuses none.
-        static ALLOWED: Cell<Option<usize>> = const { Cell::new(None) };
-        /// How many workers were refused.
-        static REFUSED: Cell<usize> = const { Cell::new(0) };
-    }
-
-    pub(super) fn check() -> std::io::Result<()> {
-        let Some(left) = ALLOWED.get() else { return Ok(()) };
-        if left == 0 {
-            REFUSED.set(REFUSED.get() + 1);
-            return Err(std::io::ErrorKind::WouldBlock.into());
-        }
-        ALLOWED.set(Some(left - 1));
-        Ok(())
-    }
-
-    /// Runs `f` with this thread's workers refused after the first `allowed`, and gives its result
-    /// and how many were refused.
-    pub(crate) fn after<R>(allowed: usize, f: impl FnOnce() -> R) -> (R, usize) {
-        REFUSED.set(0);
-        ALLOWED.set(Some(allowed));
-        let result = f();
-        ALLOWED.set(None);
-        (result, REFUSED.get())
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Storage {
     ScanLines,
@@ -877,4 +844,37 @@ fn block_buffer(bytes: usize) -> Result<Vec<u8>> {
 
 fn encode(message: impl std::fmt::Display) -> Error {
     Error::Encode(message.to_string())
+}
+
+/// Lets a test refuse the threads that [`start_worker`] starts for this thread after the first few.
+#[cfg(test)]
+pub(crate) mod worker_refusal {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many more workers this thread may start; `None` refuses none.
+        static ALLOWED: Cell<Option<usize>> = const { Cell::new(None) };
+        /// How many workers were refused.
+        static REFUSED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn check() -> std::io::Result<()> {
+        let Some(left) = ALLOWED.get() else { return Ok(()) };
+        if left == 0 {
+            REFUSED.set(REFUSED.get() + 1);
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        ALLOWED.set(Some(left - 1));
+        Ok(())
+    }
+
+    /// Runs `f` with this thread's workers refused after the first `allowed`, and gives its result
+    /// and how many were refused.
+    pub(crate) fn after<R>(allowed: usize, f: impl FnOnce() -> R) -> (R, usize) {
+        REFUSED.set(0);
+        ALLOWED.set(Some(allowed));
+        let result = f();
+        ALLOWED.set(None);
+        (result, REFUSED.get())
+    }
 }
