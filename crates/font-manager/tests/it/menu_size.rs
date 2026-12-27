@@ -51,7 +51,7 @@ struct Menu {
     filtered: bool,
     /// The scripts the toolbar's Script select offers; without any it shows none.
     scripts: &'static [FontScript],
-    /// The sample text.
+    /// The preview text, which the banner shows.
     text: &'static str,
     recent: &'static [&'static str],
     served: &'static [&'static str],
@@ -432,9 +432,9 @@ fn hiding_the_class_column_gives_its_room_to_the_list() {
 fn each_preview_size_draws_a_taller_sample_than_the_size_before_it() {
     let faces: [&[u8]; 2] = [epaint_default_fonts::HACK_REGULAR, epaint_default_fonts::UBUNTU_LIGHT];
     let open = |preview| {
-        // The ink of "Hp" reaches from the top of a capital to the foot of a descender.
+        // The rows show the sample word: its ink reaches from the top of a capital to the foot of a descender.
         let window = Vec2::new(1600.0, 1400.0);
-        Menu { family: "Hack", preview, text: "Hp", scripts: &[], window, ..Menu::new(catalog_of(&faces)) }.open().0
+        Menu { family: "Hack", preview, scripts: &[], window, ..Menu::new(catalog_of(&faces)) }.open().0
     };
     let plain = open(FontPreviewSize::None).by_label("Hack").expect("the family's row").rect.height();
     let sizes = [
@@ -448,12 +448,12 @@ fn each_preview_size_draws_a_taller_sample_than_the_size_before_it() {
     for (preview, rows) in sizes {
         let mut fx = open(preview);
         let row = fx.by_label("Hack").expect("the family's row").rect;
-        let band = fx.by_label("Hack: Hp").expect("the family's sample").rect;
+        let band = fx.by_label("Hack: Sample").expect("the family's sample").rect;
         let within = if rows > 1.0 { 0.1 } else { 0.01 };
         assert!((row.height() / plain - rows).abs() < within, "{preview:?}: {row:?} is {rows} times as high as a plain row, {plain}");
         assert!(row.contains_rect(band), "{preview:?}: the sample {band:?} in its row {row:?}");
         assert!(band.height() > last_band, "{preview:?}: the sample {band:?} is taller than the last, {last_band}");
-        let (ink, baseline) = fx.frame_shapes().iter().find_map(|shape| sample_ink(shape, "Hp", row)).expect("the painted sample");
+        let (ink, baseline) = fx.frame_shapes().iter().find_map(|shape| sample_ink(shape, "Sample", row)).expect("the painted sample");
         assert!(ink.top() >= row.top() && ink.bottom() <= row.bottom(), "{preview:?}: the ink {ink:?} in its row {row:?}");
         let capital = baseline - ink.top();
         assert!(capital > last_capital, "{preview:?}: a capital of {capital} is higher than the last, {last_capital}");
@@ -466,7 +466,7 @@ fn each_preview_size_draws_a_taller_sample_than_the_size_before_it() {
 }
 
 /// The ink and the baseline of the text `text` that `shape` paints inside `row`.
-fn sample_ink(shape: &Shape, text: &str, row: Rect) -> Option<(Rect, f32)> {
+pub(super) fn sample_ink(shape: &Shape, text: &str, row: Rect) -> Option<(Rect, f32)> {
     let Shape::Text(painted) = shape else { return None };
     let ink = painted.galley.mesh_bounds.translate(painted.pos.to_vec2());
     if painted.galley.job.text != text || !row.contains(ink.center()) {

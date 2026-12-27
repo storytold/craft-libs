@@ -40,6 +40,7 @@ use craft_ui::contract::Entry;
 use craft_ui::runtime::env::Label;
 
 use super::TransformRow;
+use super::transform_fields::FlatBox;
 
 mod settings;
 
@@ -92,7 +93,7 @@ pub enum TransformEdit<W> {
     Box(EditEvent<BoxState>),
     /// The bar's X, Y, W, H, angle and skew fields: the box and the V skew it reads with
     /// (`TransformFields`). Each report is built from the box at the run's start.
-    Fields(EditEvent<TransformRow>),
+    Fields(Box<EditEvent<TransformRow>>),
     /// The right-click menu's or Edit › Transform's mode.
     Mode(TransformMode),
     /// Rotate 180°, Rotate 90° Clockwise or Counter Clockwise, Flip Horizontal or Vertical: turns
@@ -175,6 +176,10 @@ struct TransformDraft<W> {
     half_turn_scales: bool,
     /// Whether a typed angle or skew set the reading ([`Reading::typed`]).
     typed_reading: bool,
+    /// The open box behind the row the fields left with a flat side. The draft keeps it during gestures and while a warp
+    /// is open. At rest outside Warp, it keeps the open box only if `state` still matches the flat box, including after a
+    /// move, a turn or a scale. Undo and redo restore the open box saved with each step.
+    flat: Option<FlatBox>,
     warp: Option<W>,
 }
 
@@ -293,6 +298,7 @@ impl<W: TransformWarp> TransformSession<W> {
             quarter_turns: 0,
             half_turn_scales: false,
             typed_reading: false,
+            flat: None,
             warp: None,
         };
         draft.read_corners();
@@ -339,10 +345,11 @@ impl<W: TransformWarp> TransformSession<W> {
         reading
     }
 
-    /// The row the fields edit.
+    /// The row the bar's fields show and edit.
     pub(super) fn row(&self) -> TransformRow {
         let mut row = TransformRow::new(self.draft.state, self.draft.skew_v);
         (row.half_turn_scales, row.typed) = (self.shown_reading().half_turn, self.draft.typed_reading);
+        row.flat = self.draft.flat;
         row
     }
 
@@ -555,12 +562,13 @@ impl<W: TransformWarp> TransformSession<W> {
                     draft.set_reading(state.reading_after(&before, held, draft.frame));
                 });
             }
-            TransformEdit::Fields(event) => self.gesture(event, now, false, |draft, row| {
+            TransformEdit::Fields(event) => self.gesture(*event, now, false, |draft, row| {
                 if draft.state != row.state || draft.skew_v != row.skew_v {
                     draft.quarter_turns = 0;
                 }
                 draft.state = row.state;
                 draft.set_reading(Reading::new(row.skew_v, row.half_turn_scales).as_typed(row.typed));
+                draft.flat = row.flat;
             }),
             TransformEdit::Mode(mode) => self.mode = mode,
             TransformEdit::Preset(preset) => {
@@ -877,6 +885,10 @@ impl<W: TransformWarp> TransformSession<W> {
     fn record_rest(&mut self) {
         if !std::mem::take(&mut self.changed) {
             return;
+        }
+        if self.draft.warp.is_none() {
+            // As the fields report it, so that an edit of theirs that changes nothing leaves the draft as it is.
+            self.draft.flat = self.row().carried_flat_box();
         }
         let step = EditEvent::set(Mixed::Same(self.rested.clone()), self.draft.clone(), Arc::from(""), None);
         self.history.record(&step);

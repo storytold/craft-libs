@@ -119,8 +119,9 @@ pub(crate) enum RowMode {
     /// apply as they move. The host decides what the entry changes.
     StrictPanel,
     /// An options bar's field: only its side label scrubs, the value changes when the text commits, and it reads the
-    /// locale's decimal mark only. Enter over text that is no number puts the value back
-    /// ([`NumberField::cancel_rejected_submit`]) and is reported in [`RowAlerts::invalid_entry`].
+    /// locale's decimal mark only. In points (also where another unit falls back to points for want of a usable
+    /// resolution), Enter over text that is no number puts the value back ([`NumberField::cancel_rejected_submit`])
+    /// and is reported in [`RowAlerts::invalid_entry`]; in another unit the text stays, marked invalid.
     Bar,
 }
 
@@ -141,6 +142,12 @@ pub(super) struct RowLook {
 }
 
 impl Lengths<'_> {
+    /// Whether the fields show points: the unit is points, or its conversion from points is unusable (a pixel unit
+    /// whose resolution is zero or not finite) and the field shows the stored points as they are.
+    fn shows_points(&self) -> bool {
+        self.unit.kind == UnitKind::Points || self.units.length_scale(self.unit.lengths()).is_none()
+    }
+
     /// `field` with the rows' edit target, when one is set.
     fn targeted<'a, V: NumberValue + 'static>(&self, field: NumberField<'a, V>) -> NumberField<'a, V> {
         match self.target {
@@ -160,8 +167,8 @@ impl Lengths<'_> {
     /// field: only its side label scrubs, and a drag on the field selects its text (photocraft#16814); typing and the
     /// step keys change only its text until the text commits ([`NumberField::applies_on_commit`], photocraft#19757).
     /// It reads the locale's decimal mark only ([`NumberField::strict_decimal`]): text with the other mark commits the
-    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`]. So is Enter over text that is no
-    /// number ([`NumberField::cancel_rejected_submit`]), which keeps the value (photocraft#28396).
+    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`]. In points (or the fallback to them) so is Enter over
+    /// text that is no number ([`NumberField::cancel_rejected_submit`]), which keeps the value (photocraft#28396).
     pub(crate) fn row_with_alert(
         &self,
         ui: &mut Ui,
@@ -270,7 +277,10 @@ impl Lengths<'_> {
             let field = match mode {
                 RowMode::Panel => field,
                 RowMode::StrictPanel => field.strict_decimal().cancel_rejected_submit().commit_typed(true),
-                RowMode::Bar => field.label_scrub_only().applies_on_commit().strict_decimal().cancel_rejected_submit(),
+                RowMode::Bar => {
+                    let field = field.label_scrub_only().applies_on_commit().strict_decimal();
+                    if self.shows_points() { field.cancel_rejected_submit() } else { field }
+                }
             };
             let field = match key {
                 Some(key) => field.doc_key(key),
@@ -299,9 +309,9 @@ impl Lengths<'_> {
         out.edit.events
     }
 
-    /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell. For
-    /// a style (`of_style`) a typed number commits as the whole number the field shows. The report is the one of a typed
-    /// number that was clamped to the range.
+    /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell. With
+    /// `whole` a typed number commits as the whole number the field shows. The report is the one of a typed number that
+    /// was clamped to the range.
     pub(super) fn kerning<V: NumberValue + 'static>(
         &self,
         ui: &mut Ui,
@@ -309,7 +319,7 @@ impl Lengths<'_> {
         value: Mixed<V>,
         presets: &[Entry<NumberPick>],
         key: Option<DocKey>,
-        of_style: bool,
+        whole: bool,
     ) -> (EditEvents<V>, Option<RangeAlert>) {
         let units = self.units;
         let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -319,7 +329,7 @@ impl Lengths<'_> {
                 .scrub_by_label()
                 .sizing(Sizing::FillWidth);
             let field = self.targeted(field.codec(NumberCodec::new(units.reader(None), 0)));
-            let field = if of_style { field.commit_decimals(0) } else { field };
+            let field = if whole { field.commit_decimals(0) } else { field };
             let field = match key {
                 Some(key) => field.doc_key(key),
                 None => field,
