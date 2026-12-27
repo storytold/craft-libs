@@ -907,31 +907,6 @@ fn ui_move_refuses_a_missing_coordinate() {
     }
 }
 
-/// Each queued input keeps its result until delivery, and a cancelled input never reports success.
-#[trial]
-fn input_results_wait_for_delivery_and_are_discarded_on_cancel() {
-    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
-
-    let (_transport, requests) = std::sync::mpsc::channel();
-    let mut channel = ControlChannel::new(requests);
-    let (click, clicked) = ControlRequest::new("ui.click", json!({}));
-    let (key, keyed) = ControlRequest::new("ui.key", json!({}));
-    let point = json!({"x": 12.5, "y": 24.0});
-    channel.settle(click, Reply::AfterInputWith(point.clone()), None, 0.0);
-    channel.settle(key, Reply::AfterInput, None, 0.0);
-    assert!(clicked.try_recv().is_err() && keyed.try_recv().is_err());
-    channel.input_processed();
-    assert_eq!(clicked.try_recv().expect("the click was delivered"), json!({"ok": true, "result": point}));
-    assert_eq!(keyed.try_recv().expect("the key was delivered"), json!({"ok": true, "result": null}));
-    let (pending, reply) = ControlRequest::new("ui.move", json!({}));
-    channel.settle(pending, Reply::AfterInputWith(point), None, 0.0);
-    channel.input_cancelled("target changed");
-    let cancelled = reply.try_recv().expect("the move was cancelled");
-    assert_eq!(cancelled["ok"], false);
-    assert!(cancelled.get("result").is_none());
-    assert!(cancelled["error"].as_str().is_some_and(|error| error.contains("target changed")));
-}
-
 /// A rig whose UI refuses every pressed key named in `refused`, reporting it to `channel` as the running pass's
 /// refusal, polls the channel's input waiters at the end of each pass as an application does, and records which
 /// request each pass carried.
@@ -1217,4 +1192,103 @@ fn a_request_that_lost_its_remaining_steps_is_cancelled() {
     rig.fx.frame(vec![Event::WindowFocused(false)]);
     let answer = a.try_recv().expect("A is answered");
     assert!(answer["error"].as_str().is_some_and(|error| error.contains("input cancelled")), "{answer}");
+}
+
+/// Each queued input keeps its result until delivery, and a cancelled input never reports success.
+#[trial]
+fn input_results_wait_for_delivery_and_are_discarded_on_cancel() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let mut channel = ControlChannel::new(requests);
+    let (click, clicked) = ControlRequest::new("ui.click", json!({}));
+    let (key, keyed) = ControlRequest::new("ui.key", json!({}));
+    let point = json!({"x": 12.5, "y": 24.0});
+    channel.settle(click, Reply::AfterInputWith(point.clone()), None, 0.0);
+    channel.settle(key, Reply::AfterInput, None, 0.0);
+    assert!(clicked.try_recv().is_err() && keyed.try_recv().is_err());
+    channel.input_processed();
+    assert_eq!(clicked.try_recv().expect("the click was delivered"), json!({"ok": true, "result": point}));
+    assert_eq!(keyed.try_recv().expect("the key was delivered"), json!({"ok": true, "result": null}));
+    let (pending, reply) = ControlRequest::new("ui.move", json!({}));
+    channel.settle(pending, Reply::AfterInputWith(point), None, 0.0);
+    channel.input_cancelled("target changed");
+    let cancelled = reply.try_recv().expect("the move was cancelled");
+    assert_eq!(cancelled["ok"], false);
+    assert!(cancelled.get("result").is_none());
+    assert!(cancelled["error"].as_str().is_some_and(|error| error.contains("target changed")));
+}
+
+/// A cancelled key held behind a real press never arrives, while the user's own equal key held with it does.
+#[trial]
+fn a_cancelled_key_held_behind_a_press_never_arrives() {
+    use craft_automation::control::ControlChannel;
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
+    let pressed: Rc<RefCell<Vec<Key>>> = Rc::default();
+    let log = pressed.clone();
+    let fx = Fixture::new(move |ui| {
+        ui.input(|i| {
+            log.borrow_mut().extend(i.events.iter().filter_map(|e| if let Event::Key { key, pressed: true, .. } = e { Some(*key) } else { None }))
+        });
+    });
+    let mut rig = Rig { fx, passes: Rc::default() };
+    for own in [false, true] {
+        rig.fx.settle();
+        pressed.borrow_mut().clear();
+        let b = queue_held_key(&rig, &channel, "B");
+        let at = pos2(20.0, 20.0);
+        let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let key = |pressed| Event::Key { key: Key::B, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        let mut events = vec![Event::PointerMoved(at), button(true)];
+        events.extend(own.then(|| key(true)));
+        rig.fx.frame(events);
+        assert!(channel.borrow_mut().cancel_input(&rig.host(), "the test cancelled it"));
+        assert_eq!(b.try_recv().expect("B is answered")["ok"], false);
+        rig.fx.frame(vec![button(false)]);
+        rig.fx.idle(3);
+        assert_eq!(pressed.borrow().iter().filter(|key| **key == Key::B).count(), usize::from(own), "only the user's key arrives (own: {own})");
+        rig.fx.frame(vec![key(false)]);
+    }
+}
+
+/// A drag released over a target has not run until its drop is delivered: a cancel between the two cancels its reply.
+#[trial]
+fn a_drag_cancelled_before_its_drop_is_not_answered_as_run() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+    use craft_ui::runtime::drag::{self, DragPreview, DropZone};
+
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
+    let params = json!({"from": {"x": TILE.center().x, "y": TILE.center().y}, "to": {"x": SLOT.center().x, "y": SLOT.center().y}, "steps": 4});
+    let (polling, dropped, pending) = (channel.clone(), Rc::new(Cell::new(None)), Rc::new(Cell::new(false)));
+    let (taken, awaits) = (dropped.clone(), pending.clone());
+    let mut fx = Fixture::new(move |ui| {
+        let tile = ui.interact(TILE, ui.scope_id().with("tile"), egui::Sense::drag());
+        if tile.drag_started() {
+            let env = craft_ui::runtime::env::Env::of(ui);
+            drag::start(ui.ctx(), tile.id, &env.view(), std::sync::Arc::new(Tile(7)), Vec::new(), DragPreview::None);
+        }
+        if let Some(tile) = drag::zone_target(ui, ui.scope_id().with("slot"), DropZone::new(ui.layer_id(), SLOT), &TakesTiles) {
+            taken.set(Some(tile));
+        }
+        let host = WindowHost::of(ui.ctx());
+        polling.borrow_mut().poll_input(&host);
+        awaits.set(host.drop_pending());
+    });
+    fx.idle(2);
+    let host = WindowHost::of(fx.ctx());
+    input_method("ui.drag", &params, &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+    let (req, reply) = ControlRequest::new("ui.drag", params);
+    channel.borrow_mut().settle(req, Reply::after_input_request(host.injected_last_request()), None, 0.0);
+    for _ in 0..32 {
+        fx.frame(Vec::new());
+        if pending.get() {
+            break;
+        }
+    }
+    assert!(pending.get() && dropped.get().is_none(), "the drag was released and its drop is on its way");
+    assert!(reply.try_recv().is_err(), "its reply waits for the drop");
+    channel.borrow_mut().cancel_input(&host, "the test cancelled it");
+    assert_eq!(reply.try_recv().expect("the drag is answered"), json!({"ok": false, "error": "input cancelled: the test cancelled it"}));
 }

@@ -404,6 +404,10 @@ impl ControlChannel {
     /// ([`WindowHost::injected_running_request`]): `error` goes to that request's
     /// [`Reply::AfterInputRequest`] reply. A blank error is ignored; past [`MAX_INPUT_REFUSALS`]
     /// the reply is marked truncated. True when a waiter took it.
+    ///
+    /// The host knows which request's step a pass carries, not which event a refusal answers: the
+    /// user's own keys can share that pass. An application that can tell reports only refusals of
+    /// the injected input.
     pub fn input_refused(&mut self, request: u64, error: &str) -> bool {
         self.note_started(request);
         let error = error.trim();
@@ -428,11 +432,15 @@ impl ControlChannel {
 
     /// At the end of a pass: the waiters whose request started and has no step left queued have
     /// run. When the host has `withdrawn` input, a started request can have lost its remaining
-    /// steps, so only the request whose step the pass carries can count as run.
+    /// steps, so only the request whose step the pass carries can count as run. None counts while a
+    /// released drag's drop is on its way: a reply must not go out before the drop.
     fn note_ran(&mut self, host: &WindowHost, withdrawn: bool) {
         let running = host.injected_running_request();
         if let Some(request) = running {
             self.note_started(request);
+        }
+        if host.drop_pending() {
+            return;
         }
         for waiter in self.input_waiters.iter_mut().filter(|waiter| waiter.started && !waiter.ran) {
             waiter.ran = (!withdrawn || waiter.request == running) && waiter.request.is_some_and(|request| !host.injected_request_queued(request));

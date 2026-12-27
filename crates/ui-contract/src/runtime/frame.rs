@@ -1003,15 +1003,27 @@ pub(crate) fn holds_input(ctx: &Context, viewport: ViewportId) -> bool {
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.holds())
 }
 
-/// The events the one-press rule (H0) or the key stage holds for `viewport`'s next frame, whichever frame takes them.
-pub(crate) fn held_events(ctx: &Context, viewport: ViewportId) -> Vec<egui::Event> {
-    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.events())
+/// The injected steps that own an event the one-press rule (H0) or the key stage holds for `viewport`'s next frame,
+/// whichever frame takes it.
+pub(crate) fn held_steps(ctx: &Context, viewport: ViewportId) -> Vec<crate::runtime::egui::injected::StepId> {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.steps())
 }
 
-/// The events the one-press rule (H0) or the key stage held that the frame `frame` of `viewport` gets, read in its
-/// input hook before H0 hands them on.
+/// The events the one-press rule (H0) or the key stage held that the frame `frame` of `viewport` gets.
+#[cfg(feature = "suite")]
 pub(crate) fn held_for(ctx: &Context, viewport: ViewportId, frame: u64) -> Vec<egui::Event> {
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.delivered_in(frame))
+}
+
+/// Whether the frame `frame` of `viewport` gets the events held for its next frame, read in its input hook before H0
+/// hands them on.
+pub(crate) fn takes_held(ctx: &Context, viewport: ViewportId, frame: u64) -> bool {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.delivers_in(frame))
+}
+
+/// Drops the events of the injected `step` held for `viewport`'s next frame; returns how many there were.
+pub(crate) fn take_held_step(ctx: &Context, viewport: ViewportId, step: crate::runtime::egui::injected::StepId) -> usize {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.take_step(step))
 }
 
 /// Whether tagged pointer records still own a flight, including on discard reruns and at pass end.
@@ -1110,14 +1122,14 @@ fn restore_window_theme(ctx: &Context, mode: Option<Mode>, opens: bool, now: f64
 pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted): (windows::LiftedButtons, bool)) {
     let viewport = input.viewport_id;
     // H0a: the next injected step joins the input and passes the stages below like real input.
-    let injected = crate::runtime::egui::injected::input_hook(ctx, input);
+    let mut injected = crate::runtime::egui::injected::input_hook(ctx, input);
     // H0e: while a press holds the pointer, the system pointer's moves become the endless pointer's, before any stage
     // reads a position; once per frame, as a later pass carries no input.
     crate::runtime::pointer_hold::rewrite(ctx, viewport, &mut input.events);
     let physical_pointers = crate::runtime::egui::injected::physical_pointer_events(ctx, input);
     // H0c: the legacy pinch fold, the text cap and the Control-click mapping, on injected and real input alike, before
     // the one-press rule sees a mapped press and before the IME and key stages read the text.
-    raw_input::prepare(ctx, input);
+    raw_input::prepare(ctx, input, injected.appended.as_mut());
     windows::finish_lifted_input(ctx, input, lifted, admitted);
     // H0b: the OS colour scheme egui's integration reports reaches the system reader.
     crate::runtime::env::system::input_hook(ctx, &input.events);

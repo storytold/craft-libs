@@ -305,6 +305,12 @@ impl WindowHost {
         injected::request_queued(&self.ctx, request)
     }
 
+    /// Whether a released drag's drop is still on its way: the input that released the drag has not taken effect yet.
+    /// Asked in a pass, after its UI.
+    pub fn drop_pending(&self) -> bool {
+        crate::runtime::drag::awaiting_delivery(&self.ctx)
+    }
+
     /// Adds `equivalent` to the next input of `viewport`: a key equivalent the platform's menu took from the window
     /// reaches the application as the key press the user made.
     pub fn key_equivalent(&self, viewport: ViewportId, equivalent: KeyEquivalent) {
