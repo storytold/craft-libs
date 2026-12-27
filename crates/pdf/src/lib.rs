@@ -21,6 +21,8 @@ pub use hayro_syntax as syntax;
 pub use link::safe_url;
 
 #[cfg(feature = "read")]
+pub mod inspect;
+#[cfg(feature = "read")]
 mod read;
 #[cfg(feature = "read")]
 pub use read::*;

@@ -102,6 +102,24 @@ pub(crate) mod flate {
         undo_predictor(decoded, &params, rows)
     }
 
+    /// Craft patch (inspect): decode content with an explicit completion result, which also says
+    /// whether the predictor kept every row.
+    pub(crate) fn decode_with_completion(
+        data: &[u8],
+        params: &Dict<'_>,
+        limit: usize,
+        control: Option<&crate::cancel::Control>,
+    ) -> Option<(Vec<u8>, bool)> {
+        let mut state = FlateState::new(data);
+        let mut decoded = Vec::new();
+        state.decode_into_controlled(data, &mut decoded, limit, control);
+        crate::cancel::check(control)?;
+        let mut params = PredictorParams::from_params(params);
+        params.control = control.cloned();
+        let complete = state.complete() && decoded.len() < limit && predictor_rows_whole(decoded.len(), &params);
+        Some((undo_predictor(decoded, &params, None)?, complete))
+    }
+
     /// PdfCraft patch: the predictor undone, unless the image's rows carry none
     /// ([`untagged_png_rows`]): the data is then its samples as they are, which is reported.
     fn undo_predictor(
@@ -958,16 +976,28 @@ pub(crate) mod lzw {
     }
 
     pub(crate) fn decode_controlled(data: &[u8], params: &Dict<'_>, limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
+        decode_with_completion(data, params, limit, control).map(|(data, _)| data)
+    }
+
+    /// Craft patch (inspect): [`decode_controlled`], and whether the data reached its end code and
+    /// the predictor kept every row.
+    pub(crate) fn decode_with_completion(
+        data: &[u8],
+        params: &Dict<'_>,
+        limit: usize,
+        control: Option<&crate::cancel::Control>,
+    ) -> Option<(Vec<u8>, bool)> {
         let mut params = PredictorParams::from_params(params);
         params.control = control.cloned();
 
-        let decoded = decode_impl(data, params.early_change, limit, control)?;
+        let (decoded, complete) = decode_impl(data, params.early_change, limit, control)?;
+        let complete = complete && super::predictor_rows_whole(decoded.len(), &params);
         // PdfCraft patch: output cut at the limit is reported, never dropped silently.
         if decoded.len() >= limit {
             warn!("LZW stream stopped at its decode limit of {limit} bytes");
         }
 
-        apply_predictor(decoded, &params)
+        Some((apply_predictor(decoded, &params)?, complete))
     }
 
     const CLEAR_TABLE: usize = 256;
@@ -975,7 +1005,7 @@ pub(crate) mod lzw {
     const MAX_ENTRIES: usize = 4096;
     const INITIAL_SIZE: u16 = 258;
 
-    fn decode_impl(data: &[u8], early_change: bool, limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
+    fn decode_impl(data: &[u8], early_change: bool, limit: usize, control: Option<&crate::cancel::Control>) -> Option<(Vec<u8>, bool)> {
         let mut table = Table::new(early_change);
         let mut bit_size = table.code_length();
         let mut reader = BitReader::new(data);
@@ -991,13 +1021,13 @@ pub(crate) mod lzw {
             output_checks.at(decoded.len())?;
             codes += 1;
             if decoded.len() >= limit {
-                return Some(decoded);
+                return Some((decoded, false));
             }
             let next = match reader.read(bit_size) {
                 Some(code) => code as usize,
                 None => {
                     warn!("premature EOF in LZW stream, EOD code missing");
-                    return Some(decoded);
+                    return Some((decoded, false));
                 }
             };
 
@@ -1007,7 +1037,7 @@ pub(crate) mod lzw {
                     prev = None;
                     bit_size = table.code_length();
                 }
-                EOD => return Some(decoded),
+                EOD => return Some((decoded, true)),
                 new => {
                     if new > table.size() {
                         warn!("invalid LZW code: {} (table size: {})", new, table.size());
@@ -1170,6 +1200,17 @@ fn untagged_png_rows(params: &PredictorParams, len: usize, rows: Option<usize>) 
         && matches!(params.bits_per_component, 1 | 2 | 4 | 8 | 16)
         && row_len > 0
         && rows.filter(|&r| r > 0).and_then(|r| r.checked_mul(row_len)) == Some(len)
+}
+
+/// Craft patch (inspect): whether the predictor keeps every byte of `len` decoded bytes; it drops a
+/// partial last row.
+fn predictor_rows_whole(len: usize, params: &PredictorParams) -> bool {
+    if params.predictor < 2 {
+        return true;
+    }
+    let row = params.row_length_in_bytes();
+    let total = if params.predictor >= 10 { row.saturating_add(1) } else { row };
+    total > 0 && len % total == 0
 }
 
 fn apply_predictor(data: Vec<u8>, params: &PredictorParams) -> Option<Vec<u8>> {
