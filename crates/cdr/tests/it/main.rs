@@ -5,6 +5,7 @@
 mod arrows;
 mod bench;
 mod bitmap;
+mod blends;
 mod cmx;
 mod cmx_write;
 mod provenance;

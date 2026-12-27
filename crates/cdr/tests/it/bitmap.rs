@@ -436,6 +436,23 @@ fn a_container_left_with_only_a_clear_bitmap_is_counted() {
     }
 }
 
+/// A container that clips two clear bitmaps and the blend between them lost nothing when the blend
+/// is read, and is counted when it is not.
+#[test]
+fn a_container_of_a_blend_between_clear_bitmaps_is_counted_without_the_blend() {
+    let v = V(1300);
+    let mono = bitmap(6, 1, vec![0b1010_0000], vec![0b0110_0000], vec![]);
+    let clear = || synth::bitmap_object_with(v, 1, (0.0, 2.0), (3.0, 0.0), None, &[(20, 0u32.to_le_bytes().to_vec())]);
+    let blend = synth::blend(v, 7, &[(3000, synth::BlendSettings::even(4).record())]);
+    let container = synth::object(v, 1, &[(30, v.rect(40.0, 40.0, 0.0)), synth::container(0x77)], None);
+    let doc = synth::list(b"doc ", vec![synth::clpt(vec![(0x77, vec![clear(), blend, clear()])])]);
+    let bytes = drawing(1300, vec![mono_paints(v), synth::bmp(v, 1, &mono, None), doc], vec![container]);
+    let d = craft_cdr::read_with_blends(&bytes, Limits::default()).unwrap();
+    assert_eq!((d.blends.len(), d.drawing.left_out), (1, LeftOut::default()));
+    let left_out = LeftOut { linked_groups: 1, emptied_clips: 1, ..LeftOut::default() };
+    assert_eq!(read(&bytes, Limits::default()).unwrap().left_out, left_out);
+}
+
 /// A bitmap object left out, however it fails (no bitmap, a model not read, past the limits), that
 /// names a group holding objects counts as a container that lost what it clips, beside the bitmap
 /// by kind, as one that is read does; one that names an empty group counts by kind only.

@@ -611,6 +611,72 @@ pub fn linked_group(v: V, kind: u32, matrix: Option<[f64; 6]>, bounds: Option<[f
     list(b"lnkg", kids)
 }
 
+/// The settings of a synthetic blend (R113), from the back object to the front one.
+#[derive(Clone, Copy, Debug)]
+pub struct BlendSettings {
+    pub steps: u16,
+    pub flags: u32,
+    /// In degrees.
+    pub rotation: f64,
+    /// The acceleration factors: 1 for even ones, and 0 in files before version 23.
+    pub colors: f64,
+    pub objects: f64,
+}
+
+impl BlendSettings {
+    /// `steps` even steps with the flags of the program's default settings and no factors.
+    pub fn even(steps: u16) -> BlendSettings {
+        BlendSettings { steps, flags: 0x780, rotation: 0.0, colors: 0.0, objects: 0.0 }
+    }
+
+    /// Argument 3000 of a blend: the step count, the settings from byte 44 on, and zeros between.
+    pub fn record(self) -> Vec<u8> {
+        let mut out = self.steps.to_le_bytes().to_vec();
+        out.resize(44, 0);
+        out.extend(self.flags.to_le_bytes());
+        out.extend(V(2300).angle(self.rotation));
+        out.extend([0; 4]);
+        out.extend(self.colors.to_le_bytes());
+        out.extend(self.objects.to_le_bytes());
+        out.resize(88, 0);
+        out
+    }
+}
+
+/// The linked group of a blend (R113), numbered `number`, whose `loda` holds `args`.
+pub fn blend(v: V, number: u32, args: &[(u32, Vec<u8>)]) -> Node {
+    numbered(list(b"lnkg", vec![chunk(b"flgs", vec![1, 0, 0, 0x18]), list(b"lgob", vec![chunk(b"loda", v.loda(7, args))])]), number)
+}
+
+/// `n`, an object, group or linked group list, with a `spnd` chunk that gives it `number` (R113).
+pub fn numbered(n: Node, number: u32) -> Node {
+    match n {
+        Node::List(form, mut kids) => {
+            kids.insert(0, chunk(b"spnd", number.to_le_bytes().to_vec()));
+            Node::List(form, kids)
+        }
+        chunk => chunk,
+    }
+}
+
+/// The link table `lnkt` (R113): `entries` of a kind and the numbers of the objects it links.
+pub fn link_table(entries: &[[u32; 5]]) -> Node {
+    const ENTRY: usize = 32;
+    let first = 12 + 4 * (entries.len() + 1);
+    let total = first + ENTRY * entries.len();
+    let mut out = Vec::new();
+    for v in [total, entries.len(), 12] {
+        out.extend((v as u32).to_le_bytes());
+    }
+    for i in 0..=entries.len() {
+        out.extend(((first + ENTRY * i) as u32).to_le_bytes());
+    }
+    for e in entries {
+        out.extend(e.iter().chain(&[0; 3]).flat_map(|v| v.to_le_bytes()));
+    }
+    chunk(b"lnkt", out)
+}
+
 /// A layer list of `kind` flags named `name` holding `objects`, its `loda` in a `lgob` list (R22),
 /// with the object type that layers of such flags have in sample files (R19).
 pub fn layer(v: V, flags: [u8; 4], name: &str, objects: Vec<Node>) -> Node {

@@ -15,8 +15,9 @@ pub struct Limits {
     pub members: usize,
     /// Nested lists below the file's own. Deeper content is left out with a warning.
     pub depth: usize,
-    /// Chunks in the index, nested ones included, and the entries and styles of the style table;
-    /// in a `.cmx` file, its chunks, table entries and page instructions.
+    /// Chunks in the index, including nested chunks, plus style table entries and styles.
+    /// In a `.cmx` file, this counts chunks, table entries and page instructions.
+    /// [`crate::read_with_blends`] checks link table entries against the remaining chunk limit.
     pub chunks: usize,
     /// Objects mapped (shapes, images, text, groups and guidelines).
     pub objects: usize,
@@ -25,7 +26,8 @@ pub struct Limits {
     /// after it. Past them a curve or an arrowhead is left out, with the [`Warning::TooDeep`]
     /// warning. The objects and curve segments the reader measures to place linked groups are
     /// counted apart, up to the same number; past it a linked group's matrix is not applied, with a
-    /// warning.
+    /// warning. The points of blend paths have their own count up to the same limit. A path past
+    /// that limit is omitted with a warning.
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub coordinates: usize,
@@ -38,7 +40,8 @@ pub struct Limits {
     /// Chunks walked inside clipped groups, all containers together, a group's counted again for
     /// every container that names it. Each search of an object's list for its `loda`, `flgs`,
     /// `trfd`, `txsm` and `bbox` runs once per read and counts every chunk it looks at. Past them a
-    /// container's group is left out, with a warning.
+    /// container's group is left out, with a warning. Blend metadata searches have a separate
+    /// count up to the same limit.
     pub clipped_chunks: usize,
     /// Bytes of one bitmap's decoded pixels and transparency mask: 3 a pixel for RGB, indexed
     /// and L\*a\*b\*, 4 for CMYK, 1 for grayscale, 1 bit for 1-bit bitmaps, and 1 more for a mask.
@@ -204,7 +207,7 @@ impl Budget {
         self.take_chunks(1)
     }
 
-    /// `n` more chunks or style table entries.
+    /// `n` more chunks or table entries.
     pub(crate) fn take_chunks(&mut self, n: usize) -> Result<(), Error> {
         self.chunks = self.chunks.saturating_add(n);
         if self.chunks > self.limits.chunks { Err(Error::Limit("chunk count")) } else { Ok(()) }
