@@ -9543,6 +9543,137 @@ fn a_small_settled_app_move_does_not_add_to_a_later_user_move() {
     assert_eq!(over.front(), Some(over.raised), "after a small user move from the settled app position");
 }
 
+/// An app that sends a focused window the place it has in every frame does not keep a size it sent before on its way: once
+/// the window has rested, the user can give it that size, and it comes in front of a window raised over it.
+#[trial]
+fn a_place_sent_in_every_frame_does_not_keep_an_earlier_size_on_its_way() {
+    let over = RaisedOver::new(ViewportBuilder::default());
+    over.main_pass(None);
+    over.own_pass(1.0, 0.0, 300.0);
+    over.raise();
+    for size in [200.0, 300.0] {
+        over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(size))));
+    }
+    for time in [1.1, 1.3, 1.5, 1.7] {
+        over.main_pass(Some(ViewportCommand::OuterPosition(Pos2::ZERO)));
+        over.own_pass(time, 0.0, 300.0);
+        assert_eq!(over.front(), Some(over.raised), "at rest at {time} seconds");
+    }
+    over.own_pass(1.8, 0.0, 200.0);
+    assert_eq!(over.front(), Some(over.focused), "resized by the user to the earlier size");
+}
+
+/// A size or corner that the app sent a focused window can arrive after the user moved or resized the window: a window
+/// raised in between stays in front. One that has not come for a while, though the user drags on, was refused, and the
+/// user can take the window there. One sent again has its time again.
+#[trial]
+fn a_sent_place_that_comes_after_a_user_move_leaves_a_raised_window_in_front() {
+    let inner = ViewportCommand::InnerSize(Vec2::splat(200.0));
+    let corner = ViewportCommand::OuterPosition(Pos2::new(40.0, 40.0));
+    // The place at the start of the user's action, at its end, and once the sent size or corner came.
+    let sized = (inner, (10.0, 300.0), (20.0, 300.0), (20.0, 200.0));
+    let moved = (corner, (0.0, 280.0), (0.0, 260.0), (40.0, 260.0));
+    for (command, first, second, sent) in [sized, moved] {
+        for (time, again, stays) in [(1.4, false, true), (1.8, false, false), (1.8, true, true)] {
+            let over = RaisedOver::new(ViewportBuilder::default());
+            over.main_pass(None);
+            over.own_pass(1.0, 0.0, 300.0);
+            over.main_pass(Some(command.clone()));
+            over.own_pass(1.1, first.0, first.1);
+            over.own_pass(1.3, second.0, second.1);
+            assert_eq!(over.front(), Some(over.focused), "moved or resized by the user after {command:?}");
+            over.raise();
+            if again {
+                over.main_pass(Some(command.clone()));
+            }
+            over.own_pass(time, sent.0, sent.1);
+            let expected = if stays { over.raised } else { over.focused };
+            assert_eq!(over.front(), Some(expected), "at {time} seconds after {command:?}, sent again: {again}");
+        }
+    }
+}
+
+/// A size the window system refused is no longer on its way half a second after the user moved the focused window: a limit
+/// that allows it does not send it again, and a later limit resizes the window from the size it has.
+#[trial]
+fn a_refused_size_is_forgotten_after_a_user_move_whatever_limit_follows() {
+    let dragged = || {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(200.0))));
+        over.own_pass(1.1, 10.0, 300.0);
+        over.raise();
+        over
+    };
+    let over = dragged();
+    over.main_pass(Some(ViewportCommand::MinInnerSize(Vec2::splat(100.0))));
+    over.own_pass(1.8, 10.0, 200.0);
+    assert_eq!(over.front(), Some(over.focused), "resized by the user to the refused size, which the limit allows");
+    let over = dragged();
+    // The main window's passes come to a time past the wait.
+    for _ in 0..120 {
+        over.main_pass(None);
+    }
+    over.main_pass(Some(ViewportCommand::MaxInnerSize(Vec2::splat(250.0))));
+    over.own_pass(2.5, 10.0, 250.0);
+    assert_eq!(over.front(), Some(over.raised), "resized from its own size by a later limit");
+}
+
+/// A focused window shown inside a deferred window's pass comes in front of a window raised before that pass when the user
+/// moves it, also before the main window's next pass. A window raised in that pass stays in front.
+#[trial]
+fn a_move_of_a_window_inside_a_deferred_one_ends_an_earlier_raise() {
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    let windows = windows_on(Os::Linux);
+    let [host, focused, raised] = ["host", "focused", "raised"].map(ViewportId::from_hash_of);
+    windows.root_info(square(0.0, 600.0));
+    windows.child_info(square(0.0, 300.0));
+    let opened = [host, focused, raised].map(|window| (window, ViewportBuilder::default()));
+    opened_under(&windows, &opened, None);
+    windows.focus(focused);
+    opened_under(&windows, &opened, None);
+    let raise = |ui: &egui::Ui| assert!(WindowHost::of(ui.ctx()).act(raised, WindowAction::Raise), "the window is raised");
+    let main_pass = |raises: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_deferred(host, ViewportBuilder::default(), |_, _| {});
+            ui.ctx().show_viewport_immediate(raised, ViewportBuilder::default(), |_, _| {});
+            if raises {
+                raise(ui);
+            }
+        });
+    };
+    let host_pass = |at: f32, raises: bool| {
+        windows.child_info(square(at, 300.0));
+        set_input(&windows.ctx, FrameInput::new(RootEnv::new()));
+        let viewports = [ViewportId::ROOT, host, focused, raised].map(|window| (window, windows.facts(window))).into_iter().collect();
+        let input = egui::RawInput { viewport_id: host, viewports, ..egui::RawInput::default() };
+        let mut output = windows.ctx.run_ui(input, |ui| {
+            ui.ctx().show_viewport_immediate(focused, ViewportBuilder::default(), |_, _| {});
+            if raises {
+                raise(ui);
+            }
+        });
+        output.textures_delta.clear();
+    };
+    let front = || WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).first().copied();
+    host_pass(0.0, false);
+    main_pass(false);
+    host_pass(0.0, false);
+    main_pass(true);
+    assert_eq!(front(), Some(raised), "after the raise");
+    host_pass(0.0, false);
+    assert_eq!(front(), Some(raised), "after a pass that reports no move");
+    host_pass(10.0, false);
+    assert_eq!(front(), Some(focused), "in the pass that reports the move");
+    main_pass(false);
+    assert_eq!(front(), Some(focused), "after the main window's next pass");
+    host_pass(20.0, true);
+    assert_eq!(front(), Some(raised), "raised in the pass that reports a move");
+    main_pass(false);
+    assert_eq!(front(), Some(raised), "after the main window's pass that follows it");
+}
+
 /// A move of the focused window ends only the raises before it: a window raised after it stays in front, also where the
 /// main window's listing of the moved window is older than that window's own pass.
 #[trial]

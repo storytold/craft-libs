@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: the window under a point after a user move that follows a raise or a sent size
+
+- A focused window shown inside a deferred window's pass is listed in front of a window raised over it as soon as the
+  user moves or resizes it. A move right after the raise left it listed behind.
+- A size or corner that the app sent a window still counts as the app's when it arrives up to half a second after the
+  user began to drag or resize the window. A window raised in between stays in front.
+- An app that sends a window the same place in every frame no longer keeps a size it sent before on its way, so a
+  resize by the user to that size puts the window in front. Apps change nothing.
+
 ### craft-cdr: fonts by script in text of versions 7 to 15
 
 - In text of versions 7 to 15, Hebrew and Arabic letters take the font, size, weight and italic that the paragraph's style
