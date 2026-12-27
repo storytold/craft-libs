@@ -26,13 +26,28 @@ impl Hasher for FxHasher {
         self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
     }
     fn finish(&self) -> u64 {
-        self.0
+        // The map picks a bucket by the low bits, which the multiplication gives nothing of a key's
+        // upper half: the high bits have both.
+        self.0.rotate_left(26)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regions_beside_one_large_region_spread_over_the_buckets() {
+        // A key holds two regions, the lower number in its upper half.
+        let buckets: std::collections::HashSet<u64> = (0..256u64)
+            .map(|small| {
+                let mut hasher = FxHasher::default();
+                hasher.write_u64((small << 32) | 4096);
+                hasher.finish() % 1024
+            })
+            .collect();
+        assert!(buckets.len() > 128, "{}", buckets.len());
+    }
 
     #[test]
     fn find_returns_the_root_and_shortens_the_path() {
