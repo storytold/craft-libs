@@ -9,6 +9,7 @@ use super::{
 #[cfg(test)]
 use super::{NEAREST_FALLBACKS, SPARE_PEAK};
 use glam::{DVec3, Vec3, Vec3A};
+use smallvec::SmallVec;
 
 /// Relative slack of a sum of three products in `f32`. A box distance takes at most five roundings
 /// of half a unit in its difference, square and sums, a separation at most four, and the slack's
@@ -19,9 +20,10 @@ const NARROW_SUBNORMAL_SLACK: f32 = f32::from_bits(4);
 
 /// Most triangles that wait for the `f64` test at once.
 const MAX_PENDING: usize = 16;
+/// Number of nearest contenders kept inline before allocating on the heap.
+const INLINE_CONTENDERS: usize = 8;
 
 /// A triangle that can still be the nearest.
-#[derive(Clone, Copy, Default)]
 struct Contender {
     /// The storage index.
     index: usize,
@@ -46,12 +48,10 @@ pub(super) struct NearestSearch<'a> {
     bound: f64,
     /// Triangles that the `f32` test left in: storage index, original index and certified lower
     /// bound. They wait here until the bound is tight, so that few need the `f64` test.
-    pending: [(usize, u32, f64); MAX_PENDING],
-    pending_count: usize,
-    /// The triangles whose certified lower bound was at most `bound`, in visiting order. The first
-    /// `count` are in use.
-    contenders: [Contender; MAX_NEAREST_CONTENDERS],
-    count: usize,
+    pending: SmallVec<[(usize, u32, f64); MAX_PENDING]>,
+    /// Up to `MAX_NEAREST_CONTENDERS` triangles whose certified lower bound was at most
+    /// `bound`, in visiting order.
+    contenders: SmallVec<[Contender; INLINE_CONTENDERS]>,
     /// How many triangles took the `f64` test and stayed in.
     visited: usize,
     /// The smallest lower bound of a contender left out for lack of room.
@@ -78,10 +78,8 @@ impl<'a> NearestSearch<'a> {
             narrow_p: p.into(),
             cutoff,
             bound: cutoff,
-            pending: [(0, 0, 0.0); MAX_PENDING],
-            pending_count: 0,
-            contenders: [Contender::default(); MAX_NEAREST_CONTENDERS],
-            count: 0,
+            pending: SmallVec::new(),
+            contenders: SmallVec::new(),
             visited: 0,
             dropped: f64::INFINITY,
             fallback: None,
@@ -89,9 +87,12 @@ impl<'a> NearestSearch<'a> {
         }
     }
 
-    /// No triangle whose squared distance is above this can be the nearest.
-    pub(super) fn bound(&self) -> f64 {
-        self.bound
+    /// Whether the box can hold a triangle within the current search bound. Uses the computed
+    /// lower bound `d2` first, then tightens it in `f64` near the cutoff or current best distance.
+    pub(super) fn can_reach(&self, d2: f64, lo: Vec3A, hi: Vec3A) -> bool {
+        d2 <= self.bound
+            && (self.bound - d2 > d2 * f64::from(4.0 * NARROW_SLACK) + f64::from(f32::MIN_POSITIVE)
+                || self.box_distance_squared_wide(lo, hi) <= self.bound)
     }
 
     /// A certified lower bound on the squared distance to the box. It is computed in `f32`, and in
@@ -102,6 +103,11 @@ impl<'a> NearestSearch<'a> {
         if narrow.is_finite() {
             return f64::from((narrow * (1.0 - NARROW_SLACK) - NARROW_SUBNORMAL_SLACK).max(0.0));
         }
+        self.box_distance_squared_wide(lo, hi)
+    }
+
+    /// A tighter certified lower bound on the squared distance to the box, computed in `f64`.
+    fn box_distance_squared_wide(&self, lo: Vec3A, hi: Vec3A) -> f64 {
         let (lo, hi) = (Vec3::from(lo).as_dvec3(), Vec3::from(hi).as_dvec3());
         let gap = (lo - self.p).max(self.p - hi).max(DVec3::ZERO);
         gap.length_squared() * (1.0 - SQUARES_SLACK)
@@ -124,24 +130,21 @@ impl<'a> NearestSearch<'a> {
                 self.bound = self.bound.min(distance_upper(self.p, corners, offset));
             }
         }
-        if self.pending_count == MAX_PENDING {
+        if self.pending.len() == MAX_PENDING {
             self.test_pending();
         }
-        if let Some(slot) = self.pending.get_mut(self.pending_count) {
-            *slot = (i, orig, lo);
-            self.pending_count += 1;
-        }
+        self.pending.push((i, orig, lo));
     }
 
     /// Gives the waiting triangles the `f64` test, in visiting order.
     fn test_pending(&mut self) {
-        let pending = self.pending;
-        for &(i, orig, lo) in pending.iter().take(self.pending_count) {
+        for index in 0..self.pending.len() {
+            let (i, orig, lo) = self.pending[index];
             if lo <= self.bound {
                 self.test(i, orig);
             }
         }
-        self.pending_count = 0;
+        self.pending.clear();
     }
 
     /// Bounds the distance to a triangle in `f64` and keeps the triangle when it can be the nearest.
@@ -171,13 +174,13 @@ impl<'a> NearestSearch<'a> {
             }
         }
         self.bound = self.bound.min(hi);
-        if self.count == MAX_NEAREST_CONTENDERS {
+        if self.contenders.len() == MAX_NEAREST_CONTENDERS {
             if self.spare.is_none() {
                 self.spare = Some(self.first_spare(candidate));
             }
             self.keep_contenders_within_bound();
         }
-        if self.count == MAX_NEAREST_CONTENDERS {
+        if self.contenders.len() == MAX_NEAREST_CONTENDERS {
             // Drop the contender with the largest lower bound, keeping the visiting order of the
             // rest. The query falls back only if a dropped contender can still be nearest at the
             // end.
@@ -188,25 +191,14 @@ impl<'a> NearestSearch<'a> {
                 return;
             }
             self.dropped = self.dropped.min(far);
-            self.contenders.copy_within(k + 1.., k);
-            self.count -= 1;
+            self.contenders.remove(k);
         }
-        if let Some(slot) = self.contenders.get_mut(self.count) {
-            *slot = Contender { index: i, orig, lo, hi, ord };
-            self.count += 1;
-        }
+        self.contenders.push(Contender { index: i, orig, lo, hi, ord });
     }
 
     /// Drops the contenders whose lower bound is above `bound`, keeping the order of the rest.
     fn keep_contenders_within_bound(&mut self) {
-        let mut kept = 0;
-        for k in 0..self.count {
-            if self.contenders[k].lo <= self.bound {
-                self.contenders[kept] = self.contenders[k];
-                kept += 1;
-            }
-        }
-        self.count = kept;
+        self.contenders.retain(|c| c.lo <= self.bound);
     }
 
     /// The fallback candidates at the first overflow: the contenders and the current triangle.
@@ -229,7 +221,7 @@ impl<'a> NearestSearch<'a> {
             return self.fall_back();
         }
         self.keep_contenders_within_bound();
-        let contenders = self.contenders.get(..self.count)?;
+        let contenders = self.contenders.as_slice();
         let (first, others) = contenders.split_first()?;
         let corners = |i: usize| self.tris.get(i).map(|tri| tri.map(|v| v.as_dvec3()));
         // Every other triangle is farther than the contenders. One contender, or contenders
@@ -425,7 +417,7 @@ mod tests {
                 let boxed = search.box_distance_squared(tri[0].min(tri[1]).min(tri[2]).into(), tri[0].max(tri[1]).max(tri[2]).into());
                 assert!(!exact.within(boxed), "{tri:?} {p}: {boxed}");
                 search.visit(0, 0, &tri);
-                assert!(exact.within(search.bound()), "{tri:?} {p}: {}", search.bound());
+                assert!(exact.within(search.bound), "{tri:?} {p}: {}", search.bound);
             }
         }
         assert!(useful > 1000, "{useful} useful bounds");
@@ -443,13 +435,24 @@ mod tests {
     }
 
     #[test]
+    fn boxes_close_to_the_bound_use_the_f64_distance() {
+        let search = NearestSearch::new(&[], Vec3::ZERO, 1.0);
+        for (distance, reachable) in [(1.0_f32.next_up(), false), (1.0_f32.next_down(), true)] {
+            let corner = Vec3A::X * distance;
+            let d2 = search.box_distance_squared(corner, corner);
+            assert!(d2 <= search.bound);
+            assert_eq!(search.can_reach(d2, corner, corner), reachable);
+        }
+    }
+
+    #[test]
     fn triangles_that_f32_shows_to_be_farther_skip_the_f64_test() {
         let tris: Vec<_> = (0..200).map(|k| facing(1.0 + k as f32)).collect();
         let mut search = NearestSearch::new(&tris, Vec3::ZERO, f32::INFINITY);
         for (i, tri) in tris.iter().enumerate() {
             search.visit(i, i as u32, tri);
         }
-        assert_eq!((search.pending_count, search.visited), (1, 0));
+        assert_eq!((search.pending.len(), search.visited), (1, 0));
         assert_eq!(search.finish().map(|hit| (hit.tri, hit.t)), Some((0, 1.0)));
     }
 
@@ -460,7 +463,7 @@ mod tests {
         for (i, tri) in tris.iter().enumerate() {
             search.visit(i, i as u32, tri);
         }
-        assert_eq!(search.pending_count, MAX_PENDING);
+        assert_eq!(search.pending.len(), MAX_PENDING);
         search.test_pending();
         assert_eq!(search.visited, 1);
         assert_eq!(search.finish().map(|hit| (hit.tri, hit.t)), Some((MAX_PENDING as u32 - 1, 1.0)));
@@ -472,7 +475,7 @@ mod tests {
         let tris = [line, facing(2.0)];
         let mut search = NearestSearch::new(&tris, Vec3::ZERO, f32::INFINITY);
         search.visit(0, 0, &tris[0]);
-        assert_eq!(search.bound(), f64::INFINITY);
+        assert_eq!(search.bound, f64::INFINITY);
         search.visit(1, 1, &tris[1]);
         assert_eq!(search.finish().map(|hit| (hit.tri, hit.t)), Some((1, 2.0)));
     }

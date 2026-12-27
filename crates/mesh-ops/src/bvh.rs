@@ -619,7 +619,7 @@ impl Bvh {
         let mut stack = Stack::<f64>::default();
         stack.push((0, search.box_distance_squared(root.lo, root.hi)));
         while let Some((ni, d2)) = stack.pop() {
-            let Some(n) = self.nodes.get(ni as usize).filter(|_| d2 <= search.bound()) else { continue };
+            let Some(n) = self.nodes.get(ni as usize).filter(|n| search.can_reach(d2, n.lo, n.hi)) else { continue };
             if n.count > 0 {
                 for i in n.first as usize..(n.first as usize + n.count as usize).min(self.tris.len()) {
                     let (Some(tri), Some(&orig)) = (self.tris.get(i), self.order.get(i)) else { continue };
@@ -2673,6 +2673,28 @@ mod tests {
             let hit = bvh.nearest(p, 1.0, &|_| true);
             assert_eq!(hit.map(|hit| hit.tri), Some(count as u32), "count = {count}");
         }
+    }
+
+    #[test]
+    fn nearest_point_prunes_boxes_just_past_the_cutoff() {
+        // The decoy boxes lie outside the cutoff, but the f64 triangle estimates can sort
+        // ahead of the valid face in the fallback.
+        let h = 2.0_f32.powi(54);
+        let step = 2.0_f32.powi(-18);
+        let x = 1.0 + f32::EPSILON;
+        let count = MAX_NEAREST_CONTENDERS + 1;
+        let mut positions = Vec::new();
+        for i in 0..count {
+            let z = i as f32 * step;
+            positions.extend([Vec3::new(h, -3.0 * h / 16.0, z), Vec3::new(x, 29.0 * h / 16.0, z), Vec3::new(x, -21.0 * h / 16.0, z)]);
+        }
+        let x = -1.0 + f32::EPSILON;
+        positions.extend([Vec3::new(x, -64.0, -1.0), Vec3::new(x, 64.0, -1.0), Vec3::new(x, 0.0, 2.0)]);
+        let indices = (0..positions.len() as u32).collect();
+        let bvh = Bvh::new(&Mesh { positions, indices, ..Mesh::default() });
+        let p = Vec3::new(-2.0_f32.powi(-52), -32.0, 0.0);
+
+        assert_eq!(bvh.nearest(p, 1.0, &|_| true).map(|hit| hit.tri), Some(count as u32));
     }
 
     #[test]

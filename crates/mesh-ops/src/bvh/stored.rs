@@ -55,10 +55,11 @@ impl Bvh {
     ///
     /// The tree has to hold every triangle that [`Bvh::new`] keeps for the mesh exactly once, inside
     /// the bounds of its nodes, with at most as many triangles in a leaf as [`Bvh::new`] puts there,
-    /// and each node has to be reached once from the root. Anything else is
-    /// an [`io::ErrorKind::InvalidData`] error, so a tree over some of a mesh's triangles, or over
+    /// and each node has to be reached once from the root. Anything else is an
+    /// [`io::ErrorKind::InvalidData`] error, so a tree over some of a mesh's triangles, or over
     /// none, cannot be read back. The sizes are checked before memory is reserved for them, and a
-    /// failed reservation is an [`io::ErrorKind::OutOfMemory`] error.
+    /// failed reservation is an [`io::ErrorKind::OutOfMemory`] error. An error of `input` is returned
+    /// as it is, and a stream that ends early is an [`io::ErrorKind::UnexpectedEof`] error.
     pub fn read_for(positions: &[Vec3], indices: &[u32], input: &mut impl Read, len: u64) -> io::Result<Bvh> {
         // A shorter tree would take its counts from whatever follows it in the stream.
         if len < HEADER_BYTES {
@@ -377,6 +378,24 @@ mod tests {
     }
 
     #[test]
+    fn a_read_error_is_returned_as_is() {
+        struct FailingReader;
+
+        impl Read for FailingReader {
+            fn read(&mut self, _bytes: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::ConnectionReset, "test stream reset"))
+            }
+        }
+
+        let (bvh, mesh) = two_leaf_tree();
+        let bytes = stored(&bvh);
+        let mut input = (&bytes[..node_offset(0)]).chain(FailingReader);
+        let error = Bvh::read_for(&mesh.positions, &mesh.indices, &mut input, bvh.stored_len()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+        assert_eq!(error.to_string(), "test stream reset");
+    }
+
+    #[test]
     fn a_reservation_that_cannot_fit_returns_out_of_memory() {
         assert_eq!(reserved::<Node>(usize::MAX).unwrap_err().kind(), io::ErrorKind::OutOfMemory);
     }
@@ -552,5 +571,10 @@ mod tests {
             set_word(&mut unbounded, node_offset(0), bound.to_bits());
             assert!(refusal(&unbounded, &mesh).contains("bounds miss"), "{bound}");
         }
+
+        let mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y], indices: vec![0, 1, 2], ..Mesh::default() };
+        let mut leaf = stored(&Bvh::new(&mesh));
+        set_word(&mut leaf, node_offset(0), f32::NEG_INFINITY.to_bits());
+        assert_eq!(refusal(&leaf, &mesh), "a stored leaf's bounds miss its triangles");
     }
 }
