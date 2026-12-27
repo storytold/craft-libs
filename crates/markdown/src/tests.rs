@@ -1058,6 +1058,142 @@ fn a_quote_after_a_quoted_sublist_is_in_its_own_item() {
     assert!(html.contains("</ul><blockquote><p>More</p></blockquote></li></ol>"), "{html}");
 }
 
+/// What is left of `line` in nested containers, by CommonMark's rules and not this reader's: a list
+/// item takes the columns up to its text (`Some`), a block quote up to three spaces and `>` with a
+/// space (`None`). Nothing if the line is not in them, or is indented code there.
+/// <https://spec.commonmark.org/0.31.2/#container-blocks>
+fn in_containers<'a>(line: &'a str, containers: &[Option<usize>]) -> Option<&'a str> {
+    let after_spaces = |s: &'a str| Some(s.trim_start_matches(' ')).filter(|t| s.len() - t.len() < 4);
+    let rest = containers.iter().try_fold(line, |rest, container| match container {
+        Some(columns) => rest.strip_prefix(" ".repeat(*columns).as_str()),
+        None => after_spaces(rest)?.strip_prefix('>').map(|t| t.strip_prefix(' ').unwrap_or(t)),
+    })?;
+    after_spaces(rest)
+}
+
+/// A quoted sublist of an item outside the quote was written with the quote at the margin and the
+/// sublist's indent in it, which is indented code after the list. The quote is in the item.
+#[test]
+fn a_quoted_sublist_stays_in_its_item() {
+    type Containers = &'static [Option<usize>];
+    let cases: [(&str, &[(&str, Containers)]); 6] = [
+        (
+            "1. One\n\n   > - Sub\\\n   >   line\n   >     - Deep\n   >\n   >       Its\n   >\n   > - Next\n\n2. Two\n",
+            &[
+                ("- Sub\\", &[Some(3), None]),
+                ("line", &[Some(3), None, Some(2)]),
+                ("- Deep", &[Some(3), None, Some(2)]),
+                ("Its", &[Some(3), None, Some(2), Some(4)]),
+                ("- Next", &[Some(3), None]),
+                ("2. Two", &[]),
+            ],
+        ),
+        // The quote is at the item's text, wherever that is.
+        (
+            "10. Ten\n\n    > 1. Sub\n    > 2. More\n\n11. Eleven\n",
+            &[("1. Sub", &[Some(4), None]), ("2. More", &[Some(4), None]), ("11. Eleven", &[])],
+        ),
+        (
+            "1. One\n\n   > 100. Sub\n   >      - Leaf\n\n2. Two\n",
+            &[("100. Sub", &[Some(3), None]), ("- Leaf", &[Some(3), None, Some(5)]), ("2. Two", &[])],
+        ),
+        (
+            "- a\n    - b\n\n      > - c\n      >     - d\n\n- e\n",
+            &[("- b", &[Some(2)]), ("- c", &[Some(2), Some(4), None]), ("- d", &[Some(2), Some(4), None, Some(2)]), ("- e", &[])],
+        ),
+        // A list item can begin with only one empty line, so nothing separates the quote from it.
+        ("1.\n   > - Sub\n\n2. Two\n", &[("- Sub", &[Some(3), None]), ("2. Two", &[])]),
+        // Another quote at the margin is not the one in the item.
+        ("- One\n\n  > - Sub\n\n> - Two\n", &[("- Sub", &[Some(2), None]), ("- Two", &[None])]),
+    ];
+    let shape = |d: &Document| {
+        let paras = d.body.iter().filter_map(|b| b.as_para());
+        paras.map(|p| (p.text.clone(), p.props.numbering.map(|n| n.level), p.props.list_item, p.props.style.clone())).collect::<Vec<_>>()
+    };
+    for (md, lines) in cases {
+        let d = import(md);
+        let sub = shape(&d).into_iter().find(|(_, level, _, style)| *level > Some(0) && style.as_deref() == Some("Quote"));
+        assert!(sub.is_some(), "a quoted sublist: {:?}", shape(&d));
+        let written = export(&d);
+        assert_eq!(written, md);
+        assert_eq!(shape(&import(&written)), shape(&d), "{written}");
+        for (text, containers) in lines {
+            assert!(written.lines().any(|line| in_containers(line, containers) == Some(*text)), "{text:?} in {containers:?}: {written}");
+        }
+    }
+}
+
+/// An empty sublist item right under its parent's text was read back as part of it: a lone `-` made
+/// the text a heading, and a lone `1.` was more of its text. An empty line keeps them apart.
+/// <https://spec.commonmark.org/0.31.2/#setext-headings>
+#[test]
+fn an_empty_sublist_item_stays_an_item() {
+    // Each paragraph's text, whether it is quoted, whether it is numbered, and its level.
+    type Item = (&'static str, bool, bool, u8);
+    let cases: [(&[Item], &str); 7] = [
+        (&[("X", false, false, 0), ("", false, false, 1), ("Y", false, false, 1), ("Z", false, false, 0)], "- X\n\n    -\n    - Y\n- Z\n"),
+        (&[("X", false, false, 0), ("", false, true, 1), ("Z", false, false, 0)], "- X\n\n    1.\n- Z\n"),
+        (&[("X", false, true, 0), ("", false, false, 1), ("Z", false, true, 0)], "1. X\n\n    -\n2. Z\n"),
+        (&[("X", true, false, 0), ("", true, false, 1), ("Z", true, false, 0)], "> - X\n>\n>     -\n> - Z\n"),
+        (&[("X", false, false, 0), ("Y", true, false, 1), ("", true, false, 2), ("Z", false, false, 0)], "- X\n\n  > - Y\n  >\n  >     -\n\n- Z\n"),
+        // Nothing to keep apart: the parent has no text, or the sublist has some.
+        (&[("", false, false, 0), ("", false, false, 1), ("Z", false, false, 0)], "-\n    -\n- Z\n"),
+        (&[("X", false, false, 0), ("Y", false, false, 1), ("Z", false, false, 0)], "- X\n    - Y\n- Z\n"),
+    ];
+    for (items, want) in cases {
+        let blocks = items.iter().map(|(text, quoted, ordered, level)| {
+            let mut p = Para::new(if *quoted { Kind::Quote } else { Kind::Normal });
+            p.push_text(text, &Fmt::default());
+            p.list = Some(ListInfo { ordered: *ordered, level: *level, ..Default::default() });
+            FBlock::Para(p)
+        });
+        let written = export(&model::to_doc(&model::Flow { blocks: blocks.collect(), ..Default::default() }));
+        let back = model::from_doc(&import(&written));
+        let read = back.blocks.iter().map(|b| match b {
+            FBlock::Para(p) => Some((p.text(), p.kind, p.list.map(|li| (li.ordered, li.level)))),
+            FBlock::Table(_) => None,
+        });
+        let sent = items.iter().map(|(text, quoted, ordered, level)| {
+            Some((text.to_string(), if *quoted { Kind::Quote } else { Kind::Normal }, Some((*ordered, *level))))
+        });
+        assert_eq!(read.collect::<Vec<_>>(), sent.collect::<Vec<_>>(), "{written}");
+        assert_eq!(written, want);
+    }
+}
+
+/// An item whose parent item is not written around it (it is missing, or in a quote the item is
+/// not in) was indented for its level, as code. It is a list item at the edge of what is around it.
+#[test]
+fn an_item_without_its_parent_around_it_is_no_code() {
+    let para = |(text, quoted, level): (&str, bool, Option<u8>)| {
+        let mut p = Para::new(if quoted { Kind::Quote } else { Kind::Normal });
+        p.push_text(text, &Fmt::default());
+        p.list = level.map(|level| ListInfo { ordered: level == 0, level, ..Default::default() });
+        if level.is_none() {
+            p.item = Some(0);
+            p.spacing.left = Some(36.0);
+        }
+        FBlock::Para(p)
+    };
+    let cases = [
+        (vec![("One", true, Some(0)), ("Sub", false, Some(1)), ("Two", true, Some(0))], "> 1. One\n\n- Sub\n\n> 2. Two\n"),
+        (vec![("One", true, Some(0)), ("Sub", false, Some(1)), ("Other", true, Some(1))], "> 1. One\n\n- Sub\n\n> - Other\n"),
+        (vec![("One", true, Some(0)), ("More", false, None), ("Sub", true, Some(1))], "> 1. One\n\nMore\n\n> - Sub\n"),
+        (vec![("One", false, Some(0)), ("Deep", true, Some(2)), ("Two", false, Some(0))], "1. One\n\n   > - Deep\n\n2. Two\n"),
+        (vec![("Sub", false, Some(1)), ("One", false, Some(0))], "- Sub\n1. One\n"),
+    ];
+    for (paras, want) in cases {
+        let texts: Vec<_> = paras.iter().map(|(text, quoted, level)| (text.to_string(), *quoted, level.is_some())).collect();
+        let d = model::to_doc(&model::Flow { blocks: paras.into_iter().map(para).collect(), ..Default::default() });
+        let written = export(&d);
+        assert_eq!(written, want);
+        let back = import(&written);
+        let read = back.body.iter().filter_map(|b| b.as_para());
+        let read: Vec<_> = read.map(|p| (p.text.clone(), p.props.style.as_deref() == Some("Quote"), p.props.numbering.is_some())).collect();
+        assert_eq!(read, texts, "{written}");
+    }
+}
+
 /// Each unclosed `<!--` searched the rest of its paragraph for `-->` (wordcraft#5417):
 /// quadratic on a paragraph of openers, also after a comment that did close.
 #[test]

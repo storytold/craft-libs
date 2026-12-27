@@ -243,7 +243,7 @@ impl Disk {
     /// Like [`Self::is_worked_on`], with an error when the system does not say it.
     fn has_worker(&self, id: &JobId) -> io::Result<bool> {
         // The file is not created here, since reading a list changes nothing.
-        let file = match File::open(self.lock_file(id)) {
+        let file = match craft_atomic::open_existing_lock_file(File::options().read(true), &self.lock_file(id)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
