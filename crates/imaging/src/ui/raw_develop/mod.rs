@@ -48,7 +48,7 @@ use craft_ui::dialog::{
 };
 use craft_ui::display::Text;
 use craft_ui::docking::tree::FrameRules;
-use craft_ui::docking::{SplitArea, SplitFramesCx as _};
+use craft_ui::docking::{DockSizes, SplitArea, SplitFramesCx as _};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase};
@@ -1625,20 +1625,21 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 hover = out.hover.map(|point| [point.x, point.y]);
                             });
                         };
-                        // Without room for the smallest strip and the preview, the preview takes it all.
+                        // Without room for the smallest strip, the divider and the preview, the preview takes it all.
+                        let gap = DockSizes::of_scope(ui).gap;
                         let (axis, size, room, least) = {
                             let held = browse.borrow();
                             if vertical {
-                                (Axis::X, held.strip_width_in_range(), ui.available_width() - grid::PREVIEW_MIN_WIDTH, grid::STRIP_WIDTHS.0)
+                                (Axis::X, held.strip_width_in_range(), ui.available_width() - gap - grid::PREVIEW_MIN_WIDTH, grid::STRIP_WIDTHS.0)
                             } else {
-                                (Axis::Y, held.strip_height_in_range(), ui.available_height() - grid::PREVIEW_MIN_HEIGHT, grid::STRIP_HEIGHTS.0)
+                                (Axis::Y, held.strip_height_in_range(), ui.available_height() - gap - grid::PREVIEW_MIN_HEIGHT, grid::STRIP_HEIGHTS.0)
                             }
                         };
                         let strip_shows = strip_on && room >= least;
                         let orientation = if vertical { StripOrientation::Vertical } else { StripOrientation::Horizontal };
                         drawn.set(strip_shows.then_some((orientation, size.min(room))));
                         reveal.set(due_reveal(pending(drawn.get()), strip_shows, &order));
-                        let tiles_show = grid_on || strip_shows;
+                        let tiles_show = (grid_on || strip_shows) && !order.is_empty();
                         unseen.set(Some(selected_count).filter(|count| *count > 1 && show_strip && !tiles_show));
                         if strip_shows {
                             let asked = strip_split(ui, &words, axis, size, |ui, pane| match pane {

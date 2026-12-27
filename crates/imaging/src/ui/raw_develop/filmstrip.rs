@@ -216,7 +216,8 @@ pub struct RawFilmstrip<'a> {
 #[derive(Clone, Copy, Default)]
 struct MenuOpen(bool);
 
-/// The raw the row under the preview last brought into view; `None` while the strip is a column.
+/// The raw the row under the preview last brought into view; `None` while the strip is a column or the filter hides the
+/// raw shown.
 #[derive(Clone, Copy, Default)]
 struct InView(Option<usize>);
 
@@ -400,13 +401,11 @@ impl<'a> RawFilmstrip<'a> {
             }
             let kept = run_value::<Option<Selection<usize>>>(&ctx, &RIGHT_KEY);
             // Under the preview the raw shown comes into the row's view when it is another than in the last pass: the
-            // strip opens on it or turns, the caller shows another, a pick in Grid View. A raw the row was scrolled away
-            // from by the wheel or its bar stays away.
-            let seen = cx.memory::<InView>().0;
-            let entered = (horizontal && seen != Some(at) && order.contains(&at)).then_some(at);
-            if entered.is_some() || !horizontal {
-                cx.memory::<InView>().0 = entered;
-            }
+            // strip opens on it, the caller shows another, a pick in Grid View, the filter shows it again. A raw the row
+            // was scrolled away from by the wheel or its bar stays away.
+            let row_shows = (horizontal && order.contains(&at)).then_some(at);
+            let seen = std::mem::replace(&mut cx.memory::<InView>().0, row_shows);
+            let entered = row_shows.filter(|_| seen != row_shows);
             let reveal = reveal.or(entered);
             let grid = tiles(zoom)
                 .sizing(sizing)
