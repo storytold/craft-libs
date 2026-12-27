@@ -23,9 +23,12 @@ use craft_ui::style::DataColor;
 ///   ([`fixed_ratio_pixels`]). Fixed Size is exactly its pixels, made by a click and previewed from the press.
 /// - The pointer snaps by the canvas's snapping, the press included.
 ///
-/// Select mode: a press away from every slice clears the selection. With a slice selected and no drag running the tool
-/// claims Delete and Backspace and always takes them, so they never reach the app's Delete Layer or Clear: a stored slice
-/// reports `Command(Delete)`, an auto slice nothing, and Lock Slices `Refused(Locked)`.
+/// Select mode: a press away from every slice clears the selection.
+///
+/// Delete and Backspace: with no drag running the tool claims them in Slice mode always, and in Select mode with a
+/// slice selected, and always takes a key it claimed, so it never reaches the app's Delete Layer or Clear: a selected
+/// stored slice reports `Command(Delete)`, an auto slice or no selected slice nothing, and Lock Slices
+/// `Refused(Locked)`.
 ///
 /// Colour ([`color`](Self::color)): the slice colour of the dashed preview line; the theme's line colour without one.
 ///
@@ -248,7 +251,11 @@ impl CanvasTool for SliceTool {
     }
 
     fn claims(&self) -> ToolClaims {
-        if self.mode == SliceMode::Select && self.drag.is_none() && self.selected.is_some() { ToolClaims::NONE.deletes() } else { ToolClaims::NONE }
+        let takes = match self.mode {
+            SliceMode::Slice => true,
+            SliceMode::Select => self.selected.is_some(),
+        };
+        if takes && self.drag.is_none() { ToolClaims::NONE.deletes() } else { ToolClaims::NONE }
     }
 
     fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
