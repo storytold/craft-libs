@@ -1038,7 +1038,9 @@ let bytes = ps.finish()?;
   Its packets must be whole, use the stream ids 0xBC, 0xBE (padding, all bytes 0xFF) and 0xFF,
   or 0xBF and 0xF0 to 0xFE when `Config::bounds` lists them, never private stream 1 or an audio
   or video stream id (the writer keeps those buffers, audio_bound and video_bound for its own
-  streams), and fill the room `Muxer::caller_pack_room` gives with fixed-size packs.
+  streams), and fill the room `Muxer::caller_pack_room` gives with fixed-size packs. What the
+  packets hold is not checked: a program stream map (0xBC) has to give the writer's streams their
+  own stream types, since a reader goes by it.
   With `Config::record_packs`, `Muxer::take_packs` and `Muxer::finish_with_packs` return a
   `PackInfo` per pack (offset, size, SCR, and the stream and frames it holds), so the caller can
   fill in addresses afterwards. The navigation data itself (PCI, DSI) is not written.
@@ -1087,6 +1089,8 @@ buffer (`Error::FrameTooLarge`), timestamps from 0 to `MAX_TIMESTAMP` (2^48; wri
 a DTS at most `MAX_TIMESTAMP_JUMP` (ten minutes) after the largest one before it, and
 `MAX_QUEUED_BYTES` (256 MiB) held at most (`Error::QueueFull`). A refused frame writes nothing.
 That a coded video or audio frame is complete is not checked: the caller passes whole frames.
+`Error::Late` and `Error::Io` from `write_frame` come after the frame was taken, and can be about
+an earlier one: do not pass the frame again.
 
 `Config::default()`: 10.08 Mbit/s, 2048-byte packs, 0.7 s of buffering, one bound per stream id,
 no lock flags, the end code, no pack records. Default buffer sizes: 227 KiB for video (the VBV of
