@@ -16,6 +16,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `primitives::try_shape_with` takes `primitives::ShapeOptions`: `without_tangents` skips the tangents, which take most of
   the time of a shape, and `allow_degenerate` accepts sizes of 0 and a torus tube as wide as its radius or wider.
 
+### craft-draw: a flat transform box keeps its mirrored side when the app turns it, and opens after an undo
+
+- `TransformFields` keeps a negative W or H on its own side when the app turns a box left at a W or H of 0 past a quarter
+  turn. A box mirrored in W could read as mirrored in H, with the angle half a turn off.
+- An app that keeps only `state` and `skew_v` can move, turn or scale a flat box, show another box, and then undo back to
+  the flat one: a new W or H opens it there. The fields used to forget where the app had moved it. An app that keeps the
+  whole `TransformRow` had this already.
+- `TransformSession::parts` reads a box left at a W or H of 0 as the fields show it. After a turn past a quarter turn, it
+  could give the other side as mirrored, with the angle half a turn off.
+
 ### craft-metafile: CGM text is drawn for orientation vectors of any length in any extent
 
 - `parse_cgm` draws text whose CHARACTER ORIENTATION vectors have a length in points that is too large or too small for
@@ -364,6 +374,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a pick in the strip does. The field with the current tool leaves the drag running.
 - `FullWindowCanvas::cancel` ends the gesture on a full-window canvas, with the momentary tools the canvas keeps. An app
   that calls `ToolHost::cancel` with the id of a `FullWindowCanvas` should call it instead.
+
+### craft-texture: offsets that lay artwork on a photographed surface
+
+- `relief::SurfaceOffsets::from_height` reads a depth picture and `from_shading` the light and dark of a photo. The
+  result says how far each point of flat artwork moves to follow the surface. `place` gives a matching point where
+  the artwork lands, possibly outside the photo, or `None` if no point matches or an input is not finite. This is
+  PhotoCraft's mockup surface mapping, for any app that maps artwork onto a photo.
 
 ### craft-ui-contract: right-to-left text keeps its first letter at the right edge
 
