@@ -606,7 +606,19 @@ pub(super) fn show_in_window(ui: &mut Ui) {
     // The window opened from the host's is the dialog's own; one opened from inside the dialog is not.
     let Some(mut over) = OverSlot::with(&ctx, |slot| slot.take_if(|over| window != over.host && opener == over.host)) else { return };
     over.shown = true;
-    show_over(ui, &over.stack, &mut over.dialogs);
+    // A hosted question belongs to this window even when the app prefers separate windows.
+    // A child that explicitly requests a viewport still opens its own.
+    if crate::runtime::env::Env::of(ui).get::<super::DialogPlacement>() == super::DialogPlacement::Viewport {
+        crate::runtime::env::with_values(
+            ui,
+            |values| {
+                values.set(super::DialogPlacement::Layer);
+            },
+            |ui| show_over(ui, &over.stack, &mut over.dialogs),
+        );
+    } else {
+        show_over(ui, &over.stack, &mut over.dialogs);
+    }
     OverSlot::with(&ctx, |slot| *slot = Some(over));
 }
 
@@ -815,7 +827,7 @@ impl DialogHost {
 
     /// Opens `dialog` as a child of `parent`: shown over it, disabled with it, closed when the
     /// parent closes (a contour editor from Layer Style). Over a [`Dialog`](super::Dialog) in an OS window of its own
-    /// it shows in that window, which would cover it in the host's.
+    /// it shows in that window unless it explicitly requests a viewport of its own.
     pub fn open_child<D: StackDialog>(&mut self, dialog: D, parent: DialogId) -> DialogId {
         self.open_with_parent(Box::new(dialog), Some(parent))
     }

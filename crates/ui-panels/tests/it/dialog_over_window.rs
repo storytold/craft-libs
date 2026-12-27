@@ -225,7 +225,24 @@ impl StackDialog for Inner {
 
 #[trial]
 fn a_question_over_a_window_opened_from_a_window_shows_in_the_topmost() {
-    let mut scene = Scene::new();
+    ask_over_inner_window(Scene::new());
+}
+
+/// The app prefers separate windows, but a hosted question belongs to the window that asked it.
+#[trial]
+fn a_hosted_question_stays_in_its_parents_window_when_windows_are_preferred() {
+    use craft_ui::dialog::DialogPlacement;
+    use craft_ui::runtime::env::RootEnv;
+
+    let scene = Scene::new();
+    let mut root = RootEnv::default();
+    root.values.set(DialogPlacement::Viewport);
+    scene.windows.root_env(root);
+    ask_over_inner_window(scene);
+}
+
+/// An explicit child window opens separately. Its own question stays inside it.
+fn ask_over_inner_window(mut scene: Scene) {
     let (outer, _) = scene.place("Count").expect("the dialog shows");
     let inner = scene.host.open_child(Inner { open: true, ask: false }, scene.settings);
     scene.idle();

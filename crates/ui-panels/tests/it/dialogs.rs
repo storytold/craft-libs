@@ -4000,6 +4000,96 @@ fn dialog_placement_preserves_an_explicit_window_spec() {
     assert_eq!(builder.active, Some(false), "the tool opened without taking focus");
 }
 
+/// A builder adding an explicit spec to a prepared dialog controls the final window.
+#[trial]
+fn dialog_placement_uses_the_last_explicit_window_spec() {
+    use craft_ui::runtime::windows::WindowSpec;
+
+    for existing_spec in [false, true] {
+        let windows = craft_ui_test_kit::windows::Windows::new();
+        let out = windows.frame(vec![], vec![], |ui| {
+            let tool = Dialog::new("Inspector").modeless();
+            let tool = if existing_spec { tool.viewport_with(WindowSpec::tool().takes_focus(true)) } else { tool.viewport() };
+            tool.viewport_with(WindowSpec::tool().takes_focus(false)).viewport().show(ui, |ui, _| {
+                Text::new("Details").show(ui);
+            });
+        });
+        let (_, builder) = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Inspector")).expect("the tool opened");
+        assert_eq!(builder.active, Some(false), "the last explicit spec controls focus, existing spec: {existing_spec}");
+    }
+}
+
+#[trial]
+fn dialog_placement_keeps_a_refused_full_window_on_the_opener() {
+    use craft_ui::contract::Overlay;
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui_test_kit::windows::Windows;
+
+    let setup = || {
+        let windows = Windows::new();
+        let mut root = RootEnv::default();
+        root.values.set(DialogPlacement::Viewport);
+        windows.root_env(root);
+        windows
+    };
+    let frame = |windows: &Windows| {
+        windows.frame(vec![], vec![], |ui| {
+            Dialog::new("Details").overlay(|layer| Overlay::full_window(layer.focus)).show(ui, |ui, _| {
+                Text::new("Document settings").show(ui);
+            });
+        })
+    };
+    let first = frame(&setup());
+    let child = first.builders.iter().find(|(_, spec)| spec.title.as_deref() == Some("Details")).expect("the window opens").0;
+    let windows = setup();
+    windows.refuse(child);
+    for _ in 0..5 {
+        frame(&windows);
+    }
+    let out = frame(&windows);
+    assert_eq!(windows.refused_attempts(child), 1, "the full-window fallback lasts until the user closes it");
+    assert!(out.texts.iter().any(|(id, texts)| {
+        *id == ViewportId::ROOT && texts.iter().any(|painted| painted.text == "Document settings" && painted.visible_bounds.is_positive())
+    }));
+}
+
+/// A host can retire an opening directly, without running its dialog's close path.
+#[trial]
+fn a_replaced_dialog_retries_its_refused_window_after_host_cancellation() {
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui_test_kit::windows::Windows;
+
+    let alert = || HostedAlert::new(Alert::new("Not saved", "Choose a different path."));
+    let setup = || {
+        let windows = Windows::new();
+        let mut root = RootEnv::default();
+        root.values.set(DialogPlacement::Viewport);
+        windows.root_env(root);
+        let mut host = DialogHost::new();
+        host.open(alert());
+        (windows, host)
+    };
+    let (windows, mut host) = setup();
+    let out = windows.frame(vec![], vec![], |ui| host.run(ui));
+    let child = out.builders.iter().find(|(_, spec)| spec.title.as_deref() == Some("Not saved")).expect("the alert opened").0;
+    let (windows, mut host) = setup();
+    windows.refuse(child);
+    for _ in 0..4 {
+        windows.frame(vec![], vec![], |ui| host.run(ui));
+    }
+    assert_eq!(windows.refused_attempts(child), 1);
+    let mut replace = true;
+    windows.frame(vec![], vec![], |ui| {
+        if std::mem::take(&mut replace) {
+            assert!(host.cancel::<HostedAlert>(ui.ctx()));
+            host.take::<HostedAlert>();
+            host.open(alert());
+        }
+        host.run(ui);
+    });
+    assert_eq!(windows.refused_attempts(child), 2, "the replacement starts a fresh opening");
+}
+
 /// A dialog sized by its content opens at that size in a window of its own and keeps it, also when it is shown from a
 /// flow with no room left. Measured in that flow, its footer buttons stacked and the window lost the difference to
 /// the footer it showed in every frame; the window was also as wide as the room it was first given.

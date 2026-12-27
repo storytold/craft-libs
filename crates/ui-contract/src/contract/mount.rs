@@ -55,13 +55,13 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
         Mount::FullWindow => full_window(props.focus),
         Mount::Viewport { fallback, spec } => {
             let viewports = windows::mount_window(ctx, at.id, spec.as_ref());
+            if !viewports && open && props.implicit_viewport.is_some() {
+                windows::keep_fallback(ctx, at.id);
+            }
             // A full-window container without OS windows covers the main window, as `Mount::FullWindow` does.
             if !viewports && fallback.is_full_window() {
                 full_window(fallback.focus)
             } else if !viewports {
-                if open && props.implicit_viewport.is_some() {
-                    windows::keep_fallback(ctx, at.id);
-                }
                 match layer(fallback) {
                     (Some(fade), exiting) => {
                         Mounted { host: Box::new(LayerHost::new(fallback.clone(), props, exiting, fade, at.size, moving)), exiting }

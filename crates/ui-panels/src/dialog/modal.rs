@@ -237,7 +237,7 @@ impl<'a> Dialog<'a> {
         self.request_viewport(None)
     }
 
-    /// [`viewport`](Self::viewport), with the OS window opening as `spec` says.
+    /// [`viewport`](Self::viewport), with the OS window opening as `spec` says. The last explicit spec wins.
     #[must_use]
     pub fn viewport_with(self, spec: windows::WindowSpec) -> Self {
         self.request_viewport(Some(spec))
@@ -250,6 +250,7 @@ impl<'a> Dialog<'a> {
                 Some(spec) => Mount::viewport_with(layer, spec),
                 None => Mount::viewport(layer.window_from_content()),
             },
+            Mount::Viewport { fallback, spec: current } => Mount::Viewport { fallback, spec: spec.or(current) },
             explicit => explicit,
         };
         self
