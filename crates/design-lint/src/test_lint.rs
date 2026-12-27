@@ -63,13 +63,22 @@
 //!   A function that hands the name to another lookup function of the file or to a closure counts as a reader of the field.
 //!   After a click on another control, only `number(..)` and an assertion read it, until the test types into it again. A
 //!   read on one branch counts for a wheel before the branches, and not for a wheel on another one. A read of another
-//!   fixture does not count when the function built both fixtures in locals and drove both;
+//!   fixture does not count when the function built both fixtures in locals and drove both, when it built the one that it
+//!   reads from no other local, or when it takes both as parameters of one type and one of them as `&mut`. A local for a
+//!   control (`let field = right.target("Width")`) reads the fixture that the control is in, and a function of the file that
+//!   takes several fixtures reads the one whose parameter it uses;
 //! - `test/random-seed`: test code that uses a generator of `rand` seeded by the system (`thread_rng()`, `rand::rng()`,
 //!   `rand::random()`, `from_entropy()`, `from_os_rng()`, `OsRng`), whose test gets other input on every run, or a
 //!   `TestRunner` with a seed or generator that `PROPTEST_RNG_SEED` does not replace: `TestRunner::deterministic()`,
 //!   `TestRunner::new_with_rng(..)`, or `rng_seed: ..` in a function that makes a runner and does not read the variable.
 //!   In `proptest!` the variable replaces the config's seed, so any config passes there. `getrandom` passes too, since the
 //!   tests use it for names of folders and sockets;
+//! - `test/system-unwrap`: `unwrap`, `unwrap_err`, `expect`, `expect_err` or `panic!` under a `cfg` with `test` inside
+//!   `all(..)` that also names a system, such as `#[cfg(all(test, unix))]`. The settings of clippy that allow them in tests
+//!   do not see that `test`, so clippy refuses them, and only on that system. A `#[test]` function passes, and so does code
+//!   with a `#[cfg(test)]` of its own around it, with an `allow` of the clippy lint or of `clippy::restriction` in the
+//!   file, or in the value of a constant, where clippy allows it. A file that such an item declares is not read, and
+//!   neither are integration tests and the lint levels of the crate's root;
 //! - `atomic/unflushed`: a call of an atomic write of `craft_atomic` outside test code, in a function that names neither
 //!   `written_but_not_flushed` nor a helper with `unflushed` or `not_flushed` in its name. Such a write also fails when the
 //!   file is in place and only its folder could not be flushed, so its caller reports a failed save. `let _ = ..` passes,
@@ -99,6 +108,7 @@
 
 mod held_folder;
 mod random_seed;
+mod system_unwrap;
 mod thread_spawn;
 mod ui_rules;
 mod unflushed;
@@ -157,6 +167,8 @@ pub const WINDOW_OS: &str = "test/window-os";
 pub const WHEEL_FOCUS: &str = "test/wheel-focus";
 /// Rule id of test input that differs on every run, or that `PROPTEST_RNG_SEED` cannot reach.
 pub const RANDOM_SEED: &str = "test/random-seed";
+/// Rule id of an `unwrap` that clippy refuses in the tests of one system alone.
+pub const SYSTEM_UNWRAP: &str = "test/system-unwrap";
 /// Rule id of an atomic write whose caller takes a failed folder flush for a failed write.
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
@@ -167,7 +179,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 15] = [
+const FORMS: [MarkerForm; 16] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -181,11 +193,12 @@ const FORMS: [MarkerForm; 15] = [
     MarkerForm { prefix: "test/window-os: allow", rule: TEST_MARKER, covers: "test/window-os finding" },
     MarkerForm { prefix: "test/wheel-focus: allow", rule: TEST_MARKER, covers: "test/wheel-focus finding" },
     MarkerForm { prefix: "test/random-seed: allow", rule: TEST_MARKER, covers: "test/random-seed finding" },
+    MarkerForm { prefix: "test/system-unwrap: allow", rule: TEST_MARKER, covers: "test/system-unwrap finding" },
     MarkerForm { prefix: "atomic/unflushed: allow", rule: TEST_MARKER, covers: "atomic/unflushed finding" },
     MarkerForm { prefix: "thread/spawn: allow", rule: TEST_MARKER, covers: "thread/spawn finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 15] = [
+const RULES: [&str; 16] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -199,6 +212,7 @@ const RULES: [&str; 15] = [
     WINDOW_OS,
     WHEEL_FOCUS,
     RANDOM_SEED,
+    SYSTEM_UNWRAP,
     UNFLUSHED,
     THREAD_SPAWN,
 ];
@@ -393,7 +407,7 @@ struct FileScan {
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
-    markers: [Vec<Marker>; 15],
+    markers: [Vec<Marker>; 16],
     functions: Vec<FunctionLines>,
     /// The functions outside test code that hold a `thread/spawn` finding, for the markers of that rule.
     spawn_functions: Vec<FunctionLines>,
@@ -413,6 +427,11 @@ impl FileScan {
         let mut outside_tests = if src.contains("SaveKey") { ui_rules::save_keys(tree) } else { Vec::new() };
         if test == 0 && held_folder::applies(path) {
             outside_tests.extend(held_folder::check(tree));
+        }
+        // Clippy knows that a file is test code when `#[cfg(test)]` declares it. A file of a `tests` folder belongs to another
+        // crate than the library, whose root has the `deny` of these lints.
+        if !file.test && src.contains("cfg") {
+            outside_tests.extend(system_unwrap::check(tree));
         }
         // A file that a product module and a test both declare ships too.
         if file.ships && !is_kit(path) && src.contains("spawn") {
