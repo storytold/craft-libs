@@ -4,11 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-design-lint: `thread/spawn` reports threads whose start can panic
+### craft-dwg: a conversion reports an error when the worker's pipe threads can't start
 
-- Outside test code, `test-lint` reports calls to `std::thread::spawn` and `Scope::spawn` and uses of either as a value.
-  Both panic when the system can start no more threads. `std::thread::Builder` returns the error instead.
-  A `// thread/spawn: allow(<reason>)` marker exempts a call or a whole function.
+- `decode`, `encode_as` and the other calls that use the worker stop it and return the "could not start" error when the
+  system can't start a thread to write its request or read its reply. They panicked, and a worker that was already being
+  sent a large file could hold the call up until it ended.
 
 ### craft-ui: an item's `at` is its position in the app's source under a filter, groups or another order
 
@@ -36,6 +36,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whichever group has the focus.
 - New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
   above them, as between the bar's rows and the host's.
+
+### craft-design-lint: `thread/spawn` reports threads whose start can panic
+
+- Outside test code, `test-lint` reports calls to `std::thread::spawn` and `Scope::spawn` and uses of either as a value.
+  Both panic when the system can start no more threads. `std::thread::Builder` returns the error instead.
+  A `// thread/spawn: allow(<reason>)` marker exempts a call or a whole function.
 
 ### craft-behavior, craft-draw: a Crop ratio field takes a number with a length unit
 
