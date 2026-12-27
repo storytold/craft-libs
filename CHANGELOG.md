@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: dialog buttons keep their size when the footer shows a message
+
+- The buttons of a dialog keep their size when a message appears in the footer. After a refused Apply in the
+  preferences window, OK, Cancel and Apply were not painted and took no clicks.
+
 ### craft-ui-contract: the window under a point after a user move that follows a raise or a sent size
 
 - A focused window shown inside a deferred window's pass is listed in front of a window raised over it as soon as the
