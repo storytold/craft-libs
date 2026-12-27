@@ -1,9 +1,11 @@
 //! Harmony controls: `HarmonyWheel`, the colours of a harmony as markers on a hue and saturation wheel, and
 //! `HarmonyPanel`, Color Guide (rule, harmony strip, variation grid). The maths is [`crate::harmony`].
 
-use craft_behavior::{EditEvent, Selection};
+use craft_behavior::{EditEvent, Mixed, Proposal, Selection};
 use craft_theme::{Hsb, Srgba};
-use craft_ui::contract::{Bind, CommandSet, Entry, Held, NoValue, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{
+    Bind, CommandSet, Entry, Gap, Held, NoValue, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing,
+};
 use craft_ui::display::Text;
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::{Row, Stack};
@@ -11,6 +13,7 @@ use craft_ui::menu::PanelRow;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::{CommandRef, CommandState};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::memory::sub;
 use egui::{Response, Ui};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::marker::PhantomData;
@@ -19,7 +22,7 @@ use std::sync::Arc;
 use super::picker::{ChannelRow, ChannelRule};
 use super::{ColorDisc, DiscHit, DiscLook, DiscRadius};
 use crate::harmony::{Guide, GuideOptions, Harmony, Variation};
-use craft_ui::choice::{CellMarks, SwatchSpacing, SwatchTable, SwatchTableOutput};
+use craft_ui::choice::{CellMarks, Swatch, SwatchSpacing, SwatchTable, SwatchTableOutput};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -61,6 +64,9 @@ craft_ui::words! {
         high_contrast2: "harmony.ruleHighContrast2" = "High Contrast 2";
         high_contrast3: "harmony.ruleHighContrast3" = "High Contrast 3";
         pentagram: "harmony.rulePentagram" = "Pentagram";
+        none: "harmony.none" = "None";
+        black: "harmony.black" = "Black";
+        white: "harmony.white" = "White";
     }
 }
 
@@ -89,6 +95,15 @@ impl HarmonyWords {
             Harmony::HighContrast2 => &self.high_contrast2,
             Harmony::HighContrast3 => &self.high_contrast3,
             Harmony::Pentagram => &self.pentagram,
+        }
+    }
+
+    /// The name of `plain`.
+    pub fn plain_name(&self, plain: PlainColor) -> &Label {
+        match plain {
+            PlainColor::None => &self.none,
+            PlainColor::Black => &self.black,
+            PlainColor::White => &self.white,
         }
     }
 }
@@ -253,7 +268,7 @@ impl<'a> HarmonyWheel<'a> {
 }
 
 /// The Color Guide panel's settings, kept across runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct HarmonyPanelState {
@@ -261,6 +276,42 @@ pub struct HarmonyPanelState {
     pub rule: Harmony,
     /// The variation grid's options.
     pub options: GuideOptions,
+    /// Shows the None, Black and White swatches at the end of the rule's row or under it in a narrow panel.
+    /// Applies to panels with [`HarmonyPanel::plain_colors`]. On by default.
+    pub plain_colors: bool,
+}
+
+impl Default for HarmonyPanelState {
+    fn default() -> Self {
+        HarmonyPanelState { rule: Harmony::default(), options: GuideOptions::default(), plain_colors: true }
+    }
+}
+
+/// A fixed swatch in the Color Guide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PlainColor {
+    /// No color.
+    None,
+    /// Black.
+    Black,
+    /// White.
+    White,
+}
+
+impl PlainColor {
+    /// The swatches in the order they show.
+    const ALL: [PlainColor; 3] = [PlainColor::None, PlainColor::Black, PlainColor::White];
+
+    /// The color in RGB, `None` for no color. A host whose document has another color model applies its own black and
+    /// white.
+    pub fn color(self) -> Option<Srgba> {
+        match self {
+            PlainColor::None => None,
+            PlainColor::Black => Some(Srgba::rgb(0.0, 0.0, 0.0)),
+            PlainColor::White => Some(Srgba::rgb(1.0, 1.0, 1.0)),
+        }
+    }
 }
 
 /// A Color Guide panel menu entry the app carries out.
@@ -330,6 +381,9 @@ pub struct HarmonyPanelOutput {
     pub context: Option<(GuideCell, Response)>,
     /// The base swatch was clicked: the app sets the base to its current colour.
     pub set_base: bool,
+    /// The None, Black or White swatch was clicked: the app applies it as it applies [`chosen`](Self::chosen). The
+    /// base, the rule and the picked cells stay.
+    pub plain: Option<PlainColor>,
 }
 
 impl Outcome for HarmonyPanelOutput {
@@ -426,11 +480,18 @@ fn drawing<'t>(table: SwatchTable<'t>, drawn: Option<&'t CellColorFn<'_>>, cells
 /// The host's colour of a guide cell (`HarmonyPanel::cell_color`, `HarmonyPanel::cell_drawn`).
 type CellColorFn<'a> = Box<dyn Fn(&GuideCell) -> Srgba + 'a>;
 
-/// Color Guide: the base swatch (a click sets the base to the current colour) and the rule `Select`; the harmony strip
-/// (one cell per colour, tooltip the hex); the variation grid, one row per harmony colour from shades to tints (or
-/// cool to warm, muted to vivid), the harmony colour itself in the marked centre column; the grid's end labels. The
-/// strip's and the grid's cells share the panel's width. A click on any cell chooses its colour; Shift or Cmd selects
-/// several for Save Colors as Swatches.
+/// The color the host draws a plain swatch in, `None` for its own (`HarmonyPanel::plain_drawn`).
+type PlainColorFn<'a> = Box<dyn Fn(PlainColor) -> Option<Srgba> + 'a>;
+
+/// Gives a plain swatch the host's drag payload (`HarmonyPanel::plain_payload`).
+type PlainDragFn<'a> = Box<dyn Fn(Swatch, PlainColor) -> Swatch + 'a>;
+
+/// Color Guide: the base swatch (a click sets the base to the current color) and the rule `Select`, with optional
+/// None, Black and White swatches at the end of the rule's row or under it ([`plain_colors`](Self::plain_colors));
+/// the harmony strip (one cell per color, tooltip the hex); the variation grid, one row per harmony color from shades
+/// to tints (or cool to warm, muted to vivid), the harmony color itself in the marked center column; the grid's end
+/// labels. The strip's and the grid's cells share the panel's width. A click on any cell chooses its color. Shift or
+/// Cmd selects several for Save Colors as Swatches.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern)]
 pub struct HarmonyPanel<'a> {
@@ -443,12 +504,51 @@ pub struct HarmonyPanel<'a> {
     cell_drawn: Option<CellColorFn<'a>>,
     cell_menu: bool,
     payload: Option<Arc<dyn CellDrag>>,
+    plain_colors: bool,
+    plain_drawn: Option<PlainColorFn<'a>>,
+    plain_payload: Option<PlainDragFn<'a>>,
 }
 
 impl<'a> HarmonyPanel<'a> {
     /// The guide for `base`.
     pub fn new(state: Bind<'a, HarmonyPanelState>, picked: Bind<'a, HarmonyPicked>, base: Srgba) -> Self {
-        HarmonyPanel { state, picked, base, base_drawn: None, limit: None, cell_color: None, cell_drawn: None, cell_menu: false, payload: None }
+        HarmonyPanel {
+            state,
+            picked,
+            base,
+            base_drawn: None,
+            limit: None,
+            cell_color: None,
+            cell_drawn: None,
+            cell_menu: false,
+            payload: None,
+            plain_colors: false,
+            plain_drawn: None,
+            plain_payload: None,
+        }
+    }
+
+    /// Adds the None, Black and White swatches at the end of the rule's row or under it in a narrow panel. The host
+    /// applies [`HarmonyPanelOutput::plain`]. The swatches show while
+    /// [`HarmonyPanelState::plain_colors`] is on, which [`HarmonyCommand::PlainColors`] turns on and off
+    /// ([`HarmonyMenu::rows_with_plain_colors`], [`HarmonyMenu::states_with_plain_colors`]). A library limit does not
+    /// change them.
+    pub fn plain_colors(mut self) -> Self {
+        self.plain_colors = true;
+        self
+    }
+
+    /// The color the Black and White swatches draw in place of their own, `None` for their own, as
+    /// [`cell_drawn`](Self::cell_drawn) does for the cells. The None swatch is not asked for one.
+    pub fn plain_drawn(mut self, drawn: impl Fn(PlainColor) -> Option<Srgba> + 'a) -> Self {
+        self.plain_drawn = Some(Box::new(drawn));
+        self
+    }
+
+    /// The payload each of the None, Black and White swatches drags, `None` for no drag.
+    pub fn plain_payload<P: Clone + Send + Sync + 'static>(mut self, map: impl Fn(PlainColor) -> Option<P> + 'a) -> Self {
+        self.plain_payload = Some(Box::new(move |swatch, plain| swatch.drag(map(plain))));
+        self
     }
 
     /// The color the base swatch draws in place of the base. Display only: the guide is made from the base.
@@ -491,11 +591,24 @@ impl<'a> HarmonyPanel<'a> {
 
     /// Shows the panel.
     pub fn show(self, ui: &mut Ui) -> HarmonyPanelOutput {
-        let HarmonyPanel { state, picked, base, base_drawn, limit, cell_color, cell_drawn, cell_menu, payload } = self;
+        let HarmonyPanel {
+            state,
+            picked,
+            base,
+            base_drawn,
+            limit,
+            cell_color,
+            cell_drawn,
+            cell_menu,
+            payload,
+            plain_colors,
+            plain_drawn,
+            plain_payload,
+        } = self;
         let words = Env::of(ui).words::<HarmonyWords>();
         let mut held_state = Held::new(state);
         let mut held_picked = Held::new(picked);
-        let (mut chosen, mut set_base) = (None, false);
+        let (mut chosen, mut set_base, mut plain) = (None, false, None);
         let mut context = None;
         let mut shown = Stack::new().show(ui, |ui, cx| {
             let before = held_state.read(cx)?;
@@ -506,13 +619,52 @@ impl<'a> HarmonyPanel<'a> {
             let mut now = before;
 
             let rules: Vec<Entry<Harmony>> = Harmony::ALL.iter().map(|rule| Entry::new(*rule, words.rule_name(*rule).clone())).collect();
-            Row::new().show(ui, |ui, _| {
-                let swatch = craft_ui::choice::Swatch::new(words.set_base.clone(), base).drawn(base_drawn.unwrap_or(base));
-                set_base |= swatch.tooltip(words.set_base.clone()).show(ui).clicked;
-                if let Some(rule) = Select::new(words.rule.clone(), Bind::given(before.rule), &rules).show(ui).events.committed().copied() {
+            // IDs from the panel keep keyboard focus on the controls when they move between rows.
+            let scope = ui.scope_id();
+            let mut rule_select = |ui: &mut Ui, one_line| {
+                let select = Select::new(words.rule.clone(), Bind::given(before.rule), &rules).id(sub(scope, "rule"));
+                let select = if one_line { select.sizing(Sizing::FillWidth) } else { select };
+                if let Some(rule) = select.show(ui).events.committed().copied() {
                     now.rule = rule;
                 }
+            };
+            let mut plain_swatches = |ui: &mut Ui| {
+                for each in PlainColor::ALL {
+                    let name = words.plain_name(each);
+                    let mut swatch = Swatch::optional(name.clone(), Mixed::Same(each.color())).tooltip(name.clone()).id(sub(scope, ("plain", each)));
+                    if each != PlainColor::None
+                        && let Some(color) = plain_drawn.as_ref().and_then(|drawn| drawn(each))
+                    {
+                        swatch = swatch.drawn(color);
+                    }
+                    if let Some(payload) = &plain_payload {
+                        swatch = payload(swatch, each);
+                    }
+                    if swatch.show(ui).clicked {
+                        plain = Some(each);
+                    }
+                }
+            };
+            let shows_plain = plain_colors && before.plain_colors;
+            // The rule fills the room the swatches leave. When there is too little room for a short field, the
+            // plain swatches go below the rule and wrap as needed.
+            let one_line = shows_plain && {
+                let well = Swatch::new(words.set_base.clone(), base).measure_in(ui, Proposal::Ideal).x;
+                let wells = (1 + PlainColor::ALL.len()) as f32 * (well + Gap::Row.points(ui));
+                ui.available_width() >= wells + Env::of(ui).tokens.size.length.short
+            };
+            let row = if one_line { Row::new().fill_width() } else { Row::new() };
+            row.show(ui, |ui, _| {
+                let swatch = Swatch::new(words.set_base.clone(), base).drawn(base_drawn.unwrap_or(base));
+                set_base |= swatch.tooltip(words.set_base.clone()).show(ui).clicked;
+                rule_select(ui, one_line);
+                if one_line {
+                    plain_swatches(ui);
+                }
             });
+            if shows_plain && !one_line {
+                Row::new().wrap(true).show(ui, |ui, _| plain_swatches(ui));
+            }
 
             // The cell as the host colours it: its colour in place of the guide's.
             let colored = |at: GuideCellAt, color: Srgba| {
@@ -587,7 +739,7 @@ impl<'a> HarmonyPanel<'a> {
                 held_state.write(cx, &before, now, words.rule.as_str());
             }
         });
-        HarmonyPanelOutput { response: shown.output, chosen, context, set_base }
+        HarmonyPanelOutput { response: shown.output, chosen, context, set_base, plain }
     }
 }
 
@@ -605,6 +757,9 @@ pub enum HarmonyCommand {
     /// Show the variation grid from muted to vivid.
     #[command(label = "Show Vivid/Muted", kind = "radio", group = "colorGuide.variation")]
     VividMuted,
+    /// Show or hide the None, Black and White swatches.
+    #[command(label = "Show None, Black and White", kind = "toggle")]
+    PlainColors,
     /// Save the chosen cells' colours as swatches.
     #[command(label = "Save Colors as Swatches")]
     SaveAsSwatches,
@@ -621,20 +776,38 @@ impl HarmonyMenu {
     /// The rows: Show Tints/Shades, Show Warm/Cool, Show Vivid/Muted, a separator, Save Colors as Swatches and Color
     /// Guide Options….
     pub fn rows() -> Vec<PanelRow> {
-        let row = |command: HarmonyCommand| PanelRow::Command(CommandRef::from(command));
-        vec![
-            row(HarmonyCommand::TintsShades),
-            row(HarmonyCommand::WarmCool),
-            row(HarmonyCommand::VividMuted),
-            PanelRow::Separator,
-            row(HarmonyCommand::SaveAsSwatches),
-            row(HarmonyCommand::Options),
-        ]
+        Self::rows_of(false)
     }
 
-    /// The state of each command: the current variation checked; Save Colors as Swatches enabled while cells are
-    /// chosen.
+    /// [`rows`](Self::rows) with Show None, Black and White between separators after the variations, for a panel with
+    /// [`HarmonyPanel::plain_colors`].
+    pub fn rows_with_plain_colors() -> Vec<PanelRow> {
+        Self::rows_of(true)
+    }
+
+    fn rows_of(plain_colors: bool) -> Vec<PanelRow> {
+        let row = |command: HarmonyCommand| PanelRow::Command(CommandRef::from(command));
+        let mut rows = vec![row(HarmonyCommand::TintsShades), row(HarmonyCommand::WarmCool), row(HarmonyCommand::VividMuted), PanelRow::Separator];
+        if plain_colors {
+            rows.extend([row(HarmonyCommand::PlainColors), PanelRow::Separator]);
+        }
+        rows.extend([row(HarmonyCommand::SaveAsSwatches), row(HarmonyCommand::Options)]);
+        rows
+    }
+
+    /// Publishes the menu command states for a panel with [`HarmonyPanel::plain_colors`].
+    /// Enables Show None, Black and White and checks it when the swatches are visible.
+    pub fn states_with_plain_colors(state: &HarmonyPanelState, picked: &HarmonyPicked) -> Vec<(HarmonyCommand, CommandState)> {
+        Self::states_of(state, picked, CommandState::new().checked(state.plain_colors))
+    }
+
+    /// Publishes the menu command states with Show None, Black and White disabled.
+    /// The current variation is checked. Save Colors as Swatches is enabled when cells are selected.
     pub fn states(state: &HarmonyPanelState, picked: &HarmonyPicked) -> Vec<(HarmonyCommand, CommandState)> {
+        Self::states_of(state, picked, CommandState::new().enabled(false))
+    }
+
+    fn states_of(state: &HarmonyPanelState, picked: &HarmonyPicked, plain_colors: CommandState) -> Vec<(HarmonyCommand, CommandState)> {
         let variation = |command, mine| (command, CommandState::new().checked(state.options.variation == mine));
         vec![
             variation(HarmonyCommand::TintsShades, Variation::TintsShades),
@@ -642,15 +815,18 @@ impl HarmonyMenu {
             variation(HarmonyCommand::VividMuted, Variation::VividMuted),
             (HarmonyCommand::SaveAsSwatches, CommandState::new().enabled(!picked.cells().is_empty())),
             (HarmonyCommand::Options, CommandState::new()),
+            (HarmonyCommand::PlainColors, plain_colors),
         ]
     }
 
-    /// Carries out `command`: a variation is set in `state`; the others come back for the app.
+    /// Carries out `command`: a variation is set, and Show None, Black and White is flipped, in `state`; the others
+    /// come back for the app.
     pub fn run_command(state: &mut HarmonyPanelState, picked: &HarmonyPicked, command: HarmonyCommand) -> Option<HarmonyMenuAction> {
         match command {
             HarmonyCommand::TintsShades => state.options.variation = Variation::TintsShades,
             HarmonyCommand::WarmCool => state.options.variation = Variation::WarmCool,
             HarmonyCommand::VividMuted => state.options.variation = Variation::VividMuted,
+            HarmonyCommand::PlainColors => state.plain_colors = !state.plain_colors,
             HarmonyCommand::SaveAsSwatches => {
                 return (!picked.cells().is_empty())
                     .then(|| HarmonyMenuAction::SaveAsSwatches(picked.cells().iter().map(|cell| cell.color).collect()));

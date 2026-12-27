@@ -18,6 +18,7 @@ No feature is enabled by default.
 | `cos` | `crypt` and `filters` plus the object layer: open, edit and save PDF files (incremental and full saves). No reader or writer dependency |
 | `test-support` | `cos` plus `testing::Pdf`, a builder of small synthetic PDF files for tests |
 | `content` | `cos` plus `cos::content`: parse content streams into operators with source spans, write them back, and the matrix arithmetic. Uses hayro-syntax's tokenizer for inline images |
+| `fonts` | `fonts`: standard-14 metrics, single-byte encodings, and `indic_clusters`, which finds a font's own glyph for an Indic consonant cluster from its ToUnicode mappings |
 
 ## Export settings
 
@@ -37,8 +38,9 @@ copying. Both preserve typed password errors. Their `_with_options` variants acc
 The default input limit is 512 MiB; callers can preserve their own accepted-file policy.
 Ordinary Flate/LZW/RunLength expansion defaults to 256 MiB per stream and can be lowered,
 including during initial xref reads, object streams, repair and fallback. Known-size image
-pixels and streaming page content have separate backend budgets. These controls do not bound
-total parser memory or execution time.
+pixels and streaming page content have separate backend budgets. `DecodeLimits` can give an
+image higher byte and pixel limits when that image's own encoded data is long enough. These
+controls do not bound total parser memory or execution time.
 
 `open_with_options_and_cancel` and `open_slice_with_options_and_cancel` additionally accept
 `&syntax::Cancellation`. It owns a `Send + Sync + 'static` callback, which runs on the opening

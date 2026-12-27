@@ -146,7 +146,8 @@ pub(crate) struct DecodedImageKey {
 const FAILED_DECODE_BYTES: usize = 128;
 
 /// PdfCraft patch (91): with the warnings of a failure kept, that it left out a JBIG2 mask for a
-/// limit its stream reaches by itself ([`note_stream_limited`]); no warning's flag.
+/// limit its stream reaches by itself ([`note_stream_limited`]); no warning's flag. Craft patch
+/// (cut images): or, with those of any decode kept, that such a limit cut an image.
 const STREAM_LIMITED: u8 = 128;
 
 std::thread_local! {
@@ -156,7 +157,8 @@ std::thread_local! {
 /// PdfCraft patch (73): note, wherever a decode reports `ContentTruncated` for an image or a kept
 /// failure replays it, whether that left out a JBIG2 mask for a limit its stream reaches by itself
 /// (`hayro_syntax::jbig2_limited_by_stream`): its failure, and the failure of the image it takes
-/// along, is then the stream's to keep, since decoding it again refuses it again.
+/// along, is then the stream's to keep, since decoding it again refuses it again. Craft patch (cut
+/// images): an image cut at a decode limit is cut there each time, so it is noted as limited too.
 pub(crate) fn note_stream_limited(limited: bool) {
     LEFT_OUT_BY_STREAM_LIMIT.with(|left_out| left_out.set(limited));
 }
@@ -167,8 +169,9 @@ fn stream_limited() -> bool {
 
 /// PdfCraft patch (91): what a [`DecodedImageCache`] keeps for a key.
 enum DecodedEntry {
-    /// The decoded image.
-    Decoded(Box<dyn Any + Send + Sync>),
+    /// The decoded image, and the warnings its decode reported ([`warning_bit`] flags). Craft patch
+    /// (cut images): a hit reports them again, since the image still lacks what they are about.
+    Decoded(Box<dyn Any + Send + Sync>, u8),
     /// The decode failed, reporting these warnings ([`warning_bit`] flags).
     Failed(u8),
 }
@@ -236,8 +239,8 @@ impl DecodedImageCache {
 
     /// The decoded image for `key`, from the cache or from `f`, which decodes reporting its
     /// warnings to the sink it is handed. `None` as the key decodes without the cache.
-    /// PdfCraft patch (91): `sink` gets the warnings of the decode, or those of the failed
-    /// decode kept for `key`.
+    /// PdfCraft patch (91): `sink` gets the warnings of the decode, or those of the decode kept
+    /// for `key`.
     pub(crate) fn get_or_insert_with<T: Clone + Send + Sync + 'static>(
         &self,
         key: Option<DecodedImageKey>,
@@ -262,25 +265,25 @@ impl DecodedImageCache {
         let Some(key) = key else {
             return f(sink, &mut retryable_failure);
         };
-        // Fast path: a hit clones the pixels without decoding, and a kept failure reports its
-        // warnings again without decoding.
+        // Fast path: a hit clones the pixels without decoding, and either entry reports its
+        // decode's warnings again.
         let hit = match self.inner.lock() {
             Ok(locked) => match locked.map.get(&key) {
-                Some(DecodedEntry::Decoded(val)) => val.downcast_ref::<T>().cloned().map(Ok),
-                Some(DecodedEntry::Failed(bits)) => Some(Err(*bits)),
+                Some(DecodedEntry::Decoded(val, bits)) => {
+                    val.downcast_ref::<T>().cloned().map(|val| (Some(val), *bits))
+                }
+                Some(DecodedEntry::Failed(bits)) => Some((None, *bits)),
                 None => None,
             },
             // A thread panicked while holding the lock: decode without the cache.
             Err(_) => return f(sink, &mut retryable_failure),
         };
-        match hit {
-            Some(Ok(hit)) => return Some(hit),
-            Some(Err(bits)) => {
+        if let Some((hit, bits)) = hit {
+            if hit.is_none() || bits & warning_bit(InterpreterWarning::ContentTruncated) != 0 {
                 note_stream_limited(bits & STREAM_LIMITED != 0);
-                warnings_in(bits).for_each(|warning| sink(warning));
-                return None;
             }
-            None => {}
+            warnings_in(bits).for_each(|warning| sink(warning));
+            return hit;
         }
         // Miss: decode without holding the lock (decoding must never deadlock the cache),
         // noting the warnings it reports.
@@ -303,7 +306,7 @@ impl DecodedImageCache {
         }
         // Another thread may have decoded it meanwhile: keep the first copy.
         match locked.map.get(&key) {
-            Some(DecodedEntry::Decoded(existing)) => {
+            Some(DecodedEntry::Decoded(existing, _)) => {
                 if let Some(existing) = existing.downcast_ref::<T>() {
                     return Some(existing.clone());
                 }
@@ -332,7 +335,10 @@ impl DecodedImageCache {
             locked.bytes = 0;
         }
         let entry = match &val {
-            Some(val) => DecodedEntry::Decoded(Box::new(val.clone())),
+            Some(val) => {
+                let limited = if truncated && stream_limited() { STREAM_LIMITED } else { 0 };
+                DecodedEntry::Decoded(Box::new(val.clone()), reported | limited)
+            }
             // Here only when a limit of its stream refused the mask that left it out (above).
             None if truncated => DecodedEntry::Failed(reported | STREAM_LIMITED),
             None => DecodedEntry::Failed(reported),

@@ -5,11 +5,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::{EditEvent, Mixed, Selection};
+use craft_color_ui::harmony::{GuideOptions, Harmony, Variation};
 use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup, SwatchKind, SwatchNote, read_swatches};
 use craft_color_ui::ui::{
-    ColorPanel, ColorPanelLayout, ColorPanelMode, ColorPanelRamp, ColorPanelShown, ColorPanelState, HarmonyPanel, HarmonyPanelState, HarmonyPicked,
-    HarmonyWheel, PaletteCell, PanelTarget, PickedColor, SwatchEdit, SwatchKey, SwatchLibrary, SwatchPalette, SwatchesCommand, SwatchesMenu,
-    SwatchesPanel, SwatchesState, SwatchesWords, Well, swatch_rows,
+    ColorPanel, ColorPanelLayout, ColorPanelMode, ColorPanelRamp, ColorPanelShown, ColorPanelState, HarmonyCommand, HarmonyMenu, HarmonyPanel,
+    HarmonyPanelState, HarmonyPicked, HarmonyWheel, PaletteCell, PanelTarget, PickedColor, PlainColor, SwatchEdit, SwatchKey, SwatchLibrary,
+    SwatchPalette, SwatchesCommand, SwatchesMenu, SwatchesPanel, SwatchesState, SwatchesWords, Well, swatch_rows,
 };
 use craft_host::target::Os;
 use craft_theme::{ColorModel as _, FloatRgbModel, HsbModel, ModelValues, RgbModel, Srgba};
@@ -19,6 +20,8 @@ use craft_ui::contract::Role;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::menu::PanelRow;
+use craft_ui::runtime::commands::{CommandRef, CommandState};
 use craft_ui::runtime::env::{Direction, Label, Scale};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::testing::access::Declared;
@@ -2892,6 +2895,7 @@ fn the_info_panel_shows_the_rulers_measure_while_it_has_one() {
     use craft_color_ui::ui::InfoMeasure;
     assert_eq!(measure_names(Some(InfoMeasure::line("-36.9°", "250.00"))), [true, true, false, false], "a ruler: A and L");
     assert_eq!(measure_names(Some(InfoMeasure::protractor("45.0°", "200.00", "141.42"))), [true, false, true, true], "a protractor: A, L1 and L2");
+    assert_eq!(measure_names(Some(InfoMeasure::angle("17.4°"))), [true, false, false, false], "an angle alone: A, no length");
     assert_eq!(measure_names(None), [false; 4], "no ruler, no measure names");
     let mut fixture = Fixture::new(|ui| {
         let readings =
@@ -3059,6 +3063,253 @@ fn a_fill_stroke_recent_chip_draws_the_hosts_color_and_sets_its_own() {
         matches!(edits.as_slice(), [(PanelTarget::Foreground, EditEvent::Set { after, .. })] if after.color.to_rgba() == BLUE.to_rgba()),
         "one Set to the chip's own color: {edits:?}"
     );
+}
+
+/// What a test drags from a plain swatch of the Color Guide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PlainDrag(PlainColor);
+
+const PLAIN_SWATCHES: [(&str, PlainColor); 3] = [("None", PlainColor::None), ("Black", PlainColor::Black), ("White", PlainColor::White)];
+
+/// Shows the guide in a panel's body with the test's state and collects plain swatch clicks. White drags nothing.
+fn plain_guide(state: &Rc<RefCell<(HarmonyPanelState, HarmonyPicked)>>, plain: &Rc<RefCell<Vec<PlainColor>>>) -> Fixture {
+    let (held, seen) = (Rc::clone(state), Rc::clone(plain));
+    Fixture::new(move |ui| {
+        let mut held = held.borrow_mut();
+        let (state, picked) = &mut *held;
+        let shown = craft_ui::sections::Panel::new("Color Guide").show(ui, |ui, _| {
+            HarmonyPanel::new(Bind::bound(&mut *state), Bind::bound(&mut *picked), RED)
+                .plain_colors()
+                .plain_payload(|plain| (plain != PlainColor::White).then_some(PlainDrag(plain)))
+                .show(ui)
+        });
+        let Some(out) = shown.inner else { return };
+        if let Some(plain) = out.plain {
+            assert!(!out.set_base && out.chosen.is_none(), "a plain swatch click reports only the swatch");
+            seen.borrow_mut().push(plain);
+        }
+    })
+}
+
+/// A click, or Space on the focused swatch, reports the plain swatch once and leaves the rule and the picked cells as
+/// they were.
+#[trial]
+fn the_color_guides_plain_swatches_report_their_color_and_keep_the_guide() {
+    let state = Rc::new(RefCell::new((HarmonyPanelState::default(), HarmonyPicked::default())));
+    let plain = Rc::new(RefCell::new(Vec::new()));
+    let mut fixture = plain_guide(&state, &plain);
+    fixture.room(COLOR_ROOM).settle();
+    let grid = fixture.by_label("Variations").expect("the variation grid");
+    let cell =
+        fixture.by_role(Role::LIST_BOX_OPTION).into_iter().find(|cell| grid.rect.contains(cell.center())).expect("a variation cell inside the grid");
+    fixture.click(&cell).settle();
+    assert_eq!(state.borrow().1.cells().len(), 1, "the click picks a variation cell");
+    let before = state.borrow().clone();
+    for (name, color) in PLAIN_SWATCHES {
+        let swatch = fixture.by_label(name).unwrap_or_else(|| panic!("the {name} swatch"));
+        fixture.click(&swatch).settle();
+        assert_eq!(plain.take(), [color], "a click on {name}");
+    }
+    tab_to(&mut fixture, Modifiers::SHIFT, "Black");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(plain.take(), [PlainColor::Black], "Shift+Tab from the grid reaches Black, and Space applies it");
+    assert_eq!(*state.borrow(), before);
+}
+
+/// Presses Tab with `mods` until the focus is on `name`.
+fn tab_to(fixture: &mut Fixture, mods: Modifiers, name: &str) {
+    for _ in 0..8 {
+        fixture.key(Key::Tab, mods);
+        if focused_name(fixture).as_deref() == Some(name) {
+            return;
+        }
+    }
+    panic!("Tab does not reach {name}");
+}
+
+/// With a library limit, None shows its diagonal, Black draws the host's color and White draws its own.
+/// All three keep their accessible values.
+#[trial]
+fn the_color_guides_plain_swatches_draw_the_hosts_colors_and_report_their_own() {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&asked);
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut state, mut picked) = (HarmonyPanelState::default(), HarmonyPicked::default());
+        let library = [BLUE];
+        let _ = HarmonyPanel::new(Bind::bound(&mut state), Bind::bound(&mut picked), RED)
+            .plain_colors()
+            .limit(&library)
+            .plain_drawn(|plain| {
+                seen.borrow_mut().push(plain);
+                (plain == PlainColor::Black).then_some(DRAWN)
+            })
+            .show(ui);
+    });
+    fixture.room(COLOR_ROOM).settle();
+    let asked = asked.take();
+    assert!(asked.contains(&PlainColor::Black) && asked.contains(&PlainColor::White), "the host is asked for Black and White");
+    assert!(!asked.contains(&PlainColor::None), "the host is never asked for None");
+    let shapes = flat(fixture.frame_shapes());
+    let [none, black, white] = ["None", "Black", "White"].map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("the {name} swatch")));
+    assert!(has_no_color_diagonal(&shapes, none.rect) && !paints(&shapes, &none, DRAWN), "None shows no color");
+    assert!(paints(&shapes, &black, DRAWN), "Black draws the host's color");
+    assert!(paints(&shapes, &white, Srgba::rgb(1.0, 1.0, 1.0)), "White draws its own color");
+    let tree = fixture.tree();
+    assert_eq!([&none, &black, &white].map(|swatch| tree.value_of(swatch.node)), [Some("None"), Some("#000000"), Some("#ffffff")]);
+}
+
+/// A plain swatch drags the payload the host gives it; one without a payload starts no drag.
+#[trial]
+fn the_color_guides_plain_swatches_drag_the_hosts_payload() {
+    use craft_ui::runtime::drag;
+
+    let state = Rc::new(RefCell::new((HarmonyPanelState::default(), HarmonyPicked::default())));
+    let mut fixture = plain_guide(&state, &Rc::default());
+    fixture.room(COLOR_ROOM).settle();
+    let by = Vec2::new(0.0, 80.0);
+    for (name, carried) in [("None", Some(PlainDrag(PlainColor::None))), ("Black", Some(PlainDrag(PlainColor::Black))), ("White", None)] {
+        let from = fixture.by_label(name).unwrap_or_else(|| panic!("the {name} swatch")).center();
+        let before = drag::started(fixture.ctx());
+        fixture.drag_hold_at(from, by);
+        let held = drag::active::<PlainDrag>(fixture.ctx());
+        assert_eq!(held.as_deref().copied(), carried, "{name}");
+        fixture.release_at(from + by).settle();
+        if carried.is_none() {
+            assert_eq!(drag::started(fixture.ctx()), before, "{name} starts no drag session");
+        }
+    }
+}
+
+/// The plain swatches follow the rule at the end of its row or sit below it. The swatches stay inside the panel and
+/// apart from each other. A click still reaches them.
+#[trial]
+fn the_color_guides_plain_swatches_end_the_rules_row_or_take_their_own() {
+    for (scale, width, one_line) in [(1.0, 480.0, true), (1.0, 280.0, true), (1.0, 140.0, false), (2.0, 640.0, true)] {
+        let state = Rc::new(RefCell::new((HarmonyPanelState::default(), HarmonyPicked::default())));
+        let plain = Rc::new(RefCell::new(Vec::new()));
+        let mut fixture = plain_guide(&state, &plain);
+        fixture.scale(Scale::new(scale)).room(Vec2::new(width, 600.0)).settle();
+        let mut find = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} at {width}"));
+        let [base, rule, none, black, white, strip] =
+            ["Set base color to the current color", "Rule", "None", "Black", "White", "Harmony colors"].map(&mut find);
+        let order = if one_line { vec![&base, &rule, &none, &black, &white] } else { vec![&none, &black, &white] };
+        for pair in order.windows(2) {
+            let (left, right) = (pair[0].rect, pair[1].rect);
+            assert!(left.right() < right.left(), "controls of a row do not touch at {width}: {left:?}, {right:?}");
+            assert!((left.center().y - right.center().y).abs() < 1.0, "one line at {width}: {left:?}, {right:?}");
+        }
+        if one_line {
+            let rule_gap = none.rect.left() - rule.rect.right();
+            let swatch_gap = black.rect.left() - none.rect.right();
+            assert!((rule_gap - swatch_gap).abs() <= 1.0, "Rule and the swatches have equal gaps at {width}: {rule_gap}, {swatch_gap}");
+            assert!((white.rect.right() - strip.rect.right()).abs() <= 1.0, "White ends where the strip does at {width}");
+            assert!(width - white.rect.right() < white.rect.width(), "the row spans the panel at {width}: {:?}", white.rect);
+        } else {
+            assert!(rule.rect.bottom() < none.rect.top() && none.rect.bottom() < strip.rect.top(), "a row between the two at {width}");
+        }
+        assert!((white.rect.width() - base.rect.width()).abs() < 1.0, "the swatches are as wide as the base at {width}");
+        assert!(white.rect.right() <= width, "White is inside the panel at {width}: {:?}", white.rect);
+        fixture.click(&white).settle();
+        assert_eq!(plain.take(), [PlainColor::White], "a click on White at {width}");
+    }
+}
+
+/// The plain swatches wrap inside a panel too narrow for all three and each still takes a click.
+#[trial]
+fn the_color_guides_plain_swatches_wrap_and_take_clicks_in_a_very_narrow_panel() {
+    let state = Rc::new(RefCell::new((HarmonyPanelState::default(), HarmonyPicked::default())));
+    let plain = Rc::new(RefCell::new(Vec::new()));
+    let mut fixture = plain_guide(&state, &plain);
+    fixture.room(COLOR_ROOM).settle();
+    let widths: f32 = PLAIN_SWATCHES.iter().map(|(name, _)| fixture.by_label(name).expect("the swatch").rect.width()).sum();
+    let width = widths - 1.0;
+    fixture.room(Vec2::new(width, COLOR_ROOM.y)).settle();
+    let none = fixture.by_label("None").expect("the None swatch");
+    let white = fixture.by_label("White").expect("the White swatch");
+    assert!(none.rect.bottom() < white.rect.top(), "White wraps below None");
+    for (name, color) in PLAIN_SWATCHES {
+        let swatch = fixture.by_label(name).unwrap_or_else(|| panic!("the {name} swatch"));
+        assert!(swatch.rect.left() >= 0.0 && swatch.rect.right() <= width, "{name} is inside the panel at {width}: {:?}", swatch.rect);
+        fixture.click(&swatch).settle();
+        assert_eq!(plain.take(), [color], "a click on {name} reaches the swatch");
+    }
+}
+
+/// The rule and a plain swatch keep the keyboard focus when the panel's width moves them to another row.
+#[trial]
+fn the_color_guides_rule_row_keeps_the_focus_when_it_breaks() {
+    let state = Rc::new(RefCell::new((HarmonyPanelState::default(), HarmonyPicked::default())));
+    let mut fixture = plain_guide(&state, &Rc::default());
+    let (wide, narrow) = (COLOR_ROOM, Vec2::new(140.0, COLOR_ROOM.y));
+    fixture.room(wide).settle();
+    for name in ["Rule", "White"] {
+        tab_to(&mut fixture, Modifiers::NONE, name);
+        for room in [narrow, wide] {
+            fixture.room(room).settle();
+            assert_eq!(focused_name(&fixture).as_deref(), Some(name), "at {room:?}");
+        }
+    }
+}
+
+/// The panel menu's Show None, Black and White is checked at first, and hides and shows the swatches. A panel whose
+/// host does not take them has neither the swatches nor the menu entry.
+#[trial]
+fn the_color_guide_menu_shows_and_hides_the_plain_swatches() {
+    let state = Rc::new(RefCell::new((HarmonyPanelState::default(), HarmonyPicked::default())));
+    let mut fixture = plain_guide(&state, &Rc::default());
+    fixture.room(COLOR_ROOM).settle();
+    let checked = |state: &(HarmonyPanelState, HarmonyPicked)| {
+        let states = HarmonyMenu::states_with_plain_colors(&state.0, &state.1);
+        states.into_iter().find(|(command, _)| *command == HarmonyCommand::PlainColors).expect("the entry's state").1
+    };
+    for shown in [true, false, true] {
+        for (name, _) in PLAIN_SWATCHES {
+            assert_eq!(fixture.by_label(name).is_some(), shown, "{name}");
+        }
+        assert_eq!(checked(&state.borrow()), CommandState::new().checked(shown));
+        {
+            let mut held = state.borrow_mut();
+            let (state, picked) = &mut *held;
+            assert_eq!(HarmonyMenu::run_command(state, picked, HarmonyCommand::PlainColors), None);
+        }
+        fixture.settle();
+    }
+
+    let id = CommandRef::from(HarmonyCommand::PlainColors).id;
+    let listed = |rows: Vec<PanelRow>| rows.iter().any(|row| matches!(row, PanelRow::Command(command) if command.id == id));
+    assert!(listed(HarmonyMenu::rows_with_plain_colors()) && !listed(HarmonyMenu::rows()));
+    let plain_states: Vec<_> = HarmonyMenu::states(&HarmonyPanelState::default(), &HarmonyPicked::default())
+        .into_iter()
+        .filter_map(|(command, state)| (command == HarmonyCommand::PlainColors).then_some(state))
+        .collect();
+    assert_eq!(plain_states, [CommandState::new().enabled(false)]);
+    let mut fixture = Fixture::new(|ui| {
+        let (mut state, mut picked) = (HarmonyPanelState::default(), HarmonyPicked::default());
+        let _ = HarmonyPanel::new(Bind::bound(&mut state), Bind::bound(&mut picked), RED).show(ui);
+    });
+    fixture.room(COLOR_ROOM).settle();
+    for (name, _) in PLAIN_SWATCHES {
+        assert!(fixture.by_label(name).is_none(), "the host did not ask for {name}");
+    }
+}
+
+/// Settings saved before the plain swatches existed show them, and a saved choice to hide them is kept.
+#[trial]
+fn saved_color_guide_settings_without_the_plain_swatches_show_them() {
+    let legacy = r#"{"rule":"triad","options":{"variation":"warmCool","steps":3,"amount":65}}"#;
+    let hidden = r#"{"rule":"triad","options":{"variation":"warmCool","steps":3,"amount":65},"plainColors":false}"#;
+    for (json, shown) in [(legacy, true), (hidden, false)] {
+        let saved: HarmonyPanelState = serde_json::from_str(json).expect("the saved settings");
+        assert_eq!(saved.rule, Harmony::Triad);
+        assert_eq!(saved.options, GuideOptions { variation: Variation::WarmCool, steps: 3, amount: 65.0 });
+        assert_eq!(saved.plain_colors, shown);
+        let state = Rc::new(RefCell::new((saved, HarmonyPicked::default())));
+        let mut fixture = plain_guide(&state, &Rc::default());
+        fixture.room(COLOR_ROOM).settle();
+        for (name, _) in PLAIN_SWATCHES {
+            assert_eq!(fixture.by_label(name).is_some(), shown, "{name}");
+        }
+    }
 }
 
 /// The Color Guide draws the host's colors on its base, its strip and its grid. The chosen and picked cells and the

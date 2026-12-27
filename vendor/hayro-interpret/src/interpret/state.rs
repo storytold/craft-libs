@@ -265,11 +265,19 @@ pub(crate) struct GraphicsState<'a> {
     pub(crate) transfer_function: Option<ActiveTransferFunction>,
     pub(crate) blend_mode: BlendMode,
 
+    // Craft patch (alpha is shape): the alpha source parameter (`AIS`; ISO 32000-2 §11.6.4.3),
+    // which the device receives with each raster image.
+    pub(crate) alpha_is_shape: bool,
+
     // PdfCraft patch (35): the overprint parameters (ISO 32000-2 §8.6.7, `OP`, `op` and `OPM`
     // in a graphics state parameter dictionary). They only matter when drawing separations.
     pub(crate) overprint_stroke: bool,
     pub(crate) overprint_fill: bool,
     pub(crate) overprint_mode: u8,
+
+    // Craft patch (text operators): the text knockout parameter (`TK`; ISO 32000-2 §9.3.8),
+    // which the device receives with each text-showing operator.
+    pub(crate) text_knockout: bool,
 }
 
 impl Default for GraphicsState<'_> {
@@ -287,9 +295,11 @@ impl Default for GraphicsState<'_> {
             soft_mask: None,
             transfer_function: None,
             blend_mode: BlendMode::default(),
+            alpha_is_shape: false,
             overprint_stroke: false,
             overprint_fill: false,
             overprint_mode: 0,
+            text_knockout: true,
         }
     }
 }
@@ -339,6 +349,8 @@ pub(crate) fn handle_gs_single<'a>(
         "ML" => context.get_mut().graphics_state.stroke_props.miter_limit = dict.get::<f32>(key)?,
         "CA" => context.get_mut().graphics_state.stroke_alpha = dict.get::<f32>(key)?,
         "ca" => context.get_mut().graphics_state.non_stroke_alpha = dict.get::<f32>(key)?,
+        // Craft patch (alpha is shape)
+        "AIS" => context.get_mut().graphics_state.alpha_is_shape = dict.get::<bool>(key)?,
         "TR" | "TR2" => {
             let function = match dict
                 .get::<Object<'_>>(TR2)
@@ -429,6 +441,8 @@ pub(crate) fn handle_gs_single<'a>(
             let mode = dict.get::<u8>(key)?;
             context.get_mut().graphics_state.overprint_mode = u8::from(mode == 1);
         }
+        // Craft patch (text operators)
+        "TK" => context.get_mut().graphics_state.text_knockout = dict.get::<bool>(key)?,
         "Type" => {}
         _ => {}
     }

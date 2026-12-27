@@ -4,6 +4,7 @@
 //! validation of an XML document against them (Structure ▸ Validate).
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 /// How much text parameter entities may add during expansion (a pass count is not an output
 /// bound: each pass replaces whole strings, so references can inflate multiplicatively).
@@ -16,6 +17,11 @@ const MAX_VALIDATION_ATTRIBUTES: usize = 1_000_000;
 const MAX_MATCH_WORK: usize = 20_000_000;
 const MAX_MATCH_POSITIONS: usize = 5_000_000;
 const MAX_MATCH_STATES: usize = 100_000;
+/// How many problems `validate` lists, and how many bytes their paths and messages may take.
+const MAX_PROBLEMS: usize = 10_000;
+const MAX_PROBLEM_BYTES: usize = 16 * 1024 * 1024;
+/// How many characters of a content model, of a list of children, or of a read error a message shows.
+const MAX_EXCERPT_CHARS: usize = 500;
 
 /// A content particle: a name, a sequence, a choice, or one of those repeated (`?`, `*`, `+`).
 #[derive(Clone, Debug, PartialEq)]
@@ -31,15 +37,18 @@ enum Model {
     Empty,
     Any,
     /// `(#PCDATA | a | b)*`: text and these elements in any order.
-    Mixed(Vec<String>),
+    Mixed(HashSet<String>),
     Children(Cp),
 }
 
 /// A parsed DTD.
 #[derive(Clone, Debug, Default)]
 pub struct Dtd {
-    elements: Vec<(String, Model)>,
-    /// Element → its `#REQUIRED` attributes.
+    /// The declared element names, in order; a name declared twice is here twice.
+    elements: Vec<String>,
+    /// Element → the content model of its first declaration.
+    models: HashMap<String, Model>,
+    /// Element → its `#REQUIRED` attributes, each once.
     required: HashMap<String, Vec<String>>,
 }
 
@@ -53,25 +62,53 @@ pub struct Problem {
 impl Dtd {
     /// Declared element names, in order.
     pub fn element_names(&self) -> impl Iterator<Item = &str> {
-        self.elements.iter().map(|(n, _)| n.as_str())
+        self.elements.iter().map(String::as_str)
     }
 
     fn model(&self, name: &str) -> Option<&Model> {
-        self.elements.iter().find(|(n, _)| n == name).map(|(_, m)| m)
+        step();
+        self.models.get(name)
     }
 }
 
-/// Markup declarations (`<!…>`) with comments removed and quoted strings kept whole.
+// The steps of validation on this thread that no budget counts: each name looked up, and each item
+// of a content model that `ends` or `show` goes on to. A search would count each name it compares.
+#[cfg(test)]
+std::thread_local! {
+    static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn step() {
+    #[cfg(test)]
+    STEPS.with(|steps| steps.set(steps.get().saturating_add(1)));
+}
+
+/// The length of the comment or processing instruction that `text` starts with; None when it starts
+/// with neither.
+fn comment_or_instruction(text: &str) -> Result<Option<usize>, String> {
+    if text.starts_with("<!--") {
+        let end = text.find("-->").ok_or("unterminated DTD comment")?;
+        return Ok(Some(end + 3));
+    }
+    let Some(instruction) = text.strip_prefix("<?") else { return Ok(None) };
+    let end = instruction.find("?>").ok_or("unterminated DTD processing instruction")?;
+    Ok(Some(end + 4))
+}
+
+/// Markup declarations (`<!…>`) with comments and processing instructions removed and quoted
+/// strings kept whole.
 fn declarations(src: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut rest = src;
-    while let Some(i) = rest.find("<!") {
+    while let Some(i) = rest.find('<') {
         rest = &rest[i..];
-        if rest.starts_with("<!--") {
-            let Some(j) = rest.find("-->") else {
-                return Err("unterminated DTD comment".into());
-            };
-            rest = &rest[j + 3..];
+        if let Some(length) = comment_or_instruction(rest)? {
+            rest = &rest[length..];
+            continue;
+        }
+        if !rest.starts_with("<!") {
+            rest = &rest[1..];
             continue;
         }
         let mut quote = None;
@@ -96,15 +133,53 @@ fn declarations(src: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// Whether `c` is XML's white space, which ends a name. `char::is_whitespace` is also true of
+/// characters that a name may hold.
+fn is_xml_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
+/// An error when `declaration` has, outside its quoted strings, Unicode white space that XML
+/// allows neither between its parts nor in a name (a no-break space). It would otherwise become
+/// part of a name and look like a space in messages. White space that a name may hold (U+1680) is
+/// an error where only a separator can be: at the start of `declaration`, which is the text after
+/// its keyword or its `%`, and next to a quoted string.
+fn refuse_other_spaces(declaration: &str) -> Result<(), String> {
+    let other_space = |c: char| c.is_whitespace() && !is_xml_space(c);
+    let refused = |c: char| Err(format!("the character U+{:04X} is not white space in XML", u32::from(c)));
+    let mut quote = None;
+    // The character before `c`, None at the start and after a quoted string.
+    let mut before: Option<char> = None;
+    for c in declaration.chars() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+                before = None;
+            }
+            continue;
+        }
+        if matches!(c, '"' | '\'') {
+            if let Some(space) = before.filter(|b| other_space(*b)) {
+                return refused(space);
+            }
+            quote = Some(c);
+        } else if other_space(c) && (before.is_none() || !crate::is_name(c.encode_utf8(&mut [0; 4]))) {
+            return refused(c);
+        }
+        before = Some(c);
+    }
+    Ok(())
+}
+
 fn tokens(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     for c in s.chars() {
-        if c.is_whitespace() || "(),|?*+".contains(c) {
+        if is_xml_space(c) || "(),|?*+".contains(c) {
             if !cur.is_empty() {
                 out.push(std::mem::take(&mut cur));
             }
-            if !c.is_whitespace() {
+            if !is_xml_space(c) {
                 out.push(c.to_string());
             }
         } else {
@@ -166,7 +241,7 @@ fn particle(t: &[String], i: &mut usize, depth: usize) -> Result<Cp, String> {
 }
 
 fn parse_model(s: &str) -> Result<Model, String> {
-    let s = s.trim();
+    let s = s.trim_matches(is_xml_space);
     match s {
         "EMPTY" => return Ok(Model::Empty),
         "ANY" => return Ok(Model::Any),
@@ -178,7 +253,7 @@ fn parse_model(s: &str) -> Result<Model, String> {
             return Err("malformed mixed content model".into());
         }
         let mut i = 2;
-        let mut allowed = Vec::new();
+        let mut allowed = HashSet::new();
         if t.get(i).map(String::as_str) == Some(")") {
             i += 1;
             if t.get(i).map(String::as_str) == Some("*") {
@@ -197,10 +272,9 @@ fn parse_model(s: &str) -> Result<Model, String> {
             let Some(name) = t.get(i).filter(|name| !"(),|?*+".contains(name.as_str())) else {
                 return Err("expected element name in mixed content model".into());
             };
-            if allowed.contains(name) {
+            if !allowed.insert(name.clone()) {
                 return Err(format!("duplicate `{name}` in mixed content model"));
             }
-            allowed.push(name.clone());
             i += 1;
             match t.get(i).map(String::as_str) {
                 Some("|") => continue,
@@ -229,7 +303,9 @@ fn parse_model(s: &str) -> Result<Model, String> {
 /// value level 2, and so on.
 const MAX_PARAMETER_ENTITY_DEPTH: usize = 64;
 
-/// Expand `%name;` references, one level per round, until a round changes nothing.
+/// Expand `%name;` references, one level per round, until a round changes nothing. The quoted
+/// strings of declarations stay as they are: `ents` holds the entities' values as declared, and
+/// text put into a string could hold the quote that ends it.
 fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<String, String> {
     let mut entities = HashMap::new();
     for (name, value) in ents {
@@ -250,31 +326,45 @@ fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<Str
         let mut out = String::with_capacity(text.len());
         let mut rest = text.as_str();
         let mut changed = false;
+        // Whether `rest` starts inside a declaration, where a `<?` starts no processing instruction,
+        // and the quote of the string it starts in, where `%` and `<` are text.
+        let (mut declaration, mut quote) = (false, None);
         loop {
+            // The next `%`, or the next comment or processing instruction and its length.
             let mut special = None;
             for (i, c) in rest.char_indices() {
-                if c == '%' {
-                    special = Some((i, false));
-                    break;
-                }
-                if c == '<' && rest[i..].starts_with("<!--") {
-                    special = Some((i, true));
-                    break;
+                match c {
+                    '%' if quote.is_none() => {
+                        special = Some((i, None));
+                        break;
+                    }
+                    '<' if quote.is_none() => {
+                        let tail = &rest[i..];
+                        if !(declaration && tail.starts_with("<?"))
+                            && let Some(length) = comment_or_instruction(tail)?
+                        {
+                            special = Some((i, Some(length)));
+                            break;
+                        }
+                        declaration |= tail.starts_with("<!");
+                    }
+                    '>' if quote.is_none() => declaration = false,
+                    '"' | '\'' if declaration => match quote {
+                        None => quote = Some(c),
+                        Some(q) if q == c => quote = None,
+                        Some(_) => {}
+                    },
+                    _ => {}
                 }
             }
-            let Some((i, is_comment)) = special else {
+            let Some((i, skipped)) = special else {
                 append(&mut out, rest)?;
                 rest = "";
                 break;
             };
-            if is_comment {
-                append(&mut out, &rest[..i])?;
-                let comment_tail = &rest[i..];
-                let Some(end) = comment_tail.find("-->") else {
-                    return Err("unterminated DTD comment".into());
-                };
-                append(&mut out, &comment_tail[..end + 3])?;
-                rest = &comment_tail[end + 3..];
+            if let Some(length) = skipped {
+                append(&mut out, &rest[..i + length])?;
+                rest = &rest[i + length..];
                 continue;
             }
             let (prefix, reference) = rest.split_at(i);
@@ -284,8 +374,7 @@ fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<Str
             // A name has no whitespace and no `%` (`parse` ends a name at whitespace), whatever its
             // length: the search for the closing `;` stops at the first of those, so the searches of
             // a round never overlap and a round stays linear in the text.
-            let end =
-                rest.bytes().position(|b| matches!(b, b';' | b'%') || b.is_ascii_whitespace()).filter(|&k| rest.as_bytes().get(k) == Some(&b';'));
+            let end = rest.find(|c| matches!(c, ';' | '%') || is_xml_space(c)).filter(|&k| rest.as_bytes().get(k) == Some(&b';'));
             if let Some(end) = end
                 && let Some(value) = rest.get(..end).and_then(|name| entities.get(name))
             {
@@ -318,11 +407,13 @@ pub fn parse(src: &str) -> Result<Dtd, String> {
     let mut ents: Vec<(String, String)> = Vec::new();
     for d in declarations(src)? {
         if let Some(rest) = d.strip_prefix("ENTITY") {
-            let rest = rest.trim_start();
+            refuse_other_spaces(rest).map_err(|e| format!("<!ENTITY>: {e}"))?;
+            let rest = rest.trim_start_matches(is_xml_space);
             if let Some(rest) = rest.strip_prefix('%') {
-                let rest = rest.trim_start();
-                let name: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
-                let val = rest[name.len()..].trim();
+                refuse_other_spaces(rest).map_err(|e| format!("<!ENTITY>: {e}"))?;
+                let rest = rest.trim_start_matches(is_xml_space);
+                let name: String = rest.chars().take_while(|c| !is_xml_space(*c)).collect();
+                let val = rest[name.len()..].trim_matches(is_xml_space);
                 let q = val.chars().next().unwrap_or('"');
                 if let Some(v) = val.strip_prefix(q).and_then(|v| v.find(q).map(|e| &v[..e])) {
                     ents.push((name, v.to_string()));
@@ -334,11 +425,14 @@ pub fn parse(src: &str) -> Result<Dtd, String> {
     let mut dtd = Dtd::default();
     for d in declarations(&text)? {
         if let Some(rest) = d.strip_prefix("ELEMENT") {
-            let rest = rest.trim_start();
-            let name: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
+            refuse_other_spaces(rest).map_err(|e| format!("<!ELEMENT>: {e}"))?;
+            let rest = rest.trim_start_matches(is_xml_space);
+            let name: String = rest.chars().take_while(|c| !is_xml_space(*c)).collect();
             let model = parse_model(&rest[name.len()..]).map_err(|e| format!("<!ELEMENT {name}>: {e}"))?;
-            dtd.elements.push((name, model));
+            dtd.models.entry(name.clone()).or_insert(model);
+            dtd.elements.push(name);
         } else if let Some(rest) = d.strip_prefix("ATTLIST") {
+            refuse_other_spaces(rest).map_err(|e| format!("<!ATTLIST>: {e}"))?;
             // name (attr type default)*; only `#REQUIRED` matters here.
             let mut words = Vec::new();
             let mut cur = String::new();
@@ -363,7 +457,7 @@ pub fn parse(src: &str) -> Result<Dtd, String> {
                         group -= 1;
                         cur.push(c);
                     }
-                    (None, c) if c.is_whitespace() && group == 0 => {
+                    (None, c) if is_xml_space(c) && group == 0 => {
                         if !cur.is_empty() {
                             words.push(std::mem::take(&mut cur));
                         }
@@ -375,6 +469,7 @@ pub fn parse(src: &str) -> Result<Dtd, String> {
                 words.push(cur);
             }
             let Some((el, attrs)) = words.split_first() else { continue };
+            let mut required = Vec::new();
             let mut k = 0;
             while k < attrs.len() {
                 let name = &attrs[k];
@@ -394,7 +489,7 @@ pub fn parse(src: &str) -> Result<Dtd, String> {
                 };
                 k += 1;
                 if default == "#REQUIRED" {
-                    dtd.required.entry(el.clone()).or_default().push(name.clone());
+                    required.push(name.clone());
                 } else if default == "#FIXED" {
                     if k >= attrs.len() {
                         return Err(format!("missing #FIXED value for `{name}`"));
@@ -402,10 +497,17 @@ pub fn parse(src: &str) -> Result<Dtd, String> {
                     k += 1;
                 }
             }
+            if !required.is_empty() {
+                dtd.required.entry(el.clone()).or_default().append(&mut required);
+            }
         }
     }
     if dtd.elements.is_empty() {
         return Err("no element declarations".into());
+    }
+    for names in dtd.required.values_mut() {
+        let mut seen = HashSet::new();
+        names.retain(|name| seen.insert(name.clone()));
     }
     Ok(dtd)
 }
@@ -421,6 +523,8 @@ struct MatchBudget {
     states: usize,
     exhausted: bool,
     reported: bool,
+    /// How many of the current element's children the model could match, in the best attempt.
+    furthest: usize,
 }
 
 impl MatchBudget {
@@ -461,6 +565,7 @@ fn ends(cp: &Cp, seq: &[&str], i: usize, memo: &mut EndsMemo, budget: &mut Match
     if let Cp::Name(n) = cp {
         if seq.get(i) == Some(&n.as_str()) {
             budget.spend(0, 1)?;
+            budget.furthest = budget.furthest.max(i + 1);
             return Ok(vec![i + 1]);
         }
         return Ok(vec![]);
@@ -476,6 +581,11 @@ fn ends(cp: &Cp, seq: &[&str], i: usize, memo: &mut EndsMemo, budget: &mut Match
         Cp::Seq(items) => {
             let mut at = vec![i];
             for c in items {
+                // No position is left: the items after this one can't match either.
+                if at.is_empty() {
+                    break;
+                }
+                step();
                 let mut next = Vec::new();
                 for p in at {
                     let found = ends(c, seq, p, memo, budget)?;
@@ -544,13 +654,69 @@ fn ends(cp: &Cp, seq: &[&str], i: usize, memo: &mut EndsMemo, budget: &mut Match
     Ok(out)
 }
 
-fn show(cp: &Cp) -> String {
-    match cp {
-        Cp::Name(n) => n.clone(),
-        Cp::Seq(v) => format!("({})", v.iter().map(show).collect::<Vec<_>>().join(", ")),
-        Cp::Choice(v) => format!("({})", v.iter().map(show).collect::<Vec<_>>().join(" | ")),
-        Cp::Rep(c, r) => format!("{}{r}", show(c)),
+/// The start of a text, at most `MAX_EXCERPT_CHARS` characters: writing more is an error, which
+/// stops the writer.
+#[derive(Default)]
+struct Excerpt {
+    text: String,
+    chars: usize,
+}
+
+impl std::fmt::Write for Excerpt {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        for c in s.chars() {
+            if self.chars == MAX_EXCERPT_CHARS {
+                return Err(std::fmt::Error);
+            }
+            self.chars += 1;
+            self.text.push(c);
+        }
+        Ok(())
     }
+}
+
+/// The text that `write` writes, cut after `MAX_EXCERPT_CHARS` characters and then ending in `…`.
+fn excerpt(write: impl FnOnce(&mut Excerpt) -> std::fmt::Result) -> String {
+    let mut out = Excerpt::default();
+    if write(&mut out).is_err() {
+        out.text.push('…');
+    }
+    out.text
+}
+
+fn show(cp: &Cp, out: &mut Excerpt) -> std::fmt::Result {
+    let (items, separator) = match cp {
+        Cp::Name(n) => return out.write_str(n),
+        Cp::Rep(c, r) => {
+            show(c, out)?;
+            return out.write_char(*r);
+        }
+        Cp::Seq(items) => (items, ", "),
+        Cp::Choice(items) => (items, " | "),
+    };
+    out.write_char('(')?;
+    for (i, item) in items.iter().enumerate() {
+        step();
+        if i > 0 {
+            out.write_str(separator)?;
+        }
+        show(item, out)?;
+    }
+    out.write_char(')')
+}
+
+/// The names of an element's children, for a message.
+fn show_children(names: &[&str], out: &mut Excerpt) -> std::fmt::Result {
+    if names.is_empty() {
+        return out.write_str("nothing");
+    }
+    for (i, name) in names.iter().enumerate() {
+        if i > 0 {
+            out.write_str(", ")?;
+        }
+        out.write_str(name)?;
+    }
+    Ok(())
 }
 
 /// An element of the document being validated.
@@ -676,71 +842,116 @@ fn read_tree(xml: &str) -> Result<Node, String> {
     }
 }
 
-fn check(dtd: &Dtd, n: &Node, path: &str, out: &mut Vec<Problem>, budget: &mut MatchBudget) {
-    let mut problem = |m: String| out.push(Problem { path: path.to_string(), message: m });
+/// The problems found so far, up to `MAX_PROBLEMS` and `MAX_PROBLEM_BYTES`.
+#[derive(Default)]
+struct Problems {
+    list: Vec<Problem>,
+    bytes: usize,
+}
+
+/// The document has more problems than `Problems` holds.
+struct TooManyProblems;
+
+impl Problems {
+    fn add(&mut self, path: &str, message: String) -> Result<(), TooManyProblems> {
+        let bytes = self.bytes.saturating_add(path.len()).saturating_add(message.len());
+        if self.list.len() >= MAX_PROBLEMS || bytes > MAX_PROBLEM_BYTES {
+            return Err(TooManyProblems);
+        }
+        self.bytes = bytes;
+        self.list.push(Problem { path: path.to_string(), message });
+        Ok(())
+    }
+}
+
+/// Check `n` and the elements in it. `path` is the path of `n`, before and after the call.
+fn check(dtd: &Dtd, n: &Node, path: &mut String, out: &mut Problems, budget: &mut MatchBudget) -> Result<(), TooManyProblems> {
+    let mut problem = |message: String| out.add(path, message);
     match dtd.model(&n.name) {
-        None => problem(format!("`{}` isn't declared in the DTD", n.name)),
+        None => problem(format!("`{}` isn't declared in the DTD", n.name))?,
         Some(Model::Any) => {}
         Some(Model::Empty) => {
             if n.content {
-                problem(format!("`{}` should be empty", n.name));
+                problem(format!("`{}` should be empty", n.name))?;
             }
         }
         Some(Model::Mixed(allowed)) => {
             for c in &n.children {
+                step();
                 if !allowed.contains(&c.name) {
-                    problem(format!("`{}` isn't allowed in `{}`", c.name, n.name));
+                    problem(format!("`{}` isn't allowed in `{}`", c.name, n.name))?;
                 }
             }
         }
         Some(Model::Children(cp)) => {
             if n.text {
-                problem(format!("`{}` can't contain text", n.name));
+                problem(format!("`{}` can't contain text", n.name))?;
             }
             let seq: Vec<&str> = n.children.iter().map(|c| c.name.as_str()).collect();
+            budget.furthest = 0;
             let matched = ends(cp, &seq, 0, &mut EndsMemo::new(), budget);
             match matched {
                 Ok(positions) if positions.contains(&seq.len()) => {}
                 Ok(_) => {
-                    let got = if seq.is_empty() { "nothing".to_string() } else { seq.join(", ") };
-                    problem(format!("`{}` contains {got}; the DTD asks for {}", n.name, show(cp)));
+                    let (got, model) = (excerpt(|out| show_children(&seq, out)), excerpt(|out| show(cp, out)));
+                    // A cut list may not show the child that is wrong, nor that the last one is missing.
+                    let wrong = match seq.get(budget.furthest) {
+                        _ if !got.ends_with('…') => String::new(),
+                        Some(child) => format!("; child {}, `{}`, doesn't match", budget.furthest + 1, excerpt(|out| out.write_str(child))),
+                        None => format!("; more is needed after child {}", seq.len()),
+                    };
+                    problem(format!("`{}` contains {got}; the DTD asks for {model}{wrong}", n.name))?;
                 }
                 Err(error) => {
                     if !budget.reported {
-                        problem(format!("`{}`: {error}", n.name));
+                        problem(format!("`{}`: {error}", n.name))?;
                         budget.reported = true;
                     }
                 }
             }
         }
     }
-    for a in dtd.required.get(&n.name).into_iter().flatten() {
-        if !n.attrs.contains(a) {
-            problem(format!("`{}` is missing the required attribute `{a}`", n.name));
+    if let Some(required) = dtd.required.get(&n.name) {
+        let attrs: HashSet<&str> = n.attrs.iter().map(String::as_str).collect();
+        for a in required {
+            step();
+            if !attrs.contains(a.as_str()) {
+                problem(format!("`{}` is missing the required attribute `{a}`", n.name))?;
+            }
         }
     }
     let mut seen: HashMap<&str, usize> = HashMap::new();
+    let length = path.len();
     for c in &n.children {
         let k = seen.entry(c.name.as_str()).or_default();
         *k += 1;
-        check(dtd, c, &format!("{path}/{}[{k}]", c.name), out, budget);
+        path.push_str(&format!("/{}[{k}]", c.name));
+        check(dtd, c, path, out, budget)?;
+        path.truncate(length);
     }
+    Ok(())
 }
 
 /// Validate `xml` against `dtd`; an empty list when it's valid.
 ///
 /// Validation rejects input above the internal byte, depth, node, attribute and content-model
-/// matching budgets. Only predefined entities and numeric character references are resolved; a
-/// general entity reference is reported as unsupported rather than expanded or fetched.
+/// matching budgets. The number and total size of the problems are limited too: a document with
+/// more gets one last problem, with an empty path, which says that the rest wasn't checked. A
+/// document that can't be read gets one problem, with the start of the error when it is long. Only
+/// predefined entities and numeric character references are resolved; a general entity reference is
+/// reported as unsupported rather than expanded or fetched.
 pub fn validate(dtd: &Dtd, xml: &str) -> Vec<Problem> {
     match read_tree(xml) {
         Ok(root) => {
-            let mut out = Vec::new();
-            let path = root.name.clone();
-            check(dtd, &root, &path, &mut out, &mut MatchBudget::default());
-            out
+            let mut out = Problems::default();
+            let mut path = root.name.clone();
+            if check(dtd, &root, &mut path, &mut out, &mut MatchBudget::default()).is_err() {
+                out.list.push(Problem { path: String::new(), message: "too many problems: the rest of the document wasn't checked".into() });
+            }
+            out.list
         }
-        Err(e) => vec![Problem { path: String::new(), message: format!("not well-formed XML: {e}") }],
+        // The error may repeat a name from the document, which can be nearly as long as the document.
+        Err(e) => vec![Problem { path: String::new(), message: format!("not well-formed XML: {}", excerpt(|out| out.write_str(&e))) }],
     }
 }
 
@@ -997,6 +1208,64 @@ mod tests {
         assert!(problems[0].message.starts_with("`r` contains a, a, a"), "{problems:?}");
     }
 
+    /// XML allows U+1680 in a name, though Unicode counts it as white space.
+    #[test]
+    fn a_name_ends_only_at_xml_white_space() {
+        for space in [" ", "\t", "\r\n"] {
+            let src = format!(
+                "<!ENTITY{space}%{space}p\u{1680}q{space}\"(a\u{1680}b,c)\"><!ELEMENT{space}r\u{1680}s{space}%p\u{1680}q;>\
+                 <!ELEMENT{space}a\u{1680}b{space}EMPTY><!ELEMENT c (#PCDATA|a\u{1680}b)*>\
+                 <!ATTLIST{space}a\u{1680}b{space}k\u{1680}l{space}CDATA{space}#REQUIRED>"
+            );
+            let dtd = parse(&src).unwrap();
+            assert_eq!(dtd.element_names().collect::<Vec<_>>(), ["r\u{1680}s", "a\u{1680}b", "c"], "{space:?}");
+            let item = "<a\u{1680}b k\u{1680}l='1'/>";
+            let valid = format!("<r\u{1680}s>{item}<c>{item}</c></r\u{1680}s>");
+            assert!(validate(&dtd, &valid).is_empty(), "{space:?}");
+            let problems = validate(&dtd, &valid.replacen(" k\u{1680}l='1'", "", 1));
+            assert!(problems.len() == 1 && problems[0].message.contains("k\u{1680}l"), "{problems:?}");
+        }
+    }
+
+    #[test]
+    fn white_space_that_xml_does_not_have_is_refused_between_the_parts_of_a_declaration() {
+        for declaration in [
+            "<!ELEMENT r (a,\u{A0}b)>",
+            "<!ELEMENT r\u{3000}(a,b)>",
+            "<!ELEMENT r EMPTY><!ATTLIST r k\u{A0}CDATA #REQUIRED>",
+            "<!ELEMENT r EMPTY><!ENTITY %\u{A0}p 'x'>",
+            "<!ELEMENT r EMPTY><!ENTITY\u{A0}% p 'x'>",
+            // A character that a name may hold, where only a separator can be.
+            "<!ELEMENT r EMPTY><!ENTITY\u{1680}% p 'x'>",
+            "<!ELEMENT r EMPTY><!ENTITY %\u{1680}p 'x'>",
+            "<!ELEMENT r EMPTY><!ENTITY % p\u{1680}'x'>",
+            "<!ELEMENT r EMPTY><!ENTITY % p 'x'\u{1680}>",
+            "<!ELEMENT\u{1680}r EMPTY>",
+            "<!ELEMENT r EMPTY><!ATTLIST\u{1680}r k CDATA #REQUIRED>",
+        ] {
+            let error = parse(declaration).unwrap_err();
+            assert!(error.contains("is not white space in XML"), "{declaration:?}: {error}");
+        }
+        // In a quoted string it is text.
+        assert!(parse("<!ENTITY % p 'a\u{A0}b'><!ELEMENT r EMPTY><!ATTLIST r k CDATA 'a\u{A0}b'>").is_ok());
+        // A name may start with U+1680 after a separator.
+        let dtd = parse("<!ENTITY % \u{1680}p 'EMPTY'><!ELEMENT \u{1680}r %\u{1680}p;>").unwrap();
+        assert_eq!(dtd.model("\u{1680}r"), Some(&Model::Empty));
+    }
+
+    #[test]
+    fn a_processing_instruction_holds_no_declaration_comment_or_reference() {
+        for data in ["<!ENTITY\u{A0}x 'y'>", "<!ELEMENT r ANY>", "<!ATTLIST r k CDATA #REQUIRED>", "<!--", "%e;", "it's > \""] {
+            let dtd = parse(&format!("<!ENTITY % e \"?><!ELEMENT r ANY><?x\"><?note {data} ?><!ELEMENT r EMPTY>")).unwrap();
+            assert_eq!(dtd.model("r"), Some(&Model::Empty), "{data}");
+            assert!(validate(&dtd, "<r/>").is_empty(), "{data}");
+        }
+        // One starts only between declarations: in a quoted string `<?` is text.
+        let dtd = parse("<!ENTITY % open '<?'><!ENTITY % model \"EMPTY\"><!ELEMENT r %model;>").unwrap();
+        assert_eq!(dtd.model("r"), Some(&Model::Empty));
+        assert_eq!(parse("<!ELEMENT r EMPTY><?note").unwrap_err(), "unterminated DTD processing instruction");
+    }
+
     #[test]
     fn incomplete_declarations_and_malformed_mixed_models_are_rejected() {
         assert!(parse("<!ELEMENT r EMPTY").is_err());
@@ -1020,6 +1289,37 @@ mod tests {
         .unwrap();
         assert_eq!(dtd.model("r"), Some(&Model::Empty));
         assert!(!validate(&dtd, "<r><a/></r>").is_empty());
+    }
+
+    #[test]
+    fn a_comment_does_not_start_in_a_quoted_string() {
+        for declaration in ["<!ENTITY a \"x <!-- y\">", "<!ENTITY a 'x <!-- y'>", "<!NOTATION n SYSTEM \"<!--\">"] {
+            // The reference after the string is expanded whether or not a `-->` follows it.
+            for end in ["", "<!-- end -->"] {
+                let dtd = parse(&format!("<!ENTITY % model 'EMPTY'>{declaration}<!ELEMENT r %model;>{end}")).unwrap();
+                assert_eq!(dtd.model("r"), Some(&Model::Empty), "{declaration} {end}");
+            }
+        }
+        // After the string a comment is a comment again.
+        let dtd = parse("<!ENTITY % e '--><!ELEMENT r ANY><!--'><!ENTITY a \"<!--\"><!-- %e; --><!ELEMENT r EMPTY>").unwrap();
+        assert_eq!(dtd.model("r"), Some(&Model::Empty));
+    }
+
+    #[test]
+    fn a_reference_in_a_quoted_string_is_not_expanded_there() {
+        for src in [
+            // The referenced value holds the quote of the string.
+            "<!ENTITY % c \"it's\"><!ENTITY % unused '<!-- %c; --><!ELEMENT r ANY>'><!ELEMENT r EMPTY>",
+            "<!ENTITY % c \"it's\"><!ENTITY d '%c;'><!ELEMENT r EMPTY>",
+            "<!ENTITY % c \"it's\"><!ELEMENT r EMPTY><!ATTLIST r k CDATA '%c;'>",
+            // A comment in the value names the entity.
+            "<!ENTITY % a \"<!-- replaces %a; --><!ELEMENT r EMPTY>\">%a;",
+            // The value's own reference is expanded where the entity is referenced.
+            "<!ENTITY % model 'EMPTY'><!ENTITY % d \"<!-- d --><!ELEMENT r %model;>\">%d;",
+        ] {
+            let dtd = parse(src).unwrap();
+            assert_eq!(dtd.model("r"), Some(&Model::Empty), "{src}");
+        }
     }
 
     #[test]
@@ -1059,5 +1359,123 @@ mod tests {
         let xml = format!("<r>{}</r>", "<a/>".repeat(10_000));
         let problems = validate(&dtd, &xml);
         assert!(problems.iter().any(|p| p.message.contains("matching exceeded its ")), "{}", problems.len());
+    }
+
+    /// The steps that `work` takes, and its result.
+    fn steps_of<T>(work: impl FnOnce() -> T) -> (usize, T) {
+        STEPS.with(|steps| steps.set(0));
+        let result = work();
+        (STEPS.with(std::cell::Cell::get), result)
+    }
+
+    #[test]
+    fn the_list_of_problems_stops_at_its_limit() {
+        let dtd = parse("<!ELEMENT r ANY>").unwrap();
+        let problems_of = |children: usize| validate(&dtd, &format!("<r>{}</r>", "<x/>".repeat(children)));
+        let full = problems_of(MAX_PROBLEMS);
+        assert_eq!(full.len(), MAX_PROBLEMS);
+        assert_eq!(full.last().map(|p| p.path.clone()), Some(format!("r/x[{MAX_PROBLEMS}]")));
+        let mut over = problems_of(MAX_PROBLEMS + 5);
+        let last = over.pop().unwrap();
+        assert_eq!((last.path.as_str(), last.message.as_str()), ("", "too many problems: the rest of the document wasn't checked"));
+        assert_eq!(over, full);
+    }
+
+    #[test]
+    fn the_text_of_all_problems_stops_at_its_limit() {
+        let dtd = parse("<!ELEMENT r ANY>").unwrap();
+        let problems = validate(&dtd, &format!("<r>{}</r>", format!("<{}/>", "x".repeat(4000)).repeat(3000)));
+        let bytes: usize = problems.iter().map(|p| p.path.len() + p.message.len()).sum();
+        // Each problem has the name twice, in its path and its message.
+        assert!(bytes > MAX_PROBLEM_BYTES - 9000 && bytes <= MAX_PROBLEM_BYTES + 100, "{bytes}");
+        assert!(problems.last().is_some_and(|p| p.message.starts_with("too many problems")), "{}", problems.len());
+    }
+
+    #[test]
+    fn a_message_shows_only_the_start_of_a_long_list() {
+        // 166 times the three characters of `a, ` or `b, `, and two more, are 500.
+        let dtd = parse(&format!("<!ELEMENT r ({})><!ELEMENT a EMPTY><!ELEMENT b EMPTY>", ["b"; 2000].join(","))).unwrap();
+        let (steps, problems) = steps_of(|| validate(&dtd, &format!("<r>{}</r>", "<a/>".repeat(2000))));
+        let (got, model) = (format!("{}a,…", "a, ".repeat(166)), format!("({}b…", "b, ".repeat(166)));
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].message, format!("`r` contains {got}; the DTD asks for {model}; child 1, `a`, doesn't match"));
+        // One lookup per element, one item matched, 167 items shown and the one whose comma is cut.
+        assert_eq!(steps, 2001 + 1 + 168);
+        // A list of the limit's length is shown whole.
+        let whole = excerpt(|out| out.write_str(&"é".repeat(MAX_EXCERPT_CHARS)));
+        assert_eq!(whole, "é".repeat(MAX_EXCERPT_CHARS));
+    }
+
+    #[test]
+    fn a_read_error_shows_only_the_start_of_a_long_name() {
+        let dtd = parse("<!ELEMENT r ANY>").unwrap();
+        let message_of = |xml: &str| {
+            let problems = validate(&dtd, xml);
+            assert_eq!(problems.len(), 1);
+            assert_eq!(problems[0].path, "");
+            problems[0].message.clone()
+        };
+        let start = "unsupported general entity reference `&";
+        let room = MAX_EXCERPT_CHARS - start.len();
+        let long = message_of(&format!("<r>&{};</r>", "é".repeat(4 * MAX_EXCERPT_CHARS)));
+        assert_eq!(long, format!("not well-formed XML: {start}{}…", "é".repeat(room)));
+        // An error of the limit's length is shown whole: the name, and the `;` and the backtick after it.
+        let name = "é".repeat(room - 2);
+        assert_eq!(message_of(&format!("<r>&{name};</r>")), format!("not well-formed XML: {start}{name};`"));
+        // The XML reader's own errors repeat names too.
+        let tags = message_of(&format!("<{}></r>", "x".repeat(4 * MAX_EXCERPT_CHARS)));
+        assert!(tags.ends_with("xxx…"), "{tags}");
+        assert_eq!(tags.chars().count(), "not well-formed XML: ".len() + MAX_EXCERPT_CHARS + 1);
+    }
+
+    #[test]
+    fn a_message_with_a_cut_list_names_the_child_that_does_not_match() {
+        let declared = "<!ELEMENT title EMPTY><!ELEMENT para EMPTY><!ELEMENT note EMPTY><!ELEMENT figure EMPTY>";
+        let dtd = parse(&format!("<!ELEMENT story (title?, (para | note)+)>{declared}")).unwrap();
+        let message_of = |paras: usize, end: &str| {
+            let problems = validate(&dtd, &format!("<story><title/>{}{end}<note/></story>", "<para/>".repeat(paras)));
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            problems[0].message.clone()
+        };
+        let long = message_of(200, "<figure/>");
+        assert!(long.ends_with("…; the DTD asks for (title?, (para | note)+); child 202, `figure`, doesn't match"), "{long}");
+        // Every child matches, but the model asks for one more.
+        let dtd = parse("<!ELEMENT r (a+, b)><!ELEMENT a EMPTY><!ELEMENT b EMPTY>").unwrap();
+        let problems = validate(&dtd, &format!("<r>{}</r>", "<a/>".repeat(300)));
+        assert!(problems.len() == 1 && problems[0].message.ends_with("…; the DTD asks for (a+, b); more is needed after child 300"), "{problems:?}");
+        // A list that is shown whole needs no such note.
+        assert_eq!(message_of(1, "<figure/>"), "`story` contains title, para, figure, note; the DTD asks for (title?, (para | note)+)");
+    }
+
+    #[test]
+    fn a_sequence_stops_at_the_first_item_that_does_not_match() {
+        let dtd = parse(&format!("<!ELEMENT r (a?, {})>", ["b"; 1000].join(","))).unwrap();
+        let Some(Model::Children(cp)) = dtd.model("r") else { panic!("a model of elements") };
+        let (steps, positions) = steps_of(|| ends(cp, &["a"], 0, &mut EndsMemo::new(), &mut MatchBudget::default()));
+        assert_eq!(positions, Ok(vec![]));
+        assert_eq!(steps, 2);
+    }
+
+    #[test]
+    fn each_element_and_attribute_name_is_looked_up_once() {
+        let names: Vec<String> = (0..500).map(|i| format!("n{i}")).collect();
+        let declared: String = names.iter().map(|n| format!("<!ELEMENT {n} EMPTY><!ATTLIST {n} k CDATA #REQUIRED>")).collect();
+        let dtd = parse(&format!("<!ELEMENT r (#PCDATA|{})*>{declared}", names.join("|"))).unwrap();
+        let children: String = names.iter().map(|n| format!("<{n} k=''/>")).collect();
+        let (steps, problems) = steps_of(|| validate(&dtd, &format!("<r>{children}</r>")));
+        assert_eq!(problems, vec![]);
+        // Every element's declaration, and each child in the model of `r` and its attribute.
+        assert_eq!(steps, 501 + 500 + 500);
+    }
+
+    #[test]
+    fn a_name_declared_twice_keeps_its_first_model_and_its_place() {
+        let attributes = "<!ATTLIST a k CDATA #REQUIRED><!ATTLIST a j CDATA #REQUIRED k CDATA #REQUIRED>";
+        let dtd = parse(&format!("<!ELEMENT b EMPTY><!ELEMENT a ANY><!ELEMENT b ANY>{attributes}")).unwrap();
+        assert_eq!(dtd.element_names().collect::<Vec<_>>(), ["b", "a", "b"]);
+        assert_eq!(dtd.model("b"), Some(&Model::Empty));
+        // An attribute that two declarations require is reported once.
+        let messages: Vec<String> = validate(&dtd, "<a/>").into_iter().map(|p| p.message).collect();
+        assert_eq!(messages, ["`a` is missing the required attribute `k`", "`a` is missing the required attribute `j`"]);
     }
 }
