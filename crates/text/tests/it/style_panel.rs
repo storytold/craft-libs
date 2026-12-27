@@ -447,6 +447,28 @@ fn a_click_released_just_off_its_row_is_still_a_click_of_that_row() {
     }
 }
 
+/// A press of the secondary button while the primary one is held does not end the click of the row the primary one went
+/// down on: its Alt-click is still a click, which does nothing without `alt_click_keeps` and keeps the overrides with it.
+#[trial]
+fn a_secondary_press_during_a_click_leaves_it_a_click_of_its_row() {
+    let button = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::ALT };
+    for (alt_keeps, ran) in [(false, vec![]), (true, vec![TextStyleAction::apply(2, false)])] {
+        let (mut fixture, state) = layer_panel(alt_keeps);
+        let strong = fixture.by_label("Strong").expect("the row is shown");
+        let at = strong.center();
+        state.borrow_mut().0 = Selection::single(1);
+        fixture.advance(1.0).hold(Modifiers::ALT);
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![button(at, egui::PointerButton::Primary, true)]);
+        fixture.frame(vec![button(at, egui::PointerButton::Secondary, true)]);
+        fixture.frame(vec![button(at, egui::PointerButton::Primary, false)]);
+        fixture.idle(4).hold(Modifiers::NONE);
+        fixture.idle(2);
+        let applied = std::mem::take(&mut state.borrow_mut().1);
+        assert_eq!(applied, ran, "alt_click_keeps {alt_keeps}");
+    }
+}
+
 /// Without `alt_click_tip` a row's description leaves Alt-click out; the default keeps it ([`ROW_TIP`]).
 #[trial]
 fn a_row_does_not_describe_an_alt_click_the_app_turned_off() {

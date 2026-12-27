@@ -3,7 +3,7 @@
 //! Clear Override and Redefine, then Style Options, Duplicate, New and Delete. The styles, their attributes and the
 //! commands are the app's; the panel reports what the user asked for.
 
-use craft_behavior::{EditEvent, IconId, Mixed, PointerButton, PressStart, Selection, SelectionChange, keyed};
+use craft_behavior::{Buttons, EditEvent, IconId, Mixed, PointerButton, PressStart, Selection, SelectionChange, keyed};
 use craft_keymap::Mods;
 use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
@@ -387,17 +387,25 @@ struct RowMenu(Option<u64>);
 #[derive(Clone, Debug, Default)]
 struct TogglePress(bool);
 
-/// Whether the last primary press went down on one of the list's rows: a click that ends in a release activates that row,
-/// where AccessKit's click comes with no press of its own.
+/// Whether the primary press in progress, or the one this pass ends, went down on one of the list's rows: a click that ends
+/// in a release activates that row, where AccessKit's click comes with no press of its own. A press of another button,
+/// made while the primary one is held, leaves it alone.
 #[derive(Clone, Debug, Default)]
 struct PressedRow(bool);
 
 impl PressedRow {
-    /// Keeps whether `press`, a press of the pass, went down on one of the `shown` rows; a pass with no press leaves it.
-    fn note<K>(&mut self, press: Option<PressStart>, shown: &[ShownRow<K>]) {
-        if let Some(start) = press {
-            self.0 = start.button == PointerButton::Primary && shown.iter().any(|row| row.visible_rect.contains(start.origin));
+    /// Takes the press of the pass when it is the primary one: whether it went down on one of the `shown` rows. Returns
+    /// whether the primary press that this pass holds or ends went down on a row. A pass with a release that leaves the
+    /// primary button up ends that press: a later pass starts from none.
+    fn note<K>(&mut self, press: Option<PressStart>, (released, held): (bool, Buttons), shown: &[ShownRow<K>]) -> bool {
+        if let Some(start) = press.filter(|start| start.button == PointerButton::Primary) {
+            self.0 = shown.iter().any(|row| row.visible_rect.contains(start.origin));
         }
+        let on_row = self.0;
+        if released && !held.contains(Buttons::PRIMARY) {
+            self.0 = false;
+        }
+        on_row
     }
 }
 
@@ -797,8 +805,8 @@ impl<'a> TextStylesPanel<'a> {
                 // is no pointer click, also when a release elsewhere shares its pass: the click is a pointer click only when
                 // the primary press that ends in this release went down on a row. The list activates the row that was pressed,
                 // wherever the click ends within its slop, so the release's own place and button do not tell.
-                cx.memory::<PressedRow>().note(pointer.press, &shown_rows.shown);
-                let by_pointer = released && shown_rows.activation_clicks > 0 && cx.memory::<PressedRow>().0;
+                let pressed_row = cx.memory::<PressedRow>().note(pointer.press, (pointer.release.is_some(), pointer.buttons), &shown_rows.shown);
+                let by_pointer = released && shown_rows.activation_clicks > 0 && pressed_row;
                 // The modifiers the activation acts by: those of the release for a pointer click, the ones held for AccessKit's
                 // click, which a release elsewhere in its pass does not speak for.
                 let acting = acting_mods(ui.ctx(), layer_clicks && released && !by_pointer, mods);
