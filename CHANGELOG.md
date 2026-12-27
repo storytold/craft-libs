@@ -922,7 +922,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   (`PanelRow::Item`) acts on. A command row does not set it and runs in the shown panel's scope, so a host's command has
   to name the panel behind itself.
 - With these rows a dock group's strip shows a tab on a primary press only, as document tabs do. A middle click there
-  no longer shows a tab; it closes one that can be closed (for a panel, with `DockConfig::tab_close_buttons`).
+  no longer shows a tab; it closes one that can be closed (for a panel, with `DockConfig::tab_close_buttons`). A strip
+  without these rows (a floating window, a locked workspace, a host without `DockConfig::tab_context_menu`) keeps
+  showing a tab on any press.
 
 ### craft-ui-patterns: a preset browser can forget the row its keys were on
 
