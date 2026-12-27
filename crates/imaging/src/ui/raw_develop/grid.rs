@@ -4,7 +4,7 @@
 
 use std::cmp::Ordering;
 
-use craft_behavior::{IconId, SelectionChange};
+use craft_behavior::{IconId, Selection, SelectionChange};
 use craft_theme::variant::Tone;
 use craft_theme::{LabelColor, Srgba};
 use craft_ui::buttons::ToggleButton;
@@ -566,11 +566,49 @@ const DRAG_START_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.grid_dra
 
 #[derive(Clone, Debug, PartialEq)]
 struct DragStart {
-    selection: craft_behavior::Selection<usize>,
+    selection: Selection<usize>,
     apart: bool,
     swept: bool,
     /// Shift, Cmd/Ctrl or Alt was held: the drag adds, turns or takes out tiles.
     modified: bool,
+    /// The first frame the button was up again.
+    up: Option<u64>,
+}
+
+impl DragStart {
+    /// What a drag that adds, turns or takes out tiles leaves selected of `order`, the tiles shown: `tiles`, and the
+    /// photos the filter hides, which the grid does not know. Back on the tiles it found, the drag has changed nothing.
+    fn turned(&self, tiles: &[usize], order: &[usize], (selection, apart, swept): (&mut Selection<usize>, &mut bool, &mut Option<bool>)) {
+        if order.iter().filter(|index| self.selection.contains(index)).eq(tiles) {
+            self.give_back((selection, apart, swept));
+        } else {
+            selection.items.extend(self.selection.items.iter().filter(|index| !order.contains(index)));
+        }
+    }
+
+    /// Puts back what the press found.
+    fn give_back(&self, (selection, apart, swept): (&mut Selection<usize>, &mut bool, &mut Option<bool>)) {
+        selection.clone_from(&self.selection);
+        *apart = self.apart;
+        *swept = Some(self.swept);
+    }
+}
+
+/// What a primary press in the grid found, for the click or the drag it makes; `None` without one. A quick press reports
+/// its release a frame late, so its start is kept for that frame.
+fn drag_start(ui: &Ui, now: impl FnOnce() -> DragStart) -> Option<DragStart> {
+    let ctx = ui.ctx();
+    let (pressed, down) = ui.input(|input| (input.pointer.primary_pressed(), input.pointer.primary_down()));
+    let mut start = if pressed { Some(now()) } else { run_value::<Option<DragStart>>(ctx, &DRAG_START_KEY) };
+    if !down {
+        let frame = ctx.cumulative_frame_nr();
+        start = start.filter(|start| start.up.is_none_or(|up| frame <= up + 1));
+        if let Some(start) = &mut start {
+            start.up.get_or_insert(frame);
+        }
+    }
+    set_run_value(ctx, &DRAG_START_KEY, start.clone());
+    start
 }
 /// The run slot of the grid's selection at a right-button press, kept until its release.
 const RIGHT_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.grid_right");
@@ -617,14 +655,11 @@ pub(crate) fn grid_view(
         let ctx = ui.ctx().clone();
         let held = craft_ui::runtime::pointer::mods(&ctx);
         let pressed = ui.input(|input| input.pointer.primary_pressed());
-        if pressed {
-            let modified = held.shift || held.cmd || held.ctrl || held.alt;
-            set_run_value(&ctx, &DRAG_START_KEY, Some(DragStart { selection: selection.clone(), apart: *apart, swept, modified }));
-        }
-        let start = run_value::<Option<DragStart>>(&ctx, &DRAG_START_KEY);
-        if !ui.input(|input| input.pointer.primary_down()) {
-            set_run_value::<Option<DragStart>>(&ctx, &DRAG_START_KEY, None);
-        }
+        let start = drag_start(ui, || {
+            let mods = craft_ui::runtime::pointer::frame(&ctx).press_mods.unwrap_or(held);
+            let modified = mods.shift || mods.cmd || mods.ctrl || mods.alt;
+            DragStart { selection: selection.clone(), apart: *apart, swept, modified, up: None }
+        });
         let grid = TileGrid::<usize>::new(words.grid_view.clone())
             .zoom(GridZoom::Bound(Bind::bound(&mut size), GRID_ZOOM))
             .select(SelectMode::Multi)
@@ -653,19 +688,9 @@ pub(crate) fn grid_view(
                 CollectionEvent::Selection { change: SelectionChange::Set(tiles), by: LeadSource::Pointer, mods }
                     if !(mods.shift || mods.cmd || mods.ctrl || mods.alt) =>
                 {
-                    // The grid knows the photos of its tiles only; the ones the filter hides stay selected, but for a
-                    // plain drag, which replaces the selection.
-                    let shown = |index: &usize| order.contains(index);
                     match &start {
-                        // The drag was cancelled, or is back where it started.
-                        Some(start) if tiles.iter().eq(order.iter().filter(|index| start.selection.contains(index))) => {
-                            selection.clone_from(&start.selection);
-                            *apart = start.apart;
-                            out.swept = Some(start.swept);
-                        }
-                        Some(start) if start.modified => {
-                            selection.items.extend(start.selection.items.iter().filter(|index| !shown(index)));
-                        }
+                        Some(start) if start.modified => start.turned(&tiles, order, (&mut *selection, &mut *apart, &mut out.swept)),
+                        // A plain drag replaces the selection, the photos the filter hides included.
                         _ if !tiles.contains(&current) => {
                             *apart = true;
                             out.swept = Some(true);
@@ -674,15 +699,21 @@ pub(crate) fn grid_view(
                     }
                 }
                 // A drag that leaves none of the tiles selected. One the press itself reports is a click's.
-                CollectionEvent::Selection { change: SelectionChange::Clear, by: LeadSource::Pointer, .. } if !pressed => match &start {
-                    // Cancelled, or back where it started: with no tile selected, and perhaps photos the filter hides.
-                    Some(start) if !order.iter().any(|index| start.selection.contains(index)) => {
-                        selection.clone_from(&start.selection);
-                        *apart = start.apart;
-                        out.swept = Some(start.swept);
+                CollectionEvent::Selection { change: SelectionChange::Clear, by: LeadSource::Pointer, .. } if !pressed => {
+                    if let Some(start) = start.as_ref().filter(|start| start.modified) {
+                        start.turned(&[], order, (&mut *selection, &mut *apart, &mut out.swept));
                     }
-                    Some(start) if start.modified => {
-                        selection.items.extend(start.selection.items.iter().filter(|index| !order.contains(index)));
+                }
+                CollectionEvent::MarqueeEnded { cancelled, .. } => match &start {
+                    Some(start) if cancelled => start.give_back((&mut *selection, &mut *apart, &mut out.swept)),
+                    // A plain drag that ends on the tiles it found selected has reported no change: the photos the filter
+                    // hides leave the selection here.
+                    Some(start) if !start.modified => {
+                        selection.items.retain(|index| order.contains(index));
+                        if !selection.items.is_empty() && !selection.contains(&current) {
+                            *apart = true;
+                            out.swept = Some(true);
+                        }
                     }
                     _ => {}
                 },

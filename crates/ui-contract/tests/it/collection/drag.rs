@@ -151,6 +151,32 @@ fn escape_during_a_marquee_restores_the_selection() {
     assert_eq!(scene.selected(), vec![0]);
 }
 
+/// A marquee reports its end once, with whether it was cancelled, also when it leaves the selection as it was; a click
+/// on the empty space is no marquee.
+#[trial]
+fn a_marquee_reports_its_end_and_whether_it_was_cancelled() {
+    let (scene, source) = (Scene::default(), Count(5));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| show_table(ui, CollectionProps::new().select(SelectMode::Multi).marquee(true), &source, &scene);
+    frames.idle(3, &mut show);
+    let ends = |scene: &Scene| -> Vec<bool> {
+        let events = scene.events.take();
+        events.iter().filter_map(|event| if let CollectionEvent::MarqueeEnded { cancelled, .. } = event { Some(*cancelled) } else { None }).collect()
+    };
+    let from = Pos2::new(ORIGIN.x + COL / 2.0, scene.row(4).max.y + 40.0);
+    pointer::click(&mut frames, from, &mut show);
+    assert_eq!(ends(&scene), [false; 0], "a click");
+    sweep_up(&mut frames, &scene, &mut show);
+    assert_eq!(ends(&scene), [false], "a sweep");
+    sweep_up(&mut frames, &scene, &mut show);
+    assert_eq!(ends(&scene), [false], "a sweep of the rows already selected");
+    let to = scene.row(2).center();
+    pull(&mut frames, from, to, &mut show);
+    frames.frame(vec![input::key_press(Key::Escape, Modifiers::NONE)], &mut show);
+    let_go(&mut frames, to, &mut show);
+    assert_eq!(ends(&scene), [true], "a sweep cancelled");
+}
+
 /// Non-primary drags from empty space do not draw a selection marquee.
 #[trial]
 fn only_the_primary_button_draws_a_marquee() {
