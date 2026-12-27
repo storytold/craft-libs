@@ -5,10 +5,10 @@ use craft_behavior::kurbo::{Point, Rect as Rect64};
 use craft_behavior::{CanvasView, PixelSize};
 use craft_ui::canvas::{AppPaint, Canvas, DetailPlan, Extent, PageBorder, PageFrame, Pasteboard, PixelRect, RasterDisplay, RasterSource};
 use craft_ui::canvas_controls::PixelGrid;
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::contract::{MemoView, Outbox, Show as _, ShowContainer as _};
 use craft_ui::primitives::{Checker, MAX_TEXTURE, Revision};
 use craft_ui::style::DataColor;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, MemoRun, last_pass_memo_runs, trial};
 use egui::{Color32, ColorImage, Mesh, PaintCallback, Pos2, Rect, Shape, TextureFilter, TextureId, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -510,6 +510,52 @@ fn releasing_a_hidden_display_drops_only_its_picture_and_rereads_detail_on_reuse
     fixture.frame(Vec::new());
     assert_eq!(displayed.get(), Some((id, plan)), "the replacement uses the same display and detail region");
     assert!(replacement.reads.borrow().contains(&(plan.region, plan.factor)), "detail comes from the new source");
+}
+
+/// The response id of the display, sent only when the view runs.
+fn memoized_picture(shown: &mut Outbox<'_, egui::Id>, ui: &mut egui::Ui) {
+    let document = Document::new(400, 300);
+    Canvas::new("Document").view(view_at(&document, 1.0, 1.0)).show(ui, |ui, body| {
+        shown.send(RasterDisplay::new("Picture", &*document).show_at(ui, body.rect).response.id);
+    });
+}
+
+fn empty_view(_: &mut (), _: &mut egui::Ui) {}
+
+/// A `MemoView` keeps its run while it is hidden. After the release that run names freed textures, so the view must
+/// run again instead of replaying it.
+#[trial]
+fn a_memoized_view_runs_again_after_its_hidden_display_is_released() {
+    let visible = Rc::new(Cell::new(true));
+    let displayed = Rc::new(Cell::new(None));
+    let (shown, picture) = (Rc::clone(&visible), Rc::clone(&displayed));
+    let mut fixture = Fixture::new(move |ui| {
+        // A view that stays shown, so the hidden one keeps its run.
+        MemoView::new("keeper", (), empty_view).show(ui);
+        if shown.get() {
+            let mut sent = Vec::new();
+            MemoView::new("picture", Outbox::new(&mut sent), memoized_picture).show(ui);
+            if let Some(id) = sent.pop() {
+                picture.set(Some(id));
+            }
+        }
+    });
+    fixture.room(CANVAS).settle();
+    let textures = |fixture: &mut Fixture| textured(&fixture.frame_shapes()).into_iter().map(|mesh| mesh.texture_id).collect::<Vec<_>>();
+    let stale = textures(&mut fixture);
+    let manager = fixture.ctx().tex_manager();
+    let allocated = |texture: &TextureId| manager.read().meta(*texture).is_some();
+    assert!(!stale.is_empty() && stale.iter().all(allocated));
+    let replayed = last_pass_memo_runs(fixture.ctx()).iter().filter(|(_, _, run)| *run == MemoRun::Replayed).count();
+    assert_eq!(replayed, 2, "both settled views replay");
+
+    visible.set(false);
+    fixture.settle();
+    RasterDisplay::release_cached(fixture.ctx(), displayed.get().expect("the view ran"));
+    assert!(!stale.iter().any(allocated));
+    visible.set(true);
+    let fresh = textures(&mut fixture);
+    assert!(!fresh.is_empty() && fresh.iter().all(allocated), "the view paints textures that exist: {fresh:?}");
 }
 
 #[trial]
