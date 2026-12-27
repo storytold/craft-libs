@@ -11,6 +11,102 @@ All crates share the workspace version. See [the versioning policy](docs/version
   degrees. Existing point-source routes between 1 and 22.5 degrees can sound different. `surround_gains` is unchanged.
 - It now writes only `out[..layout.len()]`, as documented; it used to zero up to 16 entries.
 
+### craft-metafile: CGM text is drawn for orientation vectors of any length in any extent
+
+- `parse_cgm` draws text whose CHARACTER ORIENTATION vectors have a length in points that is too large or too small for
+  a number. The text was dropped and counted as damaged, though its width was in range.
+- Text whose characters have a width that rounds to 0 is dropped and counted in `damaged_elements`, as text wider than
+  the largest number is. It was kept with a transform that drew nothing.
+
+### craft-material-nodes: function graphs of procedural materials
+
+- New crate that compiles and evaluates the function graphs of a `craft-material-document` material on the CPU, and
+  samples and resizes the images they read. Moved from MaterialCraft with its tests.
+
+### craft-pathops: filled areas past the edge limit are given up sooner
+
+- Shape Builder and Divide check the edge limit of the filled areas right after the sweep. They gathered the points of
+  all the pieces first, only to drop them. Results are the same.
+
+### craft-cdr: a warning for columns in text of version 16 and later
+
+- Paragraph text of version 16 and later whose frame has several columns or a vertical alignment gives
+  `Warning::UnsupportedObjects`. It opened as one column from the top without a warning, and still opens that way.
+- New `synth::txsm16_framed` writes a test drawing's text with the members of the frame's own style.
+
+### craft-material-document: a shared model for procedural materials
+
+- New crate with the packages, graphs, nodes, connections, exposed inputs and typed parameters of a procedural material,
+  moved from MaterialCraft with its tests. It reads no files and evaluates no graphs.
+
+### craft-sbs: read compiled packages
+
+- `sbsar::Package::read` opens a compiled SBS package (`.sbsar`) and gives its graphs with their labels, categories,
+  keywords, icons, inputs, outputs and presets. It also gives the bytes of every file in the archive, the compiled graphs
+  included. It does not evaluate them.
+- `sbsar::Limits` bounds the file size, the number of files, the unpacked size, the expansion and the size of the XML
+  description. An encrypted or oversized archive gives an error, and so does damage that breaks a checksum or the
+  structure of the archive. Changed bytes in a stored block without a checksum are not detected.
+
+### craft-cdr: fonts by script in text of versions 7 to 15
+
+- In text of versions 7 to 15, Hebrew and Arabic letters take the font, size, weight and italic that the paragraph's style
+  names for right-to-left text, and Chinese, Japanese and Korean ones those it names for East Asian text. They took the
+  Latin ones, without a warning. What is set on the characters themselves applies as before. A letter stored as one byte
+  keeps the Latin font when the other font is of another character set.
+- New `synth::stlt_scripts` writes a test drawing's style table with a font for each script.
+
+### craft-ui-contract: Tab still enters a text-field flyout after a press that moved no focus
+
+- When a press and a request to focus the flyout's icon come in the same pass, the focus stays on the icon, and the next
+  Tab goes into the flyout. It went to the next panel's icon.
+
+### craft-cdr: text in several columns of versions 7 to 15
+
+- Paragraph text of versions 7 to 15 in several columns opens as one column from the top of its frame, with
+  `Warning::UnsupportedObjects`. It was left out with `Warning::Damaged`.
+- New `synth::txsm_columns` writes a test drawing's text with the columns of its frame.
+
+### craft-image-codecs: a PNG is written when no worker thread can start
+
+- `encode` and `encode_to` to PNG, `encode_rgba8` and `PngRows` compress a large image on the calling thread, and on the
+  workers that did start, when the system can't start another thread. They panicked.
+- A finished band is no longer shrunk with `shrink_to_fit`, which ends the process when there is no memory for the
+  smaller buffer. The band keeps its larger buffer. The list of finished bands grows with `try_reserve`.
+
+### craft-cdr: fonts by script, gradient midpoints and bitmap crops
+
+- In text of version 16 and later, Hebrew and Arabic letters take the font and size that the style names for
+  right-to-left text, and Chinese, Japanese and Korean ones the font it names for East Asian text. They took the Latin
+  font and size, without a warning. In a Chinese, Japanese or Korean language Latin letters take the East Asian size too.
+- A fountain fill gives `Warning::UnsupportedFills` when a stop holds a midpoint other than `FountainFill::midpoint`, 50
+  and 0, or when its stops hold different ones. They were left out without a warning.
+- `FountainFill::angle` of a radial fill is that of its placement record when the two differ by more than 0.001 degrees,
+  half turns aside.
+- A linked group that holds a bitmap with a curved crop is placed by where the curve crosses the bitmap's sides and turns
+  back. Narrow parts of the crop between 16 even samples were missed.
+- The outline around a whole bitmap, which crops nothing, no longer takes points from `Limits::coordinates`.
+
+### craft-cdr: opt-in reading of drop shadows
+
+- `read_with_effects` returns the drawing, its blend chains and its live drop shadows from version 13: the object that
+  casts each one, its offset, opacity, feather, color and blend mode, and how it falls away from the object. It also gives
+  the grayscale picture that grades the transparency of a shape, in the new field `Shape::opacity_picture`. A drop shadow
+  turned into art is a shape with such a picture.
+- `read` and `read_with_blends` still leave the shadows out and return such a shape opaque, both with a warning. A caller
+  that writes out every field of a `Shape` adds `opacity_picture: None`.
+- A color bitmap fill whose record holds its tile directly is read as tiles. It was reported as damage, and the shape had
+  no fill. A bitmap of 8-bit grays stored as a mask is read too.
+
+### craft-xfl: a fill outline with a gap is traced from beside the gap
+
+- `fill_region_loops` starts chains at a vertex more segments leave than arrive at before other starts, so a loop
+  with one small gap in its outline runs round the whole outline and closing it bridges only the gap. Before, a chain
+  begun elsewhere stopped at the gap and closing it could cut across the shape, leaving part of the fill missing, and
+  the leftover piece counted as a second gap; the gap count for such an outline is now one, and open outlines chain
+  before closed ones, so loop order changes where an outline is open. A chain that reaches a vertex where an open
+  outline ends stops there, so a closed loop sharing that vertex stays a separate loop. Closed outlines are unchanged.
+
 ### craft-image-codecs: a small JPEG 2000 file can no longer take memory past `max_alloc`
 
 - The memory for the tiles, precincts, code blocks, layers and step sizes that a JPEG 2000 header asks for counts
@@ -127,6 +223,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whichever group has the focus.
 - New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
   above them, as between the bar's rows and the host's.
+
+### craft-design-lint: `thread/spawn` reports threads whose start can panic
+
+- Outside test code, `test-lint` reports calls to `std::thread::spawn` and `Scope::spawn` and uses of either as a value.
+  Both panic when the system can start no more threads. `std::thread::Builder` returns the error instead.
+  A `// thread/spawn: allow(<reason>)` marker exempts a call or a whole function.
 
 ### craft-ui-panels: a right click on an icon group's grip opens the column menu
 
@@ -3716,6 +3818,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   (with `highlighting` it still selects a range), and Alt-click do nothing, for a type target that is a whole layer.
   `alt_click_tip(false)` leaves Alt-click out of the rows' descriptions. Both keep the panel as it was unless an app
   sets them.
+- `TextStylesPanel::alt_click_keeps`, with `layer_clicks`, makes Alt-click apply the style and keep the overrides, as a
+  click does, instead of doing nothing. It is off by default.
 - `TextStylesPanel::redefine_unchanged` sets where Redefine is on offer while the text overrides nothing of its style:
   on the footer button and in the panel menu (the default, as before), in the panel menu only, or in neither.
 

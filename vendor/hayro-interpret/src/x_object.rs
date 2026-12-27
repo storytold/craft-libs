@@ -172,7 +172,10 @@ pub(crate) fn draw_form_xobject<'a, 'b>(
     if !context.enter_form(id) {
         return;
     }
+    // Craft patch (skipped images): also around a form that the budget refuses.
+    device.begin_nested_content();
     draw_form_xobject_once(resources, x_object, context, device);
+    device.end_nested_content();
     context.leave_form(id);
 }
 

@@ -329,13 +329,15 @@ pub(crate) enum TileSize {
 /// Fill types (R11).
 pub(crate) const FOUNTAIN: u16 = 2;
 const TWO_COLOR_PATTERN: u16 = 7;
-const COLOR_BITMAP: u16 = 9;
+pub(crate) const COLOR_BITMAP: u16 = 9;
 const VECTOR_PATTERN: u16 = 10;
 const TEXTURE: u16 = 11;
 /// The tag of the record that holds the part of a drawing a vector pattern's tile shows (R107).
 const TAG_1600: u32 = 1600;
 /// The length that the record of a vector pattern's tile states in either layout (R107).
 const VECTOR_LEN: usize = 36;
+/// The length of the record of a color bitmap that holds the tile itself (R89).
+const BITMAP_LEN: usize = 36;
 /// The flags of a fill of tiles (R89): the tiles change with the object, and the tile's size is
 /// the object's.
 const TILE_TRANSFORMS: u8 = 1;
@@ -422,12 +424,13 @@ fn pattern(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<TileFill>
 
 /// A color bitmap or a texture (R89) after its fill type: before version 13 2 bytes and an id, the
 /// tile, 21 bytes and the id of its `bmp ` chunk; from it a record tagged 1300 that holds another
-/// one with the tile, 17 bytes and the id.
+/// one with the tile, 17 bytes and the id, or in some files holds these itself.
 fn image_tiles(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<TileFill> {
     let (mut r, after) = if p.tagged {
-        let outer = tagged_body(r)?.0;
-        let outer = tagged_body(&mut Rd::new(outer))?.0;
-        (Rd::new(outer), 17)
+        let (outer, complete) = tagged_body(r)?;
+        // A complete 36-byte body holds the tile directly.
+        let held = if complete && outer.len() == BITMAP_LEN { outer } else { tagged_body(&mut Rd::new(outer))?.0 };
+        (Rd::new(held), 17)
     } else {
         r.skip(2 + 4)?;
         (*r, 21)
@@ -518,7 +521,7 @@ fn tile(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<(TileSize, b
 }
 
 /// The bytes of the property list at `r`, its end mark (a kind of 0 and four bytes) included.
-fn property_list<'a>(r: &mut Rd<'a>) -> Option<&'a [u8]> {
+pub(crate) fn property_list<'a>(r: &mut Rd<'a>) -> Option<&'a [u8]> {
     let mut end = *r;
     loop {
         let (kind, len) = (end.u8()?, end.u32()?);
@@ -704,6 +707,33 @@ pub(crate) fn transparency(b: &[u8], p: &Profile) -> Option<Transparency> {
     Some(Transparency { opacity: (1.0 - percent / 100.0) as f32, blend, fill, mask_ends: None })
 }
 
+/// The transparency of argument 8000 that a picture grades (R117).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PictureTransparency {
+    pub(crate) blend: Blend,
+    /// The id of the fill that holds the picture.
+    pub(crate) fill: u32,
+    /// The opacity where the picture is black and where it is white.
+    pub(crate) black: f32,
+    pub(crate) white: f32,
+}
+
+/// The body of argument 8000 that declares a bitmap transparency (R117).
+pub(crate) fn picture_transparency_body<'a>(b: &'a [u8], p: &Profile) -> Option<&'a [u8]> {
+    let at = p.transparency.filter(|_| p.tagged)?;
+    let body = transparency_body(b).filter(|body| body.len() == at.len && body.first() == Some(&TRANSPARENCY))?;
+    (Rd::at(body, 29).u32()? == 1 && Rd::at(body, 37).u16()? == COLOR_BITMAP).then_some(body)
+}
+
+/// The transparency a bitmap grades, in percent for white and black at bytes 61 and 69.
+pub(crate) fn picture_transparency(b: &[u8], p: &Profile) -> Option<PictureTransparency> {
+    let at = p.transparency?;
+    let body = picture_transparency_body(b, p)?;
+    let opacity = |at| Rd::at(body, at).f64().filter(|v| (0.0..=100.0).contains(v)).map(|v| (1.0 - v / 100.0) as f32);
+    let (white, black) = (opacity(at.percent)?, opacity(69)?);
+    Some(PictureTransparency { blend: blend(*body.get(at.merge)?)?, fill: Rd::at(body, at.fill).u32()?, black, white })
+}
+
 /// What argument 8000 starts with when it holds a transparency; a lens has 1 there (R47).
 const TRANSPARENCY: u8 = 5;
 
@@ -722,7 +752,7 @@ fn transparency_body(b: &[u8]) -> Option<&[u8]> {
 
 /// The blend mode of a transparency's merge mode byte (R47); `None` for the modes VectorCraft has
 /// no blend mode for.
-fn blend(mode: u8) -> Option<Blend> {
+pub(crate) fn blend(mode: u8) -> Option<Blend> {
     Some(match mode {
         0 => Blend::Normal,
         9 => Blend::Multiply,
