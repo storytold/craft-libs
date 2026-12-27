@@ -106,6 +106,7 @@ fn selected(fx: &Fixture, c: char) -> bool {
 #[trial]
 fn the_marked_cell_is_selected_and_revealed_only_in_the_pass_that_carries_reveal() {
     let (mut fx, seen) = rig();
+    fx.in_room(Room::Panel).settle();
     assert!(visible(&fx, FIRST), "the grid starts at its first cell");
     assert!(!visible(&fx, FAR), "a cell several screens down is out of view");
 
@@ -845,6 +846,59 @@ fn the_zoom_slider_in_the_footer_writes_the_settings() {
     assert!(after > before, "a step on the footer's slider is written to the settings: {before} then {after}");
 }
 
+/// storytold/photocraft#30331: the zoom buttons reach 16 columns and one glyph across the panel, and the highlighted
+/// glyph stays in view on the way.
+#[trial]
+fn the_zoom_buttons_go_from_sixteen_columns_to_one_glyph_and_keep_the_highlighted_one_in_view() {
+    let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));
+    let held = Rc::clone(&settings);
+    let reveal = Rc::new(RefCell::new(Some(GlyphCell::Char(FAR))));
+    let (mut family, mut style) = ("Plain".to_owned(), "Regular".to_owned());
+    let mut fx = Fixture::new(move |ui| {
+        let mut settings = held.borrow_mut();
+        let mut panel = GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *settings))
+            .marked(GlyphCell::Char(FAR));
+        if let Some(cell) = reveal.borrow_mut().take() {
+            panel = panel.reveal(cell);
+        }
+        panel.show(ui);
+    });
+    fx.room(egui::vec2(305.0, 420.0)).settle();
+    // The cells in the row of the highlighted one.
+    let columns = |fx: &Fixture| {
+        let far = fx.by_label(&name(FAR)).expect("the highlighted cell").rect;
+        (0..300)
+            .filter_map(|i| char::from_u32(0x100 + i))
+            .filter(|c| visible(fx, *c))
+            .filter_map(|c| fx.by_label(&name(c)))
+            .filter(|cell| (cell.rect.top() - far.top()).abs() < 1.0)
+            .count()
+    };
+    let mut press_to_the_end = |button: &str| {
+        for press in 0.. {
+            assert!(press < 20, "{button} reaches its end in a few presses");
+            let before = settings.borrow().zoom;
+            let target = fx.by_label(button).expect("the zoom button");
+            fx.click(&target).settle();
+            // The grid keeps the highlighted cell built out of view, so its place in the grid says whether it shows.
+            let far = fx.by_label(&name(FAR)).expect("the highlighted cell").rect;
+            let grid = fx.by_role(Role::LIST_BOX).into_iter().map(|list| list.rect).max_by(|a, b| a.bottom().total_cmp(&b.bottom()));
+            let grid = grid.expect("the glyph grid");
+            assert!(grid.contains(far.center()), "{button}, press {press}: the highlighted glyph at {far:?} is in the grid {grid:?}");
+            if settings.borrow().zoom == before {
+                break;
+            }
+        }
+        let cell = fx.by_label(&name(FAR)).expect("the highlighted cell").rect;
+        (columns(&fx), cell.width())
+    };
+    let (columns_out, small) = press_to_the_end("Smaller Thumbnails");
+    assert_eq!(columns_out, 16, "the smallest cells are {small} wide");
+    let (columns_in, large) = press_to_the_end("Larger Thumbnails");
+    assert_eq!(columns_in, 1);
+    assert!(large > 305.0 * 0.8, "one cell takes the panel's width: {large}");
+}
+
 /// The cells of [`Plain`], each with a picture that fills its square.
 struct Solid;
 
@@ -1131,11 +1185,12 @@ fn glyph_cells_and_the_panels_controls_have_tooltips() {
     // Neither recent glyph is in the grid, so a label names the recent cell only.
     let mut settings = GlyphsPanelSettings::default();
     settings.recent = ["€", "→"].map(|c| RecentGlyph::new(c, GlyphFont::new("Other", "Bold"))).to_vec();
-    // The largest cells: the button for larger ones is unavailable and still says what it is.
-    settings.zoom = f32::MAX;
+    let settings = Rc::new(RefCell::new(settings));
+    let held = Rc::clone(&settings);
     let lists = ["Plain".to_owned(), "Regular".to_owned()];
     let mut fx = Fixture::new(move |ui| {
-        GlyphsPanel::new("Glyphs", &Named, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
+        let mut settings = held.borrow_mut();
+        GlyphsPanel::new("Glyphs", &Named, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *settings))
             .families(&lists)
             .styles(&lists)
             .show(ui);
@@ -1154,8 +1209,15 @@ fn glyph_cells_and_the_panels_controls_have_tooltips() {
         ("Zoom".to_owned(), "Zoom slider"),
         ("Larger Thumbnails".to_owned(), "Zoom in"),
     ];
+    let check = |fx: &mut Fixture, label: &str, text: &str| {
+        let at = fx.by_label(label).unwrap_or_else(|| panic!("no {label}")).rect.center();
+        assert_eq!(tooltip(fx, at), text, "{label}");
+    };
     for (label, text) in expected {
-        let at = fx.by_label(&label).unwrap_or_else(|| panic!("no {label}")).rect.center();
-        assert_eq!(tooltip(&mut fx, at), text, "{label}");
+        check(&mut fx, &label, text);
     }
+    // The largest cells: the button for larger ones is unavailable and still says what it is.
+    settings.borrow_mut().zoom = f32::MAX;
+    fx.frame(vec![pointer::gone()]).settle();
+    check(&mut fx, "Larger Thumbnails", "Zoom in");
 }

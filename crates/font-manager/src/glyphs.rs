@@ -410,8 +410,12 @@ const RECENT_CATEGORY: &str = "Recently Used";
 
 /// How many recent glyphs are kept (Photoshop).
 const RECENT_LIMIT: usize = 25;
-/// The cell size of the grid and its zoom: factors of the medium thumbnail.
-pub const ZOOM: TileZoom = TileZoom::bounded(1.0, 2.625, 0.125, 1.25);
+/// The cell size of the grid and its zoom: factors of the medium thumbnail. At compact sizes the smallest shows 16
+/// columns in a panel about 305 points wide. The largest is the one of a panel that wide: the panel's own largest is
+/// one cell across its width.
+pub const ZOOM: TileZoom = TileZoom::bounded(0.5625, 10.875, 0.125, 1.25);
+/// What a press of a zoom button adds or takes: one press leads from the smallest cells to the default ones.
+const ZOOM_BUTTON_STEP: f64 = 0.6875;
 /// The room round a glyph in its cell, as a fraction of the cell.
 const GLYPH_INSET_RATIO: f32 = 0.1;
 /// The size of the grid's glyphs inside their cells, as a multiple of the usual size. At the largest a glyph takes the
@@ -419,6 +423,9 @@ const GLYPH_INSET_RATIO: f32 = 0.1;
 pub const GLYPH_SCALE: TileZoom = TileZoom::bounded(0.5, 1.25, 0.125, 1.0);
 /// The most columns the alternates popup lays its cells in.
 const ALTERNATE_COLUMNS: usize = 8;
+/// The smallest zoom whose cells have room for the corner action beside the glyph: in smaller ones it would take the
+/// clicks meant for the glyph.
+const ACTION_MIN_ZOOM: f64 = 1.0;
 /// The icon of the cell's corner action.
 const ALTERNATES_ICON: &str = "more";
 
@@ -596,6 +603,33 @@ impl Marked {
     }
 }
 
+/// The zoom the grid was last shown at, and its lead cell if that was in view then: a new zoom reflows the cells, and
+/// a lead that was in view stays there.
+#[derive(Clone, Copy, Default)]
+struct ZoomView {
+    size: Option<f64>,
+    shown_lead: Option<GlyphCell>,
+}
+
+/// What the panel's body hands its footer, which is drawn after it in the room under the grid.
+struct FooterPass {
+    settings: GlyphsPanelSettings,
+    /// The selection's text.
+    info: String,
+    /// The zoom this panel allows, and the size shown.
+    zoom: TileZoom,
+    size: f64,
+}
+
+/// [`ZOOM`] in a panel `width` points wide, where the medium thumbnail is `thumb` points: up to one cell across.
+fn zoom_in_width(width: f32, thumb: f32) -> TileZoom {
+    let across = f64::from(width / thumb);
+    match ZOOM {
+        TileZoom::Range { min, step, default, .. } if across.is_finite() => TileZoom::bounded(min, across.max(default), step, default),
+        zoom => zoom,
+    }
+}
+
 /// The glyph a context menu was opened on, and the face it was opened in. Later passes keep this glyph: the grid
 /// remembers the row, and another glyph of a same-length list must not take the menu over. A glyph id names a glyph
 /// only in its own face, so the menu holds the cell only while the panel shows the face it showed at the click: the same family and style, and
@@ -676,6 +710,14 @@ fn selection_text(words: &GlyphsWords, source: &dyn GlyphSource, selected: Optio
         Some((GlyphCell::Glyph(gid), _)) => words.unencoded.fill(&[("gid", &gid.to_string()), ("count", &count)]),
         None => count,
     }
+}
+
+/// The size the grid shows for the `saved` one: within `zoom`. An unusable saved value becomes the default.
+fn cell_zoom(saved: &mut f32, zoom: TileZoom) -> f64 {
+    if !(saved.is_finite() && *saved > 0.0) {
+        *saved = zoom.default_value() as f32;
+    }
+    factor(*saved, zoom)
 }
 
 /// The `saved` factor within `zoom`, its default for a missing or unusable value.
@@ -923,23 +965,22 @@ impl<'a> GlyphsPanel<'a> {
         let mut font_changed = false;
         let mut menu: Option<GlyphCellMenu> = None;
         let settings = RefCell::new(settings);
-        // The body hands the footer the pass's settings and its selection text: the footer is drawn after the body,
-        // in the room under the grid.
-        let pass: RefCell<Option<(GlyphsPanelSettings, String)>> = RefCell::new(None);
+        let pass: RefCell<Option<FooterPass>> = RefCell::new(None);
         let footer = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
-            let Some((mut state, info)) = pass.borrow_mut().take() else {
+            let Some(FooterPass { settings: mut state, info, zoom, size }) = pass.borrow_mut().take() else {
                 return;
             };
-            let mut zoom_value = f64::from(state.zoom);
+            let mut zoom_value = size;
             // One line whatever it says, so that a selection or another font leaves the grid its height.
             Text::new(info.clone()).elide(Elide::End).show(ui);
             Row::new().fill_width().wrap(true).show(ui, |ui, _| {
-                ThumbnailSlider::new(words.zoom.clone(), Bind::bound(&mut zoom_value), ZOOM)
+                ThumbnailSlider::new(words.zoom.clone(), Bind::bound(&mut zoom_value), zoom)
+                    .button_step(ZOOM_BUTTON_STEP)
                     .tooltips(words.zoom_out.clone(), words.zoom_slider.clone(), words.zoom_in.clone())
                     .show(ui);
                 let scale = f64::from(state.glyph_scale);
                 let steps = [
-                    ("text_smaller", &words.scale_down, ZoomStep::Out, zoom_value > *ZOOM.range().start()),
+                    ("text_smaller", &words.scale_down, ZoomStep::Out, zoom_value > *zoom.range().start()),
                     ("text_larger", &words.scale_up, ZoomStep::In, true),
                 ];
                 for (icon, word, step, usable) in steps {
@@ -953,19 +994,23 @@ impl<'a> GlyphsPanel<'a> {
             if !can_insert {
                 Text::new(words.no_text.clone()).show(ui);
             }
-            state.zoom = zoom_value as f32;
+            // A panel too narrow for the saved size shows a smaller one and keeps the saved one.
+            if zoom_value != size {
+                state.zoom = zoom_value as f32;
+            }
             let mut settings = settings.borrow_mut();
             if read_bind(&mut settings, cx).is_none_or(|held| held != state) {
                 write_bind(&mut settings, cx, state, "Glyphs panel");
             }
         };
-        let shown = Stack::new().label(label).command_scope(GlyphsCommand::SCOPE).footer(footer).show(ui, |ui, cx| {
+        let shown = Stack::new().label(label).fill().command_scope(GlyphsCommand::SCOPE).footer(footer).show(ui, |ui, cx| {
             cx.publish(GlyphsCommand::Alternates, CommandState::new());
             let mut state = read_bind(&mut settings.borrow_mut(), cx).unwrap_or_default();
             if state.category.is_empty() {
                 state.category = CATEGORIES[0].to_owned();
             }
-            let size = factor(state.zoom, ZOOM);
+            let zoom = zoom_in_width(ui.available_width(), env.tokens.size.thumb.md);
+            let size = cell_zoom(&mut state.zoom, zoom);
             let scale = factor(state.glyph_scale, GLYPH_SCALE);
             let (held_family, held_style) = (read_bind(&mut family, cx).unwrap_or_default(), read_bind(&mut style, cx).unwrap_or_default());
             let (mut face_family, mut face_style) = (held_family.clone(), held_style.clone());
@@ -1154,6 +1199,13 @@ impl<'a> GlyphsPanel<'a> {
                     Text::new(text.clone()).shade(Shade::Muted).show(ui);
                 }
                 _ => {
+                    let view = *cx.memory::<ZoomView>();
+                    let zoomed = view.size.is_some_and(|before| before != size);
+                    let host_reveal = marked_at.filter(|_| reveal_cell == marked_cell).or_else(|| reveal_cell.and_then(index_of));
+                    let kept_lead = marked
+                        .selection
+                        .lead
+                        .filter(|&at| zoomed && host_reveal.is_none() && view.shown_lead.is_some() && view.shown_lead == cells.get(at).copied());
                     let mut grid = TileGrid::<usize>::new(words.grid.clone())
                         .thumb_size(ThumbSize::Medium)
                         .zoom(GridZoom::Fixed(size))
@@ -1161,8 +1213,7 @@ impl<'a> GlyphsPanel<'a> {
                         .select(SelectMode::Single)
                         .selection(Bind::bound(&mut marked.selection))
                         .rows_stamp(list_stamp(&category, &recent).wrapping_add(marked.grid_turn));
-                    let marked_at = marked_at.filter(|_| reveal_cell == marked_cell);
-                    if let Some(at) = marked_at.or_else(|| reveal_cell.and_then(index_of)) {
+                    if let Some(at) = host_reveal.or(kept_lead) {
                         grid = grid.reveal(at);
                     }
                     let shown_grid = grid.show_items(ui, &Cells(&cells), &mut |key, _| {
@@ -1177,11 +1228,15 @@ impl<'a> GlyphsPanel<'a> {
                         if info.dimmed {
                             tile = tile.dimmed();
                         }
-                        if info.has_alternates {
+                        if info.has_alternates && size >= ACTION_MIN_ZOOM {
                             tile = tile.action(IconId::new(ALTERNATES_ICON), GlyphsCommand::Alternates);
                         }
                         tile
                     });
+                    let lead = marked.selection.lead;
+                    let in_view = shown_grid.response.shown.iter().any(|row| Some(row.key) == lead && row.visible_rect.is_positive());
+                    let shown_lead = lead.filter(|_| in_view || kept_lead.is_some()).and_then(|at| cells.get(at).copied());
+                    *cx.memory::<ZoomView>() = ZoomView { size: Some(size), shown_lead };
                     // The click names the glyph. Later passes keep that glyph: the grid remembers the row, so a
                     // same-length list must not move the open menu onto whatever glyph is there now.
                     let clicked = shown_grid.response.events.iter().find_map(|event| match event {
@@ -1270,7 +1325,6 @@ impl<'a> GlyphsPanel<'a> {
             let in_grid = marked.selection.lead.and_then(|lead| Some((*cells.get(lead)?, face_at(lead))));
             let in_row = || marked.recent.lead.and_then(|lead| recent.get(lead)).map(|(cell, font)| (*cell, font.face()));
             let info = selection_text(&words, source, in_grid.or_else(in_row), count);
-            state.zoom = size as f32;
             state.glyph_scale = scale as f32;
             if let Some((cell, picked_from)) = activated {
                 let own_font = from_recent && has_own_font(&state.recent, cell, &picked_from);
@@ -1288,7 +1342,7 @@ impl<'a> GlyphsPanel<'a> {
                 }
             }
             *cx.memory::<Marked>() = marked;
-            *pass.borrow_mut() = Some((state, info));
+            *pass.borrow_mut() = Some(FooterPass { settings: state, info, zoom, size });
         });
         GlyphsPanelOutput { response: shown.output, activated: activated_out, alternate: picked, font, recent: recent_out, font_changed, menu }
     }
