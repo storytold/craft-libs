@@ -78,6 +78,7 @@ fn only_what_is_read_of_an_equation_counts() {
     for beside in [
         format!(r#"<mc:AlternateContent><mc:Choice Requires="m">{auto}</mc:Choice><mc:Fallback>{red}</mc:Fallback></mc:AlternateContent>"#),
         format!(r#"<w:del w:id="1" w:author="A">{red}</w:del>"#),
+        format!("<w:unknown>{red}</w:unknown>"),
     ] {
         let math = Math { omml: format!("<m:oMath>{auto}{beside}</m:oMath>"), ..source(&[AUTO]) };
         assert_eq!(save(math, None).1, Some(TextColor::Auto), "{beside}");
@@ -90,4 +91,24 @@ fn an_equation_with_only_its_source_keeps_its_content() {
     let (xml, color) = save(math, Some(TextColor::Auto));
     assert!(xml.contains(">x</m:t>") && xml.contains(AUTO) && !xml.contains("FF0000"), "{xml}");
     assert_eq!(color, Some(TextColor::Auto));
+}
+
+#[test]
+fn only_the_colours_of_the_source_change() {
+    let run =
+        |color: &str, t: &str| format!(r#"<m:r><m:rPr><m:sty m:val="p"/></m:rPr><w:rPr><w:b/>{color}<w:sz w:val="24"/></w:rPr><m:t>{t}</m:t></m:r>"#);
+    let red = r#"<w:color w:val="FF0000"/>"#;
+    let deleted = format!(r#"<w:del w:id="1" w:author="A">{}</w:del>"#, run(red, "old"));
+    let omml = |color: &str, other: &str| format!("<m:oMath>{}{deleted}{}</m:oMath>", run(color, "x"), run(other, "y"));
+    // A colour all runs share is the equation's; one of a single run is its own.
+    for (before, after) in [(omml(red, red), omml(AUTO, AUTO)), (omml("", red), omml(AUTO, red)), (omml("", AUTO), omml(AUTO, AUTO))] {
+        let math = Math { omml: before.clone(), ..source(&[""]) };
+        assert_eq!(save(math, Some(TextColor::Auto)).0, after, "{before}");
+    }
+}
+
+#[test]
+fn a_source_with_nothing_to_read_is_kept() {
+    let math = Math { omml: "<m:oMath><m:unknown><m:t>x</m:t></m:unknown></m:oMath>".into(), ..Default::default() };
+    assert_eq!(save(math.clone(), Some(TextColor::Auto)).0, math.omml);
 }

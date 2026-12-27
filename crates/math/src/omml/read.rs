@@ -1,6 +1,6 @@
 //! OMML into the tree.
 
-use craft_xml::{El, value};
+use craft_xml::{El, Node, value};
 
 use super::{measure_twips, on_off};
 use crate::math::{
@@ -28,28 +28,41 @@ pub fn lift_color(math: &mut Math) -> Option<Rgb> {
     Some(c)
 }
 
-/// Whether every run of an `m:oMath` element that holds text says its colour is automatic
+/// Whether every run [`read_omath`] reads of an `m:oMath` element says its colour is automatic
 /// (`w:color w:val="auto"`, no theme colour). [`MRun::color`] can't say that, only that a run has no
-/// colour, and then the equation takes the colour of the paragraph's style. Only what [`read_omath`]
-/// reads counts: not a tracked deletion, nor a markup compatibility fallback beside a choice.
+/// colour, and then the equation takes the colour of the paragraph's style.
 pub fn is_auto_color(e: &El) -> bool {
-    let mut any = false;
-    let mut todo = vec![e];
-    while let Some(k) = todo.pop() {
-        match k.name.as_str() {
-            "m:r" | "w:r" if !run_text(k).is_empty() => {
-                any = true;
-                let color = k.child("w:rPr").and_then(|p| p.child("w:color"));
-                if !color.is_some_and(|c| c.attr_or_plain("w:themeColor").is_none() && c.attr_or_plain("w:val").is_some_and(|v| v.trim() == "auto")) {
-                    return false;
-                }
-            }
-            "m:r" | "w:r" | "w:del" | "w:moveFrom" => {}
-            "mc:AlternateContent" => todo.extend(k.child("mc:Choice").or_else(|| k.child("mc:Fallback"))),
-            _ => todo.extend(k.elements()),
-        }
+    let has_runs = |e: &El| {
+        let mut any = false;
+        crate::math_tree::each_run_mut(&mut arg(e, 0), &mut |_| any = true);
+        any
+    };
+    // Without its automatic runs, the reader finds none.
+    let mut rest = e.clone();
+    drop_auto_runs(&mut rest, 0);
+    has_runs(e) && !has_runs(&rest)
+}
+
+/// Element levels looked at for runs: more than the reader reaches with [`MAX_DEPTH`].
+pub(super) const MAX_LEVELS: usize = 4 * MAX_DEPTH;
+
+fn drop_auto_runs(e: &mut El, level: usize) {
+    if level > MAX_LEVELS {
+        return;
     }
-    any
+    e.children.retain(|n| !matches!(n, Node::El(r) if is_run(r) && has_auto_color(r)));
+    for c in e.elements_mut() {
+        drop_auto_runs(c, level + 1);
+    }
+}
+
+pub(super) fn is_run(e: &El) -> bool {
+    matches!(e.name.as_str(), "m:r" | "w:r")
+}
+
+fn has_auto_color(run: &El) -> bool {
+    let color = run.child("w:rPr").and_then(|p| p.child("w:color"));
+    color.is_some_and(|c| c.attr_or_plain("w:themeColor").is_none() && c.attr_or_plain("w:val").is_some_and(|v| v.trim() == "auto"))
 }
 
 /// `m:oMathParaPr/m:jc`.

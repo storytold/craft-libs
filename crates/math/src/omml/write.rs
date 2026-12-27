@@ -1,8 +1,8 @@
 //! The tree as OMML.
 
-use craft_xml::El;
+use craft_xml::{El, Node};
 
-use super::read::{is_auto_color, lift_color, read_omath};
+use super::read::{MAX_LEVELS, is_auto_color, is_run, lift_color, read_omath};
 use super::{Runs, W, hundredths, is_well_formed, parse_kept, twips};
 use crate::math::{
     Arg, BrkBin, BrkBinSub, ColJc, FracKind, LimLoc, MAX_DEPTH, MAX_MATRIX_COLS, MAX_MATRIX_ROWS, MNode, MRun, MScr, MSty, Math, MathJc, MathProps,
@@ -126,24 +126,73 @@ fn kept_omath<T>(omml: &str, f: impl FnOnce(&El) -> Option<T>) -> Option<T> {
 
 /// [`write_equation`] for an equation whose colour is automatic: its runs without a colour of their
 /// own say so (`w:color w:val="auto"`), or Word would give them the colour of the paragraph's
-/// style. Source OMML that already says it ([`is_auto_color`]) is written back unchanged.
+/// style. In source OMML only the colours change, and nothing where it already says it
+/// ([`is_auto_color`]).
 pub fn write_equation_auto(w: &mut W, linear: &str, display: bool, math: &Math) {
-    let rewritten;
-    let math = if math.omml.is_empty() || kept_omath(&math.omml, |e| Some(is_auto_color(e))) == Some(true) {
-        math
-    } else {
-        let mut m = Math { omml: String::new(), ..math.clone() };
-        // The source may be all there is of the equation.
-        if m.nodes.is_empty() && linear.is_empty() {
-            m.nodes = kept_omath(&math.omml, |e| Some(read_omath(e, math.jc).nodes)).unwrap_or_default();
-            lift_color(&mut m);
-        }
-        rewritten = m;
-        &rewritten
-    };
+    let shared = omml_color(&math.omml);
+    let recolored = kept_omath(&math.omml, |e| {
+        (!is_auto_color(e)).then(|| {
+            let mut e = e.clone();
+            set_auto_color(&mut e, shared, 0);
+            Math { omml: e.to_xml(), ..math.clone() }
+        })
+    });
+    let math = recolored.as_ref().unwrap_or(math);
     let runs = std::mem::replace(&mut w.runs, Runs::WordAuto);
     write_equation(w, linear, display, math, omml_color(&math.omml));
     w.runs = runs;
+}
+
+/// Give the runs in `e` an automatic colour, but not one with a colour of its own (other than
+/// `shared`, the whole equation's). Tracked deletions stay as they are.
+fn set_auto_color(e: &mut El, shared: Option<Rgb>, level: usize) {
+    if level > MAX_LEVELS || matches!(e.name.as_str(), "w:del" | "w:moveFrom") {
+        return;
+    }
+    if !is_run(e) {
+        for c in e.elements_mut() {
+            set_auto_color(c, shared, level + 1);
+        }
+        return;
+    }
+    let own = e.child("w:rPr").and_then(|p| p.child("w:color")).and_then(|c| c.attr_or_plain("w:val")).and_then(Rgb::parse);
+    if own.is_some() && own != shared || e.child("a:rPr").is_some() {
+        return;
+    }
+    if e.child("w:rPr").is_none() {
+        // After the math properties.
+        let at = e.children.iter().position(|n| matches!(n, Node::El(c) if c.name == "m:rPr")).map_or(0, |i| i + 1);
+        e.children.insert(at, Node::El(El::new("w:rPr")));
+    }
+    let Some(pr) = e.child_mut("w:rPr") else { return };
+    pr.children.retain(|n| !matches!(n, Node::El(c) if c.name == "w:color"));
+    // `w:color` follows these in `w:rPr` (CT_RPr, ECMA-376 Part 1 §17.3.2.28).
+    const BEFORE: &[&str] = &[
+        "w:rStyle",
+        "w:rFonts",
+        "w:b",
+        "w:bCs",
+        "w:i",
+        "w:iCs",
+        "w:caps",
+        "w:smallCaps",
+        "w:strike",
+        "w:dstrike",
+        "w:outline",
+        "w:shadow",
+        "w:emboss",
+        "w:imprint",
+        "w:noProof",
+        "w:snapToGrid",
+        "w:vanish",
+        "w:webHidden",
+        "w:ins",
+        "w:del",
+        "w:moveFrom",
+        "w:moveTo",
+    ];
+    let at = pr.children.iter().rposition(|n| matches!(n, Node::El(c) if BEFORE.contains(&c.name.as_str()))).map_or(0, |i| i + 1);
+    pr.children.insert(at, Node::El(El::new("w:color").with_attr("w:val", "auto")));
 }
 
 /// The settings part's `m:mathPr` (CT_MathPr order; `m:wrapIndent` and `m:wrapRight` are a choice).
