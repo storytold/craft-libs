@@ -635,6 +635,95 @@ fn a_cancelled_entry_in_a_blank_field_goes_back_to_not_included() {
     }
 }
 
+/// The [`BASIC`] rows with unset attributes blank over `values`, in a host that applies every change as it comes, the
+/// `Update`s of a running edit among them.
+fn applying(values: StyleOptionValues, checked: bool) -> (Fixture, Rc<RefCell<StyleOptionValues>>) {
+    let held = Rc::new(RefCell::new(values));
+    let host = held.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = host.borrow().clone();
+        let editor = TextStyleOptions::new("Style Options", &values, &BASIC, &[], &[]).blank_unset();
+        let out = if checked { editor.checked_entries() } else { editor }.show(ui);
+        let values = &mut *host.borrow_mut();
+        for event in out.edits {
+            let change = match event {
+                EditEvent::Update { value, .. } => value,
+                EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => after,
+                EditEvent::Cancel { before: Some(Mixed::Same(before)), .. } => before,
+                _ => continue,
+            };
+            let (attribute, on) = match change {
+                StyleOptionsChange::Include { attribute, on, .. } => (attribute, on),
+                StyleOptionsChange::Character(CharacterChange::Leading(leading)) => {
+                    values.character.leading = Some(leading);
+                    (StyleAttribute::Leading, true)
+                }
+                StyleOptionsChange::Character(CharacterChange::Kerning(kerning)) => {
+                    values.character.kerning = Some(kerning);
+                    (StyleAttribute::Kerning, true)
+                }
+                change => panic!("{change:?}"),
+            };
+            values.included.retain(|held| *held != attribute);
+            if on {
+                values.included.push(attribute);
+            }
+        }
+    });
+    fixture.host(region_host("en-US"));
+    fixture.idle(10);
+    (fixture, held)
+}
+
+#[trial]
+fn a_blank_field_emptied_again_while_edited_sets_nothing_until_the_edit_ends() {
+    use StyleAttribute::{Kerning as KerningRow, Leading as LeadingRow};
+    for (label, attribute, emptied) in [("Leading", LeadingRow, (Some(Leading::Auto), None)), ("Kerning", KerningRow, (None, Some(Kerning::Metrics)))]
+    {
+        for checked in [false, true] {
+            // A size set for the style gives Auto a number, which would fill the field.
+            let mut values = StyleOptionValues::new("Emphasis", CharacterValues { size: Some(12.0), ..Default::default() });
+            values.included = vec![StyleAttribute::Size];
+            for (then, end) in [("30", Key::Tab), ("30", Key::Escape), ("", Key::Tab)] {
+                let (mut fixture, held) = applying(values.clone(), checked);
+                let field = fixture.by_label(label).expect(label);
+                fixture.click(&field).idle(2);
+                fixture.type_text("5").idle(2).key(Key::Backspace, Modifiers::NONE).idle(4);
+                assert!(!held.borrow().includes(attribute), "{label}, checked {checked}: {:?}", held.borrow());
+                let node = fixture.by_label(label).expect(label).node;
+                assert_eq!(fixture.tree().value_of(node).unwrap_or_default(), "", "{label}, checked {checked}");
+                if !then.is_empty() {
+                    fixture.type_text(then).idle(2);
+                }
+                fixture.key(end, Modifiers::NONE).idle(4);
+                let held = held.borrow();
+                let found = held.includes(attribute).then(|| (held.character.leading, held.character.kerning));
+                let expected = match (then, end) {
+                    (_, Key::Escape) => None,
+                    ("", _) => Some(emptied),
+                    _ if attribute == LeadingRow => Some((Some(Leading::Fixed(30.0)), None)),
+                    _ => Some((None, Some(Kerning::Manual(30.0)))),
+                };
+                assert_eq!(found, expected, "{label} {then:?} {end:?}, checked {checked}");
+            }
+        }
+    }
+}
+
+#[trial]
+fn a_set_auto_leading_over_no_size_emptied_again_while_edited_stays_auto() {
+    for checked in [false, true] {
+        let mut values = StyleOptionValues::new("Emphasis", CharacterValues { leading: Some(Leading::Auto), ..Default::default() });
+        values.included = vec![StyleAttribute::Leading];
+        let (mut fixture, held) = applying(values, checked);
+        let field = fixture.by_label("Leading").expect("Leading");
+        fixture.click(&field).idle(2);
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("5").idle(2).key(Key::Backspace, Modifiers::NONE).idle(4);
+        let held = held.borrow();
+        assert_eq!((held.includes(StyleAttribute::Leading), held.character.leading), (true, Some(Leading::Auto)), "checked {checked}");
+    }
+}
+
 #[trial]
 fn a_blank_field_reports_a_clamped_number_and_leading_takes_auto_by_name() {
     for (label, typed, change, reported) in [

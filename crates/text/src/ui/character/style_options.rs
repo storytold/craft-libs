@@ -6,7 +6,7 @@
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed};
+use craft_behavior::{ColumnWidth, EditEvent, GestureId, IconId, Mixed};
 use craft_theme::Srgba;
 use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Checkbox, Swatch};
@@ -322,8 +322,9 @@ pub struct TextStyleOptions<'a> {
     /// Emptying the size, the tracking or the baseline shift reports [`StyleOptionsChange::Include`] with `on` false;
     /// emptying the kerning sets Metrics, and emptying the leading, or passing it empty with Tab, sets Auto; a Tab that
     /// leaves text the field refuses sets nothing. An edit of an unset size, leading, kerning, tracking or baseline
-    /// shift reports the attribute not included as its value from before, so a cancelled one leaves it out. The four
-    /// switches are checkboxes with their names.
+    /// shift reports the attribute not included as its value from before, so a cancelled one leaves it out. So does the
+    /// [`EditEvent::Update`] of an unset one that is empty again while still being edited. The four switches are
+    /// checkboxes with their names.
     /// The style list takes input once the style defines a family, and shows [`CharacterValues::style`] as given, so an
     /// app leaves it `None` for a style that defines none. The paragraph rows keep their checks.
     #[prop(flag)]
@@ -547,7 +548,7 @@ impl<'a> TextStyleOptions<'a> {
                         let side = text_side(&cw.leading);
                         // With blank attributes the value before an edit of an unset leading is none, which is the
                         // attribute not included.
-                        let reported = |found: Vec<EditEvent<CharacterChange>>| {
+                        let reported = |found: Vec<EditEvent<CharacterChange>>, went_unset: Option<GestureId>| {
                             if !blank {
                                 return character(found);
                             }
@@ -555,6 +556,9 @@ impl<'a> TextStyleOptions<'a> {
                             found
                                 .into_iter()
                                 .map(|event| match event {
+                                    EditEvent::Update { id, .. } if went_unset == Some(id) => {
+                                        EditEvent::update(id, StyleOptionsChange::include(attribute, false))
+                                    }
                                     // A picked Auto names no value before it, over a set leading too.
                                     EditEvent::Set { .. } if c.leading.is_some() => event.map(StyleOptionsChange::Character),
                                     _ => restoring_unset(event, attribute, unset, StyleOptionsChange::Character),
@@ -562,8 +566,11 @@ impl<'a> TextStyleOptions<'a> {
                                 .collect()
                         };
                         if !checked {
-                            let row = if blank { style_leading_row } else { leading_row };
-                            return reported(row(&lengths, ui, &cw, side, c.leading, c.size, &leading_presets));
+                            if !blank {
+                                return reported(leading_row(&lengths, ui, &cw, side, c.leading, c.size, &leading_presets), None);
+                            }
+                            let (found, went_unset) = style_leading_row(&lengths, ui, &cw, side, c.leading, c.size, &leading_presets);
+                            return reported(found, went_unset);
                         }
                         let held = match c.leading {
                             Some(Leading::Fixed(points)) => Some(points),
@@ -577,10 +584,14 @@ impl<'a> TextStyleOptions<'a> {
                             presets: &leading_presets,
                             key: None,
                         };
-                        let row = if blank { named_style_leading_row } else { named_leading_row };
-                        let (found, alert) = row(&lengths, ui, &cw, side, c.leading, c.size, setup);
+                        let (found, alert, went_unset) = if blank {
+                            named_style_leading_row(&lengths, ui, &cw, side, c.leading, c.size, setup)
+                        } else {
+                            let (found, alert) = named_leading_row(&lengths, ui, &cw, side, c.leading, c.size, setup);
+                            (found, alert, None)
+                        };
                         out_of_range = out_of_range.take().or(alert);
-                        reported(found)
+                        reported(found, went_unset)
                     }),
                     StyleAttribute::Tracking => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = PlainRow {
@@ -726,7 +737,17 @@ impl<'a> TextStyleOptions<'a> {
                                 StyleOptionsChange::Character(CharacterChange::Kerning(value.map_or(Kerning::Metrics, kerning_of)))
                             };
                             let unset = |before: &Mixed<OrBlank<_>>| matches!(before, Mixed::Same(OrBlank(None)));
-                            return event.into_iter().map(|event| restoring_unset(event, attribute, unset, change)).collect();
+                            return event
+                                .into_iter()
+                                .map(|event| match event {
+                                    // Blank again while still being edited sets nothing; an edit that ends blank sets
+                                    // Metrics.
+                                    EditEvent::Update { id, value: OrBlank(None), .. } => {
+                                        EditEvent::update(id, StyleOptionsChange::include(attribute, false))
+                                    }
+                                    event => restoring_unset(event, attribute, unset, change),
+                                })
+                                .collect();
                         }
                         let (event, alert) = lengths.kerning(ui, field, mixed(shown), &kerning_presets, None, true);
                         out_of_range = out_of_range.take().or(alert.filter(|_| checked));

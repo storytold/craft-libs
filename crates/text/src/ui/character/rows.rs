@@ -662,7 +662,7 @@ pub(crate) fn leading_row_keyed(
 
 /// The leading field of a style that may leave the leading out: empty while `leading` is `None`. Emptying it, or passing
 /// it empty with Tab, sets Auto, as the reference application does (photocraft#28095). A Tab that leaves text the field
-/// refuses sets nothing.
+/// refuses sets nothing. With the edits comes the gesture ([`went_unset`]) whose `Update` sets nothing.
 pub(crate) fn style_leading_row(
     lengths: &Lengths<'_>,
     ui: &mut Ui,
@@ -671,14 +671,29 @@ pub(crate) fn style_leading_row(
     leading: Option<Leading>,
     size: Option<f32>,
     presets: &[Entry<NumberPick>],
-) -> Vec<EditEvent<CharacterChange>> {
+) -> (Vec<EditEvent<CharacterChange>>, Option<GestureId>) {
     let (value, auto) = leading_shown(words, leading, size);
     let row = LengthRow { label: words.leading.clone(), side, value, range: LEADING_RANGE, presets, disabled: None };
     let look = RowLook { auto, blank: true, ..RowLook::default() };
-    let Some(out) = lengths.row_output(ui, row, None, None, RowMode::Panel, look) else { return Vec::new() };
+    let Some(out) = lengths.row_output(ui, row, None, None, RowMode::Panel, look) else { return Default::default() };
     let passed = leading.is_none() && tabbed_past(&out.edit);
+    let unset = went_unset(ui, &out.edit.events, Option::is_none);
     let edits = leading_events(ui, out.edit.events, leading, |value| Some(value.map_or(Leading::Auto, |points| Leading::Fixed(points as f32))));
-    auto_when_left_out(edits, out.preset == Some(NumberPick::Choice(AUTO_ROW)), passed, words)
+    (auto_when_left_out(edits, out.preset == Some(NumberPick::Choice(AUTO_ROW)), passed, words), unset)
+}
+
+/// The gesture of `events` whose live value is a `blank` field again over a leading it began unset: its `Update` sets
+/// nothing, where a commit of the blank field sets Auto. Over a set Auto with no one size the field is blank too, and
+/// going back to it is Auto.
+fn went_unset<T>(ui: &Ui, events: &EditEvents<T>, blank: impl Fn(&T) -> bool) -> Option<GestureId> {
+    let id = events.iter().find_map(|event| match event {
+        EditEvent::Update { id, value, .. } if blank(value) => Some(*id),
+        _ => None,
+    })?;
+    memory::with_session(ui.ctx(), leading_befores(), |kept: &mut LeadingBefores| {
+        kept.0.iter().any(|(gesture, before)| *gesture == id && matches!(before, Mixed::Mixed))
+    })
+    .then_some(id)
 }
 
 /// Whether Tab left the field of `edit` with no entry it refused: a refused one is let go of, which passes nothing.
@@ -743,12 +758,13 @@ pub(crate) fn named_style_leading_row(
     leading: Option<Leading>,
     size: Option<f32>,
     setup: LeadingField<'_>,
-) -> (Vec<EditEvent<CharacterChange>>, Option<RangeAlert>) {
+) -> (Vec<EditEvent<CharacterChange>>, Option<RangeAlert>, Option<GestureId>) {
     let auto = leading == Some(Leading::Auto);
     let shown = Mixed::Same(OrBlank(named_leading(leading, size)));
     let (events, alert, passed) = named_leading_field(lengths, ui, words, side, shown, auto, setup);
+    let unset = went_unset(ui, &events, |OrBlank(value)| value.is_none());
     let edits = leading_events(ui, events, leading, |OrBlank(value)| Some(leading_of(value)));
-    (auto_when_left_out(edits, false, leading.is_none() && passed, words), alert)
+    (auto_when_left_out(edits, false, leading.is_none() && passed, words), alert, unset)
 }
 
 /// What a leading field that knows Auto by name holds: Auto is the number it works out to, or the name while there is
