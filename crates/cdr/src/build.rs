@@ -2742,9 +2742,9 @@ fn recorded_ends(bytes: &[u8], p: &Profile) -> Option<[Pt; 2]> {
 }
 
 /// The outline that the coordinates of a bitmap object crop its bitmap to (R100), in the space of its
-/// `w` by `h` pixels, which the object lays from (`x1`, `y1`) to (`x2`, `y2`). `None` without one,
-/// for one around the whole bitmap, and, with a warning, for one that can't be read, is open or
-/// encloses no area.
+/// `w` by `h` pixels, which the object lays from (`x1`, `y1`) to (`x2`, `y2`), without the parts that
+/// cancel each other by the even-odd rule. `None` without one, for one around the whole bitmap, and,
+/// with a warning, for one that can't be read, is open or encloses no area.
 fn bitmap_clip(
     coords: &[u8],
     [x1, y1, x2, y2]: [f64; 4],
@@ -2768,11 +2768,12 @@ fn bitmap_clip(
     let clip = geometry::point_list(bytes, p, budget, warn);
     // Points refused here are not those of the next shape.
     budget.coordinates_refused();
-    let mut clip = clip?;
-    if clip.subpaths.iter().any(|s| !s.closed) || !crop::encloses(&clip) {
+    let clip = clip?;
+    let closed = clip.subpaths.iter().all(|s| s.closed);
+    let Some(mut clip) = closed.then_some(clip).and_then(|clip| crop::boundary(clip, p.unit())) else {
         push(warn, Warning::Damaged);
         return None;
-    }
+    };
     if is_box(&clip, [x1, y1, x2, y2]) {
         return None;
     }

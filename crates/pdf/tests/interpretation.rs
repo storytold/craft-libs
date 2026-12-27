@@ -586,6 +586,32 @@ mod image_limits {
         assert_eq!(draw(DecodeLimits::default().with_max_decoded_image(10)).rgb(), [Some(cut)]);
         assert_eq!(draw(DecodeLimits::default().with_max_decoded_image(1 << 40)).rgb(), [Some((0..24).collect::<Vec<u8>>())]);
     }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn the_pixel_limit_rises_with_the_images_own_data() {
+        // One sample byte is stored in 7 bytes and two in 9, in a file of several hundred bytes.
+        let dict = "/ColorSpace /DeviceGray /BitsPerComponent 1";
+        let low = DecodeLimits::default().with_max_image_pixels(7);
+        let raised = low.with_image_pixels_raise(1, 1 << 20);
+        let drawn = |limits, samples: &[u8]| {
+            let images = draw_samples(limits, dict, samples);
+            images.0.iter().chain(&images.1).any(Option::is_some)
+        };
+        assert!(!drawn(low, &[0xAF, 0x51]), "8 pixels are past a limit of 7");
+        assert!(!drawn(raised, &[0xAF]), "7 bytes of data allow 7 pixels");
+        assert!(drawn(raised, &[0xAF, 0x51]), "9 bytes of data allow 9 pixels");
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn the_image_byte_limit_rises_with_the_images_own_data() {
+        let low = DecodeLimits::default().with_max_decoded_image(10);
+        let whole: Vec<u8> = (0..24).collect();
+        assert_eq!(draw(low.with_decoded_image_raise(1, 1 << 20)).rgb(), [Some(whole)], "the stored data is longer than its 24 samples");
+        // A raise to 12 bytes leaves the first of the two rows.
+        assert_eq!(draw(low.with_decoded_image_raise(1, 12)).rgb(), [Some((0..12).collect::<Vec<u8>>())]);
+    }
 }
 
 #[cfg(feature = "interpret")]
