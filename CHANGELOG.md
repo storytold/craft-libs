@@ -10,6 +10,33 @@ All crates share the workspace version. See [the versioning policy](docs/version
   system can't start a thread to write its request or read its reply. They panicked, and a worker that was already being
   sent a large file could hold the call up until it ended.
 
+### craft-ui: an item's `at` is its position in the app's source under a filter, groups or another order
+
+- `ItemCx::at` is the item's position in the source passed to `show_items`. In a `TileGrid` with groups it also counted
+  the group headers above the tile, in a filtered `List` it was the position among the rows the filter kept, and in a
+  `PadGrid` under `PadOrder::BottomUp` it was the place on screen. An app that looked up its data by `at` showed another
+  item's data there.
+- `ItemCx::row_index` still gives the position among the collection's rows in display order. It counts the headers and
+  the items of closed groups, which are not shown.
+- Views returned by `Collection::filtered` can supply caller positions with `ItemSource::given_at`. When it returns
+  `None` (the default), the collection looks up the item's key in the caller's source. A key absent from the source
+  keeps its position in the view.
+
+### craft-ui-panels, craft-ui-patterns: the menu of a dock column's bar holds the host's tab rows
+
+- With `DockConfig::tab_context_menu`, a right click on the bar of a docked column opens a menu that ends with the host's
+  `DockPanels::tab_rows`, asked for the column's first panel, and whose first row reads Collapse to Icons or Expand
+  Panels, as in the tab and icon menus. The double arrow keeps its name. A column that does not collapse, as a
+  toolbar's, keeps its menu, and so does every column with the option off.
+- `DockColumn::column_menu_after` and `IconicColumn::column_menu_after` give the rows to a column shown without a
+  `DockArea`. A dock row picked among them comes back in the new `after_picked` of `DockColumnOutput` and
+  `IconicColumnOutput`, apart from the bar's own rows in `picked`, and a dock command (`DockCommands`) in their new
+  `after_commands`. The new `column_menu_command_states` of both columns enables, checks and titles those command rows.
+  `DockArea` gives them the first panel's states and runs both kinds on that panel, under the host's hold on it,
+  whichever group has the focus.
+- New `PanelMenu::follows_rows`: a separator at the start of a menu's rows shows where the caller's own rows stand
+  above them, as between the bar's rows and the host's.
+
 ### craft-behavior, craft-draw: a Crop ratio field takes a number with a length unit
 
 - A ratio field of the Crop bar takes text such as `400 px` or `10 cm` and keeps the number as typed. Before, the entry
@@ -177,6 +204,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   past the pointer, also in a palette's own tooltip window. It stayed at the control, partly covered. A body that would
   get less than half of its room there stays at the control, as before, and so does one whose own height is more than the
   room past the pointer. No call changes.
+
+### craft-pathops: small pieces far apart have an interior point
+
+- `interior_point` finds a point in a path whose pieces are so small and so far apart that none of the nine lines it looks
+  along across the whole path meets one. It returned `None`, as for a path that encloses nothing. It now looks across the
+  pieces themselves then, the largest first, at up to 16 of different heights. A path that had a point keeps the same one.
 
 ### craft-pathops: gap bridges do not count toward a merge's segment limit
 
@@ -813,6 +846,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
+
+### craft-text: style options without include checks
+
+- `TextStyleOptions::unchecked` shows the rows without include checks: every field shows its value and takes input, and
+  an edit alone includes its attribute (photocraft#29166).
+  Emptying the kerning there sets Metrics, and a missing language is a dash.
 
 ### craft-draw: Tab goes from Width to Height in Create Shape
 
@@ -3122,6 +3161,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   length named, for the host to keep: `1 cm` stays 1 cm and the next bare number is in centimetres
   (storytold/photocraft#28400). Only the units of the units menu are reported; a length typed in another one, such as
   feet, converts and leaves the shown unit. The value stays in pixels. Without it the Weight shows pixels as before.
+
+### craft-ui-panels: "Apply to All" for the last unsaved document
+
+- `UnsavedChangesDialog::closes_several(true)` shows the "Apply to All" box also when `remaining` is one, for a command
+  that closes several documents of which only the last asked about is modified. The default keeps the box to several
+  modified documents, and a revert never shows it.
 
 ### craft-behavior, craft-ui-panels, craft-ui-patterns: a drop on the boundary under the canvas adds a row above the bottom row
 
